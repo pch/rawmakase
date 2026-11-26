@@ -1725,7 +1725,7 @@ impl Editor {
             self.command_input_escape(ctx);
             use bindings as b;
             let (copy, paste, previous, treatment, reset, sync, match_exposures, auto_sync);
-            let (new_preset, auto, export, transfer);
+            let (new_preset, new_snapshot, auto, export, transfer);
             let mut targeted = None;
             // Lightroom's Copy After's Settings to Before (←), Copy Before's to
             // After (→) and Swap (↑), with Cmd+Option+Shift.
@@ -1776,6 +1776,8 @@ impl Editor {
             auto_sync = self.keys(ctx).take(&b::AUTO_SYNC).is_some();
             // Lightroom's New Develop Preset.
             new_preset = self.keys(ctx).take(&b::NEW_PRESET).is_some();
+            // Lightroom's New Snapshot.
+            new_snapshot = self.keys(ctx).take(&b::NEW_SNAPSHOT).is_some();
             // Lightroom's Targeted Adjustment Tools: Cmd+Option+Shift and T (Tone
             // Curve), H, S, L (the Color Mixer's Hue, Saturation, Luminance) or G
             // (B&W).
@@ -1976,6 +1978,10 @@ impl Editor {
             }
             if new_preset && !self.activity.is_busy() {
                 self.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::NewPreset);
+            }
+            // Not with a menu open, as Delete: a snapshot's menu acts on the list.
+            if new_snapshot && !egui::Popup::is_any_open(ctx) {
+                self.new_snapshot();
             }
             if sync && !self.sync_targets().is_empty() && !self.activity.is_busy() {
                 self.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::Sync);

@@ -59,6 +59,14 @@ impl Editor {
         // A rename committed by clicking another snapshot comes first, then the click.
         let mut actions = Vec::new();
         let panel = &mut self.document.snapshots;
+        // A snapshot started from the keyboard opens the panel to be named.
+        if panel
+            .renaming
+            .as_ref()
+            .is_some_and(|r| r.focus == Focus::Pending)
+        {
+            crate::app::ui::widgets::open_section(ui, "Snapshots");
+        }
         let add = crate::app::ui::widgets::section_with(
             ui,
             "Snapshots",
@@ -81,6 +89,7 @@ impl Editor {
                         );
                         if renaming.focus == Focus::Pending {
                             edit.request_focus();
+                            edit.scroll_to_me(None);
                             renaming.focus = Focus::Taken;
                         }
                         if edit.lost_focus() {
@@ -123,6 +132,27 @@ impl Editor {
         for action in actions {
             self.snapshot_action(action);
         }
+    }
+    /// Lightroom's New Snapshot (Cmd+N): the + of the Snapshots panel, with the
+    /// History tab shown so the new snapshot's name can be typed: the lights
+    /// come on, the whole-window mode ends and the right panel shows, as their
+    /// keys do.
+    pub(in crate::app) fn new_snapshot(&mut self) {
+        use crate::app::shell::panels::{DevelopTab, PanelChange, WorkspacePanel};
+        if self.document.metadata.is_none() || self.document.catalog_photo.is_none() {
+            return;
+        }
+        self.lights = crate::app::shell::lights::Lights::On;
+        if self.chrome.hidden(self.module) {
+            let view = self.chrome.show();
+            self.chrome_view(view);
+        }
+        if !self.panel_shown(WorkspacePanel::Right) {
+            self.change_panels(PanelChange::Toggle(WorkspacePanel::Right));
+        }
+        self.set_develop_tab(DevelopTab::History);
+        self.open_develop_tabs();
+        self.snapshot_action(SnapshotAction::New);
     }
     fn snapshot_action(&mut self, action: SnapshotAction) {
         let (Some(library), Some(photo)) = (&mut self.library, self.document.catalog_photo) else {
