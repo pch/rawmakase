@@ -10,7 +10,7 @@ fn counting(
 ) -> (Renders, Receiver<EditResult>) {
     fn render(
         _: &Path,
-        _: &crate::photo::LensProfiles,
+        _: &crate::environment::Libraries,
         _: &EditSource,
         _: Cancel<'_>,
     ) -> anyhow::Result<image::RgbImage> {
@@ -42,7 +42,7 @@ fn rendering_with(
         },
         render,
         render_ai: render_edited_with_ai,
-        profiles: String::new,
+        profiles: |_| String::new(),
     };
     (renders, rx)
 }
@@ -397,7 +397,7 @@ fn a_file_changed_while_its_edited_preview_renders_is_shown_not_kept() -> anyhow
     /// Changes the file it renders, as a save to it mid-render does.
     fn render(
         path: &Path,
-        _: &crate::photo::LensProfiles,
+        _: &crate::environment::Libraries,
         _: &EditSource,
         _: Cancel<'_>,
     ) -> anyhow::Result<image::RgbImage> {
@@ -439,7 +439,7 @@ fn a_file_changed_while_its_edited_preview_renders_is_shown_not_kept() -> anyhow
 fn an_edited_preview_the_cache_fails_to_keep_is_reported() -> anyhow::Result<()> {
     fn render(
         _: &Path,
-        _: &crate::photo::LensProfiles,
+        _: &crate::environment::Libraries,
         _: &EditSource,
         _: Cancel<'_>,
     ) -> anyhow::Result<image::RgbImage> {
