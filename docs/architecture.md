@@ -401,7 +401,7 @@ dedicated headless compute device (decoupled from eframe's UI device and
 `SURFACE` lock, with no `wgpu` types exported outside `rawmakase-engine`),
 executing banded SDR renders with deterministic two-tier fallback to the CPU
 `develop::render_export` oracle. Desktop exports and Build Standard-Sized and 1:1
-Previews share one `ExportBackend::auto()` instance, which the editor creates and
+Previews share one backend, `environment::export_backend()`, which the editor creates and
 hands to `export::queue::Queue` and the preview build worker (each releasing
 working GPU buffers when it drains to idle; the backend renders one photo at a
 time, so either may wait for the other's render), while CLI `rawmakase render` and `render-batch` default to

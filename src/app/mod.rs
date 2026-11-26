@@ -440,7 +440,7 @@ impl Editor {
             worker::reference_loader(tx.clone(), ctx.clone(), decode_cache, libraries.clone());
         let standard_preview_size = session.standard_preview_size();
         let discard_one_to_one_after = session.discard_one_to_one_after();
-        let export_backend = std::sync::Arc::new(crate::develop::ExportBackend::auto());
+        let export_backend = std::sync::Arc::new(crate::environment::export_backend());
         let stand_ins = crate::app::develop::stand_in::StandIns::new(
             tx.clone(),
             ctx.clone(),
