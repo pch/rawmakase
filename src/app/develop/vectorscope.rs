@@ -291,6 +291,13 @@ impl Vectorscopes {
         }
         self.trace.as_ref().map(|(.., t)| t.clone())
     }
+    /// The share of the shown scope's pixels that clip in each hue sector
+    /// ([`Vectorscope::clipped`]), once one is measured.
+    pub(in crate::app) fn clipped(&self) -> Option<[f32; crate::rendered::CLIP_SECTORS]> {
+        let m = self.measured.as_ref()?;
+        let pixels = m.scope.pixels().max(1) as f32;
+        Some(m.scope.clipped().map(|n| n as f32 / pixels))
+    }
     /// After each frame: when it asked for no scope (the card hidden, Develop
     /// left), cancels the render under way, has the worker let go of the photo it
     /// keeps, and lets go of what was asked for and measured, and of a result that

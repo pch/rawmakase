@@ -130,6 +130,14 @@ impl Rendered {
 /// How many cells a [`Vectorscope`] has across each axis.
 pub const VECTORSCOPE_CELLS: usize = 256;
 
+/// How many hue sectors a [`Vectorscope`] counts clipped colors in, each
+/// 360° / this wide, the first starting at +Cb and going counterclockwise.
+pub const CLIP_SECTORS: usize = 72;
+/// A clipped pixel counts as a clipped color when it is at least this far from
+/// neutral, in Cb and Cr: nearer, it is a clipped white or black, the
+/// histogram's to warn of, not a color's.
+pub const CLIP_CHROMA: f32 = 0.04;
+
 /// Rec. 709 luma weights of encoded R′G′B′, as a video vectorscope reads them.
 const REC709_LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
 
@@ -153,10 +161,17 @@ pub fn chroma(rgb: [f32; 3]) -> [f32; 2] {
 /// and Cr (top to bottom, 0.5 to -0.5), each pixel's [`chroma`] shared between
 /// the four cells around it by how near it is to each, so the counts don't jump
 /// with the grid. The sum of the cells is the number of pixels.
+///
+/// It also counts, by hue, the colors that clip: a channel at or beyond the
+/// clipping thresholds ([`HIGHLIGHT_CLIP`], [`SHADOW_CLIP`], so out of sRGB's
+/// gamut too) while the color is no near-neutral ([`CLIP_CHROMA`]). Their
+/// variation is lost in the output: a red petal's texture, a blue sky's
+/// gradient.
 #[derive(Clone, PartialEq)]
 pub struct Vectorscope {
     cells: Box<[f32]>,
     pixels: u32,
+    clipped: [u32; CLIP_SECTORS],
 }
 impl std::fmt::Debug for Vectorscope {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -171,8 +186,17 @@ impl Vectorscope {
         let n = VECTORSCOPE_CELLS;
         let mut cells = vec![0f32; n * n].into_boxed_slice();
         let last = (n - 1) as f32;
+        let mut clipped = [0; CLIP_SECTORS];
         for p in pixels {
-            let (col, row) = Self::position(chroma(*p));
+            let c = chroma(*p);
+            if c[0].hypot(c[1]) >= CLIP_CHROMA
+                && p.iter().any(|v| *v >= HIGHLIGHT_CLIP || *v <= SHADOW_CLIP)
+            {
+                let turn =
+                    c[1].atan2(c[0]).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+                clipped[((turn * CLIP_SECTORS as f32) as usize).min(CLIP_SECTORS - 1)] += 1;
+            }
+            let (col, row) = Self::position(c);
             // The four cells around it, by their centres; at the edge, its share
             // beyond stays in the edge's cell.
             let (x, y) = ((col - 0.5).clamp(0., last), (row - 0.5).clamp(0., last));
@@ -188,7 +212,12 @@ impl Vectorscope {
         Self {
             cells,
             pixels: pixels.len().min(u32::MAX as usize) as u32,
+            clipped,
         }
+    }
+    /// How many clipped colors each hue sector holds ([`CLIP_SECTORS`]).
+    pub fn clipped(&self) -> &[u32; CLIP_SECTORS] {
+        &self.clipped
     }
     /// Where `[Cb, Cr]` falls on the grid, in cells from its top left corner.
     pub fn position([cb, cr]: [f32; 2]) -> (f32, f32) {
@@ -465,5 +494,27 @@ mod tests {
         assert!(col >= n as f32 - 1e-3 && row > n as f32 / 2.);
         let right: f32 = (0..n).map(|r| scope.cells()[r * n + n - 1]).sum();
         assert!((right - 1.).abs() < 1e-4, "{right}");
+    }
+
+    /// Clipped colors are counted by hue; clipped whites and blacks, colors short
+    /// of the thresholds, and NaN are not.
+    #[test]
+    fn a_vectorscope_counts_clipped_colors_by_hue() {
+        let scope = rendered(&[
+            // Full red, and a red beyond sRGB's gamut: both in red's sector, 103°.
+            [1., 0., 0.],
+            [1.2, -0.1, 0.05],
+            // A saturated blue short of the thresholds.
+            [0.1, 0.2, 0.9],
+            // Clipped white and black, and a near-white clipping in one channel.
+            [1.; 3],
+            [0.; 3],
+            [1., 0.99, 0.99],
+            [f32::NAN, 0.5, 0.5],
+        ])
+        .vectorscope();
+        let red = (102.9 / 360. * CLIP_SECTORS as f32) as usize;
+        assert_eq!(scope.clipped()[red], 2);
+        assert_eq!(scope.clipped().iter().sum::<u32>(), 2);
     }
 }

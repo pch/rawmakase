@@ -9,7 +9,7 @@ use crate::app::Editor;
 use crate::app::ui::design::{Tone, radius, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{context_menu, menu_item, menu_separator, menu_width};
-use crate::rendered::{VECTORSCOPE_CELLS, Vectorscope, chroma};
+use crate::rendered::{CLIP_SECTORS, VECTORSCOPE_CELLS, Vectorscope, chroma};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 
 /// The skin tone line's angle, in degrees counterclockwise from +Cb. It is the
@@ -29,6 +29,12 @@ const TARGETS: [[f32; 3]; 6] = [
     [0., 1., 0.],
     [1., 1., 0.],
 ];
+/// The share of the photo's pixels clipping in one hue sector at which the rim
+/// starts to light there, and the share at which it is fully lit.
+const CLIP_SHOWN: (f32, f32) = (0.0005, 0.05);
+/// How much of its hue a lit stretch of rim keeps, the rest a light gray.
+const CLIP_SATURATION: f32 = 0.6;
+
 /// How far the centre mark reaches each way, in points.
 const CENTRE_MARK: f32 = 3.;
 /// How far a target's color key reaches out from the rim, in points.
@@ -125,6 +131,13 @@ fn color(rgb: [f32; 3], alpha: f32) -> Color32 {
     let [r, g, b] = rgb.map(|v| (v * 255. + 0.5) as u8);
     Color32::from_rgba_unmultiplied(r, g, b, (alpha * 255. + 0.5) as u8)
 }
+/// How brightly the rim lights for a sector where `share` of the photo's pixels
+/// clip, from 0 to 1 on a logarithmic scale ([`CLIP_SHOWN`]); `None` below it.
+fn clip_light(share: f32) -> Option<f32> {
+    let (from, full) = CLIP_SHOWN;
+    (share >= from).then(|| ((share / from).ln() / (full / from).ln()).clamp(0., 1.))
+}
+
 impl Editor {
     /// The vectorscope's card: the trace of the shown edit's whole photo on its
     /// graticule, square, as wide as the panel allows. A right-click opens its menu.
@@ -139,7 +152,8 @@ impl Editor {
             .on_hover_text(
                 "Vectorscope of the whole photo: hue around the circle, saturation out \
                  from the centre, in Rec. 709. Ticks of color on the rim key each \
-                 direction; the line marks skin tones, and a ring the pixel under the pointer.",
+                 direction; the rim lights where colors clip; the line marks skin tones, and \
+                 a ring the pixel under the pointer.",
             );
         let view = self.view.vectorscope;
         let painter = ui.painter_at(plot);
@@ -180,6 +194,10 @@ impl Editor {
             let image = trace_image(scope, view.zoomed);
             ctx.load_texture("vectorscope", image, egui::TextureOptions::LINEAR)
         });
+        let clipped = trace
+            .is_some()
+            .then(|| self.vectorscope.clipped())
+            .flatten();
         if let Some(texture) = trace {
             // The image spans Cb ±0.5, or its middle half zoomed: the same size.
             let shown = Rect::from_center_size(centre, Vec2::splat(plot.width() * INSET));
@@ -187,6 +205,26 @@ impl Editor {
             painter.image(texture.id(), shown, uv, Color32::WHITE);
         }
 
+        // The rim lights in the hues whose colors clip, by how much of the photo
+        // does: a gauge, dark while nothing clips.
+        for (sector, share) in clipped.into_iter().flatten().enumerate() {
+            let Some(light) = clip_light(share) else {
+                continue;
+            };
+            let width = std::f32::consts::TAU / CLIP_SECTORS as f32;
+            let from = sector as f32 * width;
+            let arc: Vec<Pos2> = (0..=4)
+                .map(|k| {
+                    let a = from + width * k as f32 / 4.;
+                    centre + Vec2::new(a.cos(), -a.sin()) * rim
+                })
+                .collect();
+            let hue = vivid(from + width / 2.).map(|v| 0.6 + (v - 0.6) * CLIP_SATURATION);
+            painter.add(egui::Shape::line(
+                arc,
+                Stroke::new(1.5, color(hue, 0.2 + 0.5 * light)),
+            ));
+        }
         if view.skin_line {
             let angle = SKIN_TONE_DEGREES.to_radians();
             let end = centre + Vec2::new(angle.cos(), -angle.sin()) * rim;
@@ -196,8 +234,12 @@ impl Editor {
         // readable on any trace.
         if let Some(rgb) = self.view.readout.shown {
             let at = point(chroma(rgb));
-            painter.circle_stroke(at, 4., Stroke::new(3., Color32::from_black_alpha(160)));
-            painter.circle_stroke(at, 4., Stroke::new(1.5, palette.tone(Tone::BRIGHT)));
+            painter.circle_stroke(at, 3., Stroke::new(2., Color32::from_black_alpha(90)));
+            painter.circle_stroke(
+                at,
+                3.,
+                Stroke::new(1., palette.tone(Tone::BRIGHT).gamma_multiply(0.85)),
+            );
         }
         if view.zoomed {
             painter.text(
@@ -263,6 +305,19 @@ mod tests {
         assert!(degrees < SKIN_TONE_DEGREES && SKIN_TONE_DEGREES < yellow);
     }
 
+    /// The rim stays dark below a twentieth of a percent of the photo clipping in
+    /// a hue, lights from there, and is fully lit at five percent.
+    #[test]
+    fn the_rim_lights_by_how_much_clips() {
+        assert_eq!(clip_light(0.), None);
+        assert_eq!(clip_light(0.0004), None);
+        assert_eq!(clip_light(0.0005), Some(0.));
+        let half = clip_light(0.005).unwrap();
+        assert!((half - 0.5).abs() < 1e-4, "{half}");
+        assert_eq!(clip_light(0.05), Some(1.));
+        assert_eq!(clip_light(0.5), Some(1.));
+    }
+
     /// The trace lights each cell by its pixels, on a scale up to its busiest
     /// cells', so one flat color doesn't hide the rest; it is clear where there
     /// are none and keeps its hue: red's cells are red, gray's are neutral.
@@ -296,8 +351,9 @@ mod tests {
     }
 
     /// A synthetic photo of linear camera RGB: skin, sky, foliage, a gray ramp and
-    /// a strip of every hue, with a little deterministic noise.
-    fn scene() -> std::sync::Arc<crate::camera_data::CameraImage> {
+    /// a strip of every hue, with a little deterministic noise; with `flower`, a
+    /// vivid red flower in place of the strip, which clips.
+    fn scene(flower: bool) -> std::sync::Arc<crate::camera_data::CameraImage> {
         let (width, height) = (240u32, 160u32);
         let metadata = crate::camera_data::Metadata {
             width,
@@ -320,7 +376,12 @@ mod tests {
                     (i / width) as f32 / height as f32,
                 );
                 let n = 1. + 0.25 * noise();
-                let base: [f32; 3] = if y < 0.12 {
+                let (fx, fy) = (x - 0.75, y - 0.3);
+                let base: [f32; 3] = if flower && fx * fx + fy * fy * 2.25 < 0.01 {
+                    [0.9, 0.03, 0.05]
+                } else if flower && y < 0.12 {
+                    [0.12, 0.22, 0.5]
+                } else if y < 0.12 {
                     // Every hue, at full saturation.
                     let h = x * 6.;
                     let c = |k: f32| (((h + k) % 6. - 3.).abs() - 1.).clamp(0., 1.);
@@ -366,6 +427,7 @@ mod tests {
         for (name, width, view, photo) in [
             ("vectorscope", 330., shown, true),
             ("vectorscope-pointer", 330., shown, true),
+            ("vectorscope-clipping", 330., shown, true),
             (
                 "vectorscope-zoomed",
                 300.,
@@ -396,7 +458,7 @@ mod tests {
                     if !photo {
                         return;
                     }
-                    let image = scene();
+                    let image = scene(name == "vectorscope-clipping");
                     e.document.metadata = Some(image.metadata.clone());
                     e.document.set_image(image.clone());
                     let recipe = e.effective_recipe();
@@ -460,7 +522,7 @@ mod tests {
                     e.module = crate::app::Module::Develop;
                     e.view.vectorscope.shown = true;
                     e.document.opened_at("/photos/Portrait.ARW".into());
-                    let image = scene();
+                    let image = scene(false);
                     e.document.metadata = Some(image.metadata.clone());
                     e.document.set_image(image.clone());
                     let recipe = e.effective_recipe();
