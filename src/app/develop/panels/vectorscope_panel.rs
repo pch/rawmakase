@@ -1,6 +1,8 @@
 //! The vectorscope's card under the histogram: the whole photo's chroma as a
-//! glowing trace, each part in its own hue, on a graticule of the Rec. 709 color
-//! bar targets at 75% and 100%, with the skin tone line. Its menu shows the line,
+//! glowing trace, each part in its own hue, on a quiet graticule: a short tick of
+//! each primary's and secondary's color on the rim keys its direction, and the
+//! skin tone line. It has no color bar boxes: a photo is never a test signal,
+//! and sRGB output can't break broadcast limits, so they would only be clutter. Its menu shows the line,
 //! zooms to twice the scale or hides the card.
 use crate::app::Editor;
 use crate::app::ui::design::{Tone, radius, text};
@@ -13,19 +15,24 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 /// NTSC I axis, which broadcast and grading scopes keep on Rec. 709 scopes: skin of
 /// every complexion falls near it, differing in saturation more than in hue.
 pub(in crate::app) const SKIN_TONE_DEGREES: f32 = 123.;
-/// The longest side the scope takes, so it doesn't push the panels far down in
-/// a wide panel.
-const MAX_SIDE: f32 = 236.;
-/// The color bar targets in the order a scope labels them, clockwise from red's
-/// eleven o'clock: their encoded sRGB at 100% and their labels.
-const TARGETS: [([f32; 3], &str); 6] = [
-    ([1., 0., 0.], "R"),
-    ([1., 0., 1.], "Mg"),
-    ([0., 0., 1.], "B"),
-    ([0., 1., 1.], "Cy"),
-    ([0., 1., 0.], "G"),
-    ([1., 1., 0.], "Yl"),
+/// The longest side the scope takes: under twice the histogram's height, so the
+/// histogram stays the main instrument and the panels below stay in reach.
+const MAX_SIDE: f32 = 180.;
+/// The primaries and secondaries clockwise from red's eleven o'clock, by their
+/// encoded sRGB: red, magenta, blue, cyan, green and yellow.
+const TARGETS: [[f32; 3]; 6] = [
+    [1., 0., 0.],
+    [1., 0., 1.],
+    [0., 0., 1.],
+    [0., 1., 1.],
+    [0., 1., 0.],
+    [1., 1., 0.],
 ];
+/// How far a target's color key reaches out from the rim, in points.
+const KEY_LENGTH: f32 = 4.;
+/// How much of a target's own color its key keeps, the rest a mid gray: enough
+/// to name the direction, quiet beside the trace.
+const KEY_SATURATION: f32 = 0.55;
 /// The skin tone line's color: a warm, light tone that reads on the trace.
 const SKIN_LINE: Color32 = Color32::from_rgba_premultiplied(150, 114, 90, 160);
 /// The share of the scope's side Cb and Cr from -0.5 to 0.5 take, leaving a
@@ -36,10 +43,6 @@ const INSET: f32 = 0.94;
 /// fills: Cb ±0.5 across nearly all of it ([`INSET`]), or ±0.25 `zoomed`.
 fn scale(plot: Rect, zoomed: bool) -> f32 {
     plot.width() * INSET * if zoomed { 2. } else { 1. }
-}
-/// Where the scope's chroma `[Cb, Cr]` falls in `plot`, Cr up.
-fn at(plot: Rect, zoomed: bool, [cb, cr]: [f32; 2]) -> Pos2 {
-    plot.center() + Vec2::new(cb, -cr) * scale(plot, zoomed)
 }
 
 /// The trace of `scope` as an image the size of its grid, or of its middle half
@@ -98,17 +101,27 @@ fn hue_color([cb, cr]: [f32; 2]) -> [f32; 3] {
     if radius < 1e-6 {
         return neutral;
     }
-    // Rec. 709's inverse at Y′ 0.6, with the chroma pushed to a vivid 0.3.
-    let (cb, cr) = (cb / radius * 0.3, cr / radius * 0.3);
-    let y = 0.6;
-    let r = y + 1.5748 * cr;
-    let b = y + 1.8556 * cb;
-    let g = (y - 0.2126 * r - 0.0722 * b) / 0.7152;
-    let hue = [r, g, b].map(|v| v.clamp(0., 1.));
+    let hue = vivid(cr.atan2(cb));
     let t = (radius / 0.12).min(1.) * 0.85;
     [0, 1, 2].map(|c| neutral[c] + (hue[c] - neutral[c]) * t)
 }
-
+/// The pure hue in the direction `angle` (radians counterclockwise from +Cb), as
+/// encoded sRGB: Rec. 709's inverse of a chroma in that direction, stretched so
+/// its channels span 0 to 1, so blue is `[0, 0, 1]` rather than a pastel.
+fn vivid(angle: f32) -> [f32; 3] {
+    let (cb, cr) = (0.1 * angle.cos(), 0.1 * angle.sin());
+    let y = 0.5;
+    let r = y + 1.5748 * cr;
+    let b = y + 1.8556 * cb;
+    let g = (y - 0.2126 * r - 0.0722 * b) / 0.7152;
+    let (lo, hi) = (r.min(g).min(b), r.max(g).max(b));
+    [r, g, b].map(|v| (v - lo) / (hi - lo).max(1e-6))
+}
+/// `rgb` (encoded, 0–1) as a color `alpha` opaque.
+fn color(rgb: [f32; 3], alpha: f32) -> Color32 {
+    let [r, g, b] = rgb.map(|v| (v * 255. + 0.5) as u8);
+    Color32::from_rgba_unmultiplied(r, g, b, (alpha * 255. + 0.5) as u8)
+}
 impl Editor {
     /// The vectorscope's card: the trace of the shown edit's whole photo on its
     /// graticule, square, as wide as the panel allows. A right-click opens its menu.
@@ -122,8 +135,8 @@ impl Editor {
             .interact(plot, ui.id().with("vectorscope"), Sense::click())
             .on_hover_text(
                 "Vectorscope of the whole photo: hue around the circle, saturation out \
-                 from the centre, in Rec. 709. Boxes mark the color bars at 75%, dots at \
-                 100%; the line marks skin tones.",
+                 from the centre, in Rec. 709. Ticks of color on the rim key each \
+                 direction; the line marks skin tones.",
             );
         let view = self.view.vectorscope;
         let painter = ui.painter_at(plot);
@@ -131,18 +144,30 @@ impl Editor {
         let centre = plot.center();
         let scale = scale(plot, view.zoomed);
         let grid = Stroke::new(1., palette.tone(Tone::CARD));
-        let rim = Stroke::new(1., palette.tone(Tone::OUTLINE));
-        // The axes, the ring at half the scale's reach and the rim at its full
-        // reach, ticked every 10°.
+        // The axes and the ring at half the scale's reach, inside the rim at its
+        // full reach; zoomed, the rim takes the half ring's place, the outermost
+        // in view.
         let reach = 0.5 * scale;
-        painter.line_segment([centre - Vec2::X * reach, centre + Vec2::X * reach], grid);
-        painter.line_segment([centre - Vec2::Y * reach, centre + Vec2::Y * reach], grid);
-        painter.circle_stroke(centre, 0.25 * scale, grid);
-        painter.circle_stroke(centre, reach, rim);
-        for degrees in (0..360).step_by(10) {
-            let ray = Vec2::angled(-(degrees as f32).to_radians());
-            let tick = if degrees % 30 == 0 { 5. } else { 3. };
-            painter.line_segment([centre + ray * reach, centre + ray * (reach - tick)], rim);
+        let rim = if view.zoomed { 0.25 * scale } else { reach };
+        painter.line_segment([centre - Vec2::X * rim, centre + Vec2::X * rim], grid);
+        painter.line_segment([centre - Vec2::Y * rim, centre + Vec2::Y * rim], grid);
+        if !view.zoomed {
+            painter.circle_stroke(centre, 0.25 * scale, grid);
+        }
+        painter.circle_stroke(centre, rim, Stroke::new(1., palette.tone(Tone::OUTLINE)));
+        // Each target's direction keyed by a short tick of its muted color just
+        // outside the rim, in place of a label.
+        for rgb in TARGETS {
+            let [cb, cr] = chroma(rgb);
+            let ray = Vec2::new(cb, -cr).normalized();
+            let muted = rgb.map(|v| 0.5 + (v - 0.5) * KEY_SATURATION);
+            painter.line_segment(
+                [
+                    centre + ray * (rim + 1.),
+                    centre + ray * (rim + 1. + KEY_LENGTH),
+                ],
+                Stroke::new(2., color(muted, 1.)),
+            );
         }
 
         let due = self.vectorscope_due();
@@ -160,33 +185,9 @@ impl Editor {
 
         if view.skin_line {
             let angle = SKIN_TONE_DEGREES.to_radians();
-            let end = at(plot, view.zoomed, [0.5 * angle.cos(), 0.5 * angle.sin()]);
+            // To the rim, which zoomed is at half the reach.
+            let end = centre + Vec2::new(angle.cos(), -angle.sin()) * rim;
             painter.line_segment([centre, end], Stroke::new(1., SKIN_LINE));
-        }
-        let target = Stroke::new(1., palette.tone(Tone::MUTED));
-        let label = palette.tone(Tone::MUTED);
-        for (rgb, name) in TARGETS {
-            let full = chroma(rgb);
-            let bars = chroma(rgb.map(|v| v * 0.75));
-            let box_at = at(plot, view.zoomed, bars);
-            painter.rect_stroke(
-                Rect::from_center_size(box_at, Vec2::splat(7.)),
-                0.,
-                target,
-                egui::StrokeKind::Middle,
-            );
-            let dot = at(plot, view.zoomed, full);
-            painter.circle_filled(dot, 1.5, label);
-            // The label beside the 75% box, away from the centre: the 100%
-            // targets of green and magenta lie too near the scope's edge.
-            let out = (box_at - centre).normalized();
-            painter.text(
-                box_at + out * 12.,
-                egui::Align2::CENTER_CENTER,
-                name,
-                egui::FontId::proportional(text::MICRO),
-                label,
-            );
         }
         if view.zoomed {
             painter.text(
@@ -226,24 +227,26 @@ impl Editor {
 mod tests {
     use super::*;
 
-    /// The color bar targets land where a Rec. 709 scope draws them: 100% red at
-    /// 103°, within the ring of full saturation's reach, 75% three quarters out.
+    /// The rim and the trace share a scale: the trace image spans Cb ±0.5, the
+    /// rim's reach, and zoomed its middle half spans the same width, at twice
+    /// the scale. The keys and the trace agree on each direction's color, and
+    /// the skin tone line runs between red and yellow, nearer red.
     #[test]
-    fn targets_sit_at_their_rec709_angles() {
+    fn the_graticule_agrees_with_the_trace() {
         let plot = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.));
-        let red = at(plot, false, chroma([1., 0., 0.])) - plot.center();
-        let degrees = (-red.y).atan2(red.x).to_degrees();
-        assert!((degrees - 102.9).abs() < 0.1, "{degrees}");
-        let bars = at(plot, false, chroma([0.75, 0., 0.])) - plot.center();
-        assert!((bars.length() / red.length() - 0.75).abs() < 1e-4);
-        // Twice the scale: twice as far out.
-        let zoomed = at(plot, true, chroma([0.75, 0., 0.])) - plot.center();
-        assert!((zoomed.length() / bars.length() - 2.).abs() < 1e-4);
-        // Every target stays in the scope at its usual scale.
-        for (rgb, name) in TARGETS {
-            assert!(plot.contains(at(plot, false, chroma(rgb))), "{name}");
+        let shown = plot.width() * INSET;
+        assert!((0.5 * scale(plot, false) - shown / 2.).abs() < 1e-4);
+        assert!((0.25 * scale(plot, true) - shown / 2.).abs() < 1e-4);
+        // The trace's hue in a target's direction is that target's color.
+        for rgb in TARGETS {
+            let [cb, cr] = chroma(rgb);
+            let hue = vivid(cr.atan2(cb));
+            for c in 0..3 {
+                assert_eq!(hue[c] > 0.5, rgb[c] > 0.5, "{rgb:?}: {hue:?}");
+            }
         }
-        // The skin tone line runs between red and yellow, nearer red.
+        let red = chroma([1., 0., 0.]);
+        let degrees = red[1].atan2(red[0]).to_degrees();
         let yellow = chroma([1., 1., 0.]);
         let yellow = yellow[1].atan2(yellow[0]).to_degrees();
         assert!(degrees < SKIN_TONE_DEGREES && SKIN_TONE_DEGREES < yellow);
@@ -414,5 +417,67 @@ mod tests {
                 },
             );
         }
+    }
+
+    /// Develop's whole window with the vectorscope shown under the histogram, to
+    /// judge its weight beside the photo and panels, for `RAWMAKASE_UI_SHOTS`
+    /// ([`crate::app::ui::shots`]). It drives its own harness, as the whole window
+    /// draws from a `Ui`.
+    #[test]
+    fn shots_of_develop_with_the_vectorscope() {
+        let Some(dir) = std::env::var_os("RAWMAKASE_UI_SHOTS").map(std::path::PathBuf::from) else {
+            return;
+        };
+        std::fs::create_dir_all(&dir).expect("the shots folder");
+        let mut editor: Option<Editor> = None;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1440., 900.))
+            .with_pixels_per_point(2.)
+            .wgpu()
+            .build_ui(move |ui| {
+                let e = editor.get_or_insert_with(|| {
+                    crate::app::install_fonts(ui.ctx(), &fastframe_text::detect());
+                    crate::app::ui::icons::install(ui.ctx());
+                    let session = crate::app::preferences::session::Session::default();
+                    let mut e = Editor::with_context(ui.ctx(), None, session, None);
+                    e.module = crate::app::Module::Develop;
+                    e.view.vectorscope.shown = true;
+                    e.document.opened_at("/photos/Portrait.ARW".into());
+                    let image = scene();
+                    e.document.metadata = Some(image.metadata.clone());
+                    e.document.set_image(image.clone());
+                    let recipe = e.effective_recipe();
+                    let recipe = recipe.checked().unwrap();
+                    let out = crate::develop::render(
+                        &image,
+                        &recipe,
+                        512,
+                        rawmakase_cancel::Cancel::NEVER,
+                    )
+                    .unwrap();
+                    e.preview.histogram = out.histogram();
+                    let photo = egui::ColorImage::from_rgb(
+                        [out.width as usize, out.height as usize],
+                        &out.rgb8(),
+                    );
+                    e.preview.texture = Some(
+                        ui.ctx()
+                            .load_texture("photo", photo, egui::TextureOptions::LINEAR)
+                            .into(),
+                    );
+                    let start = std::time::Instant::now();
+                    while e.vectorscope.shown(e.vectorscope_due()).is_none() {
+                        assert!(start.elapsed().as_secs() < 20, "no vectorscope");
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    e
+                });
+                e.draw(ui);
+            });
+        harness.run_steps(6);
+        let image = harness.render().expect("wgpu could not draw the shot");
+        image
+            .save(dir.join("develop-with-vectorscope.png"))
+            .expect("the shot");
     }
 }
