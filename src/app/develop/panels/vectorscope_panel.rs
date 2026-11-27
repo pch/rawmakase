@@ -65,6 +65,9 @@ pub(in crate::app) fn trace_image(
 ) -> egui::ColorImage {
     let n = VECTORSCOPE_CELLS;
     let (from, size) = if zoomed { (n / 4, n / 2) } else { (0, n) };
+    if look == Look::Reference {
+        return footprint_image(scope, from, size);
+    }
     let cells = scope.cells();
     let full = busiest(cells);
     let ln_scale = (1. + TRACE_GAIN).ln();
@@ -77,11 +80,7 @@ pub(in crate::app) fn trace_image(
                 continue;
             }
             let light = ((1. + TRACE_GAIN * d / full).ln() / ln_scale).min(1.);
-            let (rgb, light) = match look {
-                Look::Live => ([LIVE_GRAY; 3], light),
-                Look::Reference => (REFERENCE_TINT, light * REFERENCE_LIGHT),
-            };
-            let [r, g, b] = rgb.map(|v| v * light);
+            let [r, g, b] = [LIVE_GRAY; 3].map(|v| v * light);
             pixels.push(Color32::from_rgba_premultiplied(
                 (r * 255. + 0.5) as u8,
                 (g * 255. + 0.5) as u8,
@@ -92,9 +91,10 @@ pub(in crate::app) fn trace_image(
     }
     egui::ColorImage::new([size, size], pixels)
 }
-/// How a trace is drawn: the edit's in monochrome, as most scopes draw it,
-/// leaving color to mean something; the Reference View photo's in one light
-/// blue tint under it, so the two read apart wherever they lie.
+/// How a trace is drawn: the edit's as monochrome points, as most scopes draw
+/// it, leaving color to mean something; the Reference View photo's as a solid
+/// blue footprint under it ([`footprint_image`]), so the two read apart
+/// wherever they lie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum Look {
     Live,
@@ -102,9 +102,63 @@ pub(in crate::app) enum Look {
 }
 /// The live trace's gray.
 const LIVE_GRAY: f32 = 0.9;
-/// The reference's tint, and how much of the edit's light it takes at most.
-const REFERENCE_TINT: [f32; 3] = [0.45, 0.68, 0.95];
-const REFERENCE_LIGHT: f32 = 0.8;
+/// The reference's color: the histogram's blue, so it reads as solidly.
+const REFERENCE_BLUE: [f32; 3] = [0.22, 0.41, 0.86];
+/// How opaque the reference's footprint is inside, where it is solid.
+const REFERENCE_OPACITY: f32 = 0.7;
+/// Where the footprint's soft edge runs, in the trace's light (0–1) of the
+/// blurred grid: clear below the first, solid from the second.
+const FOOTPRINT_EDGE: (f32, f32) = (0.12, 0.3);
+
+/// The reference's footprint: the area its colors cover, a solid fill of
+/// [`REFERENCE_BLUE`] with a soft edge, not a trace of points, so the edit's
+/// white points read over it as plainly as the histogram's solid channels. The
+/// grid is blurred first, so the area follows the cloud, not each speck; the
+/// image covers `size` cells from `from` across and down.
+fn footprint_image(scope: &Vectorscope, from: usize, size: usize) -> egui::ColorImage {
+    let n = VECTORSCOPE_CELLS;
+    let blurred = box_blur(&box_blur(scope.cells(), n), n);
+    let full = busiest(&blurred);
+    let ln_scale = (1. + TRACE_GAIN).ln();
+    let (lo, hi) = FOOTPRINT_EDGE;
+    let [r, g, b] = REFERENCE_BLUE;
+    let mut pixels = Vec::with_capacity(size * size);
+    for row in from..from + size {
+        for col in from..from + size {
+            let d = blurred[row * n + col];
+            let light = if d > 0. && full > 0. {
+                ((1. + TRACE_GAIN * d / full).ln() / ln_scale).min(1.)
+            } else {
+                0.
+            };
+            let t = ((light - lo) / (hi - lo)).clamp(0., 1.);
+            let a = t * t * (3. - 2. * t) * REFERENCE_OPACITY;
+            pixels.push(Color32::from_rgba_premultiplied(
+                (r * a * 255. + 0.5) as u8,
+                (g * a * 255. + 0.5) as u8,
+                (b * a * 255. + 0.5) as u8,
+                (a * 255. + 0.5) as u8,
+            ));
+        }
+    }
+    egui::ColorImage::new([size, size], pixels)
+}
+/// `cells`, an `n`-square grid, averaged over 3 × 3 cells.
+fn box_blur(cells: &[f32], n: usize) -> Vec<f32> {
+    let mut out = vec![0.; n * n];
+    for row in 0..n {
+        for col in 0..n {
+            let mut sum = 0.;
+            for r in row.saturating_sub(1)..=(row + 1).min(n - 1) {
+                for c in col.saturating_sub(1)..=(col + 1).min(n - 1) {
+                    sum += cells[r * n + c];
+                }
+            }
+            out[row * n + col] = sum / 9.;
+        }
+    }
+    out
+}
 
 /// How much the logarithmic scale lifts sparse cells: a cell with a
 /// hundredth of the busiest cells' pixels shows at about a quarter of their
@@ -162,7 +216,7 @@ impl Editor {
                  from the centre, in Rec. 709. Ticks of color on the rim key each \
                  direction; the rim lights where colors clip; the line marks skin tones, and \
                  a ring the pixel under the pointer. In Reference View, the reference \
-                 photo shows in blue beneath.",
+                 photo's colors show as a blue area beneath.",
             );
         let view = self.view.vectorscope;
         let painter = ui.painter_at(plot);
@@ -321,21 +375,27 @@ mod tests {
         assert!(degrees < SKIN_TONE_DEGREES && SKIN_TONE_DEGREES < yellow);
     }
 
-    /// The reference lights the same cells as the edit's trace would, in its own
-    /// blue tint and a little dimmer, while the edit's is a neutral gray, so the
-    /// two read apart by color alone.
+    /// The edit's trace is neutral points; the reference is a solid blue area
+    /// over where its colors lie, a little wider than the points (blurred), and
+    /// clear far from them.
     #[test]
-    fn the_reference_is_tinted_apart_from_the_monochrome_trace() {
+    fn the_reference_is_a_solid_blue_footprint() {
         let scope = Vectorscope::of(&[[0.9, 0.2, 0.2]; 100]);
         let live = trace_image(&scope, false, Look::Live);
         let reference = trace_image(&scope, false, Look::Reference);
-        for (l, t) in live.pixels.iter().zip(&reference.pixels) {
-            assert_eq!(l.a() == 0, t.a() == 0);
-            if l.a() > 0 {
-                assert!(l.r() == l.g() && l.g() == l.b(), "{l:?}");
-                assert!(t.a() < l.a() && t.b() > t.r() + 20, "{t:?}");
-            }
-        }
+        let n = VECTORSCOPE_CELLS;
+        let (x, y) = Vectorscope::position(chroma([0.9, 0.2, 0.2]));
+        let at = |img: &egui::ColorImage, dx: i32, dy: i32| {
+            img.pixels[(y as i32 + dy) as usize * n + (x as i32 + dx) as usize]
+        };
+        let (l, t) = (at(&live, 0, 0), at(&reference, 0, 0));
+        assert!(l.r() == l.g() && l.g() == l.b() && l.a() > 200, "{l:?}");
+        let solid = (REFERENCE_OPACITY * 255.) as u8;
+        assert!(t.a() >= solid - 2 && t.b() > t.r() + 40, "{t:?}");
+        // Beside the points, still covered; far off, clear.
+        assert_eq!(at(&live, 2, 0).a(), 0);
+        assert!(at(&reference, 2, 0).a() > 0);
+        assert_eq!(at(&reference, 20, 0), Color32::TRANSPARENT);
     }
 
     /// The rim stays dark below a twentieth of a percent of the photo clipping in
