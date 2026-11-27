@@ -27,6 +27,9 @@ pub(in crate::app) struct Readout {
     pub(in crate::app) hovering: bool,
     /// The values under the pointer, once the pixels are there.
     pub(in crate::app) values: Option<Values>,
+    /// The SDR rendition's pixel under the pointer (encoded sRGB, 0–1), which the
+    /// vectorscope marks.
+    pub(in crate::app) shown: Option<[f32; 3]>,
 }
 /// What the readout read.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -213,15 +216,14 @@ impl Editor {
     ) {
         let hover = hover.filter(|p| rect.contains(*p));
         self.view.readout.hovering = hover.is_some();
+        let shown = hover.and_then(|pos| self.shown_pixel(pos, rect, region));
         let values = hover.and_then(|pos| {
-            self.master_pixel(pos, rect).or_else(|| {
-                self.shown_pixel(pos, rect, region)
-                    .map(melissa_percent)
-                    .map(Values::Sdr)
-            })
+            self.master_pixel(pos, rect)
+                .or_else(|| shown.map(melissa_percent).map(Values::Sdr))
         });
-        if values != self.view.readout.values {
+        if values != self.view.readout.values || shown != self.view.readout.shown {
             self.view.readout.values = values;
+            self.view.readout.shown = shown;
             // The histogram is drawn before the photo: show the new values now.
             self.context.request_repaint();
         }
@@ -258,6 +260,7 @@ mod tests {
                 headroom,
                 peak: 16.,
             }),
+            shown: None,
         };
         let r = readout([0.18, 2.5, 15.99], 4.);
         assert_eq!(r.text().as_deref(), Some("R 46.1%   G +1.3   B +4.0"));
