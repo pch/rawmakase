@@ -67,6 +67,8 @@ pub(crate) struct Editor {
     hdr_histogram: crate::app::develop::hdr_histogram::HdrHistograms,
     /// The Tone Curve panel's histogram of what the curves take in, and its worker.
     curve_histogram: crate::app::develop::curve_histogram::CurveHistograms,
+    /// Develop's vectorscope, and its worker.
+    vectorscope: crate::app::develop::vectorscope::Vectorscopes,
     /// The Presets panel's tiles in Grid view, and their worker.
     preset_thumbnails: crate::app::presets::thumbnails::Thumbnails,
     /// The window's wgpu state this frame, for the HDR preview's texture.
@@ -486,6 +488,9 @@ impl Editor {
                 crop_guides: crate::app::develop::tools::crop_tool::CropGuides::from_session(
                     &session.crop_guides,
                 ),
+                vectorscope: crate::app::develop::vectorscope::VectorscopeView::from_session(
+                    &session.vectorscope,
+                ),
                 chosen_aspect: crate::app::develop::panels::inspector::aspect_from_key(
                     &session.crop_aspect,
                 ),
@@ -519,6 +524,7 @@ impl Editor {
             curve_histogram: crate::app::develop::curve_histogram::CurveHistograms::new(
                 ctx.clone(),
             ),
+            vectorscope: crate::app::develop::vectorscope::Vectorscopes::new(ctx.clone()),
             preset_thumbnails: crate::app::presets::thumbnails::Thumbnails::new(ctx.clone()),
             render_state: None,
             headroom: Default::default(),
@@ -685,6 +691,7 @@ impl Editor {
                 backdrop: self.view.backdrop.key().map(str::to_owned),
                 minimap_corner: Some(self.view.minimap.corner.key().into()),
                 crop_guides: self.view.crop_guides.to_session(),
+                vectorscope: self.view.vectorscope.to_session(),
                 crop_aspect: crate::app::develop::panels::inspector::aspect_key(
                     self.view.chosen_aspect,
                 )
@@ -837,6 +844,8 @@ impl eframe::App for Editor {
         self.hdr_preview.sweep(self.render_state.as_ref());
         // The Tone Curve's histogram, when no panel showed it.
         self.curve_histogram.sweep();
+        // The vectorscope, when its card didn't show.
+        self.vectorscope.sweep();
         // The Presets panel's tiles, when no grid showed them.
         self.preset_thumbnails.sweep();
         self.follow_hdr_display();

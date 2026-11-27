@@ -31,5 +31,6 @@ pub(in crate::app) mod toolbar;
 pub(in crate::app) mod tools;
 pub(in crate::app) mod treatment;
 pub(in crate::app) mod upright;
+pub(in crate::app) mod vectorscope;
 pub(in crate::app) mod viewport;
 pub(in crate::app) mod workflow;

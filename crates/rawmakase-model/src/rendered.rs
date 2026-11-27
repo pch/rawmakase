@@ -127,6 +127,90 @@ impl Rendered {
     }
 }
 
+/// How many cells a [`Vectorscope`] has across each axis.
+pub const VECTORSCOPE_CELLS: usize = 256;
+
+/// Rec. 709 luma weights of encoded R′G′B′, as a video vectorscope reads them.
+const REC709_LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
+
+/// The chroma of an encoded sRGB color (0–1 per channel; beyond is clamped, NaN is
+/// 0), as a Rec. 709 vectorscope plots it: `[Cb, Cr]`, each from -0.5 to 0.5.
+/// sRGB has Rec. 709's primaries and white, and video scopes read the encoded
+/// signal, so a color sits where a broadcast scope puts it: pure red at
+/// 103°, yellow at 175°, blue at 355°, and every neutral at the centre.
+pub fn chroma(rgb: [f32; 3]) -> [f32; 2] {
+    let [r, g, b] = rgb.map(|v| if v.is_nan() { 0. } else { v.clamp(0., 1.) });
+    let y = REC709_LUMA[0] * r + REC709_LUMA[1] * g + REC709_LUMA[2] * b;
+    // The divisors scale B′−Y′ and R′−Y′ to ±0.5: 2(1 − Kb) and 2(1 − Kr).
+    [
+        (b - y) / (2. * (1. - REC709_LUMA[2])),
+        (r - y) / (2. * (1. - REC709_LUMA[0])),
+    ]
+}
+
+/// The rendered output's colors by chroma alone, as a Rec. 709 vectorscope shows
+/// them: a [`VECTORSCOPE_CELLS`]-square grid over Cb (left to right, -0.5 to 0.5)
+/// and Cr (top to bottom, 0.5 to -0.5), each pixel's [`chroma`] shared between
+/// the four cells around it by how near it is to each, so the counts don't jump
+/// with the grid. The sum of the cells is the number of pixels.
+#[derive(Clone, PartialEq)]
+pub struct Vectorscope {
+    cells: Box<[f32]>,
+    pixels: u32,
+}
+impl std::fmt::Debug for Vectorscope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Vectorscope")
+            .field("pixels", &self.pixels)
+            .finish_non_exhaustive()
+    }
+}
+impl Vectorscope {
+    /// The vectorscope of `pixels`, encoded sRGB.
+    pub fn of(pixels: &[[f32; 3]]) -> Self {
+        let n = VECTORSCOPE_CELLS;
+        let mut cells = vec![0f32; n * n].into_boxed_slice();
+        let last = (n - 1) as f32;
+        for p in pixels {
+            let (col, row) = Self::position(chroma(*p));
+            // The four cells around it, by their centres; at the edge, its share
+            // beyond stays in the edge's cell.
+            let (x, y) = ((col - 0.5).clamp(0., last), (row - 0.5).clamp(0., last));
+            let (x0, y0) = (x.floor(), y.floor());
+            let (fx, fy) = (x - x0, y - y0);
+            let (x0, y0) = (x0 as usize, y0 as usize);
+            let (x1, y1) = ((x0 + 1).min(n - 1), (y0 + 1).min(n - 1));
+            cells[y0 * n + x0] += (1. - fx) * (1. - fy);
+            cells[y0 * n + x1] += fx * (1. - fy);
+            cells[y1 * n + x0] += (1. - fx) * fy;
+            cells[y1 * n + x1] += fx * fy;
+        }
+        Self {
+            cells,
+            pixels: pixels.len().min(u32::MAX as usize) as u32,
+        }
+    }
+    /// Where `[Cb, Cr]` falls on the grid, in cells from its top left corner.
+    pub fn position([cb, cr]: [f32; 2]) -> (f32, f32) {
+        let n = VECTORSCOPE_CELLS as f32;
+        ((cb + 0.5) * n, (0.5 - cr) * n)
+    }
+    /// The cells, row by row from the top, each its share of pixels.
+    pub fn cells(&self) -> &[f32] {
+        &self.cells
+    }
+    /// The number of pixels counted.
+    pub fn pixels(&self) -> u32 {
+        self.pixels
+    }
+}
+impl Rendered {
+    /// The vectorscope of these pixels ([`Vectorscope::of`]).
+    pub fn vectorscope(&self) -> Vectorscope {
+        Vectorscope::of(&self.pixels)
+    }
+}
+
 /// An HDR master: linear ProPhoto RGB (D50), 1 = graphics white, nothing clipped
 /// above white and no channel above [`HdrImage::peak`]. Conversion to absolute
 /// luminance (nits) and to a transfer function belongs to the output that writes it.
@@ -325,5 +409,61 @@ mod tests {
         assert_eq!(bright.total(), 2);
         assert_eq!(bright.above(7.9), [1; 3]);
         assert_eq!(bright.sdr.map(|c| c[0]), [1; 3]);
+    }
+
+    /// Neutrals sit at the centre, the primaries and secondaries where a Rec. 709
+    /// vectorscope puts them, each pixel's weight spread over the cells around it.
+    #[test]
+    fn a_vectorscope_plots_rec709_chroma() {
+        let angle = |rgb: [f32; 3]| {
+            let [cb, cr] = chroma(rgb);
+            cr.atan2(cb).to_degrees().rem_euclid(360.)
+        };
+        for gray in [0., 0.18, 0.5, 1.] {
+            let [cb, cr] = chroma([gray; 3]);
+            assert!(cb.abs() < 1e-6 && cr.abs() < 1e-6, "{gray}");
+        }
+        for (rgb, degrees) in [
+            ([1., 0., 0.], 102.9),
+            ([1., 1., 0.], 174.8),
+            ([0., 1., 0.], 229.7),
+            ([0., 1., 1.], 282.9),
+            ([0., 0., 1.], 354.8),
+            ([1., 0., 1.], 49.7),
+        ] {
+            assert!(
+                (angle(rgb) - degrees).abs() < 0.1,
+                "{rgb:?}: {}",
+                angle(rgb)
+            );
+        }
+        // Full blue and red reach the edges of the scale.
+        assert!((chroma([0., 0., 1.])[0] - 0.5).abs() < 1e-6);
+        assert!((chroma([1., 0., 0.])[1] - 0.5).abs() < 1e-6);
+        // Beyond the range clamps; NaN reads as black.
+        assert_eq!(chroma([1.4, -0.2, 0.]), chroma([1., 0., 0.]));
+        assert_eq!(chroma([f32::NAN, 0., 0.]), [0., 0.]);
+
+        let scope = rendered(&[[0.5; 3], [0.5; 3], [1., 0., 0.], [0., 0., 1.]]).vectorscope();
+        assert_eq!(scope.pixels(), 4);
+        let sum: f32 = scope.cells().iter().sum();
+        assert!((sum - 4.).abs() < 1e-4, "{sum}");
+        // The neutrals' weight sits on the four cells around the centre.
+        let n = VECTORSCOPE_CELLS;
+        let centre: f32 = [
+            (n / 2 - 1, n / 2 - 1),
+            (n / 2 - 1, n / 2),
+            (n / 2, n / 2 - 1),
+            (n / 2, n / 2),
+        ]
+        .iter()
+        .map(|(r, c)| scope.cells()[r * n + c])
+        .sum();
+        assert!((centre - 2.).abs() < 1e-4, "{centre}");
+        // Blue lands at the right edge, a little below the middle.
+        let (col, row) = Vectorscope::position(chroma([0., 0., 1.]));
+        assert!(col >= n as f32 - 1e-3 && row > n as f32 / 2.);
+        let right: f32 = (0..n).map(|r| scope.cells()[r * n + n - 1]).sum();
+        assert!((right - 1.).abs() < 1e-4, "{right}");
     }
 }

@@ -275,6 +275,14 @@ pub(crate) struct Session {
     /// The Crop tool's guide overlay.
     #[serde(default, deserialize_with = "lenient")]
     pub crop_guides: CropGuideLayout,
+    /// Develop's vectorscope under the histogram; not written while it is hidden
+    /// with its other choices at their defaults.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "VectorscopeLayout::is_default"
+    )]
+    pub vectorscope: VectorscopeLayout,
     /// The Crop tool's aspect last chosen from its menu, by stable name ("original",
     /// "free", "1x1", "4x5", …); an uncropped photo opens with it. A name this
     /// version does not know reads as Original.
@@ -531,6 +539,21 @@ pub(crate) struct CropGuideLayout {
     pub orientation: u32,
     /// "always", "auto" or "never".
     pub show: String,
+}
+
+/// Develop's vectorscope: whether it shows, without the skin tone line, and at
+/// twice the scale. Each is false by default, so a missing field reads as it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct VectorscopeLayout {
+    pub shown: bool,
+    pub no_skin_line: bool,
+    pub zoomed: bool,
+}
+impl VectorscopeLayout {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// The session as the editor keeps it while it runs: the preferences it holds, the

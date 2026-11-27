@@ -524,6 +524,8 @@ pub(in crate::app) struct ViewState {
     pub(in crate::app) compare: crate::app::develop::before_after::Compare,
     /// The histogram's clipping warnings.
     pub(in crate::app) clipping: crate::app::develop::clipping::ClippingView,
+    /// The vectorscope under the histogram: whether it shows, and how.
+    pub(in crate::app) vectorscope: crate::app::develop::vectorscope::VectorscopeView,
     /// The RGB values under the pointer, shown under the histogram.
     pub(in crate::app) readout: crate::app::develop::readout::Readout,
     /// A drag in the histogram in progress.
@@ -630,6 +632,7 @@ impl Default for ViewState {
             viewport: Vec2::ZERO,
             compare: Default::default(),
             clipping: Default::default(),
+            vectorscope: Default::default(),
             readout: Default::default(),
             tone_drag: None,
             tool_slot: ToolSlot::default(),

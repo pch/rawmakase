@@ -223,6 +223,11 @@ impl Editor {
                                 self.toggle_camera_thumbnail();
                                 ui.close();
                             }
+                            let scope = self.view.vectorscope.shown;
+                            if menu_item(ui, "Show Vectorscope", "", true, scope) {
+                                self.toggle_vectorscope();
+                                ui.close();
+                            }
                             menu_separator(ui);
                             let new_preset = format!("{cmd}{shift}N");
                             if menu_item(ui, "New Develop Preset…", &new_preset, true, false) {

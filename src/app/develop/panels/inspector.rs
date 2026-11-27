@@ -190,6 +190,17 @@ impl Editor {
                 palette.tone(Tone::LABEL),
             );
         }
+        // Its menu shows or hides the vectorscope. Beneath the drag, which senses
+        // no clicks, so right-clicks reach it and drags stay the drag's.
+        let menu = ui.interact(rect, ui.id().with("histogram-menu"), Sense::click());
+        crate::app::ui::widgets::context_menu(&menu, |ui| {
+            crate::app::ui::widgets::menu_width(ui, 200.);
+            let shown = self.view.vectorscope.shown;
+            if crate::app::ui::widgets::menu_item(ui, "Show Vectorscope", "", true, shown) {
+                self.toggle_vectorscope();
+                ui.close();
+            }
+        });
         // After the bars, so the region shows over them; before the triangles,
         // so their clicks stay theirs.
         let triangles = ClipSide::BOTH.map(|side| ClipTriangle::new(rect, side));

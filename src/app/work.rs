@@ -24,6 +24,7 @@ pub(in crate::app) enum Kind {
     HdrPreview,
     HdrHistogram,
     CurveHistogram,
+    Vectorscope,
     PresetThumbnails,
     Export,
     Sending,
@@ -169,6 +170,16 @@ const WORK: &[Row] = &[
         slows_previews: false,
         pauses_checksums: false,
         stop: Some(|e, _| vec![e.curve_histogram.stop()]),
+    },
+    // Develop's vectorscope, on a worker of its own.
+    Row {
+        kind: Kind::Vectorscope,
+        running: None,
+        closing: None,
+        status: None,
+        slows_previews: false,
+        pauses_checksums: false,
+        stop: Some(|e, _| vec![e.vectorscope.stop()]),
     },
     // The Presets panel's tiles, on a worker of their own; they show as they land.
     Row {

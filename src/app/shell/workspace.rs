@@ -1820,6 +1820,9 @@ impl Editor {
             if self.keys(ctx).take(&b::CLIPPING).is_some() {
                 self.view.clipping.toggle_both();
             }
+            if self.keys(ctx).take(&b::VECTORSCOPE).is_some() {
+                self.toggle_vectorscope();
+            }
             if self.keys(ctx).take(&b::CAMERA_THUMBNAIL).is_some() {
                 self.toggle_camera_thumbnail();
             } else if self.keys(ctx).take(&b::BEFORE_ONLY).is_some() {
@@ -2128,6 +2131,35 @@ impl Editor {
             .rect;
         self.drop_area = Some(area);
     }
+    /// The Histogram, and under it the vectorscope when shown, above the panels
+    /// that scroll, so both stay in view while editing; neither has a header to
+    /// fold or pin it. Develop has no Navigator: the toolbar's zoom slider and the
+    /// minimap over the photo do its work. Each is in a card of its well's tone,
+    /// padded as the panels' contents are, at the panel headers' side margins.
+    pub(in crate::app) fn scope_cards(&mut self, ui: &mut egui::Ui, enabled: bool) {
+        let palette = theme::palette(ui.ctx());
+        let card = || {
+            egui::Frame::new()
+                .fill(palette.tone(Tone::WELL))
+                .corner_radius(design::radius::CARD)
+                // Its graph lines up with the sections' contents below.
+                .inner_margin(design::margin(design::inset::ADJUSTMENT_CONTENT, space::M))
+                .outer_margin(egui::Margin {
+                    left: 0,
+                    right: 0,
+                    top: space::S as i8,
+                    bottom: 0,
+                })
+        };
+        card().show(ui, |ui| {
+            ui.add_enabled_ui(enabled, |ui| self.histogram_ui(ui));
+        });
+        if self.view.vectorscope.shown {
+            card().show(ui, |ui| {
+                ui.add_enabled_ui(enabled, |ui| self.vectorscope_ui(ui));
+            });
+        }
+    }
     pub(in crate::app) fn develop_right_panel(&mut self, ui: &mut egui::Ui) {
         // Dark as the catalog's sidebar, around the lighter photo.
         let fill = theme::palette(ui.ctx()).tone(Tone::WINDOW);
@@ -2142,27 +2174,7 @@ impl Editor {
                     crate::app::ui::widgets::SectionGroup::DevelopRight,
                 );
                 let enabled = self.document.full().is_some() && !self.view.compare.before_only();
-                // The Histogram is always shown, above the panels that scroll;
-                // it has no header to fold or pin it. Develop has no Navigator:
-                // the toolbar's zoom slider and the minimap over the photo do
-                // its work.
-                // In a card of its well's tone, padded as the panels' contents
-                // are, at the panel headers' side margins.
-                let palette = theme::palette(ui.ctx());
-                egui::Frame::new()
-                    .fill(palette.tone(Tone::WELL))
-                    .corner_radius(design::radius::CARD)
-                    // Its graph lines up with the sections' contents below.
-                    .inner_margin(design::margin(design::inset::ADJUSTMENT_CONTENT, space::M))
-                    .outer_margin(egui::Margin {
-                        left: 0,
-                        right: 0,
-                        top: space::S as i8,
-                        bottom: 0,
-                    })
-                    .show(ui, |ui| {
-                        ui.add_enabled_ui(enabled, |ui| self.histogram_ui(ui));
-                    });
+                self.scope_cards(ui, enabled);
                 if crate::app::develop::panels::inspector::has_drawer(self.view.tool()) {
                     // The drawers' labels are short: their controls take the room.
                     let _labels = crate::app::ui::widgets::LabelColumn::enter(
