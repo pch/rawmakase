@@ -58,7 +58,11 @@ fn scale(plot: Rect, zoomed: bool) -> f32 {
 /// `zoomed`: each cell's light by how many pixels it holds, on a logarithmic
 /// scale up to its busiest cells', and its color the hue of its chroma, white
 /// near the centre. Premultiplied, so it adds light over the well behind it.
-pub(in crate::app) fn trace_image(scope: &Vectorscope, zoomed: bool) -> egui::ColorImage {
+pub(in crate::app) fn trace_image(
+    scope: &Vectorscope,
+    zoomed: bool,
+    look: Look,
+) -> egui::ColorImage {
     let n = VECTORSCOPE_CELLS;
     let (from, size) = if zoomed { (n / 4, n / 2) } else { (0, n) };
     let cells = scope.cells();
@@ -75,7 +79,11 @@ pub(in crate::app) fn trace_image(scope: &Vectorscope, zoomed: bool) -> egui::Co
             let light = ((1. + TRACE_GAIN * d / full).ln() / ln_scale).min(1.);
             let cb = (col as f32 + 0.5) / n as f32 - 0.5;
             let cr = 0.5 - (row as f32 + 0.5) / n as f32;
-            let [r, g, b] = hue_color([cb, cr]).map(|v| v * light);
+            let (rgb, light) = match look {
+                Look::Live => (hue_color([cb, cr]), light),
+                Look::Ghost => ([GHOST_GRAY; 3], light * GHOST_LIGHT),
+            };
+            let [r, g, b] = rgb.map(|v| v * light);
             pixels.push(Color32::from_rgba_premultiplied(
                 (r * 255. + 0.5) as u8,
                 (g * 255. + 0.5) as u8,
@@ -86,6 +94,18 @@ pub(in crate::app) fn trace_image(scope: &Vectorscope, zoomed: bool) -> egui::Co
     }
     egui::ColorImage::new([size, size], pixels)
 }
+/// How a trace is drawn: the edit's, in its hues, or the Reference View photo's
+/// ghost under it, a quiet gray, so the two read apart where they don't meet
+/// and the edit's colors show over it where they do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum Look {
+    Live,
+    Ghost,
+}
+/// The ghost's gray, and how much of the edit's light it takes at most.
+const GHOST_GRAY: f32 = 0.8;
+const GHOST_LIGHT: f32 = 0.45;
+
 /// How much the logarithmic scale lifts sparse cells: a cell with a
 /// hundredth of the busiest cells' pixels shows at about a quarter of their
 /// light, one with a thousandth at a twentieth.
@@ -153,7 +173,8 @@ impl Editor {
                 "Vectorscope of the whole photo: hue around the circle, saturation out \
                  from the centre, in Rec. 709. Ticks of color on the rim key each \
                  direction; the rim lights where colors clip; the line marks skin tones, and \
-                 a ring the pixel under the pointer.",
+                 a ring the pixel under the pointer. In Reference View, the reference \
+                 photo shows as a gray ghost beneath.",
             );
         let view = self.view.vectorscope;
         let painter = ui.painter_at(plot);
@@ -191,17 +212,23 @@ impl Editor {
         let due = self.vectorscope_due();
         let ctx = ui.ctx().clone();
         let trace = self.vectorscope.trace(due, view.zoomed, |scope| {
-            let image = trace_image(scope, view.zoomed);
+            let image = trace_image(scope, view.zoomed, Look::Live);
             ctx.load_texture("vectorscope", image, egui::TextureOptions::LINEAR)
+        });
+        // In Reference View, the reference photo's trace as a ghost under it.
+        let reference = self.reference_scope_due();
+        let ghost = self.reference_scope.trace(reference, view.zoomed, |scope| {
+            let image = trace_image(scope, view.zoomed, Look::Ghost);
+            ctx.load_texture("vectorscope-reference", image, egui::TextureOptions::LINEAR)
         });
         let clipped = trace
             .is_some()
             .then(|| self.vectorscope.clipped())
             .flatten();
-        if let Some(texture) = trace {
-            // The image spans Cb ±0.5, or its middle half zoomed: the same size.
-            let shown = Rect::from_center_size(centre, Vec2::splat(plot.width() * INSET));
-            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
+        // Each image spans Cb ±0.5, or its middle half zoomed: the same size.
+        let shown = Rect::from_center_size(centre, Vec2::splat(plot.width() * INSET));
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
+        for texture in [&ghost, &trace].into_iter().flatten() {
             painter.image(texture.id(), shown, uv, Color32::WHITE);
         }
 
@@ -305,6 +332,22 @@ mod tests {
         assert!(degrees < SKIN_TONE_DEGREES && SKIN_TONE_DEGREES < yellow);
     }
 
+    /// The ghost lights the same cells as the edit's trace, in a neutral gray at
+    /// under half its light, so the two read apart.
+    #[test]
+    fn the_ghost_is_a_quieter_gray_of_the_same_trace() {
+        let scope = Vectorscope::of(&[[0.9, 0.2, 0.2]; 100]);
+        let live = trace_image(&scope, false, Look::Live);
+        let ghost = trace_image(&scope, false, Look::Ghost);
+        for (l, g) in live.pixels.iter().zip(&ghost.pixels) {
+            assert_eq!(l.a() == 0, g.a() == 0);
+            if g.a() > 0 {
+                assert!(g.a() < l.a(), "{l:?} {g:?}");
+                assert!(g.r() == g.g() && g.g() == g.b(), "{g:?}");
+            }
+        }
+    }
+
     /// The rim stays dark below a twentieth of a percent of the photo clipping in
     /// a hue, lights from there, and is fully lit at five percent.
     #[test]
@@ -326,7 +369,7 @@ mod tests {
         let mut pixels = vec![[0.5f32; 3]; 10_000];
         pixels.extend([[0.9, 0.2, 0.2]; 100]);
         let scope = Vectorscope::of(&pixels);
-        let image = trace_image(&scope, false);
+        let image = trace_image(&scope, false, Look::Live);
         assert_eq!(image.size, [VECTORSCOPE_CELLS; 2]);
         let pixel = |rgb: [f32; 3]| {
             let (x, y) = Vectorscope::position(chroma(rgb));
@@ -344,9 +387,12 @@ mod tests {
         assert!(gray.r().abs_diff(gray.b()) < 8, "{gray:?}");
         assert_eq!(pixel([0., 1., 1.]), Color32::TRANSPARENT);
         // Zoomed, the middle half fills the image.
-        assert_eq!(trace_image(&scope, true).size, [VECTORSCOPE_CELLS / 2; 2]);
+        assert_eq!(
+            trace_image(&scope, true, Look::Live).size,
+            [VECTORSCOPE_CELLS / 2; 2]
+        );
         // An empty scope is clear.
-        let empty = trace_image(&Vectorscope::of(&[]), false);
+        let empty = trace_image(&Vectorscope::of(&[]), false, Look::Live);
         assert!(empty.pixels.iter().all(|p| *p == Color32::TRANSPARENT));
     }
 
@@ -428,6 +474,7 @@ mod tests {
             ("vectorscope", 330., shown, true),
             ("vectorscope-pointer", 330., shown, true),
             ("vectorscope-clipping", 330., shown, true),
+            ("vectorscope-reference", 330., shown, true),
             (
                 "vectorscope-zoomed",
                 300.,
@@ -471,6 +518,21 @@ mod tests {
                     )
                     .unwrap();
                     e.preview.histogram = out.histogram();
+                    if name == "vectorscope-reference" {
+                        // A reference shot under warmer light, a little richer: its
+                        // ghost sits warmer and further out than the edit's trace.
+                        let reference = crate::model::recipe::Recipe {
+                            temperature: 4300.,
+                            vibrance: 0.3,
+                            ..e.effective_recipe()
+                        };
+                        e.show_reference(crate::catalog::PhotoId(9), scene(false), reference);
+                        let start = std::time::Instant::now();
+                        while e.reference_scope.shown(e.reference_scope_due()).is_none() {
+                            assert!(start.elapsed().as_secs() < 20, "no reference scope");
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                    }
                     if name == "vectorscope-pointer" {
                         // The pointer on the skin, a fifth of the way across.
                         let (x, y) = (out.width / 5, out.height / 2);

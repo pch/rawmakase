@@ -252,6 +252,24 @@ impl Editor {
             recipe: loaded.recipe.clone(),
         })
     }
+    /// Shows `image` with `recipe` as the reference `photo`, in Reference View, as
+    /// if it had been developed: for tests and shots of what draws beside it.
+    #[cfg(test)]
+    pub(in crate::app) fn show_reference(
+        &mut self,
+        photo: PhotoId,
+        image: Arc<CameraImage>,
+        recipe: Recipe,
+    ) {
+        self.reference.photo = Some(photo);
+        self.reference.loaded = Some(Loaded {
+            photo,
+            tag: String::new(),
+            image,
+            recipe,
+        });
+        self.view.compare = Compare::Reference(self.reference.layout);
+    }
     /// No reference photo any more; Reference View, if shown, waits for another.
     pub(in crate::app) fn clear_reference(&mut self) {
         self.reference.clear();

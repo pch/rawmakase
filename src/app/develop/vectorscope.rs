@@ -374,6 +374,18 @@ impl crate::app::Editor {
         let ai = self.shown_ai_source(image, &recipe.ai_denoise);
         Some((Key::new(image, &recipe, ai.as_ref()), image.clone()))
     }
+    /// The reference photo's scope due while Reference View shows, drawn as a
+    /// ghost under the edit's so a look can be matched by making them overlap:
+    /// its key and decoded photo, or `None` without Reference View or before the
+    /// reference is developed. It renders without AI Denoise, as the Reference
+    /// side shows it.
+    pub(in crate::app) fn reference_scope_due(&self) -> Option<(Key, Arc<CameraImage>)> {
+        if !self.reference_view() {
+            return None;
+        }
+        let side = self.reference_side()?;
+        Some((Key::new(&side.image, &side.recipe, None), side.image))
+    }
     /// Shows or hides the vectorscope under the histogram.
     pub(in crate::app) fn toggle_vectorscope(&mut self) {
         self.view.vectorscope.shown = !self.view.vectorscope.shown;
@@ -443,6 +455,28 @@ mod tests {
         let gray = v.shown(key(&bw)).map(|m| spread(&m.scope)).unwrap();
         assert!(gray < 1.5, "black and white sits at the centre: {gray}");
         let _ = v.stop();
+    }
+
+    /// The ghost is due only while Reference View shows a developed reference,
+    /// and is the reference's own photo and edit, not the edit being made.
+    #[test]
+    fn the_reference_scope_is_due_only_in_reference_view() {
+        let ctx = egui::Context::default();
+        let (mut e, image) =
+            crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+        assert!(e.reference_scope_due().is_none(), "no Reference View");
+        let reference = photo(&ctx);
+        let warm = Recipe {
+            temperature: 4000.,
+            ..Default::default()
+        };
+        e.show_reference(crate::catalog::PhotoId(3), reference.clone(), warm.clone());
+        let (key, shown) = e.reference_scope_due().expect("in Reference View");
+        assert!(Arc::ptr_eq(&shown, &reference) && !Arc::ptr_eq(&shown, &image));
+        assert!(key == Key::new(&reference, &warm, None));
+        // Back to the edit alone: none.
+        e.toggle_reference_view();
+        assert!(e.reference_scope_due().is_none());
     }
 
     /// A request renders once per key; a result of an earlier request is dropped,

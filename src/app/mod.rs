@@ -69,6 +69,9 @@ pub(crate) struct Editor {
     curve_histogram: crate::app::develop::curve_histogram::CurveHistograms,
     /// Develop's vectorscope, and its worker.
     vectorscope: crate::app::develop::vectorscope::Vectorscopes,
+    /// The Reference View photo's scope, the ghost under the edit's, and its
+    /// worker.
+    reference_scope: crate::app::develop::vectorscope::Vectorscopes,
     /// The Presets panel's tiles in Grid view, and their worker.
     preset_thumbnails: crate::app::presets::thumbnails::Thumbnails,
     /// The window's wgpu state this frame, for the HDR preview's texture.
@@ -525,6 +528,7 @@ impl Editor {
                 ctx.clone(),
             ),
             vectorscope: crate::app::develop::vectorscope::Vectorscopes::new(ctx.clone()),
+            reference_scope: crate::app::develop::vectorscope::Vectorscopes::new(ctx.clone()),
             preset_thumbnails: crate::app::presets::thumbnails::Thumbnails::new(ctx.clone()),
             render_state: None,
             headroom: Default::default(),
@@ -844,8 +848,9 @@ impl eframe::App for Editor {
         self.hdr_preview.sweep(self.render_state.as_ref());
         // The Tone Curve's histogram, when no panel showed it.
         self.curve_histogram.sweep();
-        // The vectorscope, when its card didn't show.
+        // The vectorscope and its Reference View ghost, when they didn't show.
         self.vectorscope.sweep();
+        self.reference_scope.sweep();
         // The Presets panel's tiles, when no grid showed them.
         self.preset_thumbnails.sweep();
         self.follow_hdr_display();
