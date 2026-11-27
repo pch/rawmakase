@@ -29,34 +29,8 @@ const TARGETS: [[f32; 3]; 6] = [
     [0., 1., 0.],
     [1., 1., 0.],
 ];
-/// The path a neutral takes as the light warms or cools: a gray of 20%
-/// luminance lit by a blackbody of each temperature (kelvin) and shown on a D65
-/// display, as `[Cb, Cr]`. From the Planckian locus (Kang et al. 2002) through
-/// sRGB, moved so 6500 K sits on neutral: a blackbody is a little magenta of
-/// D65, and the guide is for which way Temp moves a color, not where.
-const TEMPERATURE: [(f32, [f32; 2]); 14] = [
-    (2000., [-0.2157, 0.1815]),
-    (2500., [-0.1552, 0.1279]),
-    (3000., [-0.1195, 0.0930]),
-    (3500., [-0.0919, 0.0682]),
-    (4000., [-0.0692, 0.0495]),
-    (4500., [-0.0504, 0.0348]),
-    (5000., [-0.0347, 0.0231]),
-    (5500., [-0.0214, 0.0138]),
-    (6000., [-0.0099, 0.0062]),
-    (6500., [0., 0.]),
-    (7500., [0.0162, -0.0097]),
-    (9000., [0.0341, -0.0197]),
-    (11000., [0.0504, -0.0281]),
-    (15000., [0.0696, -0.0373]),
-];
-/// Which way Tint moves a neutral, in degrees counterclockwise from +Cb: D65 moved
-/// across the Planckian locus in CIE 1960 uv towards green lands at 235°, towards
-/// magenta at 55°.
-const TINT_DEGREES: f32 = 55.;
-/// How far the tint guide reaches each side of neutral, in Cb and Cr.
-const TINT_REACH: f32 = 0.1;
-
+/// How far the centre mark reaches each way, in points.
+const CENTRE_MARK: f32 = 3.;
 /// How far a target's color key reaches out from the rim, in points.
 const KEY_LENGTH: f32 = 4.;
 /// How much of a target's own color its key keeps, the rest a mid gray: enough
@@ -67,33 +41,6 @@ const SKIN_LINE: Color32 = Color32::from_rgba_premultiplied(150, 114, 90, 160);
 /// The share of the scope's side Cb and Cr from -0.5 to 0.5 take, leaving a
 /// margin for the targets at the edge.
 const INSET: f32 = 0.94;
-
-/// sRGB's limit on the scope: the hexagon through the primaries and
-/// secondaries, in [`TARGETS`]' order, as `[Cb, Cr]`. Encoded sRGB is a cube,
-/// and Cb and Cr are linear in it, so every color lies within this.
-fn gamut() -> [[f32; 2]; 6] {
-    TARGETS.map(chroma)
-}
-/// How far from neutral the gamut reaches in the direction `angle` (radians
-/// counterclockwise from +Cb), in Cb and Cr.
-fn gamut_reach(angle: f32) -> f32 {
-    let d = [angle.cos(), angle.sin()];
-    let hex = gamut();
-    (0..6)
-        .filter_map(|i| {
-            let (a, b) = (hex[i], hex[(i + 1) % 6]);
-            // The ray t·d meets the edge a + s·(b − a), 0 ≤ s ≤ 1.
-            let e = [b[0] - a[0], b[1] - a[1]];
-            let det = d[0] * -e[1] + e[0] * d[1];
-            if det.abs() < 1e-9 {
-                return None;
-            }
-            let t = (a[0] * -e[1] + e[0] * a[1]) / det;
-            let s = (d[0] * a[1] - d[1] * a[0]) / det;
-            (t > 0. && (-1e-6..=1. + 1e-6).contains(&s)).then_some(t)
-        })
-        .fold(f32::INFINITY, f32::min)
-}
 
 /// How many points one unit of Cb or Cr spans in `plot`, the square the scope
 /// fills: Cb ±0.5 across nearly all of it ([`INSET`]), or ±0.25 `zoomed`.
@@ -199,35 +146,30 @@ impl Editor {
         painter.rect_filled(plot, radius::SMALL, palette.tone(Tone::WELL));
         let centre = plot.center();
         let scale = scale(plot, view.zoomed);
-        let grid = Stroke::new(1., palette.tone(Tone::CARD));
-        let point = |[cb, cr]: [f32; 2], k: f32| centre + Vec2::new(cb, -cr) * scale * k;
-        // The rim is sRGB's limit, the gamut hexagon; inside it, the hexagon at
-        // half saturation. Zoomed, the half hexagon is the rim, the outermost in
-        // view.
-        let rim = if view.zoomed { 0.5 } else { 1. };
-        let hexagon = |k: f32, stroke: Stroke| {
-            let points = gamut().map(|c| point(c, k)).to_vec();
-            painter.add(egui::Shape::closed_line(points, stroke));
-        };
-        if !view.zoomed {
-            hexagon(0.5, grid);
+        let point = |[cb, cr]: [f32; 2]| centre + Vec2::new(cb, -cr) * scale;
+        // A plain rim at Cb and Cr of ±0.5, or ±0.25 zoomed, and a small mark at
+        // the centre, where every neutral belongs; nothing else competes with the
+        // trace.
+        let rim = if view.zoomed { 0.25 } else { 0.5 } * scale;
+        painter.circle_stroke(centre, rim, Stroke::new(1., palette.tone(Tone::OUTLINE)));
+        let mark = Stroke::new(1., palette.tone(Tone::OUTLINE));
+        for axis in [Vec2::X, Vec2::Y] {
+            painter.line_segment(
+                [centre - axis * CENTRE_MARK, centre + axis * CENTRE_MARK],
+                mark,
+            );
         }
-        hexagon(rim, Stroke::new(1., palette.tone(Tone::OUTLINE)));
-        // White balance's guides through neutral: the path Temp moves a color
-        // along, and the line Tint moves it across.
-        let temperature: Vec<Pos2> = TEMPERATURE.iter().map(|(_, c)| point(*c, 1.)).collect();
-        painter.add(egui::Shape::line(temperature, grid));
-        let tint = TINT_DEGREES.to_radians();
-        let across = [tint.cos(), tint.sin()].map(|v| v * TINT_REACH);
-        painter.line_segment([point(across, 1.), point(across, -1.)], grid);
-        // Each corner keyed by a short tick of its muted color just outside the
-        // rim, in place of a label.
-        for (rgb, corner) in TARGETS.into_iter().zip(gamut()) {
-            let at = point(corner, rim);
-            let ray = (at - centre).normalized();
+        // Each primary's and secondary's direction keyed by a short tick of its
+        // muted color just outside the rim, in place of a label.
+        for rgb in TARGETS {
+            let [cb, cr] = chroma(rgb);
+            let ray = Vec2::new(cb, -cr).normalized();
             let muted = rgb.map(|v| 0.5 + (v - 0.5) * KEY_SATURATION);
             painter.line_segment(
-                [at + ray * 1., at + ray * (1. + KEY_LENGTH)],
+                [
+                    centre + ray * (rim + 1.),
+                    centre + ray * (rim + 1. + KEY_LENGTH),
+                ],
                 Stroke::new(2., color(muted, 1.)),
             );
         }
@@ -247,14 +189,13 @@ impl Editor {
 
         if view.skin_line {
             let angle = SKIN_TONE_DEGREES.to_radians();
-            let end = gamut_reach(angle) * rim;
-            let end = point([angle.cos() * end, angle.sin() * end], 1.);
+            let end = centre + Vec2::new(angle.cos(), -angle.sin()) * rim;
             painter.line_segment([centre, end], Stroke::new(1., SKIN_LINE));
         }
         // Where the pixel under the pointer lands: a ring a dark edge keeps
         // readable on any trace.
         if let Some(rgb) = self.view.readout.shown {
-            let at = point(chroma(rgb), 1.);
+            let at = point(chroma(rgb));
             painter.circle_stroke(at, 4., Stroke::new(3., Color32::from_black_alpha(160)));
             painter.circle_stroke(at, 4., Stroke::new(1.5, palette.tone(Tone::BRIGHT)));
         }
