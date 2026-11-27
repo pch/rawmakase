@@ -68,7 +68,10 @@ pub(in crate::app) fn trace_image(
     if look == Look::Reference {
         return footprint_image(scope, from, size);
     }
-    let cells = scope.cells();
+    // Smoothed, as a density estimate: the cloud's shape, not each sample's
+    // cell, which at this grid's size is mostly the sampling's own speckle.
+    let smoothed = box_blur(&box_blur(scope.cells(), n), n);
+    let cells = &smoothed[..];
     let full = busiest(cells);
     let ln_scale = (1. + TRACE_GAIN).ln();
     let mut pixels = Vec::with_capacity(size * size);
@@ -375,9 +378,9 @@ mod tests {
         assert!(degrees < SKIN_TONE_DEGREES && SKIN_TONE_DEGREES < yellow);
     }
 
-    /// The edit's trace is neutral points; the reference is a solid blue area
-    /// over where its colors lie, a little wider than the points (blurred), and
-    /// clear far from them.
+    /// The edit's trace is a neutral, smoothed cloud; the reference is a solid
+    /// blue area over where its colors lie, covering the cloud, and clear far
+    /// from it.
     #[test]
     fn the_reference_is_a_solid_blue_footprint() {
         let scope = Vectorscope::of(&[[0.9, 0.2, 0.2]; 100]);
@@ -392,9 +395,10 @@ mod tests {
         assert!(l.r() == l.g() && l.g() == l.b() && l.a() > 200, "{l:?}");
         let solid = (REFERENCE_OPACITY * 255.) as u8;
         assert!(t.a() >= solid - 2 && t.b() > t.r() + 40, "{t:?}");
-        // Beside the points, still covered; far off, clear.
-        assert_eq!(at(&live, 2, 0).a(), 0);
-        assert!(at(&reference, 2, 0).a() > 0);
+        // Smoothed: the cloud spreads a little beside its cell, and the reference
+        // covers it there; far off, both are clear.
+        assert!(at(&live, 2, 0).a() > 0 && at(&reference, 2, 0).a() > 0);
+        assert_eq!(at(&live, 20, 0), Color32::TRANSPARENT);
         assert_eq!(at(&reference, 20, 0), Color32::TRANSPARENT);
     }
 
@@ -411,8 +415,8 @@ mod tests {
         assert_eq!(clip_light(0.5), Some(1.));
     }
 
-    /// The trace lights each cell by its pixels, on a scale up to its busiest
-    /// cells', so one flat color doesn't hide the rest; it is clear where there
+    /// The trace lights each cell by its pixels, smoothed, on a scale up to its
+    /// busiest cells', so one flat color doesn't hide the rest; it is clear where there
     /// are none, and monochrome: red's cells are as neutral as gray's.
     #[test]
     fn the_trace_shows_sparse_colors_beside_a_flat_one() {
