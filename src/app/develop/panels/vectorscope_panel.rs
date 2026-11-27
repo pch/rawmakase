@@ -65,6 +65,9 @@ pub(in crate::app) fn trace_image(
 ) -> egui::ColorImage {
     let n = VECTORSCOPE_CELLS;
     let (from, size) = if zoomed { (n / 4, n / 2) } else { (0, n) };
+    if look == Look::Outline {
+        return outline_image(scope, from, size);
+    }
     let cells = scope.cells();
     let full = busiest(cells);
     let ln_scale = (1. + TRACE_GAIN).ln();
@@ -80,8 +83,9 @@ pub(in crate::app) fn trace_image(
             let cb = (col as f32 + 0.5) / n as f32 - 0.5;
             let cr = 0.5 - (row as f32 + 0.5) / n as f32;
             let (rgb, light) = match look {
-                Look::Live => (hue_color([cb, cr]), light),
-                Look::Ghost => ([GHOST_GRAY; 3], light * GHOST_LIGHT),
+                Look::Hue => (hue_color([cb, cr]), light),
+                Look::Live | Look::Outline => ([LIVE_GRAY; 3], light),
+                Look::Tint => (REFERENCE_TINT, light * TINT_LIGHT),
             };
             let [r, g, b] = rgb.map(|v| v * light);
             pixels.push(Color32::from_rgba_premultiplied(
@@ -99,12 +103,85 @@ pub(in crate::app) fn trace_image(
 /// and the edit's colors show over it where they do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum Look {
+    /// The edit's, in monochrome.
     Live,
-    Ghost,
+    /// The edit's, each part in its hue (the earlier design), kept for
+    /// comparison while the look is chosen.
+    #[allow(dead_code)]
+    Hue,
+    /// The reference, filled in one tint.
+    Tint,
+    /// The reference, as the outline around where most of its pixels lie.
+    Outline,
 }
-/// The ghost's gray, and how much of the edit's light it takes at most.
-const GHOST_GRAY: f32 = 0.8;
-const GHOST_LIGHT: f32 = 0.45;
+/// How the reference draws, while its look is being chosen.
+const REFERENCE_LOOK: Look = Look::Tint;
+/// The live trace's gray.
+const LIVE_GRAY: f32 = 0.9;
+/// The reference's tint, and how much of the edit's light a filled one takes.
+const REFERENCE_TINT: [f32; 3] = [0.45, 0.68, 0.95];
+const TINT_LIGHT: f32 = 0.8;
+/// The share of the reference's pixels its outline encloses: where the photo
+/// mostly lies, leaving out stray colors.
+const OUTLINE_SHARE: f32 = 0.85;
+
+/// The outline of where [`OUTLINE_SHARE`] of `scope`'s pixels lie, in the
+/// densest cells of its lightly blurred grid, as a [`REFERENCE_TINT`] line a
+/// cell wide; the image covers `size` cells from `from` across and down.
+fn outline_image(scope: &Vectorscope, from: usize, size: usize) -> egui::ColorImage {
+    let n = VECTORSCOPE_CELLS;
+    let cells = scope.cells();
+    // A 5×5 box blur, so the outline follows the cloud, not each speck.
+    let mut blurred = vec![0f32; n * n];
+    for row in 0..n {
+        for col in 0..n {
+            let mut sum = 0.;
+            for dy in -2i32..=2 {
+                for dx in -2i32..=2 {
+                    let (r, c) = (row as i32 + dy, col as i32 + dx);
+                    if (0..n as i32).contains(&r) && (0..n as i32).contains(&c) {
+                        sum += cells[r as usize * n + c as usize];
+                    }
+                }
+            }
+            blurred[row * n + col] = sum / 25.;
+        }
+    }
+    let mut sorted: Vec<f32> = blurred.iter().copied().filter(|d| *d > 0.).collect();
+    sorted.sort_by(|a, b| b.total_cmp(a));
+    let total: f32 = sorted.iter().sum();
+    let mut held = 0.;
+    let mut level = f32::INFINITY;
+    for d in sorted {
+        held += d;
+        level = d;
+        if held >= OUTLINE_SHARE * total {
+            break;
+        }
+    }
+    let inside = |row: i32, col: i32| {
+        (0..n as i32).contains(&row)
+            && (0..n as i32).contains(&col)
+            && blurred[row as usize * n + col as usize] >= level
+    };
+    let [r, g, b] = REFERENCE_TINT.map(|v| (v * 255. + 0.5) as u8);
+    let mut pixels = Vec::with_capacity(size * size);
+    for row in from..from + size {
+        for col in from..from + size {
+            let (row, col) = (row as i32, col as i32);
+            let edge = inside(row, col)
+                && [(0, 1), (0, -1), (1, 0), (-1, 0)]
+                    .iter()
+                    .any(|(dy, dx)| !inside(row + dy, col + dx));
+            pixels.push(if edge {
+                Color32::from_rgba_premultiplied(r, g, b, 255)
+            } else {
+                Color32::TRANSPARENT
+            });
+        }
+    }
+    egui::ColorImage::new([size, size], pixels)
+}
 
 /// How much the logarithmic scale lifts sparse cells: a cell with a
 /// hundredth of the busiest cells' pixels shows at about a quarter of their
@@ -218,7 +295,7 @@ impl Editor {
         // In Reference View, the reference photo's trace as a ghost under it.
         let reference = self.reference_scope_due();
         let ghost = self.reference_scope.trace(reference, view.zoomed, |scope| {
-            let image = trace_image(scope, view.zoomed, Look::Ghost);
+            let image = trace_image(scope, view.zoomed, REFERENCE_LOOK);
             ctx.load_texture("vectorscope-reference", image, egui::TextureOptions::LINEAR)
         });
         let clipped = trace
@@ -228,7 +305,13 @@ impl Editor {
         // Each image spans Cb ±0.5, or its middle half zoomed: the same size.
         let shown = Rect::from_center_size(centre, Vec2::splat(plot.width() * INSET));
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
-        for texture in [&ghost, &trace].into_iter().flatten() {
+        // A filled reference goes under the edit's trace; an outline over it.
+        let order = if REFERENCE_LOOK == Look::Outline {
+            [&trace, &ghost]
+        } else {
+            [&ghost, &trace]
+        };
+        for texture in order.into_iter().flatten() {
             painter.image(texture.id(), shown, uv, Color32::WHITE);
         }
 
@@ -332,18 +415,19 @@ mod tests {
         assert!(degrees < SKIN_TONE_DEGREES && SKIN_TONE_DEGREES < yellow);
     }
 
-    /// The ghost lights the same cells as the edit's trace, in a neutral gray at
-    /// under half its light, so the two read apart.
+    /// The reference lights the same cells as the edit's trace would, in its own
+    /// blue tint and a little dimmer, while the edit's is a neutral gray, so the
+    /// two read apart by color alone.
     #[test]
-    fn the_ghost_is_a_quieter_gray_of_the_same_trace() {
+    fn the_reference_is_tinted_apart_from_the_monochrome_trace() {
         let scope = Vectorscope::of(&[[0.9, 0.2, 0.2]; 100]);
         let live = trace_image(&scope, false, Look::Live);
-        let ghost = trace_image(&scope, false, Look::Ghost);
-        for (l, g) in live.pixels.iter().zip(&ghost.pixels) {
-            assert_eq!(l.a() == 0, g.a() == 0);
-            if g.a() > 0 {
-                assert!(g.a() < l.a(), "{l:?} {g:?}");
-                assert!(g.r() == g.g() && g.g() == g.b(), "{g:?}");
+        let reference = trace_image(&scope, false, Look::Tint);
+        for (l, t) in live.pixels.iter().zip(&reference.pixels) {
+            assert_eq!(l.a() == 0, t.a() == 0);
+            if l.a() > 0 {
+                assert!(l.r() == l.g() && l.g() == l.b(), "{l:?}");
+                assert!(t.a() < l.a() && t.b() > t.r() + 20, "{t:?}");
             }
         }
     }
@@ -363,7 +447,7 @@ mod tests {
 
     /// The trace lights each cell by its pixels, on a scale up to its busiest
     /// cells', so one flat color doesn't hide the rest; it is clear where there
-    /// are none and keeps its hue: red's cells are red, gray's are neutral.
+    /// are none, and monochrome: red's cells are as neutral as gray's.
     #[test]
     fn the_trace_shows_sparse_colors_beside_a_flat_one() {
         let mut pixels = vec![[0.5f32; 3]; 10_000];
@@ -383,8 +467,9 @@ mod tests {
             red.a() > 30,
             "a hundredth of the photo still shows: {red:?}"
         );
-        assert!(red.r() > red.g() + 20 && red.r() > red.b() + 20, "{red:?}");
-        assert!(gray.r().abs_diff(gray.b()) < 8, "{gray:?}");
+        for p in [gray, red] {
+            assert!(p.r() == p.g() && p.g() == p.b(), "{p:?}");
+        }
         assert_eq!(pixel([0., 1., 1.]), Color32::TRANSPARENT);
         // Zoomed, the middle half fills the image.
         assert_eq!(
