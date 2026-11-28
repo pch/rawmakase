@@ -864,7 +864,13 @@ fn a_region_never_suggests_a_name_the_face_was_rejected_for() -> Result<()> {
         area: [0.5, 0.5, 0.2, 0.2],
     };
     cat.db.write(|w| {
-        super::people::import_regions(w, ids[0], super::people::MWG, &[region.clone()], true)
+        super::people::import_regions(
+            w,
+            ids[0],
+            super::people::MWG,
+            std::slice::from_ref(&region),
+            true,
+        )
     })?;
     let again = cat.save_face_scans(&[at(ids[0], 2)])?;
     assert!(
@@ -874,7 +880,13 @@ fn a_region_never_suggests_a_name_the_face_was_rejected_for() -> Result<()> {
     );
     // A face the user dismissed the suggestion for keeps that decision on a rescan.
     cat.db.write(|w| {
-        super::people::import_regions(w, ids[2], super::people::MWG, &[region.clone()], true)
+        super::people::import_regions(
+            w,
+            ids[2],
+            super::people::MWG,
+            std::slice::from_ref(&region),
+            true,
+        )
     })?;
     let third = cat.save_face_scans(&[at(ids[2], 1)])?;
     assert!(
