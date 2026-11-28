@@ -104,7 +104,8 @@ it is changes nothing. A rescan keeps names and rejections on the faces found wh
 were. A batch that can't be saved is said once, and its photos wait for the next check
 of which photos are online rather than be scanned again at once. A photo whose preview
 can't be decoded, or that the models fail on (a runtime error, a panic), is skipped
-until the next check of which photos are online or a later session, never recorded; models failing on three photos in a row, or breaking their contract,
+until the next check of which photos are online or a later session, never recorded;
+models failing on three photos in a row, or breaking their contract,
 stop the scan, and Preferences says why with **Try Again**, for the built-in models as
 for one's own. The top bar shows **Finding people · 120 of 4,800** with Stop, which stops
 scanning until the catalog opens again or finding people is turned on again; a scan

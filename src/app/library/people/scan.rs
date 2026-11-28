@@ -439,9 +439,6 @@ mod tests {
             .collect()
     }
 
-    /// A photo whose preview can't be decoded, or that the models fail on once, is
-    /// skipped and the others are scanned; models failing on several photos in a row
-    /// stop the scan and say why.
     /// A preview that fails to decode (a read error, say) skips its photo: it is tried
     /// again later rather than recorded as a photo without faces.
     #[test]
@@ -458,6 +455,9 @@ mod tests {
         assert_eq!(skipped, [PhotoId(2)]);
     }
 
+    /// A photo whose preview can't be decoded, or that the models fail on once, is
+    /// skipped and the others are scanned; models failing on several photos in a row
+    /// stop the scan and say why.
     #[test]
     fn one_photo_failing_is_skipped_and_failing_in_a_row_stops() {
         let reads = run_over(&["ok", "unreadable", "panic", "fail", "ok"]);
