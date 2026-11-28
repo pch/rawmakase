@@ -523,3 +523,9 @@ CREATE TABLE IF NOT EXISTS face_keywords (
     keyword INTEGER NOT NULL REFERENCES keywords(id) ON DELETE CASCADE,
     PRIMARY KEY(photo, keyword)
 );
+-- Whatever takes a keyword off a photo (by hand, an Undo, Read Metadata from
+-- Files, a release without people) makes it no longer naming's to take back.
+CREATE TRIGGER IF NOT EXISTS photo_keywords_face_keywords AFTER DELETE ON photo_keywords
+BEGIN
+    DELETE FROM face_keywords WHERE photo = OLD.photo AND keyword = OLD.keyword;
+END;

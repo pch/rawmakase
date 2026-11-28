@@ -396,3 +396,12 @@ CREATE TABLE IF NOT EXISTS face_keywords (
     keyword BIGINT NOT NULL REFERENCES keywords(id) ON DELETE CASCADE,
     PRIMARY KEY(photo, keyword)
 );
+
+CREATE OR REPLACE FUNCTION photo_keywords_face_keywords() RETURNS trigger AS $$
+BEGIN
+    DELETE FROM face_keywords WHERE photo = OLD.photo AND keyword = OLD.keyword;
+    RETURN OLD;
+END
+$$ LANGUAGE plpgsql;
+CREATE OR REPLACE TRIGGER photo_keywords_face_keywords AFTER DELETE ON photo_keywords
+    FOR EACH ROW EXECUTE FUNCTION photo_keywords_face_keywords();

@@ -602,3 +602,28 @@ fn group_ids_given_are_never_given_again() -> Result<()> {
     assert_eq!(cat.highest_face_group()?, 41);
     Ok(())
 }
+
+/// A person's keyword taken off a photo by anything but naming (by hand, an Undo
+/// of a keyword change, Read Metadata from Files, a release without people) is no
+/// longer naming's: given again by hand, unnaming the face leaves it.
+#[test]
+fn a_keyword_taken_off_and_given_again_by_hand_is_the_users() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.1, 0.2)])])?;
+    let (ann, _) = cat.name_faces(&saved.added, "Ann")?;
+    let keyword = cat.people()?.iter().find(|p| p.id == ann).context("Ann")?.keyword;
+    cat.remove_keyword(&[ids[0]], keyword)?;
+    cat.add_keyword(&[ids[0]], keyword)?;
+    cat.unname_faces(&saved.added)?;
+    assert_eq!(keywords_of(&cat, ids[0])?, ["Ann < People"]);
+    // As a release without people would: straight in the table.
+    cat.confirm_faces(&saved.added, ann)?;
+    cat.db_for_tests().execute(
+        "DELETE FROM photo_keywords WHERE photo=? AND keyword=?",
+        [ids[0].0, keyword],
+    )?;
+    cat.add_keyword(&[ids[0]], keyword)?;
+    cat.unname_faces(&saved.added)?;
+    assert_eq!(keywords_of(&cat, ids[0])?, ["Ann < People"]);
+    Ok(())
+}
