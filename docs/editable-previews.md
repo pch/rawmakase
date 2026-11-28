@@ -119,7 +119,7 @@ Measured on 13 CC0 RAWs, 9 makes (#1022):
 
 **Why not JPEG XL or Deflate.** The plan first used DNG 1.7's lossless JPEG XL
 tiles (Compression 52546) with `zune-jpegxl`, the lossless encoder export
-already uses. Its 16-bit lossless output can't be decoded, by jxl-oxide or by
+used then. Its 16-bit lossless output can't be decoded, by jxl-oxide or by
 libjxl, when a gradient runs into a flat area, as a clipped sky does: a copy of
 such a photo would have been written and then never opened. zune-jpegxl 0.5.2
 is its latest release. Deflate tiles (Compression 8, with Predictor 2) came

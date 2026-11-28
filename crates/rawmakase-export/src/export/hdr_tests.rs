@@ -677,3 +677,51 @@ fn gain_map_jpeg_xl(lossy: bool) -> Result<()> {
     assert_eq!(map.image_header().metadata.xyb_encoded, lossy);
     Ok(())
 }
+
+/// A lossless HDR JPEG XL of a grainy photo with a pure black area, PQ or HLG, opens
+/// in RAWmakase. With zune-jpegxl 0.5.2 as the lossless encoder, both were written
+/// as files no decoder could read (etemesi254/zune-image#511), and the export still
+/// succeeded.
+#[test]
+fn a_lossless_hdr_jpeg_xl_of_grain_beside_black_opens() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (w, h) = (512u32, 384u32);
+    let mut image = synthetic(w, h);
+    let mut state = 0x2545_F491_4F6C_DD1Du64;
+    let mut grain = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        ((state >> 40) as f32 / (1u64 << 24) as f32 - 0.5) * 0.04
+    };
+    for (i, p) in image.pixels.iter_mut().enumerate() {
+        *p = if i as u32 / w >= h * 6 / 10 {
+            [0.; 3]
+        } else {
+            [0.18 + grain(), 0.18 + grain(), 0.18 + grain()]
+        };
+    }
+    let recipe = hdr_recipe(&image);
+    let photo = photo(image, &dir.path().join("in.dng"), dir.path(), recipe);
+    for transfer in [HdrTransfer::Pq, HdrTransfer::Hlg] {
+        let mut s = settings(Some(HdrOutput {
+            gamut: HdrGamut::Rec2020,
+            transfer,
+            gain_map: false,
+        }));
+        s.choose_format(Format::Jxl);
+        s.jxl_lossy = false;
+        let target = dir.path().join(format!("{transfer:?}.jxl"));
+        job::run(
+            photo.clone(),
+            &s,
+            &target,
+            Replace::NoClobber,
+            Cancel::NEVER,
+            |_| {},
+        )?;
+        crate::photo::open_source(&target, &crate::photo::LensProfiles::none(), Cancel::NEVER)
+            .map_err(|e| anyhow::anyhow!("{transfer:?}: {e}"))?;
+    }
+    Ok(())
+}
