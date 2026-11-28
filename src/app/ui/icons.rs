@@ -65,7 +65,6 @@ fastframe_icons::icons! {
         Copy => lucide "copy",
         Paste => "clipboard-paste",
         Sync => lucide "refresh-cw",
-        Crosshair => "crosshair",
         /// In place of something that can't be shown, such as an extension's
         /// broken icon.
         Failed => lucide "circle-alert",

@@ -57,10 +57,6 @@ impl Editor {
                 self.targeted_overlay(ui, response, rect, target);
                 true
             }
-            Tool::SamplePoints => {
-                self.sample_points_input(ui, response, rect);
-                true
-            }
         }
     }
 }

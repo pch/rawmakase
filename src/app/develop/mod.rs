@@ -21,7 +21,6 @@ pub(in crate::app) mod peek;
 pub(in crate::app) mod profile_download;
 pub(in crate::app) mod readout;
 pub(in crate::app) mod reference;
-pub(in crate::app) mod sample_points;
 pub(in crate::app) mod settings_transfer;
 pub(in crate::app) mod stand_in;
 pub(in crate::app) mod state;
