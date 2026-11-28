@@ -12,11 +12,10 @@ use crate::raw_defaults::{
 use crate::xmp::Preset;
 
 /// The raw defaults chosen in Preferences, as the app opens a photo with no edit,
-/// for the command line.
-pub fn user_raw_defaults() -> DevelopDefaults {
-    let lensfun = crate::environment::libraries().lensfun;
+/// for the command line, resolving Lensfun lenses in its `libraries`.
+pub fn user_raw_defaults(libraries: &crate::libraries::Libraries) -> DevelopDefaults {
     DevelopDefaults::load(crate::app::preferences::session::load_session().raw_defaults)
-        .with_lensfun(lensfun)
+        .with_lensfun(libraries.lensfun.clone())
 }
 use eframe::egui;
 use std::sync::Arc;

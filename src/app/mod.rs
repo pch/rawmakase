@@ -235,6 +235,7 @@ impl Editor {
         path: Option<PathBuf>,
         session: crate::app::preferences::session::Session,
         launch: crate::updates::Launch,
+        libraries: crate::libraries::Libraries,
     ) -> Self {
         // The desktop's hinting and antialiasing, read once (a D-Bus call on
         // Linux) and applied to the fonts here and to the visuals below.
@@ -255,6 +256,7 @@ impl Editor {
             session,
             Some(crate::storage::data_dir().join("session.json")),
             worker::RenderBackend::Gpu(cc.wgpu_render_state.clone()),
+            libraries,
         );
         editor.controls = crate::app::shell::automation::Hub::start(&cc.egui_ctx);
         editor.keymap = crate::app::shell::keymap::file::KeymapFile::load(
@@ -286,8 +288,14 @@ impl Editor {
         session: crate::app::preferences::session::Session,
         session_file: Option<PathBuf>,
     ) -> Self {
-        let mut editor =
-            Self::with_backend(ctx, path, session, session_file, worker::RenderBackend::Cpu);
+        let mut editor = Self::with_backend(
+            ctx,
+            path,
+            session,
+            session_file,
+            worker::RenderBackend::Cpu,
+            crate::environment::libraries(),
+        );
         // The models folder is this computer's own and never moves with
         // RAWMAKASE_DATA_DIR (on macOS, nor with XDG_DATA_HOME), so a test editor
         // gets an empty one of its own instead.
@@ -303,6 +311,7 @@ impl Editor {
         session: crate::app::preferences::session::Session,
         session_file: Option<PathBuf>,
         backend: worker::RenderBackend,
+        libraries: crate::libraries::Libraries,
     ) -> Self {
         crate::app::ui::theme::apply(
             ctx,
@@ -392,9 +401,8 @@ impl Editor {
         let first_catalog = session.last_path.is_none() && session_file.is_some();
         let (tx, rx) = mpsc::channel();
         let copy_groups = session.copy_groups();
-        // What photos are opened with, as the environment configures it: the
-        // caches with the limits and folder the session chose.
-        let libraries = crate::environment::libraries();
+        // The caches of what photos are opened with, with the limits and folder
+        // the session chose.
         let decode_cache = libraries.decoded.clone();
         decode_cache.set_limit(u64::from(session.decoded_cache_size_gib()) << 30);
         crate::catalog::preview_cache::set_thumbnail_budget(
@@ -929,14 +937,23 @@ fn windows_window_icon() -> Option<egui::IconData> {
     })
 }
 
-/// Runs the desktop app. A panic that ends it is an error, and every panic is
-/// recorded in the crash log; see [`crash_log`](shell::crash_log).
-pub fn run(path: Option<PathBuf>, launch: crate::updates::Launch) -> anyhow::Result<()> {
+/// Runs the desktop app, opening photos with `libraries`. A panic that ends it
+/// is an error, and every panic is recorded in the crash log; see
+/// [`crash_log`](shell::crash_log).
+pub fn run(
+    path: Option<PathBuf>,
+    launch: crate::updates::Launch,
+    libraries: crate::libraries::Libraries,
+) -> anyhow::Result<()> {
     crate::app::shell::crash_log::install();
-    crate::app::shell::crash_log::run_catching(|| run_window(path, launch))
+    crate::app::shell::crash_log::run_catching(|| run_window(path, launch, libraries))
 }
 
-fn run_window(path: Option<PathBuf>, launch: crate::updates::Launch) -> anyhow::Result<()> {
+fn run_window(
+    path: Option<PathBuf>,
+    launch: crate::updates::Launch,
+    libraries: crate::libraries::Libraries,
+) -> anyhow::Result<()> {
     let session = crate::app::preferences::session::load_session();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -978,7 +995,7 @@ fn run_window(path: Option<PathBuf>, launch: crate::updates::Launch) -> anyhow::
             // The event loop has built the app menu by now.
             crate::platform::quit::through_close_guard(cc);
             #[allow(unused_mut)]
-            let mut editor = Editor::new(cc, path, session, launch);
+            let mut editor = Editor::new(cc, path, session, launch, libraries);
             #[cfg(target_os = "macos")]
             {
                 let ctx = cc.egui_ctx.clone();

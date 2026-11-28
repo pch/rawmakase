@@ -318,17 +318,21 @@ impl crate::app::Editor {
     }
 }
 
-/// The user's AI Denoise cache as the app keeps it: in the folder `session`'s
-/// Preferences chose for decoded images, or the default one.
-fn user_cache(session: &crate::app::preferences::session::Session) -> AiCache {
-    let cache = crate::environment::libraries().ai_denoise;
+/// The AI Denoise cache of `libraries` as the app keeps it: in the folder
+/// `session`'s Preferences chose for decoded images, or the default one.
+fn user_cache(
+    libraries: &crate::libraries::Libraries,
+    session: &crate::app::preferences::session::Session,
+) -> AiCache {
+    let cache = libraries.ai_denoise.clone();
     cache.set_folder(session.decoded_cache_folder.as_deref());
     cache
 }
 
-/// The user's AI Denoise cache, for the command line: where the app keeps it.
-pub fn user_ai_denoise_cache() -> AiCache {
-    user_cache(&crate::app::preferences::session::load_session())
+/// The AI Denoise cache of the command line's `libraries`, where the app
+/// keeps it.
+pub fn user_ai_denoise_cache(libraries: &crate::libraries::Libraries) -> AiCache {
+    user_cache(libraries, &crate::app::preferences::session::load_session())
 }
 
 #[cfg(test)]
