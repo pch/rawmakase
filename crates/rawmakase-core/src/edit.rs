@@ -6,7 +6,7 @@ use rawmakase_cancel::Cancel;
 use rawmakase_engine::develop::black_white::TreatmentChoice;
 use rawmakase_engine::develop::{self, Measures};
 use rawmakase_interop::{presets, xmp};
-use rawmakase_model::model::edit::change_setting;
+use rawmakase_model::model::edit::{change_setting, turn_on_edited_panel};
 use rawmakase_model::model::params::ParameterId;
 
 pub use rawmakase_model::model::params::{Control, Scale};
@@ -110,7 +110,10 @@ pub struct Applied {
 impl Photo {
     /// Sets `parameter` of `recipe` to `value`, in the recipe's units, and
     /// brings along what the change implies: a new Temp or Tint gives the white
-    /// balance the renderer multiplies by, for this photo.
+    /// balance the renderer multiplies by, for this photo. A switched-off
+    /// panel the slider is in is turned back on, as Lightroom does, so the
+    /// change shows; so it is by the other changes here, a profile, a preset
+    /// and Auto, when they touch only that panel.
     ///
     /// On a rendered file (a JPEG, say) Temp and Tint are relative sliders, and
     /// `Parameter::Temperature` and `Parameter::Tint` move those.
@@ -131,9 +134,11 @@ impl Photo {
                 .into(),
             ));
         }
+        let before = recipe.0.clone();
         change_setting(&mut recipe.0, id, Some(self.facts()), |r| {
             *id.value_mut(r) = value;
         });
+        turn_on_edited_panel(&before, &mut recipe.0);
         Ok(())
     }
 
@@ -160,6 +165,7 @@ impl Photo {
                 .into(),
             ));
         }
+        let before = recipe.0.clone();
         let r = &mut recipe.0;
         if r.profile.as_ref() != Some(&profile.0) {
             let old = r.profile.replace(profile.0.clone());
@@ -171,6 +177,7 @@ impl Photo {
             // Camera Look.
             r.follow_profile_treatment(old.as_deref(), None);
         }
+        turn_on_edited_panel(&before, r);
         Ok(())
     }
 
@@ -217,7 +224,7 @@ impl Photo {
         )
         .map_err(Error::of)?;
         Ok(Applied {
-            recipe: Recipe(applied.recipe),
+            recipe: Recipe(turned_on(&recipe.0, applied.recipe)),
             skipped: applied.skipped,
             substitute: applied.substitute,
         })
@@ -241,7 +248,7 @@ impl Photo {
     /// panel's Auto applies them; white balance and the rest are kept.
     pub fn auto_tone(&self, recipe: &Recipe, image: &Image, cancel: Cancel<'_>) -> Result<Recipe> {
         develop::auto_tone(image.camera(), &recipe.0, cancel)
-            .map(Recipe)
+            .map(|r| Recipe(turned_on(&recipe.0, r)))
             .map_err(Error::of)
     }
 
@@ -254,9 +261,20 @@ impl Photo {
         cancel: Cancel<'_>,
     ) -> Result<Recipe> {
         develop::auto_white_balance(image.camera(), &recipe.0, cancel)
-            .map(Recipe)
+            .map(|r| Recipe(turned_on(&recipe.0, r)))
             .map_err(Error::of)
     }
+}
+
+/// `after`, an edit of `before`, with a switched-off panel turned back on
+/// when the edit touched only its settings, as Lightroom does and the
+/// desktop's edit session does after each edit, so that the edit shows.
+fn turned_on(
+    before: &rawmakase_model::model::recipe::Recipe,
+    mut after: rawmakase_model::model::recipe::Recipe,
+) -> rawmakase_model::model::recipe::Recipe {
+    turn_on_edited_panel(before, &mut after);
+    after
 }
 
 impl crate::Context {

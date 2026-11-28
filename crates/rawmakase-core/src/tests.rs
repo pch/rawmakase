@@ -287,6 +287,26 @@ fn a_rendered_file_has_its_embedded_profile() {
     assert!(rendered.profiles().iter().any(|p| p.name() == "Embedded"));
 }
 
+/// A change to a switched-off panel turns it back on, as Lightroom does, so
+/// that it shows; a change elsewhere leaves it off.
+#[test]
+fn an_edit_turns_its_switched_off_panel_back_on() {
+    use rawmakase_model::model::panels::{Panel, PanelState};
+    let photo = context().open(chart(), Cancel::NEVER).unwrap();
+    let mut recipe = photo.starting_recipe(&adobe()).unwrap();
+    recipe.0.panels.set(Panel::Detail, PanelState::Off);
+    recipe.0.panels.set(Panel::ToneCurve, PanelState::Off);
+    photo.set(&mut recipe, Parameter::Exposure, 0.5).unwrap();
+    assert_eq!(recipe.0.panels.state(Panel::Detail), PanelState::Off);
+    photo
+        .set(&mut recipe, Parameter::SharpeningAmount, 0.8)
+        .unwrap();
+    assert_eq!(recipe.0.panels.state(Panel::Detail), PanelState::On);
+    assert_eq!(recipe.0.panels.state(Panel::ToneCurve), PanelState::Off);
+    recipe.curve_mut().insert([0.5, 0.3]);
+    assert_eq!(recipe.0.panels.state(Panel::ToneCurve), PanelState::On);
+}
+
 /// A control carries the model's range, step and formatting, so a front end
 /// hard-codes none of them.
 #[test]

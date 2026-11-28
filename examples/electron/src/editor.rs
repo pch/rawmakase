@@ -351,11 +351,11 @@ impl Editor {
     /// Returns the curve.
     pub fn curve_move(&self, index: u32, x: f32, y: f32, edit: u32) -> Result<String> {
         self.edit(edit, |document| {
-            let points = document.recipe.curve_mut();
+            let mut points = document.recipe.curve_mut();
             if !points.move_point(index as usize, [x, y]) {
                 return Err(Error::NoSuchPoint(index));
             }
-            Ok(curve(points).to_string())
+            Ok(curve(&points).to_string())
         })
     }
 

@@ -30,9 +30,14 @@ impl Recipe {
     /// The point curve, to change: [`ToneCurve::insert`], `move_point` and
     /// `remove` keep its points in order and within its limits. Its fields
     /// can be set too, and [`Recipe::validate`] then refuses points out of
-    /// order.
-    pub fn curve_mut(&mut self) -> &mut ToneCurve {
-        &mut self.0.curve
+    /// order. When the change is done (the [`CurveMut`] dropped), a
+    /// switched-off Tone Curve panel is turned back on, as Lightroom does,
+    /// so the change shows.
+    pub fn curve_mut(&mut self) -> CurveMut<'_> {
+        CurveMut {
+            before: self.0.clone(),
+            recipe: &mut self.0,
+        }
     }
 
     /// The name of the camera profile the recipe renders with, one of
@@ -69,6 +74,33 @@ impl Recipe {
     /// at 0 turns it off.
     pub fn uses_ai_denoise(&self) -> bool {
         self.0.as_rendered().ai_denoise.renders()
+    }
+}
+
+/// A recipe's point curve while it is changed, from [`Recipe::curve_mut`]:
+/// a [`ToneCurve`] to the code that changes it. Dropped, it turns a
+/// switched-off Tone Curve panel back on when the curve changed.
+pub struct CurveMut<'a> {
+    before: Settings,
+    recipe: &'a mut Settings,
+}
+
+impl std::ops::Deref for CurveMut<'_> {
+    type Target = ToneCurve;
+    fn deref(&self) -> &ToneCurve {
+        &self.recipe.curve
+    }
+}
+
+impl std::ops::DerefMut for CurveMut<'_> {
+    fn deref_mut(&mut self) -> &mut ToneCurve {
+        &mut self.recipe.curve
+    }
+}
+
+impl Drop for CurveMut<'_> {
+    fn drop(&mut self) {
+        rawmakase_model::model::edit::turn_on_edited_panel(&self.before, self.recipe);
     }
 }
 

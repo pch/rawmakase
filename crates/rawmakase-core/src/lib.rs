@@ -119,7 +119,7 @@ pub use rawmakase_interop::export_settings::Include;
 pub use rawmakase_model::color::OutputSpace;
 #[cfg(feature = "export")]
 pub use rawmakase_model::color::hdr_output::{HdrGamut, HdrOutput, HdrTransfer};
-pub use recipe::Recipe;
+pub use recipe::{CurveMut, Recipe};
 pub use render::{Frame, Renderer, View};
 pub use render_loop::{RenderJob, RenderLoop, Rendered};
 

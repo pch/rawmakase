@@ -211,6 +211,10 @@ impl core::marker::Sync for rawmakase_core::Renderer
 impl core::marker::Sync for rawmakase_core::Scale
 impl core::marker::Sync for rawmakase_core::ToneCurve
 impl core::marker::Sync for rawmakase_core::View
+impl core::ops::deref::Deref for rawmakase_core::CurveMut<'_>
+impl core::ops::deref::Deref for rawmakase_core::CurveMut<'_>: type Target = rawmakase_core::ToneCurve
+impl core::ops::deref::DerefMut for rawmakase_core::CurveMut<'_>
+impl core::ops::drop::Drop for rawmakase_core::CurveMut<'_>
 impl serde_core::ser::Serialize for rawmakase_core::Control
 impl serde_core::ser::Serialize for rawmakase_core::HdrGamut
 impl serde_core::ser::Serialize for rawmakase_core::HdrOutput
@@ -223,7 +227,9 @@ impl<'a> core::clone::Clone for rawmakase_core::Cancel<'a>
 impl<'a> core::fmt::Debug for rawmakase_core::Cancel<'a>
 impl<'a> core::marker::Copy for rawmakase_core::Cancel<'a>
 impl<'a> core::marker::Send for rawmakase_core::Cancel<'a>
+impl<'a> core::marker::Send for rawmakase_core::CurveMut<'a>
 impl<'a> core::marker::Sync for rawmakase_core::Cancel<'a>
+impl<'a> core::marker::Sync for rawmakase_core::CurveMut<'a>
 impl<'de> serde_core::de::Deserialize<'de> for rawmakase_core::HdrGamut
 impl<'de> serde_core::de::Deserialize<'de> for rawmakase_core::HdrOutput
 impl<'de> serde_core::de::Deserialize<'de> for rawmakase_core::HdrTransfer
@@ -334,7 +340,7 @@ pub fn rawmakase_core::Profile::is_hdr(&self) -> bool
 pub fn rawmakase_core::Profile::name(&self) -> &str
 pub fn rawmakase_core::Profile::takes_amount(&self) -> bool
 pub fn rawmakase_core::Recipe::curve(&self) -> &rawmakase_core::ToneCurve
-pub fn rawmakase_core::Recipe::curve_mut(&mut self) -> &mut rawmakase_core::ToneCurve
+pub fn rawmakase_core::Recipe::curve_mut(&mut self) -> rawmakase_core::CurveMut<'_>
 pub fn rawmakase_core::Recipe::hdr(&self) -> bool
 pub fn rawmakase_core::Recipe::profile(&self) -> core::option::Option<&str>
 pub fn rawmakase_core::Recipe::set_hdr(&mut self, on: bool)
@@ -522,6 +528,7 @@ pub struct rawmakase_core::Cancelled
 pub struct rawmakase_core::Context
 pub struct rawmakase_core::ContextBuilder
 pub struct rawmakase_core::Control
+pub struct rawmakase_core::CurveMut<'a>
 pub struct rawmakase_core::DecodeStats
 pub struct rawmakase_core::Defaults
 pub struct rawmakase_core::Error
@@ -546,6 +553,7 @@ rawmakase_core::Cancelled has private fields
 rawmakase_core::Cancelled is a tuple struct of 1
 rawmakase_core::Context has private fields
 rawmakase_core::ContextBuilder has private fields
+rawmakase_core::CurveMut has private fields
 rawmakase_core::Defaults has private fields
 rawmakase_core::Defaults is a tuple struct of 1
 rawmakase_core::Error has private fields
