@@ -356,7 +356,11 @@ impl Editor {
             library.set_map(self.map.source());
             library.publish_shown();
             library.poll_previews(&ctx);
-            library.poll_people(self.faces_model.path().as_deref(), busy);
+            library.poll_people(
+                self.faces_model.path().as_deref(),
+                self.custom_faces.as_ref(),
+                busy,
+            );
             if stack_bursts {
                 library.make_import_stacks();
             }

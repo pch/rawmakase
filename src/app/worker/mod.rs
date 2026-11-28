@@ -194,6 +194,11 @@ pub(crate) enum Event {
     DecodeCacheFolder(PathBuf),
     /// The program chosen with Preferences' Add Editor….
     ExternalEditor(PathBuf),
+    /// One of the user's own face model files, read for its digest, or why it can't be.
+    FaceModel(
+        crate::app::shell::dialogs::FaceFile,
+        Result<rawmakase_faces::CustomFile, String>,
+    ),
     /// Files and folders chosen to import profiles or presets from.
     Import(crate::app::presets::bulk_import::ImportKind, Vec<PathBuf>),
     Imported(Box<crate::app::presets::bulk_import::Summary>),

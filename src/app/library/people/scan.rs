@@ -6,7 +6,7 @@
 use crate::catalog::{FaceScan, FoundFace, PhotoId};
 use crate::storage::Identity;
 use rawmakase_cancel::Cancel;
-use rawmakase_faces::{FACES, FaceFinder, RgbImage};
+use rawmakase_faces::{FaceFinder, RgbImage};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,11 +51,10 @@ pub(super) struct Scan {
 }
 
 impl Scan {
-    /// Scans `photos` with the models in `models`,
-    /// calling `wake` after each batch.
+    /// Scans `photos` with `models`, calling `wake` after each batch.
     pub(super) fn start(
         photos: Vec<(PhotoId, PathBuf)>,
-        models: PathBuf,
+        models: super::Models,
         generation: u64,
         wake: crate::catalog_session::Wake,
     ) -> Self {
@@ -65,7 +64,12 @@ impl Scan {
         let total = photos.len();
         let thread = crate::raw::spawn_background(move || {
             let options = load_options();
-            let mut finder = match FaceFinder::load_with(&models, &options) {
+            let model = models.key();
+            let loaded = match &models {
+                super::Models::Pack(dir) => FaceFinder::load_with(dir, &options),
+                super::Models::Custom(files) => FaceFinder::load_files(files, &options),
+            };
+            let mut finder = match loaded {
                 Ok(finder) => finder,
                 Err(e) => {
                     let _ = tx.send(Read::Failed(e.to_string()));
@@ -80,7 +84,7 @@ impl Scan {
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
-                    match scan(&mut finder, *photo, path, Cancel::new(&stop)) {
+                    match scan(&mut finder, &model, *photo, path, Cancel::new(&stop)) {
                         Some(read) => scanned.push(read),
                         None => skipped.push(*photo),
                     }
@@ -156,11 +160,12 @@ fn load_options() -> rawmakase_inference::LoadOptions {
     }
 }
 
-/// The faces in the file at `path`: `None` when it can't be read now or changed
-/// while it was read. A file whose preview can't be decoded has no faces, so it isn't
-/// read again until it changes.
+/// The faces `finder`, the models keyed `model`, finds in the file at `path`: `None`
+/// when it can't be read now or changed while it was read. A file whose preview can't
+/// be decoded has no faces, so it isn't read again until it changes.
 fn scan(
     finder: &mut FaceFinder,
+    model: &str,
     photo: PhotoId,
     path: &Path,
     cancel: Cancel<'_>,
@@ -196,7 +201,7 @@ fn scan(
     }
     Some(FaceScan {
         photo,
-        model: FACES.key(),
+        model: model.to_string(),
         identity: before,
         size,
         orientation: crate::exif::orientation(path).unwrap_or(1),

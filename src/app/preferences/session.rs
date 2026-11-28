@@ -48,6 +48,44 @@ mod known_groups {
         }))
     }
 }
+/// The face model files the user chose, each with its SHA-256 as it was chosen
+/// ([`rawmakase_faces::CustomModels`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct CustomFaceModels {
+    pub(crate) detector: PathBuf,
+    pub(crate) detector_sha256: String,
+    pub(crate) embedder: PathBuf,
+    pub(crate) embedder_sha256: String,
+}
+
+impl CustomFaceModels {
+    pub(in crate::app) fn from_models(models: &rawmakase_faces::CustomModels) -> Self {
+        Self {
+            detector: models.detector.path.clone(),
+            detector_sha256: models.detector.sha256.clone(),
+            embedder: models.embedder.path.clone(),
+            embedder_sha256: models.embedder.sha256.clone(),
+        }
+    }
+
+    /// The models, unless a digest isn't one: a field another release wrote.
+    pub(in crate::app) fn models(&self) -> Option<rawmakase_faces::CustomModels> {
+        let digest = |d: &str| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit());
+        (digest(&self.detector_sha256) && digest(&self.embedder_sha256)).then(|| {
+            rawmakase_faces::CustomModels {
+                detector: rawmakase_faces::CustomFile {
+                    path: self.detector.clone(),
+                    sha256: self.detector_sha256.to_ascii_lowercase(),
+                },
+                embedder: rawmakase_faces::CustomFile {
+                    path: self.embedder.clone(),
+                    sha256: self.embedder_sha256.to_ascii_lowercase(),
+                },
+            }
+        })
+    }
+}
+
 /// Reads a session field, or its default when the value does not read: a malformed
 /// field resets itself, not the whole session.
 fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
@@ -330,6 +368,15 @@ pub(crate) struct Session {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub ai_denoise_neural_engine: bool,
+    /// Preferences > Catalog > People: the user's own face model files, which find
+    /// people in place of the pack's; none is the pack. This computer's, as its
+    /// models folder is. A release before it ignores the field.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub custom_face_models: Option<CustomFaceModels>,
     /// Preferences > External Editing: the programs Edit In opens photos in,
     /// in the order the user put them; the first is Cmd+E's.
     #[serde(
@@ -799,6 +846,41 @@ mod raw_defaults_tests {
         // Saved again, it is RAWmakase's.
         let saved = serde_json::to_value(&session).unwrap();
         assert_eq!(saved["demosaic"], "Rawmakase");
+    }
+
+    #[test]
+    fn custom_face_models_round_trip_and_are_the_packs_unless_chosen() {
+        let old: Session = serde_json::from_str(r#"{"last_path":null}"#).unwrap();
+        assert!(old.custom_face_models.is_none());
+        let off = serde_json::to_string(&Session::default()).unwrap();
+        assert!(!off.contains("custom_face_models"), "{off}");
+        let chosen = super::CustomFaceModels {
+            detector: "/models/d.onnx".into(),
+            detector_sha256: "a".repeat(64),
+            embedder: "/models/e.onnx".into(),
+            embedder_sha256: "B".repeat(64),
+        };
+        let on = Session {
+            custom_face_models: Some(chosen.clone()),
+            ..Default::default()
+        };
+        let back: Session = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert_eq!(back.custom_face_models.as_ref(), Some(&chosen));
+        let models = chosen.models().unwrap();
+        assert_eq!(models.embedder.sha256, "b".repeat(64));
+        assert_eq!(
+            super::CustomFaceModels::from_models(&models).detector,
+            chosen.detector
+        );
+        // A value that doesn't read, or a digest that isn't one, is the pack.
+        let odd: Session =
+            serde_json::from_str(r#"{"last_path":null,"custom_face_models":"yes"}"#).unwrap();
+        assert!(odd.custom_face_models.is_none());
+        let short = super::CustomFaceModels {
+            detector_sha256: "abc".into(),
+            ..chosen
+        };
+        assert!(short.models().is_none());
     }
 
     #[test]

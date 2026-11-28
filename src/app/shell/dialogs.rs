@@ -18,6 +18,15 @@ pub(in crate::app) enum FileDialog {
     DecodeCacheFolder,
     /// A program for Edit In: an application on macOS, a program elsewhere.
     ExternalEditor,
+    /// One of the user's own face model files.
+    FaceModel(FaceFile),
+}
+
+/// Which of the user's own face model files is chosen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FaceFile {
+    Detector,
+    Embedder,
 }
 
 #[derive(Clone)]
@@ -73,6 +82,25 @@ impl Editor {
                     let _ = tx.send(event);
                     return;
                 }
+                if let FileDialog::FaceModel(role) = kind {
+                    let title = match role {
+                        FaceFile::Detector => "Choose the Face Detector",
+                        FaceFile::Embedder => "Choose the Face Embedder",
+                    };
+                    // Read for its digest here, off the interface's thread.
+                    let event = rfd::FileDialog::new()
+                        .set_title(title)
+                        .add_filter("ONNX model", &["onnx"])
+                        .pick_file()
+                        .map(|path| {
+                            let file = rawmakase_faces::CustomFile::read(&path)
+                                .map_err(|e| format!("{} can't be read: {e}", path.display()));
+                            Event::FaceModel(role, file)
+                        })
+                        .unwrap_or(Event::DialogClosed);
+                    let _ = tx.send(event);
+                    return;
+                }
                 if let FileDialog::ImportFolder(import) = kind {
                     let event = rfd::FileDialog::new()
                         .pick_folder()
@@ -91,6 +119,7 @@ impl Editor {
                     | FileDialog::LensProfile
                     | FileDialog::ImportXmp
                     | FileDialog::ImportFolder(_)
+                    | FileDialog::FaceModel(_)
                     | FileDialog::DecodeCacheFolder => {
                         unreachable!("Handled by the folder choosers")
                     }
@@ -110,6 +139,7 @@ impl Editor {
                         | FileDialog::LensProfile
                         | FileDialog::ImportXmp
                         | FileDialog::ImportFolder(_)
+                        | FileDialog::FaceModel(_)
                         | FileDialog::DecodeCacheFolder => unreachable!(),
                         FileDialog::LoadPreset => Event::PresetLoad(p),
                         FileDialog::SavePreset => Event::PresetSave(p),

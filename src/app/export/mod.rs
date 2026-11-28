@@ -760,10 +760,7 @@ impl Editor {
                 };
                 // The people named in it, as face regions, unless left out.
                 if let (Some(id), false, Some(l)) = (chosen.id, remove_person, &self.library)
-                    && let Ok(named) = l
-                        .session
-                        .catalog()
-                        .named_faces(id, &rawmakase_faces::FACES.key())
+                    && let Ok(named) = l.session.catalog().named_faces(id, &l.face_model())
                 {
                     photo.values.faces = named
                         .faces

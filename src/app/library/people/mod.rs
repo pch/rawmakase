@@ -13,8 +13,8 @@ mod worker;
 use super::{Library, Place};
 use crate::catalog::{FaceId, FaceState, PeopleChange, Person, PersonId, PhotoId, StoredFace};
 use crate::catalog_session::PeopleEdit;
-use rawmakase_faces::FACES;
 use rawmakase_faces::grouping::FaceEntry;
+use rawmakase_faces::{CustomModels, FACES};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -34,6 +34,25 @@ impl PeopleCommand {
         self.change.before.forget_photo(id);
         self.change.after.forget_photo(id);
         self.place.forget_photo(id);
+    }
+}
+
+/// The face models finding people runs.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::app) enum Models {
+    /// The pack RAWmakase downloads ([`FACES`]), installed in this folder.
+    Pack(PathBuf),
+    /// Files the user chose ([`rawmakase_faces::custom`]).
+    Custom(CustomModels),
+}
+
+impl Models {
+    /// What the catalog keeps their faces and scans under.
+    pub(in crate::app) fn key(&self) -> String {
+        match self {
+            Self::Pack(_) => FACES.key(),
+            Self::Custom(files) => files.key(),
+        }
     }
 }
 
@@ -74,6 +93,8 @@ pub(super) struct People {
     boxes: boxes::Naming,
     /// Whether the face models are installed, as last told.
     models: bool,
+    /// The user's own model files, as last told: none runs the pack.
+    custom: Option<CustomModels>,
     /// Face boxes show over the Loupe all the time, not only under the pointer.
     pub(super) show_boxes: bool,
     /// The photos to scan as last worked out, and what they were worked out for (the
@@ -124,16 +145,50 @@ impl Library {
         self.people.restarts = 0;
     }
 
+    /// Sets the models' failure as a scan would, for the shots.
+    #[cfg(test)]
+    pub(in crate::app) fn fail_people_models(&mut self, why: &str) {
+        self.people.stopped = true;
+        self.people.failure = Some(why.to_string());
+    }
+
+    /// Why the models could not be loaded, until finding people is resumed.
+    pub(in crate::app) fn people_failure(&self) -> Option<&str> {
+        self.people.failure.as_deref()
+    }
+
+    /// What the catalog keeps the faces of the models in use under: the user's own
+    /// files' when chosen, else the pack's.
+    pub(in crate::app) fn face_model(&self) -> String {
+        self.people
+            .custom
+            .as_ref()
+            .map_or_else(|| FACES.key(), CustomModels::key)
+    }
+
     /// Reads what the scan and grouping have to say, and starts them when there is
-    /// work: once per frame, in every module. `models` is the face models' folder once
-    /// installed; `pause` holds off a new scan while heavier work reads files.
-    pub(in crate::app) fn poll_people(&mut self, models: Option<&Path>, pause: bool) {
+    /// work: once per frame, in every module. `pack` is the face models' folder once
+    /// installed, `custom` the user's own files, which run in its place when chosen;
+    /// `pause` holds off a new scan while heavier work reads files.
+    pub(in crate::app) fn poll_people(
+        &mut self,
+        pack: Option<&Path>,
+        custom: Option<&CustomModels>,
+        pause: bool,
+    ) {
+        if self.people.custom.as_ref() != custom {
+            self.switch_face_models(custom.cloned());
+        }
         if !self.finds_people() {
             if let Some(scan) = self.people.scan.take() {
                 scan.cancel();
             }
             return;
         }
+        let models = match custom {
+            Some(files) => Some(Models::Custom(files.clone())),
+            None => pack.map(|dir| Models::Pack(dir.to_path_buf())),
+        };
         self.people.models = models.is_some();
         self.poll_scan();
         self.poll_grouping();
@@ -159,12 +214,7 @@ impl Library {
             let todo = self.people_todo();
             if !todo.is_empty() {
                 let generation = self.session.generation();
-                self.people.scan = Some(scan::Scan::start(
-                    todo,
-                    models.to_path_buf(),
-                    generation,
-                    self.wake(),
-                ));
+                self.people.scan = Some(scan::Scan::start(todo, models, generation, self.wake()));
                 self.people.todo = None;
             }
         }
@@ -189,6 +239,22 @@ impl Library {
         self.people.todo.clone().unwrap_or_default()
     }
 
+    /// Finds people with other models from now on: their faces are another set, kept
+    /// apart from the others', so the scan under way, what grouping holds and what the
+    /// view shows are dropped, and everything is worked out again for them.
+    fn switch_face_models(&mut self, custom: Option<CustomModels>) {
+        self.people.custom = custom;
+        if let Some(scan) = self.people.scan.take() {
+            scan.cancel();
+        }
+        // Its answers are of the other models' faces; it ends on its own.
+        if let Some(worker) = self.people.worker.take() {
+            drop(worker.stop());
+        }
+        self.people.data = None;
+        self.resume_finding_people();
+    }
+
     /// Lets the photos to scan be worked out again: something may have changed them.
     pub(super) fn people_todo_changed(&mut self) {
         self.people.todo = None;
@@ -207,7 +273,7 @@ impl Library {
     /// or scanned as another version of their file than the one checksummed since.
     fn read_people_todo(&self) -> Vec<(PhotoId, PathBuf)> {
         let catalog = self.session.catalog();
-        let Ok(scanned) = catalog.face_scans(&FACES.key()) else {
+        let Ok(scanned) = catalog.face_scans(&self.face_model()) else {
             return Vec::new();
         };
         let checked = catalog.checksums().unwrap_or_default();
@@ -312,7 +378,7 @@ impl Library {
             .collect();
         if let Err(e) = self
             .session
-            .save_face_grouping(&FACES.key(), &groups, &suggestions)
+            .save_face_grouping(&self.face_model(), &groups, &suggestions)
         {
             self.messages
                 .warn(format!("People could not be grouped: {e:#}"));
@@ -324,8 +390,9 @@ impl Library {
     /// start, and after all face data is deleted.
     fn reload_grouping(&mut self) {
         let reader = self.session.catalog().face_reader();
+        let model = self.face_model();
         if let Some(worker) = &mut self.people.worker {
-            worker.ask(worker::Ask::Load(reader));
+            worker.ask(worker::Ask::Load(reader, model));
         }
     }
 
@@ -342,11 +409,15 @@ impl Library {
             ids.dedup();
             ids
         };
-        let faces = self
+        // Grouping holds the faces of the models in use alone: an Undo may touch the
+        // faces other models found, which it never compares with these.
+        let model = self.face_model();
+        let mut faces = self
             .session
             .catalog()
             .faces_with_ids(&ids)
             .unwrap_or_default();
+        faces.retain(|f| f.model == model);
         let gone = ids
             .iter()
             .filter(|id| !faces.iter().any(|f| f.id == **id))
@@ -531,13 +602,15 @@ impl Library {
     pub(super) fn people_data(&mut self) -> &Data {
         if self.people.data.is_none() {
             let catalog = self.session.catalog();
-            let faces = catalog.faces_shown(&FACES.key()).unwrap_or_default();
+            let faces = catalog.faces_shown(&self.face_model()).unwrap_or_default();
             let people = catalog.people().unwrap_or_default();
             let mut by_photo: HashMap<PhotoId, Vec<usize>> = HashMap::new();
             for (i, f) in faces.iter().enumerate() {
                 by_photo.entry(f.photo).or_default().push(i);
             }
-            let sizes = catalog.face_scan_sizes(&FACES.key()).unwrap_or_default();
+            let sizes = catalog
+                .face_scan_sizes(&self.face_model())
+                .unwrap_or_default();
             self.people.data = Some(Data {
                 faces,
                 people,

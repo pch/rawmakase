@@ -58,6 +58,8 @@ pub(crate) struct Editor {
     ai_denoise_model: crate::app::develop::model_installer::Installer,
     /// The face models finding people runs: installed, or being installed.
     faces_model: crate::app::develop::model_installer::Installer,
+    /// The user's own face model files, which run in the pack's place when chosen.
+    custom_faces: Option<rawmakase_faces::CustomModels>,
     /// Loads the finished AI Denoise results the Library's Loupe shows.
     ai_loupe: worker::Latest<crate::app::develop::ai_denoise::CachedLoad>,
     renderer: worker::Renderer,
@@ -528,6 +530,10 @@ impl Editor {
                 crate::app::develop::model_installer::FACES,
                 rawmakase_faces::model_install::dir(),
             ),
+            custom_faces: session
+                .custom_face_models
+                .as_ref()
+                .and_then(crate::app::preferences::session::CustomFaceModels::models),
             ai_loupe,
             renderer,
             reference: Default::default(),
@@ -720,6 +726,10 @@ impl Editor {
                 external_editors: self.edit_in.editors().to_vec(),
                 edit_in_color_space: Some(self.edit_in.space_name()),
                 ai_denoise_neural_engine: self.ai_denoise.neural_engine(),
+                custom_face_models: self
+                    .custom_faces
+                    .as_ref()
+                    .map(crate::app::preferences::session::CustomFaceModels::from_models),
                 ..Default::default()
             },
             self.session_path(),

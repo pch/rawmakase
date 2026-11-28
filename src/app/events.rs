@@ -98,6 +98,10 @@ impl Editor {
                     self.activity.finish_dialog();
                     self.add_external_editor(program);
                 }
+                Event::FaceModel(role, file) => {
+                    self.activity.finish_dialog();
+                    self.face_model_chosen(role, file);
+                }
                 Event::PresetLoad(p) => {
                     self.activity.finish_dialog();
                     let loaded = crate::presets::load_preset(&p).and_then(|preset| {

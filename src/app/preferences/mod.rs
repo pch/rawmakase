@@ -106,6 +106,8 @@ pub(in crate::app) struct Preferences {
     shortcuts: shortcuts::Page,
     /// Delete All Face Data was clicked, waiting for the confirmation.
     delete_faces: bool,
+    /// The face detector the user chose, while the embedder is still to choose.
+    pub(in crate::app) face_detector: Option<rawmakase_faces::CustomFile>,
 }
 
 #[cfg(test)]
@@ -844,9 +846,21 @@ impl Editor {
         form_row(ui, "", |ui| {
             changed = ui.checkbox(&mut on, "Find people in photos").changed();
         });
+        form_row(ui, "", |ui| {
+            hint(
+                ui,
+                "Finds faces in the photos' previews in the background and groups them by \
+                 person, on this computer alone; name people in the Library's People view. \
+                 Faces stay in this catalog; people's names are keywords, and exports carry \
+                 the faces named unless Remove Person Info is on.",
+            );
+        });
         if changed {
+            let pack = self.custom_faces.is_none();
             match library.set_finds_people(on) {
-                Ok(()) if on && !self.faces_model.installed() && !self.faces_model.busy() => {
+                Ok(())
+                    if on && pack && !self.faces_model.installed() && !self.faces_model.busy() =>
+                {
                     let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
                     self.faces_model.install(None, tx, ctx);
                 }
@@ -854,47 +868,11 @@ impl Editor {
                 Err(e) => self.messages.fail(format!("Preferences not saved: {e:#}")),
             }
         }
+        self.face_models_rows(ui, on);
         let Some(library) = &mut self.library else {
             return;
         };
-        if let Some((fetched, total)) = self.faces_model.progress() {
-            let mut cancel = false;
-            form_row(ui, "Face models", |ui| {
-                value(
-                    ui,
-                    &format!(
-                        "Downloading… {} of {} MB",
-                        fetched.div_ceil(1_000_000),
-                        total.div_ceil(1_000_000)
-                    ),
-                );
-                cancel = ui.button("Cancel").clicked();
-            });
-            if cancel {
-                self.faces_model.cancel();
-            }
-        } else if let Some(why) = self.faces_model.failure().map(str::to_string) {
-            let mut retry = false;
-            form_row(ui, "Face models", |ui| {
-                value(ui, &format!("Not downloaded: {why}"));
-                retry = ui.button("Retry").clicked();
-            });
-            if retry {
-                let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
-                self.faces_model.install(None, tx, ctx);
-            }
-        } else if on && !self.faces_model.installed() {
-            let mut download = false;
-            form_row(ui, "Face models", |ui| {
-                value(ui, "Not downloaded");
-                download = ui.button("Download").clicked();
-            });
-            if download {
-                let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
-                self.faces_model.install(None, tx, ctx);
-            }
-        }
-        let model = rawmakase_faces::FACES.key();
+        let model = library.face_model();
         let photos = library
             .session
             .photos()
@@ -914,16 +892,6 @@ impl Editor {
                 );
             });
         }
-        form_row(ui, "", |ui| {
-            hint(
-                ui,
-                "Finds faces in the photos' previews in the background and groups them by \
-                 person, on this computer alone; name people in the Library's People view. \
-                 Uses YuNet (MIT) and SFace (Apache-2.0) from OpenCV Zoo, about 39 MB, \
-                 downloaded once. Faces stay in this catalog and never go into files; people's \
-                 names are keywords.",
-            );
-        });
         if self.preferences.delete_faces {
             let mut answer = None;
             form_row(ui, "", |ui| {
@@ -963,6 +931,191 @@ impl Editor {
                     self.preferences.delete_faces = true;
                 }
             });
+        }
+    }
+
+    /// The face models finding people runs: the pack, with its download, or the
+    /// user's own files, chosen detector first.
+    fn face_models_rows(&mut self, ui: &mut egui::Ui, on: bool) {
+        let mut choose = false;
+        let mut built_in = false;
+        let failure = self
+            .library
+            .as_ref()
+            .and_then(|l| l.people_failure())
+            .map(str::to_string);
+        if let Some(models) = &self.custom_faces {
+            let name = |p: &std::path::Path| {
+                p.file_name().map_or_else(
+                    || p.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                )
+            };
+            form_row(ui, "Face models", |ui| {
+                value(ui, "Your own files");
+                choose = ui.button("Choose Files…").clicked();
+                built_in = ui.button("Use Built-in Models").clicked();
+            });
+            form_row(ui, "Detector", |ui| value(ui, &name(&models.detector.path)));
+            form_row(ui, "Embedder", |ui| value(ui, &name(&models.embedder.path)));
+            if let Some(why) = &failure {
+                let mut retry = false;
+                form_row(ui, "", |ui| {
+                    value(ui, &format!("Not loaded: {why}"));
+                    retry = ui.button("Try Again").clicked();
+                });
+                if retry && let Some(library) = &mut self.library {
+                    library.resume_finding_people();
+                }
+            }
+            form_row(ui, "", |ui| {
+                hint(
+                    ui,
+                    "Any detector and embedder in ONNX format that keep the contract in \
+                     RAWmakase's documentation (People › Your own models). Their faces are \
+                     kept apart from other models' and grouped with the built-in models' \
+                     thresholds; whether the files may be used is yours to check.",
+                );
+            });
+        } else {
+            self.face_pack_rows(ui, on);
+            form_row(ui, "", |ui| {
+                choose = ui
+                    .button("Use Your Own Model Files…")
+                    .on_hover_text("A face detector and a face embedder in ONNX format")
+                    .clicked();
+            });
+        }
+        if let Some(detector) = &self.preferences.face_detector {
+            form_row(ui, "", |ui| {
+                hint(
+                    ui,
+                    &format!(
+                        "Detector chosen ({}); now choose the embedder.",
+                        detector
+                            .path
+                            .file_name()
+                            .map_or_default(|n| n.to_string_lossy().into_owned())
+                    ),
+                );
+            });
+        }
+        if choose {
+            self.preferences.face_detector = None;
+            self.dialog(
+                crate::app::shell::dialogs::FileDialog::FaceModel(
+                    crate::app::shell::dialogs::FaceFile::Detector,
+                ),
+                &ui.ctx().clone(),
+            );
+        }
+        if built_in {
+            self.use_face_models(None);
+            if on && !self.faces_model.installed() && !self.faces_model.busy() {
+                let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
+                self.faces_model.install(None, tx, ctx);
+            }
+        }
+    }
+
+    /// The pack's download: under way, failed, or still to do.
+    fn face_pack_rows(&mut self, ui: &mut egui::Ui, on: bool) {
+        if let Some((fetched, total)) = self.faces_model.progress() {
+            let mut cancel = false;
+            form_row(ui, "Face models", |ui| {
+                value(
+                    ui,
+                    &format!(
+                        "Downloading… {} of {} MB",
+                        fetched.div_ceil(1_000_000),
+                        total.div_ceil(1_000_000)
+                    ),
+                );
+                cancel = ui.button("Cancel").clicked();
+            });
+            if cancel {
+                self.faces_model.cancel();
+            }
+        } else if let Some(why) = self.faces_model.failure().map(str::to_string) {
+            let mut retry = false;
+            form_row(ui, "Face models", |ui| {
+                value(ui, &format!("Not downloaded: {why}"));
+                retry = ui.button("Retry").clicked();
+            });
+            if retry {
+                let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
+                self.faces_model.install(None, tx, ctx);
+            }
+        } else if !self.faces_model.installed() {
+            let mut download = false;
+            form_row(ui, "Face models", |ui| {
+                value(ui, "Built-in, not downloaded");
+                if on {
+                    download = ui.button("Download").clicked();
+                }
+            });
+            if download {
+                let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
+                self.faces_model.install(None, tx, ctx);
+            }
+        } else {
+            form_row(ui, "Face models", |ui| {
+                value(ui, "Built-in");
+            });
+        }
+        form_row(ui, "", |ui| {
+            hint(
+                ui,
+                "YuNet (MIT) and SFace (Apache-2.0) from OpenCV Zoo, about 39 MB, \
+                 downloaded once for this computer.",
+            );
+        });
+    }
+
+    /// A face model file chosen: the detector, then the embedder, after which both
+    /// run in the pack's place. A file that can't be read chooses nothing.
+    pub(in crate::app) fn face_model_chosen(
+        &mut self,
+        role: crate::app::shell::dialogs::FaceFile,
+        file: Result<rawmakase_faces::CustomFile, String>,
+    ) {
+        use crate::app::shell::dialogs::{FaceFile, FileDialog};
+        let file = match file {
+            Ok(file) => file,
+            Err(why) => {
+                self.preferences.face_detector = None;
+                self.messages.fail(format!("Face models not chosen: {why}"));
+                return;
+            }
+        };
+        match role {
+            FaceFile::Detector => {
+                self.preferences.face_detector = Some(file);
+                self.dialog(
+                    FileDialog::FaceModel(FaceFile::Embedder),
+                    &self.context.clone(),
+                );
+            }
+            FaceFile::Embedder => {
+                let Some(detector) = self.preferences.face_detector.take() else {
+                    return;
+                };
+                self.use_face_models(Some(rawmakase_faces::CustomModels {
+                    detector,
+                    embedder: file,
+                }));
+            }
+        }
+    }
+
+    /// Runs `models` in the pack's place from now on, none the pack, and remembers it.
+    pub(in crate::app) fn use_face_models(
+        &mut self,
+        models: Option<rawmakase_faces::CustomModels>,
+    ) {
+        self.custom_faces = models;
+        if let Err(e) = self.save_session() {
+            self.messages.fail(format!("Preferences not saved: {e:#}"));
         }
     }
 
@@ -1944,7 +2097,9 @@ mod tests {
     }
 
     /// The Catalog page's People section with finding people on: the models still to
-    /// download, and Delete All Face Data asked about, for `RAWMAKASE_UI_SHOTS`.
+    /// download, Delete All Face Data asked about, the user's own model files (one
+    /// that failed to load, and the embedder still to choose), for
+    /// `RAWMAKASE_UI_SHOTS`.
     #[test]
     fn shots_of_the_people_preferences() {
         if std::env::var_os("RAWMAKASE_UI_SHOTS").is_none() {
@@ -1959,19 +2114,41 @@ mod tests {
         catalog.add_folder(&photos).unwrap();
         catalog.set_finds_people(true).unwrap();
         drop(catalog);
-        for (name, asking) in [
-            ("preferences-people", false),
-            ("preferences-people-delete", true),
+        let file = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, name).unwrap();
+            rawmakase_faces::CustomFile::read(&path).unwrap()
+        };
+        let own = rawmakase_faces::CustomModels {
+            detector: file("my-face-detector.onnx"),
+            embedder: file("my-face-embedder-with-a-long-name.onnx"),
+        };
+        for (name, state) in [
+            ("preferences-people", 0),
+            ("preferences-people-delete", 1),
+            ("preferences-people-own-models", 2),
+            ("preferences-people-own-models-failed", 3),
+            ("preferences-people-own-detector-chosen", 4),
         ] {
-            let path = path.clone();
+            let (path, own) = (path.clone(), own.clone());
             crate::app::ui::shots::shot(
                 name,
-                Vec2::new(760., 330.),
+                Vec2::new(760., 400.),
                 move |e, ctx| {
-                    e.library = Some(Box::new(
-                        crate::app::library::Library::load(&path, ctx.clone()).unwrap(),
-                    ));
-                    e.preferences.delete_faces = asking;
+                    let mut library =
+                        crate::app::library::Library::load(&path, ctx.clone()).unwrap();
+                    e.preferences.delete_faces = state == 1;
+                    if state == 2 || state == 3 {
+                        library.poll_people(None, Some(&own), true);
+                        e.custom_faces = Some(own.clone());
+                    }
+                    if state == 3 {
+                        library.fail_people_models("the detector's input is not 32-bit floats");
+                    }
+                    if state == 4 {
+                        e.preferences.face_detector = Some(own.detector.clone());
+                    }
+                    e.library = Some(Box::new(library));
                 },
                 |e, ctx| crate::app::ui::shots::panel(ctx, 700., |ui| e.people_block(ui)),
             );

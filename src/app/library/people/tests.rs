@@ -125,7 +125,7 @@ fn settle_grouping(e: &mut Editor) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     loop {
         let library = e.library.as_mut().unwrap();
-        library.poll_people(None, false);
+        library.poll_people(None, None, false);
         let grouped = library.people.worker.as_ref().is_some_and(|w| !w.busy())
             && library
                 .session
@@ -135,7 +135,7 @@ fn settle_grouping(e: &mut Editor) {
                 .iter()
                 .any(|f| f.cluster.is_some() || f.state == FaceState::Confirmed);
         if grouped {
-            library.poll_people(None, false);
+            library.poll_people(None, None, false);
             return;
         }
         assert!(
@@ -226,16 +226,16 @@ fn a_scan_whose_models_fail_says_why_and_stops() -> Result<()> {
     library.set_finds_people(true)?;
     let empty = d.path().join("no-models");
     std::fs::create_dir(&empty)?;
-    library.poll_people(Some(&empty), false);
+    library.poll_people(Some(&empty), None, false);
     assert!(library.people_progress().is_some());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while library.people.scan.is_some() {
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(std::time::Duration::from_millis(10));
-        library.poll_people(Some(&empty), false);
+        library.poll_people(Some(&empty), None, false);
     }
     assert!(library.people.failure.is_some());
-    library.poll_people(Some(&empty), false);
+    library.poll_people(Some(&empty), None, false);
     assert!(library.people.scan.is_none(), "stopped after a failure");
     Ok(())
 }
@@ -283,10 +283,10 @@ fn time_a_real_scan() -> Result<()> {
     let mut e = editor_of(&path, &ctx)?;
     let library = e.library.as_mut().unwrap();
     let start = std::time::Instant::now();
-    library.poll_people(Some(&models), false);
+    library.poll_people(Some(&models), None, false);
     while library.people.scan.is_some() {
         std::thread::sleep(std::time::Duration::from_millis(5));
-        library.poll_people(Some(&models), false);
+        library.poll_people(Some(&models), None, false);
     }
     let took = start.elapsed();
     let (scanned, faces, _) = library.session.catalog().face_counts(&FACES.key())?;
@@ -519,19 +519,19 @@ fn turning_finding_people_on_again_resumes() -> Result<()> {
     let empty = d.path().join("no-models");
     std::fs::create_dir(&empty)?;
     let run = |library: &mut Library| {
-        library.poll_people(Some(&empty), false);
+        library.poll_people(Some(&empty), None, false);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while library.people.scan.is_some() {
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(5));
-            library.poll_people(Some(&empty), false);
+            library.poll_people(Some(&empty), None, false);
         }
     };
     run(library);
     assert!(library.people.failure.is_some());
     library.set_finds_people(false)?;
     library.set_finds_people(true)?;
-    library.poll_people(Some(&empty), false);
+    library.poll_people(Some(&empty), None, false);
     assert!(
         library.people_progress().is_some(),
         "on again, it scans again"
@@ -539,7 +539,7 @@ fn turning_finding_people_on_again_resumes() -> Result<()> {
     library.stop_finding_people();
     run(library);
     library.set_finds_people(true)?;
-    library.poll_people(Some(&empty), false);
+    library.poll_people(Some(&empty), None, false);
     assert!(library.people_progress().is_some(), "resumed after Stop");
     Ok(())
 }
@@ -552,20 +552,20 @@ fn the_photos_to_scan_are_read_only_when_something_changed() -> Result<()> {
     let mut e = editor_of(&path, &ctx)?;
     let library = e.library.as_mut().unwrap();
     let models = tempfile::tempdir()?;
-    library.poll_people(Some(models.path()), false);
+    library.poll_people(Some(models.path()), None, false);
     let read = library.people.todo_reads;
     for _ in 0..20 {
-        library.poll_people(Some(models.path()), false);
+        library.poll_people(Some(models.path()), None, false);
     }
     assert_eq!(library.people.todo_reads, read);
     // A file operation holds the catalog: a scan under way stops with the reads.
     library.retry_people();
     library.session.delete_face_data()?;
-    library.poll_people(Some(models.path()), false);
+    library.poll_people(Some(models.path()), None, false);
     assert!(library.people.scan.is_some());
     library.suspend_background_reads();
     assert!(library.people.scan.is_none());
-    library.poll_people(Some(models.path()), false);
+    library.poll_people(Some(models.path()), None, false);
     assert!(library.people.scan.is_none(), "held off while suspended");
     Ok(())
 }
@@ -579,12 +579,12 @@ fn a_lost_grouping_thread_is_started_again() -> Result<()> {
     let mut e = editor_of(&path, &ctx)?;
     let library = e.library.as_mut().unwrap();
     library.people.worker = Some(worker::Worker::lost());
-    library.poll_people(None, false);
-    library.poll_people(None, false);
+    library.poll_people(None, None, false);
+    library.poll_people(None, None, false);
     assert!(library.people.worker.as_ref().is_some_and(|w| !w.gone()));
     assert_eq!(library.people.restarts, 1);
     library.set_finds_people(false)?;
-    library.poll_people(None, false);
+    library.poll_people(None, None, false);
     assert!(!library.finding_people());
     Ok(())
 }
@@ -664,11 +664,11 @@ fn time_people_in_a_large_catalog() -> Result<()> {
     let mut e = editor_of(&path, &ctx)?;
     let library = e.library.as_mut().unwrap();
     let start = Instant::now();
-    library.poll_people(None, false);
+    library.poll_people(None, None, false);
     let ui = start.elapsed();
     while library.people.worker.as_ref().is_some_and(|w| w.busy()) {
         std::thread::sleep(std::time::Duration::from_millis(5));
-        library.poll_people(None, false);
+        library.poll_people(None, None, false);
     }
     let loaded = start.elapsed();
     let data = library.people_data();
@@ -691,7 +691,7 @@ fn time_people_in_a_large_catalog() -> Result<()> {
     let naming_ui = start.elapsed();
     while library.people.worker.as_ref().is_some_and(|w| w.busy()) {
         std::thread::sleep(std::time::Duration::from_millis(5));
-        library.poll_people(None, false);
+        library.poll_people(None, None, false);
     }
     let naming = start.elapsed();
     let start = Instant::now();
@@ -702,12 +702,12 @@ fn time_people_in_a_large_catalog() -> Result<()> {
     let small_ui = start.elapsed();
     while library.people.worker.as_ref().is_some_and(|w| w.busy()) {
         std::thread::sleep(std::time::Duration::from_millis(5));
-        library.poll_people(None, false);
+        library.poll_people(None, None, false);
     }
     let small_done = start.elapsed();
     let start = Instant::now();
     for _ in 0..100 {
-        library.poll_people(None, false);
+        library.poll_people(None, None, false);
     }
     let idle = start.elapsed() / 100;
     eprintln!(
@@ -750,5 +750,98 @@ fn keys_dont_reach_the_hidden_grid() -> Result<()> {
     assert!(a.keywords.is_empty());
     assert_eq!(library.selected_ids(), vec![ids[0]]);
     assert!(!e.activity.is_busy(), "a batch started");
+    Ok(())
+}
+
+/// Two files standing in for the user's own models: chosen, but nothing loads them.
+fn own_models(dir: &std::path::Path) -> Result<rawmakase_faces::CustomModels> {
+    let (detector, embedder) = (dir.join("detector.onnx"), dir.join("embedder.onnx"));
+    std::fs::write(&detector, b"not a detector")?;
+    std::fs::write(&embedder, b"not an embedder")?;
+    Ok(rawmakase_faces::CustomModels {
+        detector: rawmakase_faces::CustomFile::read(&detector)?,
+        embedder: rawmakase_faces::CustomFile::read(&embedder)?,
+    })
+}
+
+/// The user's own model files find people in the pack's place: everything is
+/// scanned again for them, and their faces are kept and shown apart from the pack's;
+/// the pack chosen again shows its own faces again.
+#[test]
+fn own_model_files_find_people_apart_from_the_packs() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (d, path, _) = catalog_of_faces(3, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let own = own_models(d.path())?;
+    let library = e.library.as_mut().unwrap();
+    assert_eq!(library.people_data().faces.len(), 3);
+    library.poll_people(None, Some(&own), false);
+    assert_eq!(library.face_model(), own.key());
+    assert!(
+        library.people_data().faces.is_empty(),
+        "the pack's faces aren't theirs"
+    );
+    assert_eq!(
+        library.people_progress(),
+        Some((0, 3)),
+        "every photo is scanned again with them"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while library.people.scan.is_some() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.poll_people(None, Some(&own), false);
+    }
+    assert!(
+        library.people_failure().is_some(),
+        "files that aren't models say why"
+    );
+    let catalog = library.session.catalog();
+    assert_eq!(
+        catalog.face_counts(&own.key())?.0,
+        0,
+        "nothing recorded for them"
+    );
+    // The pack again: its faces, and no failure of the others'.
+    library.poll_people(None, None, false);
+    assert_eq!(library.face_model(), FACES.key());
+    assert!(library.people_failure().is_none());
+    assert_eq!(library.people_data().faces.len(), 3);
+    Ok(())
+}
+
+/// The embedder chosen after the detector makes both the models found with; a file
+/// that can't be read chooses nothing. The choice is read back from the session.
+#[test]
+fn choosing_own_model_files_takes_the_detector_then_the_embedder() -> Result<()> {
+    use crate::app::shell::dialogs::FaceFile;
+    let d = tempfile::tempdir()?;
+    let own = own_models(d.path())?;
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.face_model_chosen(FaceFile::Embedder, Ok(own.embedder.clone()));
+    assert!(e.custom_faces.is_none(), "no detector chosen first");
+    e.preferences.face_detector = Some(own.detector.clone());
+    e.face_model_chosen(FaceFile::Embedder, Err("gone".into()));
+    assert!(e.custom_faces.is_none() && e.preferences.face_detector.is_none());
+    e.preferences.face_detector = Some(own.detector.clone());
+    e.face_model_chosen(FaceFile::Embedder, Ok(own.embedder.clone()));
+    assert_eq!(e.custom_faces.as_ref(), Some(&own));
+    let saved = crate::app::preferences::session::Session {
+        custom_face_models: Some(
+            crate::app::preferences::session::CustomFaceModels::from_models(&own),
+        ),
+        ..Default::default()
+    };
+    let again = Editor::with_context(&ctx, None, saved, None);
+    assert_eq!(again.custom_faces.as_ref(), Some(&own));
+    e.use_face_models(None);
+    assert!(e.custom_faces.is_none());
     Ok(())
 }

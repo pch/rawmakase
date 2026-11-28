@@ -15,9 +15,9 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 /// What the thread is told.
 pub(super) enum Ask {
-    /// Every face, rejection and group of the catalog, read through `reader`: grouped
-    /// from nothing, group ids kept where they hold.
-    Load(FaceReader),
+    /// Every face of the models keyed so, rejection and group of the catalog, read
+    /// through `reader`: grouped from nothing, group ids kept where they hold.
+    Load(FaceReader, String),
     /// Faces as they are now (added, or named, confirmed, unnamed), those gone, and
     /// rejections made and taken back.
     Changed {
@@ -41,6 +41,7 @@ pub(super) struct Worker {
 }
 
 impl Worker {
+    /// Groups with [`FACES`]' thresholds, which the user's own models share.
     pub(super) fn start(wake: crate::catalog_session::Wake) -> Self {
         Self::with(FACES.grouping, wake)
     }
@@ -62,7 +63,7 @@ impl Worker {
                     // A load makes everything asked before it moot.
                     let from = all
                         .iter()
-                        .rposition(|(_, a)| matches!(a, Ask::Load(_)))
+                        .rposition(|(_, a)| matches!(a, Ask::Load(..)))
                         .unwrap_or(0);
                     let mut failed = None;
                     for (_, ask) in all.into_iter().skip(from) {
@@ -70,7 +71,7 @@ impl Worker {
                             return;
                         }
                         match ask {
-                            Ask::Load(reader) => match reader.read(&FACES.key()) {
+                            Ask::Load(reader, model) => match reader.read(&model) {
                                 Ok(read) => {
                                     let groups: BTreeMap<i64, i64> = read
                                         .faces
