@@ -282,18 +282,21 @@ fn time_a_real_scan() -> Result<()> {
     let ctx = egui::Context::default();
     let mut e = editor_of(&path, &ctx)?;
     let library = e.library.as_mut().unwrap();
-    let start = std::time::Instant::now();
+    let (start, cpu) = (std::time::Instant::now(), scan::tests::cpu_time());
     library.poll_people(Some(&models), None, false);
     while library.people.scan.is_some() {
         std::thread::sleep(std::time::Duration::from_millis(5));
         library.poll_people(Some(&models), None, false);
     }
-    let took = start.elapsed();
+    let (took, cpu) = (start.elapsed(), scan::tests::cpu_time() - cpu);
     let (scanned, faces, _) = library.session.catalog().face_counts(&FACES.key())?;
     eprintln!(
-        "{scanned} of {n} photos scanned in {took:.2?} ({:.0} ms each, {} threads): {faces} faces",
+        "{scanned} of {n} photos scanned in {took:.2?} ({:.0} ms each, {:.1} photos/s, {} threads): {faces} faces; CPU {:.0} ms a photo, {:.0}% of a core",
         took.as_secs_f64() * 1000. / n.max(1) as f64,
-        scan::threads()
+        n as f64 / took.as_secs_f64(),
+        scan::threads(),
+        cpu.as_secs_f64() * 1000. / n.max(1) as f64,
+        100. * cpu.as_secs_f64() / took.as_secs_f64(),
     );
     assert_eq!(scanned, n);
     Ok(())

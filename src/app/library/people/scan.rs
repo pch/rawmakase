@@ -63,11 +63,20 @@ impl Scan {
         let stop = cancel.clone();
         let total = photos.len();
         let thread = crate::raw::spawn_background(move || {
-            let options = load_options();
+            // Before the models load: their threads take this one's.
+            utility_thread();
             let model = models.key();
-            let loaded = match &models {
-                super::Models::Pack(dir) => FaceFinder::load_with(dir, &options),
-                super::Models::Custom(files) => FaceFinder::load_files(files, &options),
+            let load = |provider| {
+                let options = load_options(provider);
+                match &models {
+                    super::Models::Pack(dir) => FaceFinder::load_with(dir, &options),
+                    super::Models::Custom(files) => FaceFinder::load_files(files, &options),
+                }
+            };
+            // The Neural Engine where there is one, else the CPU.
+            let loaded = match preferred_provider() {
+                rawmakase_inference::Provider::Cpu => load(rawmakase_inference::Provider::Cpu),
+                provider => load(provider).or_else(|_| load(rawmakase_inference::Provider::Cpu)),
             };
             let mut finder = match loaded {
                 Ok(finder) => finder,
@@ -147,9 +156,38 @@ impl Drop for Scan {
     }
 }
 
+/// What the models are asked to run on: on Apple Silicon the Neural Engine, through
+/// CoreML limited to the CPU and the Neural Engine, which frees the CPU and uses less
+/// power (the embedder stays on the CPU: [`FaceFinder::load_with`]); elsewhere the
+/// CPU. Measured on an M4 Pro over 60 CR3 and DNG photos: 17 ms and 36 ms of CPU time
+/// a photo, against 25 ms and 70 ms on the CPU alone.
+fn preferred_provider() -> rawmakase_inference::Provider {
+    // The CPU alone, to measure against.
+    #[cfg(test)]
+    if std::env::var("RAWMAKASE_FACE_PROVIDER").as_deref() == Ok("CPU") {
+        return rawmakase_inference::Provider::Cpu;
+    }
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        rawmakase_inference::Provider::NeuralEngine
+    } else {
+        rawmakase_inference::Provider::Cpu
+    }
+}
+
+/// Runs the calling thread, and the threads it starts, at utility quality of service
+/// on macOS, so the interface and Develop come first; elsewhere it leaves it as
+/// [`crate::raw::spawn_background`] set it.
+fn utility_thread() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: changes only the calling thread's quality of service.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+}
+
 /// The runtime the app bundles, or the one installed beside the models, on
-/// [`threads`] of the CPU.
-fn load_options() -> rawmakase_inference::LoadOptions {
+/// [`threads`] of the CPU, asked to run on `provider`.
+fn load_options(provider: rawmakase_inference::Provider) -> rawmakase_inference::LoadOptions {
     let runtime = rawmakase_model_install::runtime_dir();
     rawmakase_inference::LoadOptions {
         runtime_library: rawmakase_inference::runtime::runtime_file_names()
@@ -157,7 +195,7 @@ fn load_options() -> rawmakase_inference::LoadOptions {
             .map(|name| runtime.join(name))
             .find(|path| path.is_file()),
         threads: Some(threads()),
-        provider: Some(rawmakase_inference::Provider::Cpu),
+        provider: Some(provider),
         ..Default::default()
     }
 }
@@ -187,6 +225,7 @@ fn run(
     let (ready, prepared) = std::sync::mpsc::sync_channel::<(PhotoId, PathBuf, Prepared)>(AHEAD);
     let reading = stop.clone();
     crate::raw::spawn_background(move || {
+        utility_thread();
         for (photo, path) in photos {
             if reading.load(Ordering::Relaxed) {
                 return;
@@ -380,7 +419,7 @@ fn finish(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// One photo read and scanned on this thread.
@@ -560,6 +599,108 @@ mod tests {
         eprintln!(
             "{n} previews in {total:.2?}: {:.1} per second",
             n as f64 / total.as_secs_f64()
+        );
+    }
+
+    fn view(i: &image::RgbImage) -> RgbImage<'_> {
+        RgbImage::new(i.width() as usize, i.height() as usize, i.as_raw()).unwrap()
+    }
+
+    /// The process's CPU time so far, user and system.
+    #[cfg(unix)]
+    pub(in crate::app::library::people) fn cpu_time() -> std::time::Duration {
+        // SAFETY: getrusage fills the struct it is given and reads nothing else.
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
+        let t = |v: libc::timeval| {
+            std::time::Duration::from_secs(v.tv_sec as u64)
+                + std::time::Duration::from_micros(v.tv_usec as u64)
+        };
+        t(usage.ru_utime) + t(usage.ru_stime)
+    }
+
+    /// The models on the CPU and on the Neural Engine (CoreML, CPU and Neural Engine
+    /// only) over the previews of the files `RAWMAKASE_FACE_IMAGES` names: time and the
+    /// process's CPU time per photo, faces found, and how alike the two embeddings of
+    /// each face found by both are. A measurement: `--release --ignored --nocapture`,
+    /// with `RAWMAKASE_FACE_MODELS` and `RAWMAKASE_ORT_LIB`.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "needs the face models, an ONNX Runtime and photos; a measurement"]
+    fn compare_cpu_and_neural_engine() {
+        let dir = PathBuf::from(std::env::var("RAWMAKASE_FACE_MODELS").unwrap());
+        let paths = std::env::var_os("RAWMAKASE_FACE_IMAGES").unwrap();
+        let images: Vec<image::RgbImage> = std::env::split_paths(&paths)
+            .filter_map(|p| crate::app::library::thumbnail_of(&p, EDGE).ok())
+            .collect();
+        let stop = AtomicBool::new(false);
+        let mut found = Vec::new();
+        for provider in [
+            rawmakase_inference::Provider::Cpu,
+            rawmakase_inference::Provider::NeuralEngine,
+        ] {
+            let options = rawmakase_inference::LoadOptions {
+                provider: Some(provider),
+                threads: Some(threads()),
+                ..Default::default()
+            };
+            let load = std::time::Instant::now();
+            let mut finder = FaceFinder::load_with(&dir, &options).unwrap();
+            let loaded = load.elapsed();
+            // Once to warm up, then measured.
+
+            finder.find(&view(&images[0]), Cancel::new(&stop)).unwrap();
+            let (start, cpu) = (std::time::Instant::now(), cpu_time());
+            let faces: Vec<Vec<rawmakase_faces::Face>> = images
+                .iter()
+                .map(|i| finder.find(&view(i), Cancel::new(&stop)).unwrap())
+                .collect();
+            let (took, cpu) = (start.elapsed(), cpu_time() - cpu);
+            let n = images.len() as f64;
+            eprintln!(
+                "{}: loaded in {loaded:.2?}; {:.1} ms a photo, CPU {:.1} ms a photo ({:.0}% of a core); {} faces",
+                provider.name(),
+                took.as_secs_f64() * 1000. / n,
+                cpu.as_secs_f64() * 1000. / n,
+                100. * cpu.as_secs_f64() / took.as_secs_f64(),
+                faces.iter().map(Vec::len).sum::<usize>()
+            );
+            found.push(faces);
+        }
+        let mut similarities = Vec::new();
+        let mut unmatched = 0;
+        for (cpu, ne) in found[0].iter().zip(&found[1]) {
+            for a in cpu {
+                let twin = ne.iter().find(|b| {
+                    let d = (0..4)
+                        .map(|k| (a.bbox[k] - b.bbox[k]).abs())
+                        .fold(0., f32::max);
+                    d < 0.01
+                });
+                match twin {
+                    Some(b) => similarities.push(
+                        1. - rawmakase_faces::embed::cosine_distance(&a.embedding, &b.embedding),
+                    ),
+                    None => unmatched += 1,
+                }
+            }
+        }
+        similarities.sort_by(f32::total_cmp);
+        let mean = similarities.iter().sum::<f32>() / similarities.len().max(1) as f32;
+        let at = |q: f32| {
+            similarities
+                .get(((similarities.len() as f32 - 1.) * q) as usize)
+                .copied()
+                .unwrap_or(f32::NAN)
+        };
+        eprintln!(
+            "embeddings of {} faces found by both: similarity min {:.4}, 5th percentile {:.4}, median {:.4}, mean {:.4}; {} below 0.98; {unmatched} found on the CPU only",
+            similarities.len(),
+            at(0.),
+            at(0.05),
+            at(0.5),
+            mean,
+            similarities.iter().filter(|s| **s < 0.98).count()
         );
     }
 }

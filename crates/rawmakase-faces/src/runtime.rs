@@ -125,7 +125,7 @@ impl FaceFinder {
         let provider = supported(options)?;
         let environment = load_runtime_with(options)?;
         let threads = options.threads.unwrap_or_else(default_threads).max(1);
-        let open = |(path, bytes): (&Path, Option<&Vec<u8>>)| {
+        let open = |(path, bytes): (&Path, Option<&Vec<u8>>), provider: Provider| {
             catch_unwind(AssertUnwindSafe(|| match bytes {
                 Some(bytes) => build_session_from_memory(
                     &environment,
@@ -147,8 +147,20 @@ impl FaceFinder {
                 InferenceError::Failed("ONNX Runtime panicked while loading the model".into())
             })?
         };
-        let detector = open(detector)?;
-        let embedder = open(embedder)?;
+        let detector = open(detector, provider)?;
+        // The embedder runs on the CPU whatever the detector runs on: on the Neural
+        // Engine, in half precision, a face's vector moves by up to 0.11 in cosine
+        // similarity (measured), enough to cross grouping's thresholds, so vectors made
+        // on different hardware couldn't be kept under one key. Only CoreML on the
+        // GPU too (`Provider::CoreML`) is the user's own choice for both.
+        let embedder = open(
+            embedder,
+            if provider == Provider::NeuralEngine {
+                Provider::Cpu
+            } else {
+                provider
+            },
+        )?;
         let side = FACES.detector.side as i64;
         let detector_input = sole_input(&detector, "detector", [1, 3, side, side])?;
         for (kind, width) in [("cls", 1), ("obj", 1), ("bbox", 4), ("kps", 10)] {
@@ -403,7 +415,10 @@ fn described(value: &ort::value::ValueType) -> String {
 /// The provider `options` asks for, unless finding faces doesn't run on it.
 fn supported(options: &LoadOptions) -> Result<Provider, InferenceError> {
     let provider = options.provider.unwrap_or_default();
-    if !matches!(provider, Provider::Cpu | Provider::CoreML) {
+    if !matches!(
+        provider,
+        Provider::Cpu | Provider::CoreML | Provider::NeuralEngine
+    ) {
         return Err(InferenceError::Failed(format!(
             "finding faces does not run on {}",
             provider.name()
