@@ -401,6 +401,8 @@ impl Library {
             Ok(committed) => {
                 self.filter();
                 self.fields.reload();
+                // People are named by their keywords.
+                self.people_names_changed();
                 if committed.value.before != committed.value.after {
                     self.messages.note(summary.to_string());
                     self.keyword_done.push(KeywordCommand {
@@ -427,6 +429,7 @@ impl Library {
         self.session.restore_keywords(rows, other)?;
         self.filter();
         self.fields.reload();
+        self.people_names_changed();
         Ok(())
     }
     /// The Keyword List changes made since the last call, for the undo log.

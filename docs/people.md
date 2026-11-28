@@ -173,13 +173,19 @@ Auto Settings, Rotate and the Keyword Set keys do nothing there; Undo and Redo w
   face cut out of its photo's preview with room around it: named people first, by
   name, each with their name and "N Photos"; then the unnamed groups, the biggest
   first, with "N Photos" alone. Two people of one name are two tiles.
-- **Naming a group**: click its tile and type a name, or pick a person whose name
-  starts as typed (with their photo count, so two of one name are told apart). A new
-  name makes the person and their keyword *People* › name; a name a person has already
-  joins the group to them. Dropping a group on a person names it so; dropping a
-  person on another merges the first into the second.
-- **A person's page** (click their tile): their name (Rename… in the **…** menu
-  renames their keyword, one step for Undo, as the Keyword List does), the faces
+- **Naming a group**: click its tile (or press Enter with its focus, or Name… on a
+  right-click) and a name field opens under it at once, focused; type a name and press
+  Enter, or pick a person whose name starts as typed (with their photo count, so two
+  of one name are told apart); Escape leaves it unnamed. A new name makes the person
+  and their keyword *People* › name; a name a person has already joins the group to
+  them. Dropping a group on a person names it so; dropping a person on another merges
+  the first into the second. An unnamed group has no page: what a page holds (a
+  person's faces, suggestions for them, their photos by their keyword) is a person's,
+  and naming the group is one click and a name away.
+- **A person's page** (click their tile): their name, edited where it is (click it,
+  or Rename… in the **…** menu or on a right-click of their tile: the name is selected
+  in a field; Enter renames their keyword, one step for Undo, as the Keyword List does;
+  Escape keeps it), the faces
   suggested for them ("Is this Ann?") with ✓ and ✗ and Confirm All, and their
   confirmed faces; click faces to choose them, then **Not Ann** rejects them.
   **Show Photos** shows All Photographs filtered by their keyword, as the Keyword

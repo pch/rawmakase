@@ -1,8 +1,12 @@
 //! The People view, as Lightroom Classic's: a page of round face tiles, named people
-//! first by name, then the unnamed groups biggest first. Typing a name under an
-//! unnamed tile names it; a name a person has already joins it to them. Clicking a
-//! named person opens their page: their faces, the faces suggested for them to confirm
-//! or reject, and their photos.
+//! first by name, then the unnamed groups biggest first. Clicking an unnamed tile (or
+//! Enter on it) puts a name field under it at once; a name a person has already joins
+//! it to them. Clicking a named person opens their page: their name, edited where it
+//! is by clicking it, their faces, the faces suggested for them to confirm or reject,
+//! and their photos. Right-clicking a tile offers the same. An unnamed group has no
+//! page: what a page holds (a person's faces, suggestions for them, their photos by
+//! their keyword) is a person's, so a group gets one once named, which is one click and
+//! a name away.
 use super::super::{Action, Library};
 use crate::app::ui::design::{Tone, space, text};
 use crate::app::ui::icons::{self, Icon};
@@ -40,6 +44,9 @@ pub(in crate::app::library) struct State {
     naming: Option<(i64, String)>,
     /// The person being renamed, and the name typed.
     renaming: Option<(PersonId, String)>,
+    /// The field naming or renaming was just opened: it takes the focus, its text
+    /// selected.
+    fresh: bool,
     /// Faces chosen on a person's page.
     chosen: BTreeSet<FaceId>,
 }
@@ -50,6 +57,23 @@ impl State {
     pub(super) fn naming_for_shot(&mut self, group: i64, typed: &str) {
         self.naming = Some((group, typed.to_string()));
     }
+    /// Person `person` being renamed, `typed` so far.
+    pub(super) fn renaming_for_shot(&mut self, person: PersonId, typed: &str) {
+        self.renaming = Some((person, typed.to_string()));
+    }
+    /// What is typed in a group's name field, while one is open.
+    pub(super) fn naming_text(&self) -> Option<&str> {
+        self.naming.as_ref().map(|(_, n)| n.as_str())
+    }
+    /// What is typed in a person's name field on their page, while it is open.
+    pub(super) fn renaming_text(&self) -> Option<&str> {
+        self.renaming.as_ref().map(|(_, n)| n.as_str())
+    }
+}
+
+/// The id of a tile's face, which takes clicks and the keyboard's focus.
+pub(super) fn tile_id(person: Option<PersonId>, group: Option<i64>) -> egui::Id {
+    egui::Id::new(("people-tile-face", person, group))
 }
 
 /// One tile: a person or an unnamed group.
@@ -80,6 +104,8 @@ enum Do {
     Edit(PeopleEdit, String),
     Open(Option<PersonId>),
     Rename(PersonId, i64, String),
+    /// Opens a person's page with their name in a field.
+    StartRename(PersonId, String),
     Hide(PersonId, bool),
     ShowPhotos(i64),
 }
@@ -220,10 +246,18 @@ impl Library {
                 self.people.view.person = person;
                 self.people.view.chosen.clear();
             }
-            Do::Rename(_, keyword, name) => self.edit_keyword_list(
-                crate::catalog_session::KeywordListEdit::Rename { id: keyword, name },
-                "Rename Person",
-            ),
+            Do::StartRename(person, name) => {
+                self.people.view.person = Some(person);
+                self.people.view.chosen.clear();
+                self.people.view.renaming = Some((person, name));
+                self.people.view.fresh = true;
+            }
+            Do::Rename(_, keyword, name) => {
+                self.edit_keyword_list(
+                    crate::catalog_session::KeywordListEdit::Rename { id: keyword, name },
+                    "Rename Person",
+                );
+            }
             Do::Hide(person, hidden) => {
                 if let Err(e) = self.session.set_person_hidden(person, hidden) {
                     self.messages.fail(format!("Person not hidden: {e:#}"));
@@ -378,11 +412,26 @@ impl Library {
                 (None, Some(g)) => Dragged::Group(g),
                 _ => return,
             };
-            let response = ui
-                .dnd_drag_source(id, dragged, |ui| {
-                    face_disc(ui, texture.as_ref(), TILE, tile.hidden);
-                })
-                .response;
+            // The face takes clicks, drags and the focus: one widget, so a click is
+            // never taken by a drag area over it.
+            let _ = id;
+            let face = face_disc(
+                ui,
+                tile_id(tile.person, tile.group),
+                texture.as_ref(),
+                TILE,
+                tile.hidden,
+                Sense::click_and_drag(),
+            );
+            face.dnd_set_drag_payload(dragged);
+            let label = match tile.person {
+                Some(_) => format!("{}, {}", tile.name, photos(tile.photos)),
+                None => format!("Unnamed group, {}", photos(tile.photos)),
+            };
+            face.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.clone())
+            });
+            let response = face.clone();
             // A group or another person dropped on a person is theirs.
             if let Some(person) = tile.person {
                 let hovered = response
@@ -410,8 +459,25 @@ impl Library {
                     }
                 }
             }
-            let clicked = response.clicked();
-            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+            // A click, or Enter with the face's focus.
+            let clicked = face.clicked()
+                || (face.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            let face = face.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let mut name_it = false;
+            face.context_menu(|ui| match tile.person {
+                Some(person) => {
+                    if ui.button("Rename…").clicked() {
+                        todo.push(Do::StartRename(person, tile.name.clone()));
+                        ui.close();
+                    }
+                }
+                None => {
+                    if ui.button("Name…").clicked() {
+                        name_it = true;
+                        ui.close();
+                    }
+                }
+            });
             match tile.person {
                 Some(person) => {
                     if clicked {
@@ -432,8 +498,10 @@ impl Library {
                 }
                 None => {
                     let group = tile.group.unwrap_or_default();
+                    let clicked = clicked || name_it;
                     if clicked {
                         self.people.view.naming = Some((group, String::new()));
+                        self.people.view.fresh = true;
                     }
                     let naming = self
                         .people
@@ -445,10 +513,11 @@ impl Library {
                         Some((_, name)) => {
                             let field = ui.add(
                                 egui::TextEdit::singleline(name)
+                                    .id(egui::Id::new(("people-name", group)))
                                     .hint_text("Who is this?")
                                     .desired_width(TILE),
                             );
-                            if clicked {
+                            if std::mem::take(&mut self.people.view.fresh) {
                                 field.request_focus();
                             }
                             // People whose name starts as typed, to choose from: two of
@@ -501,7 +570,7 @@ impl Library {
                             });
                         }
                     }
-                    let _ = response.on_hover_text("Click to name");
+                    let _ = face.on_hover_text("Click to name");
                 }
             }
         });
@@ -547,24 +616,55 @@ impl Library {
                 todo.push(Do::Open(None));
             }
             ui.add_space(space::L);
+            let fresh = std::mem::take(&mut self.people.view.fresh);
             match &mut self.people.view.renaming {
                 Some((p, name)) if *p == person => {
-                    let field = ui.add(egui::TextEdit::singleline(name).desired_width(220.));
-                    field.request_focus();
+                    let id = egui::Id::new(("people-rename", person));
+                    let output = egui::TextEdit::singleline(name)
+                        .id(id)
+                        .font(egui::FontId::proportional(text::TITLE))
+                        .desired_width(260.)
+                        .show(ui);
+                    let field = output.response;
+                    if fresh {
+                        // The name selected: what is typed takes its place.
+                        field.request_focus();
+                        let mut state = output.state;
+                        state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::new(0),
+                                egui::text::CCursor::new(name.chars().count()),
+                            )));
+                        state.store(ui.ctx(), id);
+                    }
                     if field.lost_focus() {
-                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !name.trim().is_empty()
+                        let typed = name.trim().to_string();
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            && !typed.is_empty()
+                            && typed != who.name
                         {
-                            todo.push(Do::Rename(person, who.keyword, name.trim().to_string()));
+                            todo.push(Do::Rename(person, who.keyword, typed));
                         }
                         self.people.view.renaming = None;
                     }
                 }
                 _ => {
-                    ui.label(
-                        egui::RichText::new(&who.name)
-                            .size(text::TITLE)
-                            .color(palette.tone(Tone::STRONG)),
-                    );
+                    // The name is edited where it is.
+                    let title = ui
+                        .add(
+                            egui::Label::new(
+                                egui::RichText::new(&who.name)
+                                    .size(text::TITLE)
+                                    .color(palette.tone(Tone::STRONG)),
+                            )
+                            .sense(Sense::click()),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::Text)
+                        .on_hover_text("Click to rename");
+                    if title.clicked() {
+                        todo.push(Do::StartRename(person, who.name.clone()));
+                    }
                 }
             }
             ui.label(egui::RichText::new(photos(who.photos)).color(palette.tone(Tone::SECONDARY)));
@@ -572,7 +672,7 @@ impl Library {
                 let more = ui.add(egui::Button::new("…").frame(false));
                 egui::Popup::menu(&more).show(|ui| {
                     if ui.button("Rename…").clicked() {
-                        self.people.view.renaming = Some((person, who.name.clone()));
+                        todo.push(Do::StartRename(person, who.name.clone()));
                     }
                     if ui
                         .button(if who.hidden {
@@ -700,7 +800,14 @@ impl Library {
                     let chosen = choosing && self.people.view.chosen.contains(&face.id);
                     ui.vertical(|ui| {
                         ui.set_width(SMALL);
-                        let disc = face_disc(ui, texture.as_ref(), SMALL, false);
+                        let disc = face_disc(
+                            ui,
+                            egui::Id::new(("people-face", face.id)),
+                            texture.as_ref(),
+                            SMALL,
+                            false,
+                            Sense::click(),
+                        );
                         if chosen {
                             ui.painter().circle_stroke(
                                 disc.rect.center(),
@@ -729,12 +836,15 @@ impl Library {
 /// A face in a disc `side` across, or a placeholder until its cut-out is in.
 fn face_disc(
     ui: &mut egui::Ui,
+    id: egui::Id,
     texture: Option<&egui::TextureHandle>,
     side: f32,
     hidden: bool,
+    sense: Sense,
 ) -> egui::Response {
     let palette = theme::palette(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click_and_drag());
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+    let response = ui.interact(rect, id, sense);
     let tint = if hidden {
         Color32::from_white_alpha(110)
     } else {

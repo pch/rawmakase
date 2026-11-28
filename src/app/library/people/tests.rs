@@ -474,6 +474,21 @@ fn shots_of_the_people_view() -> Result<()> {
             whole_window(ctx, |ui| e.draw(ui));
         },
     );
+    // Dev's name clicked on his page: in a field, being typed over.
+    let renaming = |e: &mut Editor, ctx: &egui::Context| {
+        person(e, ctx);
+        let library = e.library.as_mut().unwrap();
+        let dev = library.people.view.person.unwrap();
+        library.people.view.renaming_for_shot(dev, "Devika");
+    };
+    crate::app::ui::shots::shot(
+        "people-person-renaming",
+        egui::vec2(1400., 800.),
+        renaming,
+        |e, ctx| {
+            whole_window(ctx, |ui| e.draw(ui));
+        },
+    );
     let loupe = |e: &mut Editor, ctx: &egui::Context| {
         open(e, ctx);
         let library = e.library.as_mut().unwrap();
@@ -1005,5 +1020,204 @@ fn grouping_that_gave_up_reads_again_later() -> Result<()> {
     );
     settle_grouping(&mut e);
     assert_eq!(e.library.as_ref().unwrap().people.rounds, 0);
+    Ok(())
+}
+
+/// One frame of the whole window given `events`, and its accessibility tree.
+fn window(e: &mut Editor, events: Vec<egui::Event>) -> egui::accesskit::TreeUpdate {
+    let ctx = e.context.clone();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1400., 900.),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ui| e.draw(ui),
+    );
+    output.textures_delta.clear();
+    output
+        .platform_output
+        .accesskit_update
+        .expect("accessibility is on")
+}
+
+/// Clicks the node labelled `label`; the tree after.
+fn click_on(e: &mut Editor, label: &str) -> egui::accesskit::TreeUpdate {
+    let tree = window(e, vec![]);
+    let node = labelled(&tree, label)
+        .unwrap_or_else(|| panic!("no {label:?}"))
+        .clone();
+    let [down, up] = press_and_release(centre(&node));
+    window(e, down);
+    window(e, up);
+    window(e, vec![])
+}
+
+fn typed(text: &str, key: egui::Key) -> Vec<egui::Event> {
+    let mut events = vec![egui::Event::Text(text.into())];
+    events.extend(key_down(key, egui::Modifiers::NONE));
+    events
+}
+
+/// The People overview with two unnamed groups, drawn, its tiles' faces cut out.
+fn overview_of_groups() -> Result<(tempfile::TempDir, Editor, egui::Context)> {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    let (d, path, _) = catalog_of_faces(8, |i| usize::from(i >= 5))?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    e.library.as_mut().unwrap().open_people();
+    window(&mut e, vec![]);
+    Ok((d, e, ctx))
+}
+
+/// Clicking an unnamed group's tile puts a name field there at once, focused and
+/// empty: Enter names the group, Escape leaves it unnamed.
+#[test]
+fn clicking_a_group_names_it_there() -> Result<()> {
+    let (_d, mut e, ctx) = overview_of_groups()?;
+    click_on(&mut e, "Unnamed group, 5 Photos");
+    let focused = ctx.memory(|m| m.focused());
+    assert!(focused.is_some(), "a field has the focus");
+    let library = e.library.as_ref().unwrap();
+    assert!(library.people.view.naming_text().is_some_and(str::is_empty));
+    // Escape: nothing named, no field.
+    window(&mut e, key_down(egui::Key::Escape, egui::Modifiers::NONE));
+    window(&mut e, vec![]);
+    let library = e.library.as_mut().unwrap();
+    assert!(library.people.view.naming_text().is_none());
+    assert!(library.people_data().people.is_empty());
+    // Again, and a name typed with Enter.
+    click_on(&mut e, "Unnamed group, 5 Photos");
+    window(&mut e, typed("Ann", egui::Key::Enter));
+    window(&mut e, vec![]);
+    let library = e.library.as_mut().unwrap();
+    let people = &library.people_data().people;
+    assert_eq!(
+        people
+            .iter()
+            .map(|p| (p.name.as_str(), p.photos))
+            .collect::<Vec<_>>(),
+        [("Ann", 5)]
+    );
+    Ok(())
+}
+
+/// A named person's tile opens their page, whose name is edited where it is: a click
+/// on it puts it in a field, Enter renames them (one step for Undo), Escape doesn't.
+#[test]
+fn a_persons_name_is_edited_on_their_page() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    click_on(&mut e, "Unnamed group, 5 Photos");
+    window(&mut e, typed("Ann", egui::Key::Enter));
+    window(&mut e, vec![]);
+    click_on(&mut e, "Ann, 5 Photos");
+    let library = e.library.as_ref().unwrap();
+    assert!(library.people.view.person.is_some(), "her page");
+    click_on(&mut e, "Ann");
+    assert!(
+        e.library.as_ref().unwrap().people.view.renaming_text() == Some("Ann"),
+        "her name in a field"
+    );
+    // Escape keeps the name.
+    window(&mut e, key_down(egui::Key::Escape, egui::Modifiers::NONE));
+    window(&mut e, vec![]);
+    assert!(
+        e.library
+            .as_ref()
+            .unwrap()
+            .people
+            .view
+            .renaming_text()
+            .is_none()
+    );
+    click_on(&mut e, "Ann");
+    // The name is selected: what is typed takes its place.
+    window(&mut e, typed("Anna", egui::Key::Enter));
+    window(&mut e, vec![]);
+    e.sync_undo();
+    let names = |e: &mut Editor| -> Vec<String> {
+        e.library
+            .as_mut()
+            .unwrap()
+            .people_data()
+            .people
+            .iter()
+            .map(|p| p.name.clone())
+            .collect()
+    };
+    assert_eq!(names(&mut e), ["Anna"]);
+    e.undo();
+    assert_eq!(names(&mut e), ["Ann"]);
+    Ok(())
+}
+
+/// With a tile's focus, Enter starts naming it.
+#[test]
+fn enter_on_a_focused_tile_names_it() -> Result<()> {
+    let (_d, mut e, ctx) = overview_of_groups()?;
+    let library = e.library.as_mut().unwrap();
+    let data = library.people_data();
+    let tiles = view::tiles(&data.faces, &data.people, view::Sort::Name, false, "");
+    let group = tiles[1].group.expect("a group");
+    // Focus the tile, as Tab would.
+    ctx.memory_mut(|m| m.request_focus(view::tile_id(None, Some(group))));
+    window(&mut e, vec![]);
+    window(&mut e, key_down(egui::Key::Enter, egui::Modifiers::NONE));
+    window(&mut e, vec![]);
+    assert!(
+        e.library
+            .as_ref()
+            .unwrap()
+            .people
+            .view
+            .naming_text()
+            .is_some()
+    );
+    assert!(
+        ctx.memory(|m| m.focused())
+            .is_some_and(|f| f != view::tile_id(None, Some(group)))
+    );
+    Ok(())
+}
+
+/// A group dragged onto a person is theirs.
+#[test]
+fn a_group_dropped_on_a_person_is_theirs() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    click_on(&mut e, "Unnamed group, 5 Photos");
+    window(&mut e, typed("Ann", egui::Key::Enter));
+    let tree = window(&mut e, vec![]);
+    let from = centre(labelled(&tree, "Unnamed group, 3 Photos").expect("group"));
+    let to = centre(labelled(&tree, "Ann, 5 Photos").expect("Ann"));
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    window(
+        &mut e,
+        vec![egui::Event::PointerMoved(from), button(from, true)],
+    );
+    for step in 1..=10 {
+        let at = from + (to - from) * (step as f32 / 10.);
+        window(&mut e, vec![egui::Event::PointerMoved(at)]);
+    }
+    window(&mut e, vec![button(to, false)]);
+    window(&mut e, vec![]);
+    let library = e.library.as_mut().unwrap();
+    let people = &library.people_data().people;
+    assert_eq!(
+        people
+            .iter()
+            .map(|p| (p.name.as_str(), p.photos))
+            .collect::<Vec<_>>(),
+        [("Ann", 8)]
+    );
     Ok(())
 }

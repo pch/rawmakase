@@ -170,6 +170,12 @@ impl Library {
         self.people.failure = Some(why.to_string());
     }
 
+    /// People's names are read again: their keywords were renamed, deleted or put
+    /// back.
+    pub(super) fn people_names_changed(&mut self) {
+        self.people.data = None;
+    }
+
     /// Why the models could not be loaded, until finding people is resumed.
     pub(in crate::app) fn people_failure(&self) -> Option<&str> {
         self.people.failure.as_deref()
