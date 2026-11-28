@@ -190,21 +190,10 @@ impl Editor {
                 palette.tone(Tone::LABEL),
             );
         }
-        // Its menu shows or hides the vectorscope. Beneath the drag, which senses
-        // no clicks, so right-clicks reach it and drags stay the drag's.
-        let menu = ui.interact(rect, ui.id().with("histogram-menu"), Sense::click());
-        crate::app::ui::widgets::context_menu(&menu, |ui| {
-            crate::app::ui::widgets::menu_width(ui, 200.);
-            let shown = self.view.vectorscope.shown;
-            if crate::app::ui::widgets::menu_item(ui, "Show Vectorscope", "", true, shown) {
-                self.toggle_vectorscope();
-                ui.close();
-            }
-        });
         // After the bars, so the region shows over them; before the triangles,
         // so their clicks stay theirs.
         let triangles = ClipSide::BOTH.map(|side| ClipTriangle::new(rect, side));
-        let region = tone_drag_ui(
+        let (region, drag) = tone_drag_ui(
             ui,
             &mut self.step_name,
             rect,
@@ -212,6 +201,16 @@ impl Editor {
             &mut self.view.tone_drag,
             self.document.edit.recipe_mut(),
         );
+        // The histogram's menu shows or hides the vectorscope. It hangs on the
+        // drag's own response: a widget under the drag never sees a right-click.
+        crate::app::ui::widgets::context_menu(&drag, |ui| {
+            crate::app::ui::widgets::menu_width(ui, 200.);
+            let shown = self.view.vectorscope.shown;
+            if crate::app::ui::widgets::menu_item(ui, "Show Vectorscope", "", true, shown) {
+                self.toggle_vectorscope();
+                ui.close();
+            }
+        });
         if let Some(region) = region {
             let [from, to] = region.span();
             painter.rect_filled(
