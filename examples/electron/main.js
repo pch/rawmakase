@@ -83,6 +83,10 @@ function wire() {
     edited(edit)
     return editor.curveRemove(index, edit)
   })
+  handle('curve-reset', (edit) => {
+    edited(edit)
+    return editor.curveReset(edit)
+  })
   handle('export', async () => {
     let file = probeFolder && path.resolve(probeFolder, 'export.jpg')
     if (!file) {

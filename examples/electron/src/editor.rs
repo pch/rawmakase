@@ -367,6 +367,15 @@ impl Editor {
         })
     }
 
+    /// Puts the whole curve back to the straight line, its ends too. Returns
+    /// the curve.
+    pub fn curve_reset(&self, edit: u32) -> Result<String> {
+        self.edit(edit, |document| {
+            *document.recipe.curve_mut() = ToneCurve::default();
+            Ok(curve(document.recipe.curve()).to_string())
+        })
+    }
+
     /// The editor's state as JSON: the photo, its controls, its curve and the
     /// number of the newest edit; no photo, controls or curve while none is open.
     pub fn describe(&self) -> String {

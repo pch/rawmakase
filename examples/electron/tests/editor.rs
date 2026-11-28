@@ -182,6 +182,10 @@ fn edits_cross_as_a_name_and_a_value_and_come_back_as_the_controls_state() {
         editor.curve_move(9, 0.5, 0.5, 8),
         Err(Error::NoSuchPoint(9))
     ));
+    // Reset puts a moved end back too.
+    editor.curve_move(0, 0., 0.2, 9).unwrap();
+    let reset = json(&editor.curve_reset(10).unwrap());
+    assert_eq!(reset["points"], serde_json::json!([[0.0, 0.0], [1.0, 1.0]]));
 }
 
 /// A new view or photo cancels the renders of the old one; whatever of them was

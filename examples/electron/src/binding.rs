@@ -153,6 +153,11 @@ impl Addon {
     }
 
     #[napi]
+    pub fn curve_reset(&self, edit: u32) -> napi::Result<String> {
+        self.editor.curve_reset(edit).map_err(js_error)
+    }
+
+    #[napi]
     pub fn describe(&self) -> String {
         self.editor.describe()
     }

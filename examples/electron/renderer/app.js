@@ -337,9 +337,11 @@ curveCanvas.addEventListener('dblclick', (event) => {
 })
 
 $('curve-reset').addEventListener('click', async () => {
-  // The ends stay; every point between them goes, last first.
-  for (let index = app.curve.points.length - 2; index >= 1; index -= 1) {
-    await removePoint(index)
+  // The whole curve, its moved ends too, back to the straight line.
+  try {
+    setCurve(JSON.parse(await editor.curveReset(nextEdit())))
+  } catch (error) {
+    say(error)
   }
 })
 

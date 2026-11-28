@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('editor', {
   curveInsert: call('curve-insert'),
   curveMove: call('curve-move'),
   curveRemove: call('curve-remove'),
+  curveReset: call('curve-reset'),
   export: call('export'),
   setView: (maxEdge, edit) => ipcRenderer.send('view', maxEdge, edit),
   onRendered: listen('rendered'),
