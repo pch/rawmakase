@@ -67,9 +67,9 @@ another model's: choosing them scans every photo again for them, and choosing th
 built-in models again shows the faces those found. People are shared: a person named
 with one set of models is that person with the other, and counted with the models in
 use. A file changed since it was chosen, or one whose inputs or outputs break the
-contract, isn't loaded; models that fail on a photo (an answer of the wrong shape) stop
-the scan, keeping the photos read before and recording nothing for the others. Either
-way the section says why, with **Try Again**.
+contract, isn't loaded, and models that break it on a photo (an answer of the wrong
+shape) stop the scan, keeping the photos read before and recording nothing for the
+others. The section says why, with **Try Again**.
 
 ## The scan
 
@@ -102,7 +102,11 @@ Each batch is saved in one transaction with the size of the image read (so the L
 places faces only where it shows that frame), and a scan of a file already recorded as
 it is changes nothing. A rescan keeps names and rejections on the faces found where they
 were. A batch that can't be saved is said once, and its photos wait for the next check
-of which photos are online rather than be scanned again at once. The top bar shows **Finding people · 120 of 4,800** with Stop, which stops
+of which photos are online rather than be scanned again at once. A photo whose preview
+can't be decoded, or that the models fail on (a runtime error, a panic), is skipped
+for the session; models failing on three photos in a row, or breaking their contract,
+stop the scan, and Preferences says why with **Try Again**, for the built-in models as
+for one's own. The top bar shows **Finding people · 120 of 4,800** with Stop, which stops
 scanning until the catalog opens again or finding people is turned on again; a scan
 waits to start while heavier work reads files. The scan, grouping and the People view's face
 cut-outs are one row of the app's work table (`work::Kind::FindPeople`): closing
@@ -124,7 +128,8 @@ merging, removing or Undo touched. Its answer is written to the catalog for the 
 it holds, never others, and the catalog never lets it override a name or a rejection.
 Until a read of every face succeeds it answers changes with an error, never with a
 grouping of only the faces they named; a read that failed (the catalog busy) is tried
-again three times before it is said. A lost grouping thread is started again, three
+again three times before it is said, then again after 30 s, twice as long each time,
+five times at most. A lost grouping thread is started again, three
 times at most.
 
 - **Groups of unnamed faces** are density clusters over each face's 16 nearest
@@ -220,16 +225,21 @@ counted, and nothing anyone sees, no person and no keyword, is made from it, so
 reading regions while finding people is off leaves no trace but those rows. When a scan
 finds a face where a region is, it suggests the region's name for it (the Loupe says
 "Ann?"); naming the face confirms it, as one step for Undo, and only then is the person
-made with their keyword, the photo's own keyword of that name being theirs where it may
-be a person's (one someone is named by already, one under *People*, or a top-level one,
-as Lightroom names people), never one elsewhere ("Places › Jordan"). Naming, unnaming
-or rejecting a face settles the suggestion: a rescan keeps the decision rather than
-suggest the name again, and a face rejected for someone is never suggested their name.
+made with their keyword. Someone who has that name already is that person; else the
+photo's own keyword of that name is theirs where it may be a person's (under *People*,
+or at the top of the list, as Lightroom names people), never one elsewhere ("Places ›
+Jordan"). Naming, unnaming or rejecting a face settles the suggestion: a rescan keeps
+the decision rather than suggest the name again, and a face rejected for someone is
+never suggested their name (names compare as keywords do, whatever their case). A
+suggestion shows only while a region of that name is on the photo, and a rescan works
+suggestions out again from the regions there.
 
 A face takes a region's name when their boxes overlap by at least 0.3 (intersection
 over union), as other applications draw regions less tightly than the detector does;
-regions go to faces by overlap over all pairs of a photo, each to one face, and a
-region whose name a face found again already has or is confirmed as goes to no other.
+regions go to faces by overlap over all pairs of a photo, a name to one face only
+(regions of one name, written twice or by a master and its virtual copy, are used up
+together), and a region whose name a face found again is confirmed as goes to no
+other.
 Regions are kept in the frame of the image as stored and turned upright by the file's
 EXIF orientation (an orientation only in XMP, `tiff:Orientation`, is not read); a file
 turned a quarter (orientations 5 to 8) gets no suggestions until that frame is measured
@@ -255,7 +265,9 @@ on real files, as a region read in the wrong frame could suggest a stranger.
 
 The tables and what Export as Catalog and Import from Another Catalog do with them
 are in [catalogs](catalogs.md#people). A name binds only to a person's keyword or a
-keyword under *People*, and unnaming takes a keyword back only from photos naming gave
+keyword under *People*, except that a name a face region suggested, confirmed while no
+one has it, may take the photo's own top-level keyword of that name (see Face regions
+from other applications); unnaming takes a keyword back only from photos naming gave
 it to (`face_keywords`, which a trigger forgets as soon as anything else takes the
 keyword off). An Undo after a photo was scanned again leaves that photo's keywords to
 the faces found again.
