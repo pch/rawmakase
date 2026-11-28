@@ -224,7 +224,10 @@ impl Editor {
 
     pub(in crate::app) fn metadata_shortcuts(&mut self, ctx: &egui::Context) {
         self.keys(ctx);
-        if self.activity.is_busy() {
+        // The People view hides the photos a rating, flag or label would go to.
+        let people = self.module == Module::Library
+            && self.library.as_ref().is_some_and(|l| l.people_open());
+        if self.activity.is_busy() || people {
             return;
         }
         // With a brush tool open, [ and ] size the brush instead of rating the
@@ -1257,7 +1260,10 @@ impl Editor {
         let ctx = ui.ctx().clone();
         // Export… and Export with Previous work in the Library too, on its selection.
         // Behind any dialog they don't; the chord is read from the key press itself.
-        if !self.command_modal() && !self.activity.is_busy() && !ctx.text_edit_focused() {
+        // Nor in the People view, which hides the photos they would act on.
+        let people = self.library.as_ref().is_some_and(|l| l.people_open());
+        if !self.command_modal() && !self.activity.is_busy() && !ctx.text_edit_focused() && !people
+        {
             let keys = self.keys(&ctx);
             let export = keys.take_first(&[
                 &bindings::LIBRARY_EXPORT,

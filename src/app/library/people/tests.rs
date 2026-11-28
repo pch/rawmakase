@@ -715,3 +715,36 @@ fn time_people_in_a_large_catalog() -> Result<()> {
     );
     Ok(())
 }
+
+/// While the People view shows, no key acts on the photos the grid behind it would
+/// select: ratings, flags, Select All, the arrows, Delete, Auto Settings, Rotate and
+/// the Keyword Set keys do nothing.
+#[test]
+fn keys_dont_reach_the_hidden_grid() -> Result<()> {
+    use egui::{Key, Modifiers};
+    let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
+    let library = e.library.as_mut().unwrap();
+    library.select(Some(ids[0]));
+    library.open_people();
+    for (key, modifiers) in [
+        (Key::Num5, Modifiers::NONE),
+        (Key::P, Modifiers::NONE),
+        (Key::Num6, Modifiers::NONE),
+        (Key::A, Modifiers::COMMAND),
+        (Key::ArrowRight, Modifiers::NONE),
+        (Key::Delete, Modifiers::NONE),
+        (Key::Backspace, Modifiers::NONE),
+        (Key::U, Modifiers::COMMAND | Modifiers::SHIFT),
+        (Key::Num1, Modifiers::ALT),
+    ] {
+        press(&mut e, key, modifiers);
+    }
+    let library = e.library.as_ref().unwrap();
+    assert!(library.people_open());
+    let a = library.photo(ids[0]).unwrap();
+    assert_eq!((a.rating, a.flag, a.label.as_str()), (0, 0, ""));
+    assert!(a.keywords.is_empty());
+    assert_eq!(library.selected_ids(), vec![ids[0]]);
+    assert!(!e.activity.is_busy(), "a batch started");
+    Ok(())
+}
