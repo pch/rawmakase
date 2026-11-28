@@ -40,7 +40,10 @@ CHECK_VENV ?= target/check-venv
 #   libheif) and the exported-metadata tests that require exiftool: they skip
 #   here when libheif or exiftool is missing;
 # - the library checked for iOS (the macOS job), whose AI Denoise needs
-#   Xcode's compilers;
+#   Xcode's compilers, and the Swift example's Swift side, built for the iOS
+#   simulator and tested there ("Swift example on iOS"), which needs Xcode
+#   and a simulator runtime: examples/swift's scripts/build.sh and
+#   scripts/test-simulator.sh run it here (its Rust side is checked below);
 # - the build without LibRaw or Little CMS installed (the "crates" job),
 #   which only proves something on a machine without them;
 # - the Arch package build and install, and the portable catalog SQL

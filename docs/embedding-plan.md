@@ -1196,6 +1196,21 @@ so the design is proved on one path before it is spread.
    `aarch64-apple-ios-sim` without an Apple SDK; AI Denoise's crate needs
    one, since it still reaches the installer's HTTPS client and `ring`'s C
    (step 17 cuts that), and is checked only where Xcode is.
+
+   Proved on a Mac (2026-11-28, Xcode 27.2, Rust 1.100.1): before the step,
+   `main` didn't compile `rawmakase-decode` for either iOS target (no
+   `pixels` for a HEIC, and a `decoder` with no arm that returned). After
+   it, the library with no feature, its default, `workspace` and all of
+   them, and AI Denoise's crate, build with their tests for macOS,
+   `aarch64-apple-ios` and `aarch64-apple-ios-sim`. Decoding's tests, its
+   HEICs through ImageIO among them, the library's and AI Denoise's pass on
+   macOS and, run in an iPad simulator, on iOS's ImageIO too. Two things
+   the switches had missed: AI Denoise's runtime is looked for as a
+   `.dylib` on every Apple system, not only macOS (a test failed in the
+   simulator first), and one AI Denoise test makes a pipe with the
+   `mkfifo` program, which iOS lacks, so it runs only where there is one.
+   Nothing ran on a device, and the real AI Denoise model was not run
+   (no model or ONNX Runtime on that Mac).
 7. The engine's backend features and the GPU's options as values, the
    library's `gpu-*` features, renderers made by the context, and
    `examples/embed` and `examples/electron` turning on their target's. A
@@ -1215,6 +1230,47 @@ so the design is proved on one path before it is spread.
    renders one photo in the iOS simulator. Nothing runs on a device. When
    AI Denoise joins (step 17), the simulator is not taken for a device
    with a Neural Engine.
+
+   Built. `examples/swift` is the Electron example's editor in SwiftUI: a
+   workspace of its own with its own lock file, whose Rust side
+   (`src/editor.rs`) depends on `rawmakase-core` and UniFFI and is shown to
+   Swift through UniFFI's proc macros, built as a static library per target
+   into an XCFramework with the generated Swift (`scripts/build.sh`,
+   neither committed). A Swift package holds the model, the views, a
+   SwiftUI app that builds for macOS and iOS, and tests that open a color
+   chart, render it, change Exposure and export through the model the
+   window uses, on macOS and in the iOS simulator
+   (`scripts/test-simulator.sh`, an iPad Pro when installed). A slider's
+   position maps to its value through the library's `Scale`, which the
+   binding exports, where the Electron page wrote Temp's mapping in
+   JavaScript. CI: the macOS job also checks the library without its
+   default features for both iOS targets; a job of its own, "Swift example
+   on iOS", builds the Rust side for macOS and the simulator, and runs the
+   Swift tests on macOS and in the simulator; the "Reference apps" job
+   formats, lints and tests the Rust side. Measures: one RAWmakase crate,
+   checked from its lock file; no environment variable set and no
+   `unsafe` written, in Rust (`deny`, as UniFFI's expansion allows it) or
+   in Swift; 442 lines of Rust glue (the Electron example's, for the same
+   editor, 509 now) and 190 of Swift that talk to the binding, the views
+   181; and the ninth: the chart renders in the iOS simulator. There is no
+   Xcode project, so no app bundle for an iPad or iPhone: the simulator
+   runs the tests, not the window.
+
+   The cold start, taken for the first time with this example: an agent
+   (Claude Sonnet 5.5) given the guide, the library's rustdoc and a chart
+   DNG, and nothing else of the repository, wrote this app's Rust side over
+   UniFFI in about five minutes, 318 lines, its tests (a frame at 400
+   pixels, Exposure brightening it, a TIFF exported) passing, and read no
+   crate under the library. What it found missing or wrong, for the
+   library's next change of docs: `Control`'s fields link to the model's
+   `ParameterId::name` and `Descriptor::step`, which an app can't see;
+   `ToneCurve::remove` says nothing of what its `bool` means or whether an
+   end can go; the guide doesn't say a `RenderJob`'s `cancel` is set only
+   when its photo or view goes, not for a newer edit, nor how an app
+   cancels an `open`, `decode` or `export` (with its own `AtomicBool`),
+   nor that `Recipe`, `Frame` and `Control` are `Send` and `Sync` and
+   `Photo` isn't `Clone`; and the parameters' names are shown only by two
+   examples.
 
 ### 3. Editing
 

@@ -29,6 +29,8 @@ and `aarch64-apple-ios-sim` for the simulator). On Apple's systems a HEIC is
 decoded by ImageIO, and the library links ImageIO's name for an ISO gain map,
 which macOS 15 and iOS and iPadOS 18 added: an app built on it runs on those
 or later.
+[`examples/swift`](../examples/swift/README.md) shows it from SwiftUI
+through UniFFI, with tests that run in the iOS simulator.
 
 ## The context
 
