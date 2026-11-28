@@ -210,6 +210,10 @@ pub(super) enum TreeAction {
         root: RootId,
         logical: String,
     },
+    /// Move Folders…: several folders chosen, by root and logical path.
+    MoveFolders {
+        folders: Vec<(RootId, String)>,
+    },
     /// Move to Trash…: the folder of `root` at logical path `logical`.
     TrashFolder {
         root: RootId,
@@ -223,6 +227,13 @@ pub(super) enum TreeAction {
     DropFolder {
         root: RootId,
         from: String,
+        to_root: RootId,
+        to: String,
+    },
+    /// Several folders chosen, by root and logical path, dropped on
+    /// logical folder `to` of root `to_root`.
+    DropFolders {
+        folders: Vec<(RootId, String)>,
         to_root: RootId,
         to: String,
     },
@@ -292,6 +303,21 @@ pub(super) fn dragged_chip(ui: &egui::Ui, name: &str, icon: Icon) {
         palette.tone(Tone::STRONG),
     );
 }
+/// The folders a drag of `node`'s row, or Move Folder… in its menu, takes:
+/// every folder chosen when it is one of several, sorted by root and
+/// logical path; else its own.
+fn chosen_with(node: &FolderNode, selected: &FolderSelection) -> Vec<(RootId, String)> {
+    if selected.keys().len() < 2 || !selected.contains(&node.key) {
+        return vec![(node.in_root, node.logical.clone())];
+    }
+    let mut folders: Vec<(RootId, String)> = selected
+        .keys()
+        .iter()
+        .filter_map(|key| super::folder_selection::parse_key(key))
+        .collect();
+    folders.sort();
+    folders
+}
 /// [`folder_tree_row_in`] unfiltered, with nothing to scroll to.
 #[cfg(test)]
 pub(super) fn folder_tree_row(
@@ -336,11 +362,16 @@ pub(super) fn folder_tree_row_in(
         Vec2::new(ui.available_width(), 22.),
         Sense::click_and_drag(),
     );
+    // A row among several chosen drags and moves them all, as in
+    // Lightroom; any other row, its folder alone.
+    let group = chosen_with(node, selected);
     // Named from what is dragged: a row's id is its place in the panel.
     if let Some(dragged) = super::grid::drag_once(&response, || super::DraggedFolder {
-        root: node.in_root,
-        from: node.logical.clone(),
-        name: node.name.clone(),
+        name: match group.len() {
+            1 => node.name.clone(),
+            n => format!("{n} folders"),
+        },
+        folders: group.clone(),
     }) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         dragged_chip(ui, &dragged.name, Icon::Folder);
@@ -354,14 +385,17 @@ pub(super) fn folder_tree_row_in(
     // While filtering, the rows shown are unfolded whatever the user
     // unfolded, which a click on a chevron leaves as it was.
     let folds = view.filter.is_none() && !node.children.is_empty();
-    // Not where it is already, nor itself or a folder in it; any folder of
-    // another root (whose drive the plan checks). A root, only those.
+    // Not where one is already, nor one itself or a folder in one; any
+    // folder of another root (whose drive the plan checks). A root, only
+    // those.
     let takes = |d: &super::DraggedFolder| {
-        d.root != node.in_root
-            || (!d.from.is_empty()
-                && node.logical != d.from
-                && !node.logical.starts_with(&format!("{}/", d.from))
-                && node.logical != d.from.rsplit_once('/').map_or("", |(p, _)| p))
+        d.folders.iter().all(|(root, from)| {
+            *root != node.in_root
+                || (!from.is_empty()
+                    && node.logical != *from
+                    && !node.logical.starts_with(&format!("{from}/"))
+                    && node.logical != from.rsplit_once('/').map_or("", |(p, _)| p))
+        })
     };
     // Photos dragged over any folder can be dropped on it, and a folder
     // over any folder that takes it.
@@ -467,11 +501,18 @@ pub(super) fn folder_tree_row_in(
     if let Some(dragged) = released::<super::DraggedFolder>(&response)
         && takes(&dragged)
     {
-        action = Some(TreeAction::DropFolder {
-            root: dragged.root,
-            from: dragged.from.clone(),
-            to_root: node.in_root,
-            to: node.logical.clone(),
+        action = Some(match dragged.folders.as_slice() {
+            [(root, from)] => TreeAction::DropFolder {
+                root: *root,
+                from: from.clone(),
+                to_root: node.in_root,
+                to: node.logical.clone(),
+            },
+            folders => TreeAction::DropFolders {
+                folders: folders.to_vec(),
+                to_root: node.in_root,
+                to: node.logical.clone(),
+            },
         });
     }
     if response.clicked() && !crate::app::ui::widgets::context_clicked(&response) {
@@ -535,10 +576,24 @@ pub(super) fn folder_tree_row_in(
             ui.close();
         }
         // A root, into a folder of another root (#586).
-        if menu_item(ui, "Move Folder…", "", true, false) {
+        if group.len() == 1 && menu_item(ui, "Move Folder…", "", true, false) {
             action = Some(TreeAction::MoveFolder {
                 root: node.in_root,
                 logical: node.logical.clone(),
+            });
+            ui.close();
+        }
+        if group.len() > 1
+            && menu_item(
+                ui,
+                &format!("Move {} Folders…", group.len()),
+                "",
+                true,
+                false,
+            )
+        {
+            action = Some(TreeAction::MoveFolders {
+                folders: group.clone(),
             });
             ui.close();
         }

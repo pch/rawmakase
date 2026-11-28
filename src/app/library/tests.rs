@@ -5394,6 +5394,15 @@ fn tree_menu(
     choose: &str,
     subfolders: bool,
 ) -> (Vec<String>, Option<TreeAction>) {
+    tree_menu_in(node, choose, subfolders, &Default::default())
+}
+/// [`tree_menu`] while the folders `selected` are chosen in the panel.
+fn tree_menu_in(
+    node: &FolderNode,
+    choose: &str,
+    subfolders: bool,
+    selected: &folder_selection::FolderSelection,
+) -> (Vec<String>, Option<TreeAction>) {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let mut expanded = HashSet::new();
@@ -5408,10 +5417,7 @@ fn tree_menu(
                 events,
                 ..Default::default()
             },
-            |ui| {
-                action =
-                    folder_tree_row(ui, node, 0, &mut expanded, &Default::default(), subfolders)
-            },
+            |ui| action = folder_tree_row(ui, node, 0, &mut expanded, selected, subfolders),
         );
         output.textures_delta.clear();
         (action, output.platform_output.accesskit_update)
@@ -6325,4 +6331,141 @@ fn read_metadata_from_files_fills_the_cameras_gps() -> Result<()> {
     library.restore_descriptive(&done[0].before, &done[0].after, &done[0].ratings_before)?;
     assert_eq!(location(&library, a), None);
     Ok(())
+}
+
+/// Folders `keys` of root 42, chosen in the Folders panel as Cmd-clicks
+/// choose them.
+fn several_chosen(keys: &[&str]) -> folder_selection::FolderSelection {
+    use super::folder_selection::Click;
+    let mut selected = folder_selection::FolderSelection::default();
+    for key in keys {
+        selected.click(&format!("root:42/{key}"), Click::Toggle, &[]);
+    }
+    selected
+}
+/// A folder of several chosen, dragged, takes them all: dropped where
+/// every one can go, never where one already is, and the pointer says how
+/// many go.
+#[test]
+fn a_folder_of_several_chosen_drags_them_all() {
+    use crate::catalog::FolderId;
+    let ctx = egui::Context::default();
+    let node = |logical: &str, id: u32| FolderNode {
+        key: format!("root:42/{logical}"),
+        name: logical.rsplit('/').next().unwrap().into(),
+        in_root: RootId(42),
+        logical: logical.into(),
+        folder: Some(FolderId(id as _)),
+        ..Default::default()
+    };
+    let (day1, y2025, y2023) = (node("2024/day1", 1), node("2025", 2), node("2023", 3));
+    let selected = several_chosen(&["2024/day1", "2023/day3"]);
+    let mut expanded = HashSet::new();
+    let mut frame = |events: Vec<egui::Event>| {
+        let mut actions = Vec::new();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(360., 240.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                for n in [&day1, &y2025, &y2023] {
+                    actions.push(folder_tree_row(ui, n, 0, &mut expanded, &selected, true));
+                }
+            },
+        );
+        output.textures_delta.clear();
+        let texts: Vec<String> = output
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        (actions, texts)
+    };
+    let press = |at: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let (row1, row2, row3) = (
+        egui::pos2(120., 11.),
+        egui::pos2(120., 33.),
+        egui::pos2(120., 55.),
+    );
+    frame(vec![]);
+    frame(vec![egui::Event::PointerMoved(row1), press(row1, true)]);
+    frame(vec![egui::Event::PointerMoved(row1 + Vec2::new(0., 12.))]);
+    let (_, texts) = frame(vec![egui::Event::PointerMoved(row2)]);
+    assert!(texts.iter().any(|t| t == "2 folders"), "{texts:?}");
+    let (actions, _) = frame(vec![press(row2, false)]);
+    let dropped = actions.into_iter().flatten().find_map(|a| match a {
+        TreeAction::DropFolders {
+            folders,
+            to_root,
+            to,
+        } => Some((folders, to_root, to)),
+        _ => None,
+    });
+    assert_eq!(
+        dropped,
+        Some((
+            vec![
+                (RootId(42), "2023/day3".to_string()),
+                (RootId(42), "2024/day1".to_string())
+            ],
+            RootId(42),
+            "2025".to_string()
+        ))
+    );
+    // Onto the folder one of them is in: no drop.
+    frame(vec![egui::Event::PointerMoved(row1), press(row1, true)]);
+    frame(vec![egui::Event::PointerMoved(row1 + Vec2::new(0., 12.))]);
+    frame(vec![egui::Event::PointerMoved(row3)]);
+    let (actions, _) = frame(vec![press(row3, false)]);
+    assert!(!actions.into_iter().flatten().any(|a| matches!(
+        a,
+        TreeAction::DropFolders { .. } | TreeAction::DropFolder { .. }
+    )));
+}
+/// The menu of a folder of several chosen moves them all; of a folder not
+/// among them, that folder alone.
+#[test]
+fn a_folder_of_several_chosen_offers_to_move_them_all() {
+    use crate::catalog::FolderId;
+    let node = |logical: &str| FolderNode {
+        key: format!("root:42/{logical}"),
+        name: logical.rsplit('/').next().unwrap().into(),
+        in_root: RootId(42),
+        logical: logical.into(),
+        folder: Some(FolderId(1)),
+        ids: [FolderId(1)].into_iter().collect(),
+        ..Default::default()
+    };
+    let selected = several_chosen(&["2024/day1", "2024/day2", "2023/day3"]);
+    let (labels, action) = tree_menu_in(&node("2024/day2"), "Move 3 Folders…", true, &selected);
+    assert!(!labels.iter().any(|l| l == "Move Folder…"), "{labels:?}");
+    match action {
+        Some(TreeAction::MoveFolders { folders }) => assert_eq!(
+            folders,
+            [
+                (RootId(42), "2023/day3".to_string()),
+                (RootId(42), "2024/day1".to_string()),
+                (RootId(42), "2024/day2".to_string())
+            ]
+        ),
+        _ => panic!("not asked where they go: {labels:?}"),
+    }
+    let (labels, action) = tree_menu_in(&node("2025"), "Move Folder…", true, &selected);
+    assert!(
+        matches!(&action, Some(TreeAction::MoveFolder { logical, .. }) if logical == "2025"),
+        "{labels:?}"
+    );
 }

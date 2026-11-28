@@ -149,7 +149,7 @@ fn a_folder_with_no_catalog_folder_of_its_own_moves_with_those_below() -> anyhow
 
 /// An editor over `photos/` holding `names` and a second root `elsewhere/`
 /// beside it holding `others`, with both roots' ids.
-fn editor_with_two_roots(
+pub(super) fn editor_with_two_roots(
     names: &[&str],
     others: &[&str],
 ) -> anyhow::Result<(tempfile::TempDir, Editor, RootId, RootId)> {

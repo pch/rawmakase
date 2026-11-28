@@ -139,6 +139,14 @@ pub(super) fn tree_key(root: crate::catalog::RootId, relative: &str) -> String {
     }
 }
 
+/// The root and logical path tree key `key` names ("" for the root).
+pub(super) fn parse_key(key: &str) -> Option<(crate::catalog::RootId, String)> {
+    let rest = key.strip_prefix("root:")?;
+    let (root, relative) = rest.split_once('/').unwrap_or((rest, ""));
+    let root = root.parse::<i64>().ok()?;
+    Some((crate::catalog::RootId(root), relative.to_string()))
+}
+
 /// What follows `from` in tree key `key`, when `key` is `from` or a folder
 /// in it.
 pub(super) fn rekeyed<'a>(key: &'a str, from: &str) -> Option<&'a str> {
