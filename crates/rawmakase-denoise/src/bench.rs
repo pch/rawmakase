@@ -29,7 +29,8 @@ pub struct Command {
     /// 100% region of 1600 × 1000.
     pub bench_fit: Option<u32>,
     /// How the GPU those renders time is opened: the caller's (the desktop's
-    /// `environment::gpu_options`), given only with `bench_fit`.
+    /// `environment::gpu_options`), given only when they run (`bench_fit` or
+    /// `bench_plain`).
     pub gpu: Option<crate::develop::gpu::Options>,
     /// Writes centre crops of `camera_crop` pixels of the camera image (white balanced
     /// camera RGB, highlights recovered) here: `plain.f32`, `ai.f32` and `nr<L>.f32` for

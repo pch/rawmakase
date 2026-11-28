@@ -720,7 +720,8 @@ fn main() -> Result<()> {
                 dump,
                 cache: cache.then(rawmakase::app::user_ai_denoise_cache),
                 bench_fit,
-                gpu: bench_fit.map(|_| rawmakase::environment::gpu_options().clone()),
+                gpu: (bench_fit.is_some() || bench_plain)
+                    .then(|| rawmakase::environment::gpu_options().clone()),
                 bench_plain,
                 camera_dump,
                 camera_crop,
