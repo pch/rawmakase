@@ -1,17 +1,20 @@
-//! Develop's tab panel beside the adjustments: Presets, and Snapshots over
-//! History, one at a time. A slim rail at the window's right edge first
-//! switches the adjustments panel between Edit and the Crop, Remove, Red Eye
-//! and Masking drawers, then, under them, switches the tab; the open tab's
-//! button folds the panel and any brings it back. A window too narrow for it
-//! and the photo shows it folded until a tab is asked for.
+//! Develop's tab panel: Presets, and Snapshots over History, one at a time,
+//! beside the photo on the right (the default) or the left. A slim rail at the
+//! window's right edge first switches the adjustments panel between Edit and
+//! the Crop, Remove, Red Eye and Masking drawers, then, under them, switches
+//! the tab; the open tab's button folds the panel and any brings it back. On
+//! the left, the tab buttons move to a rail of their own between the catalog's
+//! sidebar and the panel, and the left panel's toggle (F7) hides them with it.
+//! A right click on a tab button moves the panel to the other side. A window
+//! too narrow for it and the photo shows it folded until a tab is asked for.
 use crate::app::Editor;
 use crate::app::develop::panels::inspector::{DRAWER_TOOLS, has_drawer, tool_icon};
 use crate::app::develop::state::Tool;
-use crate::app::shell::panels::{DevelopTab, PanelChange, WorkspacePanel};
+use crate::app::shell::panels::{DevelopTab, PanelChange, TabsSide, WorkspacePanel};
 use crate::app::ui::design::{Tone, radius, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::{SectionGroup, SectionSide};
+use crate::app::ui::widgets::{SectionGroup, SectionSide, context_menu, menu_item, menu_width};
 use eframe::egui::{self, Pos2, Rect, Sense, Vec2};
 
 /// The rail's width.
@@ -37,6 +40,8 @@ enum TabClick {
     Tool(Tool),
     /// Open or close this generator's tool, by its provenance.
     Generator(String),
+    /// Move the tab panel to this side.
+    Side(TabsSide),
 }
 
 /// A rail button's id, fixed so tests can find it.
@@ -55,6 +60,10 @@ pub(in crate::app) fn generator_id(provenance: &str) -> egui::Id {
 pub(in crate::app) fn tool_id(tool: Tool) -> egui::Id {
     egui::Id::new(("develop-rail-tool", format!("{tool:?}")))
 }
+/// The tab buttons' own rail, when the tab panel is on the left.
+fn left_rail_id() -> egui::Id {
+    egui::Id::new("develop-tabs-rail")
+}
 /// Whether a tab was asked for while the window had no room for the panel.
 fn peek_id() -> egui::Id {
     egui::Id::new("develop-tabs-peek")
@@ -65,22 +74,24 @@ fn room_id() -> egui::Id {
 }
 
 impl Editor {
-    /// The rail, drawn first so it takes the window's right edge, outside
-    /// the adjustments. The right panel's toggle (F8) hides it, the tab panel
-    /// and the adjustments together; the rail folds the adjustments or the
-    /// tab panel alone.
+    /// The rails, drawn first so the right one takes the window's right
+    /// edge, outside the adjustments, and the left one the catalog's
+    /// sidebar's edge. The right panel's toggle (F8) hides its rail and the
+    /// adjustments, and the tab panel when it is on the right; the left
+    /// panel's toggle (F7) hides the tab panel and its rail when it is on the
+    /// left. The rail folds the adjustments or the tab panel alone.
     /// Returns whether the tab panel opens, for [`Self::develop_tab_panel`]
     /// to draw once the adjustments are.
     pub(in crate::app) fn develop_rail_edge(&mut self, ui: &mut egui::Ui) -> bool {
         let ctx = ui.ctx().clone();
-        if !self.panel_shown(WorkspacePanel::Right) {
-            return false;
-        }
+        let side = self.panels.develop_tabs_side;
+        let right = self.panel_shown(WorkspacePanel::Right);
+        let left_rail = side == TabsSide::Left && self.panel_shown(WorkspacePanel::Left);
         let width = |id: &str, default: f32| {
             egui::containers::panel::PanelState::load(&ctx, egui::Id::new(id))
                 .map_or(default, |state| state.outer_rect.width())
         };
-        let adjustments = if self.develop_adjustments_shown() {
+        let adjustments = if right && self.develop_adjustments_shown() {
             width(
                 "adjustments",
                 crate::app::shell::workspace::ADJUSTMENTS_DEFAULT,
@@ -88,10 +99,18 @@ impl Editor {
         } else {
             0.
         };
-        let room = ui.available_width() - RAIL_WIDTH - adjustments - width("presets", PANEL_WIDTH)
-            >= PHOTO_MIN;
+        let rails = [right, left_rail].iter().filter(|r| **r).count() as f32 * RAIL_WIDTH;
+        let room =
+            ui.available_width() - rails - adjustments - width("presets", PANEL_WIDTH) >= PHOTO_MIN;
         ctx.data_mut(|d| d.insert_temp(room_id(), room));
-        let click = self.develop_rail(ui, self.develop_tabs_open());
+        let open = self.develop_tabs_open();
+        let mut click = None;
+        if right {
+            click = self.develop_rail(ui, open, side == TabsSide::Right);
+        }
+        if left_rail {
+            click = click.or(self.develop_tabs_rail(ui, open));
+        }
         match click {
             Some(TabClick::Open(tab)) => {
                 self.set_develop_tab(tab);
@@ -113,9 +132,11 @@ impl Editor {
             }
             Some(TabClick::Tool(tool)) => self.view.toggle(tool),
             Some(TabClick::Generator(provenance)) => self.toggle_generator(&provenance),
+            Some(TabClick::Side(side)) => self.set_develop_tabs_side(side),
             None => {}
         }
-        self.develop_tabs_open()
+        let side = self.panels.develop_tabs_side;
+        self.panel_shown(side.panel()) && self.develop_tabs_open()
     }
     /// Whether the adjustments panel shows, under a shown right panel: the
     /// adjustments unless Edit folded them, or the open tool's drawer.
@@ -196,12 +217,19 @@ impl Editor {
     }
     fn tab_panel(&mut self, ui: &mut egui::Ui) {
         let fill = theme::palette(ui.ctx()).tone(Tone::WINDOW);
-        egui::Panel::right("presets")
+        // One id on either side, so the panel keeps its width when it moves.
+        let panel = match self.panels.develop_tabs_side {
+            TabsSide::Right => egui::Panel::right("presets"),
+            TabsSide::Left => egui::Panel::left("presets"),
+        };
+        panel
             .default_size(PANEL_WIDTH)
             .min_size(crate::app::shell::workspace::PRESETS_MIN)
             .max_size(400.)
             .frame(egui::Frame::side_top_panel(ui.style()).fill(fill))
             .show(ui, |ui| {
+                // Its own side in Solo Mode wherever it is drawn, so moving it
+                // changes no section's state.
                 let _side = SectionSide::enter(ui, SectionGroup::DevelopLeft);
                 match self.panels.develop_tab {
                     DevelopTab::Presets => self.presets_ui(ui),
@@ -209,7 +237,70 @@ impl Editor {
                 }
             });
     }
-    fn develop_rail(&mut self, ui: &mut egui::Ui, open: bool) -> Option<TabClick> {
+    /// The tab buttons' rail on the left, between the catalog's sidebar and
+    /// the tab panel.
+    fn develop_tabs_rail(&mut self, ui: &mut egui::Ui, open: bool) -> Option<TabClick> {
+        let palette = theme::palette(ui.ctx());
+        let mut click = None;
+        egui::Panel::left(left_rail_id())
+            .resizable(false)
+            .exact_size(RAIL_WIDTH)
+            .frame(egui::Frame::new().fill(palette.tone(Tone::WINDOW)))
+            .show(ui, |ui| {
+                let rail = ui.max_rect();
+                ui.allocate_rect(rail, Sense::hover());
+                click = self.tab_buttons(ui, rail, 24., open, TabsSide::Left);
+            });
+        click
+    }
+    /// Presets' and History's buttons on a rail, from `y` down, each with the
+    /// menu that moves the tab panel to the other side.
+    fn tab_buttons(
+        &mut self,
+        ui: &mut egui::Ui,
+        rail: Rect,
+        mut y: f32,
+        open: bool,
+        side: TabsSide,
+    ) -> Option<TabClick> {
+        let mut click = None;
+        for (tab, icon, name) in TABS {
+            let active = open && self.panels.develop_tab == tab;
+            let tip = if active {
+                format!("Hide {name}")
+            } else {
+                format!("Show {name}")
+            };
+            let paint = |p: &egui::Painter, c: Pos2, tint: egui::Color32| {
+                icons::paint_at(p, icon, c, 16., tint)
+            };
+            let response = rail_button(ui, rail, y, rail_id(tab), active, true, tip, side, &paint);
+            if response.clicked() {
+                click = Some(if active {
+                    TabClick::Fold
+                } else {
+                    TabClick::Open(tab)
+                });
+            }
+            context_menu(&response, |ui| {
+                menu_width(ui, 160.);
+                for (choice, label) in [
+                    (TabsSide::Left, "Show on the Left"),
+                    (TabsSide::Right, "Show on the Right"),
+                ] {
+                    if menu_item(ui, label, "", true, choice == side) {
+                        click = Some(TabClick::Side(choice));
+                        ui.close();
+                    }
+                }
+            });
+            y += 36.;
+        }
+        click
+    }
+    /// The right rail: Edit and the tools, the extensions' generators, then
+    /// the tab buttons when `tabs`, the tab panel being on the right.
+    fn develop_rail(&mut self, ui: &mut egui::Ui, open: bool, tabs: bool) -> Option<TabClick> {
         let palette = theme::palette(ui.ctx());
         let mut click = None;
         let tool = self.view.tool();
@@ -221,7 +312,8 @@ impl Editor {
             .show(ui, |ui| {
                 // Taller than the window when many generators are offered:
                 // the rail then scrolls, without a bar it is too narrow for.
-                let rows = 1 + DRAWER_TOOLS.len() + self.rail_generators().len() + TABS.len();
+                let tab_rows = if tabs { TABS.len() } else { 0 };
+                let rows = 1 + DRAWER_TOOLS.len() + self.rail_generators().len() + tab_rows;
                 let height = 24. + 36. * rows as f32 + 32.;
                 egui::ScrollArea::vertical()
                     .id_salt("develop-rail-scroll")
@@ -234,52 +326,7 @@ impl Editor {
                             Vec2::new(top.width(), height.max(ui.available_height())),
                         );
                         ui.allocate_rect(rail, Sense::hover());
-                        // A rail button: its fill, the open one's marker on the
-                        // window's edge, and whether it was clicked.
-                        let button =
-                    |ui: &mut egui::Ui,
-                     y: f32,
-                     id: egui::Id,
-                     active: bool,
-                     enabled: bool,
-                     tip: String,
-                     paint: &dyn Fn(&egui::Painter, Pos2, egui::Color32)| {
-                        let center = Pos2::new(rail.center().x, rail.top() + y);
-                        let rect = Rect::from_center_size(center, Vec2::splat(28.));
-                        let sense = if enabled {
-                            Sense::click()
-                        } else {
-                            Sense::hover()
-                        };
-                        let response = ui
-                            .interact(rect, id, sense)
-                            .on_hover_text(tip)
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        let hovered = enabled && response.hovered();
-                        if active || hovered {
-                            let fill =
-                                palette.tone(if active { Tone::OUTLINE } else { Tone::RAISED });
-                            ui.painter().rect_filled(rect, radius::CARD, fill);
-                        }
-                        if active {
-                            ui.painter().rect_filled(
-                                Rect::from_min_size(
-                                    Pos2::new(rail.right() - 2., rect.top() + 7.),
-                                    Vec2::new(2., rect.height() - 14.),
-                                ),
-                                1.,
-                                palette.accent(),
-                            );
-                        }
-                        let tint = palette.tone(match (enabled, active, hovered) {
-                            (false, ..) => Tone::OUTLINE_STRONG,
-                            (_, true, _) => Tone::BRIGHT,
-                            (_, _, true) => Tone::TEXT,
-                            _ => Tone::MUTED,
-                        });
-                        paint(ui.painter(), center, tint);
-                        response.clicked()
-                    };
+                        let right = TabsSide::Right;
                         // Edit and the tools first, each in the adjustments' place.
                         let mut y = 24.;
                         let edit = |p: &egui::Painter, c: Pos2, tint: egui::Color32| {
@@ -288,7 +335,19 @@ impl Editor {
                         let editing =
                             !has_drawer(tool) && self.panel_shown(WorkspacePanel::Adjustments);
                         let tip = if editing { "Hide Edit" } else { "Show Edit" };
-                        if button(ui, y, edit_id(), editing, true, tip.into(), &edit) {
+                        if rail_button(
+                            ui,
+                            rail,
+                            y,
+                            edit_id(),
+                            editing,
+                            true,
+                            tip.into(),
+                            right,
+                            &edit,
+                        )
+                        .clicked()
+                        {
                             click = Some(TabClick::Edit);
                         }
                         y += 36.;
@@ -300,7 +359,19 @@ impl Editor {
                             let paint = |p: &egui::Painter, c: Pos2, tint: egui::Color32| {
                                 icons::paint_at(p, tool_icon(t), c, 16., tint)
                             };
-                            if button(ui, y, tool_id(t), tool == t, photo, tip.to_string(), &paint)
+                            let id = tool_id(t);
+                            if rail_button(
+                                ui,
+                                rail,
+                                y,
+                                id,
+                                tool == t,
+                                photo,
+                                tip.into(),
+                                right,
+                                &paint,
+                            )
+                            .clicked()
                             {
                                 click = Some(TabClick::Tool(t));
                             }
@@ -328,31 +399,19 @@ impl Editor {
                             };
                             let active = open_on.as_deref() == Some(offer.provenance.as_str());
                             let id = generator_id(&offer.provenance);
-                            if button(ui, y, id, active, photo, tip, &paint) {
+                            if rail_button(ui, rail, y, id, active, photo, tip, right, &paint)
+                                .clicked()
+                            {
                                 click = Some(TabClick::Generator(offer.provenance));
                             }
                             y += 36.;
                         }
                         // The tabs after a gap, in the panel beside the adjustments.
-                        y += 32.;
-                        for (tab, icon, name) in TABS {
-                            let active = open && self.panels.develop_tab == tab;
-                            let tip = if active {
-                                format!("Hide {name}")
-                            } else {
-                                format!("Show {name}")
-                            };
-                            let paint = |p: &egui::Painter, c: Pos2, tint: egui::Color32| {
-                                icons::paint_at(p, icon, c, 16., tint)
-                            };
-                            if button(ui, y, rail_id(tab), active, true, tip, &paint) {
-                                click = Some(if active {
-                                    TabClick::Fold
-                                } else {
-                                    TabClick::Open(tab)
-                                });
+                        if tabs {
+                            y += 32.;
+                            if let Some(tab) = self.tab_buttons(ui, rail, y, open, right) {
+                                click = Some(tab);
                             }
-                            y += 36.;
                         }
                     });
             });
@@ -379,3 +438,63 @@ impl Editor {
             });
     }
 }
+
+/// A rail button at `y` down `rail`: its fill, the open one's marker on the
+/// window's edge of a right rail or the sidebar's edge of a left one, and its
+/// icon, painted by `paint`.
+#[allow(clippy::too_many_arguments)]
+fn rail_button(
+    ui: &mut egui::Ui,
+    rail: Rect,
+    y: f32,
+    id: egui::Id,
+    active: bool,
+    enabled: bool,
+    tip: String,
+    side: TabsSide,
+    paint: &dyn Fn(&egui::Painter, Pos2, egui::Color32),
+) -> egui::Response {
+    let palette = theme::palette(ui.ctx());
+    let center = Pos2::new(rail.center().x, rail.top() + y);
+    let rect = Rect::from_center_size(center, Vec2::splat(28.));
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let response = ui
+        .interact(rect, id, sense)
+        .on_hover_text(tip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hovered = enabled && response.hovered();
+    if active || hovered {
+        let fill = palette.tone(if active { Tone::OUTLINE } else { Tone::RAISED });
+        ui.painter().rect_filled(rect, radius::CARD, fill);
+    }
+    if active {
+        let edge = match side {
+            TabsSide::Right => rail.right() - 2.,
+            TabsSide::Left => rail.left(),
+        };
+        ui.painter().rect_filled(
+            Rect::from_min_size(
+                Pos2::new(edge, rect.top() + 7.),
+                Vec2::new(2., rect.height() - 14.),
+            ),
+            1.,
+            palette.accent(),
+        );
+    }
+    let tint = palette.tone(match (enabled, active, hovered) {
+        (false, ..) => Tone::OUTLINE_STRONG,
+        (_, true, _) => Tone::BRIGHT,
+        (_, _, true) => Tone::TEXT,
+        _ => Tone::MUTED,
+    });
+    paint(ui.painter(), center, tint);
+    response
+}
+
+#[cfg(test)]
+#[path = "side_tabs_editor_tests.rs"]
+mod editor_tests;

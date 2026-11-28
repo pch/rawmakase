@@ -169,6 +169,8 @@ Double-click a slider or a color grading wheel to reset it, type its value for p
 
 Tab hides the side panels to give the photo the window, and Shift+Tab the filmstrip too; pressed again, each brings back the panels it hid. The panel buttons at either end of the top bar hide or show the left panel, the right panel or the filmstrip alone.
 
+In Develop, Presets and History share a column beside the adjustments, on the right. To have them on the left, as in Lightroom Classic, right-click their buttons on the rail and choose Show on the Left, or set Preferences › Display › Presets & History. On the left they get a rail of their own beside the catalog's sidebar and hide with the left panel (F7) instead of the right (F8); Shift+F8 folds them on either side.
+
 L is Lightroom's Lights Out: the first press dims everything but the photo (in the Library's grid, everything but the grid) to 80% black, the second makes it black and the third brings the lights back; Escape brings them back at once, before it leaves F's whole-window mode. Panels, bars and the filmstrip still take clicks under the shade, and messages, menus and dialogs show over it. Lights Out works with F and Tab, and every launch starts with the lights on.
 
 The switch in a panel's header turns the panel off without losing its settings, as in Lightroom; right-click a header for Solo Mode, where opening one panel closes the others on that side.

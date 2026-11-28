@@ -11,14 +11,17 @@ use serde::{Deserialize, Deserializer, Serialize};
 /// A panel the user can hide.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum WorkspacePanel {
-    /// The catalog, folders and collections, in both modules.
+    /// The catalog, folders and collections, in both modules; in Develop also
+    /// the tab panel and its rail when they are on the left.
     Left,
     /// Develop's Histogram and adjustments, or the Library's photo info and
-    /// metadata; in Develop also the tab panel and its rail.
+    /// metadata; in Develop also the rail, and the tab panel when it is on the
+    /// right.
     Right,
     /// The filmstrip with the status bar above it.
     Filmstrip,
-    /// Develop's Presets and History tabs, beside the adjustments.
+    /// Develop's Presets and History tabs: whether they are folded. Drawn
+    /// only while the side they are on ([`TabsSide`]) shows.
     Presets,
     /// Develop's adjustments, which the rail's Edit folds; a tool's drawer
     /// shows in their place either way.
@@ -202,6 +205,38 @@ impl From<String> for DevelopTab {
     }
 }
 
+/// The side of the photo Develop's tab panel is on. Saved by name; any other
+/// value reads as the right, where it was before it could move.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", from = "String")]
+pub(crate) enum TabsSide {
+    /// Beside the adjustments, its buttons on their rail; F8 hides it.
+    #[default]
+    Right,
+    /// Beside the catalog's sidebar, as in Lightroom Classic, its buttons on a
+    /// rail of their own; F7 hides it.
+    Left,
+}
+impl From<String> for TabsSide {
+    fn from(name: String) -> Self {
+        if name == "left" {
+            Self::Left
+        } else {
+            Self::Right
+        }
+    }
+}
+impl TabsSide {
+    /// The side panel the tab panel is drawn in, which hides it with the rest
+    /// of its side.
+    pub(in crate::app) fn panel(self) -> WorkspacePanel {
+        match self {
+            Self::Right => WorkspacePanel::Right,
+            Self::Left => WorkspacePanel::Left,
+        }
+    }
+}
+
 /// Develop's panels and the Library's, as the session keeps them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -209,6 +244,9 @@ pub(crate) struct WorkspacePanels {
     pub develop: PanelLayout,
     pub library: PanelLayout,
     pub develop_tab: DevelopTab,
+    /// Where Develop's tab panel is; sessions from before it could move read
+    /// as the right.
+    pub develop_tabs_side: TabsSide,
 }
 impl WorkspacePanels {
     pub(in crate::app) fn of(self, module: Module) -> PanelLayout {
@@ -337,6 +375,16 @@ impl Editor {
             DevelopTab::History => self.commit_snapshot_rename(),
         }
         self.panels.develop_tab = tab;
+        self.save_panels();
+    }
+    /// Moves Develop's tab panel to `side`. A preset previewed under the
+    /// pointer ends, as the panel is drawn elsewhere.
+    pub(in crate::app) fn set_develop_tabs_side(&mut self, side: TabsSide) {
+        if self.panels.develop_tabs_side == side {
+            return;
+        }
+        self.end_preset_hover();
+        self.panels.develop_tabs_side = side;
         self.save_panels();
     }
     fn save_panels(&mut self) {
@@ -607,10 +655,12 @@ mod tests {
             develop: layout(HIDDEN, SHOWN, HIDDEN),
             library: PanelLayout::default(),
             develop_tab: DevelopTab::History,
+            develop_tabs_side: TabsSide::Left,
         };
         let json = serde_json::to_value(panels).unwrap();
         assert_eq!(json["develop"]["left"], "hidden");
         assert_eq!(json["develop_tab"], "history");
+        assert_eq!(json["develop_tabs_side"], "left");
         assert_eq!(
             serde_json::from_value::<WorkspacePanels>(json).unwrap(),
             panels
@@ -622,6 +672,10 @@ mod tests {
         assert_eq!(odd.develop, layout(SHOWN, HIDDEN, SHOWN));
         assert_eq!(odd.library, PanelLayout::default());
         assert_eq!(odd.develop_tab, DevelopTab::Presets);
+        // Sessions from before the tab panel could move keep it on the right.
+        assert_eq!(odd.develop_tabs_side, TabsSide::Right);
+        let odd: WorkspacePanels = serde_json::from_str(r#"{"develop_tabs_side":"top"}"#).unwrap();
+        assert_eq!(odd.develop_tabs_side, TabsSide::Right);
         // Sessions from before the tab panel show it.
         assert!(odd.develop.shown(WorkspacePanel::Presets));
     }

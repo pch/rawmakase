@@ -2100,7 +2100,9 @@ impl Editor {
 
     fn develop_side_panels(&mut self, ui: &mut egui::Ui) {
         // From the window's right edge: the rail, the adjustments or the
-        // open tool's drawer, then Presets or History beside the photo.
+        // open tool's drawer, then Presets or History beside the photo, or
+        // from the catalog's sidebar their own rail and Presets or History
+        // when they are on the left.
         let tabs = self.develop_rail_edge(ui);
         if self.panel_shown(WorkspacePanel::Right) && self.develop_adjustments_shown() {
             self.develop_right_panel(ui);

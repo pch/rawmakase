@@ -1306,6 +1306,35 @@ impl Editor {
         });
         self.set_backdrop(backdrop);
         gap(ui);
+        // Develop's tab panel, also moved with a right click on its buttons.
+        group(ui, "Develop");
+        use crate::app::shell::panels::TabsSide;
+        let mut side = self.panels.develop_tabs_side;
+        let label = |side: TabsSide| match side {
+            TabsSide::Right => "On the Right",
+            TabsSide::Left => "On the Left",
+        };
+        form_row(ui, "Presets & History", |ui| {
+            crate::app::ui::widgets::named_menu(
+                crate::app::ui::widgets::dropdown(ui, "develop-tabs-side")
+                    .width(220.)
+                    .selected_text(label(side))
+                    .show_ui(ui, |ui| {
+                        for choice in [TabsSide::Right, TabsSide::Left] {
+                            ui.selectable_value(&mut side, choice, label(choice));
+                        }
+                    }),
+                "Presets & History",
+            );
+        });
+        form_row(ui, "", |ui| {
+            hint(
+                ui,
+                "On the left, as in Lightroom Classic, F7 hides them; on the right, F8 does. Right-click their buttons in Develop to move them there too.",
+            );
+        });
+        self.set_develop_tabs_side(side);
+        gap(ui);
         group(ui, "Monitor profile");
         use crate::app::preferences::monitor::MonitorProfile;
         let monitor = self.view.monitor.clone();
@@ -1728,6 +1757,54 @@ mod tests {
                 shape => format!("{:?}", shape.visual_bounding_rect()),
             })
             .collect()
+    }
+
+    #[test]
+    fn display_moves_develops_presets_and_history_to_the_left() {
+        use crate::app::shell::panels::TabsSide;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|s| s.animation_time = 0.);
+        let mut e = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        e.onboarding.visible = false;
+        e.preferences.open = true;
+        e.preferences.tab = Tab::Display;
+        let frame = |e: &mut Editor, events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        Vec2::new(1600., 1000.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| e.preferences_window(ui.ctx()),
+            );
+            out.textures_delta.clear();
+            out.platform_output
+                .accesskit_update
+                .expect("accessibility is on")
+        };
+        let click = |e: &mut Editor, label: &str| {
+            let tree = frame(e, vec![]);
+            let at = crate::app::testing::centre(
+                crate::app::testing::labelled(&tree, label)
+                    .unwrap_or_else(|| panic!("{label} on the page")),
+            );
+            for events in crate::app::testing::press_and_release(at) {
+                frame(e, events);
+            }
+        };
+        frame(&mut e, vec![]);
+        click(&mut e, "Presets & History");
+        click(&mut e, "On the Left");
+        assert_eq!(e.panels.develop_tabs_side, TabsSide::Left);
     }
 
     #[test]
