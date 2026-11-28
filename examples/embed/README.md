@@ -16,3 +16,7 @@ cargo test -- --include-ignored      # and the desktop's pixels, once
 The ignored test is the library plan's fourth measure: the library and
 `rawmakase render` export the same photo with the same saved recipe, each with
 an empty data folder of its own, to a 16-bit TIFF, and the pixels are equal.
+
+It renders on its system's GPU backend (Metal, Vulkan or DirectX 12, which
+`Cargo.toml` turns on for each target) where there is a hardware adapter, and
+says which; the export is the CPU's, as the desktop's `rawmakase render` is.

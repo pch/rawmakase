@@ -6,9 +6,9 @@ interface. This guide is for the programmer writing that app. How the library
 is being built, and what comes next, is the [library plan](embedding-plan.md).
 
 **Status: being built.** One photo, start to finish: opening it, decoding,
-editing its settings, presets and Auto, rendering a view and exporting a
-file. Catalogs, the edit session, the GPU and AI Denoise come in the plan's
-later steps. Nothing is stable before 1.0: pin a release tag.
+editing its settings, presets and Auto, rendering a view on the CPU or the
+GPU and exporting a file. Catalogs, the edit session and AI Denoise come in
+the plan's later steps. Nothing is stable before 1.0: pin a release tag.
 
 ## Depending on it
 
@@ -53,15 +53,15 @@ What the context takes today:
 | --- | --- | --- |
 | The data folders, in order | Imported lens profiles, camera profiles and XMP presets are looked for in each one's `lens-profiles`, `camera-profiles` and `xmp-presets`; Lensfun's database and the presets' order are kept in the first | None: only RAWmakase's own profiles and presets |
 | The cache folder, its limits and a build id, given together | Decoded photos and AI Denoise's results are kept there, up to the limits (4 GiB and 10 GiB by default), and Camera Look's fits | No cache |
+| The GPU, with a `gpu-*` feature (`ContextBuilder::gpu`) | What renderers render on: a device of the context's own, opened with the backends, flags, power preference and DirectX compiler's folder an app gives (`Gpu::Open`), the app's own device and queue (`Gpu::Device`), or none (`Gpu::Off`) | A device of its own, with every backend compiled in |
 
 The build id names the build that made a cache's entries; entries of another
 id are not read. There is no default, since a default would let a newer
 library read an older one's results: give one that changes whenever your app
 or the library changes, such as your app's version and build number.
 
-More values join as the library takes them (fonts, the GPU, the ONNX
-Runtime's path); a value is offered only once the library reads it from the
-context.
+More values join as the library takes them (fonts, the ONNX Runtime's
+path); a value is offered only once the library reads it from the context.
 
 What a photo without an edit starts from is not the context's, since an
 app's preferences change it while photos are open: `Context::raw_defaults`
@@ -111,6 +111,48 @@ ctx.export(&photo, &recipe, &ExportSettings::default(), "out.jpg", false, cancel
 
 A context is cheap to clone, and a clone is the same context. It is `Send` and
 `Sync`.
+
+## The GPU
+
+Renderers render on the GPU with one of the `gpu-*` features: `gpu-metal`,
+`gpu-vulkan` or `gpu-dx12`, each wgpu's backend of that name, none on by
+default and each compiled only on its own systems. An app turns on its
+target's, as the examples do:
+
+```toml
+[target.'cfg(target_vendor = "apple")'.dependencies]
+rawmakase-core = { git = "…", tag = "…", features = ["gpu-metal"] }
+[target.'cfg(windows)'.dependencies]
+rawmakase-core = { git = "…", tag = "…", features = ["gpu-dx12"] }
+[target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
+rawmakase-core = { git = "…", tag = "…", features = ["gpu-vulkan"] }
+```
+
+Without one, there is no GPU to configure and every renderer is the CPU's.
+With one, the context opens a device of its own when its first renderer is
+made, unless it is given the app's (`Gpu::Device`, made with at least
+`Gpu::limits`) or told not to (`Gpu::Off`). Nothing is read from the
+environment: DirectX 12's shader compiler is loaded from the folder
+`GpuOptions::dxc_dir` names, never from beside the executable, which in an
+Electron app is Electron's, and FXC compiles without it.
+`Context::gpu_adapter` names the adapter, or says why there is none.
+
+A renderer on the GPU renders what the GPU port covers there and the rest on
+the CPU; `Frame::on_gpu` says which. A frame asked for as pixels
+(`Renderer::render`) is finished on the GPU and read back as 8-bit RGBA, so
+its `rgb16` is the 8-bit values widened. With the app's own device,
+`Renderer::present` and `present_draft` give the frame as a texture there
+(`Presented`): `Rgba8Unorm`, holding encoded sRGB, drawn as it is. The
+renderer never writes into a texture while the app holds its frame; drop a
+frame once a newer one is drawn. An app that shares its device takes
+`reconfiguring_surface()` around configuring its window's surface, since
+wgpu fails to configure one while another thread submits work.
+
+Each renderer compiles its shaders as it first needs them, so a one-off
+`Context::render` pays for that; an editor keeps its renderer. The GPU
+port's agreement with the CPU is validated on an Apple M1 Pro; other GPUs
+can differ a little more (an AMD Radeon 780M exceeds two of its test
+tolerances slightly).
 
 ## Errors
 
@@ -225,3 +267,9 @@ which CI compares with the code. Each change to them is noted here.
   `Rendered` run what an editor's render thread does, which the Electron
   example had written out; `Mailbox`, `Numbered`, `Taken` and `Shown` are
   no longer shown.
+- **The GPU**: the `gpu-metal`, `gpu-vulkan` and `gpu-dx12` features, and
+  with them `Gpu`, `GpuOptions` and `GpuBackend`, `ContextBuilder::gpu`,
+  `Context::gpu_adapter`, `Renderer::present` and `present_draft`,
+  `Presented`, `reconfiguring_surface` and wgpu, re-exported as `wgpu`.
+  `Frame::on_gpu` and `into_rgba8` are there with or without them. The
+  listing is read with every GPU feature on.

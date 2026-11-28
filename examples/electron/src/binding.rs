@@ -35,6 +35,10 @@ pub struct Folders {
     pub data_dir: String,
     pub cache_dir: String,
     pub build_id: String,
+    /// The folder DirectX 12's shader compiler is looked for in, on Windows.
+    pub dxc_dir: Option<String>,
+    /// Whether frames render on the GPU, where there is one.
+    pub gpu: bool,
 }
 
 /// A rendered frame, or a render's failure, as JavaScript receives it.
@@ -48,6 +52,8 @@ pub struct Rendered {
     pub height: u32,
     /// The render on the Rust side, in milliseconds.
     pub render_ms: f64,
+    /// Whether the GPU rendered it.
+    pub gpu: bool,
     /// RGBA, 8 bits a channel; absent when the render failed.
     pub pixels: Option<Buffer>,
     pub error: Option<String>,
@@ -73,6 +79,8 @@ impl Addon {
             data_dir: folders.data_dir.into(),
             cache_dir: folders.cache_dir.into(),
             build_id: folders.build_id,
+            dxc_dir: folders.dxc_dir.map(Into::into),
+            gpu: folders.gpu,
         };
         let editor = Editor::new(config, move |update| {
             let message = match update {
@@ -87,6 +95,7 @@ impl Addon {
                     width: pixels.width,
                     height: pixels.height,
                     render_ms,
+                    gpu: pixels.gpu,
                     pixels: Some(pixels.rgba.into()),
                     error: None,
                 },
@@ -96,6 +105,7 @@ impl Addon {
                     width: 0,
                     height: 0,
                     render_ms: 0.,
+                    gpu: false,
                     pixels: None,
                     error: Some(message),
                 },

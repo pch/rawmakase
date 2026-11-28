@@ -101,6 +101,14 @@ jobs:
           # The library without its optional export, which neither reference app builds.
           cargo clippy --locked --all-targets -p rawmakase-core --no-default-features -- -D warnings
           cargo test --locked --lib --tests -p rawmakase-core --no-default-features
+          # The library with each GPU backend alone and with all three. The
+          # runner has no GPU: its renderers fall back to the CPU, and the GPU's
+          # own tests are ignored.
+          for gpu in gpu-metal gpu-vulkan gpu-dx12; do
+            cargo check --locked --all-targets -p rawmakase-core --features "$gpu"
+          done
+          cargo clippy --locked --all-targets -p rawmakase-core --features gpu-metal,gpu-vulkan,gpu-dx12 -- -D warnings
+          cargo test --locked --lib --tests -p rawmakase-core --features gpu-metal,gpu-vulkan,gpu-dx12
           cargo test --locked --lib --bins --tests -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi
           cargo test --locked --doc -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings

@@ -42,8 +42,9 @@ impl Default for CacheLimits {
 /// build id, from which the decode, AI Denoise and Camera Look caches are
 /// made. What a new photo starts from is not the context's: an app's
 /// preferences change it while photos are open, so each photo is given it
-/// ([`Context::raw_defaults`]). The GPU, the ONNX Runtime and the rest join as the
-/// crates under the library take them as values (`docs/embedding-plan.md`).
+/// ([`Context::raw_defaults`]). With a `gpu-*` feature, the GPU its renderers use
+/// ([`ContextBuilder::gpu`]). The ONNX Runtime and the rest join as the crates
+/// under the library take them as values (`docs/embedding-plan.md`).
 #[derive(Clone, Debug)]
 pub struct Context {
     inner: Arc<Inner>,
@@ -57,6 +58,8 @@ struct Inner {
     presets: PresetLibrary,
     lensfun: LensfunHandle,
     cache: Option<Cache>,
+    #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+    gpu: crate::gpu::GpuState,
 }
 
 #[derive(Debug)]
@@ -75,6 +78,8 @@ struct Cache {
 pub struct ContextBuilder {
     data_dirs: Vec<PathBuf>,
     cache: Option<(PathBuf, CacheLimits, String)>,
+    #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+    gpu: Option<crate::Gpu>,
 }
 
 impl ContextBuilder {
@@ -101,6 +106,17 @@ impl ContextBuilder {
         build_id: impl Into<String>,
     ) -> Self {
         self.cache = Some((dir.into(), limits, build_id.into()));
+        self
+    }
+
+    /// The GPU the context's renderers use: a device of its own, opened as
+    /// the options say ([`Gpu::Open`](crate::Gpu::Open), the default), the
+    /// app's own device and queue ([`Gpu::Device`](crate::Gpu::Device)), or
+    /// none ([`Gpu::Off`](crate::Gpu::Off)). Only with a `gpu-*` feature:
+    /// without one, renderers are the CPU's.
+    #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+    pub fn gpu(mut self, gpu: crate::Gpu) -> Self {
+        self.gpu = Some(gpu);
         self
     }
 
@@ -138,6 +154,8 @@ impl ContextBuilder {
                 lensfun,
                 data_dirs: self.data_dirs,
                 cache,
+                #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+                gpu: crate::gpu::GpuState::new(self.gpu.unwrap_or_default()),
             }),
         })
     }
@@ -163,6 +181,25 @@ impl Context {
     pub fn build_id(&self) -> Option<&str> {
         self.inner.cache.as_ref().map(|c| c.build_id.as_str())
     }
+
+    /// The adapter of the GPU the context's renderers use, opening the
+    /// context's own device if it isn't open yet, or
+    /// [`ErrorKind::Unsupported`] with why there is none: the GPU turned
+    /// off, or no hardware adapter of the backends asked for. Renderers then
+    /// render on the CPU.
+    #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+    pub fn gpu_adapter(&self) -> Result<wgpu::AdapterInfo> {
+        match self.inner.gpu.device() {
+            Some(device) => Ok(device.adapter),
+            None => Err(Error::new(
+                ErrorKind::Unsupported,
+                self.inner
+                    .gpu
+                    .unavailable()
+                    .unwrap_or_else(|| "No GPU".into()),
+            )),
+        }
+    }
 }
 
 /// What the operations read of the context.
@@ -185,6 +222,10 @@ impl Context {
     }
     pub(crate) fn decoded(&self) -> Option<&DecodeCache> {
         self.inner.cache.as_ref().map(|c| &c.decoded)
+    }
+    #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+    pub(crate) fn gpu_device(&self) -> Option<crate::gpu::Device> {
+        self.inner.gpu.device()
     }
     pub(crate) fn fits(&self) -> FitCache {
         self.inner

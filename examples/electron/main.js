@@ -30,6 +30,11 @@ function folders() {
     dataDir: path.join(home, 'data'),
     cacheDir: path.join(home, 'cache'),
     buildId: `${built.size}-${Math.round(built.mtimeMs)}`,
+    // Where DirectX 12's shader compiler would ship, beside the addon: the
+    // executable's folder is Electron's own.
+    dxcDir: path.dirname(addonPath),
+    // `--cpu` renders on the CPU, for the measures.
+    gpu: !process.argv.includes('--cpu'),
   }
 }
 

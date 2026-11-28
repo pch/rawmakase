@@ -30,6 +30,8 @@ fn editor(home: &Path) -> (Editor, Receiver<Frame>) {
         data_dir: home.join("data"),
         cache_dir: home.join("cache"),
         build_id: "test".into(),
+        dxc_dir: None,
+        gpu: true,
     };
     let editor = Editor::new(config, move |update| match update {
         Update::Frame {

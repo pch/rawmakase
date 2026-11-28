@@ -93,6 +93,8 @@ mod edit;
 mod error;
 #[cfg(feature = "export")]
 mod export;
+#[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+mod gpu;
 mod image;
 mod info;
 mod mailbox;
@@ -109,6 +111,8 @@ pub use edit::{Applied, Control, Parameter, Preset, Scale};
 pub use error::{Error, ErrorKind, Result};
 #[cfg(feature = "export")]
 pub use export::ExportSettings;
+#[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+pub use gpu::{Gpu, GpuBackend, GpuOptions, reconfiguring_surface};
 pub use image::{DecodeStats, Image};
 pub use info::{Metadata, Profile};
 pub use photo::{Decode, Photo};
@@ -120,8 +124,15 @@ pub use rawmakase_model::color::OutputSpace;
 #[cfg(feature = "export")]
 pub use rawmakase_model::color::hdr_output::{HdrGamut, HdrOutput, HdrTransfer};
 pub use recipe::{CurveMut, Recipe};
+#[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+pub use render::Presented;
 pub use render::{Frame, Renderer, View};
 pub use render_loop::{RenderJob, RenderLoop, Rendered};
+/// wgpu, whose device, queue, adapter and textures the GPU's options and
+/// presented frames name: an app that gives the library its own device makes
+/// it with this wgpu.
+#[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+pub use wgpu;
 
 pub use rawmakase_cancel::{Cancel, Cancelled};
 pub use rawmakase_model::color::curve::{Inserted, ToneCurve};

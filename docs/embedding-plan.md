@@ -737,8 +737,8 @@ library is missing.
    inside the app, and each result records the frame's size. The prototype
    found the difference was not all the binding's: the same render took
    15–20% longer inside Electron's main process than in a plain Rust
-   process (about a tenth longer in plain Node), and the reason was not found.
-   When the measure is taken again, that is to be explained. A
+   process (about a tenth longer in plain Node); stage 2 found the likely
+   reason (step 7: new pages for each frame's buffers). A
    draft shows first when the full frame is slow. `examples/slider_benchmark`
    is not the baseline: it times a frame presented on the GPU, which an app
    that needs pixels doesn't get.
@@ -1223,6 +1223,86 @@ so the design is proved on one path before it is spread.
    which in an Electron app is Electron's own binary, not the addon's
    folder. Main's lookup came with its environment reads, which
    `scripts/deps-ambient.txt` counts until this step removes them.
+
+   Built on Linux (Vulkan); Metal is built and measured on a Mac after it.
+   The engine has `metal`, `vulkan` and `dx12`, none on by default, and the
+   app turns on all three, as eframe already compiled them. How the engine
+   opens a device is a value, `develop::gpu::Options` (backends, flags,
+   power preference and the backends' options, DirectX 12's compiler among
+   them), which the previews' `Processor`, `PreviewRenderer::with_gpu` and
+   the export backend take, the last when it first renders on the GPU. The
+   desktop's `environment::gpu_options` reads wgpu's variables and makes
+   the Windows choice (#623, #768) and the DXC beside the executable
+   (#1254) as the engine did, so the engine reads no environment and the
+   ambient list loses its ten GPU entries. The standalone preview and
+   export devices now take the window's flags and power preference from
+   wgpu's variables too, where they used wgpu's defaults; with none set
+   nothing changes. wgpu is built with `std`, which only eframe turned on.
+
+   The library's `gpu-metal`, `gpu-vulkan` and `gpu-dx12` turn the engine's
+   on. With one, `ContextBuilder::gpu` takes `Gpu::Open(GpuOptions)` (the
+   backends among those compiled, `GpuBackend`, flags, power preference and
+   DXC's folder, `dxc_dir`, never the executable's), the default, opened
+   once when the first renderer is made and shared by every renderer, and
+   tried again with FXC when DXC fails as the desktop's choice does;
+   `Gpu::Device`, the app's own device and queue; or `Gpu::Off`. The
+   renderers `Context::renderer` makes render on it, and on the CPU what
+   the port doesn't cover (`Frame::on_gpu`). A frame as pixels is finished
+   on the GPU and read back as 8-bit RGBA (the engine's `Display::pixels`):
+   measure 5 decided it, below. With the app's device a frame can be a
+   texture there instead (`Renderer::present`, `present_draft`,
+   `Presented`), never written again while the app holds it; one the GPU
+   doesn't render is uploaded. The process-wide lock that keeps GPU work
+   off a surface being configured is the library's `reconfiguring_surface`,
+   for an app that shares its device. `RenderLoop` still gives pixels.
+   `examples/embed` and `examples/electron` turn on their target's backend;
+   the Electron app passes the addon's folder as DXC's and says on the page
+   whether a frame came from the GPU. CI builds the library with each
+   backend alone and with all three, and tests it with all three, on a
+   runner with no GPU, where the GPU's own tests are ignored.
+
+   Measure 5, on this plan's Linux machine (AMD Ryzen 7 8745HS, Radeon 780M
+   over Vulkan; other work running, load average 4 to 13 on 16 threads),
+   medians of 30 to 40 Exposure changes. The pixels' path first: on a
+   24-megapixel Sony ARW at 1431 × 954, the float readback finished on the
+   CPU took 13.1 ms (33.9 ms with grain and a vignette, which the CPU
+   finishes) and the frame finished on the GPU and read back as 8-bit 4.7
+   ms (5.1 ms); at 2560 px, 56.9 ms (124.4) against 9.9 ms (10.7). So
+   pixels take the second path. The loupe's existing readback, repacked to
+   RGB on the CPU, took 17 ms, which is why the RGBA one is its own. The
+   desktop's frame, presented, is the GPU's texture and needs neither.
+
+   | Photo, frame | Device | Rust render | Inside Electron's main process | Slider to pixels in the page |
+   | --- | --- | --- | --- | --- |
+   | Chart, 970 × 742 | CPU | 24.8 ms | 29.5 ms | 36.0 ms |
+   | Chart, 970 × 742 | GPU | 3.4 ms | 4.1 ms | 10.9 ms |
+   | ARW, 1064 × 709 | CPU | 33.4 ms | 38.4 ms | 45.2 ms |
+   | ARW, 1064 × 709 | GPU | 3.7 ms | 4.4 ms | 11.5 ms |
+
+   The Electron figures are the probe's with Chromium at a scale factor of
+   2, which makes its view 970 and 1064 px wide (at 1 it is 573). No draft
+   was shown at these sizes: every full frame was quick. Stage 1's CPU
+   measure (35 ms in Rust and 63 ms inside Electron, on a loaded machine)
+   comes out at 25 and 30 ms. The 15–20% the render takes longer inside
+   Electron's main process stays, and is the same on the GPU, where the
+   render's own work is a few milliseconds of readback and copies; making
+   glibc map every large allocation afresh (`MALLOC_MMAP_THRESHOLD_`)
+   reproduces it in plain Rust (24.9 to 28.2 ms on the CPU, 4.0 to 4.8 ms
+   on the GPU). So the difference is most likely the cost of new pages for
+   each frame's buffers, as Chromium's allocator, which replaces `malloc` in
+   Electron's main process, gives blocks that large; it is not the
+   binding's. That the allocator does so inside Electron was not itself
+   measured. The rest from a slider to the page (about 7 ms) is IPC to
+   the page and a canvas draw.
+
+   What Metal still needs: the engine's GPU tests with `--features metal`
+   (only an M1 Pro is recorded as validated), the library's GPU tests with
+   `gpu-metal`, and measure 5 on Metal. The library's DirectX 12 code
+   compiles in CI's Linux job, and the desktop's in its Windows job; DXC from
+   `dxc_dir` and the library on DirectX 12 run nowhere yet.
+   Three of the engine's GPU tests fail on the Radeon here before and after
+   this step: two exceed their tolerances (an HDR master by 0.0028, a
+   16-bit export by 39 levels against 32) and one needs a private profile.
 8. `examples/swift`, and CI on the macOS runner: the library checked for
    the device target, `aarch64-apple-ios`, with the features it has then,
    each feature added later joining the check; and built for the

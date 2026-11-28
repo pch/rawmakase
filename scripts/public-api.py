@@ -6,7 +6,8 @@ crates").
     python3 scripts/public-api.py check   # what CI runs
     python3 scripts/public-api.py write   # rewrite the listing from the code
 
-It reads rustdoc's JSON for `rawmakase-core` with its default features, which
+It reads rustdoc's JSON for `rawmakase-core` with its default features and every
+GPU backend (FEATURES below), which
 needs a nightly toolchain (TOOLCHAIN below; `rustup toolchain install` it once),
 and lists every item an app can name: the library's own, and what it re-exports
 from the workspace's crates, followed into those crates so a re-exported type's
@@ -45,6 +46,9 @@ CRATE = "rawmakase-core"
 LISTING = ROOT / "crates" / CRATE / "public-api.txt"
 # The nightly whose rustdoc JSON format (version FORMAT) this script reads.
 TOOLCHAIN = "nightly-2026-11-02"
+# The library's optional features listed beside its default ones: the GPU's,
+# whose items are the same for each backend but for `GpuBackend`'s variants.
+FEATURES = "gpu-metal,gpu-vulkan,gpu-dx12"
 FORMAT = 61
 KEPT_AUTO = {"Send", "Sync"}
 # Marker traits the compiler implements for a derive, which say nothing more.
@@ -56,6 +60,7 @@ def rustdoc(package, workspace=ROOT):
     target = ROOT / "target" / "public-api"
     out = subprocess.run(
         ["cargo", f"+{TOOLCHAIN}", "rustdoc", "--locked", "-q", "-p", package, "--lib",
+         *(["--features", FEATURES] if package == CRATE and workspace == ROOT else []),
          "--target-dir", str(target), "--", "-Zunstable-options", "--output-format", "json"],
         cwd=workspace, capture_output=True, text=True,
     )
