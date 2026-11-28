@@ -2134,30 +2134,34 @@ impl Editor {
     /// The Histogram, and under it the vectorscope when shown, above the panels
     /// that scroll, so both stay in view while editing; neither has a header to
     /// fold or pin it. Develop has no Navigator: the toolbar's zoom slider and the
-    /// minimap over the photo do its work. Each is in a card of its well's tone,
-    /// padded as the panels' contents are, at the panel headers' side margins.
+    /// minimap over the photo do its work. Both share one card of their well's
+    /// tone, padded as the panels' contents are, at the panel headers' side
+    /// margins; with the vectorscope shown, the card's bottom edge resizes it.
     pub(in crate::app) fn scope_cards(&mut self, ui: &mut egui::Ui, enabled: bool) {
         let palette = theme::palette(ui.ctx());
-        let card = || {
-            egui::Frame::new()
-                .fill(palette.tone(Tone::WELL))
-                .corner_radius(design::radius::CARD)
-                // Its graph lines up with the sections' contents below.
-                .inner_margin(design::margin(design::inset::ADJUSTMENT_CONTENT, space::M))
-                .outer_margin(egui::Margin {
-                    left: 0,
-                    right: 0,
-                    top: space::S as i8,
-                    bottom: 0,
+        let card = egui::Frame::new()
+            .fill(palette.tone(Tone::WELL))
+            .corner_radius(design::radius::CARD)
+            // Its graph lines up with the sections' contents below.
+            .inner_margin(design::margin(design::inset::ADJUSTMENT_CONTENT, space::M))
+            .outer_margin(egui::Margin {
+                left: 0,
+                right: 0,
+                top: space::S as i8,
+                bottom: 0,
+            })
+            .show(ui, |ui| {
+                ui.add_enabled_ui(enabled, |ui| self.histogram_ui(ui));
+                self.view.vectorscope.shown.then(|| {
+                    ui.add_space(space::S);
+                    ui.add_enabled_ui(enabled, |ui| self.vectorscope_ui(ui))
+                        .inner
                 })
-        };
-        card().show(ui, |ui| {
-            ui.add_enabled_ui(enabled, |ui| self.histogram_ui(ui));
-        });
-        if self.view.vectorscope.shown {
-            card().show(ui, |ui| {
-                ui.add_enabled_ui(enabled, |ui| self.vectorscope_ui(ui));
             });
+        if let Some((side, widest)) = card.inner {
+            // The card's outer margin is only above it, so its response ends at
+            // the card's painted bottom edge.
+            self.vectorscope_resize_grip(ui, card.response.rect, side, widest);
         }
     }
     pub(in crate::app) fn develop_right_panel(&mut self, ui: &mut egui::Ui) {

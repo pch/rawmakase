@@ -2,11 +2,14 @@
 //! monochrome trace, on a quiet graticule: a plain rim, a
 //! short tick of each primary's and secondary's color on it keying its
 //! direction, a mark at the neutral centre and the skin tone line. While the
-//! pointer is over the photo, a ring marks where the pixel under it lands. It has no color bar boxes: a photo is never a test signal,
-//! and sRGB output can't break broadcast limits, so they would only be clutter. Its menu shows the line,
-//! zooms to twice the scale or hides the card.
+//! pointer is over the photo, a ring marks where the pixel under it lands. It
+//! has no color bar boxes: a photo is never a test signal, and sRGB output can't
+//! break broadcast limits, so they would only be clutter. Its menu shows the
+//! line, zooms to twice the scale or hides the scope; the button in its corner
+//! zooms too, and dragging the card's bottom edge resizes it.
 use crate::app::Editor;
-use crate::app::ui::design::{Tone, radius, text};
+use crate::app::develop::vectorscope::{DEFAULT_SIDE, MIN_SIDE};
+use crate::app::ui::design::{Tone, radius, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{context_menu, menu_item, menu_separator, menu_width};
 use crate::rendered::{CLIP_SECTORS, VECTORSCOPE_CELLS, Vectorscope, chroma};
@@ -16,9 +19,18 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 /// NTSC I axis, which broadcast and grading scopes keep on Rec. 709 scopes: skin of
 /// every complexion falls near it, differing in saturation more than in hue.
 pub(in crate::app) const SKIN_TONE_DEGREES: f32 = 123.;
-/// The longest side the scope takes: under twice the histogram's height, so the
-/// histogram stays the main instrument and the panels below stay in reach.
-const MAX_SIDE: f32 = 180.;
+/// The zoom button in the scope's corner, by its id, so a test can find it.
+pub(in crate::app) fn zoom_button_id() -> egui::Id {
+    egui::Id::new("vectorscope-zoom")
+}
+/// The grip along the scope card's bottom edge that resizes the scope.
+pub(in crate::app) fn resize_grip_id() -> egui::Id {
+    egui::Id::new("vectorscope-resize")
+}
+/// How far the resize grip reaches above and below the card's bottom edge, in
+/// points: inside its bottom padding, and a little past it, as a panel's edge
+/// takes the pointer a little either side.
+const GRIP_REACH: (f32, f32) = (space::M, space::XXS);
 /// The primaries and secondaries clockwise from red's eleven o'clock, by their
 /// encoded sRGB: red, magenta, blue, cyan, green and yellow.
 const TARGETS: [[f32; 3]; 6] = [
@@ -204,11 +216,14 @@ fn clip_light(share: f32) -> Option<f32> {
 }
 
 impl Editor {
-    /// The vectorscope's card: the trace of the shown edit's whole photo on its
-    /// graticule, square, as wide as the panel allows. A right-click opens its menu.
-    pub(in crate::app) fn vectorscope_ui(&mut self, ui: &mut egui::Ui) {
+    /// The vectorscope: the trace of the shown edit's whole photo on its
+    /// graticule, square, at the side the user chose, or as wide as the panel
+    /// allows if it is narrower. A right-click opens its menu. Returns the side
+    /// drawn and the widest it could be, for [`Self::vectorscope_resize_grip`].
+    pub(in crate::app) fn vectorscope_ui(&mut self, ui: &mut egui::Ui) -> (f32, f32) {
         let palette = theme::palette(ui.ctx());
-        let side = ui.available_width().min(MAX_SIDE);
+        let widest = ui.available_width();
+        let side = f32::from(self.view.vectorscope.side).min(widest);
         let (row, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), side), Sense::hover());
         let plot = Rect::from_center_size(row.center(), Vec2::splat(side));
@@ -314,16 +329,8 @@ impl Editor {
                 Stroke::new(1., palette.tone(Tone::BRIGHT).gamma_multiply(0.85)),
             );
         }
-        if view.zoomed {
-            painter.text(
-                // Top left, the one corner no key reaches.
-                plot.left_top() + Vec2::new(5., 4.),
-                egui::Align2::LEFT_TOP,
-                "2×",
-                egui::FontId::proportional(text::MICRO),
-                palette.tone(Tone::LABEL),
-            );
-        }
+        // Drawn after the scope's own area, so its clicks stay the button's.
+        self.vectorscope_zoom_button(ui, row);
 
         context_menu(&response, |ui| {
             menu_width(ui, 200.);
@@ -345,6 +352,115 @@ impl Editor {
         });
         if response.double_clicked() {
             self.view.vectorscope.zoomed = !self.view.vectorscope.zoomed;
+        }
+        (side, widest)
+    }
+
+    /// The zoom button: "2×" in the top left of the scope's `row`, the one
+    /// corner no key reaches, lit while zoomed, as a toolbar's toggles are.
+    fn vectorscope_zoom_button(&mut self, ui: &mut egui::Ui, row: Rect) {
+        let palette = theme::palette(ui.ctx());
+        let zoomed = self.view.vectorscope.zoomed;
+        let galley = ui.painter().layout_no_wrap(
+            "2×".into(),
+            egui::FontId::proportional(text::SMALL),
+            Color32::PLACEHOLDER,
+        );
+        let size = galley.size() + Vec2::new(2. * space::XS, space::XXS);
+        let rect = Rect::from_min_size(row.left_top(), size);
+        let response = ui.interact(rect, zoom_button_id(), Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::Checkbox,
+                ui.is_enabled(),
+                zoomed,
+                "Zoom 2×",
+            )
+        });
+        let hovered = response.hovered() && ui.is_enabled();
+        let fill = palette.tone(if zoomed {
+            Tone::HOVER
+        } else if hovered {
+            Tone::OUTLINE
+        } else {
+            Tone::CARD
+        });
+        ui.painter().rect_filled(rect, radius::CONTROL, fill);
+        let ink = palette.tone(if !ui.is_enabled() {
+            Tone::DISABLED
+        } else if zoomed || hovered {
+            Tone::STRONG
+        } else {
+            Tone::MUTED
+        });
+        ui.painter()
+            .galley(rect.center() - galley.size() / 2., galley, ink);
+        let response = response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if zoomed {
+                "Back to the full scale"
+            } else {
+                "Zoom 2×: twice the scale, for the low saturations most photos have"
+            });
+        if response.clicked() {
+            self.view.vectorscope.zoomed = !zoomed;
+        }
+    }
+
+    /// The grip along the bottom edge of `card`, the scope's card: dragging it
+    /// makes the scope taller or shorter, from [`MIN_SIDE`] to `widest`, and a
+    /// double-click puts it back to [`DEFAULT_SIDE`]. Like the panel's own edge,
+    /// it shows only under the pointer. `side` is the side drawn this frame.
+    pub(in crate::app) fn vectorscope_resize_grip(
+        &mut self,
+        ui: &mut egui::Ui,
+        card: Rect,
+        side: f32,
+        widest: f32,
+    ) {
+        let (above, below) = GRIP_REACH;
+        let rect = Rect::from_x_y_ranges(
+            card.x_range(),
+            card.bottom() - above..=card.bottom() + below,
+        );
+        let id = resize_grip_id();
+        let response = ui
+            .interact(rect, id, Sense::click_and_drag())
+            .on_hover_cursor(egui::CursorIcon::ResizeVertical);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Other, ui.is_enabled(), "Vectorscope size")
+        });
+        // From the side drawn when the drag began, by how far the pointer has
+        // moved since, so no whole-point rounding of each frame's step adds up.
+        let start = id.with("start");
+        if response.drag_started() {
+            ui.data_mut(|d| d.insert_temp(start, side));
+        }
+        if response.dragged()
+            && let Some(from) = ui.data(|d| d.get_temp::<f32>(start))
+            && let (Some(origin), Some(at)) =
+                ui.input(|i| (i.pointer.press_origin(), i.pointer.interact_pos()))
+        {
+            let most = widest.max(f32::from(MIN_SIDE));
+            let to = (from + at.y - origin.y).clamp(f32::from(MIN_SIDE), most);
+            self.view.vectorscope.side = to.round() as u16;
+        }
+        if response.double_clicked() {
+            self.view.vectorscope.side = DEFAULT_SIDE;
+        }
+        if response.hovered() || response.dragged() {
+            let palette = theme::palette(ui.ctx());
+            let tone = if response.dragged() {
+                Tone::SOFT
+            } else {
+                Tone::OUTLINE_STRONG
+            };
+            let grip = Rect::from_center_size(
+                egui::pos2(card.center().x, card.bottom() - space::XS),
+                Vec2::new(space::XXXL, space::XXS),
+            );
+            ui.painter()
+                .rect_filled(grip, radius::SMALL, palette.tone(tone));
         }
     }
 }
@@ -400,6 +516,121 @@ mod tests {
         assert!(at(&live, 2, 0).a() > 0 && at(&reference, 2, 0).a() > 0);
         assert_eq!(at(&live, 20, 0), Color32::TRANSPARENT);
         assert_eq!(at(&reference, 20, 0), Color32::TRANSPARENT);
+    }
+
+    /// The scope's card drawn in a panel 330 points wide, with `events`.
+    fn card_frame(ctx: &egui::Context, e: &mut Editor, events: Vec<egui::Event>) {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400., 800.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                crate::app::ui::shots::panel(ui.ctx(), 330., |ui| {
+                    let frame = e.begin_edit_frame();
+                    e.scope_cards(ui, true);
+                    e.finish_edit_frame(frame, ui.ctx());
+                });
+            },
+        );
+        output.textures_delta.clear();
+    }
+
+    fn press(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn editor_with_the_scope(ctx: &egui::Context) -> Editor {
+        let mut e = Editor::with_context(
+            ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        e.module = crate::app::Module::Develop;
+        e.view.vectorscope.shown = true;
+        card_frame(ctx, &mut e, vec![]);
+        e
+    }
+
+    /// The "2×" in the scope's corner is a button: a click zooms, another goes
+    /// back, and the scope's size stays as it was.
+    #[test]
+    fn the_zoom_button_toggles_the_zoom() {
+        let ctx = egui::Context::default();
+        let mut e = editor_with_the_scope(&ctx);
+        let at = ctx
+            .read_response(zoom_button_id())
+            .expect("drawn")
+            .rect
+            .center();
+        for zoomed in [true, false] {
+            card_frame(&ctx, &mut e, vec![egui::Event::PointerMoved(at)]);
+            card_frame(&ctx, &mut e, vec![press(at, true)]);
+            card_frame(&ctx, &mut e, vec![press(at, false)]);
+            assert_eq!(e.view.vectorscope.zoomed, zoomed);
+        }
+        assert_eq!(e.view.vectorscope.side, DEFAULT_SIDE);
+    }
+
+    /// Dragging the card's bottom edge resizes the scope by the drag, no
+    /// smaller than [`MIN_SIDE`] and no wider than the panel; a double-click
+    /// puts it back, and the size is kept in the session only once changed.
+    #[test]
+    fn dragging_the_bottom_edge_resizes_the_scope() {
+        let ctx = egui::Context::default();
+        let mut e = editor_with_the_scope(&ctx);
+        let drag = |e: &mut Editor, by: f32| {
+            let from = ctx
+                .read_response(resize_grip_id())
+                .expect("drawn")
+                .rect
+                .center();
+            let to = from + Vec2::new(0., by);
+            card_frame(&ctx, e, vec![egui::Event::PointerMoved(from)]);
+            card_frame(&ctx, e, vec![press(from, true)]);
+            card_frame(
+                &ctx,
+                e,
+                vec![egui::Event::PointerMoved(from + (to - from) / 2.)],
+            );
+            card_frame(&ctx, e, vec![egui::Event::PointerMoved(to)]);
+            card_frame(&ctx, e, vec![press(to, false)]);
+            card_frame(&ctx, e, vec![]);
+        };
+        let side = || DEFAULT_SIDE;
+        drag(&mut e, -30.);
+        assert_eq!(e.view.vectorscope.side, side() - 30);
+        let grip = ctx.read_response(resize_grip_id()).unwrap().rect;
+        drag(&mut e, -500.);
+        assert_eq!(e.view.vectorscope.side, MIN_SIDE);
+        // The card's edge, and the grip on it, follow the scope up.
+        let higher = ctx.read_response(resize_grip_id()).unwrap().rect;
+        assert!((grip.top() - higher.top() - f32::from(side() - 30 - MIN_SIDE)).abs() < 0.5);
+        // The card's contents are 330 points less the padding either side.
+        drag(&mut e, 500.);
+        let widest = 330. - 2. * crate::app::ui::design::inset::ADJUSTMENT_CONTENT;
+        assert_eq!(f32::from(e.view.vectorscope.side), widest);
+        let session = e.view.vectorscope.to_session();
+        assert_eq!(session.side, Some(widest as u16));
+        let back = crate::app::develop::vectorscope::VectorscopeView::from_session(&session);
+        assert_eq!(back, e.view.vectorscope);
+        // A double-click goes back to the default, which the session leaves out.
+        let at = ctx.read_response(resize_grip_id()).unwrap().rect.center();
+        card_frame(&ctx, &mut e, vec![egui::Event::PointerMoved(at)]);
+        for _ in 0..2 {
+            card_frame(&ctx, &mut e, vec![press(at, true)]);
+            card_frame(&ctx, &mut e, vec![press(at, false)]);
+        }
+        assert_eq!(e.view.vectorscope.side, DEFAULT_SIDE);
+        assert_eq!(e.view.vectorscope.to_session().side, None);
+        assert!(!e.view.vectorscope.zoomed, "no click reached the scope");
     }
 
     /// The rim stays dark below a twentieth of a percent of the photo clipping in
@@ -516,8 +747,8 @@ mod tests {
 
     /// The histogram and the vectorscope under it as Develop's right panel draws
     /// them, for `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]): a typical photo,
-    /// zoomed, without the skin tone line, in the narrowest panel, and with no
-    /// photo yet.
+    /// zoomed, without the skin tone line, in the narrowest panel, dragged to its
+    /// smallest and to the panel's width, and with no photo yet.
     #[test]
     fn shots_of_the_vectorscope() {
         use crate::app::develop::vectorscope::VectorscopeView;
@@ -549,11 +780,30 @@ mod tests {
                 true,
             ),
             ("vectorscope-narrow", 300., shown, true),
+            (
+                "vectorscope-smallest",
+                330.,
+                VectorscopeView {
+                    side: MIN_SIDE,
+                    ..shown
+                },
+                true,
+            ),
+            (
+                "vectorscope-widest",
+                330.,
+                VectorscopeView {
+                    side: 400,
+                    zoomed: true,
+                    ..shown
+                },
+                true,
+            ),
             ("vectorscope-no-photo", 300., shown, false),
         ] {
             crate::app::ui::shots::shot(
                 name,
-                Vec2::new(width + 20., 420.),
+                Vec2::new(width + 20., 560.),
                 move |e, _| {
                     e.module = crate::app::Module::Develop;
                     e.view.vectorscope = view;

@@ -1,7 +1,7 @@
 //! Develop's vectorscope: the whole photo's colors by hue and saturation alone,
 //! as a Rec. 709 video vectorscope plots them ([`crate::rendered::Vectorscope`]),
-//! in a card under the histogram. It is off until the user shows it, and the
-//! choice, with its skin tone line and zoom, is kept in the session.
+//! in the histogram's card, under it. It is off until the user shows it, and the
+//! choice, with its skin tone line, zoom and size, is kept in the session.
 //!
 //! It is measured from the shown edit of the whole photo [`EDGE`] pixels long, as
 //! the HDR and Tone Curve histograms are, so neither the zoom nor the window
@@ -28,8 +28,17 @@ use std::sync::{Arc, Mutex, Weak};
 /// ([`super::hdr_histogram::EDGE`]).
 pub(in crate::app) const EDGE: u32 = 512;
 
-/// What the user chose to see: whether the card shows, with the skin tone line
-/// and at twice the scale. Saved in the session.
+/// The scope's side, in points, until the user drags it to another size.
+pub(in crate::app) const DEFAULT_SIDE: u16 = 180;
+/// The smallest side the scope can be dragged to: room for the zoom button in
+/// its corner clear of the rim, and the trace still legible.
+pub(in crate::app) const MIN_SIDE: u16 = 120;
+/// The largest side a saved session's size is read back as; the panel's width
+/// limits it further as it is drawn.
+const MAX_SAVED_SIDE: u16 = 1000;
+
+/// What the user chose to see: whether the scope shows, with the skin tone line,
+/// at twice the scale and how large. Saved in the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) struct VectorscopeView {
     pub(in crate::app) shown: bool,
@@ -37,6 +46,9 @@ pub(in crate::app) struct VectorscopeView {
     /// Twice the scale: Cb and Cr from -0.25 to 0.25 fill the scope, for the
     /// low saturations most photos have.
     pub(in crate::app) zoomed: bool,
+    /// The side the user dragged the scope to, in points; drawn no wider than
+    /// the panel.
+    pub(in crate::app) side: u16,
 }
 impl Default for VectorscopeView {
     fn default() -> Self {
@@ -44,6 +56,7 @@ impl Default for VectorscopeView {
             shown: false,
             skin_line: true,
             zoomed: false,
+            side: DEFAULT_SIDE,
         }
     }
 }
@@ -55,6 +68,9 @@ impl VectorscopeView {
             shown: s.shown,
             skin_line: !s.no_skin_line,
             zoomed: s.zoomed,
+            side: s
+                .side
+                .map_or(DEFAULT_SIDE, |side| side.clamp(MIN_SIDE, MAX_SAVED_SIDE)),
         }
     }
     pub(in crate::app) fn to_session(self) -> crate::app::preferences::session::VectorscopeLayout {
@@ -62,6 +78,7 @@ impl VectorscopeView {
             shown: self.shown,
             no_skin_line: !self.skin_line,
             zoomed: self.zoomed,
+            side: (self.side != DEFAULT_SIDE).then_some(self.side),
         }
     }
 }

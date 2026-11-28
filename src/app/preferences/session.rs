@@ -541,14 +541,17 @@ pub(crate) struct CropGuideLayout {
     pub show: String,
 }
 
-/// Develop's vectorscope: whether it shows, without the skin tone line, and at
-/// twice the scale. Each is false by default, so a missing field reads as it.
+/// Develop's vectorscope: whether it shows, without the skin tone line, at twice
+/// the scale, and the side it was dragged to in points. Each is false or unset by
+/// default, so a missing field reads as it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct VectorscopeLayout {
     pub shown: bool,
     pub no_skin_line: bool,
     pub zoomed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub side: Option<u16>,
 }
 impl VectorscopeLayout {
     fn is_default(&self) -> bool {
