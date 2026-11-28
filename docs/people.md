@@ -2,9 +2,10 @@
 
 Status: in progress (issue #1358). Finding people in photos, as Lightroom Classic's
 People view does: faces are found in the background, grouped by person, and named
-once; names are keywords. Opt-in per catalog and off by default. Not yet: MWG face
-regions in XMP and Lightroom Classic's faces on import (stage 3), and a choice of
-custom models.
+once; names are keywords. Opt-in per catalog and off by default. Faces other
+applications named come in through MWG face regions in files and Lightroom Classic
+catalogs, and named faces go out as regions of exports. Not yet: a choice of custom
+models.
 
 ## Turning it on
 
@@ -157,7 +158,45 @@ rather than misplaced ones. The repository has no RAW like that to measure with.
 
 Export's metadata has **Remove Person Info** (Lightroom's name for the option; on by
 default, and in settings saved before there was a choice, as RAWmakase's choice for
-privacy): the keywords people are named by are left out of the file. Faces themselves never go into an export, nor into XMP.
+privacy). With it off, and descriptive metadata included, each face a person was named
+by goes into the file's XMP as an MWG face region of the exported image (see below),
+with its person's name; the regions are moved by the photo's crop and cut to it, and a
+face the crop cuts off is left out. A photo whose Develop frame isn't the shape of the
+preview its faces were found in (see Over the Loupe) exports no regions rather than
+misplaced ones. With it on, the person keywords and the regions are both left out.
+Suggested and unnamed faces, and the faces' landmarks and vectors, never go into a
+file.
+
+## Face regions from other applications
+
+Faces named elsewhere are read as hints: a scan names the face it finds where one of
+them is. The hints are kept in `faces` under a model of their own (`mwg-rs` for files,
+`lightroom` for Lightroom Classic), never grouped, shown or counted, so they don't stand
+in for the models' faces; the face found there is the one shown, confirmed for that
+person, and the photo is given their keyword. A face takes a hint's name when their
+boxes overlap by at least 0.3 (intersection over union), as other applications draw
+regions less tightly than the detector does; a face found where a named face of an
+earlier scan was keeps that name first. Hints wait for finding people: without it, they
+name nobody.
+
+- **MWG regions** (`mwg-rs:Regions`, the Metadata Working Group's guidelines 2.0,
+  section 5.9, as Lightroom Classic, digiKam, Picasa and phones write them): read with
+  the rest of a file's XMP, from its sidecar or its own XMP, on Add Photo Folder and
+  Read Metadata from Files, and only regions of type Face. Their areas are of the image
+  as stored, so they are turned upright by the file's EXIF orientation before they are
+  compared with faces, which are kept upright. A region's name is the person whose
+  keyword the photo already has by that name (the flat person keywords Lightroom
+  writes), else the person of that name as naming finds one, made where missing; a
+  region without a name is kept and names no one. Read Metadata from Files replaces a
+  photo's regions with the file's; Add Photo Folder reads them only for a photo with
+  none. An export writes regions as MWG has them, in the exported image, which is
+  upright.
+- **Lightroom Classic**: importing a catalog brings each face a person was named by
+  (`AgLibraryFace` with an `AgLibraryKeywordFace` the user picked and didn't reject),
+  its person being its keyword. Faces Lightroom only suggested, or that were rejected,
+  stay behind, as do its own face vectors. Lightroom's corners are taken to be of the
+  image as stored, as MWG's are; that is an assumption no catalog here could check, and
+  if it is wrong for rotated photos their faces only stay unnamed.
 
 ## In the catalog
 
@@ -176,3 +215,5 @@ the faces found again.
   libraries in less than linear-in-pairs time.
 - A photo rotated in RAWmakase after it was scanned shows its boxes in the file's
   orientation.
+- Writing regions into sidecars or the photos' own XMP (sidecars are never written),
+  and pets' or other regions than faces.
