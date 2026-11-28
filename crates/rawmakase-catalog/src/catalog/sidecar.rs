@@ -584,11 +584,14 @@ pub(super) fn copy_lightroom_metadata(lr: &mut LightroomWrite<'_>) -> Result<usi
         let Ok(found) = descriptive::read(&xmp) else {
             continue;
         };
+        // Keywords, ratings, labels, flags and faces come from Lightroom's own
+        // tables, which its XMP only mirrors.
         let descriptive_only = Read {
             keywords: None,
             rating: None,
             label: None,
             flag: None,
+            faces: None,
             ..found
         };
         apply(lr.write(), id, &descriptive_only, Merge::FillEmpty)?;

@@ -1753,3 +1753,51 @@ fn lightroom_faces_name_the_faces_found_where_they_are() -> Result<()> {
     );
     Ok(())
 }
+
+/// The XMP Lightroom keeps for a photo carries its face regions too: a Lightroom
+/// import takes faces from Lightroom's own face tables alone, as it takes keywords
+/// from its keyword tables, so a person isn't made twice.
+#[test]
+fn a_lightroom_import_takes_faces_from_its_face_tables_alone() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let source = d.path().join("faces.lrcat");
+    fixture(&source)?;
+    {
+        let db = Connection::open(&source)?;
+        db.execute_batch(
+            "CREATE TABLE AgLibraryFace(id_local INTEGER PRIMARY KEY, image INTEGER, tl_x, tl_y, tr_x, tr_y, bl_x, bl_y, br_x, br_y, regionType TEXT);
+             CREATE TABLE AgLibraryKeywordFace(id_local INTEGER PRIMARY KEY, face INTEGER, tag INTEGER, userPick INTEGER, userReject INTEGER);
+             INSERT INTO AgLibraryKeyword VALUES(61,'Ann',NULL);
+             INSERT INTO AgLibraryKeywordImage VALUES(40,61);
+             INSERT INTO AgLibraryFace VALUES(90,40,0.4,0.2,0.6,0.2,0.4,0.5,0.6,0.5,'face');
+             INSERT INTO AgLibraryKeywordFace VALUES(1,90,61,1,NULL);
+             CREATE TABLE Adobe_AdditionalMetadata(id_local INTEGER, image INTEGER, xmp TEXT);",
+        )?;
+        db.execute(
+            "INSERT INTO Adobe_AdditionalMetadata VALUES(1, 40, ?)",
+            params![r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/"
+ xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#">
+ <mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag>
+ <rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="0.5" stArea:y="0.35" stArea:w="0.2" stArea:h="0.3" stArea:unit="normalized"/><mwg-rs:Name>Ann</mwg-rs:Name><mwg-rs:Type>Face</mwg-rs:Type></rdf:li>
+ </rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>
+</rdf:Description></rdf:RDF></x:xmpmeta>"#],
+        )?;
+    }
+    let destination = d.path().join("faces.rawmakase");
+    import_lightroom(&source, &destination)?;
+    let cat = Catalog::open(&destination)?;
+    let models: Vec<String> = cat
+        .db_for_tests()
+        .prepare("SELECT model FROM faces WHERE photo=40 ORDER BY id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    assert_eq!(models, ["lightroom"]);
+    let anns = cat
+        .keyword_list()?
+        .iter()
+        .filter(|k| k.name == "Ann")
+        .count();
+    assert_eq!(anns, 1);
+    Ok(())
+}
