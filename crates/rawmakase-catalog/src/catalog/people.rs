@@ -24,6 +24,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 /// The parent keyword a person's keyword is made under.
 pub const PEOPLE_KEYWORD: &str = "People";
 
+/// The `meta` key saying whether finding people is on.
+const FIND_PEOPLE: &str = "find_people";
+
 /// A face's id: never given again, as `faces` numbers its rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FaceId(pub i64);
@@ -160,6 +163,49 @@ impl Catalog {
         })
     }
 
+    /// Whether finding people is on for this catalog: off until a person turns it on.
+    /// Kept in the catalog, as its faces are.
+    pub fn finds_people(&self) -> Result<bool> {
+        Ok(self.meta(FIND_PEOPLE)?.as_deref() == Some("1"))
+    }
+
+    /// Turns finding people on or off for this catalog. Off, nothing found is
+    /// deleted: [`Catalog::delete_face_data`] does that.
+    pub fn set_finds_people(&mut self, on: bool) -> Result<()> {
+        self.set_meta(FIND_PEOPLE, if on { "1" } else { "0" })
+    }
+
+    /// How many masters `model` scanned, how many faces it found and how many people
+    /// there are.
+    pub fn face_counts(&self, model: &str) -> Result<(usize, usize, usize)> {
+        row! {
+            struct Counts {
+                scanned: i64,
+                faces: i64,
+                people: i64,
+            }
+        }
+        let c: Counts = self.db.read_one(
+            sql!(
+                "SELECT (SELECT count(*) FROM face_scans WHERE model=?1),
+                     (SELECT count(*) FROM faces WHERE model=?1),
+                     (SELECT count(*) FROM people)"
+            ),
+            &[&model],
+        )?;
+        Ok((c.scanned as usize, c.faces as usize, c.people as usize))
+    }
+
+    /// The keywords people are named by, whether or not a photo has them: what
+    /// export's Remove Person Info leaves out.
+    pub fn person_keywords(&self) -> Result<BTreeSet<i64>> {
+        Ok(self
+            .db
+            .read::<i64>(sql!("SELECT keyword FROM people"), &[])?
+            .into_iter()
+            .collect())
+    }
+
     /// Every face `model` found, by id.
     pub fn faces(&self, model: &str) -> Result<Vec<StoredFace>> {
         read_faces(
@@ -256,113 +302,108 @@ impl Catalog {
         let name = crate::metadata::keyword_name(name);
         super::keywords::check_name(&name)?;
         self.db.write(|w| {
-            let all = super::keywords::keyword_list(w)?;
-            let path = [PEOPLE_KEYWORD.to_string(), name.clone()];
-            // A person's keyword of that name, then a keyword of that name as a typed
-            // one is found (Lightroom's flat person keywords among them), then made
-            // under *People*.
-            let existing: Vec<(i64, i64)> = w
-                .read::<PersonRow>(sql!("SELECT id, keyword FROM people"), &[])?
-                .into_iter()
-                .map(|r| (r.id, r.keyword))
-                .collect();
-            let key = crate::metadata::keyword_key(&name);
-            let named = existing.iter().find(|(_, keyword)| {
-                all.iter()
-                    .any(|k| k.id == *keyword && crate::metadata::keyword_key(&k.name) == key)
-            });
-            if let Some((id, _)) = named {
-                return Ok(PersonId(*id));
+            let (person, keyword, made) = resolve_person(w, &name)?;
+            if made {
+                insert_person(w, person, keyword)?;
             }
-            let keyword = match super::keywords::find_typed_keyword(&all, &path[1..]) {
-                Some(keyword) => keyword,
-                None => super::keywords::typed_keyword(w, &path)?,
-            };
-            let id = next_id(w, Ids::People)?;
-            w.execute(
-                sql!("INSERT INTO people(id, keyword) VALUES (?, ?)"),
-                &[&id, &keyword],
-            )?;
-            Ok(PersonId(id))
+            Ok(person)
+        })
+    }
+
+    /// Names faces `faces` as the person named `name` ([`Catalog::person_named`]),
+    /// made where there is none: one step for Undo.
+    pub fn name_faces(&mut self, faces: &[FaceId], name: &str) -> Result<(PersonId, PeopleChange)> {
+        let name = crate::metadata::keyword_name(name);
+        super::keywords::check_name(&name)?;
+        self.db.write(|w| {
+            let (person, keyword, made) = resolve_person(w, &name)?;
+            let scope = scope_of(w, faces, &[person], &[keyword])?;
+            let before = snapshot(w, &scope)?;
+            if made {
+                insert_person(w, person, keyword)?;
+            }
+            confirm(w, faces, person)?;
+            Ok((
+                person,
+                PeopleChange {
+                    before,
+                    after: snapshot(w, &scope)?,
+                },
+            ))
         })
     }
 
     /// Names faces `faces` as `person`: confirmed, out of their groups, no longer
     /// rejected for them, and their photos given the person's keyword. Faces gone
     /// meanwhile are left out.
-    pub fn confirm_faces(&mut self, faces: &[FaceId], person: PersonId) -> Result<()> {
+    pub fn confirm_faces(&mut self, faces: &[FaceId], person: PersonId) -> Result<PeopleChange> {
         self.db.write(|w| {
-            let keyword = keyword_of(w, person)?;
-            let mut photos = Vec::new();
-            for face in faces {
-                let Some(was) = face_row(w, *face)? else {
-                    continue;
-                };
-                if was.state == FaceState::Confirmed && was.person != Some(person) {
-                    unname(w, *face, &was)?;
-                }
-                w.execute(
-                    sql!("UPDATE faces SET person=?, state='confirmed', cluster=NULL WHERE id=?"),
-                    &[&person.0, &face.0],
-                )?;
-                w.execute(
-                    sql!("DELETE FROM face_rejections WHERE face=? AND person=?"),
-                    &[&face.0, &person.0],
-                )?;
-                photos.push(was.photo);
-            }
-            super::descriptive::apply(w, &photos, keyword)
+            keyword_of(w, person)?;
+            changing(w, faces, &[person], |w| confirm(w, faces, person))
         })
     }
 
     /// Makes faces `faces` nobody's: a confirmed face's photo loses the person's keyword
     /// when no other face in it is theirs.
-    pub fn unname_faces(&mut self, faces: &[FaceId]) -> Result<()> {
+    pub fn unname_faces(&mut self, faces: &[FaceId]) -> Result<PeopleChange> {
         self.db.write(|w| {
-            for face in faces {
-                if let Some(was) = face_row(w, *face)? {
-                    unname(w, *face, &was)?;
+            changing(w, faces, &[], |w| {
+                for face in faces {
+                    if let Some(was) = face_row(w, *face)? {
+                        unname(w, *face, &was)?;
+                    }
                 }
-            }
-            Ok(())
+                Ok(())
+            })
         })
     }
 
     /// Remembers that faces `faces` are not `person`: never suggested for them again,
     /// and nobody's if they were theirs.
-    pub fn reject_faces(&mut self, faces: &[FaceId], person: PersonId) -> Result<()> {
+    pub fn reject_faces(&mut self, faces: &[FaceId], person: PersonId) -> Result<PeopleChange> {
         self.db.write(|w| {
             keyword_of(w, person)?;
-            for face in faces {
-                let Some(was) = face_row(w, *face)? else {
-                    continue;
-                };
-                if was.person == Some(person) {
-                    unname(w, *face, &was)?;
+            changing(w, faces, &[person], |w| {
+                for face in faces {
+                    let Some(was) = face_row(w, *face)? else {
+                        continue;
+                    };
+                    if was.person == Some(person) {
+                        unname(w, *face, &was)?;
+                    }
+                    w.execute(
+                        sql!(
+                            "INSERT INTO face_rejections(face, person) VALUES (?, ?)
+                             ON CONFLICT DO NOTHING"
+                        ),
+                        &[&face.0, &person.0],
+                    )?;
                 }
-                w.execute(
-                    sql!(
-                        "INSERT INTO face_rejections(face, person) VALUES (?, ?)
-                         ON CONFLICT DO NOTHING"
-                    ),
-                    &[&face.0, &person.0],
-                )?;
-            }
-            Ok(())
+                Ok(())
+            })
         })
     }
 
-    /// Takes back rejections, as when one is undone.
-    pub fn unreject_faces(&mut self, faces: &[FaceId], person: PersonId) -> Result<()> {
+    /// Takes back rejections.
+    pub fn unreject_faces(&mut self, faces: &[FaceId], person: PersonId) -> Result<PeopleChange> {
         self.db.write(|w| {
-            for face in faces {
-                w.execute(
-                    sql!("DELETE FROM face_rejections WHERE face=? AND person=?"),
-                    &[&face.0, &person.0],
-                )?;
-            }
-            Ok(())
+            changing(w, faces, &[person], |w| {
+                for face in faces {
+                    w.execute(
+                        sql!("DELETE FROM face_rejections WHERE face=? AND person=?"),
+                        &[&face.0, &person.0],
+                    )?;
+                }
+                Ok(())
+            })
         })
+    }
+
+    /// Puts the faces, people, rejections and person keywords `rows` were taken of
+    /// back as they were then, in one transaction: Undo and Redo of a
+    /// [`PeopleChange`]. Faces and photos gone since are left out.
+    pub fn restore_people(&mut self, rows: &PeopleRows) -> Result<()> {
+        self.db.write(|w| put(w, rows))
     }
 
     /// Writes grouping's answer for `model`'s faces that are not confirmed: each face's
@@ -444,11 +485,21 @@ impl Catalog {
     /// Joins person `from` to `into`: `from`'s confirmed faces become `into`'s, their
     /// photos change keyword, its rejections become `into`'s, and `from` is gone. Its
     /// keyword stays in the catalog.
-    pub fn merge_people(&mut self, from: PersonId, into: PersonId) -> Result<()> {
+    pub fn merge_people(&mut self, from: PersonId, into: PersonId) -> Result<PeopleChange> {
         ensure!(from != into, "A person can't be merged into themselves");
         self.db.write(|w| {
             let old = keyword_of(w, from)?;
             let new = keyword_of(w, into)?;
+            let faces: Vec<FaceId> = w
+                .read::<i64>(
+                    sql!("SELECT id FROM faces WHERE person=? ORDER BY id"),
+                    &[&from.0],
+                )?
+                .into_iter()
+                .map(FaceId)
+                .collect();
+            let scope = scope_of(w, &faces, &[from, into], &[old, new])?;
+            let before = snapshot(w, &scope)?;
             let photos: Vec<PhotoId> = w.read(
                 sql!(
                     "SELECT DISTINCT photo FROM faces WHERE person=? AND state='confirmed'
@@ -487,20 +538,34 @@ impl Catalog {
                     &[photo, &old],
                 )?;
             }
-            super::descriptive::apply(w, &photos, new)
+            super::descriptive::apply(w, &photos, new)?;
+            Ok(PeopleChange {
+                before,
+                after: snapshot(w, &scope)?,
+            })
         })
     }
 
     /// Forgets `person`: their faces are nobody's and their rejections go. Their
     /// keyword stays, on the photos too.
-    pub fn delete_person(&mut self, person: PersonId) -> Result<()> {
+    pub fn delete_person(&mut self, person: PersonId) -> Result<PeopleChange> {
         self.db.write(|w| {
-            w.execute(
-                sql!("UPDATE faces SET person=NULL, state='unnamed' WHERE person=?"),
-                &[&person.0],
-            )?;
-            w.execute(sql!("DELETE FROM people WHERE id=?"), &[&person.0])?;
-            Ok(())
+            let faces: Vec<FaceId> = w
+                .read::<i64>(
+                    sql!("SELECT id FROM faces WHERE person=? ORDER BY id"),
+                    &[&person.0],
+                )?
+                .into_iter()
+                .map(FaceId)
+                .collect();
+            changing(w, &faces, &[person], |w| {
+                w.execute(
+                    sql!("UPDATE faces SET person=NULL, state='unnamed' WHERE person=?"),
+                    &[&person.0],
+                )?;
+                w.execute(sql!("DELETE FROM people WHERE id=?"), &[&person.0])?;
+                Ok(())
+            })
         })
     }
 
@@ -526,6 +591,296 @@ row! {
         id: i64,
         keyword: i64,
     }
+}
+
+/// The person of name `name` (keyword-normalised): theirs, or the id a new one gets,
+/// with their keyword (found or made) and whether the person is to be made.
+fn resolve_person(w: &mut Write<'_>, name: &str) -> Result<(PersonId, i64, bool)> {
+    let all = super::keywords::keyword_list(w)?;
+    // A person's keyword of that name, then a keyword of that name as a typed one
+    // is found (Lightroom's flat person keywords among them), then made under
+    // *People*.
+    let existing: Vec<PersonRow> = w.read(sql!("SELECT id, keyword FROM people"), &[])?;
+    let key = crate::metadata::keyword_key(name);
+    let named = existing.iter().find(|p| {
+        all.iter()
+            .any(|k| k.id == p.keyword && crate::metadata::keyword_key(&k.name) == key)
+    });
+    if let Some(p) = named {
+        return Ok((PersonId(p.id), p.keyword, false));
+    }
+    let path = [PEOPLE_KEYWORD.to_string(), name.to_string()];
+    let keyword = match super::keywords::find_typed_keyword(&all, &path[1..]) {
+        Some(keyword) => keyword,
+        None => super::keywords::typed_keyword(w, &path)?,
+    };
+    // A person whose keyword this is already (deleted from the list's view, say):
+    // them.
+    let holder: Option<i64> =
+        w.read_optional(sql!("SELECT id FROM people WHERE keyword=?"), &[&keyword])?;
+    if let Some(id) = holder {
+        return Ok((PersonId(id), keyword, false));
+    }
+    Ok((PersonId(highest_id(w, Ids::People)? + 1), keyword, true))
+}
+
+fn insert_person(w: &mut Write<'_>, person: PersonId, keyword: i64) -> Result<()> {
+    raise_id(w, Ids::People, person.0)?;
+    w.execute(
+        sql!("INSERT INTO people(id, keyword) VALUES (?, ?)"),
+        &[&person.0, &keyword],
+    )?;
+    Ok(())
+}
+
+/// [`Catalog::confirm_faces`] in `w`.
+fn confirm(w: &mut Write<'_>, faces: &[FaceId], person: PersonId) -> Result<()> {
+    let keyword = keyword_of(w, person)?;
+    let mut photos = Vec::new();
+    for face in faces {
+        let Some(was) = face_row(w, *face)? else {
+            continue;
+        };
+        if was.state == FaceState::Confirmed && was.person != Some(person) {
+            unname(w, *face, &was)?;
+        }
+        w.execute(
+            sql!("UPDATE faces SET person=?, state='confirmed', cluster=NULL WHERE id=?"),
+            &[&person.0, &face.0],
+        )?;
+        w.execute(
+            sql!("DELETE FROM face_rejections WHERE face=? AND person=?"),
+            &[&face.0, &person.0],
+        )?;
+        photos.push(was.photo);
+    }
+    super::descriptive::apply(w, &photos, keyword)
+}
+
+/// What a change of faces and people was before and after, for Undo and Redo
+/// ([`Catalog::restore_people`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PeopleChange {
+    pub before: PeopleRows,
+    pub after: PeopleRows,
+}
+
+/// Faces, people, rejections and person keywords on photos as they were: of the
+/// faces and people a change touched (those absent too), and of their photos and
+/// keywords. Taken with the same reach before and after a change.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PeopleRows {
+    scope: Scope,
+    faces: Vec<(i64, Option<i64>, String, Option<i64>)>,
+    people: Vec<(i64, i64, Option<i64>, bool)>,
+    rejections: Vec<(i64, i64)>,
+    tagged: Vec<(PhotoId, i64)>,
+}
+
+impl PeopleRows {
+    /// The photos whose person keywords the rows hold.
+    pub fn photos(&self) -> &[PhotoId] {
+        &self.scope.photos
+    }
+    /// Leaves photo `id` out, once it is no longer in the catalog.
+    pub fn forget_photo(&mut self, id: PhotoId) {
+        self.scope.photos.retain(|p| *p != id);
+        self.tagged.retain(|(p, _)| *p != id);
+    }
+}
+
+/// The reach of a change: its faces and people, their faces' photos and the
+/// people's keywords.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Scope {
+    faces: Vec<i64>,
+    people: Vec<i64>,
+    photos: Vec<PhotoId>,
+    keywords: Vec<i64>,
+}
+
+/// The reach of a change of `faces` and `people`: with the people the faces are now
+/// and the keywords `keywords` too.
+fn scope_of(
+    db: &impl Reads,
+    faces: &[FaceId],
+    people: &[PersonId],
+    keywords: &[i64],
+) -> Result<Scope> {
+    let mut photos = BTreeSet::new();
+    let mut persons: BTreeSet<i64> = people.iter().map(|p| p.0).collect();
+    let mut ids = BTreeSet::new();
+    for face in faces {
+        if let Some(was) = face_row(db, *face)? {
+            photos.insert(was.photo);
+            persons.extend(was.person.map(|p| p.0));
+            ids.insert(face.0);
+        }
+    }
+    let mut words: BTreeSet<i64> = keywords.iter().copied().collect();
+    for person in &persons {
+        let keyword: Option<i64> =
+            db.read_optional(sql!("SELECT keyword FROM people WHERE id=?"), &[person])?;
+        words.extend(keyword);
+    }
+    Ok(Scope {
+        faces: ids.into_iter().collect(),
+        people: persons.into_iter().collect(),
+        photos: photos.into_iter().collect(),
+        keywords: words.into_iter().collect(),
+    })
+}
+
+/// The rows `scope` reaches, as they are now.
+fn snapshot(db: &impl Reads, scope: &Scope) -> Result<PeopleRows> {
+    row! {
+        struct Face {
+            id: i64,
+            person: Option<i64>,
+            state: String,
+            cluster: Option<i64>,
+        }
+    }
+    row! {
+        struct Person {
+            id: i64,
+            keyword: i64,
+            cover: Option<i64>,
+            hidden: bool,
+        }
+    }
+    let mut rows = PeopleRows {
+        scope: scope.clone(),
+        ..Default::default()
+    };
+    for face in &scope.faces {
+        let f: Option<Face> = db.read_optional(
+            sql!("SELECT id, person, state, cluster FROM faces WHERE id=?"),
+            &[face],
+        )?;
+        rows.faces
+            .extend(f.map(|f| (f.id, f.person, f.state, f.cluster)));
+        let rejected: Vec<i64> = db.read(
+            sql!("SELECT person FROM face_rejections WHERE face=? ORDER BY person"),
+            &[face],
+        )?;
+        rows.rejections
+            .extend(rejected.into_iter().map(|p| (*face, p)));
+    }
+    for person in &scope.people {
+        let p: Option<Person> = db.read_optional(
+            sql!("SELECT id, keyword, cover_face, hidden FROM people WHERE id=?"),
+            &[person],
+        )?;
+        rows.people
+            .extend(p.map(|p| (p.id, p.keyword, p.cover, p.hidden)));
+        let rejected: Vec<i64> = db.read(
+            sql!("SELECT face FROM face_rejections WHERE person=? ORDER BY face"),
+            &[person],
+        )?;
+        rows.rejections
+            .extend(rejected.into_iter().map(|f| (f, *person)));
+    }
+    rows.rejections.sort_unstable();
+    rows.rejections.dedup();
+    for photo in &scope.photos {
+        for keyword in &scope.keywords {
+            let has: Option<i64> = db.read_optional(
+                sql!("SELECT keyword FROM photo_keywords WHERE photo=? AND keyword=?"),
+                &[photo, keyword],
+            )?;
+            if has.is_some() {
+                rows.tagged.push((*photo, *keyword));
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// Writes `rows` over what their reach holds now.
+fn put(w: &mut Write<'_>, rows: &PeopleRows) -> Result<()> {
+    let scope = &rows.scope;
+    for (id, keyword, cover, hidden) in &rows.people {
+        w.execute(
+            sql!(
+                "INSERT INTO people(id, keyword, cover_face, hidden) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(id) DO UPDATE SET keyword=?2, cover_face=?3, hidden=?4"
+            ),
+            &[id, keyword, cover, hidden],
+        )?;
+        raise_id(w, Ids::People, *id)?;
+    }
+    for (id, person, state, cluster) in &rows.faces {
+        w.execute(
+            sql!("UPDATE faces SET person=?, state=?, cluster=? WHERE id=?"),
+            &[person, state, cluster, id],
+        )?;
+    }
+    for person in &scope.people {
+        if !rows.people.iter().any(|p| p.0 == *person) {
+            w.execute(
+                sql!("UPDATE faces SET person=NULL, state='unnamed' WHERE person=?"),
+                &[person],
+            )?;
+            w.execute(sql!("DELETE FROM people WHERE id=?"), &[person])?;
+        }
+    }
+    for face in &scope.faces {
+        w.execute(sql!("DELETE FROM face_rejections WHERE face=?"), &[face])?;
+    }
+    for person in &scope.people {
+        w.execute(
+            sql!("DELETE FROM face_rejections WHERE person=?"),
+            &[person],
+        )?;
+    }
+    for (face, person) in &rows.rejections {
+        w.execute(
+            sql!(
+                "INSERT INTO face_rejections(face, person)
+                 SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM faces WHERE id=?1)
+                 AND EXISTS (SELECT 1 FROM people WHERE id=?2)
+                 ON CONFLICT DO NOTHING"
+            ),
+            &[face, person],
+        )?;
+    }
+    for photo in &scope.photos {
+        for keyword in &scope.keywords {
+            w.execute(
+                sql!("DELETE FROM photo_keywords WHERE photo=? AND keyword=?"),
+                &[photo, keyword],
+            )?;
+        }
+    }
+    for (photo, keyword) in &rows.tagged {
+        w.execute(
+            sql!(
+                "INSERT INTO photo_keywords(photo, keyword)
+                 SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM photos WHERE id=?1)
+                 AND EXISTS (SELECT 1 FROM keywords WHERE id=?2)
+                 ON CONFLICT DO NOTHING"
+            ),
+            &[photo, keyword],
+        )?;
+    }
+    Ok(())
+}
+
+/// Runs `change` on `faces` and `people` with their rows taken before and after it.
+fn changing(
+    w: &mut Write<'_>,
+    faces: &[FaceId],
+    people: &[PersonId],
+    change: impl FnOnce(&mut Write<'_>) -> Result<()>,
+) -> Result<PeopleChange> {
+    let scope = scope_of(w, faces, people, &[])?;
+    let before = snapshot(w, &scope)?;
+    change(w)?;
+    Ok(PeopleChange {
+        before,
+        after: snapshot(w, &scope)?,
+    })
 }
 
 /// Person `person`'s keyword; an error when the person or their keyword is gone.
@@ -755,6 +1110,41 @@ fn next_id(w: &mut Write<'_>, ids: Ids) -> Result<i64> {
     let id = highest_id(w, ids)? + 1;
     raise_id(w, ids, id)?;
     Ok(id)
+}
+
+/// The scans of master `photo` that read the file `was`, now found to be `now` with
+/// the same bytes (checked by its checksum): kept as scans of `now`, so the file isn't
+/// scanned again. A scan of another version is left to be scanned again.
+pub(super) fn follow_file(
+    w: &mut Write<'_>,
+    photo: PhotoId,
+    was: &Identity,
+    now: &Identity,
+) -> Result<()> {
+    row! {
+        struct Scan {
+            model: String,
+            identity: String,
+        }
+    }
+    let scans: Vec<Scan> = w.read(
+        sql!("SELECT model, identity FROM face_scans WHERE photo=?"),
+        &[&photo],
+    )?;
+    let now = serde_json::to_string(now)?;
+    for scan in scans {
+        if serde_json::from_str::<Identity>(&scan.identity)
+            .ok()
+            .as_ref()
+            == Some(was)
+        {
+            w.execute(
+                sql!("UPDATE face_scans SET identity=? WHERE photo=? AND model=?"),
+                &[&now, &photo, &scan.model],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Two boxes' shared area over the area they cover.

@@ -410,3 +410,109 @@ fn import_from_another_catalog_brings_faces_and_finds_people_by_keyword() -> Res
     assert!(eve_main.id.0 > 2, "{:?}", eve_main.id);
     Ok(())
 }
+
+#[test]
+fn finding_people_is_off_until_turned_on_for_the_catalog() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    assert!(!cat.finds_people()?);
+    cat.set_finds_people(true)?;
+    assert!(cat.finds_people()?);
+    cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.1, 0.2), face(0.5, 0.5)])])?;
+    cat.person_named("Ann")?;
+    assert_eq!(cat.face_counts(MODEL)?, (1, 2, 1));
+    cat.set_finds_people(false)?;
+    assert!(!cat.finds_people()?);
+    // Turned off, nothing found is deleted.
+    assert_eq!(cat.face_counts(MODEL)?, (1, 2, 1));
+    Ok(())
+}
+
+#[test]
+fn naming_a_group_is_one_step_undone_and_redone_whole() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[
+        scan(ids[0], 1, vec![face(0.1, 0.2), face(0.6, 0.8)]),
+        scan(ids[1], 1, vec![face(0.1, 0.2)]),
+    ])?;
+    // The photo had the keyword already, by hand: Undo leaves it.
+    cat.add_keywords(&[ids[1]], &[vec!["People".into(), "Ann".into()]])?;
+    let faces = [saved.added[0], saved.added[2]];
+    let (ann, change) = cat.name_faces(&faces, "Ann")?;
+    assert_eq!(keywords_of(&cat, ids[0])?, ["Ann < People"]);
+    cat.restore_people(&change.before)?;
+    assert!(cat.people()?.is_empty());
+    assert!(
+        cat.faces(MODEL)?
+            .iter()
+            .all(|f| f.state == FaceState::Unnamed)
+    );
+    assert!(keywords_of(&cat, ids[0])?.is_empty());
+    assert_eq!(keywords_of(&cat, ids[1])?, ["Ann < People"]);
+    cat.restore_people(&change.after)?;
+    let people = cat.people()?;
+    assert_eq!((people[0].id, people[0].faces), (ann, 2));
+    assert_eq!(keywords_of(&cat, ids[0])?, ["Ann < People"]);
+    Ok(())
+}
+
+#[test]
+fn merging_rejecting_and_deleting_people_undo() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[
+        scan(ids[0], 1, vec![face(0.1, 0.2)]),
+        scan(ids[1], 1, vec![face(0.1, 0.2), face(0.5, 0.5)]),
+    ])?;
+    let (ann, _) = cat.name_faces(&[saved.added[0]], "Ann")?;
+    let (annie, _) = cat.name_faces(&[saved.added[1]], "Annie")?;
+    let rejected = cat.reject_faces(&[saved.added[2]], annie)?;
+    let start = (cat.people()?, cat.faces(MODEL)?, cat.face_rejections()?);
+    let merged = cat.merge_people(annie, ann)?;
+    assert_eq!(cat.people()?.len(), 1);
+    cat.restore_people(&merged.before)?;
+    assert_eq!(
+        (cat.people()?, cat.faces(MODEL)?, cat.face_rejections()?),
+        start
+    );
+    assert_eq!(keywords_of(&cat, ids[1])?, ["Annie < People"]);
+    cat.restore_people(&merged.after)?;
+    assert_eq!(keywords_of(&cat, ids[1])?, ["Ann < People"]);
+    cat.restore_people(&merged.before)?;
+    // A rejection undone is gone; done again, back.
+    cat.restore_people(&rejected.before)?;
+    assert!(cat.face_rejections()?.is_empty());
+    cat.restore_people(&rejected.after)?;
+    assert_eq!(cat.face_rejections()?, vec![(saved.added[2], annie)]);
+    // A person deleted comes back with their faces.
+    let deleted = cat.delete_person(annie)?;
+    cat.restore_people(&deleted.before)?;
+    assert_eq!(
+        (cat.people()?, cat.faces(MODEL)?, cat.face_rejections()?),
+        start
+    );
+    // Faces gone since are left out.
+    cat.save_face_scans(&[scan(ids[1], 2, vec![])])?;
+    cat.restore_people(&deleted.after)?;
+    cat.restore_people(&deleted.before)?;
+    assert_eq!(
+        cat.people()?
+            .iter()
+            .find(|p| p.id == annie)
+            .context("Annie")?
+            .faces,
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn set_copy_as_master_gives_the_new_master_the_peoples_keywords() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let copy = cat.create_virtual_copy(ids[0])?;
+    let saved = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.1, 0.2)])])?;
+    cat.name_faces(&saved.added, "Ann")?;
+    cat.set_copy_as_master(copy)?;
+    assert_eq!(keywords_of(&cat, copy)?, ["Ann < People"]);
+    // The old master keeps it: whether a person gave it by hand can't be told.
+    assert_eq!(keywords_of(&cat, ids[0])?, ["Ann < People"]);
+    Ok(())
+}
