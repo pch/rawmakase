@@ -221,6 +221,10 @@ impl PartialEq for Key {
 pub(in crate::app) struct Measured {
     key: Key,
     scope: Vectorscope,
+    /// The frame measured: the preview's, or the one rendered for it. The
+    /// sample points read their colors from it, so a point and the trace
+    /// always describe the same pixels.
+    pixels: ScopeFrame,
     attempt: u64,
 }
 
@@ -228,6 +232,10 @@ impl Measured {
     /// The scope shown: the whole photo's, or what [`Self::mask`] selects.
     pub(in crate::app) fn scope(&self) -> &Vectorscope {
         &self.scope
+    }
+    /// The frame it was measured on: encoded sRGB, 0–1.
+    pub(in crate::app) fn pixels(&self) -> &crate::rendered::Rendered {
+        &self.pixels
     }
     /// What it was measured for.
     #[cfg(test)]
@@ -271,9 +279,9 @@ struct Kept {
     renderer: crate::develop::PreviewRenderer,
 }
 
-/// Renders a job's scope with what the worker keeps; [`render`], or a stand-in in
-/// tests.
-type Render = fn(&Job, &mut Option<Kept>) -> anyhow::Result<Vectorscope>;
+/// Renders a job's scope with what the worker keeps, and the frame it measured;
+/// [`render`], or a stand-in in tests.
+type Render = fn(&Job, &mut Option<Kept>) -> anyhow::Result<(Vectorscope, ScopeFrame)>;
 
 /// One photo's scopes, measured on a worker, and what was last drawn from one:
 /// `T`, the edit's trace light, or the reference's contour lines.
@@ -321,9 +329,10 @@ impl<T: Clone> Vectorscopes<T> {
                         kept = None;
                         Err(anyhow::anyhow!("the renderer stopped unexpectedly"))
                     })
-                    .map(|scope| Measured {
+                    .map(|(scope, pixels)| Measured {
                         key: job.key.clone(),
                         scope,
+                        pixels,
                         attempt: job.attempt,
                     })
                     .map_err(|e| format!("{e:#}"));
@@ -493,12 +502,12 @@ fn publish(done: &Mutex<Option<Outcome>>, job: &Job, result: Result<Measured, St
     }
 }
 
-/// The scope `job` asks for: of the preview's frame it names, or of its photo
-/// and edit rendered from the reduced photo `kept` holds. The worker renders
+/// The scope `job` asks for, with the frame it is of: the preview's frame it
+/// names, or its photo and edit rendered from the reduced photo `kept` holds. The worker renders
 /// only for a key without a frame (the reference photo), or when a range mask
 /// must select from an HDR edit's rendition without its SDR sliders, which no
 /// frame shows unless the mask's overlay does.
-fn render(job: &Job, kept: &mut Option<Kept>) -> anyhow::Result<Vectorscope> {
+fn render(job: &Job, kept: &mut Option<Kept>) -> anyhow::Result<(Vectorscope, ScopeFrame)> {
     let cancel = rawmakase_cancel::Cancel::new(&job.cancel);
     anyhow::ensure!(!cancel.is_cancelled(), "Render superseded");
     let recipe = &job.key.recipe;
@@ -518,19 +527,19 @@ fn render(job: &Job, kept: &mut Option<Kept>) -> anyhow::Result<Vectorscope> {
             })
         });
     let unfinished_weighs = ranges && recipe.hdr.sdr != Default::default();
-    let rendered;
-    let out = match job.key.frame.as_deref().filter(|_| !unfinished_weighs) {
+    let pixels: ScopeFrame = match job.key.frame.clone().filter(|_| !unfinished_weighs) {
         Some(frame) => frame,
         None => {
             let kept = keep(job, kept);
-            rendered = kept
-                .renderer
-                .render(&kept.reduced, recipe, EDGE, None, cancel)?;
-            &rendered
+            Arc::new(
+                kept.renderer
+                    .render(&kept.reduced, recipe, EDGE, None, cancel)?,
+            )
         }
     };
+    let out = &*pixels;
     let Some(index) = job.key.mask else {
-        return Ok(out.vectorscope());
+        return Ok((out.vectorscope(), pixels));
     };
     let unfinished = unfinished_weighs
         .then(|| {
@@ -550,10 +559,11 @@ fn render(job: &Job, kept: &mut Option<Kept>) -> anyhow::Result<Vectorscope> {
         None,
     );
     // A mask with nothing in it yet selects nothing.
-    Ok(match weights {
+    let scope = match weights {
         Some(w) => Vectorscope::weighted(&out.pixels, w.iter().copied()),
         None => Vectorscope::of(&[]),
-    })
+    };
+    Ok((scope, pixels))
 }
 
 /// What the worker keeps to render `job`'s photo: made again for another photo
@@ -680,8 +690,17 @@ mod tests {
         Measured {
             key: key.clone(),
             scope: Vectorscope::of(&[[1., 0., 0.]; 1]),
+            pixels: one_pixel(),
             attempt,
         }
+    }
+
+    fn one_pixel() -> ScopeFrame {
+        Arc::new(crate::rendered::Rendered {
+            width: 1,
+            height: 1,
+            pixels: vec![[1., 0., 0.]],
+        })
     }
 
     /// How a reference is drawn is kept in the session, and a session saved
@@ -812,8 +831,8 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(false)),
         };
         let mut kept = None;
-        let whole = render(&job(&recipe, None), &mut kept).unwrap();
-        let masked = render(&job(&recipe, Some(0)), &mut kept).unwrap();
+        let whole = render(&job(&recipe, None), &mut kept).unwrap().0;
+        let masked = render(&job(&recipe, Some(0)), &mut kept).unwrap().0;
         let share = masked.weight() / whole.weight();
         assert!((share - 0.5).abs() < 0.08, "about half selected: {share}");
         let (all, red) = (mean_chroma(&whole), mean_chroma(&masked));
@@ -826,7 +845,7 @@ mod tests {
 
         let mut empty = recipe;
         empty.masks[0].components.clear();
-        let nothing = render(&job(&empty, Some(0)), &mut kept).unwrap();
+        let nothing = render(&job(&empty, Some(0)), &mut kept).unwrap().0;
         assert_eq!(nothing.weight(), 0.);
     }
 
@@ -852,9 +871,10 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(false)),
         };
         let mut kept = None;
-        let whole = render(&job(None), &mut kept).unwrap();
+        let (whole, measured) = render(&job(None), &mut kept).unwrap();
         assert!(whole == out.vectorscope());
-        let masked = render(&job(Some(0)), &mut kept).unwrap();
+        assert!(Arc::ptr_eq(&measured, &frame.pixels), "the frame itself");
+        let masked = render(&job(Some(0)), &mut kept).unwrap().0;
         let weights =
             crate::develop::masks::overlay_weights(&image, &recipe, 0, &out, None).unwrap();
         assert!(masked == Vectorscope::weighted(&out.pixels, weights.iter().copied()));
@@ -1036,10 +1056,10 @@ mod tests {
     /// stop.
     #[test]
     fn a_drag_faster_than_the_worker_still_moves_the_scope() {
-        fn slow(job: &Job, _: &mut Option<Kept>) -> anyhow::Result<Vectorscope> {
+        fn slow(job: &Job, _: &mut Option<Kept>) -> anyhow::Result<(Vectorscope, ScopeFrame)> {
             std::thread::sleep(std::time::Duration::from_millis(40));
             anyhow::ensure!(!job.cancel.load(Ordering::Relaxed), "Render superseded");
-            Ok(Vectorscope::of(&[[1., 0., 0.]]))
+            Ok((Vectorscope::of(&[[1., 0., 0.]]), one_pixel()))
         }
         let ctx = egui::Context::default();
         let image = photo(&ctx);
@@ -1141,7 +1161,7 @@ mod tests {
     /// kept, and the worker takes the next edit.
     #[test]
     fn a_failed_or_panicking_render_shows_nothing() {
-        fn panics(_: &Job, _: &mut Option<Kept>) -> anyhow::Result<Vectorscope> {
+        fn panics(_: &Job, _: &mut Option<Kept>) -> anyhow::Result<(Vectorscope, ScopeFrame)> {
             panic!("boom")
         }
         let ctx = egui::Context::default();

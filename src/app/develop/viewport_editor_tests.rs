@@ -1209,3 +1209,148 @@ fn turns_between_orientations_count_as_shown() {
         assert_eq!(then.turns_to(Orientation::of(&r)), None, "{flips:?}");
     }
 }
+
+/// An editor in Develop with a 400 × 400 photo shown and the vectorscope's
+/// sample points on, and a frame drawing its viewport `size` points large with
+/// `events`.
+fn editor_placing_sample_points(ctx: &egui::Context) -> Editor {
+    let mut e = Editor::with_context(
+        ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.module = Module::Develop;
+    let (_, image) = photo_of(400, 400, false);
+    e.document.set_image(image);
+    e.preview.texture = Some(
+        ctx.load_texture(
+            "photo",
+            egui::ColorImage::filled([200, 200], egui::Color32::GRAY),
+            egui::TextureOptions::LINEAR,
+        )
+        .into(),
+    );
+    e.view.vectorscope.shown = true;
+    e.toggle_sample_points();
+    e
+}
+fn viewport_frame(ctx: &egui::Context, e: &mut Editor, size: Vec2, events: Vec<egui::Event>) {
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            e.viewport_ui(ui);
+        },
+    );
+    output.textures_delta.clear();
+}
+fn primary(pos: Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+fn click_at(ctx: &egui::Context, e: &mut Editor, size: Vec2, at: Pos2) {
+    viewport_frame(
+        ctx,
+        e,
+        size,
+        vec![egui::Event::PointerMoved(at), primary(at, true)],
+    );
+    viewport_frame(ctx, e, size, vec![primary(at, false)]);
+}
+
+/// With the sample points on, a click on the photo puts its one point where it
+/// lands instead of zooming, another click moves it there, and a drag moves it
+/// along. Hidden, they leave the clicks to the zoom again and keep the point;
+/// another photo starts without one, with the points still on.
+#[test]
+fn a_click_places_the_photos_one_sample_point() {
+    let ctx = egui::Context::default();
+    let mut e = editor_placing_sample_points(&ctx);
+    let size = Vec2::splat(200.);
+    viewport_frame(&ctx, &mut e, size, vec![]);
+    let photo = e.view.shown_rect.expect("the photo drawn");
+    let at = |u: f32, v: f32| photo.min + Vec2::new(u * photo.width(), v * photo.height());
+    let near = |a: Option<[f32; 2]>, b: [f32; 2]| {
+        a.is_some_and(|a| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01)
+    };
+
+    click_at(&ctx, &mut e, size, at(0.25, 0.5));
+    assert!(near(e.view.sample_points.edit(), [0.25, 0.5]));
+    assert!(!e.view.zoom.on, "a click places the point, not zooms");
+    click_at(&ctx, &mut e, size, at(0.75, 0.25));
+    assert!(
+        near(e.view.sample_points.edit(), [0.75, 0.25]),
+        "moved, not added"
+    );
+
+    let (from, to) = (at(0.2, 0.2), at(0.6, 0.8));
+    viewport_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved(from), primary(from, true)],
+    );
+    viewport_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved(from + (to - from) / 2.)],
+    );
+    viewport_frame(&ctx, &mut e, size, vec![egui::Event::PointerMoved(to)]);
+    assert!(
+        near(e.view.sample_points.edit(), [0.6, 0.8]),
+        "follows the drag"
+    );
+    viewport_frame(&ctx, &mut e, size, vec![primary(to, false)]);
+    assert!(!e.view.zoom.on);
+
+    e.toggle_sample_points();
+    click_at(&ctx, &mut e, size, at(0.5, 0.5));
+    assert!(e.view.zoom.on, "hidden, a click zooms again");
+    e.toggle_sample_points();
+    assert!(
+        near(e.view.sample_points.edit(), [0.6, 0.8]),
+        "kept while hidden"
+    );
+
+    e.view.next_document(true);
+    assert_eq!(e.view.sample_points.edit(), None);
+    assert!(e.view.sample_points.on());
+}
+
+/// In Reference View, a click on the reference photo puts the reference's
+/// point there instead of zooming the reference, and leaves the edit's; a
+/// click on the edit places only the edit's.
+#[test]
+fn in_reference_view_a_click_places_the_references_sample_point() {
+    let ctx = egui::Context::default();
+    let mut e = editor_placing_sample_points(&ctx);
+    let (_, reference) = photo_of(300, 200, false);
+    let photo = crate::catalog::PhotoId(9);
+    e.show_reference(photo, reference, Default::default());
+    let size = Vec2::new(400., 200.);
+    viewport_frame(&ctx, &mut e, size, vec![]);
+    let edit = e.view.shown_rect.expect("the edit drawn");
+    // The reference is on the left, fitted in its half, centred.
+    assert!(edit.left() >= 199., "{edit:?}");
+    click_at(&ctx, &mut e, size, Pos2::new(100., 100.));
+    let placed = e.view.sample_points.reference(Some(photo)).expect("placed");
+    assert!(
+        (placed[0] - 0.5).abs() < 0.02 && (placed[1] - 0.5).abs() < 0.02,
+        "{placed:?}"
+    );
+    assert_eq!(e.view.sample_points.edit(), None);
+    assert!(!e.reference.zoom.on, "the reference is not zoomed");
+    click_at(&ctx, &mut e, size, edit.center());
+    assert!(e.view.sample_points.edit().is_some());
+    assert_eq!(e.view.sample_points.reference(Some(photo)), Some(placed));
+    assert!(!e.view.zoom.on);
+}

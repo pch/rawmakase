@@ -530,6 +530,9 @@ pub(in crate::app) struct ViewState {
     pub(in crate::app) clipping: crate::app::develop::clipping::ClippingView,
     /// The vectorscope under the histogram: whether it shows, and how.
     pub(in crate::app) vectorscope: crate::app::develop::vectorscope::VectorscopeView,
+    /// The open photo's and the reference's sample points, which the
+    /// vectorscope marks.
+    pub(in crate::app) sample_points: crate::app::develop::sample_points::SamplePoints,
     /// The RGB values under the pointer, shown under the histogram.
     pub(in crate::app) readout: crate::app::develop::readout::Readout,
     /// A drag in the histogram in progress.
@@ -637,6 +640,7 @@ impl Default for ViewState {
             compare: Default::default(),
             clipping: Default::default(),
             vectorscope: Default::default(),
+            sample_points: Default::default(),
             readout: Default::default(),
             tone_drag: None,
             tool_slot: ToolSlot::default(),
@@ -1102,6 +1106,8 @@ impl ViewState {
         self.red_eye.clear_document();
         self.masking.clear_document();
         self.guided.clear_document();
+        // The point marks a place on this photo; the next one has its own.
+        self.sample_points.clear_document();
         // The next photo's values come with its first render.
         self.readout.values = None;
         self.readout.shown = None;

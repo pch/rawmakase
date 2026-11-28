@@ -1823,6 +1823,9 @@ impl Editor {
             if self.keys(ctx).take(&b::VECTORSCOPE).is_some() {
                 self.toggle_vectorscope();
             }
+            if self.keys(ctx).take(&b::VECTORSCOPE_SAMPLE_POINTS).is_some() {
+                self.sample_points_command();
+            }
             if self.keys(ctx).take(&b::CAMERA_THUMBNAIL).is_some() {
                 self.toggle_camera_thumbnail();
             } else if self.keys(ctx).take(&b::BEFORE_ONLY).is_some() {
@@ -1860,6 +1863,10 @@ impl Editor {
                         // AI Retouch's Escape forgets the area painted first.
                         if self.view.is(Tool::AiRetouch) && !self.ai_remove.draft.is_empty() {
                             self.clear_ai_draft();
+                        } else if self.places_sample_points() {
+                            // With no tool open, the points are what takes the
+                            // photo's clicks: Escape puts them away.
+                            self.toggle_sample_points();
                         } else {
                             self.view.set_tool(Tool::None);
                         }
