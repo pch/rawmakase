@@ -1470,6 +1470,14 @@ fn save_scan(w: &mut Write<'_>, scan: &FaceScan, saved: &mut SavedScans) -> Resu
         ),
         &[&photo],
     )?;
+    // Only on files stored upright, mirrored or upside down: the frame regions are in
+    // on a file turned a quarter (orientations 5 to 8) isn't measured on real files
+    // yet, and a region read in the wrong frame could name a stranger.
+    let hints = if (1..=4).contains(&scan.orientation) {
+        hints
+    } else {
+        Vec::new()
+    };
     let hints: Vec<([f64; 4], String)> = hints
         .into_iter()
         .map(|h| {

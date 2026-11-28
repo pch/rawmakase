@@ -1700,7 +1700,8 @@ fn a_removed_folder_forgets_where_it_was_located() -> Result<()> {
 /// Lightroom Classic's named faces come with its catalog, kept where Lightroom has
 /// them, and suggest their names for the faces a scan finds there; confirmed, the name
 /// is the person keyword Lightroom gave the photo. Faces Lightroom only suggested or
-/// that were rejected are left, and nobody is made before a name is confirmed.
+/// that were rejected are left, and nobody is made before a name is confirmed. A face
+/// named on a virtual copy is its master's.
 #[test]
 fn lightroom_faces_suggest_names_for_the_faces_found_where_they_are() -> Result<()> {
     let d = tempfile::tempdir()?;
@@ -1714,14 +1715,23 @@ fn lightroom_faces_suggest_names_for_the_faces_found_where_they_are() -> Result<
              INSERT INTO AgLibraryKeyword VALUES(61,'Ann',NULL),(62,'Bo',NULL);
              INSERT INTO AgLibraryKeywordImage VALUES(40,61);
              INSERT INTO AgLibraryFace VALUES(90,40,0.4,0.2,0.6,0.2,0.4,0.5,0.6,0.5,'face'),
-                 (91,40,0.1,0.1,0.2,0.1,0.1,0.2,0.2,0.2,'face');
-             INSERT INTO AgLibraryKeywordFace VALUES(1,90,61,1,NULL),(2,91,62,NULL,NULL);",
+                 (91,40,0.1,0.1,0.2,0.1,0.1,0.2,0.2,0.2,'face'),
+                 (92,41,0.7,0.6,0.8,0.6,0.7,0.8,0.8,0.8,'face');
+             INSERT INTO AgLibraryKeywordFace VALUES(1,90,61,1,NULL),(2,91,62,NULL,NULL),
+                 (3,92,62,1,NULL);",
         )?;
     }
     let destination = d.path().join("faces.rawmakase");
     import_lightroom(&source, &destination)?;
     let mut cat = Catalog::open(&destination)?;
     assert!(cat.people("m")?.is_empty());
+    // A face named on a virtual copy is the master's: faces are kept with the file.
+    let photos: Vec<i64> = cat
+        .db_for_tests()
+        .prepare("SELECT photo FROM faces WHERE model='lightroom' ORDER BY id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    assert_eq!(photos, [40, 40]);
     let saved = cat.save_face_scans(&[FaceScan {
         photo: PhotoId(40),
         model: "m".into(),

@@ -951,3 +951,39 @@ fn regions_go_to_the_faces_they_overlap_most() -> Result<()> {
     );
     Ok(())
 }
+
+/// Regions suggest names only on photos whose file is stored upright, mirrored or
+/// upside down (EXIF orientations 1 to 4): turned a quarter (5 to 8), the frame other
+/// applications keep regions in is not yet measured on real files, and a region read
+/// in the wrong frame could name a stranger.
+#[test]
+fn regions_suggest_names_only_on_photos_not_turned_a_quarter() -> Result<()> {
+    use crate::xmp::regions::Region;
+    let (_dir, mut cat, ids) = catalog()?;
+    // Square, centred faces and regions: the same place in every orientation.
+    for photo in &ids[..2] {
+        cat.db.write(|w| {
+            super::people::import_regions(
+                w,
+                *photo,
+                super::people::MWG,
+                &[Region {
+                    name: "Ann".into(),
+                    area: [0.5, 0.5, 0.2, 0.2],
+                }],
+                true,
+            )
+        })?;
+    }
+    let at = |photo: PhotoId, orientation: u8| {
+        let mut s = scan(photo, 1, vec![face(0.4, 0.4)]);
+        s.faces[0].bbox = [0.4, 0.4, 0.2, 0.2];
+        s.orientation = orientation;
+        s
+    };
+    let saved = cat.save_face_scans(&[at(ids[0], 3), at(ids[1], 6)])?;
+    let named = cat.faces_named_elsewhere(MODEL)?;
+    assert!(named.contains_key(&saved.added[0]));
+    assert!(!named.contains_key(&saved.added[1]));
+    Ok(())
+}
