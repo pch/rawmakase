@@ -546,10 +546,10 @@ const WORK: &[Row] = &[
         }),
     },
     // Finding people: its own progress in the top bar, with Stop. Closing doesn't
-    // wait: a photo not scanned is scanned next time. Its threads end after the
-    // photo they are on (the scan), with nothing left asked (grouping) or with the
-    // face they cut out (the People view's faces); the face models' download is
-    // cancelled, to resume next time.
+    // wait: a photo not scanned is scanned next time. Its threads end after the step
+    // they are on, dropping what is still asked of them: the scan after its photo,
+    // grouping after its step, the People view's faces after the one being cut out;
+    // the face models' download is cancelled, to resume next time.
     Row {
         kind: Kind::FindPeople,
         running: Some(|e| e.library.as_ref().is_some_and(|l| l.finding_people())),

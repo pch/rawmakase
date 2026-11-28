@@ -15,8 +15,8 @@ failure) into this computer's `models` folder, beside AI Denoise's. The section 
 how many photos were scanned, how many faces and people were found, and offers
 **Delete All Face Data…**, which asks first and then deletes every face, scan,
 rejection and person of the catalog and turns finding people off; people's keywords
-stay, on the photos too. It is not undone: the faces can be found again by turning
-finding people back on.
+stay, on the photos too. It is not undone, and the Undo steps of people made before it
+go with it: the faces can be found again by turning finding people back on.
 
 ## Models
 
@@ -40,7 +40,11 @@ the CPU (about half the performance cores of a recent Mac, at most four, so the 
 stays responsive; CoreML is not used by default: it detects faster but embeds
 slower). It scans each master photo never scanned, or whose file's checksum has
 changed since (`face_scans`), a batch of 32 at a time, online photos only: an offline
-photo is scanned once it is back, and photos added later are picked up. For each:
+photo is scanned once it is back, and photos added later are picked up. The photos to
+scan are worked out again only when something may have changed them (photos added or
+removed, a scan ending, more photos online, checksums read, finding people turned on,
+the models installed); an idle frame costs nothing measurable. A file operation stops
+a scan, and a scan whose photos moved since it started is dropped. For each photo:
 
 1. Its file is read before and after: one that changed meanwhile, or can't be read,
    keeps nothing and is tried again. A file whose preview can't be decoded has no
@@ -56,8 +60,9 @@ photo is scanned once it is back, and photos added later are picked up. For each
 4. Each face is aligned (the similarity transform that best takes its landmarks onto
    ArcFace's template) and SFace's vector made a unit one.
 
-Each batch is saved in one transaction, and a scan of a file already recorded as it
-is changes nothing. A rescan keeps names and rejections on the faces found where they
+Each batch is saved in one transaction with the size of the image read (so the Loupe
+places faces only where it shows that frame), and a scan of a file already recorded as
+it is changes nothing. A rescan keeps names and rejections on the faces found where they
 were. The top bar shows **Finding people · 120 of 4,800** with Stop, which stops
 scanning until the catalog opens again or finding people is turned on again; a scan
 waits to start while heavier work reads files. The scan, grouping and the People view's face
@@ -73,9 +78,12 @@ face.
 `rawmakase_faces::grouping` is pure and deterministic; its thresholds are the
 embedder's, in its manifest (`GroupingParams`, one place to tune), and are cosine
 distances (1 − cosine similarity). It runs on a thread of its own
-(`app/library/people/worker.rs`): a scan's batch is added to what it holds, and after a
-person names, rejects or merges, it groups every face again; its answer is written to
-the catalog, which never lets it override a name or a rejection.
+(`app/library/people/worker.rs`), which reads every face on a read-only connection of
+its own at the start (and after all face data is deleted) and then takes only what
+changed: a scan's batch, and the faces and rejections a person's naming, rejecting,
+merging, removing or Undo touched. Its answer is written to the catalog, which never
+lets it override a name or a rejection; a lost grouping thread is started again,
+three times at most.
 
 - **Groups of unnamed faces** are density clusters over each face's 16 nearest
   neighbours within reach. Two faces at most 0.5 apart are neighbours; a face with at
@@ -94,19 +102,20 @@ the catalog, which never lets it override a name or a rejection.
   ever given (`face_group_id` in `catalog_counters`).
 
 What grouping keeps grows with the faces, not with the square of the biggest
-person's. Measured with synthetic faces: 20,000 faces grouped from nothing in about
-2 s of distances (shared between threads) and 0.15 s of groups and suggestions; a
-batch of 32 more in 40 ms and 80 ms; 15,000 faces with one person of 5,000 keep
-232,064 neighbours, and naming 196 more of that person's faces takes 0.3 s. Grouping
-from nothing grows with the square of the faces: about 50 s for 100,000. The
-thresholds are first values, to be tuned on real libraries.
+person's. Measured on an M4 Pro with a synthetic catalog of 48,000 photos and 60,000
+faces of 3,000 people, one of them a fifth of all faces: grouped from nothing in 27 s
+on grouping's thread (it grows with the square of the faces); naming a group of 20
+faces takes 8 ms on the interface's thread and is grouped 0.25 s later, naming one of
+12,000 takes 0.65 s and 0.9 s; an idle frame costs 41 ns. The thresholds are first
+values, to be tuned on real libraries.
 
 ## The People view
 
 A Library view beside Grid, Loupe, Compare and Survey (its button in the toolbar
 under the photos; no key yet), as Lightroom Classic's People view is one, in place
-of the grid and with the panels as they are. Its keys are none of the grid's: the
-photos behind it are hidden.
+of the grid and with the panels as they are. No key acts on the photos it hides: the
+grid's keys (arrows, Select All, Delete), ratings, flags and labels, and Export, Sync,
+Auto Settings, Rotate and the Keyword Set keys do nothing there; Undo and Redo work.
 
 - **The overview**: People and its icon, **Search People** (named people whose name
   holds what is typed) and a **…** menu (sort named people by name or by number of
@@ -139,20 +148,25 @@ the People view's menu), at Fit: each with its person's name, a suggestion's nam
 with a question mark, or "Who is this?". Clicking the label names the face there; a
 confirmed face's name cleared makes it nobody's. A RAW the Loupe shows through
 Develop's pipeline places the boxes through its edit (crop and transform), as
-Develop's tools place theirs.
+Develop's tools place theirs. Faces are found in the embedded preview, while
+Develop's image space is the camera's default crop: where the two have different
+shapes (a camera whose preview isn't its default crop), the photo shows no boxes
+rather than misplaced ones. The repository has no RAW like that to measure with.
 
 ## Export
 
-Export's metadata has **Remove Person Info** (on by default, and in settings saved
-before there was a choice), as Lightroom's: the keywords people are named by are left
-out of the file. Faces themselves never go into an export, nor into XMP.
+Export's metadata has **Remove Person Info** (Lightroom's name for the option; on by
+default, and in settings saved before there was a choice, as RAWmakase's choice for
+privacy): the keywords people are named by are left out of the file. Faces themselves never go into an export, nor into XMP.
 
 ## In the catalog
 
 The tables and what Export as Catalog and Import from Another Catalog do with them
 are in [catalogs](catalogs.md#people). A name binds only to a person's keyword or a
 keyword under *People*, and unnaming takes a keyword back only from photos naming gave
-it to (`face_keywords`).
+it to (`face_keywords`, which a trigger forgets as soon as anything else takes the
+keyword off). An Undo after a photo was scanned again leaves that photo's keywords to
+the faces found again.
 
 ## Not yet
 
