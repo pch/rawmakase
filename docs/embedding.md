@@ -310,3 +310,7 @@ the surface is promised (the plan's stage 6).
   needs a crop applied, a HEIF image that isn't HEVC or needs a property
   RAWmakase doesn't apply, and a Super CCD photo too large to develop are
   `Unsupported`, where they were `Other`.
+- **Auto measures its own photo**: `Photo::auto_tone`,
+  `auto_white_balance` and `apply_preset` refuse an image that is not a
+  decode of the photo's file as `Invalid`, where they measured whatever
+  they were given.

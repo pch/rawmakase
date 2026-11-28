@@ -1,6 +1,7 @@
 //! A decoded image: a photo's pixels, ready to render.
 use crate::Recipe;
 use rawmakase_model::camera_data::CameraImage;
+use rawmakase_model::storage::Identity;
 use rayon::prelude::*;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -14,6 +15,8 @@ use std::sync::{Arc, OnceLock};
 pub struct Image {
     image: Arc<CameraImage>,
     source: Arc<Path>,
+    /// The file as the photo that decoded it opened it.
+    identity: Option<Identity>,
     highest: Arc<OnceLock<f32>>,
 }
 
@@ -39,11 +42,23 @@ pub struct DecodeStats {
 }
 
 impl Image {
-    pub(crate) fn new(image: Arc<CameraImage>, source: &Path) -> Self {
+    pub(crate) fn new(image: Arc<CameraImage>, source: &Path, identity: Option<Identity>) -> Self {
         Self {
             image,
             source: source.into(),
+            identity,
             highest: Arc::default(),
+        }
+    }
+
+    /// Whether this is a decode of the file at `path` as `identity` names
+    /// it: the same photo, as the catalog judges one only touched since,
+    /// whatever its path is spelled as; by its path when either identity
+    /// could not be read.
+    pub(crate) fn is_of(&self, path: &Path, identity: Option<&Identity>) -> bool {
+        match (&self.identity, identity) {
+            (Some(ours), Some(theirs)) => ours.same_photo(theirs),
+            _ => *self.source == *path,
         }
     }
 

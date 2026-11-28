@@ -606,9 +606,9 @@ History and what is to be saved: it is not a second implementation of what
 a change brings with it.
 
 Where handles must correspond, the library checks: a render refuses a
-recipe made for another camera's photo (`Invalid`), and Auto tone and Auto
-white balance are to refuse an image that is not that photo's decode
-(stage 3's foundation). An edit handle
+recipe made for another camera's photo (`Invalid`), and Auto tone, Auto
+white balance and a preset's Auto settings refuse an image that is not a
+decode of that photo's file (`Invalid`). An edit handle
 that owns its photo and recipe is not added unless an app needs one.
 
 ### One crate for what is downloaded on request

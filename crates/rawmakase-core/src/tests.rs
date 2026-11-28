@@ -601,6 +601,34 @@ fn auto_tone_measures_the_photo() {
     balanced.validate().unwrap();
 }
 
+/// Auto, and a preset's Auto settings, measure the photo they are asked of:
+/// another photo's decode is refused, and the same file opened again, by
+/// another spelling of its path, is the same photo.
+#[test]
+fn auto_refuses_another_photos_decode() {
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let recipe = photo.starting_recipe(&adobe()).unwrap();
+    let other = chart().with_file_name("canon-eos-r100-d65.dng");
+    let theirs = ctx.open(&other, Cancel::NEVER).unwrap();
+    let image = theirs.decode(Decode::Half, Cancel::NEVER).unwrap();
+    let e = photo.auto_tone(&recipe, &image, Cancel::NEVER).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Invalid, "{e:#}");
+    let e = (photo.auto_white_balance(&recipe, &image, Cancel::NEVER)).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Invalid, "{e:#}");
+    let (presets, _) = ctx.presets();
+    let e = (photo.apply_preset(&recipe, &presets[0], Some(&image))).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Invalid, "{e:#}");
+    let spelled = chart()
+        .parent()
+        .unwrap()
+        .join(".")
+        .join(chart().file_name().unwrap());
+    let again = ctx.open(spelled, Cancel::NEVER).unwrap();
+    let ours = again.decode(Decode::Half, Cancel::NEVER).unwrap();
+    photo.auto_tone(&recipe, &ours, Cancel::NEVER).unwrap();
+}
+
 #[cfg(feature = "export")]
 mod export {
     use super::*;

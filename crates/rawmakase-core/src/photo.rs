@@ -208,7 +208,7 @@ impl Photo {
                 image
             }
         };
-        Ok(Image::new(image, &self.path))
+        Ok(Image::new(image, &self.path, self.identity.clone()))
     }
 
     fn decode_raw(&self, decode: Decode, keep: bool, cancel: Cancel<'_>) -> Result<CameraImage> {
@@ -242,6 +242,23 @@ impl Photo {
         // A cache's copy is read without a check of its own.
         cancelled(cancel, "Decoding cancelled")?;
         Ok(image)
+    }
+
+    /// Refuses an image that is not a decode of this photo's file, as
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid): what is measured
+    /// on it would be another photo's.
+    pub(crate) fn decoded_here(&self, image: &Image) -> Result<()> {
+        if image.is_of(&self.path, self.identity.as_ref()) {
+            return Ok(());
+        }
+        Err(Error::of(
+            rawmakase_model::error::Invalid::new(format!(
+                "{} is not a decode of {}",
+                image.source().display(),
+                self.path.display()
+            ))
+            .into(),
+        ))
     }
 
     /// Refuses a file that is no longer the one opened: one replaced or
