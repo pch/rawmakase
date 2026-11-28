@@ -107,6 +107,7 @@ fn main() -> Result<()> {
         monitor: None,
         navigator: Some(360),
         thumbnail: None,
+        scope: None,
         samples: false,
         pixels: false,
         drawn: Vec::new(),

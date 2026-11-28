@@ -481,6 +481,7 @@ fn display(part: Part) -> gpu::Display {
         monitor: None,
         navigator: None,
         thumbnail: None,
+        scope: None,
         samples: false,
         pixels: true,
         drawn: Vec::new(),

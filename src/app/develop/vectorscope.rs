@@ -4,28 +4,38 @@
 //! choice, with its skin tone line, zoom, size and how a reference is drawn, is
 //! kept in the session.
 //!
-//! It is measured from the shown edit of the whole photo [`EDGE`] pixels long, as
-//! the HDR and Tone Curve histograms are, so neither the zoom nor the window
-//! renders it again: a 100% view still describes the whole photo, as the
-//! histogram does. An HDR edit's scope is of its SDR rendition.
+//! It is measured on the frames the preview renders, so it moves with a slider
+//! as the photo does: while the card shows, each render of the whole photo, its
+//! reduced drafts during a drag included, also reads back a copy [`EDGE`] pixels
+//! long ([`crate::app::worker::ScopeFrame`]), and at 100% the whole photo's
+//! comes with its histogram. So it describes the whole photo whatever the zoom,
+//! as the histogram does. It renders the edit itself only for a range mask in an
+//! HDR edit with SDR rendition sliders set ([`render`]). An HDR edit's scope is
+//! of its SDR rendition, which every render presents.
 //!
-//! It renders on a latest-only worker of its own, keyed by the photo, the edit and
-//! its AI Denoise source ([`Key`]). The worker keeps a CPU renderer and the photo
-//! reduced to twice [`EDGE`] between edits of one photo, so a slider drag reruns
-//! only the stages the slider changes, and nothing at full size. It renders only
-//! while the card shows: a frame without it cancels the render under way and has
-//! the worker let go of the photo ([`Vectorscopes::sweep`]). A result for anything
-//! but the latest request is dropped. While the next edit renders, the last scope
-//! of the same photo stays; another photo's never shows.
+//! The Reference View photo has no such frames: its scope renders on the
+//! worker, keyed by the photo, the edit and its AI Denoise source ([`Key`]). The
+//! worker keeps a CPU renderer and the photo reduced to twice [`EDGE`] between
+//! edits of one photo, so another edit reruns only the stages it changes.
+//!
+//! Each scope is measured on a latest-only worker of its own. It works only
+//! while the card shows: a frame without it cancels the work under way and has
+//! the worker let go of the photo ([`Vectorscopes::sweep`]). An earlier edit's
+//! scope of the same photo finishes and shows on the way, as the preview's
+//! renders do, so a slider dragged faster than the worker measures still moves
+//! the trace; a result older than the one shown is dropped. While the next edit
+//! is measured, the last scope of the same photo stays; another photo's never
+//! shows.
 //!
 //! While the Mask tool has a mask selected, the scope is of what that mask
 //! selects: each pixel counts by the mask's weight on it, as the mask's
 //! adjustments reach it, and its colors are the finished edit's, so the mask's
-//! own sliders move its cloud. The rest of the photo is measured too, for the
-//! dim backdrop the panel draws behind it. The menu's Selected Mask Only turns
-//! this off ([`VectorscopeView::mask_only`]).
+//! own sliders move its cloud. The weights are of the frame's own edit, so they
+//! always match its pixels. The rest of the photo is measured too, for the dim
+//! backdrop the panel draws behind it. The menu's Selected Mask Only turns this
+//! off ([`VectorscopeView::mask_only`]).
 use crate::app::develop::panels::vectorscope_panel::ReferenceLook;
-use crate::app::worker::Latest;
+use crate::app::worker::{Latest, ScopeFrame};
 use crate::camera_data::CameraImage;
 use crate::model::masks::MaskShape;
 use crate::model::recipe::Recipe;
@@ -35,7 +45,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 /// The long edge of the photo the scope is measured on, as the HDR histogram's
-/// ([`super::hdr_histogram::EDGE`]).
+/// ([`super::hdr_histogram::EDGE`]): enough pixels for a smooth trace over
+/// [`crate::rendered::VECTORSCOPE_CELLS`] cells, few enough to measure in a few
+/// milliseconds.
 pub(in crate::app) const EDGE: u32 = 512;
 
 /// The scope's side, in points, until the user drags it to another size.
@@ -108,18 +120,53 @@ impl VectorscopeView {
     }
 }
 
+/// The preview's latest frame of the whole photo for the scope, with the photo
+/// and the edit it was rendered from: what the edit's scope is measured on.
+#[derive(Clone)]
+pub(in crate::app) struct Frame {
+    image: Weak<CameraImage>,
+    recipe: Recipe,
+    pixels: ScopeFrame,
+}
+impl Frame {
+    /// The frame `pixels` of `image`, rendered with `recipe`.
+    pub(in crate::app) fn new(
+        image: &Arc<CameraImage>,
+        recipe: Recipe,
+        pixels: ScopeFrame,
+    ) -> Self {
+        Self {
+            image: Arc::downgrade(image),
+            recipe,
+            pixels,
+        }
+    }
+}
+
 /// What a scope was measured for: the decoded photo, by its allocation (held
 /// weakly, as [`super::curve_histogram::Key`] holds it), the edit as rendered,
-/// the AI Denoise source it blends in, and the mask whose selection it shows, if
-/// any, by its index in the edit's masks.
-#[derive(Clone, Debug)]
+/// the preview's frame of it, or without one the AI Denoise source a render
+/// blends in, and the mask whose selection it shows, if any, by its index in the
+/// edit's masks.
+#[derive(Clone)]
 pub(in crate::app) struct Key {
     image: Weak<CameraImage>,
     recipe: Recipe,
+    /// The frame measured, by its allocation; `None` renders `recipe`.
+    frame: Option<ScopeFrame>,
     ai: Option<crate::develop::AiSource>,
     mask: Option<usize>,
 }
+impl std::fmt::Debug for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Key")
+            .field("frame", &self.frame.as_ref().map(Arc::as_ptr))
+            .field("mask", &self.mask)
+            .finish_non_exhaustive()
+    }
+}
 impl Key {
+    /// The scope of `image` with `recipe`, rendered on the worker.
     pub(in crate::app) fn new(
         image: &Arc<CameraImage>,
         recipe: &Recipe,
@@ -128,7 +175,18 @@ impl Key {
         Self {
             image: Arc::downgrade(image),
             recipe: recipe.as_rendered().into_owned(),
+            frame: None,
             ai: ai.cloned(),
+            mask: None,
+        }
+    }
+    /// The scope of the preview's `frame`.
+    pub(in crate::app) fn of_frame(frame: &Frame) -> Self {
+        Self {
+            image: frame.image.clone(),
+            recipe: frame.recipe.clone(),
+            frame: Some(frame.pixels.clone()),
+            ai: None,
             mask: None,
         }
     }
@@ -146,7 +204,13 @@ impl Key {
 }
 impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
+        let same_frame = match (&self.frame, &other.frame) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
         self.same_photo(other)
+            && same_frame
             && self.recipe == other.recipe
             && self.ai == other.ai
             && self.mask == other.mask
@@ -225,20 +289,25 @@ struct Kept {
 type Render = fn(&Job, &mut Option<Kept>) -> anyhow::Result<Scopes>;
 
 /// One photo's scopes, measured on a worker, and what was last drawn from one:
-/// `T`, a texture of the edit's trace, or the reference's contour lines.
-pub(in crate::app) struct Vectorscopes<T = egui::TextureHandle> {
+/// `T`, the edit's trace light, or the reference's contour lines.
+pub(in crate::app) struct Vectorscopes<T = Arc<[f32]>> {
     worker: Latest<Message>,
     done: Arc<Mutex<Option<Outcome>>>,
     requested: Option<Key>,
     attempt: u64,
+    /// The latest attempt taken from the worker, measured or failed: an earlier
+    /// one arriving after it is dropped.
+    taken: u64,
+    /// Cancels the work for the requested photo: every request of one photo
+    /// shares it, so an earlier edit's finishes, and another photo cancels it.
     cancel: Option<Arc<AtomicBool>>,
     measured: Option<Measured>,
     /// The worker may keep a photo: a measurement was asked for since it last let go.
     holding: bool,
     /// Whether the frame being drawn asked for a scope ([`Self::sweep`]).
     asked: bool,
-    /// The trace drawn last: its attempt, zoom and what was made of it.
-    trace: Option<(u64, bool, T)>,
+    /// What was made of the scope drawn last, with its attempt.
+    trace: Option<(u64, T)>,
 }
 
 impl<T: Clone> Vectorscopes<T> {
@@ -279,6 +348,7 @@ impl<T: Clone> Vectorscopes<T> {
             done,
             requested: None,
             attempt: 0,
+            taken: 0,
             cancel: None,
             measured: None,
             holding: false,
@@ -294,19 +364,24 @@ impl<T: Clone> Vectorscopes<T> {
         }
         self.worker.stop()
     }
-    /// Asks for the scope of `key`, unless it was asked for already; a render of
-    /// the earlier request is cancelled.
+    /// Asks for the scope of `key`, unless it was asked for already. Work for
+    /// another photo is cancelled; an earlier edit's of the same photo finishes
+    /// and shows on the way, as the preview's renders do, or a slider dragged
+    /// faster than the worker measures would show nothing until it stops.
     fn request(&mut self, key: Key, image: Arc<CameraImage>) {
         if self.requested.as_ref() == Some(&key) {
             return;
         }
-        if let Some(old) = self.cancel.take() {
+        let same_photo = self.requested.as_ref().is_some_and(|r| r.same_photo(&key));
+        if !same_photo && let Some(old) = self.cancel.take() {
             old.store(true, Ordering::Relaxed);
         }
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = self
+            .cancel
+            .get_or_insert_with(|| Arc::new(AtomicBool::new(false)))
+            .clone();
         self.requested = Some(key.clone());
         self.attempt += 1;
-        self.cancel = Some(cancel.clone());
         self.holding = true;
         self.worker.submit(Message::Measure(Box::new(Job {
             key,
@@ -315,8 +390,11 @@ impl<T: Clone> Vectorscopes<T> {
             cancel,
         })));
     }
-    /// Takes the worker's result, if it is the latest request's. A failure keeps
-    /// nothing of it: the card shows an empty scope until the next edit.
+    /// Takes the worker's result, unless one taken already is later: the latest
+    /// request's, or an earlier edit's on the way to it ([`Self::request`]).
+    /// [`Self::shown`] drops one of another photo. The latest request's failure
+    /// keeps nothing: the card shows an empty scope until the next edit. An
+    /// earlier one's leaves the scope shown, as the latest is still to come.
     fn collect(&mut self) {
         let Some((attempt, result)) = self
             .done
@@ -326,15 +404,17 @@ impl<T: Clone> Vectorscopes<T> {
         else {
             return;
         };
-        if attempt != self.attempt || self.requested.is_none() {
+        if attempt <= self.taken || self.requested.is_none() {
             return;
         }
+        self.taken = attempt;
         match result {
             Ok(measured) => self.measured = Some(measured),
-            Err(e) => {
+            Err(e) if attempt == self.attempt => {
                 log::warn!("The vectorscope failed: {e}");
                 self.measured = None;
             }
+            Err(_) => {}
         }
     }
     /// Asks for `key`'s scope and returns what shows meanwhile: `key`'s own, or
@@ -363,11 +443,10 @@ impl<T: Clone> Vectorscopes<T> {
         self.measured.as_ref()
     }
     /// What `make` makes of [`Self::shown`]'s scope, made again only for
-    /// another measurement or zoom.
+    /// another measurement.
     pub(in crate::app) fn trace(
         &mut self,
         due: Option<(Key, Arc<CameraImage>)>,
-        zoomed: bool,
         make: impl FnOnce(&Vectorscope) -> T,
     ) -> Option<T> {
         if self.shown(due).is_none() {
@@ -376,11 +455,10 @@ impl<T: Clone> Vectorscopes<T> {
         }
         let measured = self.measured.as_ref()?;
         let attempt = measured.attempt;
-        if !(self.trace.as_ref()).is_some_and(|(a, z, _)| *a == attempt && *z == zoomed) {
-            let texture = make(measured.scope());
-            self.trace = Some((attempt, zoomed, texture));
+        if !(self.trace.as_ref()).is_some_and(|(a, _)| *a == attempt) {
+            self.trace = Some((attempt, make(measured.scope())));
         }
-        self.trace.as_ref().map(|(.., t)| t.clone())
+        self.trace.as_ref().map(|(_, t)| t.clone())
     }
     /// The share of the shown scope's weight that clips in each hue sector
     /// ([`Vectorscope::clipped`]), once one is measured: of the photo's pixels,
@@ -428,11 +506,81 @@ fn publish(done: &Mutex<Option<Outcome>>, job: &Job, result: Result<Measured, St
     }
 }
 
-/// The scopes of the photo and edit `job` names, rendered from the reduced photo
-/// `kept` holds, which is made again for another photo or AI Denoise source.
+/// The scopes `job` asks for: of the preview's frame it names, or of its photo
+/// and edit rendered from the reduced photo `kept` holds. The worker renders
+/// only for a key without a frame (the reference photo), or when a range mask
+/// must select from an HDR edit's rendition without its SDR sliders, which no
+/// frame shows unless the mask's overlay does.
 fn render(job: &Job, kept: &mut Option<Kept>) -> anyhow::Result<Scopes> {
     let cancel = rawmakase_cancel::Cancel::new(&job.cancel);
     anyhow::ensure!(!cancel.is_cancelled(), "Render superseded");
+    let recipe = &job.key.recipe;
+    // Range components select from the rendition without the SDR rendition's
+    // sliders, as the mask overlay reads them (`Editor::schedule_render`): an HDR
+    // edit with those sliders set is rendered again without them to weigh.
+    let ranges = job
+        .key
+        .mask
+        .and_then(|i| recipe.masks.get(i))
+        .is_some_and(|m| {
+            m.components.iter().any(|c| {
+                matches!(
+                    c.shape,
+                    MaskShape::ColorRange { .. } | MaskShape::LuminanceRange { .. }
+                )
+            })
+        });
+    let unfinished_weighs = ranges && recipe.hdr.sdr != Default::default();
+    let rendered;
+    let out = match job.key.frame.as_deref().filter(|_| !unfinished_weighs) {
+        Some(frame) => frame,
+        None => {
+            let kept = keep(job, kept);
+            rendered = kept
+                .renderer
+                .render(&kept.reduced, recipe, EDGE, None, cancel)?;
+            &rendered
+        }
+    };
+    let Some(index) = job.key.mask else {
+        return Ok(Scopes {
+            shown: out.vectorscope(),
+            rest: None,
+        });
+    };
+    let unfinished = unfinished_weighs
+        .then(|| {
+            let mut plain = recipe.clone();
+            plain.hdr.sdr = Default::default();
+            let kept = keep(job, kept);
+            kept.renderer
+                .render(&kept.reduced, &plain, EDGE, None, cancel)
+        })
+        .transpose()?;
+    anyhow::ensure!(!cancel.is_cancelled(), "Render superseded");
+    let weights = crate::develop::masks::overlay_weights(
+        &job.image,
+        recipe,
+        index,
+        unfinished.as_ref().unwrap_or(out),
+        None,
+    );
+    // A mask with nothing in it yet selects nothing, and leaves the photo whole.
+    Ok(match weights {
+        Some(w) => Scopes {
+            shown: Vectorscope::weighted(&out.pixels, w.iter().copied()),
+            rest: Some(Vectorscope::weighted(&out.pixels, w.iter().map(|w| 1. - w))),
+        },
+        None => Scopes {
+            shown: Vectorscope::of(&[]),
+            rest: Some(out.vectorscope()),
+        },
+    })
+}
+
+/// What the worker keeps to render `job`'s photo: made again for another photo
+/// or AI Denoise source, the old one let go of first.
+fn keep<'k>(job: &Job, kept: &'k mut Option<Kept>) -> &'k mut Kept {
     let ai = job.key.ai.as_ref().filter(|a| a.fits(&job.image));
     let current = kept.as_ref().is_some_and(|k| {
         std::ptr::eq(k.photo.as_ptr(), Arc::as_ptr(&job.image)) && k.ai.as_ref() == ai
@@ -450,70 +598,52 @@ fn render(job: &Job, kept: &mut Option<Kept>) -> anyhow::Result<Scopes> {
             renderer,
         });
     }
-    let kept = kept.as_mut().expect("kept above");
-    let recipe = &job.key.recipe;
-    let out = kept
-        .renderer
-        .render(&kept.reduced, recipe, EDGE, None, cancel)?;
-    let Some(index) = job.key.mask else {
-        return Ok(Scopes {
-            shown: out.vectorscope(),
-            rest: None,
-        });
-    };
-    // Range components select from the rendition without the SDR rendition's
-    // sliders, as the mask overlay reads them (`Editor::schedule_render`): an HDR
-    // edit with those sliders set is rendered again without them to weigh.
-    let ranges = recipe.masks.get(index).is_some_and(|m| {
-        m.components.iter().any(|c| {
-            matches!(
-                c.shape,
-                MaskShape::ColorRange { .. } | MaskShape::LuminanceRange { .. }
-            )
-        })
-    });
-    let unfinished = (ranges && recipe.hdr.sdr != Default::default())
-        .then(|| {
-            let mut plain = recipe.clone();
-            plain.hdr.sdr = Default::default();
-            kept.renderer
-                .render(&kept.reduced, &plain, EDGE, None, cancel)
-        })
-        .transpose()?;
-    anyhow::ensure!(!cancel.is_cancelled(), "Render superseded");
-    let weights = crate::develop::masks::overlay_weights(
-        &job.image,
-        recipe,
-        index,
-        unfinished.as_ref().unwrap_or(&out),
-        None,
-    );
-    // A mask with nothing in it yet selects nothing, and leaves the photo whole.
-    Ok(match weights {
-        Some(w) => Scopes {
-            shown: Vectorscope::weighted(&out.pixels, w.iter().copied()),
-            rest: Some(Vectorscope::weighted(&out.pixels, w.iter().map(|w| 1. - w))),
-        },
-        None => Scopes {
-            shown: Vectorscope::of(&[]),
-            rest: Some(out.vectorscope()),
-        },
-    })
+    kept.as_mut().expect("kept above")
 }
 
 impl crate::app::Editor {
-    /// The vectorscope due for the edit shown: its key and the decoded photo, or
-    /// `None` while the photo opens. While the Mask tool has a mask selected, and
-    /// Selected Mask Only is on, it is of what that mask selects ([`Self::scope_mask`]).
+    /// The vectorscope due for the edit shown: of the preview's latest frame of the
+    /// whole photo, with the decoded photo, or `None` before the photo opens is
+    /// rendered with the scope shown. While the Mask tool has a mask selected, and
+    /// Selected Mask Only is on, it is of what that mask selects
+    /// ([`Self::scope_mask`]), if the frame's edit has it.
     pub(in crate::app) fn vectorscope_due(&self) -> Option<(Key, Arc<CameraImage>)> {
         let image = self.document.full()?;
-        let recipe = self.effective_recipe();
-        let ai = self.shown_ai_source(image, &recipe.ai_denoise);
-        let mask = self.scope_mask().filter(|i| *i < recipe.masks.len());
-        Some((
-            Key::new(image, &recipe, ai.as_ref()).of_mask(mask),
-            image.clone(),
-        ))
+        let frame = self.preview.scope.as_ref()?;
+        if !std::ptr::eq(frame.image.as_ptr(), Arc::as_ptr(image)) {
+            return None;
+        }
+        let mask = self.scope_mask().filter(|i| *i < frame.recipe.masks.len());
+        Some((Key::of_frame(frame).of_mask(mask), image.clone()))
+    }
+    /// Keeps `scope`, a frame of the open photo's whole render with `recipe`, for
+    /// the vectorscope. A whole render without one, asked for while the scope was
+    /// hidden, leaves none, so a scope shown again never measures an earlier edit.
+    pub(in crate::app) fn keep_scope_frame(
+        &mut self,
+        recipe: Option<&Recipe>,
+        scope: Option<ScopeFrame>,
+    ) {
+        self.preview.scope = match (self.document.full(), recipe, scope) {
+            (Some(image), Some(recipe), Some(pixels)) => {
+                Some(Frame::new(image, recipe.clone(), pixels))
+            }
+            _ => None,
+        };
+    }
+    /// Shows `out`, a whole-photo render of the open photo with `recipe`, in the
+    /// histogram and the vectorscope, as a render's frame would: for tests and
+    /// shots, which have no renderer.
+    #[cfg(test)]
+    pub(in crate::app) fn show_rendered(
+        &mut self,
+        out: &crate::rendered::Rendered,
+        recipe: Recipe,
+    ) {
+        let image = self.document.full().expect("a decoded photo").clone();
+        self.preview.histogram = out.histogram();
+        let pixels = Arc::new(crate::develop::quality::reduced(out, EDGE));
+        self.preview.scope = Some(Frame::new(&image, recipe, pixels));
     }
     /// The mask whose selection the scope shows: the Mask tool's selected one,
     /// unless Selected Mask Only is off. Not the one under the pointer, which
@@ -541,9 +671,13 @@ impl crate::app::Editor {
         let side = self.reference_side()?;
         Some((Key::new(&side.image, &side.recipe, None), side.image))
     }
-    /// Shows or hides the vectorscope under the histogram.
+    /// Shows or hides the vectorscope under the histogram. Shown, the photo renders
+    /// again, as its frames carry the scope's copy only while it shows.
     pub(in crate::app) fn toggle_vectorscope(&mut self) {
         self.view.vectorscope.shown = !self.view.vectorscope.shown;
+        if self.view.vectorscope.shown {
+            self.schedule();
+        }
     }
 }
 
@@ -727,6 +861,72 @@ mod tests {
         assert_eq!(nothing.rest.unwrap().weight(), all);
     }
 
+    /// The edit's scope is of the preview's frame as it is, weighed by a mask of
+    /// the frame's own edit, and measuring it renders nothing: the worker keeps
+    /// no renderer or reduced photo for it.
+    #[test]
+    fn a_frames_scope_is_measured_without_rendering() {
+        let image = red_and_blue();
+        let recipe = left_half_masked();
+        let out = crate::develop::render(
+            &image,
+            &recipe.checked().unwrap(),
+            EDGE,
+            rawmakase_cancel::Cancel::NEVER,
+        )
+        .unwrap();
+        let frame = Frame::new(&image, recipe.clone(), Arc::new(out.clone()));
+        let job = |mask| Job {
+            key: Key::of_frame(&frame).of_mask(mask),
+            attempt: 1,
+            image: image.clone(),
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        let mut kept = None;
+        let whole = render(&job(None), &mut kept).unwrap();
+        assert!(whole.shown == out.vectorscope() && whole.rest.is_none());
+        let masked = render(&job(Some(0)), &mut kept).unwrap();
+        let weights =
+            crate::develop::masks::overlay_weights(&image, &recipe, 0, &out, None).unwrap();
+        assert!(masked.shown == Vectorscope::weighted(&out.pixels, weights.iter().copied()));
+        assert!(kept.is_none(), "nothing rendered");
+        // Another frame is another key, though of the same edit.
+        let again = Frame::new(&image, recipe, Arc::new(out));
+        assert!(Key::of_frame(&frame) != Key::of_frame(&again));
+        assert!(Key::of_frame(&frame) == Key::of_frame(&frame.clone()));
+    }
+
+    /// The edit's scope is due once a render of the open photo brings a frame,
+    /// and is of that frame; another photo's frame is not due for it.
+    #[test]
+    fn the_scope_is_due_for_the_frame_shown() {
+        let ctx = egui::Context::default();
+        let (mut e, image) =
+            crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+        assert!(e.vectorscope_due().is_none(), "no frame yet");
+        let pixels: ScopeFrame = Arc::new(crate::rendered::Rendered {
+            width: 1,
+            height: 1,
+            pixels: vec![[0.5; 3]],
+        });
+        let recipe = Recipe {
+            exposure: 0.3,
+            ..Default::default()
+        };
+        e.keep_scope_frame(Some(&recipe), Some(pixels.clone()));
+        let (key, shown) = e.vectorscope_due().expect("the frame's scope");
+        assert!(Arc::ptr_eq(&shown, &image));
+        assert!(Arc::ptr_eq(key.frame.as_ref().unwrap(), &pixels));
+        assert_eq!(key.recipe, recipe);
+        // A whole render without one, as while the scope was hidden: none.
+        e.keep_scope_frame(Some(&recipe), None);
+        assert!(e.vectorscope_due().is_none());
+        // A frame kept for a photo since replaced is not due for the next.
+        e.keep_scope_frame(Some(&recipe), Some(pixels));
+        e.document.set_image(photo(&ctx));
+        assert!(e.vectorscope_due().is_none());
+    }
+
     /// The scope follows the Mask tool's selected mask: not another tool's, not
     /// with Selected Mask Only off or Before shown alone, and not one that no
     /// longer exists; the key
@@ -738,6 +938,12 @@ mod tests {
         let (mut e, _) =
             crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
         e.document.edit.setup_mut().masks = left_half_masked().masks;
+        let rendered = crate::rendered::Rendered {
+            width: 1,
+            height: 1,
+            pixels: vec![[0.5; 3]],
+        };
+        e.show_rendered(&rendered, left_half_masked());
         let due_mask = |e: &crate::app::Editor| e.vectorscope_due().unwrap().0.mask;
         assert_eq!(due_mask(&e), None, "no mask selected");
         e.view.set_tool(Tool::Mask);
@@ -749,6 +955,10 @@ mod tests {
         e.view.vectorscope.mask_only = true;
         e.view.masking.selected = Some(3);
         assert_eq!(due_mask(&e), None, "no such mask");
+        // One the edit has but the frame, rendered before it, doesn't yet.
+        e.document.edit.setup_mut().masks.push(Default::default());
+        e.view.masking.selected = Some(1);
+        assert_eq!(due_mask(&e), None, "not in the frame's edit");
         e.view.masking.selected = Some(0);
         e.view.compare = crate::app::develop::before_after::Compare::BeforeOnly;
         assert_eq!(due_mask(&e), None, "Before, alone, has masks of its own");
@@ -783,44 +993,106 @@ mod tests {
         assert!(e.reference_scope_due().is_none());
     }
 
-    /// A request renders once per key; a result of an earlier request is dropped,
-    /// the earlier edit's scope of the same photo stays while the next renders,
-    /// and another photo never shows this one's.
+    /// A request is measured once per key. While a slider drags, an earlier edit's
+    /// scope of the same photo is not cancelled: it finishes and shows on the way,
+    /// so the trace moves before the slider stops. One older than the scope shown
+    /// is dropped, another photo cancels the work for this one, and another
+    /// photo's scope never shows.
     #[test]
-    fn a_stale_or_other_photos_scope_never_shows() {
+    fn an_earlier_edits_scope_shows_on_the_way_and_no_other_photos() {
         let ctx = egui::Context::default();
         let image = photo(&ctx);
         let mut v: Vectorscopes = Vectorscopes::new(ctx.clone());
         let _ = v.worker.stop();
-        let a = Key::new(&image, &Recipe::default(), None);
-        let brighter = Recipe {
-            exposure: 1.,
-            ..Default::default()
+        let edit = |exposure| {
+            let r = Recipe {
+                exposure,
+                ..Default::default()
+            };
+            Key::new(&image, &r, None)
         };
-        let b = Key::new(&image, &brighter, None);
+        let (a, b, c) = (edit(0.), edit(0.5), edit(1.));
         v.shown(Some((a.clone(), image.clone())));
         let first = v.cancel.clone().unwrap();
         // Asked again for the same key: no new attempt.
         v.shown(Some((a.clone(), image.clone())));
         assert_eq!(v.attempt, 1);
         v.shown(Some((b.clone(), image.clone())));
-        assert!(
-            first.load(Ordering::Relaxed),
-            "the earlier render is cancelled"
-        );
-        // A's late result is not B's.
+        v.shown(Some((c.clone(), image.clone())));
+        assert!(!first.load(Ordering::Relaxed), "A still finishes");
+        // A's result shows while C, the latest, is measured.
         *v.done.lock().unwrap() = Some((1, Ok(measured(&a, 1))));
-        assert!(v.shown(Some((b.clone(), image.clone()))).is_none());
+        assert_eq!(
+            v.shown(Some((c.clone(), image.clone()))).unwrap().attempt,
+            1
+        );
+        *v.done.lock().unwrap() = Some((3, Ok(measured(&c, 3))));
+        assert_eq!(
+            v.shown(Some((c.clone(), image.clone()))).unwrap().attempt,
+            3
+        );
+        // B's, older than C's shown, arriving late: dropped.
         *v.done.lock().unwrap() = Some((2, Ok(measured(&b, 2))));
-        assert_eq!(v.shown(Some((b, image.clone()))).unwrap().attempt, 2);
-        // Back to A: B's stays meanwhile.
-        assert_eq!(v.shown(Some((a, image))).unwrap().attempt, 2);
-        // A replaced photo is another photo.
+        assert_eq!(v.shown(Some((c, image.clone()))).unwrap().attempt, 3);
+        // An earlier edit's failure leaves the scope shown; the latest's doesn't.
+        v.shown(Some((a.clone(), image.clone())));
+        v.shown(Some((b.clone(), image.clone())));
+        *v.done.lock().unwrap() = Some((4, Err("failed".into())));
+        assert_eq!(
+            v.shown(Some((b.clone(), image.clone()))).unwrap().attempt,
+            3
+        );
+        *v.done.lock().unwrap() = Some((5, Err("failed".into())));
+        assert!(v.shown(Some((b, image.clone()))).is_none());
+        // A replaced photo is another photo: its request cancels this one's work,
+        // and this one's scope, finished before the cancel, never shows for it.
         let replaced = photo(&ctx);
         let other = Key::new(&replaced, &Recipe::default(), None);
+        v.shown(Some((other.clone(), replaced.clone())));
+        assert!(
+            first.load(Ordering::Relaxed),
+            "the other photo's work cancelled"
+        );
+        *v.done.lock().unwrap() = Some((5, Ok(measured(&a, 5))));
+        assert!(v.shown(Some((other.clone(), replaced.clone()))).is_none());
+        *v.done.lock().unwrap() = Some((6, Ok(measured(&a, 6))));
         assert!(v.shown(Some((other, replaced))).is_none());
         // No photo: nothing shows.
         assert!(v.shown(None).is_none());
+    }
+
+    /// The worker finishes an earlier edit's scope though later edits are asked
+    /// for while it runs, as during a slider drag, and shows it: with a render
+    /// that takes longer than the edits come, a scope still arrives before they
+    /// stop.
+    #[test]
+    fn a_drag_faster_than_the_worker_still_moves_the_scope() {
+        fn slow(job: &Job, _: &mut Option<Kept>) -> anyhow::Result<Scopes> {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            anyhow::ensure!(!job.cancel.load(Ordering::Relaxed), "Render superseded");
+            Ok(Scopes {
+                shown: Vectorscope::of(&[[1., 0., 0.]]),
+                rest: None,
+            })
+        }
+        let ctx = egui::Context::default();
+        let image = photo(&ctx);
+        let mut v: Vectorscopes = Vectorscopes::with_render(ctx, slow);
+        let start = std::time::Instant::now();
+        let mut edit = 0;
+        // A new edit every 5 ms, eight times faster than the worker measures.
+        while v.measured.is_none() {
+            assert!(start.elapsed().as_secs() < 5, "no scope during the drag");
+            edit += 1;
+            let r = Recipe {
+                exposure: edit as f32 * 1e-3,
+                ..Default::default()
+            };
+            v.shown(Some((Key::new(&image, &r, None), image.clone())));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(v.measured.as_ref().unwrap().attempt < v.attempt, "mid-drag");
+        let _ = v.stop();
     }
 
     /// A frame without the card cancels the render, has the worker let go of the

@@ -1111,6 +1111,7 @@ fn a_draft_region_stays_in_place_when_the_full_size_image_arrives() -> anyhow::R
         histogram: Box::new(crate::rendered::Histogram::EMPTY),
         thumbnail: None,
         samples: None,
+        scope: None,
         stage: crate::app::worker::RenderStage::Fit,
         status: "draft".into(),
     })

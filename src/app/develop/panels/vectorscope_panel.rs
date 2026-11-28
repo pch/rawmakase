@@ -102,12 +102,16 @@ fn trace_light(scope: &Vectorscope) -> Vec<f32> {
 }
 
 /// The trace of `scope` as an image the size of its grid, or of its middle half
-/// `zoomed`: each cell's [`trace_light`] in a light gray. Premultiplied, so it
-/// adds light over the well behind it.
+/// `zoomed`: each cell's [`trace_light`] in a light gray ([`gray_image`]).
 pub(in crate::app) fn trace_image(scope: &Vectorscope, zoomed: bool) -> egui::ColorImage {
+    gray_image(&trace_light(scope), zoomed)
+}
+/// The trace light `light` as an image the size of the grid, or of its middle
+/// half `zoomed`, in a light gray. Premultiplied, so it adds light over the well
+/// behind it.
+fn gray_image(light: &[f32], zoomed: bool) -> egui::ColorImage {
     let n = VECTORSCOPE_CELLS;
     let (from, size) = if zoomed { (n / 4, n / 2) } else { (0, n) };
-    let light = trace_light(scope);
     let mut pixels = Vec::with_capacity(size * size);
     for row in from..from + size {
         for col in from..from + size {
@@ -272,20 +276,65 @@ fn backdrop_texture(
     measured: &crate::app::develop::vectorscope::Measured,
     zoomed: bool,
 ) -> Option<egui::TextureHandle> {
-    type Backdrop = (u64, bool, egui::TextureHandle);
     let rest = measured.rest()?;
-    let id = egui::Id::new("vectorscope-backdrop");
-    let attempt = measured.attempt();
-    if let Some((.., texture)) = ctx
-        .data(|d| d.get_temp::<Backdrop>(id))
-        .filter(|(a, z, _)| *a == attempt && *z == zoomed)
-    {
-        return Some(texture);
+    let made = (measured.attempt(), zoomed);
+    Some(cached_texture(ctx, "vectorscope-backdrop", made, || {
+        trace_image(rest, zoomed)
+    }))
+}
+
+/// The trace drawn: the edit's trace light `live`, of measurement `attempt`, in
+/// color blended with the reference's light, if one shows ([`color_image`]), or
+/// in gray with the reference drawn as an outline ([`gray_image`]).
+fn trace_texture(
+    ctx: &egui::Context,
+    attempt: u64,
+    live: &[f32],
+    reference: Option<&std::sync::Arc<[f32]>>,
+    look: ReferenceLook,
+    zoomed: bool,
+) -> egui::TextureHandle {
+    let reference = reference.filter(|_| look == ReferenceLook::Color);
+    // The reference's light by its allocation, made once per measurement of it.
+    let made = (
+        attempt,
+        reference.map(|r| r.as_ptr() as usize),
+        look,
+        zoomed,
+    );
+    cached_texture(ctx, "vectorscope", made, || match look {
+        ReferenceLook::Color => color_image(live, reference.map(|r| &r[..]), zoomed),
+        ReferenceLook::Outline => gray_image(live, zoomed),
+    })
+}
+
+/// The texture `name` holds of what `made` names, `make` making it again into the
+/// same texture once `made` changes: a slider drag replaces the trace each frame,
+/// and a texture allocated anew each time would be freed only later.
+fn cached_texture<K>(
+    ctx: &egui::Context,
+    name: &str,
+    made: K,
+    make: impl FnOnce() -> egui::ColorImage,
+) -> egui::TextureHandle
+where
+    K: PartialEq + Clone + Send + Sync + 'static,
+{
+    let id = egui::Id::new(name);
+    let kept = ctx.data(|d| d.get_temp::<(K, egui::TextureHandle)>(id));
+    if let Some((_, texture)) = kept.as_ref().filter(|(k, _)| *k == made) {
+        return texture.clone();
     }
-    let image = trace_image(rest, zoomed);
-    let texture = ctx.load_texture("vectorscope-backdrop", image, egui::TextureOptions::LINEAR);
-    ctx.data_mut(|d| d.insert_temp(id, (attempt, zoomed, texture.clone())));
-    Some(texture)
+    let options = egui::TextureOptions::LINEAR;
+    let texture = match kept {
+        Some((_, mut texture)) => {
+            texture.set(make(), options);
+            texture
+        }
+        None => ctx.load_texture(name, make(), options),
+    };
+    ctx.data_mut(|d| d.insert_temp(id, (made, texture.clone())));
+    texture
 }
 
 /// The pure hue in the direction `angle` (radians counterclockwise from +Cb), as
@@ -370,77 +419,37 @@ impl Editor {
 
         let due = self.vectorscope_due();
         let ctx = ui.ctx().clone();
-        let trace = self.vectorscope.trace(due.clone(), view.zoomed, |scope| {
-            let image = trace_image(scope, view.zoomed);
-            ctx.load_texture("vectorscope", image, egui::TextureOptions::LINEAR)
+        // The edit's trace light, made once per measurement.
+        let light = self.vectorscope.trace(due.clone(), |scope| {
+            std::sync::Arc::<[f32]>::from(trace_light(scope))
         });
         let reference = self.reference_scope_due();
-        let lines = self
-            .reference_scope
-            .trace(reference, false, reference_lines);
-        let clipped = trace
+        let lines = self.reference_scope.trace(reference, reference_lines);
+        let clipped = light
             .is_some()
             .then(|| self.vectorscope.clipped())
             .flatten();
-        // With a mask: which one, whether it selects anything, and the rest of
-        // the photo to draw behind it.
-        let isolated = trace
-            .as_ref()
-            .and(self.vectorscope.shown(due.clone()))
-            .and_then(|m| {
-                let mask = m.mask()?;
-                let backdrop = backdrop_texture(&ctx, m, view.zoomed);
-                Some((mask, m.scope().weight() >= 1., backdrop))
-            });
+        // The trace, and with a mask: which one, whether it selects anything, and
+        // the rest of the photo to draw behind it.
+        let measured = light.as_ref().and(self.vectorscope.shown(due));
+        let trace = measured.zip(light.as_ref()).map(|(m, light)| {
+            let reference = lines.as_ref().map(|l| &l.light);
+            let (look, zoomed) = (view.reference_look, view.zoomed);
+            trace_texture(&ctx, m.attempt(), light, reference, look, zoomed)
+        });
+        let isolated = measured.and_then(|m| {
+            let mask = m.mask()?;
+            let backdrop = backdrop_texture(&ctx, m, view.zoomed);
+            Some((mask, m.scope().weight() >= 1., backdrop))
+        });
         // Each image spans Cb ±0.5, or its middle half zoomed: the same size.
         let shown = Rect::from_center_size(centre, Vec2::splat(plot.width() * INSET));
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
-        // In color, the edit's trace in azure, blended with a reference's, in
-        // place of the gray one: made again only for another measurement of
-        // either, or zoom.
-        let colored = match (view.reference_look, &trace) {
-            (ReferenceLook::Color, Some(_)) => self.vectorscope.shown(due).map(|live| {
-                type Colored = (
-                    u64,
-                    Option<std::sync::Arc<[f32]>>,
-                    bool,
-                    egui::TextureHandle,
-                );
-                let id = egui::Id::new("vectorscope-color");
-                let attempt = live.attempt();
-                let reference = lines.as_ref().map(|l| l.light.clone());
-                let same = |l: &Option<std::sync::Arc<[f32]>>| match (l, &reference) {
-                    (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
-                    (None, None) => true,
-                    _ => false,
-                };
-                let cached = ctx
-                    .data(|d| d.get_temp::<Colored>(id))
-                    .filter(|(a, l, z, _)| *a == attempt && same(l) && *z == view.zoomed);
-                cached.map_or_else(
-                    || {
-                        let light = trace_light(live.scope());
-                        let image = color_image(&light, reference.as_deref(), view.zoomed);
-                        let texture = ctx.load_texture(
-                            "vectorscope-color",
-                            image,
-                            egui::TextureOptions::LINEAR,
-                        );
-                        ctx.data_mut(|d| {
-                            d.insert_temp(id, (attempt, reference, view.zoomed, texture.clone()));
-                        });
-                        texture
-                    },
-                    |(.., texture)| texture,
-                )
-            }),
-            _ => None,
-        };
         if let Some((.., Some(backdrop))) = &isolated {
             let tint = Color32::WHITE.gamma_multiply(BACKDROP_LIGHT);
             painter.image(backdrop.id(), shown, uv, tint);
         }
-        if let Some(texture) = colored.as_ref().or(trace.as_ref()) {
+        if let Some(texture) = &trace {
             painter.image(texture.id(), shown, uv, Color32::WHITE);
         }
         if let Some((_, false, _)) = isolated {
@@ -1194,10 +1203,12 @@ mod tests {
                         rawmakase_cancel::Cancel::NEVER,
                     )
                     .unwrap();
-                    e.preview.histogram = out.histogram();
                     if name.starts_with("vectorscope-mask") {
                         select_skin_mask(e, name);
                     }
+                    // As the render's frame, of the edit with its mask.
+                    let rendered = e.effective_recipe();
+                    e.show_rendered(&out, rendered);
                     if name.contains("reference") {
                         // A reference with another white balance and more vibrance: its
                         // trace sits apart from the edit's.
@@ -1277,8 +1288,19 @@ mod tests {
         e.view.masking.selected = Some(0);
     }
 
-    /// Waits at most twenty seconds for `e`'s scope of the edit shown.
+    /// Renders the edit shown, as the preview would with the scope shown, and
+    /// waits at most twenty seconds for `e`'s scope of it.
     fn measured(e: &mut Editor) {
+        let recipe = e.effective_recipe();
+        let image = e.document.full().unwrap().clone();
+        let out = crate::develop::render(
+            &image,
+            &recipe.checked().unwrap(),
+            crate::app::develop::vectorscope::EDGE,
+            rawmakase_cancel::Cancel::NEVER,
+        )
+        .unwrap();
+        e.show_rendered(&out, recipe);
         let start = std::time::Instant::now();
         loop {
             let due = e.vectorscope_due();
@@ -1345,7 +1367,8 @@ mod tests {
         ];
         if let Some(paths) = std::env::var_os("RAWMAKASE_VECTORSCOPE_PHOTOS") {
             let open = |path: &std::path::Path| {
-                let raw = crate::photo::open(path).expect("the photo opens");
+                let raw = crate::photo::open(path, &crate::photo::LensProfiles::none())
+                    .expect("the photo opens");
                 Arc::new(
                     raw.develop(
                         crate::camera_data::Decode::Half,
@@ -1411,7 +1434,7 @@ mod tests {
                                 rawmakase_cancel::Cancel::NEVER,
                             )
                             .unwrap();
-                            e.preview.histogram = out.histogram();
+                            e.show_rendered(&out, recipe);
                             e.show_reference(crate::catalog::PhotoId(9), theirs, reference);
                             let start = std::time::Instant::now();
                             while e.reference_scope.shown(e.reference_scope_due()).is_none()
@@ -1474,7 +1497,8 @@ mod tests {
                         rawmakase_cancel::Cancel::NEVER,
                     )
                     .unwrap();
-                    e.preview.histogram = out.histogram();
+                    let rendered = e.effective_recipe();
+                    e.show_rendered(&out, rendered);
                     let photo = egui::ColorImage::from_rgb(
                         [out.width as usize, out.height as usize],
                         &out.rgb8(),

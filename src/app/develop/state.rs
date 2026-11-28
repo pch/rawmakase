@@ -296,6 +296,9 @@ pub(in crate::app) struct PreviewState {
     /// Small copy of the last whole-photo render for the minimap.
     pub(in crate::app) navigator: Option<Picture>,
     pub(in crate::app) histogram: crate::rendered::Histogram,
+    /// The whole photo's latest frame for the vectorscope, while it shows: with the
+    /// histogram, of the last whole-photo render, or at 100% of the whole photo's.
+    pub(in crate::app) scope: Option<crate::app::develop::vectorscope::Frame>,
     /// The shown pixels of `texture` and `region` while an eyedropper's loupe or
     /// the readout reads them.
     pub(in crate::app) samples: Option<image::RgbImage>,
@@ -357,6 +360,7 @@ impl Default for PreviewState {
             region: None,
             navigator: None,
             histogram: crate::rendered::Histogram::EMPTY,
+            scope: None,
             samples: None,
             region_samples: None,
             samples_requested: false,
@@ -870,6 +874,7 @@ impl PreviewState {
         self.region = None;
         self.navigator = None;
         self.histogram = crate::rendered::Histogram::EMPTY;
+        self.scope = None;
         self.status.clear();
         self.last_fit_edge = 0;
         self.last_region = None;

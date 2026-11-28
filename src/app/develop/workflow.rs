@@ -626,6 +626,7 @@ impl Editor {
                 navigator: !self.view.zoom.on || self.preview.navigator.is_none(),
                 thumbnail,
                 samples: self.wants_samples(),
+                scope: self.view.vectorscope.shown,
                 overlay: self.overlay(),
                 ai,
                 drawn: self.preview.presented(),
