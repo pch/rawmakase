@@ -19,7 +19,7 @@ public struct Shown: Sendable {
 @MainActor
 @Observable
 public final class EditorModel {
-    public private(set) var state: State
+    public private(set) var state: EditorState
     public private(set) var shown: Shown?
     /// The last failure, to show beside the photo.
     public private(set) var message: String?

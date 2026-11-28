@@ -230,7 +230,7 @@ pub struct PhotoInfo {
 /// The editor's state: the photo, its controls, its curve and the number of the
 /// newest edit; no photo, controls or curve while none is open.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
-pub struct State {
+pub struct EditorState {
     pub photo: Option<PhotoInfo>,
     pub controls: Vec<Control>,
     pub curve: Option<Curve>,
@@ -359,7 +359,7 @@ impl Editor {
     /// `edit`. Takes as long as the decode: call it off the main thread. The
     /// photo already open stays, and keeps rendering, until this one is ready;
     /// if it cannot be opened, nothing changes.
-    pub fn open(&self, path: String, edit: u32) -> Result<State> {
+    pub fn open(&self, path: String, edit: u32) -> Result<EditorState> {
         {
             let mut inner = self.inner();
             inner.opening = inner.opening.max(edit);
@@ -462,7 +462,7 @@ impl Editor {
     }
 
     /// The editor's state.
-    pub fn state(&self) -> State {
+    pub fn state(&self) -> EditorState {
         state(&self.inner())
     }
 
@@ -531,9 +531,9 @@ impl Editor {
     }
 }
 
-fn state(inner: &Inner) -> State {
+fn state(inner: &Inner) -> EditorState {
     let Some(document) = &inner.document else {
-        return State {
+        return EditorState {
             photo: None,
             controls: Vec::new(),
             curve: None,
@@ -546,7 +546,7 @@ fn state(inner: &Inner) -> State {
         .image
         .output_size(&document.recipe)
         .unwrap_or_default();
-    State {
+    EditorState {
         photo: Some(PhotoInfo {
             name: photo
                 .path()
