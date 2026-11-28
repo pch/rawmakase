@@ -671,11 +671,16 @@ pub(super) fn outcome_of(item: &Item) -> ItemOutcome {
         (Subject::TrashTree(_), ItemState::Done) => item.error.clone(),
         _ => None,
     };
+    let folder = match &item.subject {
+        Subject::Tree(state) => Some((state.root, state.from.clone())),
+        _ => None,
+    };
     ItemOutcome {
         operation: item.id,
         photos: item.photos().to_vec(),
         result,
         originals_kept,
         note,
+        folder,
     }
 }

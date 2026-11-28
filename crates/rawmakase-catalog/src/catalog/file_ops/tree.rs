@@ -326,6 +326,87 @@ pub(super) fn relocate(
     plan_to(catalog, disk, root, folder, to_root, &to)
 }
 
+/// Why a root folder isn't moved with other folders.
+const ROOT_WITH_OTHERS: &str = "A root folder is moved on its own, with Move Folder… in its menu. Choose only folders inside root folders to move several at once.";
+
+/// Plans moving several folders, each of its root at its logical path,
+/// into logical folder `parent` of `to_root`, on this computer: each as
+/// [`relocate`] plans one, in the order given (a folder given twice once),
+/// and then the set as a whole. Nothing is planned unless every folder can
+/// go: a folder inside another of them, two that would have one name
+/// there, a root folder, or any refusal of one folder's move (said with its
+/// name) refuses them all. Copied to another drive, they must fit there
+/// together.
+pub(super) fn relocate_several(
+    catalog: &Catalog,
+    disk: &dyn Disk,
+    folders: &[(RootId, String)],
+    to_root: RootId,
+    parent: &str,
+) -> Result<Vec<TreeMove>, FileOpError> {
+    let refuse = |why: String| FileOpError::Destination(why);
+    let name_of = |logical: &str| names(logical).last().unwrap_or_default().to_string();
+    let mut chosen: Vec<&(RootId, String)> = Vec::new();
+    for folder in folders {
+        if !chosen.contains(&folder) {
+            chosen.push(folder);
+        }
+    }
+    if chosen.is_empty() {
+        return Err(refuse("No folder was chosen to move.".into()));
+    }
+    if chosen.iter().any(|(_, logical)| logical.is_empty()) {
+        return Err(refuse(ROOT_WITH_OTHERS.into()));
+    }
+    // A folder moves with the one it is in, which would move it again;
+    // which of them was meant isn't guessed.
+    for (root, inner) in &chosen {
+        if let Some((_, outer)) = chosen
+            .iter()
+            .find(|(r, outer)| r == root && outer != inner && below_caseless(inner, outer))
+        {
+            return Err(refuse(format!(
+                "“{}” is inside “{}”, which is moved too. Choose one of them.",
+                name_of(inner),
+                name_of(outer)
+            )));
+        }
+    }
+    let mut trees: Vec<TreeMove> = Vec::new();
+    for (root, folder) in chosen {
+        let tree =
+            relocate(catalog, disk, *root, folder, to_root, parent).map_err(|e| match e {
+                FileOpError::Destination(why) => refuse(format!("“{}”: {why}", name_of(folder))),
+                e => e,
+            })?;
+        let name = tree.destination.file_name().unwrap_or_default();
+        if let Some(twin) = trees.iter().find(|t| {
+            t.rules.key(t.destination.file_name().unwrap_or_default()) == t.rules.key(name)
+        }) {
+            return Err(refuse(format!(
+                "Two of the folders are named {}: only one of them can go there.",
+                twin.destination
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+            )));
+        }
+        trees.push(tree);
+    }
+    // Each fits there on its own; together they must too.
+    let copies: Vec<&super::tree_copy::TreeCopy> =
+        trees.iter().filter_map(|t| t.copy.as_ref()).collect();
+    if let Some(available) = copies.iter().map(|c| c.available).min() {
+        let needed = copies
+            .iter()
+            .fold(0u64, |sum, c| sum.saturating_add(c.bytes));
+        if needed.saturating_add(super::plan::SPARE) > available {
+            return Err(FileOpError::NoSpace { needed, available });
+        }
+    }
+    Ok(trees)
+}
+
 /// Plans moving root `root` into logical folder `parent` of another root,
 /// `to_root`, on this computer (#586), named there as its folder is here.
 pub(super) fn nest(

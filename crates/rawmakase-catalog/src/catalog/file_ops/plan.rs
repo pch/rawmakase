@@ -174,6 +174,14 @@ fn plan_on(
             let tree = super::tree::relocate(catalog, disk, root, &folder, to_root, &parent)?;
             return tree_plan(catalog, Kind::MoveFolder, tree, batch);
         }
+        FileOp::MoveFolders {
+            folders,
+            to_root,
+            parent,
+        } => {
+            let trees = super::tree::relocate_several(catalog, disk, &folders, to_root, &parent)?;
+            return trees_plan(catalog, Kind::MoveFolder, trees, batch);
+        }
         FileOp::MoveRoot {
             root,
             to_root,
@@ -273,7 +281,7 @@ fn plan_on(
         computer: catalog.opener.computer.id.clone(),
         kind,
         create: made,
-        tree: None,
+        trees: Vec::new(),
         trash_tree: None,
         items,
         skipped,
@@ -345,43 +353,69 @@ fn without_trash(disk: &dyn Disk, trash: &dyn super::Trash, dir: &Path, file: &P
         || trash.supports(file) == super::TrashSupport::No
 }
 
-/// The plan of folder change `tree`, of `kind`, run as `batch`. A folder
-/// copied to another volume is built in a hidden folder named for it.
+/// The plan of folder change `tree`, of `kind`, run as `batch`.
 fn tree_plan(
     catalog: &Catalog,
     kind: Kind,
-    mut tree: TreeMove,
+    tree: TreeMove,
+    batch: BatchId,
+) -> Result<Plan, FileOpError> {
+    trees_plan(catalog, kind, vec![tree], batch)
+}
+
+/// The plan of folder changes `trees`, of `kind`, run as `batch` in that
+/// order. A folder copied to another volume is built in a hidden folder
+/// named for it and its place in the run.
+fn trees_plan(
+    catalog: &Catalog,
+    kind: Kind,
+    mut trees: Vec<TreeMove>,
     batch: BatchId,
 ) -> Result<Plan, FileOpError> {
     let computers: i64 = catalog
         .db
         .read_one(sql!("SELECT count(*) FROM computers"), &[])?;
-    let name = tree.destination.file_name().unwrap_or_default().to_owned();
-    let dir = super::disk::parent(&tree.destination).to_path_buf();
-    let destination = tree.destination.clone();
-    let across = tree.copy.as_mut().map(|copy| {
+    let mut across: Option<super::Across> = None;
+    for (index, tree) in trees.iter_mut().enumerate() {
+        let name = tree.destination.file_name().unwrap_or_default().to_owned();
+        let dir = super::disk::parent(&tree.destination).to_path_buf();
+        let destination = tree.destination.clone();
+        let Some(copy) = tree.copy.as_mut() else {
+            continue;
+        };
         // Where the volume can't rename exclusively, it is built at its
         // name (#573).
         copy.hidden = match copy.proofs.direct {
-            true => destination.clone(),
-            false => dir.join(temp_name(&name, &batch, 0, 0)),
+            true => destination,
+            false => dir.join(temp_name(&name, &batch, index, 0)),
         };
-        super::Across {
-            files: copy.files(),
+        // They all go into one folder, so onto one volume.
+        let all = across.get_or_insert_with(|| super::Across {
+            files: 0,
             companions: 0,
-            bytes: copy.bytes,
+            bytes: 0,
             volume: copy.top.clone(),
             available: copy.available,
-            originals_stay: usize::from(copy.originals_stay),
-        }
-    });
+            originals_stay: 0,
+        });
+        all.files += copy.files();
+        all.bytes = all.bytes.saturating_add(copy.bytes);
+        all.available = all.available.min(copy.available);
+        all.originals_stay += usize::from(copy.originals_stay);
+    }
+    let folders: Vec<String> = trees
+        .iter()
+        .filter_map(|t| t.destination.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .collect();
     let summary = Summary {
-        photos: tree.state.photos.len(),
+        photos: trees.iter().map(|t| t.state.photos.len()).sum(),
         other_computers: computers > 1,
-        folder: tree
-            .destination
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned()),
+        folder: match folders.as_slice() {
+            [one] => Some(one.clone()),
+            _ => None,
+        },
+        folders,
         across,
         ..Summary::default()
     };
@@ -391,7 +425,7 @@ fn tree_plan(
         computer: catalog.opener.computer.id.clone(),
         kind,
         create: None,
-        tree: Some(tree),
+        trees,
         trash_tree: None,
         items: Vec::new(),
         skipped: Vec::new(),

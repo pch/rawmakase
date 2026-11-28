@@ -269,7 +269,7 @@ pub(super) fn plan(
         computer: computer.clone(),
         kind: Kind::TrashFolder,
         create: None,
-        tree: None,
+        trees: Vec::new(),
         trash_tree: Some(planned),
         items: Vec::new(),
         skipped: Vec::new(),
