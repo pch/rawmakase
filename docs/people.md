@@ -113,9 +113,15 @@ waits to start while heavier work reads files. The scan, grouping and the People
 cut-outs are one row of the app's work table (`work::Kind::FindPeople`): closing
 doesn't wait for them, and they stop at exit ([Shutdown](shutdown.md)).
 
+The previews are read and decoded on a background thread of their own, at most two
+photos ahead of the models, so reading the next photos overlaps finding the faces in
+this one; a CR3's is its 1620 × 1080 preview, not its full-size JPEG.
+
 Measured on an M4 Pro (release build, ONNX Runtime 1.23.2): detecting takes 13 to 19
 ms per photo on four CPU threads (both passes), and aligning and embedding 5.5 ms per
-face.
+face; reading a CR3's or a DNG's 1620-pixel preview 7 to 16 ms. A scan of 60 CR3 and
+DNG photos took 28 ms a photo (165 ms before the mid-sized CR3 preview was read and the
+reads overlapped).
 
 ## Grouping
 
