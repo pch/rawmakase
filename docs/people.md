@@ -4,8 +4,8 @@ Status: in progress (issue #1358). Finding people in photos, as Lightroom Classi
 People view does: faces are found in the background, grouped by person, and named
 once; names are keywords. Opt-in per catalog and off by default. Faces other
 applications named come in through MWG face regions in files and Lightroom Classic
-catalogs, and named faces go out as regions of exports. Not yet: a choice of custom
-models.
+catalogs, and named faces go out as regions of exports. The user may run model
+files of their own in place of the built-in ones.
 
 ## Turning it on
 
@@ -33,6 +33,39 @@ Their licences, sources and training data's terms are in
 [Native dependencies](dependencies.md). Faces are stored with the pair and its version
 (`FaceModels::key`), so another model's faces are never compared with these; a new
 version scans again.
+
+### Your own models
+
+Preferences › Catalog › People › **Use Your Own Model Files…** runs a detector and an
+embedder the user chooses, in ONNX format, in place of the built-in pair, on this
+computer (the choice is the session's, as the models folder is this computer's).
+RAWmakase ships no such file and names none: whether a file may be used, and how well
+it works, is the user's to judge. The files are chosen in turn, the detector first,
+and each is read once for its SHA-256 off the interface's thread. They must keep the
+built-in pair's contract (`crates/rawmakase-faces/src/custom.rs`), which loading them
+checks:
+
+- **The detector**: one input of `[1, 3, 640, 640]` 32-bit floats, the photo in BGR
+  order with values 0 to 255, scaled to fit and padded with black on the right and at
+  the bottom. Outputs on three grids of strides 8, 16 and 32, named for the stride, one
+  row per cell in row-major order: `cls_<s>` and `obj_<s>` (`[1, cells, 1]`; a face's
+  score is the square root of their product), `bbox_<s>` (`[1, cells, 4]`: the box's
+  centre as an offset from the cell and the logarithms of its width and height, all in
+  strides) and `kps_<s>` (`[1, cells, 10]`: the subject's right eye, left eye, nose tip,
+  right and left mouth corners as offsets from the cell, in strides).
+- **The embedder**: one input of `[1, 3, 112, 112]` 32-bit floats, a face aligned to
+  ArcFace's five-point template, in RGB order with values 0 to 255; one output of
+  `[1, n]`, a vector of any length.
+
+Dimensions may be left open in the files. The scan's settings (thresholds, the second
+pass, the smallest face) and grouping's thresholds are the built-in pair's, which
+another embedder's distances may not suit. Faces are kept under a key made of both
+files' digests (`custom-<detector>-<embedder>-v1`), so they are never compared with
+another model's: choosing them scans every photo again for them, and choosing the
+built-in models again shows the faces those found. People are shared: a person named
+with one set of models is that person with the other. A file changed since it was
+chosen, or one that breaks the contract, isn't loaded; the section says why, with
+**Try Again**.
 
 ## The scan
 
