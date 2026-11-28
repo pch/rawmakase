@@ -359,6 +359,9 @@ pub struct Summary {
     pub folder: Option<String>,
     /// The folders it renames or moves, by name, in order.
     pub folders: Vec<String>,
+    /// How many of [`Self::folders`] are copied to another drive (see
+    /// [`Self::across`]); the others are renamed on their own.
+    pub folders_across: usize,
     /// The photos' file names and the names they are given, in order.
     pub renames: Vec<(String, String)>,
     /// What it copies to another drive, when the destination is on one.

@@ -603,11 +603,11 @@ fn stop_asks_the_run_to_stop_between_photos() -> anyhow::Result<()> {
 
 /// An external drive's mount point as each system names it, and its name.
 #[cfg(target_os = "macos")]
-const DRIVE: (&str, &str) = ("/Volumes/Samsung SSD T5", "Samsung SSD T5");
+pub(super) const DRIVE: (&str, &str) = ("/Volumes/Samsung SSD T5", "Samsung SSD T5");
 #[cfg(all(unix, not(target_os = "macos")))]
-const DRIVE: (&str, &str) = ("/media/me/Samsung SSD T5", "Samsung SSD T5");
+pub(super) const DRIVE: (&str, &str) = ("/media/me/Samsung SSD T5", "Samsung SSD T5");
 #[cfg(windows)]
-const DRIVE: (&str, &str) = ("E:\\", "E:");
+pub(super) const DRIVE: (&str, &str) = ("E:\\", "E:");
 
 #[test]
 fn a_move_to_another_drive_says_it_copies_there_and_trashes_the_originals() {

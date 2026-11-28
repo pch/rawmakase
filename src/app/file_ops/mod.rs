@@ -155,7 +155,9 @@ impl Verb {
             | Self::MoveFolder { .. }
             | Self::TrashFolder { .. }
             | Self::RenameFolder { .. } => "Stopping after the photo under way…",
-            Self::MoveFolders { .. } => "Stopping after the folder under way…",
+            Self::MoveFolders { .. } => {
+                "Stopping: a folder being renamed finishes, one being copied to another drive is undone…"
+            }
         }
     }
 
@@ -726,6 +728,44 @@ fn folder_across_line(across: &file_ops::Across) -> String {
     )
 }
 
+/// What several folders' question says of those of the `total` moved
+/// that are copied to another drive, `copied` of them: how many, their
+/// files and the room they take there, and what then becomes of the
+/// originals; those on a network share stay there, as it has no Trash.
+fn folders_across_line(total: usize, copied: usize, across: &file_ops::Across) -> String {
+    let drive = crate::platform::volume::name_of_mount(&across.volume);
+    let who = match (copied, total) {
+        (1, 1) => "The folder is".to_string(),
+        (2, 2) => "Both folders are".to_string(),
+        (c, t) if c == t => format!("All {t} folders are"),
+        (1, t) => format!("1 of the {t} folders is"),
+        (c, t) => format!("{c} of the {t} folders are"),
+    };
+    let stay = across.originals_stay;
+    let then = match (stay, copied) {
+        (0, 1) => ", and then the original put in the Trash.".to_string(),
+        (0, _) => ", and then the originals put in the Trash.".to_string(),
+        (1, 1) => ". The original stays on the network share: it has no Trash.".to_string(),
+        (s, c) if s == c => ". The originals stay on the network share: it has no Trash.".to_string(),
+        (1, _) => ", and then the originals put in the Trash, but for 1 on a network share, which has no Trash: it stays there.".to_string(),
+        (s, _) => format!(", and then the originals put in the Trash, but for {s} on a network share, which has no Trash: they stay there."),
+    };
+    if across.files == 0 {
+        return format!("{who} made on “{drive}”{then}");
+    }
+    let checked = if stay == copied {
+        " and checked"
+    } else {
+        ", checked"
+    };
+    format!(
+        "{who} copied to “{drive}” with {} ({} of {} free){checked}{then}",
+        widgets::plural(across.files, "file", "files"),
+        size(across.bytes),
+        size(across.available),
+    )
+}
+
 /// `bytes` as a drive's size or free space is shown: gigabytes, or under
 /// one, megabytes.
 fn size(bytes: u64) -> String {
@@ -894,7 +934,11 @@ fn question_of(plan: &Plan, verb: &Verb) -> (String, Vec<String>, &'static str) 
             ));
             lines.push(names_line(&s.folders));
             if let Some(across) = &s.across {
-                lines.push(folder_across_line(across));
+                lines.push(folders_across_line(
+                    s.folders.len(),
+                    s.folders_across,
+                    across,
+                ));
             }
             if s.other_computers {
                 lines.push(
