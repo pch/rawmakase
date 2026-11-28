@@ -793,6 +793,7 @@ fn reopening_an_earlier_catalog_reports_its_upgrade() -> anyhow::Result<()> {
     let event = super::folder_locations::reopened(
         &crate::catalog::CatalogLocation::File(earlier.path.clone()),
         &crate::libraries::Libraries::default(),
+        &Default::default(),
         true,
         Default::default(),
         &tx,
@@ -834,6 +835,7 @@ fn opening_a_catalog_again_keeps_only_the_newest_backup() -> anyhow::Result<()> 
         let event = super::folder_locations::reopened(
             &location,
             &crate::libraries::Libraries::default(),
+            &Default::default(),
             chosen,
             Default::default(),
             &tx,

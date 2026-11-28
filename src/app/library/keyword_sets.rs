@@ -152,7 +152,7 @@ impl KeywordSetPanel {
         }
     }
     /// The sets, read from their folders the first time.
-    fn sets(&mut self) -> &KeywordSetList {
+    pub(super) fn sets(&mut self) -> &KeywordSetList {
         self.list.get_or_insert_with(|| self.store.list())
     }
     /// What the section shows, as the layout keeps it: the set's name, or
@@ -867,10 +867,10 @@ mod tests {
             lightroom: None,
         };
         own.save("Studio", &Default::default(), false)?;
-        library.set_keyword_sets(&own);
+        library.keyword_sets.set_store(own);
         assert_eq!(library.keyword_sets.sets().sets.len(), built_in + 1);
         // The editor's own, in its data folder.
-        library.set_keyword_sets(&keyword_sets);
+        library.keyword_sets.set_store(keyword_sets);
         assert_eq!(
             library.keyword_sets.store.dir,
             Some(data.join("Keyword Sets"))

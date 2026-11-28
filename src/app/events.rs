@@ -558,10 +558,6 @@ impl Editor {
                 self.onboarding.catalog_error = None;
                 self.messages.absorb(&mut l.messages);
                 l.set_defaults(self.preview_defaults());
-                l.set_ai_cache(self.ai_denoise_cache());
-                l.set_cache_dir(self.libraries.cache_dir.as_deref());
-                l.set_libraries(&self.libraries);
-                l.set_keyword_sets(&self.keyword_sets);
                 let selected = self.document.catalog_photo;
                 self.library = Some(l);
                 if let (Some(library), Some(id)) = (&mut self.library, selected) {
@@ -602,10 +598,6 @@ impl Editor {
                     self.clear_reference();
                 }
                 l.set_defaults(self.preview_defaults());
-                l.set_ai_cache(self.ai_denoise_cache());
-                l.set_cache_dir(self.libraries.cache_dir.as_deref());
-                l.set_libraries(&self.libraries);
-                l.set_keyword_sets(&self.keyword_sets);
                 // A catalog opened (not read again) may have file
                 // operations a crash left unfinished.
                 if !reloaded {

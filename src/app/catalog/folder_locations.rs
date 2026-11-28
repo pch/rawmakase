@@ -417,6 +417,7 @@ impl Editor {
         // for it.
         let opened = ctx.clone();
         let libraries = self.libraries.clone();
+        let keyword_sets = self.keyword_sets.clone();
         crate::app::task::spawn(
             self.tx.clone(),
             ctx.clone(),
@@ -428,7 +429,15 @@ impl Editor {
                             report,
                             conflicts,
                         };
-                        reopened(&catalog, &libraries, false, change, tx, &opened)
+                        reopened(
+                            &catalog,
+                            &libraries,
+                            &keyword_sets,
+                            false,
+                            change,
+                            tx,
+                            &opened,
+                        )
                     }
                     Err(e) => Event::CatalogReady(Err(format!("{e:#}"))),
                 };
@@ -548,12 +557,13 @@ fn entry(
 /// again after a folder change, with what the change found. Upgrading one of
 /// an earlier format as it opens says how far it has got through `tx`. Only a
 /// chosen catalog deletes the backups earlier upgrades left
-/// ([`super::open_for_user`]). The Library is given `libraries` before
-/// anything reads a photo: a relinked catalog reads the info of the photos
-/// it finds here at once.
+/// ([`super::open_for_user`]). The Library is made with `libraries` and
+/// `keyword_sets`, so a relinked catalog reads the info of the photos it
+/// finds here at once with the imported lens profiles.
 pub(in crate::app) fn reopened(
     location: &CatalogLocation,
     libraries: &crate::libraries::Libraries,
+    keyword_sets: &crate::keyword_sets::KeywordSets,
     chosen: bool,
     change: FolderChange,
     tx: &std::sync::mpsc::Sender<Event>,
@@ -573,9 +583,10 @@ pub(in crate::app) fn reopened(
                 &mut super::upgrade_progress(tx, ctx),
             )
         }
-        .map(|opened| crate::app::library::Library::new(opened, ctx.clone()))
+        .map(|opened| {
+            crate::app::library::Library::new(opened, ctx.clone(), libraries, keyword_sets)
+        })
         .map(|mut l| {
-            l.set_libraries(libraries);
             if relinked {
                 l.wait_for_availability();
                 let available = l.available_count();

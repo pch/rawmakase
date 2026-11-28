@@ -178,6 +178,7 @@ impl Editor {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let libraries = self.libraries.clone();
+        let keyword_sets = self.keyword_sets.clone();
         crate::app::task::spawn(
             tx,
             ctx.clone(),
@@ -212,6 +213,7 @@ impl Editor {
                     Ok(Some(location)) => imported(reopened(
                         &location,
                         &libraries,
+                        &keyword_sets,
                         true,
                         Default::default(),
                         tx,
@@ -236,6 +238,7 @@ impl Editor {
         }
         self.messages.note("Opening catalog…");
         let tx = self.tx.clone();
+        let (libraries, keyword_sets) = (self.libraries.clone(), self.keyword_sets.clone());
         let ctx = ctx.clone();
         crate::app::task::spawn(
             tx,
@@ -250,7 +253,14 @@ impl Editor {
                         &mut upgrade_progress(tx, &ctx),
                     )
                 })()
-                .map(|opened| Box::new(crate::app::library::Library::new(opened, ctx.clone())))
+                .map(|opened| {
+                    Box::new(crate::app::library::Library::new(
+                        opened,
+                        ctx.clone(),
+                        &libraries,
+                        &keyword_sets,
+                    ))
+                })
                 .map_err(|e| format!("{e:#}"));
                 let _ = tx.send(Event::CatalogReady(result));
             },
@@ -273,6 +283,7 @@ impl Editor {
             .as_ref()
             .map(|l| l.session.catalog().location().clone());
         let libraries = self.libraries.clone();
+        let keyword_sets = self.keyword_sets.clone();
         crate::app::task::spawn(
             tx,
             ctx.clone(),
@@ -441,7 +452,15 @@ impl Editor {
                             report,
                             conflicts,
                         };
-                        let event = reopened(&location, &libraries, chosen, change, tx, &ctx);
+                        let event = reopened(
+                            &location,
+                            &libraries,
+                            &keyword_sets,
+                            chosen,
+                            change,
+                            tx,
+                            &ctx,
+                        );
                         if import { imported(event) } else { event }
                     }
                     Ok(None) => Event::DialogClosed,
@@ -477,6 +496,7 @@ impl Editor {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let libraries = self.libraries.clone();
+        let keyword_sets = self.keyword_sets.clone();
         crate::app::task::spawn(
             tx,
             ctx.clone(),
@@ -492,8 +512,15 @@ impl Editor {
                             current.name()
                         )));
                         ctx.request_repaint();
-                        let event =
-                            reopened(&current, &libraries, false, Default::default(), tx, &ctx);
+                        let event = reopened(
+                            &current,
+                            &libraries,
+                            &keyword_sets,
+                            false,
+                            Default::default(),
+                            tx,
+                            &ctx,
+                        );
                         catalog_imported(event, &name, &added)
                     }
                     Ok(None) => Event::DialogClosed,
@@ -552,6 +579,7 @@ impl Editor {
         self.messages
             .note(format!("Adding {} folders to the Library…", folders.len()));
         let tx = self.tx.clone();
+        let (libraries, keyword_sets) = (self.libraries.clone(), self.keyword_sets.clone());
         let ctx = self.context.clone();
         crate::app::task::spawn(
             tx,
@@ -589,6 +617,8 @@ impl Editor {
                     let mut library = crate::app::library::Library::new(
                         crate::catalog_session::CatalogSession::open(&current)?,
                         ctx.clone(),
+                        &libraries,
+                        &keyword_sets,
                     );
                     folder_added(&mut library, &report, &conflicts);
                     let mut not_added = Vec::new();
@@ -669,6 +699,7 @@ impl Editor {
                 .note(format!("Adding {name}'s folder to the Library…"));
         }
         let tx = self.tx.clone();
+        let (libraries, keyword_sets) = (self.libraries.clone(), self.keyword_sets.clone());
         let ctx = self.context.clone();
         crate::app::task::spawn(
             tx,
@@ -688,6 +719,8 @@ impl Editor {
                     let mut library = crate::app::library::Library::new(
                         crate::catalog_session::CatalogSession::open(&current)?,
                         ctx.clone(),
+                        &libraries,
+                        &keyword_sets,
                     );
                     // Says why the photo wasn't added when its folder is linked elsewhere.
                     folder_added(&mut library, &added.report, &added.conflicts);

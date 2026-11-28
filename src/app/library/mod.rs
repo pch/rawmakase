@@ -363,16 +363,34 @@ impl Library {
         stopping.extend(self.screen.close());
         stopping
     }
-    /// The Library over a catalog read with [`CatalogSession::open`].
-    pub(crate) fn new(opened: Opened, ctx: egui::Context) -> Self {
+    /// The Library over a catalog read with [`CatalogSession::open`], whose
+    /// previews open and resolve photos with `libraries`, whose photo info
+    /// is read with its lens profiles and whose map keeps its tiles in its
+    /// cache folder, offering `keyword_sets`.
+    pub(crate) fn new(
+        opened: Opened,
+        ctx: egui::Context,
+        libraries: &crate::libraries::Libraries,
+        keyword_sets: &crate::keyword_sets::KeywordSets,
+    ) -> Self {
         let Opened {
             mut session,
             not_compacted,
             upgraded,
         } = opened;
         session.wake_with(wake(&ctx));
+        session.set_lens_profiles(libraries.lenses.clone());
         let loupe = loupe::Loupe::new(&ctx);
         let screen = screen::ScreenPreviews::new(&ctx);
+        screen.set_libraries(libraries);
+        screen.set_ai_cache(&libraries.ai_denoise);
+        let cache = textures::PreviewTextures::new(&ctx);
+        cache.edit_tx.set_libraries(libraries.clone());
+        cache.edit_tx.set_ai_cache(libraries.ai_denoise.clone());
+        let mut map = map::Map::new();
+        map.keep_tiles_in(libraries.cache_dir.as_deref());
+        let mut sets = keyword_sets::KeywordSetPanel::default();
+        sets.set_store(keyword_sets.clone());
         let mut s = Self {
             session,
             selection: Default::default(),
@@ -406,14 +424,14 @@ impl Library {
             shown_version: 0,
             visible: Vec::new(),
             availability: Default::default(),
-            cache: textures::PreviewTextures::new(&ctx),
+            cache,
             ctx,
             offer_previous_import: false,
             copy_names: Default::default(),
             fields: Default::default(),
-            map: map::Map::new(),
+            map,
             keyword_list: Default::default(),
-            keyword_sets: Default::default(),
+            keyword_sets: sets,
             done: Vec::new(),
             collection_done: Vec::new(),
             collection_tree_done: Vec::new(),
@@ -464,10 +482,17 @@ impl Library {
         s.select(s.visible.first().map(|i| s.session.photos()[*i].id));
         s
     }
-    /// Opens the catalog at `path`, for tests.
+    /// Opens the catalog at `path` with no imported libraries or caches, for
+    /// tests.
     #[cfg(test)]
     pub(crate) fn load(path: &std::path::Path, ctx: egui::Context) -> Result<Self> {
-        Ok(Self::new(CatalogSession::open(&path.into())?, ctx))
+        let opened = CatalogSession::open(&path.into())?;
+        Ok(Self::new(
+            opened,
+            ctx,
+            &Default::default(),
+            &Default::default(),
+        ))
     }
     /// Reads the catalog again and checks which files are online, for tests.
     #[cfg(test)]
@@ -1768,26 +1793,6 @@ impl Library {
             self.cache.ask_again(id);
             self.screen.forget(id);
         }
-    }
-    /// Keeps the map's tiles in the cache folder `cache` (the context's).
-    pub(in crate::app) fn set_cache_dir(&mut self, cache: Option<&std::path::Path>) {
-        self.map.keep_tiles_in(cache);
-    }
-    /// Edited previews with AI Denoise render from the finished results in `cache`.
-    pub(in crate::app) fn set_ai_cache(&mut self, cache: &rawmakase_decode::ai::cache::AiCache) {
-        self.cache.edit_tx.set_ai_cache(cache.clone());
-        self.screen.set_ai_cache(cache);
-    }
-    /// The libraries the Library's previews open and resolve photos with, and
-    /// its photo info is read with, set before it is shown.
-    pub(in crate::app) fn set_libraries(&mut self, libraries: &crate::libraries::Libraries) {
-        self.cache.edit_tx.set_libraries(libraries.clone());
-        self.screen.set_libraries(libraries);
-        self.session.set_lens_profiles(libraries.lenses.clone());
-    }
-    /// The keyword sets the Library offers, set before it is shown.
-    pub(in crate::app) fn set_keyword_sets(&mut self, sets: &crate::keyword_sets::KeywordSets) {
-        self.keyword_sets.set_store(sets.clone());
     }
     /// The selected photo, or else the first one shown in the current
     /// folder or filter (which then becomes selected), as Lightroom does
