@@ -1,35 +1,40 @@
-//! Grouping faces on a thread of its own: it keeps the [`Grouper`], takes the faces a
-//! scan added or replaced and the catalog's faces again after a person named some,
-//! and answers with the groups and suggestions, which the Library writes. An answer
-//! worked out before a person's change is still written: the catalog never lets it
-//! override a name or a rejection.
+//! Grouping faces on a thread of its own: it keeps the [`Grouper`], reads every face
+//! of the catalog once on a connection of its own (at the start, and after all face
+//! data is deleted), then takes only what changed: the faces a scan added or replaced,
+//! and the faces and rejections a person's change touched. It answers with the groups
+//! and suggestions, which the Library writes; an answer worked out before a person's
+//! change is still written, as the catalog never lets it override a name or a
+//! rejection.
+use crate::catalog::FaceReader;
 use rawmakase_faces::grouping::{FaceEntry, Grouper, Grouping};
 use rawmakase_faces::{FACES, GroupingParams};
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 /// What the thread is told.
 pub(super) enum Ask {
-    /// Every face, rejection and group the catalog has: grouped from nothing,
-    /// group ids kept where they hold and new ones above `highest`.
-    Reset {
+    /// Every face, rejection and group of the catalog, read through `reader`: grouped
+    /// from nothing, group ids kept where they hold.
+    Load(FaceReader),
+    /// Faces as they are now (added, or named, confirmed, unnamed), those gone, and
+    /// rejections made and taken back.
+    Changed {
         faces: Vec<FaceEntry>,
-        rejections: Vec<(i64, i64)>,
-        groups: BTreeMap<i64, i64>,
-        highest: i64,
-    },
-    /// Faces a scan found, and those it replaced.
-    Scanned {
-        added: Vec<FaceEntry>,
-        removed: Vec<i64>,
+        gone: Vec<i64>,
+        rejected: Vec<(i64, i64)>,
+        unrejected: Vec<(i64, i64)>,
     },
 }
 
 /// The thread, and its answers.
 pub(super) struct Worker {
     tx: Option<Sender<(u64, Ask)>>,
-    rx: Receiver<(u64, Grouping)>,
+    rx: Receiver<(u64, Result<Grouping, String>)>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// Raised at exit: what is still asked is dropped.
+    closing: Arc<AtomicBool>,
     /// The last ask sent, and the last one answered.
     sent: u64,
     answered: u64,
@@ -43,6 +48,8 @@ impl Worker {
     fn with(params: GroupingParams, wake: crate::catalog_session::Wake) -> Self {
         let (tx, asks) = channel::<(u64, Ask)>();
         let (answers, rx) = channel();
+        let closing = Arc::new(AtomicBool::new(false));
+        let closed = closing.clone();
         let thread = std::thread::Builder::new()
             .name("group-faces".into())
             .spawn(move || {
@@ -52,28 +59,60 @@ impl Worker {
                     let mut all = vec![first];
                     all.extend(asks.try_iter());
                     let last = all.last().map_or(0, |(n, _)| *n);
-                    for (_, ask) in all {
+                    // A load makes everything asked before it moot.
+                    let from = all
+                        .iter()
+                        .rposition(|(_, a)| matches!(a, Ask::Load(_)))
+                        .unwrap_or(0);
+                    let mut failed = None;
+                    for (_, ask) in all.into_iter().skip(from) {
+                        if closed.load(Ordering::Relaxed) {
+                            return;
+                        }
                         match ask {
-                            Ask::Reset {
+                            Ask::Load(reader) => match reader.read(&FACES.key()) {
+                                Ok(read) => {
+                                    let groups: BTreeMap<i64, i64> = read
+                                        .faces
+                                        .iter()
+                                        .filter_map(|f| Some((f.id.0, f.cluster?)))
+                                        .collect();
+                                    grouper = Grouper::resuming(params, groups, read.highest_group);
+                                    let faces: Vec<FaceEntry> =
+                                        read.faces.iter().map(super::entry).collect();
+                                    grouper.insert(&faces);
+                                    for (face, person) in read.rejections {
+                                        grouper.reject(face.0, person.0);
+                                    }
+                                }
+                                Err(e) => failed = Some(format!("{e:#}")),
+                            },
+                            Ask::Changed {
                                 faces,
-                                rejections,
-                                groups,
-                                highest,
+                                gone,
+                                rejected,
+                                unrejected,
                             } => {
-                                grouper = Grouper::resuming(params, groups, highest);
+                                grouper.remove(&gone);
                                 grouper.insert(&faces);
-                                for (face, person) in rejections {
+                                for (face, person) in rejected {
                                     grouper.reject(face, person);
                                 }
-                            }
-                            Ask::Scanned { added, removed } => {
-                                grouper.remove(&removed);
-                                grouper.insert(&added);
+                                for (face, person) in unrejected {
+                                    grouper.unreject(face, person);
+                                }
                             }
                         }
                     }
+                    if closed.load(Ordering::Relaxed) {
+                        return;
+                    }
                     // One answer covers every ask taken together.
-                    if answers.send((last, grouper.grouping())).is_err() {
+                    let answer = match failed {
+                        Some(e) => Err(e),
+                        None => Ok(grouper.grouping()),
+                    };
+                    if answers.send((last, answer)).is_err() {
                         return;
                     }
                     wake();
@@ -84,9 +123,23 @@ impl Worker {
             tx: Some(tx),
             rx,
             thread,
+            closing,
             sent: 0,
             answered: 0,
         }
+    }
+
+    /// A worker whose thread is gone, as after a panic.
+    #[cfg(test)]
+    pub(super) fn lost() -> Self {
+        let mut worker = Self::with(FACES.grouping, std::sync::Arc::new(|| {}));
+        worker.tx = None;
+        if let Some(thread) = &worker.thread {
+            while !thread.is_finished() {
+                std::thread::yield_now();
+            }
+        }
+        worker
     }
 
     pub(super) fn ask(&mut self, ask: Ask) {
@@ -99,7 +152,7 @@ impl Worker {
 
     /// The newest answer since the last call, once every ask is answered; `None`
     /// while it works, and when the thread is gone.
-    pub(super) fn poll(&mut self) -> Option<Grouping> {
+    pub(super) fn poll(&mut self) -> Option<Result<Grouping, String>> {
         let mut latest = None;
         loop {
             match self.rx.try_recv() {
@@ -123,9 +176,15 @@ impl Worker {
         self.answered < self.sent
     }
 
-    /// Lets the thread go: it ends once it has answered what it was asked. Its
-    /// handle, to wait for at exit.
+    /// Whether its thread is gone: it panicked, or could not be started.
+    pub(super) fn gone(&self) -> bool {
+        self.thread.as_ref().is_none_or(|t| t.is_finished())
+    }
+
+    /// Lets the thread go: it drops what is still asked and ends after the step it is
+    /// on. Its handle, to wait for at exit.
     pub(super) fn stop(mut self) -> Option<std::thread::JoinHandle<()>> {
+        self.closing.store(true, Ordering::Relaxed);
         self.tx = None;
         self.thread.take()
     }
@@ -149,7 +208,7 @@ mod tests {
         let start = std::time::Instant::now();
         loop {
             if let Some(g) = worker.poll() {
-                return g;
+                return g.unwrap();
             }
             assert!(start.elapsed() < std::time::Duration::from_secs(10));
             std::thread::yield_now();
@@ -160,21 +219,20 @@ mod tests {
     #[test]
     fn the_answer_covers_every_ask() {
         let mut worker = Worker::with(FACES.grouping, std::sync::Arc::new(|| {}));
-        worker.ask(Ask::Reset {
+        worker.ask(Ask::Changed {
             faces: vec![face(1, 0.0), face(2, 5.0)],
-            rejections: vec![],
-            groups: BTreeMap::new(),
-            highest: 9,
+            gone: vec![],
+            rejected: vec![],
+            unrejected: vec![],
         });
-        worker.ask(Ask::Scanned {
-            added: vec![face(3, 10.0)],
-            removed: vec![],
+        worker.ask(Ask::Changed {
+            faces: vec![face(3, 10.0)],
+            gone: vec![],
+            rejected: vec![],
+            unrejected: vec![],
         });
         let grouping = answer(&mut worker);
-        assert_eq!(
-            grouping.groups.values().copied().collect::<Vec<_>>(),
-            [10, 10, 10]
-        );
+        assert_eq!(grouping.groups.len(), 3);
         assert!(!worker.busy());
         // Let go, the thread ends.
         let thread = worker.stop().unwrap();

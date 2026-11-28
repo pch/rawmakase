@@ -1317,12 +1317,14 @@ impl Library {
     /// whose bursts are to be stacked: read again after.
     pub(in crate::app) fn stop_background_reads(&mut self) {
         self.import_bursts = None;
+        self.stop_people_scan();
         self.session.stop_background_reads();
     }
     /// Background reads go on after a file operation let the catalog go:
     /// capture times, photo info and checksums, for what is still missing.
     pub(in crate::app) fn resume_background_reads(&mut self) {
         self.reads_suspended = false;
+        self.people_todo_changed();
         self.start_capture_times();
         self.start_photo_info();
         self.start_import_stacks();

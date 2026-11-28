@@ -207,9 +207,13 @@ impl Editor {
                 Event::FaceModelInstalled(result) => {
                     self.faces_model.finished(&result);
                     match result {
-                        Ok(()) => self
-                            .messages
-                            .done("Face models installed: finding people starts"),
+                        Ok(()) => {
+                            if let Some(library) = &mut self.library {
+                                library.resume_finding_people();
+                            }
+                            self.messages
+                                .done("Face models installed: finding people starts")
+                        }
                         Err(crate::model_install::InstallError::Cancelled) => {
                             self.messages.note("Face model download cancelled")
                         }

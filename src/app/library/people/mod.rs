@@ -74,7 +74,20 @@ pub(super) struct People {
     models: bool,
     /// Face boxes show over the Loupe all the time, not only under the pointer.
     pub(super) show_boxes: bool,
+    /// The photos to scan as last worked out, and what they were worked out for (the
+    /// session's structural generation and its number of photos); `None` once
+    /// something changed that may change them.
+    todo: Option<Vec<(PhotoId, PathBuf)>>,
+    todo_for: (u64, usize),
+    /// How many times the grouping thread was started again after it was lost.
+    restarts: usize,
+    /// How many times the photos to scan were worked out, for the tests.
+    #[cfg(test)]
+    todo_reads: usize,
 }
+
+/// How many times grouping is started again after its thread is lost.
+const RESTARTS: usize = 3;
 
 impl Library {
     /// Whether finding people is on for this catalog.
@@ -90,12 +103,23 @@ impl Library {
     pub(in crate::app) fn set_finds_people(&mut self, on: bool) -> anyhow::Result<()> {
         self.session.set_finds_people(on)?;
         self.people.on = Some(on);
-        self.people.stopped = false;
-        self.people.failure = None;
         if !on && let Some(scan) = self.people.scan.take() {
             scan.cancel();
         }
+        if on {
+            self.resume_finding_people();
+        }
         Ok(())
+    }
+
+    /// Scans again what is still to scan, as after the face models were installed:
+    /// photos tried before, a Stop and a failure to load the models are forgotten.
+    pub(in crate::app) fn resume_finding_people(&mut self) {
+        self.people.stopped = false;
+        self.people.failure = None;
+        self.people.tried.clear();
+        self.people.todo = None;
+        self.people.restarts = 0;
     }
 
     /// Reads what the scan and grouping have to say, and starts them when there is
@@ -111,23 +135,75 @@ impl Library {
         self.people.models = models.is_some();
         self.poll_scan();
         self.poll_grouping();
-        if self.people.worker.is_none() {
+        if self
+            .people
+            .worker
+            .as_ref()
+            .is_some_and(worker::Worker::gone)
+        {
+            self.people.worker = None;
+            self.people.restarts += 1;
+            if self.people.restarts > RESTARTS {
+                self.messages
+                    .fail("People can't be grouped this session: grouping stopped unexpectedly");
+            }
+        }
+        if self.people.worker.is_none() && self.people.restarts <= RESTARTS {
             self.people.worker = Some(worker::Worker::start(self.wake()));
-            self.regroup();
+            self.reload_grouping();
         }
         let idle = self.people.scan.is_none() && !self.people.stopped && !pause;
         if let (true, Some(models)) = (idle && !self.reads_suspended, models) {
             let todo = self.people_todo();
             if !todo.is_empty() {
-                self.people.tried.extend(todo.iter().map(|(id, _)| *id));
-                self.people.scan = Some(scan::Scan::start(todo, models.to_path_buf(), self.wake()));
+                let generation = self.session.generation();
+                self.people.scan = Some(scan::Scan::start(
+                    todo,
+                    models.to_path_buf(),
+                    generation,
+                    self.wake(),
+                ));
+                self.people.todo = None;
             }
         }
     }
 
+    /// The photos to scan, worked out again only when something changed that may
+    /// change them: photos added or removed, files moved, scans saved, more photos
+    /// online, checksums read, finding people turned on.
+    fn people_todo(&mut self) -> Vec<(PhotoId, PathBuf)> {
+        let now = (self.session.generation(), self.session.photos().len());
+        if self.people.todo_for != now {
+            self.people.todo = None;
+            self.people.todo_for = now;
+        }
+        if self.people.todo.is_none() {
+            #[cfg(test)]
+            {
+                self.people.todo_reads += 1;
+            }
+            self.people.todo = Some(self.read_people_todo());
+        }
+        self.people.todo.clone().unwrap_or_default()
+    }
+
+    /// Lets the photos to scan be worked out again: something may have changed them.
+    pub(super) fn people_todo_changed(&mut self) {
+        self.people.todo = None;
+    }
+
+    /// Stops a scan under way, before a change that may move files or give removed
+    /// photos' ids to new ones; what it didn't save is scanned again later.
+    pub(super) fn stop_people_scan(&mut self) {
+        if let Some(scan) = self.people.scan.take() {
+            scan.cancel();
+        }
+        self.people.todo = None;
+    }
+
     /// The masters still to scan: online, not tried this session, and never scanned
     /// or scanned as another version of their file than the one checksummed since.
-    fn people_todo(&self) -> Vec<(PhotoId, PathBuf)> {
+    fn read_people_todo(&self) -> Vec<(PhotoId, PathBuf)> {
         let catalog = self.session.catalog();
         let Ok(scanned) = catalog.face_scans(&FACES.key()) else {
             return Vec::new();
@@ -151,13 +227,20 @@ impl Library {
         let Some(scan) = &mut self.people.scan else {
             return;
         };
+        // Photos moved or removed since it started: what it read may be of others.
+        if scan.generation != self.session.generation() {
+            self.stop_people_scan();
+            return;
+        }
         let (reads, done) = scan.poll();
         if done {
             self.people.scan = None;
+            self.people.todo = None;
         }
         for read in reads {
             match read {
                 scan::Read::Scanned(scans) if !scans.is_empty() => {
+                    self.people.tried.extend(scans.iter().map(|s| s.photo));
                     match self.session.save_face_scans(&scans) {
                         Ok(saved) => {
                             let added = self
@@ -166,9 +249,11 @@ impl Library {
                                 .faces_with_ids(&saved.added)
                                 .unwrap_or_default();
                             if let Some(worker) = &mut self.people.worker {
-                                worker.ask(worker::Ask::Scanned {
-                                    added: added.iter().map(entry).collect(),
-                                    removed: saved.removed.iter().map(|f| f.0).collect(),
+                                worker.ask(worker::Ask::Changed {
+                                    faces: added.iter().map(entry).collect(),
+                                    gone: saved.removed.iter().map(|f| f.0).collect(),
+                                    rejected: Vec::new(),
+                                    unrejected: Vec::new(),
                                 });
                             }
                             self.people.data = None;
@@ -185,7 +270,7 @@ impl Library {
                 }
                 scan::Read::Scanned(_) => {}
                 // Tried again once more photos are online.
-                scan::Read::Skipped(_) => {}
+                scan::Read::Skipped(photos) => self.people.tried.extend(photos),
                 scan::Read::Failed(e) => {
                     self.people.stopped = true;
                     self.messages.fail(format!(
@@ -202,8 +287,16 @@ impl Library {
         let Some(worker) = &mut self.people.worker else {
             return;
         };
-        let Some(grouping) = worker.poll() else {
+        let Some(answer) = worker.poll() else {
             return;
+        };
+        let grouping = match answer {
+            Ok(grouping) => grouping,
+            Err(e) => {
+                self.messages
+                    .warn(format!("People could not be grouped: {e}"));
+                return;
+            }
         };
         let groups: BTreeMap<FaceId, i64> = grouping
             .groups
@@ -225,24 +318,46 @@ impl Library {
         self.people.data = None;
     }
 
-    /// Hands grouping every face the catalog has again, after a person changed some.
-    fn regroup(&mut self) {
-        let catalog = self.session.catalog();
-        let Ok(faces) = catalog.faces(&FACES.key()) else {
-            return;
-        };
-        let rejections = catalog.face_rejections().unwrap_or_default();
-        let highest = catalog.highest_face_group().unwrap_or(0);
-        let groups = faces
-            .iter()
-            .filter_map(|f| Some((f.id.0, f.cluster?)))
-            .collect();
+    /// Has grouping read every face the catalog has, on its own thread: at the
+    /// start, and after all face data is deleted.
+    fn reload_grouping(&mut self) {
+        let reader = self.session.catalog().face_reader();
         if let Some(worker) = &mut self.people.worker {
-            worker.ask(worker::Ask::Reset {
+            worker.ask(worker::Ask::Load(reader));
+        }
+    }
+
+    /// Hands grouping the faces and rejections a person's change touched, as they are
+    /// now that it is made (or undone: `was` to `now`).
+    fn regroup_changed(
+        &mut self,
+        was: &crate::catalog::PeopleRows,
+        now: &crate::catalog::PeopleRows,
+    ) {
+        let ids: Vec<FaceId> = {
+            let mut ids: Vec<FaceId> = was.face_ids().chain(now.face_ids()).collect();
+            ids.sort();
+            ids.dedup();
+            ids
+        };
+        let faces = self
+            .session
+            .catalog()
+            .faces_with_ids(&ids)
+            .unwrap_or_default();
+        let gone = ids
+            .iter()
+            .filter(|id| !faces.iter().any(|f| f.id == **id))
+            .map(|f| f.0)
+            .collect();
+        let before: HashSet<(FaceId, PersonId)> = was.rejections().collect();
+        let after: HashSet<(FaceId, PersonId)> = now.rejections().collect();
+        if let Some(worker) = &mut self.people.worker {
+            worker.ask(worker::Ask::Changed {
                 faces: faces.iter().map(entry).collect(),
-                rejections: rejections.iter().map(|(f, p)| (f.0, p.0)).collect(),
-                groups,
-                highest,
+                gone,
+                rejected: after.difference(&before).map(|(f, p)| (f.0, p.0)).collect(),
+                unrejected: before.difference(&after).map(|(f, p)| (f.0, p.0)).collect(),
             });
         }
     }
@@ -254,7 +369,8 @@ impl Library {
 
     /// Whether faces are being found or grouped.
     pub(in crate::app) fn finding_people(&self) -> bool {
-        self.people.scan.is_some() || self.people.worker.as_ref().is_some_and(|w| w.busy())
+        self.people.on == Some(true)
+            && (self.people.scan.is_some() || self.people.worker.as_ref().is_some_and(|w| w.busy()))
     }
 
     /// Stop: the scan ends after the photo it is on, and nothing more is scanned
@@ -327,6 +443,7 @@ impl Library {
     /// Lets more photos be tried, once more are online.
     pub(super) fn retry_people(&mut self) {
         self.people.tried.clear();
+        self.people.todo = None;
     }
 
     /// Stops the scan, grouping and face cut-outs at exit; their threads, to wait for.
@@ -358,7 +475,7 @@ impl Library {
         self.people.tried.clear();
         self.people.data = None;
         self.people.view = Default::default();
-        self.regroup();
+        self.reload_grouping();
         Ok(())
     }
 
@@ -366,7 +483,7 @@ impl Library {
     pub(super) fn change_people(&mut self, edit: PeopleEdit, summary: &str) {
         match self.session.change_people(edit) {
             Ok(change) => {
-                self.after_people_change();
+                self.after_people_change(&change.before, &change.after);
                 if change.before != change.after {
                     self.messages.note(summary.to_string());
                     self.people.done.push(PeopleCommand {
@@ -388,15 +505,19 @@ impl Library {
         other: &crate::catalog::PeopleRows,
     ) -> anyhow::Result<()> {
         self.session.restore_people(rows, other)?;
-        self.after_people_change();
+        self.after_people_change(other, rows);
         Ok(())
     }
 
-    fn after_people_change(&mut self) {
+    fn after_people_change(
+        &mut self,
+        was: &crate::catalog::PeopleRows,
+        now: &crate::catalog::PeopleRows,
+    ) {
         self.people.data = None;
         self.filter();
         self.fields.reload();
-        self.regroup();
+        self.regroup_changed(was, now);
     }
 
     /// The changes to people made since the last call, for the undo log.
@@ -408,7 +529,7 @@ impl Library {
     pub(super) fn people_data(&mut self) -> &Data {
         if self.people.data.is_none() {
             let catalog = self.session.catalog();
-            let faces = catalog.faces(&FACES.key()).unwrap_or_default();
+            let faces = catalog.faces_shown(&FACES.key()).unwrap_or_default();
             let people = catalog.people().unwrap_or_default();
             let mut by_photo: HashMap<PhotoId, Vec<usize>> = HashMap::new();
             for (i, f) in faces.iter().enumerate() {

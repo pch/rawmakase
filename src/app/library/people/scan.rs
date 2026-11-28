@@ -45,6 +45,9 @@ pub(super) struct Scan {
     /// Photos to scan, and those done.
     pub(super) total: usize,
     pub(super) done: usize,
+    /// The session's structural generation it started at: photos moved or removed
+    /// since, what it reads may be of other photos.
+    pub(super) generation: u64,
 }
 
 impl Scan {
@@ -53,6 +56,7 @@ impl Scan {
     pub(super) fn start(
         photos: Vec<(PhotoId, PathBuf)>,
         models: PathBuf,
+        generation: u64,
         wake: crate::catalog_session::Wake,
     ) -> Self {
         let (tx, rx) = channel();
@@ -95,6 +99,7 @@ impl Scan {
             thread: Some(thread),
             total,
             done: 0,
+            generation,
         }
     }
 

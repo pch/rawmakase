@@ -28,16 +28,23 @@ pub(super) struct Crops {
     thread: Option<std::thread::JoinHandle<()>>,
     textures: HashMap<FaceId, egui::TextureHandle>,
     asked: HashSet<FaceId>,
+    /// Raised at exit: faces still asked for are dropped.
+    closing: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Crops {
     pub(super) fn start(wake: crate::catalog_session::Wake) -> Self {
         let (tx, jobs) = channel::<Job>();
         let (done, rx) = channel();
+        let closing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let closed = closing.clone();
         let thread = std::thread::Builder::new()
             .name("face-crops".into())
             .spawn(move || {
                 while let Ok(job) = jobs.recv() {
+                    if closed.load(std::sync::atomic::Ordering::Relaxed) {
+                        return;
+                    }
                     let image = std::panic::catch_unwind(|| cut(&job.path, job.bbox))
                         .ok()
                         .flatten();
@@ -54,6 +61,7 @@ impl Crops {
             thread,
             textures: HashMap::new(),
             asked: HashSet::new(),
+            closing,
         }
     }
 
@@ -88,8 +96,11 @@ impl Crops {
         self.textures.get(&face)
     }
 
-    /// Lets the thread go; its handle, to wait for at exit.
+    /// Lets the thread go: it drops the faces still asked for and ends after the one
+    /// it is on. Its handle, to wait for at exit.
     pub(super) fn stop(mut self) -> Option<std::thread::JoinHandle<()>> {
+        self.closing
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         self.tx = None;
         self.thread.take()
     }

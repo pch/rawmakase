@@ -503,3 +503,215 @@ fn deleting_face_data_leaves_nothing_of_people_to_undo() -> Result<()> {
     assert_eq!(keywords(&e, ids[0]), ["Ann < People"]);
     Ok(())
 }
+
+/// Turned off and on again, finding people scans what it didn't; Stop then on again
+/// too. The photos it never got to are not taken for tried.
+#[test]
+fn turning_finding_people_on_again_resumes() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (d, path, _) = catalog_of_faces(2, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.library.as_mut().unwrap();
+    library.session.delete_face_data()?;
+    library.set_finds_people(true)?;
+    let empty = d.path().join("no-models");
+    std::fs::create_dir(&empty)?;
+    let run = |library: &mut Library| {
+        library.poll_people(Some(&empty), false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while library.people.scan.is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            library.poll_people(Some(&empty), false);
+        }
+    };
+    run(library);
+    assert!(library.people.failure.is_some());
+    library.set_finds_people(false)?;
+    library.set_finds_people(true)?;
+    library.poll_people(Some(&empty), false);
+    assert!(
+        library.people_progress().is_some(),
+        "on again, it scans again"
+    );
+    library.stop_finding_people();
+    run(library);
+    library.set_finds_people(true)?;
+    library.poll_people(Some(&empty), false);
+    assert!(library.people_progress().is_some(), "resumed after Stop");
+    Ok(())
+}
+
+/// With nothing changed, the photos to scan aren't worked out again every frame.
+#[test]
+fn the_photos_to_scan_are_read_only_when_something_changed() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(3, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.library.as_mut().unwrap();
+    let models = tempfile::tempdir()?;
+    library.poll_people(Some(models.path()), false);
+    let read = library.people.todo_reads;
+    for _ in 0..20 {
+        library.poll_people(Some(models.path()), false);
+    }
+    assert_eq!(library.people.todo_reads, read);
+    // A file operation holds the catalog: a scan under way stops with the reads.
+    library.retry_people();
+    library.session.delete_face_data()?;
+    library.poll_people(Some(models.path()), false);
+    assert!(library.people.scan.is_some());
+    library.suspend_background_reads();
+    assert!(library.people.scan.is_none());
+    library.poll_people(Some(models.path()), false);
+    assert!(library.people.scan.is_none(), "held off while suspended");
+    Ok(())
+}
+
+/// A grouping thread that died is started again, a few times, and finding people
+/// isn't said to be at work once it is off.
+#[test]
+fn a_lost_grouping_thread_is_started_again() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(3, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.library.as_mut().unwrap();
+    library.people.worker = Some(worker::Worker::lost());
+    library.poll_people(None, false);
+    library.poll_people(None, false);
+    assert!(library.people.worker.as_ref().is_some_and(|w| !w.gone()));
+    assert_eq!(library.people.restarts, 1);
+    library.set_finds_people(false)?;
+    library.poll_people(None, false);
+    assert!(!library.finding_people());
+    Ok(())
+}
+
+/// A catalog of 48,000 photos and about 60,000 faces of 3,000 people: how long
+/// grouping takes from nothing, how long naming a group takes on the interface's thread
+/// and until grouping answered, and what an idle frame costs. Run with `--release
+/// --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn time_people_in_a_large_catalog() -> Result<()> {
+    use std::time::Instant;
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    let n = 48_000;
+    for i in 0..n {
+        std::fs::write(photos.join(format!("{i:05}.jpg")), b"x")?;
+    }
+    let path = d.path().join("large.rawmakase");
+    let mut catalog = crate::catalog::Catalog::create(&path)?;
+    catalog.add_folder(&photos)?;
+    let ids: Vec<PhotoId> = catalog.photos()?.iter().map(|p| p.id).collect();
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 40) as f32 / (1u64 << 24) as f32 * 2. - 1.
+    };
+    let centres: Vec<Vec<f32>> = (0..3_000)
+        .map(|_| rawmakase_faces::embed::normalized((0..128).map(|_| next()).collect()).unwrap())
+        .collect();
+    let identity = crate::storage::Identity {
+        size: 1,
+        modified_ns: 1,
+        prefix_hash: "0".into(),
+    };
+    let mut scans = Vec::new();
+    let mut face = 0usize;
+    for (i, id) in ids.iter().enumerate() {
+        let count = 1 + usize::from(i % 4 == 0);
+        let faces = (0..count)
+            .map(|_| {
+                face += 1;
+                // Skewed: a fifth of the faces are one person's.
+                let person = if face.is_multiple_of(5) {
+                    0
+                } else {
+                    face * 7 % 3_000
+                };
+                let v: Vec<f32> = centres[person].iter().map(|c| c + 0.03 * next()).collect();
+                FoundFace {
+                    bbox: [0.4, 0.3, 0.2, 0.25],
+                    score: 0.9,
+                    pixels: 120.,
+                    landmarks: [[0.5, 0.4]; 5],
+                    embedding: rawmakase_faces::embed::normalized(v).unwrap(),
+                }
+            })
+            .collect();
+        scans.push(FaceScan {
+            photo: *id,
+            model: FACES.key(),
+            identity: identity.clone(),
+            faces,
+        });
+    }
+    for chunk in scans.chunks(1_000) {
+        catalog.save_face_scans(chunk)?;
+    }
+    catalog.set_finds_people(true)?;
+    drop(catalog);
+    let ctx = egui::Context::default();
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.library.as_mut().unwrap();
+    let start = Instant::now();
+    library.poll_people(None, false);
+    let ui = start.elapsed();
+    while library.people.worker.as_ref().is_some_and(|w| w.busy()) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.poll_people(None, false);
+    }
+    let loaded = start.elapsed();
+    let data = library.people_data();
+    let tiles = view::tiles(&data.faces, &data.people, view::Sort::Name, false, "");
+    let group = tiles
+        .iter()
+        .max_by_key(|t| t.faces.len())
+        .unwrap()
+        .faces
+        .clone();
+    let small = tiles
+        .iter()
+        .filter(|t| t.group.is_some())
+        .nth(10)
+        .unwrap()
+        .faces
+        .clone();
+    let start = Instant::now();
+    library.change_people(PeopleEdit::Name(group.clone(), "Big".into()), "Name Big");
+    let naming_ui = start.elapsed();
+    while library.people.worker.as_ref().is_some_and(|w| w.busy()) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.poll_people(None, false);
+    }
+    let naming = start.elapsed();
+    let start = Instant::now();
+    library.change_people(
+        PeopleEdit::Name(small.clone(), "Small".into()),
+        "Name Small",
+    );
+    let small_ui = start.elapsed();
+    while library.people.worker.as_ref().is_some_and(|w| w.busy()) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.poll_people(None, false);
+    }
+    let small_done = start.elapsed();
+    let start = Instant::now();
+    for _ in 0..100 {
+        library.poll_people(None, false);
+    }
+    let idle = start.elapsed() / 100;
+    eprintln!(
+        "{n} photos, {face} faces: first poll {ui:.2?}, grouped from nothing in {loaded:.2?}; \
+         naming {} faces: {naming_ui:.2?} on the interface's thread, {naming:.2?} until grouped; \
+         naming {} faces: {small_ui:.2?}, {small_done:.2?}; an idle frame {idle:.2?}",
+        group.len(),
+        small.len()
+    );
+    Ok(())
+}
