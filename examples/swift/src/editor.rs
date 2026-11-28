@@ -12,7 +12,7 @@
 //! first when one is due, and a frame older than the one shown never reaches
 //! Swift.
 use rawmakase_core::{
-    CacheLimits, Cancel, Context, Decode, Defaults, ErrorKind, ExportSettings, Gpu, Image,
+    CacheLimits, Cancel, Context, Decode, Defaults, ErrorKind, Existing, ExportRequest, Gpu, Image,
     Inserted, Parameter, Photo, RawDefaults, Recipe, RenderJob, RenderLoop, Rendered, Scale,
     ToneCurve, View,
 };
@@ -483,16 +483,12 @@ impl Editor {
     /// as long as a full-size render: call it off the main thread.
     pub fn export(&self, path: String) -> Result<Option<String>> {
         let (photo, recipe) = self.document()?;
-        let settings = ExportSettings::default();
-        Ok(self.ctx.export(
-            &photo,
-            &recipe,
-            &settings,
-            &path,
-            true,
-            Cancel::NEVER,
-            |_| {},
-        )?)
+        let request = ExportRequest {
+            existing: Existing::Replace,
+            ..ExportRequest::new(path)
+        };
+        let notice = photo.export(&recipe, &request, Cancel::NEVER, |_| {})?;
+        Ok(notice.map(|n| n.to_string()))
     }
 
     /// Saves the recipe as it is now as a RAWmakase preset at `path`.

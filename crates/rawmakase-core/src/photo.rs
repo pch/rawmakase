@@ -168,7 +168,7 @@ impl Photo {
     ///
     /// A full decode is kept in the context's cache, when it has one, and comes
     /// from there next time. While an [`Image`] of the last full decode is
-    /// held, a full decode, and [`Context::export`](crate::Context), use it
+    /// held, a full decode, and an export, use it
     /// and read nothing; otherwise each decode reads the file again. Each
     /// checks that the file is still the one opened.
     ///
@@ -176,15 +176,14 @@ impl Photo {
     /// is no longer the one opened, [`ErrorKind::Missing`](crate::ErrorKind::Missing)
     /// when it is gone, and [`ErrorKind::Cancelled`](crate::ErrorKind::Cancelled).
     pub fn decode(&self, decode: Decode, cancel: Cancel<'_>) -> Result<Image> {
-        self.decode_in(&self.ctx, decode, true, cancel)
+        self.decode_in(decode, true, cancel)
     }
 
-    /// [`Photo::decode`] with `ctx`'s lens profiles and cache, keeping a
-    /// full decode there only when `keep`: an export reads the cache and
-    /// leaves it as it was, as the desktop's does.
+    /// [`Photo::decode`], keeping a full decode in the context's cache only
+    /// when `keep`: an export reads the cache and leaves it as it was, as the
+    /// desktop's does.
     pub(crate) fn decode_in(
         &self,
-        ctx: &Context,
         decode: Decode,
         keep: bool,
         cancel: Cancel<'_>,
@@ -193,17 +192,16 @@ impl Photo {
         self.still_the_file_opened()?;
         let held = || {
             let full = self.full.lock().unwrap_or_else(PoisonError::into_inner);
-            // Decoded with this context's lens profiles, as asked.
-            full.upgrade().filter(|_| ctx.is(&self.ctx))
+            full.upgrade()
         };
         let image = match (&self.rendered, decode) {
             (Some(image), _) => image.clone(),
             (None, Decode::Full) if let Some(image) = held() => image,
             (None, _) => {
-                let image = Arc::new(self.decode_raw(ctx, decode, keep, cancel)?);
+                let image = Arc::new(self.decode_raw(decode, keep, cancel)?);
                 // Only a decode the cache has kept: one an export made isn't,
                 // and a decode that used it would leave the cache without it.
-                if decode == Decode::Full && keep && ctx.is(&self.ctx) {
+                if decode == Decode::Full && keep {
                     *self.full.lock().unwrap_or_else(PoisonError::into_inner) =
                         Arc::downgrade(&image);
                 }
@@ -213,24 +211,17 @@ impl Photo {
         Ok(Image::new(image, &self.path))
     }
 
-    fn decode_raw(
-        &self,
-        ctx: &Context,
-        decode: Decode,
-        keep: bool,
-        cancel: Cancel<'_>,
-    ) -> Result<CameraImage> {
+    fn decode_raw(&self, decode: Decode, keep: bool, cancel: Cancel<'_>) -> Result<CameraImage> {
+        let ctx = &self.ctx;
         let demosaic = Demosaic::default();
         // Keyed by the file as opened, not as it is now.
         let full = ctx
             .decoded()
             .map(|cache| FullSize::of_version(self.identity.as_ref(), demosaic, cache.clone()));
         // The cache's copy is looked for before the file is read, which it
-        // spares. Its metadata is the photo's as opened, which holds this
-        // context's lens profiles only when it is the one the photo was
-        // opened with.
+        // spares. Its metadata is the photo's as opened, with the context's
+        // lens profiles.
         if decode == Decode::Full
-            && ctx.is(&self.ctx)
             && let Some(image) = full.as_ref().and_then(|full| full.cached(&self.metadata))
         {
             cancelled(cancel, "Decoding cancelled")?;

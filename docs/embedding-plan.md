@@ -711,7 +711,7 @@ photo.set(&mut recipe, Parameter::Temperature, 5200.)?; // white balance follows
 let image = photo.decode(Decode::Full, cancel)?; // reads the file again each time
 let pixels = ctx.render(&image, &recipe, Size::fit(2048), cancel)?;
 
-ctx.export(&photo, &recipe, &ExportSettings::jpeg(90), out, cancel)?;
+photo.export(&recipe, &ExportRequest::new(out), cancel, |_| {})?;
 ```
 
 With `edit`, a session holds the recipe, History and what is to be saved,

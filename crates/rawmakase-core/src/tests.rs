@@ -18,6 +18,21 @@ fn adobe() -> Defaults {
 }
 
 /// The chart copied into `dir`, for a test that changes or replaces it.
+/// An export to `target` with `settings`, replacing a file there when
+/// `replace`.
+#[cfg(feature = "export")]
+fn request(target: impl Into<PathBuf>, settings: &ExportSettings, replace: bool) -> ExportRequest {
+    ExportRequest {
+        target: target.into(),
+        settings: settings.clone(),
+        existing: if replace {
+            Existing::Replace
+        } else {
+            Existing::Refuse
+        },
+    }
+}
+
 fn chart_in(dir: &Path) -> PathBuf {
     let copy = dir.join("chart.dng");
     std::fs::copy(chart(), &copy).unwrap();
@@ -271,16 +286,14 @@ fn a_rendered_file_has_its_embedded_profile() {
     let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
     let recipe = photo.starting_recipe(&adobe()).unwrap();
     let jpeg = dir.path().join("photo.jpg");
-    ctx.export(
-        &photo,
-        &recipe,
-        &ExportSettings::default(),
-        &jpeg,
-        false,
-        Cancel::NEVER,
-        |_| {},
-    )
-    .unwrap();
+    photo
+        .export(
+            &recipe,
+            &request(&jpeg, &ExportSettings::default(), false),
+            Cancel::NEVER,
+            |_| {},
+        )
+        .unwrap();
     let rendered = ctx.open(&jpeg, Cancel::NEVER).unwrap();
     let start = rendered.starting_recipe(&adobe()).unwrap();
     assert_eq!(start.profile(), Some("Embedded"));
@@ -371,8 +384,7 @@ fn a_full_decode_is_kept_in_the_contexts_cache() {
     assert_eq!(render(&context()), decoded, "no cache");
 }
 
-/// A full decode the cache has is read from it without the RAW, which is
-/// read again only through another context, whose lens profiles may differ.
+/// A full decode the cache has is read from it without the RAW.
 #[test]
 fn a_cached_full_decode_reads_no_file() {
     use rawmakase_decode::raw::whole_file_reads;
@@ -387,22 +399,10 @@ fn a_cached_full_decode_reads_no_file() {
     let cached = photo.decode(Decode::Full, Cancel::NEVER).unwrap().stats();
     assert_eq!(whole_file_reads(), before, "read from the cache");
     assert_eq!(cached, decoded);
-    let other = Context::builder()
-        .cache(dir.path(), CacheLimits::default(), "test-1")
-        .build()
-        .unwrap();
-    photo
-        .decode_in(&other, Decode::Full, false, Cancel::NEVER)
-        .unwrap();
-    assert!(
-        whole_file_reads() > before,
-        "another context reads the file"
-    );
 }
 
-/// A full decode an app holds is the next one's, and an export's, through
-/// the same context: nothing is read again, but a file changed since it was
-/// opened is still refused. Another context decodes its own.
+/// A full decode an app holds is the next one's, and an export's: nothing is
+/// read again, but a file changed since it was opened is still refused.
 #[test]
 fn a_held_full_decode_is_used_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -411,23 +411,15 @@ fn a_held_full_decode_is_used_again() {
     let photo = ctx.open(&file, Cancel::NEVER).unwrap();
     // An export's own decode, which the cache doesn't keep, is not used
     // again: a decode after it decodes, and keeps, its own.
-    let exported = photo
-        .decode_in(&ctx, Decode::Full, false, Cancel::NEVER)
-        .unwrap();
+    let exported = photo.decode_in(Decode::Full, false, Cancel::NEVER).unwrap();
     let held = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
     assert!(!Arc::ptr_eq(held.camera(), exported.camera()));
     let again = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
     assert!(Arc::ptr_eq(held.camera(), again.camera()));
     let half = photo.decode(Decode::Half, Cancel::NEVER).unwrap();
     assert!(!Arc::ptr_eq(held.camera(), half.camera()));
-    let other = context();
-    let theirs = photo
-        .decode_in(&other, Decode::Full, false, Cancel::NEVER)
-        .unwrap();
-    assert!(!Arc::ptr_eq(held.camera(), theirs.camera()));
     drop((again, held));
-    let after = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
-    assert!(!Arc::ptr_eq(after.camera(), theirs.camera()));
+    let _held = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
     // Held, and the file changed: refused all the same.
     let mut bytes = std::fs::read(&file).unwrap();
     bytes.push(0);
@@ -617,69 +609,58 @@ mod export {
         let settings = ExportSettings::default();
         let jpeg = dir.path().join("out.jpg");
         let progress = std::sync::Mutex::new(Vec::new());
-        ctx.export(
-            &photo,
-            &recipe,
-            &settings,
-            &jpeg,
-            false,
-            Cancel::NEVER,
-            |p| {
-                progress.lock().unwrap().push(p);
-            },
-        )
-        .unwrap();
+        photo
+            .export(
+                &recipe,
+                &request(&jpeg, &settings, false),
+                Cancel::NEVER,
+                |p| {
+                    progress.lock().unwrap().push(p);
+                },
+            )
+            .unwrap();
         assert_eq!(::image::image_dimensions(&jpeg).unwrap(), (width, height));
         assert_eq!(progress.lock().unwrap().last(), Some(&1.));
-        let e = ctx
+        let e = photo
             .export(
-                &photo,
                 &recipe,
-                &settings,
-                &jpeg,
-                false,
+                &request(&jpeg, &settings, false),
                 Cancel::NEVER,
                 |_| {},
             )
             .unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Exists, "{e:#}");
-        ctx.export(
-            &photo,
-            &recipe,
-            &settings,
-            &jpeg,
-            true,
-            Cancel::NEVER,
-            |_| {},
-        )
-        .unwrap();
+        photo
+            .export(
+                &recipe,
+                &request(&jpeg, &settings, true),
+                Cancel::NEVER,
+                |_| {},
+            )
+            .unwrap();
         let tiff = dir.path().join("out.tif");
-        ctx.export(
-            &photo,
-            &recipe,
-            &settings,
-            &tiff,
-            false,
-            Cancel::NEVER,
-            |_| {},
-        )
-        .unwrap();
+        photo
+            .export(
+                &recipe,
+                &request(&tiff, &settings, false),
+                Cancel::NEVER,
+                |_| {},
+            )
+            .unwrap();
         assert_eq!(::image::image_dimensions(&tiff).unwrap(), (width, height));
         // A saved recipe read back exports the same pixels.
         let saved = dir.path().join("recipe.json");
         photo.save_recipe(&recipe, &saved).unwrap();
         let loaded = ctx.load_recipe(&saved).unwrap();
         let reread = dir.path().join("reread.tif");
-        ctx.export(
-            &photo,
-            &loaded,
-            &settings,
-            &reread,
-            false,
-            Cancel::NEVER,
-            |_| {},
-        )
-        .unwrap();
+        photo
+            .export(
+                &loaded,
+                &request(&reread, &settings, false),
+                Cancel::NEVER,
+                |_| {},
+            )
+            .unwrap();
         let pixels = |path: &Path| ::image::open(path).unwrap().into_rgb16().into_raw();
         assert_eq!(pixels(&tiff), pixels(&reread));
         let e = ctx.load_recipe(dir.path().join("none.json")).unwrap_err();
@@ -689,17 +670,61 @@ mod export {
         let mut prophoto = settings;
         prophoto.color_space = OutputSpace::ProPhoto;
         let wide = dir.path().join("wide.tif");
-        ctx.export(
-            &photo,
-            &recipe,
-            &prophoto,
-            &wide,
-            false,
-            Cancel::NEVER,
-            |_| {},
-        )
-        .unwrap();
+        photo
+            .export(
+                &recipe,
+                &request(&wide, &prophoto, false),
+                Cancel::NEVER,
+                |_| {},
+            )
+            .unwrap();
         assert!(wide.is_file());
+    }
+
+    /// A JPEG no quality fits within its size limit is written at the
+    /// lowest, and the export says so, with both sizes, in the desktop's
+    /// words. One that fits says nothing.
+    #[test]
+    fn an_export_over_its_size_limit_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context();
+        let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+        let recipe = photo.starting_recipe(&adobe()).unwrap();
+        let out = dir.path().join("small.jpg");
+        let settings = ExportSettings {
+            size_limit: Some(1),
+            ..Default::default()
+        };
+        let notice = photo
+            .export(
+                &recipe,
+                &request(&out, &settings, false),
+                Cancel::NEVER,
+                |_| {},
+            )
+            .unwrap();
+        let written = std::fs::metadata(&out).unwrap().len();
+        assert!(written > 1000);
+        let notice = notice.expect("a notice");
+        assert_eq!(
+            notice,
+            Notice::OverSizeLimit {
+                limit: 1000,
+                written
+            }
+        );
+        assert_eq!(
+            notice.to_string(),
+            rawmakase_export::export::over_limit(1000, written)
+        );
+        let roomy = ExportSettings {
+            size_limit: Some(100_000),
+            ..Default::default()
+        };
+        let fits = photo
+            .export(&recipe, &request(&out, &roomy, true), Cancel::NEVER, |_| {})
+            .unwrap();
+        assert_eq!(fits, None);
     }
 
     /// An export reads the cache and leaves it as it was, as the desktop's
@@ -714,16 +739,14 @@ mod export {
         let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
         let recipe = photo.starting_recipe(&adobe()).unwrap();
         let out = dir.path().join("out.jpg");
-        ctx.export(
-            &photo,
-            &recipe,
-            &ExportSettings::default(),
-            &out,
-            false,
-            Cancel::NEVER,
-            |_| {},
-        )
-        .unwrap();
+        photo
+            .export(
+                &recipe,
+                &request(&out, &ExportSettings::default(), false),
+                Cancel::NEVER,
+                |_| {},
+            )
+            .unwrap();
         let kept = |dir: &Path| std::fs::read_dir(dir).map_or(0, |d| d.count());
         assert_eq!(kept(&dir.path().join("cache/decoded")), 0);
         photo.decode(Decode::Full, Cancel::NEVER).unwrap();
@@ -744,7 +767,12 @@ mod export {
         };
         let out = dir.path().join("hdr.tif");
         let export = |recipe: &Recipe| {
-            ctx.export(&photo, recipe, &settings, &out, true, Cancel::NEVER, |_| {})
+            photo.export(
+                recipe,
+                &request(&out, &settings, true),
+                Cancel::NEVER,
+                |_| {},
+            )
         };
         let e = export(&recipe).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Invalid, "{e:#}");
@@ -764,7 +792,7 @@ mod export {
         let recipe = photo.starting_recipe(&adobe()).unwrap();
         let settings = ExportSettings::default();
         let export = |recipe: &Recipe, out: &Path, cancel| {
-            ctx.export(&photo, recipe, &settings, out, false, cancel, |_| {})
+            photo.export(recipe, &request(out, &settings, false), cancel, |_| {})
         };
         let e = export(&recipe, &dir.path().join("sub/out.bmp"), Cancel::NEVER).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Invalid, "{e:#}");
@@ -774,25 +802,20 @@ mod export {
         );
         // A rendered photo's own file.
         let jpeg = dir.path().join("photo.jpg");
-        ctx.export(
-            &photo,
-            &recipe,
-            &settings,
-            &jpeg,
-            false,
-            Cancel::NEVER,
-            |_| {},
-        )
-        .unwrap();
+        photo
+            .export(
+                &recipe,
+                &request(&jpeg, &settings, false),
+                Cancel::NEVER,
+                |_| {},
+            )
+            .unwrap();
         let rendered = ctx.open(&jpeg, Cancel::NEVER).unwrap();
         let start = rendered.starting_recipe(&adobe()).unwrap();
-        let e = ctx
+        let e = rendered
             .export(
-                &rendered,
                 &start,
-                &settings,
-                &jpeg,
-                true,
+                &request(&jpeg, &settings, true),
                 Cancel::NEVER,
                 |_| {},
             )
@@ -801,13 +824,10 @@ mod export {
         // Settings the file can't take, refused before a decode.
         let mut prophoto = settings.clone();
         prophoto.color_space = OutputSpace::ProPhoto;
-        let e = ctx
+        let e = photo
             .export(
-                &photo,
                 &recipe,
-                &prophoto,
-                dir.path().join("wide2.jpg"),
-                false,
+                &request(dir.path().join("wide2.jpg"), &prophoto, false),
                 Cancel::NEVER,
                 |_| {},
             )

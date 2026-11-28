@@ -2,8 +2,8 @@
 //! DNGs (`tests/corpus/charts`): every one opens, decodes, renders and
 //! exports, and an export's pixels are the desktop's.
 use rawmakase_core::{
-    CacheLimits, Cancel, Context, Decode, ErrorKind, ExportSettings, Parameter, RawDefaults,
-    Recipe, View,
+    CacheLimits, Cancel, Context, Decode, ErrorKind, Existing, ExportRequest, Parameter,
+    RawDefaults, Recipe, View,
 };
 use std::path::{Path, PathBuf};
 
@@ -76,16 +76,9 @@ fn every_chart_opens_decodes_renders_and_exports() {
         let full = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
         let size = full.output_size(&recipe).unwrap();
         let out = dir.path().join(format!("{name}.png"));
-        ctx.export(
-            &photo,
-            &recipe,
-            &ExportSettings::default(),
-            &out,
-            false,
-            Cancel::NEVER,
-            |_| {},
-        )
-        .unwrap();
+        photo
+            .export(&recipe, &ExportRequest::new(&out), Cancel::NEVER, |_| {})
+            .unwrap();
         assert_eq!(image::image_dimensions(&out).unwrap(), size, "{name}");
     }
 }
@@ -102,20 +95,19 @@ fn what_an_app_acts_on_has_its_kind() {
     let photo = ctx.open(chart, Cancel::NEVER).unwrap();
     let recipe = start(&ctx, &photo);
     let out = dir.path().join("out.jpg");
-    let export = |replace| {
-        ctx.export(
-            &photo,
-            &recipe,
-            &ExportSettings::default(),
-            &out,
-            replace,
-            Cancel::NEVER,
-            |_| {},
-        )
+    let export = |existing| {
+        let request = ExportRequest {
+            existing,
+            ..ExportRequest::new(&out)
+        };
+        photo.export(&recipe, &request, Cancel::NEVER, |_| {})
     };
-    export(false).unwrap();
-    assert_eq!(export(false).unwrap_err().kind(), ErrorKind::Exists);
-    export(true).unwrap();
+    export(Existing::Refuse).unwrap();
+    assert_eq!(
+        export(Existing::Refuse).unwrap_err().kind(),
+        ErrorKind::Exists
+    );
+    export(Existing::Replace).unwrap();
 }
 
 /// The plan's fourth measure: the library and `rawmakase render` export the
@@ -149,16 +141,9 @@ fn an_export_has_the_desktop_s_pixels() {
     photo.save_recipe(&recipe, &saved).unwrap();
     let ours = dir.path().join("library.tif");
     let loaded = ctx.load_recipe(&saved).unwrap();
-    ctx.export(
-        &photo,
-        &loaded,
-        &ExportSettings::default(),
-        &ours,
-        false,
-        Cancel::NEVER,
-        |_| {},
-    )
-    .unwrap();
+    photo
+        .export(&loaded, &ExportRequest::new(&ours), Cancel::NEVER, |_| {})
+        .unwrap();
     // The desktop's own folders, empty, for its process alone.
     let home = dir.path().join("desktop");
     let theirs = dir.path().join("desktop.tif");

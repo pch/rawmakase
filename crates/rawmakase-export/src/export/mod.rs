@@ -24,6 +24,7 @@ use crate::{
     storage::is_raw,
 };
 use anyhow::{Result, ensure};
+pub use size_limit::over_limit;
 use std::{
     fs,
     path::{Path, PathBuf},

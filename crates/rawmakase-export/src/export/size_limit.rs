@@ -41,15 +41,20 @@ pub(super) fn fit(limit: u64, mut encode: impl FnMut(u8) -> Result<Vec<u8>>) -> 
         Some(bytes) => bytes,
         None => encode(1)?,
     };
-    let note = format!(
+    Ok(Fitted {
+        note: Some(over_limit(limit, bytes.len() as u64)),
+        bytes,
+    })
+}
+
+/// What an export says of a JPEG of `written` bytes that no quality made fit
+/// its `limit`.
+pub fn over_limit(limit: u64, written: u64) -> String {
+    format!(
         "larger than the {} limit even at the lowest quality: exported at {}; make it smaller under Image Sizing",
         kilobytes(limit),
-        kilobytes(bytes.len() as u64),
-    );
-    Ok(Fitted {
-        bytes,
-        note: Some(note),
-    })
+        kilobytes(written),
+    )
 }
 
 /// `bytes` in K of 1000 bytes, as Limit File Size To counts them, rounded up.

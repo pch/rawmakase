@@ -197,7 +197,7 @@ impl std::fmt::Debug for Frame {
 /// 8-bit RGBA.
 ///
 /// It doesn't run AI Denoise yet: a recipe with it on renders as if it were
-/// off, where [`Context::export`](crate::Context) refuses it.
+/// off, where an export refuses it.
 pub struct Renderer {
     preview: PreviewRenderer,
     fit: Drafts,

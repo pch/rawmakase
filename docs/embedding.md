@@ -73,7 +73,7 @@ ones keeps what it started from.
 ## A photo, start to finish
 
 ```rust
-use rawmakase_core::{Cancel, Decode, ExportSettings, Parameter, RawDefaults, View};
+use rawmakase_core::{Cancel, Decode, ExportRequest, Parameter, RawDefaults, View};
 
 let defaults = ctx.raw_defaults(&RawDefaults::default()); // Adobe Default
 let photo = ctx.open(path, cancel)?;            // metadata and the profiles that fit
@@ -85,7 +85,7 @@ let image = photo.decode(Decode::Full, cancel)?; // reads the file again
 let frame = ctx.render(&image, &recipe, View::Fit(2048), cancel)?;
 let rgba = frame.rgba8();
 
-ctx.export(&photo, &recipe, &ExportSettings::default(), "out.jpg", false, cancel, |_| {})?;
+let notice = photo.export(&recipe, &ExportRequest::new("out.jpg"), cancel, |_| {})?;
 ```
 
 - **A photo** keeps its metadata and the camera profiles that fit, not a
@@ -104,10 +104,14 @@ ctx.export(&photo, &recipe, &ExportSettings::default(), "out.jpg", false, cancel
   a view: the whole photo at a size, or a region at 100%. Before an edit's
   frame, `Renderer::draft_due` says whether a reduced draft should be shown
   first, as the desktop does, and `render_draft` renders it.
-- **An export** develops the photo in full, using a full decode the app
-  holds, and writes the format its file's extension names, as its
+- **An export** (`Photo::export`) develops the photo in full, using a full
+  decode the app holds, and writes what an `ExportRequest` asks: its
+  target, in the format the file's extension names, encoded as its
   `ExportSettings` choose (quality, color space, HDR, size, metadata). It
-  never replaces a file unless asked, and never the photo's own.
+  never replaces a file unless the request says `Existing::Replace`, and
+  never the photo's own. What it has to say of the file comes back as a
+  `Notice` (a JPEG over its size limit), which prints in the desktop's
+  words.
 
 A context is cheap to clone, and a clone is the same context. It is `Send` and
 `Sync`.
@@ -291,3 +295,9 @@ the surface is promised (the plan's stage 6).
 - **A named full-size view**: `View::Full` renders the whole photo at its
   full size, which `View::Fit(0)` did; a `Fit` within 0 pixels is
   `Invalid`.
+- **Export from the photo, as a request**: `Context::export` is gone.
+  `Photo::export` takes the recipe, an `ExportRequest` (its `target`,
+  `settings` and `existing`, an `Existing` in place of a `bool`), the
+  `Cancel` and the progress callback, and returns an `Option<Notice>` in
+  place of an `Option<String>`. A photo exports through the context it was
+  opened with; a second context is no longer passed.

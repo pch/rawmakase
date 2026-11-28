@@ -10,7 +10,7 @@
 //! ```no_run
 //! # #[cfg(feature = "export")] {
 //! use rawmakase_core::{
-//!     CacheLimits, Cancel, Context, Decode, ExportSettings, Parameter, RawDefaults, View,
+//!     CacheLimits, Cancel, Context, Decode, ExportRequest, Parameter, RawDefaults, View,
 //! };
 //!
 //! let ctx = Context::builder()
@@ -30,8 +30,9 @@
 //! let frame = ctx.render(&image, &recipe, View::Fit(2048), Cancel::NEVER)?;
 //! let rgba = frame.rgba8();
 //!
-//! let settings = ExportSettings::default();
-//! ctx.export(&photo, &recipe, &settings, "photo.jpg", false, Cancel::NEVER, |_| {})?;
+//! if let Some(notice) = photo.export(&recipe, &ExportRequest::new("photo.jpg"), Cancel::NEVER, |_| {})? {
+//!     eprintln!("photo.jpg: {notice}");
+//! }
 //! # let _ = rgba;
 //! # }
 //! # Ok::<(), rawmakase_core::Error>(())
@@ -108,7 +109,7 @@ pub use defaults::{CameraDefault, DefaultChoice, Defaults, RawDefaults};
 pub use edit::{Applied, Control, Parameter, Preset, Scale};
 pub use error::{Error, ErrorKind, Result};
 #[cfg(feature = "export")]
-pub use export::ExportSettings;
+pub use export::{Existing, ExportRequest, ExportSettings, Notice};
 #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
 pub use gpu::{Gpu, GpuBackend, GpuOptions};
 pub use image::{DecodeStats, Image};
