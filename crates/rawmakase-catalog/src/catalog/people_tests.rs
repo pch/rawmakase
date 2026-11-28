@@ -167,7 +167,7 @@ fn a_changed_file_is_scanned_again_and_named_faces_keep_their_names() -> Result<
     );
     assert_eq!(at(0.35)?.state, FaceState::Unnamed);
     assert_eq!(cat.face_rejections()?, vec![(at(0.62)?.id, bob)]);
-    let people = cat.people()?;
+    let people = cat.people(MODEL)?;
     assert_eq!(people[0].cover, Some(at(0.12)?.id));
     // New faces never take an old one's id.
     assert!(faces.iter().all(|f| f.id > other));
@@ -192,7 +192,7 @@ fn naming_faces_gives_their_photos_the_persons_keyword_under_people() -> Result<
     cat.confirm_faces(&[a1, a2, b1], ann)?;
     assert_eq!(keywords_of(&cat, ids[0])?, ["Ann < People"]);
     assert_eq!(keywords_of(&cat, ids[1])?, ["Ann < People"]);
-    let people = cat.people()?;
+    let people = cat.people(MODEL)?;
     assert_eq!(people.len(), 1);
     assert_eq!(
         (people[0].name.as_str(), people[0].faces, people[0].photos),
@@ -284,16 +284,16 @@ fn people_merge_rename_through_their_keyword_and_go() -> Result<()> {
     cat.reject_faces(&[saved.added[2]], annie)?;
     // Renaming is the keyword's: the Keyword List and the person agree.
     let keyword = cat
-        .people()?
+        .people(MODEL)?
         .iter()
         .find(|p| p.id == ann)
         .context("Ann")?
         .keyword;
     cat.rename_keyword(keyword, "Anna")?;
-    assert!(cat.people()?.iter().any(|p| p.name == "Anna"));
+    assert!(cat.people(MODEL)?.iter().any(|p| p.name == "Anna"));
     // Annie is Anna: her faces, photos and rejections become Anna's.
     cat.merge_people(annie, ann)?;
-    let people = cat.people()?;
+    let people = cat.people(MODEL)?;
     assert_eq!(people.len(), 1);
     assert_eq!((people[0].faces, people[0].photos), (2, 2));
     assert_eq!(keywords_of(&cat, ids[1])?, ["Anna < People"]);
@@ -302,12 +302,12 @@ fn people_merge_rename_through_their_keyword_and_go() -> Result<()> {
     assert!(cat.confirm_faces(&[saved.added[2]], annie).is_err());
     // A person whose keyword is deleted is gone with it, and back with an Undo.
     let change = cat.delete_keywords(&[keyword])?;
-    assert!(cat.people()?.is_empty());
+    assert!(cat.people(MODEL)?.is_empty());
     cat.restore_keywords(&change.before)?;
-    assert_eq!(cat.people()?.len(), 1);
+    assert_eq!(cat.people(MODEL)?.len(), 1);
     // Deleted, their faces are nobody's; the keyword stays.
     cat.delete_person(ann)?;
-    assert!(cat.people()?.is_empty());
+    assert!(cat.people(MODEL)?.is_empty());
     assert!(cat.faces(MODEL)?.iter().all(|f| f.person.is_none()));
     assert!(cat.face_rejections()?.is_empty());
     assert_eq!(keywords_of(&cat, ids[1])?, ["Anna < People"]);
@@ -364,7 +364,7 @@ fn export_as_catalog_keeps_the_faces_and_people_of_the_photos_it_exports() -> Re
     let faces = exported.faces(MODEL)?;
     assert_eq!(faces.len(), 1);
     assert_eq!(faces[0].photo, ids[0]);
-    let people = exported.people()?;
+    let people = exported.people(MODEL)?;
     assert_eq!(
         people.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
         ["Ann"]
@@ -408,7 +408,7 @@ fn import_from_another_catalog_brings_faces_and_finds_people_by_keyword() -> Res
         .import_catalog(&trip_dir.path().join("Photos.rawmakase"), || true)?
         .context("began")?;
     assert_eq!(report.added, 4);
-    let people = main.people()?;
+    let people = main.people(MODEL)?;
     let names: Vec<&str> = people.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, ["Ann", "Eve"]);
     // Ann is the main catalog's Ann, with her face from the trip.
@@ -468,7 +468,7 @@ fn naming_a_group_is_one_step_undone_and_redone_whole() -> Result<()> {
     let (ann, change) = cat.name_faces(&faces, "Ann")?;
     assert_eq!(keywords_of(&cat, ids[0])?, ["Ann < People"]);
     cat.restore_people(&change.before)?;
-    assert!(cat.people()?.is_empty());
+    assert!(cat.people(MODEL)?.is_empty());
     assert!(
         cat.faces(MODEL)?
             .iter()
@@ -477,7 +477,7 @@ fn naming_a_group_is_one_step_undone_and_redone_whole() -> Result<()> {
     assert!(keywords_of(&cat, ids[0])?.is_empty());
     assert_eq!(keywords_of(&cat, ids[1])?, ["Ann < People"]);
     cat.restore_people(&change.after)?;
-    let people = cat.people()?;
+    let people = cat.people(MODEL)?;
     assert_eq!((people[0].id, people[0].faces), (ann, 2));
     assert_eq!(keywords_of(&cat, ids[0])?, ["Ann < People"]);
     Ok(())
@@ -493,12 +493,20 @@ fn merging_rejecting_and_deleting_people_undo() -> Result<()> {
     let (ann, _) = cat.name_faces(&[saved.added[0]], "Ann")?;
     let (annie, _) = cat.name_faces(&[saved.added[1]], "Annie")?;
     let rejected = cat.reject_faces(&[saved.added[2]], annie)?;
-    let start = (cat.people()?, cat.faces(MODEL)?, cat.face_rejections()?);
+    let start = (
+        cat.people(MODEL)?,
+        cat.faces(MODEL)?,
+        cat.face_rejections()?,
+    );
     let merged = cat.merge_people(annie, ann)?;
-    assert_eq!(cat.people()?.len(), 1);
+    assert_eq!(cat.people(MODEL)?.len(), 1);
     cat.restore_people(&merged.before)?;
     assert_eq!(
-        (cat.people()?, cat.faces(MODEL)?, cat.face_rejections()?),
+        (
+            cat.people(MODEL)?,
+            cat.faces(MODEL)?,
+            cat.face_rejections()?
+        ),
         start
     );
     assert_eq!(keywords_of(&cat, ids[1])?, ["Annie < People"]);
@@ -514,7 +522,11 @@ fn merging_rejecting_and_deleting_people_undo() -> Result<()> {
     let deleted = cat.delete_person(annie)?;
     cat.restore_people(&deleted.before)?;
     assert_eq!(
-        (cat.people()?, cat.faces(MODEL)?, cat.face_rejections()?),
+        (
+            cat.people(MODEL)?,
+            cat.faces(MODEL)?,
+            cat.face_rejections()?
+        ),
         start
     );
     // Faces gone since are left out.
@@ -522,7 +534,7 @@ fn merging_rejecting_and_deleting_people_undo() -> Result<()> {
     cat.restore_people(&deleted.after)?;
     cat.restore_people(&deleted.before)?;
     assert_eq!(
-        cat.people()?
+        cat.people(MODEL)?
             .iter()
             .find(|p| p.id == annie)
             .context("Annie")?
@@ -620,7 +632,7 @@ fn a_keyword_taken_off_and_given_again_by_hand_is_the_users() -> Result<()> {
     let saved = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.1, 0.2)])])?;
     let (ann, _) = cat.name_faces(&saved.added, "Ann")?;
     let keyword = cat
-        .people()?
+        .people(MODEL)?
         .iter()
         .find(|p| p.id == ann)
         .context("Ann")?
@@ -682,12 +694,14 @@ fn a_face_reader_reads_what_grouping_starts_from() -> Result<()> {
     Ok(())
 }
 
-/// A sidecar's face regions, as Lightroom or digiKam wrote them, name the faces a scan
-/// finds where they are: the region in the frame the file is stored in, the scan's
-/// face upright as its orientation shows it. A name the photo has as a keyword already
-/// is that keyword; another goes under People.
+/// A sidecar's face regions, as Lightroom or digiKam wrote them, suggest names for the
+/// faces a scan finds where they are: the region in the frame the file is stored in,
+/// the scan's face upright as its orientation shows it. Nothing shows and no person or
+/// keyword is made until the user confirms a name, which is one step for Undo; a name
+/// the photo has as a person's keyword already is that keyword, another goes under
+/// People.
 #[test]
-fn face_regions_read_from_files_name_the_faces_found_there() -> Result<()> {
+fn face_regions_read_from_files_suggest_names_for_the_faces_found_there() -> Result<()> {
     let (dir, mut cat, ids) = catalog()?;
     let sidecar = |name: &str, regions: &str, subject: &str| -> Result<()> {
         std::fs::write(
@@ -709,47 +723,69 @@ fn face_regions_read_from_files_name_the_faces_found_there() -> Result<()> {
             r#"<rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="{x}" stArea:y="{y}" stArea:w="{w}" stArea:h="{h}" stArea:unit="normalized"/><mwg-rs:Name>{name}</mwg-rs:Name><mwg-rs:Type>Face</mwg-rs:Type></rdf:li>"#
         )
     };
-    // a.arw, stored a quarter anticlockwise (6): its face upright at the top left
-    // (centre 0.2, 0.1) is at the bottom left as stored.
-    sidecar("a", &region("Marie", [0.1, 0.8, 0.05, 0.1]), "")?;
+    // a.arw, stored upside down (3): its face upright at the top left (centre 0.2,
+    // 0.1) is at the bottom right as stored.
+    sidecar("a", &region("Marie", [0.8, 0.9, 0.1, 0.05]), "")?;
     // b.arw already has the flat keyword its region names.
     sidecar(
         "b",
         &region("Pierre", [0.5, 0.5, 0.2, 0.2]),
         "<rdf:li>Pierre</rdf:li>",
     )?;
+    let words = cat.keyword_list()?.len();
     cat.read_metadata_from_files(&ids[..2])?;
+    // Read with finding people off: nothing anyone sees, no person, no keyword.
+    assert!(cat.people(MODEL)?.is_empty());
+    assert_eq!(
+        cat.keyword_list()?.len(),
+        words + 1,
+        "Pierre, from dc:subject"
+    );
     let mut a = scan(ids[0], 1, vec![face(0.15, 0.2)]);
     a.faces[0].bbox = [0.15, 0.075, 0.1, 0.05];
-    a.orientation = 6;
+    a.orientation = 3;
     let mut b = scan(ids[1], 1, vec![face(0.4, 0.4)]);
     b.faces[0].bbox = [0.4, 0.4, 0.2, 0.2];
     cat.save_face_scans(&[a, b])?;
+    // The regions themselves are no faces of the models', nor grouped, nor counted.
     let faces = cat.faces(MODEL)?;
-    let named = |photo: PhotoId| -> Option<String> {
-        let face = faces.iter().find(|f| f.photo == photo)?;
-        (face.state == FaceState::Confirmed).then_some(())?;
-        let people = cat.people().ok()?;
-        Some(
-            people
-                .iter()
-                .find(|p| Some(p.id) == face.person)?
-                .name
-                .clone(),
-        )
-    };
-    assert_eq!(named(ids[0]).as_deref(), Some("Marie"));
-    assert_eq!(named(ids[1]).as_deref(), Some("Pierre"));
+    assert_eq!(faces.len(), 2);
+    assert!(faces.iter().all(|f| f.state == FaceState::Unnamed));
+    let (fa, fb) = (faces[0].id, faces[1].id);
+    let suggested = cat.faces_named_elsewhere(MODEL)?;
+    assert_eq!(suggested.get(&fa).map(String::as_str), Some("Marie"));
+    assert_eq!(suggested.get(&fb).map(String::as_str), Some("Pierre"));
+    assert!(
+        keywords_of(&cat, ids[0])?.is_empty(),
+        "suggested, not named"
+    );
+    assert!(cat.people(MODEL)?.is_empty());
+    // Confirmed: Marie goes under People; Pierre is the keyword b has.
+    let (_, change) = cat.name_faces(&[fa], "Marie")?;
+    cat.name_faces(&[fb], "Pierre")?;
     assert_eq!(keywords_of(&cat, ids[0])?, ["Marie < People"]);
     assert_eq!(keywords_of(&cat, ids[1])?, ["Pierre"]);
-    // The regions themselves are no faces of the models', nor grouped, nor counted.
-    assert_eq!(faces.len(), 2);
     let marie = cat
-        .people()?
+        .people(MODEL)?
         .into_iter()
         .find(|p| p.name == "Marie")
         .context("Marie")?;
     assert_eq!((marie.faces, marie.photos), (1, 1));
+    // Undo puts the suggestion back.
+    cat.restore_people(&change.before)?;
+    assert!(keywords_of(&cat, ids[0])?.is_empty());
+    assert_eq!(
+        cat.faces_named_elsewhere(MODEL)?
+            .get(&fa)
+            .map(String::as_str),
+        Some("Marie")
+    );
+    cat.restore_people(&change.after)?;
+    // Unnamed again, the keyword naming gave goes (a region doesn't hold it there),
+    // and the suggestion with it: the user decided.
+    cat.unname_faces(&[fa])?;
+    assert!(keywords_of(&cat, ids[0])?.is_empty());
+    assert!(!cat.faces_named_elsewhere(MODEL)?.contains_key(&fa));
     // A file whose regions were all removed clears the photo's.
     sidecar("a", "", "")?;
     cat.read_metadata_from_files(&ids[..1])?;
@@ -766,9 +802,10 @@ fn face_regions_read_from_files_name_the_faces_found_there() -> Result<()> {
     Ok(())
 }
 
-/// A region's name is a keyword the photo has only where that keyword is a person's:
-/// already someone's, top-level (Lightroom's flat person keywords) or under People.
-/// "Places › Jordan" is a place, so Jordan goes under People.
+/// A name a region suggested is, confirmed, a keyword the photo has only where that
+/// keyword may be a person's: already someone's, top-level (Lightroom's flat person
+/// keywords) or under People. "Places › Jordan" is a place, so Jordan goes under
+/// People.
 #[test]
 fn a_regions_name_binds_only_to_a_keyword_of_the_photos_that_may_be_a_person() -> Result<()> {
     use crate::xmp::regions::Region;
@@ -784,9 +821,17 @@ fn a_regions_name_binds_only_to_a_keyword_of_the_photos_that_may_be_a_person() -
         super::people::import_regions(w, ids[0], super::people::MWG, &[region("Jordan")], true)?;
         super::people::import_regions(w, ids[1], super::people::MWG, &[region("Pierre")], true)
     })?;
+    let at = |photo: PhotoId| {
+        let mut s = scan(photo, 1, vec![face(0.4, 0.4)]);
+        s.faces[0].bbox = [0.4, 0.4, 0.2, 0.2];
+        s
+    };
+    let saved = cat.save_face_scans(&[at(ids[0]), at(ids[1])])?;
+    cat.name_faces(&saved.added[..1], "Jordan")?;
+    cat.name_faces(&saved.added[1..], "Pierre")?;
     let mut people: Vec<(String, String)> = Vec::new();
     let labels = keyword_labels(&cat.keyword_list()?);
-    for p in cat.people()? {
+    for p in cat.people(MODEL)? {
         people.push((p.name.clone(), labels[&p.keyword].clone()));
     }
     people.sort();

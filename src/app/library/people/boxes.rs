@@ -1,6 +1,7 @@
 //! The faces found in the photo the Loupe shows, as boxes over it while the pointer
 //! is on the photo, each with its person's name, a suggestion's name with a question
-//! mark, or "Who is this?", which names it where it is.
+//! mark (grouping's, or a face region's another application named), or "Who is
+//! this?", which names it where it is.
 use super::super::Library;
 use crate::app::ui::design::{Tone, text};
 use crate::app::ui::theme;
@@ -67,6 +68,7 @@ impl Library {
         let faces: Vec<_> = indices.iter().map(|i| data.faces[*i].clone()).collect();
         let names: std::collections::HashMap<_, _> =
             data.people.iter().map(|p| (p.id, p.name.clone())).collect();
+        let elsewhere = data.named_elsewhere.clone();
         let palette = theme::palette(ui.ctx());
         let painter = ui.painter().with_clip_rect(area);
         let mut edit = None;
@@ -87,8 +89,17 @@ impl Library {
                 ),
                 egui::StrokeKind::Outside,
             );
-            let name = face.person.and_then(|p| names.get(&p)).map(String::as_str);
-            let said = label(face.state, name);
+            // A name a region another application named suggests comes before
+            // grouping's: someone gave it to this very face.
+            let hinted = elsewhere.get(&face.id).map(String::as_str);
+            let (state, name) = match hinted {
+                Some(hint) if !confirmed => (FaceState::Suggested, Some(hint)),
+                _ => (
+                    face.state,
+                    face.person.and_then(|p| names.get(&p)).map(String::as_str),
+                ),
+            };
+            let said = label(state, name);
             let at = Rect::from_min_size(
                 rect.left_bottom() + Vec2::new(0., 4.),
                 Vec2::new(rect.width().max(110.), 22.),
@@ -110,8 +121,9 @@ impl Library {
                                     PeopleEdit::Name(vec![face.id], name.clone()),
                                     format!("Name {name}"),
                                 ))
-                            } else if confirmed {
-                                // A name cleared: the face is nobody's.
+                            } else if confirmed || hinted.is_some() {
+                                // A name cleared: the face is nobody's, and a name a
+                                // region suggested is no longer suggested.
                                 Some((PeopleEdit::Unname(vec![face.id]), "Remove Name".to_string()))
                             } else {
                                 None

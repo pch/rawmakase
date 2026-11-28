@@ -65,6 +65,9 @@ pub(super) struct Data {
     pub(super) by_photo: HashMap<PhotoId, Vec<usize>>,
     /// The size of the image each master's faces were found in.
     pub(super) sizes: HashMap<PhotoId, (u32, u32)>,
+    /// The names face regions other applications named suggest for faces, until the
+    /// user decides.
+    pub(super) named_elsewhere: HashMap<FaceId, String>,
 }
 
 /// Finding people's state in the Library.
@@ -603,7 +606,7 @@ impl Library {
         if self.people.data.is_none() {
             let catalog = self.session.catalog();
             let faces = catalog.faces_shown(&self.face_model()).unwrap_or_default();
-            let people = catalog.people().unwrap_or_default();
+            let people = catalog.people(&self.face_model()).unwrap_or_default();
             let mut by_photo: HashMap<PhotoId, Vec<usize>> = HashMap::new();
             for (i, f) in faces.iter().enumerate() {
                 by_photo.entry(f.photo).or_default().push(i);
@@ -611,11 +614,15 @@ impl Library {
             let sizes = catalog
                 .face_scan_sizes(&self.face_model())
                 .unwrap_or_default();
+            let named_elsewhere = catalog
+                .faces_named_elsewhere(&self.face_model())
+                .unwrap_or_default();
             self.people.data = Some(Data {
                 faces,
                 people,
                 by_photo,
                 sizes,
+                named_elsewhere,
             });
         }
         self.people.data.as_ref().expect("read above")

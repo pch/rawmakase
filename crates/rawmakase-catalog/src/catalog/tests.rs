@@ -1697,11 +1697,12 @@ fn a_removed_folder_forgets_where_it_was_located() -> Result<()> {
     Ok(())
 }
 
-/// Lightroom Classic's people come with its catalog: each person keyword a face was
-/// named by is a person, and the face, kept where Lightroom has it, names the face a
-/// scan finds there. Faces Lightroom only suggested or that were rejected are left.
+/// Lightroom Classic's named faces come with its catalog, kept where Lightroom has
+/// them, and suggest their names for the faces a scan finds there; confirmed, the name
+/// is the person keyword Lightroom gave the photo. Faces Lightroom only suggested or
+/// that were rejected are left, and nobody is made before a name is confirmed.
 #[test]
-fn lightroom_faces_name_the_faces_found_where_they_are() -> Result<()> {
+fn lightroom_faces_suggest_names_for_the_faces_found_where_they_are() -> Result<()> {
     let d = tempfile::tempdir()?;
     let source = d.path().join("faces.lrcat");
     fixture(&source)?;
@@ -1720,14 +1721,7 @@ fn lightroom_faces_name_the_faces_found_where_they_are() -> Result<()> {
     let destination = d.path().join("faces.rawmakase");
     import_lightroom(&source, &destination)?;
     let mut cat = Catalog::open(&destination)?;
-    let people = cat.people()?;
-    assert_eq!(
-        people
-            .iter()
-            .map(|p| (p.name.as_str(), p.keyword))
-            .collect::<Vec<_>>(),
-        [("Ann", 61)]
-    );
+    assert!(cat.people("m")?.is_empty());
     let saved = cat.save_face_scans(&[FaceScan {
         photo: PhotoId(40),
         model: "m".into(),
@@ -1746,10 +1740,21 @@ fn lightroom_faces_name_the_faces_found_where_they_are() -> Result<()> {
             embedding: vec![1., 0.],
         }],
     }])?;
-    let face = &cat.faces_with_ids(&saved.added)?[0];
+    let face = saved.added[0];
     assert_eq!(
-        (face.person, face.state),
-        (Some(people[0].id), FaceState::Confirmed)
+        cat.faces_named_elsewhere("m")?
+            .get(&face)
+            .map(String::as_str),
+        Some("Ann")
+    );
+    cat.name_faces(&[face], "Ann")?;
+    let people = cat.people("m")?;
+    assert_eq!(
+        people
+            .iter()
+            .map(|p| (p.name.as_str(), p.keyword))
+            .collect::<Vec<_>>(),
+        [("Ann", 61)]
     );
     Ok(())
 }
