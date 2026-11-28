@@ -3,7 +3,7 @@
 use super::*;
 use crate::storage::Identity;
 use anyhow::Context as _;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MODEL: &str = "yunet-2023mar-sface-2021dec-v1";
 
@@ -248,7 +248,8 @@ fn grouping_never_overrides_a_name_or_a_rejection() -> Result<()> {
     let suggestions = BTreeMap::from([(f1, ann), (f2, ann), (f3, bob)]);
     cat.confirm_faces(&[f1], bob)?;
     cat.reject_faces(&[f2], ann)?;
-    cat.save_face_grouping(MODEL, &groups, &suggestions)?;
+    let all: BTreeSet<FaceId> = saved.added.iter().copied().collect();
+    cat.save_face_grouping(MODEL, &all, &groups, &suggestions)?;
     let state = |cat: &Catalog, id: FaceId| -> Result<(Option<PersonId>, FaceState, Option<i64>)> {
         let f = cat
             .faces(MODEL)?
@@ -264,9 +265,12 @@ fn grouping_never_overrides_a_name_or_a_rejection() -> Result<()> {
     assert_eq!(state(&cat, f4)?, (None, FaceState::Unnamed, Some(8)));
     // A suggestion keeps no keyword; the next grouping clears what it no longer says.
     assert_eq!(keywords_of(&cat, ids[0])?, ["Bob < People"]);
-    cat.save_face_grouping(MODEL, &BTreeMap::new(), &BTreeMap::new())?;
+    // Only the faces grouping knows: f4, never read, keeps its group.
+    let some: BTreeSet<FaceId> = [f1, f2, f3].into();
+    cat.save_face_grouping(MODEL, &some, &BTreeMap::new(), &BTreeMap::new())?;
     assert_eq!(state(&cat, f3)?, (None, FaceState::Unnamed, None));
     assert_eq!(state(&cat, f1)?, (Some(bob), FaceState::Confirmed, None));
+    assert_eq!(state(&cat, f4)?, (None, FaceState::Unnamed, Some(8)));
     Ok(())
 }
 
@@ -614,6 +618,7 @@ fn group_ids_given_are_never_given_again() -> Result<()> {
     assert_eq!(cat.highest_face_group()?, 0);
     cat.save_face_grouping(
         MODEL,
+        &saved.added.iter().copied().collect(),
         &BTreeMap::from([(saved.added[0], 41)]),
         &BTreeMap::new(),
     )?;
@@ -681,6 +686,7 @@ fn a_face_reader_reads_what_grouping_starts_from() -> Result<()> {
     cat.reject_faces(&saved.added[1..], ann)?;
     cat.save_face_grouping(
         MODEL,
+        &saved.added.iter().copied().collect(),
         &BTreeMap::from([(saved.added[1], 12)]),
         &BTreeMap::new(),
     )?;

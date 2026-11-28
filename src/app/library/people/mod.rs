@@ -107,6 +107,8 @@ pub(super) struct People {
     todo_for: (u64, usize),
     /// How many times the grouping thread was started again after it was lost.
     restarts: usize,
+    /// How many times in a row grouping couldn't read the faces.
+    reloads: usize,
     /// How many times the photos to scan were worked out, for the tests.
     #[cfg(test)]
     todo_reads: usize,
@@ -114,6 +116,9 @@ pub(super) struct People {
 
 /// How many times grouping is started again after its thread is lost.
 const RESTARTS: usize = 3;
+/// How many times grouping reads the faces again after it couldn't, until something
+/// else is asked of it.
+const RELOADS: usize = 3;
 
 impl Library {
     /// Whether finding people is on for this catalog.
@@ -361,14 +366,25 @@ impl Library {
         let Some(answer) = worker.poll() else {
             return;
         };
-        let grouping = match answer {
-            Ok(grouping) => grouping,
+        let worker::Answer { grouping, known } = match answer {
+            Ok(answer) => {
+                self.people.reloads = 0;
+                answer
+            }
+            // The faces could not be read (the catalog busy, say): read again, a few
+            // times, before saying so.
             Err(e) => {
-                self.messages
-                    .warn(format!("People could not be grouped: {e}"));
+                self.people.reloads += 1;
+                if self.people.reloads <= RELOADS {
+                    self.reload_grouping();
+                } else if self.people.reloads == RELOADS + 1 {
+                    self.messages
+                        .warn(format!("People could not be grouped: {e}"));
+                }
                 return;
             }
         };
+        let known: std::collections::BTreeSet<FaceId> = known.into_iter().map(FaceId).collect();
         let groups: BTreeMap<FaceId, i64> = grouping
             .groups
             .iter()
@@ -379,9 +395,9 @@ impl Library {
             .iter()
             .map(|(f, s)| (FaceId(*f), PersonId(s.person)))
             .collect();
-        if let Err(e) = self
-            .session
-            .save_face_grouping(&self.face_model(), &groups, &suggestions)
+        if let Err(e) =
+            self.session
+                .save_face_grouping(&self.face_model(), &known, &groups, &suggestions)
         {
             self.messages
                 .warn(format!("People could not be grouped: {e:#}"));

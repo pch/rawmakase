@@ -360,7 +360,8 @@ fn crowd() -> Result<(tempfile::TempDir, std::path::PathBuf)> {
         .filter(|(i, _)| sizes[owners[*i]] > 1)
         .map(|(i, f)| (f.id, owners[i] as i64 + 1))
         .collect();
-    catalog.save_face_grouping(&FACES.key(), &groups, &BTreeMap::new())?;
+    let known = faces.iter().map(|f| f.id).collect();
+    catalog.save_face_grouping(&FACES.key(), &known, &groups, &BTreeMap::new())?;
     const NAMES: [&str; 18] = [
         "Ada", "Bo", "Carla", "Dev", "Elif", "Finn", "Greta", "Henrik", "Henrik", "Ines", "Jonas",
         "Kai", "Lena", "Mats", "Noor", "Olu", "Pia", "Quinn",
@@ -454,7 +455,12 @@ fn shots_of_the_people_view() -> Result<()> {
         let suggested: BTreeMap<FaceId, PersonId> = theirs[1..].iter().map(|f| (*f, ada)).collect();
         library
             .session
-            .save_face_grouping(&FACES.key(), &BTreeMap::new(), &suggested)
+            .save_face_grouping(
+                &FACES.key(),
+                &theirs.iter().copied().collect(),
+                &BTreeMap::new(),
+                &suggested,
+            )
             .unwrap();
         library.people.data = None;
         library.people.view.person = Some(ada);
@@ -843,5 +849,74 @@ fn choosing_own_model_files_takes_the_detector_then_the_embedder() -> Result<()>
     assert_eq!(again.custom_faces.as_ref(), Some(&own));
     e.use_face_models(None);
     assert!(e.custom_faces.is_none());
+    Ok(())
+}
+
+/// Grouping that couldn't read the faces (the catalog busy) reads them again rather
+/// than answer with only the faces a later change named: no group is lost.
+#[test]
+fn grouping_that_could_not_read_the_faces_reads_them_again() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(6, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let grouped = |library: &Library| {
+        library
+            .session
+            .catalog()
+            .faces(&FACES.key())
+            .unwrap()
+            .iter()
+            .filter(|f| f.cluster.is_some())
+            .count()
+    };
+    assert_eq!(grouped(library), 6);
+    // A first read that fails, then a change of one face asked before it is read
+    // again.
+    let gone = tempfile::tempdir()?;
+    let at = gone.path().join("gone.rawmakase");
+    let reader = crate::catalog::Catalog::create(&at)?.face_reader();
+    std::fs::remove_file(&at)?;
+    let one = library.session.catalog().faces(&FACES.key())?[0].clone();
+    // A grouping thread whose first read fails.
+    library.people.worker = Some(worker::Worker::start(std::sync::Arc::new(|| {})));
+    let worker = library.people.worker.as_mut().unwrap();
+    worker.ask(worker::Ask::Load(reader, FACES.key()));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        if let Some(answer) = worker.poll() {
+            assert!(answer.is_err());
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never answered");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    worker.ask(worker::Ask::Changed {
+        faces: vec![entry(&one)],
+        gone: vec![],
+        rejected: vec![],
+        unrejected: vec![],
+    });
+    while library.people.reloads == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the change was answered"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.poll_people(None, None, false);
+        assert_eq!(
+            grouped(library),
+            6,
+            "nothing written from a partial grouping"
+        );
+    }
+    assert_eq!(grouped(library), 6, "nothing written from the failed read");
+    while library.people.reloads != 0 {
+        assert!(std::time::Instant::now() < deadline, "never read again");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.poll_people(None, None, false);
+    }
+    assert_eq!(grouped(library), 6);
     Ok(())
 }

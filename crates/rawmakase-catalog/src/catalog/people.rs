@@ -605,11 +605,14 @@ impl Catalog {
     }
 
     /// Writes grouping's answer for `model`'s faces that are not confirmed: each face's
-    /// group (`None` when in none) and suggested person. A face confirmed, or rejected
-    /// for the person, since grouping read the faces keeps what a person said.
+    /// group (`None` when in none) and suggested person. Only the faces grouping
+    /// `known`s are written: one it never read isn't out of its group. A face
+    /// confirmed, or rejected for the person, since grouping read the faces keeps what
+    /// a person said.
     pub fn save_face_grouping(
         &mut self,
         model: &str,
+        known: &BTreeSet<FaceId>,
         groups: &BTreeMap<FaceId, i64>,
         suggestions: &BTreeMap<FaceId, PersonId>,
     ) -> Result<()> {
@@ -641,6 +644,9 @@ impl Catalog {
             }
             for row in rows {
                 let face = FaceId(row.id);
+                if !known.contains(&face) {
+                    continue;
+                }
                 let cluster = groups.get(&face).copied();
                 let person = suggestions.get(&face).map(|p| p.0);
                 let state = if person.is_some() {

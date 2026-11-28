@@ -8,7 +8,7 @@
 use crate::catalog::FaceReader;
 use rawmakase_faces::grouping::{FaceEntry, Grouper, Grouping};
 use rawmakase_faces::{FACES, GroupingParams};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -28,10 +28,17 @@ pub(super) enum Ask {
     },
 }
 
+/// Grouping's answer, and the faces it knows: only theirs may be written, as a face
+/// it doesn't know isn't out of its group, only unread.
+pub(super) struct Answer {
+    pub(super) grouping: Grouping,
+    pub(super) known: BTreeSet<i64>,
+}
+
 /// The thread, and its answers.
 pub(super) struct Worker {
     tx: Option<Sender<(u64, Ask)>>,
-    rx: Receiver<(u64, Result<Grouping, String>)>,
+    rx: Receiver<(u64, Result<Answer, String>)>,
     thread: Option<std::thread::JoinHandle<()>>,
     /// Raised at exit: what is still asked is dropped.
     closing: Arc<AtomicBool>,
@@ -55,6 +62,10 @@ impl Worker {
             .name("group-faces".into())
             .spawn(move || {
                 let mut grouper = Grouper::new(params);
+                // Whether every face was read, and which faces grouping holds: until a
+                // load succeeds, a change is answered with an error.
+                let mut loaded = false;
+                let mut known: BTreeSet<i64> = BTreeSet::new();
                 // Blocks until asked; ends once the Library lets go.
                 while let Ok(first) = asks.recv() {
                     let mut all = vec![first];
@@ -85,9 +96,20 @@ impl Worker {
                                     for (face, person) in read.rejections {
                                         grouper.reject(face.0, person.0);
                                     }
+                                    known = faces.iter().map(|f| f.id).collect();
+                                    loaded = true;
+                                    failed = None;
                                 }
-                                Err(e) => failed = Some(format!("{e:#}")),
+                                Err(e) => {
+                                    loaded = false;
+                                    failed = Some(format!("{e:#}"));
+                                }
                             },
+                            Ask::Changed { .. } if !loaded => {
+                                failed.get_or_insert_with(|| {
+                                    "the faces could not be read".to_string()
+                                });
+                            }
                             Ask::Changed {
                                 faces,
                                 gone,
@@ -96,6 +118,10 @@ impl Worker {
                             } => {
                                 grouper.remove(&gone);
                                 grouper.insert(&faces);
+                                for id in &gone {
+                                    known.remove(id);
+                                }
+                                known.extend(faces.iter().map(|f| f.id));
                                 for (face, person) in rejected {
                                     grouper.reject(face, person);
                                 }
@@ -111,7 +137,10 @@ impl Worker {
                     // One answer covers every ask taken together.
                     let answer = match failed {
                         Some(e) => Err(e),
-                        None => Ok(grouper.grouping()),
+                        None => Ok(Answer {
+                            grouping: grouper.grouping(),
+                            known: known.clone(),
+                        }),
                     };
                     if answers.send((last, answer)).is_err() {
                         return;
@@ -153,7 +182,7 @@ impl Worker {
 
     /// The newest answer since the last call, once every ask is answered; `None`
     /// while it works, and when the thread is gone.
-    pub(super) fn poll(&mut self) -> Option<Result<Grouping, String>> {
+    pub(super) fn poll(&mut self) -> Option<Result<Answer, String>> {
         let mut latest = None;
         loop {
             match self.rx.try_recv() {
@@ -209,7 +238,7 @@ mod tests {
         let start = std::time::Instant::now();
         loop {
             if let Some(g) = worker.poll() {
-                return g.unwrap();
+                return g.unwrap().grouping;
             }
             assert!(start.elapsed() < std::time::Duration::from_secs(10));
             std::thread::yield_now();
@@ -219,7 +248,12 @@ mod tests {
     /// Asks sent together are answered once, with everything they said.
     #[test]
     fn the_answer_covers_every_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        let reader = crate::catalog::Catalog::create(&dir.path().join("c.rawmakase"))
+            .unwrap()
+            .face_reader();
         let mut worker = Worker::with(FACES.grouping, std::sync::Arc::new(|| {}));
+        worker.ask(Ask::Load(reader, FACES.key()));
         worker.ask(Ask::Changed {
             faces: vec![face(1, 0.0), face(2, 5.0)],
             gone: vec![],
@@ -238,5 +272,45 @@ mod tests {
         // Let go, the thread ends.
         let thread = worker.stop().unwrap();
         thread.join().unwrap();
+    }
+
+    /// Until a load succeeds grouping knows only part of the faces, so a change asked
+    /// for meanwhile is answered with an error, never with a grouping of the faces
+    /// the change alone named, which written would take every other face out of its
+    /// group.
+    #[test]
+    fn a_change_before_the_faces_are_read_is_no_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gone.rawmakase");
+        let reader = crate::catalog::Catalog::create(&path)
+            .unwrap()
+            .face_reader();
+        std::fs::remove_file(&path).unwrap();
+        let mut worker = Worker::with(FACES.grouping, std::sync::Arc::new(|| {}));
+        worker.ask(Ask::Load(reader, FACES.key()));
+        let start = std::time::Instant::now();
+        let first = loop {
+            if let Some(a) = worker.poll() {
+                break a;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::yield_now();
+        };
+        assert!(first.is_err(), "the catalog is gone");
+        worker.ask(Ask::Changed {
+            faces: vec![face(1, 0.0)],
+            gone: vec![],
+            rejected: vec![],
+            unrejected: vec![],
+        });
+        let start = std::time::Instant::now();
+        let second = loop {
+            if let Some(a) = worker.poll() {
+                break a;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::yield_now();
+        };
+        assert!(second.is_err(), "nothing read to change");
     }
 }

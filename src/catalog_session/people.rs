@@ -15,14 +15,16 @@ impl CatalogSession {
     pub(crate) fn save_face_scans(&mut self, scans: &[FaceScan]) -> Result<SavedScans> {
         self.catalog.save_face_scans(scans)
     }
-    /// Writes grouping's answer.
+    /// Writes grouping's answer for the faces it `known`s.
     pub(crate) fn save_face_grouping(
         &mut self,
         model: &str,
+        known: &std::collections::BTreeSet<FaceId>,
         groups: &std::collections::BTreeMap<FaceId, i64>,
         suggestions: &std::collections::BTreeMap<FaceId, PersonId>,
     ) -> Result<()> {
-        self.catalog.save_face_grouping(model, groups, suggestions)
+        self.catalog
+            .save_face_grouping(model, known, groups, suggestions)
     }
     /// Makes `change` to faces and people, then lists again the photos whose person
     /// keywords it may have changed.
