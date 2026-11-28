@@ -502,9 +502,14 @@ impl Catalog {
         let name = crate::metadata::keyword_name(name);
         super::keywords::check_name(&name)?;
         self.db.write(|w| {
-            let (person, keyword, made) = match named_elsewhere(w, faces, &name)? {
-                Some(keyword) => person_of_keyword(w, keyword)?,
-                None => resolve_person(w, &name)?,
+            // Someone of that name first; then, for a name a region suggested, the
+            // photo's own person keyword of that name; then as naming finds one.
+            let (person, keyword, made) = match person_of_name(w, &name)? {
+                Some(found) => found,
+                None => match named_elsewhere(w, faces, &name)? {
+                    Some(keyword) => person_of_keyword(w, keyword)?,
+                    None => resolve_person(w, &name)?,
+                },
             };
             let scope = scope_of(w, faces, &[person], &[keyword])?;
             let before = snapshot(w, &scope)?;
@@ -815,6 +820,30 @@ row! {
         id: i64,
         keyword: i64,
     }
+}
+
+/// The person whose keyword is named `name` (ignoring case), the lowest id first, with
+/// their keyword; none when no one has that name.
+fn person_of_name(w: &Write<'_>, name: &str) -> Result<Option<(PersonId, i64, bool)>> {
+    row! {
+        struct Named {
+            id: i64,
+            keyword: i64,
+            name: String,
+        }
+    }
+    let key = crate::metadata::keyword_key(name);
+    let people: Vec<Named> = w.read(
+        sql!(
+            "SELECT p.id, p.keyword, k.name FROM people p JOIN keywords k ON k.id = p.keyword
+             ORDER BY p.id"
+        ),
+        &[],
+    )?;
+    Ok(people
+        .into_iter()
+        .find(|p| crate::metadata::keyword_key(&p.name) == key)
+        .map(|p| (PersonId(p.id), p.keyword, false)))
 }
 
 /// The person of name `name` (keyword-normalised): theirs, or the id a new one gets,

@@ -1056,3 +1056,36 @@ fn reading_a_file_without_regions_clears_the_photos() -> Result<()> {
     assert_eq!(regions(&cat)?, 0);
     Ok(())
 }
+
+/// A name a region suggested that is already a person's name is that person, even on a
+/// photo with a flat keyword of that name: the photo's keywords count only where no
+/// one has the name yet.
+#[test]
+fn a_suggested_name_someone_has_is_them() -> Result<()> {
+    use crate::xmp::regions::Region;
+    let (_dir, mut cat, ids) = catalog()?;
+    let first = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.4, 0.4)])])?;
+    let (ann, _) = cat.name_faces(&first.added, "Ann")?;
+    // A flat "Ann" of the photo's own, as Lightroom writes person keywords.
+    let (flat, _) = cat.create_keyword("Ann", None)?;
+    cat.add_keyword(&[ids[1]], flat)?;
+    cat.db.write(|w| {
+        super::people::import_regions(
+            w,
+            ids[1],
+            super::people::MWG,
+            &[Region {
+                name: "Ann".into(),
+                area: [0.5, 0.5, 0.2, 0.2],
+            }],
+            true,
+        )
+    })?;
+    let mut s = scan(ids[1], 1, vec![face(0.4, 0.4)]);
+    s.faces[0].bbox = [0.4, 0.4, 0.2, 0.2];
+    let second = cat.save_face_scans(&[s])?;
+    let (named, _) = cat.name_faces(&second.added, "Ann")?;
+    assert_eq!(named, ann);
+    assert_eq!(cat.people(MODEL)?.len(), 1);
+    Ok(())
+}
