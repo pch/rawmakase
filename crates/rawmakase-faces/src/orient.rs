@@ -1,6 +1,7 @@
-//! A photo's EXIF orientation: the image as stored turned upright for the models,
-//! which are trained on upright faces, and what they find mapped back to the frame
-//! the image is stored in.
+//! A photo's EXIF orientation, for the tests: an image as stored turned upright for
+//! the models, which are trained on upright faces, and what they find mapped back to
+//! the frame it is stored in. The app's sources are upright already (its embedded
+//! previews and decoded files are turned by their orientation as they are read).
 
 use crate::image::RgbImage;
 
@@ -19,7 +20,7 @@ fn quarter(orientation: u8) -> bool {
 }
 
 /// The upright image's width and height.
-pub fn upright_size(orientation: u8, width: usize, height: usize) -> (usize, usize) {
+pub(crate) fn upright_size(orientation: u8, width: usize, height: usize) -> (usize, usize) {
     if quarter(orientation) {
         (height, width)
     } else {
@@ -29,7 +30,12 @@ pub fn upright_size(orientation: u8, width: usize, height: usize) -> (usize, usi
 
 /// Where upright point `(u, v)` is in the stored image of `width × height` pixels, in
 /// pixel coordinates (pixel `(i, j)` at `(i, j)`).
-pub fn to_stored(orientation: u8, width: usize, height: usize, [u, v]: [f32; 2]) -> [f32; 2] {
+pub(crate) fn to_stored(
+    orientation: u8,
+    width: usize,
+    height: usize,
+    [u, v]: [f32; 2],
+) -> [f32; 2] {
     let (w, h) = ((width - 1) as f32, (height - 1) as f32);
     match code(orientation) {
         2 => [w - u, v],
@@ -45,7 +51,7 @@ pub fn to_stored(orientation: u8, width: usize, height: usize, [u, v]: [f32; 2])
 
 /// The image turned upright as `orientation` says, as RGB bytes of
 /// [`upright_size`]. `None` when it is upright already.
-pub fn upright(image: &RgbImage<'_>, orientation: u8) -> Option<Vec<u8>> {
+pub(crate) fn upright(image: &RgbImage<'_>, orientation: u8) -> Option<Vec<u8>> {
     if code(orientation) == 1 {
         return None;
     }

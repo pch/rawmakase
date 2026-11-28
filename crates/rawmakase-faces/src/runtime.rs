@@ -84,54 +84,6 @@ impl FaceFinder {
         self.provider
     }
 
-    /// The faces in `image`, stored as EXIF `orientation` (1 to 8) says, best scored
-    /// first: found and embedded in the image turned upright, as the models were
-    /// trained, and returned in the frame the image is stored in.
-    pub fn find_oriented(
-        &mut self,
-        image: &RgbImage<'_>,
-        orientation: u8,
-        cancel: Cancel<'_>,
-    ) -> Result<Vec<Face>, InferenceError> {
-        let Some(turned) = crate::orient::upright(image, orientation) else {
-            return self.find(image, cancel);
-        };
-        let (width, height) = (image.width(), image.height());
-        let (uw, uh) = crate::orient::upright_size(orientation, width, height);
-        let upright = RgbImage::new(uw, uh, &turned)?;
-        let found = self.find(&upright, cancel)?;
-        let back = |[u, v]: [f32; 2]| {
-            let [x, y] = crate::orient::to_stored(
-                orientation,
-                width,
-                height,
-                [u * (uw - 1) as f32, v * (uh - 1) as f32],
-            );
-            [
-                x / (width - 1).max(1) as f32,
-                y / (height - 1).max(1) as f32,
-            ]
-        };
-        Ok(found
-            .into_iter()
-            .map(|face| {
-                let [x, y, w, h] = face.bbox;
-                let [a, b] = [back([x, y]), back([x + w, y + h])];
-                let (left, top) = (a[0].min(b[0]), a[1].min(b[1]));
-                Face {
-                    bbox: [
-                        left.clamp(0.0, 1.0),
-                        top.clamp(0.0, 1.0),
-                        (a[0] - b[0]).abs().min(1.0 - left.clamp(0.0, 1.0)),
-                        (a[1] - b[1]).abs().min(1.0 - top.clamp(0.0, 1.0)),
-                    ],
-                    landmarks: face.landmarks.map(back),
-                    ..face
-                }
-            })
-            .collect())
-    }
-
     /// The faces in upright `image`, best scored first: each found, aligned and
     /// embedded. A face whose vector can't be had is left out.
     pub fn find(
@@ -282,6 +234,57 @@ fn unwatched<T>(
 }
 
 #[cfg(test)]
+impl FaceFinder {
+    /// The faces in `image`, stored as EXIF `orientation` (1 to 8) says, best scored
+    /// first: found and embedded in the image turned upright, as the models were
+    /// trained, and returned in the frame the image is stored in.
+    fn find_oriented(
+        &mut self,
+        image: &RgbImage<'_>,
+        orientation: u8,
+        cancel: Cancel<'_>,
+    ) -> Result<Vec<Face>, InferenceError> {
+        let Some(turned) = crate::orient::upright(image, orientation) else {
+            return self.find(image, cancel);
+        };
+        let (width, height) = (image.width(), image.height());
+        let (uw, uh) = crate::orient::upright_size(orientation, width, height);
+        let upright = RgbImage::new(uw, uh, &turned)?;
+        let found = self.find(&upright, cancel)?;
+        let back = |[u, v]: [f32; 2]| {
+            let [x, y] = crate::orient::to_stored(
+                orientation,
+                width,
+                height,
+                [u * (uw - 1) as f32, v * (uh - 1) as f32],
+            );
+            [
+                x / (width - 1).max(1) as f32,
+                y / (height - 1).max(1) as f32,
+            ]
+        };
+        Ok(found
+            .into_iter()
+            .map(|face| {
+                let [x, y, w, h] = face.bbox;
+                let [a, b] = [back([x, y]), back([x + w, y + h])];
+                let (left, top) = (a[0].min(b[0]), a[1].min(b[1]));
+                Face {
+                    bbox: [
+                        left.clamp(0.0, 1.0),
+                        top.clamp(0.0, 1.0),
+                        (a[0] - b[0]).abs().min(1.0 - left.clamp(0.0, 1.0)),
+                        (a[1] - b[1]).abs().min(1.0 - top.clamp(0.0, 1.0)),
+                    ],
+                    landmarks: face.landmarks.map(back),
+                    ..face
+                }
+            })
+            .collect())
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
@@ -313,5 +316,76 @@ mod tests {
             FaceFinder::load_with(&empty, &options),
             Err(InferenceError::Failed(_))
         ));
+    }
+
+    /// The real models on photos with faces, as `tests/real_models.rs` runs them:
+    /// `RAWMAKASE_FACE_MODELS`, `RAWMAKASE_ORT_LIB` and `RAWMAKASE_FACE_IMAGES`.
+    /// Photos are turned here only: the app's sources are upright already.
+    fn finder() -> FaceFinder {
+        let dir = std::env::var("RAWMAKASE_FACE_MODELS").expect("RAWMAKASE_FACE_MODELS");
+        FaceFinder::load_with(Path::new(&dir), &LoadOptions::default()).unwrap()
+    }
+
+    fn photos() -> Vec<(std::path::PathBuf, image::RgbImage)> {
+        let paths = std::env::var_os("RAWMAKASE_FACE_IMAGES").expect("RAWMAKASE_FACE_IMAGES");
+        std::env::split_paths(&paths)
+            .map(|path| {
+                let image = image::open(&path).unwrap().to_rgb8();
+                (path, image)
+            })
+            .collect()
+    }
+
+    fn find(finder: &mut FaceFinder, image: &image::RgbImage) -> Vec<Face> {
+        let stop = AtomicBool::new(false);
+        let view = RgbImage::new(
+            image.width() as usize,
+            image.height() as usize,
+            image.as_raw(),
+        )
+        .unwrap();
+        finder.find(&view, Cancel::new(&stop)).unwrap()
+    }
+
+    #[test]
+    #[ignore = "needs the face models, an ONNX Runtime and photos with faces"]
+    fn a_photo_stored_turned_finds_its_faces_upright() {
+        let mut finder = finder();
+        let stop = AtomicBool::new(false);
+        for (path, image) in photos() {
+            let upright = find(&mut finder, &image);
+            // Stored a quarter anticlockwise, as a camera held upright stores it: EXIF 6
+            // turns it back.
+            let stored = image::imageops::rotate270(&image);
+            let view = RgbImage::new(
+                stored.width() as usize,
+                stored.height() as usize,
+                stored.as_raw(),
+            )
+            .unwrap();
+            let turned = finder.find_oriented(&view, 6, Cancel::new(&stop)).unwrap();
+            let sideways = finder.find(&view, Cancel::new(&stop)).unwrap();
+            eprintln!(
+                "{}: {} upright, {} turned back, {} sideways",
+                path.display(),
+                upright.len(),
+                turned.len(),
+                sideways.len()
+            );
+            for face in upright
+                .iter()
+                .filter(|f| f.pixels >= FACES.grouping.min_group_px)
+            {
+                let same = turned
+                    .iter()
+                    .map(|t| crate::embed::cosine_distance(&face.embedding, &t.embedding))
+                    .fold(f32::MAX, f32::min);
+                assert!(same < 1.0 - 0.363, "{}: {same}", path.display());
+            }
+            // In the stored frame: a box upright at (x, y) is stored at (y, 1 - x - w).
+            for t in &turned {
+                assert!(t.bbox.iter().all(|v| (0.0..=1.0).contains(v)));
+            }
+        }
     }
 }

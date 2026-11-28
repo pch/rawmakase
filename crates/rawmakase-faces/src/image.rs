@@ -38,7 +38,8 @@ impl<'a> RgbImage<'a> {
     }
 
     /// The bytes, three a pixel.
-    pub fn pixels(&self) -> &'a [u8] {
+    #[cfg(test)]
+    pub(crate) fn pixels(&self) -> &'a [u8] {
         self.pixels
     }
 

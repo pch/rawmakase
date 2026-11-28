@@ -23,7 +23,8 @@ pub mod grouping;
 mod image;
 pub mod manifest;
 pub mod model_install;
-pub mod orient;
+#[cfg(test)]
+mod orient;
 pub mod runtime;
 
 pub use image::RgbImage;
