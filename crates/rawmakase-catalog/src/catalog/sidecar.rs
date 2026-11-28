@@ -486,8 +486,16 @@ pub(super) fn apply(w: &mut Write<'_>, id: PhotoId, read: &Read, merge: Merge) -
     if let Some(flag) = read.flag {
         w.execute(sql!("UPDATE photos SET flag=? WHERE id=?"), &[&flag, &id])?;
     }
-    if let Some(regions) = &read.faces {
-        super::people::import_regions(w, id, super::people::MWG, regions, overwrite)?;
+    // Read Metadata from Files takes the regions the file has now, none when it has
+    // none: they are hints, not a field the user set.
+    match &read.faces {
+        Some(regions) => {
+            super::people::import_regions(w, id, super::people::MWG, regions, overwrite)?;
+        }
+        None if overwrite => {
+            super::people::import_regions(w, id, super::people::MWG, &[], true)?;
+        }
+        None => {}
     }
     Ok(())
 }

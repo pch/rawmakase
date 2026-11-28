@@ -1022,3 +1022,31 @@ fn exported_regions_follow_the_persons_keyword() -> Result<()> {
     assert!(named(&cat)?.is_empty(), "taken off the photo by hand");
     Ok(())
 }
+
+/// Read Metadata from Files takes a photo's regions from its file as it is now: a file
+/// that no longer has any (its Regions element gone) leaves none behind.
+#[test]
+fn reading_a_file_without_regions_clears_the_photos() -> Result<()> {
+    let (dir, mut cat, ids) = catalog()?;
+    let sidecar = |body: &str| {
+        std::fs::write(
+            dir.path().join("photos").join("a.xmp"),
+            format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"
+ xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/"
+ xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#">{body}</rdf:Description></rdf:RDF></x:xmpmeta>"#
+            ),
+        )
+    };
+    sidecar(
+        r#"<mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag><rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="0.5" stArea:y="0.5" stArea:w="0.2" stArea:h="0.2" stArea:unit="normalized"/><mwg-rs:Name>Ann</mwg-rs:Name><mwg-rs:Type>Face</mwg-rs:Type></rdf:li></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>"#,
+    )?;
+    cat.read_metadata_from_files(&ids[..1])?;
+    let regions = |cat: &Catalog| count(cat, "SELECT count(*) FROM faces WHERE model='mwg-rs'");
+    assert_eq!(regions(&cat)?, 1);
+    sidecar(r#"<dc:title><rdf:Alt><rdf:li xml:lang="x-default">A</rdf:li></rdf:Alt></dc:title>"#)?;
+    cat.read_metadata_from_files(&ids[..1])?;
+    assert_eq!(regions(&cat)?, 0);
+    Ok(())
+}
