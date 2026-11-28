@@ -71,6 +71,14 @@ impl State {
     }
 }
 
+/// The area a dragged tile's face follows the pointer in.
+pub(super) fn dragging_id() -> egui::Id {
+    egui::Id::new("people-dragging")
+}
+
+/// A dragged face's size, across: smaller than a tile, as a thumbnail held.
+const DRAGGED: f32 = 96.;
+
 /// The id of a tile's face, which takes clicks and the keyboard's focus.
 pub(super) fn tile_id(person: Option<PersonId>, group: Option<i64>) -> egui::Id {
     egui::Id::new(("people-tile-face", person, group))
@@ -406,7 +414,6 @@ impl Library {
         let palette = theme::palette(ui.ctx());
         ui.vertical(|ui| {
             ui.set_width(TILE);
-            let id = egui::Id::new(("people-tile", tile.person, tile.group));
             let dragged = match (tile.person, tile.group) {
                 (Some(p), _) => Dragged::Person(p),
                 (None, Some(g)) => Dragged::Group(g),
@@ -414,7 +421,6 @@ impl Library {
             };
             // The face takes clicks, drags and the focus: one widget, so a click is
             // never taken by a drag area over it.
-            let _ = id;
             let face = face_disc(
                 ui,
                 tile_id(tile.person, tile.group),
@@ -424,9 +430,30 @@ impl Library {
                 Sense::click_and_drag(),
             );
             face.dnd_set_drag_payload(dragged);
-            let label = match tile.person {
-                Some(_) => format!("{}, {}", tile.name, photos(tile.photos)),
-                None => format!("Unnamed group, {}", photos(tile.photos)),
+            // While dragged, a smaller face follows the pointer above everything.
+            if face.dragged()
+                && let Some(at) = ui.ctx().pointer_interact_pos()
+            {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                egui::Area::new(dragging_id())
+                    .order(egui::Order::Tooltip)
+                    .fixed_pos(at - Vec2::splat(DRAGGED / 2.))
+                    .interactable(false)
+                    .show(ui.ctx(), |ui| {
+                        face_disc(
+                            ui,
+                            dragging_id().with("face"),
+                            texture.as_ref(),
+                            DRAGGED,
+                            tile.hidden,
+                            Sense::hover(),
+                        );
+                    });
+            }
+            let label = match (tile.person, tile.hidden) {
+                (Some(_), false) => format!("{}, {}", tile.name, photos(tile.photos)),
+                (Some(_), true) => format!("{}, hidden, {}", tile.name, photos(tile.photos)),
+                (None, _) => format!("Unnamed group, {}", photos(tile.photos)),
             };
             face.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.clone())
@@ -461,7 +488,8 @@ impl Library {
             }
             // A click, or Enter or Space with the face's focus, which egui counts as one.
             let clicked = face.clicked();
-            let face = face.on_hover_cursor(egui::CursorIcon::PointingHand);
+            // A hand that can take it: clicked, it is named; dragged, it is given.
+            let face = face.on_hover_cursor(egui::CursorIcon::Grab);
             let mut name_it = false;
             face.context_menu(|ui| match tile.person {
                 Some(person) => {

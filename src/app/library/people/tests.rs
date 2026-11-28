@@ -1188,7 +1188,7 @@ fn enter_on_a_focused_tile_names_it() -> Result<()> {
     Ok(())
 }
 
-/// A group dragged onto a person is theirs.
+/// A group dragged onto a person is theirs; its face follows the pointer meanwhile.
 #[test]
 fn a_group_dropped_on_a_person_is_theirs() -> Result<()> {
     let (_d, mut e, _ctx) = overview_of_groups()?;
@@ -1211,8 +1211,19 @@ fn a_group_dropped_on_a_person_is_theirs() -> Result<()> {
         let at = from + (to - from) * (step as f32 / 10.);
         window(&mut e, vec![egui::Event::PointerMoved(at)]);
     }
+    // While dragged, the face follows the pointer, as a hand holding it.
+    let floating = egui::LayerId::new(egui::Order::Tooltip, view::dragging_id());
+    let ctx = e.context.clone();
+    assert!(
+        ctx.memory(|m| m.areas().visible_last_frame(&floating)),
+        "a face follows"
+    );
     window(&mut e, vec![button(to, false)]);
     window(&mut e, vec![]);
+    assert!(
+        !ctx.memory(|m| m.areas().visible_last_frame(&floating)),
+        "and goes"
+    );
     let library = e.library.as_mut().unwrap();
     let people = &library.people_data().people;
     assert_eq!(
