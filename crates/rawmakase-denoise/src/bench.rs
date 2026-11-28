@@ -313,7 +313,7 @@ fn bench(
     let mut renderer = if std::env::var_os("RAWMAKASE_BENCH_CPU").is_some() {
         crate::develop::PreviewRenderer::with_processor(Err(anyhow!("CPU bench")))
     } else {
-        crate::develop::PreviewRenderer::with_gpu()
+        crate::develop::PreviewRenderer::with_gpu(&Default::default())
     };
     renderer.set_ai(source.cloned());
     let mut recipe = recipe.clone();

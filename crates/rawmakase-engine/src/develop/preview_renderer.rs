@@ -138,9 +138,10 @@ pub fn render_fitted(
     PreviewRenderer::default().render(image, recipe, max_edge, None, cancel)
 }
 impl PreviewRenderer {
-    /// A hardware device is optional; failure leaves a fully working CPU renderer.
-    pub fn with_gpu() -> Self {
-        Self::with_processor(gpu::Processor::new())
+    /// With a device of its own, opened as `options` say. A hardware device is
+    /// optional; failure leaves a fully working CPU renderer.
+    pub fn with_gpu(options: &gpu::Options) -> Self {
+        Self::with_processor(gpu::Processor::new(options))
     }
     /// With `gpu`, or on the CPU alone when it failed.
     pub fn with_processor(gpu: Result<gpu::Processor>) -> Self {

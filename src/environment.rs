@@ -265,11 +265,66 @@ pub fn user_folders() -> crate::export_settings::UserFolders {
 }
 
 /// The export backend the app and the command line render exports with: the
-/// GPU when there is one, unless `RAWMAKASE_EXPORT_GPU=0` turns it off.
+/// GPU when there is one, opened as [`gpu_options`] say, unless
+/// `RAWMAKASE_EXPORT_GPU=0` turns it off.
 pub fn export_backend() -> crate::develop::ExportBackend {
     use crate::develop::{EXPORT_GPU_ENV, ExportBackend, ExportBackendPolicy};
     let switch = std::env::var(EXPORT_GPU_ENV).ok();
     ExportBackend::with_switch(ExportBackendPolicy::Auto, switch.as_deref(), false)
+        .with_gpu(gpu_options().clone())
+}
+
+/// How the desktop opens its GPUs (the window's, previews' and exports'), read
+/// once: wgpu's variables (`WGPU_BACKEND`, `WGPU_DX12_COMPILER`,
+/// `WGPU_POWER_PREF`, the instance flags' and the backends' own) over the
+/// desktop's choice. Elsewhere than Windows that is wgpu's primary backends and
+/// OpenGL for the window; on Windows, the backends and DirectX 12 compiler a
+/// device starts with ([`crate::develop::gpu::windows_choice`]), the compiler
+/// being the `dxcompiler.dll` beside the executable, which the app ships, or
+/// FXC (#1254).
+pub fn gpu_options() -> &'static crate::develop::gpu::Options {
+    static OPTIONS: std::sync::OnceLock<crate::develop::gpu::Options> = std::sync::OnceLock::new();
+    OPTIONS.get_or_init(|| {
+        use crate::develop::gpu::{Options, dx12_compiler_in, windows_choice};
+        use wgpu::{BackendOptions, Backends, Dx12Compiler, InstanceFlags, PowerPreference};
+        let env_backends = Backends::from_env();
+        let env_compiler = Dx12Compiler::from_env();
+        let mut options = Options {
+            backends: Backends::PRIMARY | Backends::GL,
+            flags: InstanceFlags::from_build_config().with_env(),
+            power_preference: PowerPreference::from_env()
+                .unwrap_or(PowerPreference::HighPerformance),
+            backend_options: BackendOptions::from_env_or_default(),
+        };
+        if cfg!(windows) && env_compiler.is_none() {
+            let exe = std::env::current_exe().ok();
+            let preferred = dx12_compiler_in(exe.as_deref().and_then(std::path::Path::parent));
+            options.backend_options.dx12.shader_compiler = preferred.clone();
+            // Tried only when it decides something: the backends unless the
+            // variable names them, and the compiler unless they leave DirectX 12 out.
+            let choice = std::cell::OnceCell::new();
+            let choice = || {
+                choice
+                    .get_or_init(|| windows_choice(&options, true))
+                    .clone()
+            };
+            let backends = env_backends.unwrap_or_else(|| choice().0);
+            let compiler = match env_backends {
+                Some(backends) if !backends.contains(Backends::DX12) => preferred,
+                _ => choice().1,
+            };
+            options.backends = backends;
+            options.backend_options.dx12.shader_compiler = compiler;
+        } else if cfg!(windows) {
+            // A compiler the variable names is used as it is, and only DirectX 12's
+            // device is tried with it.
+            let choice = env_backends.unwrap_or_else(|| windows_choice(&options, false).0);
+            options.backends = choice;
+        } else if let Some(backends) = env_backends {
+            options.backends = backends;
+        }
+        options
+    })
 }
 
 /// Lensfun's database of a context [`context`] made, in the data folder.

@@ -90,7 +90,7 @@ fn main() -> Result<()> {
     recipe.contrast = -0.76;
     recipe.highlights = -0.03;
     let image = std::sync::Arc::new(image);
-    let mut gpu = develop::PreviewRenderer::with_gpu();
+    let mut gpu = develop::PreviewRenderer::with_gpu(rawmakase::environment::gpu_options());
     println!(
         "{} {}, {}x{}, profile {:?}; GPU {:?}, fallback {:?}; Fit {fit} px",
         image.metadata.make,
@@ -108,6 +108,7 @@ fn main() -> Result<()> {
         navigator: Some(360),
         thumbnail: None,
         samples: false,
+        pixels: false,
         drawn: Vec::new(),
     };
     // Opening the photo: pyramid, device copy, caches.

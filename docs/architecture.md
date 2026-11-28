@@ -392,7 +392,12 @@ slider still shows frames during a drag; any other render, and the next view or
 photo, cancels the running ones, and a result older than the one shown is dropped.
 
 `develop::PreviewRenderer` owns the optional GPU processor and fallback state.
-The desktop renderer creates it on its worker thread. Headless UI tests and the
+The desktop renderer creates it on its worker thread. The engine compiles a GPU
+backend only with its feature (`metal`, `vulkan`, `dx12`, none by default; the
+app turns on all three) and opens a device only as it is told
+(`develop::gpu::Options`, which the desktop's `environment::gpu_options` builds
+from wgpu's variables at startup), so a library build without a backend renders
+on the CPU and reads no GPU variable. Headless UI tests and the
 legacy `worker::renderer` entry point remain CPU-only. Domain color processing
 and RAW development keep the CPU pipeline as the authoritative reference: the GPU
 preview port covers recipes resolved with a camera profile, and everything else

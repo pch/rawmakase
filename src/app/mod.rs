@@ -1124,8 +1124,11 @@ impl winit::application::ApplicationHandler<eframe::UserEvent> for SurfaceGate<'
 fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     let mut options = eframe::egui_wgpu::WgpuConfiguration::default();
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup {
-        setup.instance_descriptor.backends = crate::develop::gpu::backends();
-        setup.instance_descriptor.backend_options = crate::develop::gpu::backend_options();
+        let gpu = crate::environment::gpu_options();
+        setup.instance_descriptor.backends = gpu.backends;
+        setup.instance_descriptor.backend_options = gpu.backend_options.clone();
+        setup.instance_descriptor.flags = gpu.flags;
+        setup.power_preference = gpu.power_preference;
         #[cfg(target_os = "linux")]
         {
             setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters, surface| {

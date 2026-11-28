@@ -202,7 +202,7 @@ fn main() -> Result<()> {
     .print();
 
     // The main view as Develop opens it: the GPU renderer, its pyramid built.
-    let mut main = develop::PreviewRenderer::with_gpu();
+    let mut main = develop::PreviewRenderer::with_gpu(rawmakase::environment::gpu_options());
     let t = Instant::now();
     main.render(&image, &base, FIT, None, Cancel::NEVER)?;
     println!(

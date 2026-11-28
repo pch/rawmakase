@@ -339,7 +339,9 @@ fn render(
         let processor = processor.get_or_insert_with(|| match backend {
             #[cfg(test)]
             RenderBackend::Cpu => develop::PreviewRenderer::default(),
-            RenderBackend::Gpu(None) => develop::PreviewRenderer::with_gpu(),
+            RenderBackend::Gpu(None) => {
+                develop::PreviewRenderer::with_gpu(crate::environment::gpu_options())
+            }
             RenderBackend::Gpu(Some(state)) => {
                 *textures = Some(Textures {
                     state: state.clone(),
@@ -391,6 +393,7 @@ fn render(
                 navigator: navigator.then_some(NAVIGATOR),
                 thumbnail: thumbnail.then_some(THUMBNAIL),
                 samples: job.samples,
+                pixels: false,
                 drawn: drawn.clone(),
             })
         };

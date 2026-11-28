@@ -50,6 +50,11 @@ pub struct Display {
     /// Read back the shown pixels without overlays or monitor profile, for the
     /// white balance selector's loupe.
     pub samples: bool,
+    /// Read back the shown texture as 8-bit RGBA, for a caller that wants the
+    /// frame as pixels: finished here, it skips the float readback and the CPU's
+    /// finishing, which grain and vignettes make slow (docs/embedding-plan.md,
+    /// step 7).
+    pub pixels: bool,
     /// Textures the viewport is drawing until this preview arrives. They are never
     /// written: panning at 100% renders a region of the same size, and writing it
     /// into the drawn texture would show the new pixels at the old position.
@@ -72,6 +77,8 @@ pub struct Frame {
     pub thumbnail: Option<(u32, u32, Vec<u8>)>,
     /// Width, height and RGB bytes of the shown pixels, when `Display::samples`.
     pub samples: Option<(u32, u32, Vec<u8>)>,
+    /// Width, height and RGBA rows of the shown texture, when `Display::pixels`.
+    pub pixels: Option<(u32, u32, Vec<u8>)>,
     /// Textures dropped since the previous frame; nothing draws them any more.
     pub released: Vec<wgpu::Texture>,
 }
@@ -860,6 +867,9 @@ impl Processor {
             let source = plain.as_ref().map_or(&texture, |(texture, _)| texture);
             readback(&device, &mut encoder, source, "Loupe readback")
         });
+        let shown_pixels = display
+            .pixels
+            .then(|| readback(&device, &mut encoder, &texture, "Frame readback"));
         encoder.copy_buffer_to_buffer(
             &presenter.histogram,
             0,
@@ -880,7 +890,11 @@ impl Processor {
                 });
         };
         map(&presenter.histogram_staging);
-        let readbacks: Vec<_> = thumbnail.iter().chain(&samples).collect();
+        let readbacks: Vec<_> = thumbnail
+            .iter()
+            .chain(&samples)
+            .chain(&shown_pixels)
+            .collect();
         for (.., buffer) in &readbacks {
             map(buffer);
         }
@@ -925,10 +939,21 @@ impl Processor {
                 .collect();
             Ok((*tw, *th, rgb))
         };
+        let rgba = |(tw, th, row, buffer): &(u32, u32, u32, wgpu::Buffer)| -> Result<_> {
+            let bytes = buffer.slice(..).get_mapped_range()?;
+            let width = *tw as usize * 4;
+            // Rows are padded to wgpu's copy alignment; whole rows copy at once.
+            let mut rgba = Vec::with_capacity(width * *th as usize);
+            for r in bytes.chunks_exact(*row as usize) {
+                rgba.extend_from_slice(&r[..width]);
+            }
+            Ok((*tw, *th, rgba))
+        };
         let small = thumbnail.as_ref().map(rgb).transpose();
         let shown = samples.as_ref().map(rgb).transpose();
+        let frame_pixels = shown_pixels.as_ref().map(rgba).transpose();
         unmap(presenter);
-        let (small, shown) = (small?, shown?);
+        let (small, shown, frame_pixels) = (small?, shown?, frame_pixels?);
         cancel.check("Render superseded")?;
         Ok(Frame {
             #[cfg(test)]
@@ -941,6 +966,7 @@ impl Processor {
             histogram,
             thumbnail: small,
             samples: shown,
+            pixels: frame_pixels,
             released: std::mem::take(&mut presenter.released),
         })
     }
