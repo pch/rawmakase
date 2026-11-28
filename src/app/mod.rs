@@ -215,10 +215,10 @@ impl Editor {
     pub(crate) fn user_folders(
         destination: crate::export_settings::Destination,
     ) -> crate::export_settings::UserFolders {
-        use crate::export_settings::Destination::{Desktop, Pictures};
+        use crate::export_settings::Destination::{Desktop, Folder, Pictures, SameFolder};
         match destination {
             Desktop | Pictures => crate::environment::user_folders(),
-            _ => Default::default(),
+            SameFolder | Folder => Default::default(),
         }
     }
     /// The decode cache Develop, neighbour prefetch and Reference View share:
