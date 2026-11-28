@@ -459,9 +459,8 @@ impl Library {
                     }
                 }
             }
-            // A click, or Enter with the face's focus.
-            let clicked = face.clicked()
-                || (face.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+            // A click, or Enter or Space with the face's focus, which egui counts as one.
+            let clicked = face.clicked();
             let face = face.on_hover_cursor(egui::CursorIcon::PointingHand);
             let mut name_it = false;
             face.context_menu(|ui| match tile.person {
