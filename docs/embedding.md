@@ -131,7 +131,9 @@ rawmakase-core = { git = "…", tag = "…", features = ["gpu-vulkan"] }
 Without one, there is no GPU to configure and every renderer is the CPU's.
 With one, the context opens a device of its own when its first renderer is
 made, unless it is given the app's (`Gpu::Device`, made with at least
-`Gpu::limits`) or told not to (`Gpu::Off`). Nothing is read from the
+`Gpu::limits`) or told not to (`Gpu::Off`). Its backends are tried in the
+order `GpuOptions::backends` gives, by default DirectX 12 before Vulkan as
+the desktop tries them (#623). Nothing is read from the
 environment: DirectX 12's shader compiler is loaded from the folder
 `GpuOptions::dxc_dir` names, never from beside the executable, which in an
 Electron app is Electron's, and FXC compiles without it.
@@ -154,7 +156,9 @@ that is lost or destroyed is not recovered: renders on it fail, and today
 may panic inside wgpu, so an app that loses its device makes a new context.
 
 Each renderer compiles its shaders as it first needs them, so a one-off
-`Context::render` pays for that; an editor keeps its renderer. The GPU
+frame on the GPU is slower than on the CPU: `Context::render`, which keeps
+nothing, renders on the CPU. An editor, or an app rendering many thumbnails
+on one thread, keeps a `Renderer`. The GPU
 port's agreement with the CPU is validated on an Apple M1 Pro; other GPUs
 can differ a little more (an AMD Radeon 780M exceeds two of its test
 tolerances slightly).

@@ -202,34 +202,19 @@ impl Context {
     /// its shaders as it first needs them.
     pub fn renderer(&self) -> Renderer {
         #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
-        let gpu = self.gpu_device();
-        #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
-        let preview = match &gpu {
-            Some(d) => PreviewRenderer::with_processor(
-                rawmakase_engine::develop::gpu::Processor::with_device(
-                    d.device.clone(),
-                    d.queue.clone(),
-                    &d.adapter,
-                ),
-            ),
-            None => PreviewRenderer::default(),
-        };
+        let renderer = Renderer::on(self.gpu_device());
         #[cfg(not(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12")))]
-        let preview = PreviewRenderer::default();
-        Renderer {
-            preview,
-            fit: Drafts::default(),
-            region: Drafts::default(),
-            last: None,
-            #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
-            gpu,
-            #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
-            shown: Vec::new(),
-        }
+        let renderer = Renderer::on_the_cpu();
+        renderer
     }
 
     /// Renders `image` with `recipe` once, keeping nothing: a thumbnail, a
-    /// preview of a photo not being edited. An editor keeps a [`Renderer`].
+    /// preview of a photo not being edited. On the CPU, with or without the
+    /// context's GPU: a renderer on the GPU compiles its shaders for its first
+    /// frame, which made a one-off frame slower there (42 ms at 512 pixels on a
+    /// Radeon 780M, against 29 ms on the CPU). An editor, or an app that
+    /// renders many thumbnails on one thread, keeps a [`Renderer`], which
+    /// renders on the GPU.
     pub fn render(
         &self,
         image: &Image,
@@ -237,7 +222,41 @@ impl Context {
         view: View,
         cancel: Cancel<'_>,
     ) -> Result<Frame> {
-        self.renderer().render(image, recipe, view, cancel)
+        Renderer::on_the_cpu().render(image, recipe, view, cancel)
+    }
+}
+
+impl Renderer {
+    /// A renderer on the CPU alone.
+    fn on_the_cpu() -> Self {
+        Self {
+            preview: PreviewRenderer::default(),
+            fit: Drafts::default(),
+            region: Drafts::default(),
+            last: None,
+            #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+            gpu: None,
+            #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+            shown: Vec::new(),
+        }
+    }
+
+    /// A renderer on `gpu`, or on the CPU without one.
+    #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+    fn on(gpu: Option<crate::gpu::Device>) -> Self {
+        let Some(device) = gpu else {
+            return Self::on_the_cpu();
+        };
+        let processor = rawmakase_engine::develop::gpu::Processor::with_device(
+            device.device.clone(),
+            device.queue.clone(),
+            &device.adapter,
+        );
+        Self {
+            preview: PreviewRenderer::with_processor(processor),
+            gpu: Some(device),
+            ..Self::on_the_cpu()
+        }
     }
 }
 

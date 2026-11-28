@@ -22,14 +22,16 @@ pub enum GpuBackend {
 }
 
 impl GpuBackend {
-    /// Every backend this build has.
+    /// Every backend this build has, in the order the desktop tries them:
+    /// DirectX 12 before Vulkan, since an Intel Vulkan driver crashed the app
+    /// at launch on a PC where DirectX 12 worked (#623).
     pub const ALL: &'static [GpuBackend] = &[
         #[cfg(feature = "gpu-metal")]
         GpuBackend::Metal,
-        #[cfg(feature = "gpu-vulkan")]
-        GpuBackend::Vulkan,
         #[cfg(feature = "gpu-dx12")]
         GpuBackend::Dx12,
+        #[cfg(feature = "gpu-vulkan")]
+        GpuBackend::Vulkan,
     ];
 
     fn wgpu(self) -> wgpu::Backends {

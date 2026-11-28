@@ -725,6 +725,13 @@ impl Backend {
         max_edge: u32,
         cancel: Cancel<'_>,
     ) -> Option<Rendered> {
+        // An image too large for the device is finished on the CPU, without turning
+        // the GPU off for the next one.
+        if !(self.gpu.as_ref())
+            .is_some_and(|gpu| gpu.fits_finish(image.width, image.height, max_edge))
+        {
+            return None;
+        }
         self.run(cancel, |gpu| {
             gpu.finish(image, recipe, sigma, max_edge, cancel)
         })

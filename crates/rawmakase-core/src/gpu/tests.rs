@@ -59,6 +59,12 @@ fn a_context_with_its_gpu_off_renders_on_the_cpu_and_says_why() {
 fn the_default_options_ask_for_every_backend_compiled() {
     let options = GpuOptions::default();
     assert_eq!(options.backends, GpuBackend::ALL);
+    // DirectX 12 before Vulkan, as the desktop tries them (#623).
+    #[cfg(all(feature = "gpu-dx12", feature = "gpu-vulkan"))]
+    {
+        let at = |b| GpuBackend::ALL.iter().position(|&x| x == b).unwrap();
+        assert!(at(GpuBackend::Dx12) < at(GpuBackend::Vulkan));
+    }
     assert!(!options.backends.is_empty());
     assert_eq!(
         options.power_preference,
@@ -292,9 +298,9 @@ fn a_held_frame_is_never_written_into() {
 
 /// A frame larger than the app's device's textures is refused as
 /// unsupported, not a panic, whether the GPU or the CPU rendered it.
-#[test]
-#[ignore = "needs a hardware GPU adapter of a backend compiled in"]
-fn a_frame_larger_than_the_apps_textures_is_refused() {
+/// A context on the app's own device, made with `limits` from what the
+/// adapter allows.
+fn on_a_device_with(limits: impl FnOnce(wgpu::Limits) -> wgpu::Limits) -> Context {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::PRIMARY,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -302,21 +308,27 @@ fn a_frame_larger_than_the_apps_textures_is_refused() {
     let adapter =
         pollster::block_on(instance.request_adapter(&Default::default())).expect("a GPU adapter");
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_limits: wgpu::Limits {
-            max_texture_dimension_2d: 512,
-            ..Gpu::limits(&adapter)
-        },
+        required_limits: limits(Gpu::limits(&adapter)),
         ..Default::default()
     }))
     .unwrap();
-    let ctx = Context::builder()
+    Context::builder()
         .gpu(Gpu::Device {
             device,
             queue,
             adapter: adapter.get_info(),
         })
         .build()
-        .unwrap();
+        .unwrap()
+}
+
+#[test]
+#[ignore = "needs a hardware GPU adapter of a backend compiled in"]
+fn a_frame_larger_than_the_apps_textures_is_refused() {
+    let ctx = on_a_device_with(|limits| wgpu::Limits {
+        max_texture_dimension_2d: 512,
+        ..limits
+    });
     let (image, recipe) = opened(&ctx);
     let mut renderer = ctx.renderer();
     let before = renderer
@@ -362,4 +374,56 @@ fn a_software_adapter_of_the_apps_is_no_gpu() {
         .render(&image, &recipe, View::Fit(300), Cancel::NEVER)
         .unwrap();
     assert!(!frame.on_gpu());
+}
+
+/// A full frame whose buffers the device's can't hold is finished on the
+/// CPU, and the next frame that fits is the GPU's again: one too large turns
+/// nothing off.
+#[test]
+#[ignore = "needs a hardware GPU adapter of a backend compiled in"]
+fn a_frame_larger_than_the_devices_buffers_keeps_the_gpu() {
+    // The chart in full is 970 × 742: 8.6 MB of float RGB, past 6 MiB.
+    let ctx = on_a_device_with(|limits| wgpu::Limits {
+        max_storage_buffer_binding_size: 6 << 20,
+        max_buffer_size: 6 << 20,
+        ..limits
+    });
+    let (image, recipe) = opened(&ctx);
+    let mut renderer = ctx.renderer();
+    let small = View::Fit(256);
+    let before = renderer
+        .render(&image, &recipe, small, Cancel::NEVER)
+        .unwrap();
+    assert!(before.on_gpu());
+    let full = renderer
+        .render(&image, &recipe, View::Fit(0), Cancel::NEVER)
+        .unwrap();
+    assert_eq!((full.width(), full.height()), (970, 742));
+    let after = renderer
+        .render(&image, &recipe, small, Cancel::NEVER)
+        .unwrap();
+    assert!(
+        after.on_gpu(),
+        "the GPU was turned off by a frame too large for it"
+    );
+}
+
+/// A one-off frame is the CPU's, whatever the context's GPU: a renderer on the
+/// GPU would compile its shaders for it. A kept renderer is the GPU's.
+#[test]
+#[ignore = "needs a hardware GPU adapter of a backend compiled in"]
+fn a_one_off_frame_is_the_cpus_and_a_kept_renderer_the_gpus() {
+    let ctx = on_gpu();
+    let (image, recipe) = opened(&ctx);
+    let view = View::Fit(300);
+    assert!(
+        !ctx.render(&image, &recipe, view, Cancel::NEVER)
+            .unwrap()
+            .on_gpu()
+    );
+    let kept = ctx
+        .renderer()
+        .render(&image, &recipe, view, Cancel::NEVER)
+        .unwrap();
+    assert!(kept.on_gpu());
 }

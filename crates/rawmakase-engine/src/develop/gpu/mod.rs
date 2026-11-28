@@ -776,34 +776,9 @@ impl Processor {
                 && image.pixels.len() as u64 == image.width as u64 * image.height as u64,
             "Invalid GPU image dimensions"
         );
-        let (width, height) = super::quality::output_size(image.width, image.height, max_edge);
-        let dimensions = [image.width, image.height, width, height];
-        let source_bytes = image.pixels.len() as u64 * 12;
-        let output_bytes = width as u64 * height as u64 * 12;
-        let resize = (width, height) != (image.width, image.height);
-        let scratch_bytes = (image.pixels.len() as u64 * 4).max(if resize {
-            image.width as u64 * height as u64 * 12
-        } else {
-            0
-        });
-        let limit = self.device.limits().max_storage_buffer_binding_size;
-        ensure!(
-            [source_bytes, output_bytes, scratch_bytes]
-                .into_iter()
-                .all(|n| n <= limit && n <= self.device.limits().max_buffer_size),
-            "Image exceeds GPU buffer limits"
-        );
-        ensure!(
-            source_bytes + scratch_bytes + output_bytes + if resize { output_bytes } else { 4 }
-                <= 1024 * 1024 * 1024,
-            "Preview exceeds GPU memory budget"
-        );
-        ensure!(
-            image.width.div_ceil(16) <= self.device.limits().max_compute_workgroups_per_dimension
-                && image.height.div_ceil(16)
-                    <= self.device.limits().max_compute_workgroups_per_dimension,
-            "Image exceeds GPU dispatch limits"
-        );
+        let (dimensions, [source_bytes, scratch_bytes, output_bytes]) = self
+            .finish_sizes(image.width, image.height, max_edge)
+            .map_err(|refused| anyhow::anyhow!(refused))?;
         let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
         let allocation = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -823,6 +798,53 @@ impl Processor {
             anyhow::bail!("{error}");
         }
         result
+    }
+    /// Whether a rendered image of `width` × `height` can be finished here at
+    /// `max_edge`: checked before [`Self::finish`], so one too large for the device's
+    /// buffers or dispatches is finished on the CPU without turning the GPU off.
+    /// [`Self::finish`] refuses what it refuses.
+    pub(crate) fn fits_finish(&self, width: u32, height: u32, max_edge: u32) -> bool {
+        self.finish_sizes(width, height, max_edge).is_ok()
+    }
+    /// The input and output sizes of finishing `width` × `height` at `max_edge`, and its
+    /// source, scratch and output buffers' bytes, or why the device can't.
+    fn finish_sizes(
+        &self,
+        w: u32,
+        h: u32,
+        max_edge: u32,
+    ) -> std::result::Result<([u32; 4], [u64; 3]), &'static str> {
+        let (width, height) = super::quality::output_size(w, h, max_edge);
+        let pixels = w as u64 * h as u64;
+        let source_bytes = pixels * 12;
+        let output_bytes = width as u64 * height as u64 * 12;
+        let resize = (width, height) != (w, h);
+        let scratch_bytes = (pixels * 4).max(if resize {
+            w as u64 * height as u64 * 12
+        } else {
+            0
+        });
+        let limits = self.device.limits();
+        if ![source_bytes, output_bytes, scratch_bytes]
+            .into_iter()
+            .all(|n| n <= limits.max_storage_buffer_binding_size && n <= limits.max_buffer_size)
+        {
+            return Err("Image exceeds GPU buffer limits");
+        }
+        if source_bytes + scratch_bytes + output_bytes + if resize { output_bytes } else { 4 }
+            > 1024 * 1024 * 1024
+        {
+            return Err("Preview exceeds GPU memory budget");
+        }
+        if w.div_ceil(16) > limits.max_compute_workgroups_per_dimension
+            || h.div_ceil(16) > limits.max_compute_workgroups_per_dimension
+        {
+            return Err("Image exceeds GPU dispatch limits");
+        }
+        Ok((
+            [w, h, width, height],
+            [source_bytes, scratch_bytes, output_bytes],
+        ))
     }
     fn finish_inner(
         &mut self,

@@ -1244,7 +1244,8 @@ so the design is proved on one path before it is spread.
    backends among those compiled, `GpuBackend`, flags, power preference and
    DXC's folder, `dxc_dir`, never the executable's), the default, opened
    once when the first renderer is made and shared by every renderer, each
-   backend tried in the order given (wgpu's own order is fixed), DirectX 12
+   backend tried in the order given (wgpu's own order is fixed; by default
+   DirectX 12 before Vulkan, as the desktop tries them, #623), DirectX 12
    again with FXC when DXC fails, as the desktop's choice does;
    `Gpu::Device`, the app's own device and queue; or `Gpu::Off`. The
    renderers `Context::renderer` makes render on it, and on the CPU what
@@ -1255,8 +1256,12 @@ so the design is proved on one path before it is spread.
    `Presented`), never written again while the app holds it, whatever the
    renderer renders meanwhile; one the GPU doesn't render is uploaded, and
    one larger than the app's textures is refused as unsupported; the engine
-   checks a frame against the device's textures before presenting it, so
-   one too large is finished on the CPU without turning the GPU off. A device
+   checks a frame against the device's textures before presenting it, and
+   against its buffers before finishing it, so one too large is finished on
+   the CPU without turning the GPU off. A one-off frame (`Context::render`)
+   is the CPU's: a renderer on the GPU compiles its shaders for its first
+   frame, which made one at 512 pixels take 42 ms against the CPU's 29 ms on
+   the Radeon 780M, where a kept renderer's takes 1 ms. A device
    lost or destroyed is not recovered (renders on it fail, and may panic in
    wgpu): an app makes a new context, and the engine's recovery is left for
    later. An app's
