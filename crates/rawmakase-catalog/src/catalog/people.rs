@@ -62,6 +62,10 @@ pub struct FaceScan {
     /// The width and height in pixels of the image the faces were found in (the
     /// preview, upright): the frame their boxes are fractions of.
     pub size: (u32, u32),
+    /// The file's EXIF orientation (1 to 8), which turned the image upright: face
+    /// regions read from files, in the frame as stored, are turned by it to meet the
+    /// faces found.
+    pub orientation: u8,
     pub faces: Vec<FoundFace>,
 }
 
@@ -115,7 +119,8 @@ pub struct Person {
     /// The face shown for them, when one was chosen and is still theirs.
     pub cover: Option<FaceId>,
     pub hidden: bool,
-    /// Their confirmed faces, and the photos those are in.
+    /// Their confirmed faces the models found, and the photos named theirs (by those
+    /// faces, or by regions files or Lightroom name).
     pub faces: usize,
     pub photos: usize,
 }
@@ -130,6 +135,16 @@ pub struct SavedScans {
 /// A face's box on a rescan has to overlap the old one by this much (intersection over
 /// union) to take over its name and rejections.
 const SAME_FACE: f32 = 0.5;
+
+/// A face found has to overlap a region another application named by this much to
+/// take its name: applications draw regions around faces less tightly.
+const REGION_FACE: f64 = 0.3;
+
+/// The model face regions read from files are kept under: hints, in the frame of the
+/// image as stored, that name the faces a scan finds there; never grouped or shown.
+pub(super) const MWG: &str = "mwg-rs";
+/// The model faces imported from a Lightroom Classic catalog are kept under, as [`MWG`].
+pub(super) const LIGHTROOM: &str = "lightroom";
 
 impl Catalog {
     /// The scans on record for `model`, by master: the file each read. A master
@@ -365,7 +380,7 @@ impl Catalog {
                       AND f.state = 'confirmed'),
                      p.hidden,
                      (SELECT count(*) FROM faces f WHERE f.person = p.id
-                      AND f.state = 'confirmed'),
+                      AND f.state = 'confirmed' AND f.model NOT IN ('mwg-rs', 'lightroom')),
                      (SELECT count(DISTINCT f.photo) FROM faces f WHERE f.person = p.id
                       AND f.state = 'confirmed')
                  FROM people p JOIN keywords k ON k.id = p.keyword
@@ -1293,6 +1308,35 @@ fn save_scan(w: &mut Write<'_>, scan: &FaceScan, saved: &mut SavedScans) -> Resu
         ),
         &[&photo, &scan.model],
     )?;
+    // Face regions read from the file or a Lightroom catalog, in the frame as stored,
+    // turned upright as the scan's image was.
+    row! {
+        struct Hint {
+            x: f64,
+            y: f64,
+            w: f64,
+            h: f64,
+            person: i64,
+        }
+    }
+    let hints: Vec<Hint> = w.read(
+        sql!(
+            "SELECT x, y, w, h, person FROM faces
+             WHERE photo=? AND model IN ('mwg-rs', 'lightroom') AND state='confirmed'
+             AND person IS NOT NULL ORDER BY id"
+        ),
+        &[&photo],
+    )?;
+    let hints: Vec<([f64; 4], i64)> = hints
+        .into_iter()
+        .map(|h| {
+            let centre = [h.x + h.w / 2., h.y + h.h / 2., h.w, h.h].map(|v| v as f32);
+            let [x, y, w, h2] = crate::xmp::regions::to_upright(scan.orientation, centre)
+                .map(f64::from);
+            ([x - w / 2., y - h2 / 2., w, h2], h.person)
+        })
+        .collect();
+    let mut hinted = BTreeSet::new();
     let mut taken = BTreeSet::new();
     for face in &scan.faces {
         let bbox = face.bbox.map(f64::from);
@@ -1307,8 +1351,28 @@ fn save_scan(w: &mut Write<'_>, scan: &FaceScan, saved: &mut SavedScans) -> Resu
         if let Some(o) = same {
             taken.insert(o.id);
         }
-        let (person, state) = match same {
-            Some(o) if o.state == "confirmed" => (o.person, "confirmed"),
+        // Else the region another application named where this face is: regions are
+        // drawn around faces less tightly than the detector's boxes.
+        let hint = hints
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !hinted.contains(i))
+            .map(|(i, (area, person))| (iou(bbox, *area), i, *person))
+            .filter(|(overlap, ..)| *overlap >= REGION_FACE)
+            .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
+        let (person, state) = match (same, hint) {
+            (Some(o), _) if o.state == "confirmed" => (o.person, "confirmed"),
+            (_, Some((_, i, person))) => {
+                hinted.insert(i);
+                let keyword: Option<i64> = w.read_optional(
+                    sql!("SELECT keyword FROM people WHERE id=?"),
+                    &[&person],
+                )?;
+                if let Some(keyword) = keyword {
+                    tag(w, &[photo], keyword)?;
+                }
+                (Some(person), "confirmed")
+            }
             _ => (None, "unnamed"),
         };
         let id = next_id(w, Ids::Faces)?;
@@ -1452,6 +1516,108 @@ pub(super) fn follow_file(
         }
     }
     Ok(())
+}
+
+/// Records the face regions read from a file, or a Lightroom catalog (`model`), for
+/// photo `photo`'s master, in the frame as stored: with `overwrite` in place of those
+/// it had, else only where it had none. A region's name is the person whose keyword
+/// the photo has by that name, else the person of that name ([`Catalog::person_named`]).
+pub(super) fn import_regions(
+    w: &mut Write<'_>,
+    photo: PhotoId,
+    model: &str,
+    regions: &[crate::xmp::regions::Region],
+    overwrite: bool,
+) -> Result<()> {
+    let master: Option<Option<PhotoId>> =
+        w.read_optional(sql!("SELECT master_id FROM photos WHERE id=?"), &[&photo])?;
+    let Some(master) = master else {
+        return Ok(());
+    };
+    let photo = master.unwrap_or(photo);
+    let had: i64 = w.read_one(
+        sql!("SELECT count(*) FROM faces WHERE photo=? AND model=?"),
+        &[&photo, &model],
+    )?;
+    if had > 0 && !overwrite {
+        return Ok(());
+    }
+    w.execute(
+        sql!("DELETE FROM faces WHERE photo=? AND model=?"),
+        &[&photo, &model],
+    )?;
+    for region in regions {
+        let [x, y, rw, rh] = region.area;
+        let name = crate::metadata::keyword_name(&region.name);
+        let person = if name.is_empty() {
+            None
+        } else {
+            Some(region_person(w, photo, &name)?)
+        };
+        let id = next_id(w, Ids::Faces)?;
+        w.execute(
+            sql!(
+                "INSERT INTO faces(id, photo, model, x, y, w, h, score, pixels, landmarks,
+                     embedding, person, state)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, ?)"
+            ),
+            &[
+                &id,
+                &photo,
+                &model,
+                &f64::from(x - rw / 2.),
+                &f64::from(y - rh / 2.),
+                &f64::from(rw),
+                &f64::from(rh),
+                &floats([0.0f32; 10].into_iter()),
+                &floats(std::iter::empty()),
+                &person.map(|p| p.0),
+                &if person.is_some() { "confirmed" } else { "unnamed" },
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// The person a region of photo `photo` named `name` is: the one whose keyword the
+/// photo has by that name (Lightroom's flat person keywords), made where needed, else
+/// the person of that name.
+fn region_person(w: &mut Write<'_>, photo: PhotoId, name: &str) -> Result<PersonId> {
+    row! {
+        struct Tagged {
+            id: i64,
+            name: String,
+        }
+    }
+    let key = crate::metadata::keyword_key(name);
+    let tagged: Vec<Tagged> = w.read(
+        sql!(
+            "SELECT k.id, k.name FROM photo_keywords t JOIN keywords k ON k.id = t.keyword
+             WHERE t.photo=? ORDER BY k.id"
+        ),
+        &[&photo],
+    )?;
+    if let Some(keyword) = tagged
+        .iter()
+        .find(|k| crate::metadata::keyword_key(&k.name) == key)
+        .map(|k| k.id)
+    {
+        let person: Option<i64> =
+            w.read_optional(sql!("SELECT id FROM people WHERE keyword=?"), &[&keyword])?;
+        return match person {
+            Some(id) => Ok(PersonId(id)),
+            None => {
+                let id = PersonId(highest_id(w, Ids::People)? + 1);
+                insert_person(w, id, keyword)?;
+                Ok(id)
+            }
+        };
+    }
+    let (person, keyword, made) = resolve_person(w, name)?;
+    if made {
+        insert_person(w, person, keyword)?;
+    }
+    Ok(person)
 }
 
 /// Two boxes' shared area over the area they cover.

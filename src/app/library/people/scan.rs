@@ -199,6 +199,7 @@ fn scan(
         model: FACES.key(),
         identity: before,
         size,
+        orientation: crate::exif::orientation(path).unwrap_or(1),
         faces: faces
             .into_iter()
             .map(|f| FoundFace {

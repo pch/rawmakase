@@ -52,6 +52,7 @@ fn scan(photo: PhotoId, n: u64, faces: Vec<FoundFace>) -> FaceScan {
         model: MODEL.into(),
         identity: identity(n),
         size: (800, 600),
+        orientation: 1,
         faces,
     }
 }
@@ -678,5 +679,82 @@ fn a_face_reader_reads_what_grouping_starts_from() -> Result<()> {
     assert_eq!(read.faces, cat.faces(MODEL)?);
     assert_eq!(read.rejections, cat.face_rejections()?);
     assert_eq!(read.highest_group, 12);
+    Ok(())
+}
+
+/// A sidecar's face regions, as Lightroom or digiKam wrote them, name the faces a scan
+/// finds where they are: the region in the frame the file is stored in, the scan's
+/// face upright as its orientation shows it. A name the photo has as a keyword already
+/// is that keyword; another goes under People.
+#[test]
+fn face_regions_read_from_files_name_the_faces_found_there() -> Result<()> {
+    let (dir, mut cat, ids) = catalog()?;
+    let sidecar = |name: &str, regions: &str, subject: &str| -> Result<()> {
+        std::fs::write(
+            dir.path().join("photos").join(format!("{name}.xmp")),
+            format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"
+ xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/"
+ xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#">
+ <dc:subject><rdf:Bag>{subject}</rdf:Bag></dc:subject>
+ <mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag>{regions}</rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>
+</rdf:Description></rdf:RDF></x:xmpmeta>"#
+            ),
+        )?;
+        Ok(())
+    };
+    let region = |name: &str, [x, y, w, h]: [f32; 4]| {
+        format!(
+            r#"<rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="{x}" stArea:y="{y}" stArea:w="{w}" stArea:h="{h}" stArea:unit="normalized"/><mwg-rs:Name>{name}</mwg-rs:Name><mwg-rs:Type>Face</mwg-rs:Type></rdf:li>"#
+        )
+    };
+    // a.arw, stored a quarter anticlockwise (6): its face upright at the top left
+    // (centre 0.2, 0.1) is at the bottom left as stored.
+    sidecar("a", &region("Marie", [0.1, 0.8, 0.05, 0.1]), "")?;
+    // b.arw already has the flat keyword its region names.
+    sidecar(
+        "b",
+        &region("Pierre", [0.5, 0.5, 0.2, 0.2]),
+        "<rdf:li>Pierre</rdf:li>",
+    )?;
+    cat.read_metadata_from_files(&ids[..2])?;
+    let mut a = scan(ids[0], 1, vec![face(0.15, 0.2)]);
+    a.faces[0].bbox = [0.15, 0.075, 0.1, 0.05];
+    a.orientation = 6;
+    let mut b = scan(ids[1], 1, vec![face(0.4, 0.4)]);
+    b.faces[0].bbox = [0.4, 0.4, 0.2, 0.2];
+    cat.save_face_scans(&[a, b])?;
+    let faces = cat.faces(MODEL)?;
+    let named = |photo: PhotoId| -> Option<String> {
+        let face = faces.iter().find(|f| f.photo == photo)?;
+        (face.state == FaceState::Confirmed).then_some(())?;
+        let people = cat.people().ok()?;
+        Some(
+            people
+                .iter()
+                .find(|p| Some(p.id) == face.person)?
+                .name
+                .clone(),
+        )
+    };
+    assert_eq!(named(ids[0]).as_deref(), Some("Marie"));
+    assert_eq!(named(ids[1]).as_deref(), Some("Pierre"));
+    assert_eq!(keywords_of(&cat, ids[0])?, ["Marie < People"]);
+    assert_eq!(keywords_of(&cat, ids[1])?, ["Pierre"]);
+    // The regions themselves are no faces of the models', nor grouped, nor counted.
+    assert_eq!(faces.len(), 2);
+    let marie = cat.people()?.into_iter().find(|p| p.name == "Marie").context("Marie")?;
+    assert_eq!((marie.faces, marie.photos), (1, 1));
+    // A file whose regions were all removed clears the photo's.
+    sidecar("a", "", "")?;
+    cat.read_metadata_from_files(&ids[..1])?;
+    let regions = |photo: PhotoId| {
+        count(
+            &cat,
+            &format!("SELECT count(*) FROM faces WHERE model='mwg-rs' AND photo={}", photo.0),
+        )
+    };
+    assert_eq!((regions(ids[0])?, regions(ids[1])?), (0, 1));
     Ok(())
 }

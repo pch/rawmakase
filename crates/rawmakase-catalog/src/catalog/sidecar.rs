@@ -486,6 +486,9 @@ pub(super) fn apply(w: &mut Write<'_>, id: PhotoId, read: &Read, merge: Merge) -
     if let Some(flag) = read.flag {
         w.execute(sql!("UPDATE photos SET flag=? WHERE id=?"), &[&flag, &id])?;
     }
+    if let Some(regions) = &read.faces {
+        super::people::import_regions(w, id, super::people::MWG, regions, overwrite)?;
+    }
     Ok(())
 }
 
