@@ -1,8 +1,8 @@
 //! Develop's vectorscope: the whole photo's colors by hue and saturation alone,
 //! as a Rec. 709 video vectorscope plots them ([`crate::rendered::Vectorscope`]),
 //! in the histogram's card, under it. It is off until the user shows it, and the
-//! choice, with its skin tone line, zoom, size and how a reference is drawn, is
-//! kept in the session.
+//! choice, with its skin tone line, zoom, size and whether it compares with a
+//! reference, is kept in the session.
 //!
 //! It is measured on the frames the preview renders, so it moves with a slider
 //! as the photo does: while the card shows, each render of the whole photo, its
@@ -33,7 +33,6 @@
 //! own sliders move its cloud. The weights are of the frame's own edit, so they
 //! always match its pixels. The rest of the photo is left out of the scope
 //! altogether. The menu's Selected Mask Only turns this off ([`VectorscopeView::mask_only`]).
-use crate::app::develop::panels::vectorscope_panel::ReferenceLook;
 use crate::app::worker::{Latest, ScopeFrame};
 use crate::camera_data::CameraImage;
 use crate::model::masks::MaskShape;
@@ -59,8 +58,8 @@ pub(in crate::app) const MIN_SIDE: u16 = 120;
 const MAX_SAVED_SIDE: u16 = 1000;
 
 /// What the user chose to see: whether the scope shows, with the skin tone line,
-/// at twice the scale, how large and how a reference is drawn. Saved in the
-/// session.
+/// at twice the scale, how large and whether it compares with a reference.
+/// Saved in the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) struct VectorscopeView {
     pub(in crate::app) shown: bool,
@@ -68,8 +67,10 @@ pub(in crate::app) struct VectorscopeView {
     /// Twice the scale: Cb and Cr from -0.25 to 0.25 fill the scope, for the
     /// low saturations most photos have.
     pub(in crate::app) zoomed: bool,
-    /// How the edit and the Reference View photo are drawn.
-    pub(in crate::app) reference_look: ReferenceLook,
+    /// Show Reference Trace: in Reference View, the reference's trace in orange
+    /// beside the edit's, which turns azure to tell them apart. Elsewhere, or
+    /// off, the trace is in the hues it plots.
+    pub(in crate::app) reference_trace: bool,
     /// The side the user dragged the scope to, in points; drawn no wider than
     /// the panel.
     pub(in crate::app) side: u16,
@@ -83,7 +84,7 @@ impl Default for VectorscopeView {
             skin_line: true,
             zoomed: false,
             side: DEFAULT_SIDE,
-            reference_look: Default::default(),
+            reference_trace: false,
             mask_only: true,
         }
     }
@@ -99,13 +100,8 @@ impl VectorscopeView {
             side: s
                 .side
                 .map_or(DEFAULT_SIDE, |side| side.clamp(MIN_SIDE, MAX_SAVED_SIDE)),
-            reference_look: if s.reference_outline {
-                ReferenceLook::Outline
-            } else if s.reference_color {
-                ReferenceLook::Color
-            } else {
-                ReferenceLook::Hidden
-            },
+            // The outline, since removed, showed the reference's trace too.
+            reference_trace: s.reference_color || s.reference_outline,
             mask_only: !s.whole_photo_with_mask,
         }
     }
@@ -114,8 +110,8 @@ impl VectorscopeView {
             shown: self.shown,
             no_skin_line: !self.skin_line,
             zoomed: self.zoomed,
-            reference_outline: self.reference_look == ReferenceLook::Outline,
-            reference_color: self.reference_look == ReferenceLook::Color,
+            reference_outline: false,
+            reference_color: self.reference_trace,
             side: (self.side != DEFAULT_SIDE).then_some(self.side),
             whole_photo_with_mask: !self.mask_only,
         }
@@ -286,9 +282,9 @@ struct Kept {
 /// [`render`], or a stand-in in tests.
 type Render = fn(&Job, &mut Option<Kept>) -> anyhow::Result<(Vectorscope, ScopeFrame)>;
 
-/// One photo's scopes, measured on a worker, and what was last drawn from one:
-/// `T`, the edit's trace light, or the reference's contour lines.
-pub(in crate::app) struct Vectorscopes<T = Arc<[f32]>> {
+/// One photo's scopes, measured on a worker, and the trace light last drawn
+/// from one.
+pub(in crate::app) struct Vectorscopes {
     worker: Latest<Message>,
     done: Arc<Mutex<Option<Outcome>>>,
     requested: Option<Key>,
@@ -305,10 +301,10 @@ pub(in crate::app) struct Vectorscopes<T = Arc<[f32]>> {
     /// Whether the frame being drawn asked for a scope ([`Self::sweep`]).
     asked: bool,
     /// What was made of the scope drawn last, with its attempt.
-    trace: Option<(u64, T)>,
+    trace: Option<(u64, Arc<[f32]>)>,
 }
 
-impl<T: Clone> Vectorscopes<T> {
+impl Vectorscopes {
     pub(in crate::app) fn new(ctx: egui::Context) -> Self {
         Self::with_render(ctx, render)
     }
@@ -446,8 +442,8 @@ impl<T: Clone> Vectorscopes<T> {
     pub(in crate::app) fn trace(
         &mut self,
         due: Option<(Key, Arc<CameraImage>)>,
-        make: impl FnOnce(&Vectorscope) -> T,
-    ) -> Option<T> {
+        make: impl FnOnce(&Vectorscope) -> Arc<[f32]>,
+    ) -> Option<Arc<[f32]>> {
         if self.shown(due).is_none() {
             self.trace = None;
             return None;
@@ -650,9 +646,9 @@ impl crate::app::Editor {
             && selected < self.document.edit.recipe().masks.len())
         .then_some(selected)
     }
-    /// The reference photo's scope due while Reference View shows, drawn as
-    /// contour lines over the edit's so a look can be matched by making them
-    /// overlap: its key and decoded photo, or `None` without Reference View or
+    /// The reference photo's scope due while Reference View shows, drawn
+    /// beside the edit's with Show Reference Trace so a look can be matched
+    /// by making them overlap, and read by its sample point: its key and decoded photo, or `None` without Reference View or
     /// before the reference is developed. It renders without AI Denoise, as the
     /// Reference side shows it.
     pub(in crate::app) fn reference_scope_due(&self) -> Option<(Key, Arc<CameraImage>)> {
@@ -706,33 +702,32 @@ mod tests {
         })
     }
 
-    /// How a reference is drawn is kept in the session. A session saved
-    /// without a choice, or from before the reference could be left out, when
-    /// color was the unwritten default, draws none; one that chose the
-    /// outline keeps it.
+    /// Show Reference Trace is kept in the session. A session saved without
+    /// it, or from before the reference could be left out, when color was the
+    /// unwritten default, doesn't show it; one that chose the reference in
+    /// color or as the outline since removed does.
     #[test]
-    fn the_reference_look_is_kept_in_the_session() {
+    fn show_reference_trace_is_kept_in_the_session() {
         use crate::app::preferences::session::VectorscopeLayout;
-        for look in [ReferenceLook::Outline, ReferenceLook::Color] {
-            let chosen = VectorscopeView {
-                reference_look: look,
-                ..Default::default()
-            };
-            let saved = serde_json::to_string(&chosen.to_session()).unwrap();
-            let read: VectorscopeLayout = serde_json::from_str(&saved).unwrap();
-            assert_eq!(VectorscopeView::from_session(&read), chosen);
+        let chosen = VectorscopeView {
+            reference_trace: true,
+            ..Default::default()
+        };
+        let saved = serde_json::to_string(&chosen.to_session()).unwrap();
+        assert!(!saved.contains("reference_outline"), "{saved}");
+        let read: VectorscopeLayout = serde_json::from_str(&saved).unwrap();
+        assert_eq!(VectorscopeView::from_session(&read), chosen);
+        for old in [
+            r#"{"shown":true,"reference_outline":true}"#,
+            r#"{"shown":true,"reference_color":true}"#,
+        ] {
+            let old: VectorscopeLayout = serde_json::from_str(old).unwrap();
+            assert!(VectorscopeView::from_session(&old).reference_trace);
         }
-        let old: VectorscopeLayout =
-            serde_json::from_str(r#"{"shown":true,"reference_outline":true}"#).unwrap();
-        let view = VectorscopeView::from_session(&old);
-        assert_eq!(view.reference_look, ReferenceLook::Outline);
         let old: VectorscopeLayout = serde_json::from_str(r#"{"shown":true}"#).unwrap();
         let view = VectorscopeView::from_session(&old);
-        assert_eq!(view.reference_look, ReferenceLook::Hidden);
-        assert_eq!(
-            VectorscopeView::default().reference_look,
-            ReferenceLook::Hidden
-        );
+        assert!(!view.reference_trace);
+        assert!(!VectorscopeView::default().reference_trace);
         let saved = view.to_session();
         assert!(!saved.reference_outline && !saved.reference_color);
         // So is Selected Mask Only, on unless turned off.

@@ -1,7 +1,6 @@
 //! Develop's adjustment panels and the tab panel beside them.
 pub(in crate::app) mod basic_keys;
 pub(in crate::app) mod color_grading;
-mod contour;
 pub(in crate::app) mod curve_menu;
 pub(in crate::app) mod history_panel;
 pub(in crate::app) mod inspector;

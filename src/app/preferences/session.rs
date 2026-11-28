@@ -549,18 +549,20 @@ pub(crate) struct CropGuideLayout {
 }
 
 /// Develop's vectorscope: whether it shows, without the skin tone line, at twice
-/// the scale, with the Reference View photo as an outline or in color rather than
-/// not at all, the side it was dragged to in points, and whether it shows the
-/// whole photo while a mask is selected rather than what the mask selects. Each
-/// is false or unset by default, so a missing field reads as it. Before the
-/// reference could be left out, color was the default and wasn't written, so a
-/// session from then reads as no reference unless it chose the outline.
+/// the scale, showing the Reference View photo's trace (`reference_color`), the
+/// side it was dragged to in points, and whether it shows the whole photo while
+/// a mask is selected rather than what the mask selects. Each is false or unset
+/// by default, so a missing field reads as it. Before the reference could be
+/// left out, color was the default and wasn't written, so a session from then
+/// reads as not showing it unless it chose the outline. The outline has since
+/// gone: `reference_outline` is still read, as showing it, but never written.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct VectorscopeLayout {
     pub shown: bool,
     pub no_skin_line: bool,
     pub zoomed: bool,
+    #[serde(skip_serializing)]
     pub reference_outline: bool,
     pub reference_color: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
