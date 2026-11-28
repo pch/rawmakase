@@ -380,36 +380,107 @@ fn sample_mark(painter: &egui::Painter, at: Pos2, reference: bool) {
 /// How far a sample point's cross reaches either side of its color, in points.
 const POINT_ARM: f32 = 5.;
 
-/// What a sample point's hover says: which point it is (`name`), its Melissa
-/// RGB, as the readout under the histogram reads the pointer's, and its hue
-/// angle on the scope, with how far it lies from the skin tone line when near
-/// it.
-fn point_values(name: &str, rgb: [f32; 3]) -> String {
-    use crate::app::develop::readout::{melissa_percent, text};
-    let [cb, cr] = chroma(rgb);
-    let hue = if cb.hypot(cr) < NEUTRAL_CHROMA {
-        "Neutral".to_owned()
-    } else {
-        let angle = cr.atan2(cb).to_degrees().rem_euclid(360.);
-        // From the skin tone line, -180° to 180°: more is toward yellow.
-        let off = (angle - SKIN_TONE_DEGREES + 180.).rem_euclid(360.) - 180.;
-        if off.abs() < 0.5 {
-            format!("Hue angle {angle:.0}°, on the skin tone line")
-        } else if off.abs() <= 45. {
-            let way = if off > 0. { "yellow" } else { "red" };
-            format!(
-                "Hue angle {angle:.0}°, {:.0}° from the skin tone line toward {way}",
-                off.abs()
-            )
-        } else {
-            format!("Hue angle {angle:.0}°")
+/// What a sample point's hover reads: its Melissa RGB percentages, as the
+/// readout under the histogram reads the pointer's, its hue angle on the scope
+/// (`None` for a neutral), and how far that lies from the skin tone line when
+/// within [`SKIN_NEAR`] of it, in degrees, more toward yellow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Reading {
+    melissa: [f32; 3],
+    hue: Option<f32>,
+    skin: Option<f32>,
+}
+impl Reading {
+    fn of(rgb: [f32; 3]) -> Self {
+        let [cb, cr] = chroma(rgb);
+        let hue =
+            (cb.hypot(cr) >= NEUTRAL_CHROMA).then(|| cr.atan2(cb).to_degrees().rem_euclid(360.));
+        let skin = hue
+            .map(|angle| (angle - SKIN_TONE_DEGREES + 180.).rem_euclid(360.) - 180.)
+            .filter(|off| off.abs() <= SKIN_NEAR);
+        Self {
+            melissa: crate::app::develop::readout::melissa_percent(rgb),
+            hue,
+            skin,
         }
-    };
-    format!("{name}\n{}\n{hue}", text(melissa_percent(rgb)))
+    }
 }
 /// The chroma below which a sample point is called neutral rather than given
 /// a hue: about a hundredth of the way from the centre to a primary.
 const NEUTRAL_CHROMA: f32 = 0.005;
+/// How near the skin tone line, in degrees, a hue is read against it.
+const SKIN_NEAR: f32 = 45.;
+/// The side of the color swatch in a sample point's hover, in points.
+const SWATCH: f32 = 40.;
+
+/// A sample point's hover, `title` over it: a swatch of its color (encoded
+/// sRGB, `rgb`) beside its [`Reading`], label and value in columns, the values
+/// right-aligned so their digits line up.
+fn sample_reading_ui(ui: &mut egui::Ui, title: &str, rgb: [f32; 3]) {
+    let palette = theme::palette(ui.ctx());
+    let reading = Reading::of(rgb);
+    let small = |t: String, tone| {
+        egui::RichText::new(t)
+            .size(text::SMALL)
+            .color(palette.tone(tone))
+    };
+    ui.spacing_mut().item_spacing = Vec2::new(space::M, space::XXS);
+    ui.label(small(title.to_owned(), Tone::MUTED));
+    ui.add_space(space::XXS);
+    ui.horizontal_top(|ui| {
+        let (swatch, _) = ui.allocate_exact_size(Vec2::splat(SWATCH), Sense::hover());
+        ui.painter()
+            .rect_filled(swatch, radius::CONTROL, color(rgb, 1.));
+        ui.painter().rect_stroke(
+            swatch,
+            radius::CONTROL,
+            Stroke::new(1., palette.tone(Tone::OUTLINE)),
+            egui::StrokeKind::Inside,
+        );
+        let mut rows: Vec<(&str, String)> = ["R", "G", "B"]
+            .into_iter()
+            .zip(reading.melissa)
+            .map(|(name, v)| (name, format!("{v:.1} %")))
+            .collect();
+        rows.push((
+            "Hue",
+            reading.hue.map_or("Neutral".into(), |h| format!("{h:.0}°")),
+        ));
+        if let Some(off) = reading.skin {
+            let value = if off.abs() < 0.5 {
+                "On line".to_owned()
+            } else {
+                let way = if off > 0. { "yellow" } else { "red" };
+                format!("{:.0}° {way}", off.abs())
+            };
+            rows.push(("Skin", value));
+        }
+        // The values' column as wide as its widest value, each right-aligned in it.
+        let font = egui::FontId::proportional(text::SMALL);
+        let widest = rows
+            .iter()
+            .map(|(_, v)| {
+                ui.fonts_mut(|f| f.layout_no_wrap(v.clone(), font.clone(), Color32::WHITE))
+                    .size()
+                    .x
+            })
+            .fold(0., f32::max);
+        let height = ui.fonts_mut(|f| f.row_height(&font));
+        egui::Grid::new("sample-reading")
+            .num_columns(2)
+            .spacing(Vec2::new(space::L, space::XXS))
+            .show(ui, |ui| {
+                for (name, value) in rows {
+                    ui.label(small(name.to_owned(), Tone::MUTED));
+                    let right = egui::Layout::right_to_left(egui::Align::Center);
+                    ui.allocate_ui_with_layout(Vec2::new(widest, height), right, |ui| {
+                        ui.label(small(value, Tone::STRONG));
+                    });
+                    ui.end_row();
+                }
+            });
+    });
+}
 
 /// The side of the scope's buttons, in points, as the panels' tool buttons.
 const BUTTON: f32 = 22.;
@@ -712,10 +783,7 @@ impl Editor {
                 painter.extend(egui::Shape::dashed_line(&line, stroke, 3., 3.));
             }
         }
-        let marks = [
-            (false, colors[0], "Sample point"),
-            (true, colors[1], "The reference's sample point"),
-        ];
+        let marks = [(false, colors[0], "Sample"), (true, colors[1], "Reference")];
         let mut hovered = false;
         // The reference's first, so the edit's, which moves, draws over it.
         for (reference, rgb, name) in marks.into_iter().rev() {
@@ -733,7 +801,7 @@ impl Editor {
             mark.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, name));
             if mark.hovered() {
                 hovered = true;
-                mark.on_hover_text(point_values(name, rgb));
+                mark.on_hover_ui(|ui| sample_reading_ui(ui, name, rgb));
             }
         }
         hovered
@@ -1176,27 +1244,47 @@ mod tests {
         crate::app::develop::sample_points::SamplePoints::placed(on, edit, reference)
     }
 
-    /// A sample point's hover gives its Melissa RGB and its hue angle, with how
-    /// far it lies from the skin tone line near it; a neutral has no hue.
+    /// A sample point's reading gives its Melissa RGB and its hue angle, with
+    /// how far it lies from the skin tone line near it, toward yellow above
+    /// zero; far from it, no skin reading, and a neutral has no hue.
     #[test]
-    fn a_sample_points_values_place_it_against_the_skin_tone_line() {
-        let skin = point_values("Sample point", [0.8, 0.6, 0.5]);
-        let lines: Vec<&str> = skin.lines().collect();
-        assert_eq!(lines[0], "Sample point");
-        assert!(
-            lines[1].starts_with("R ") && lines[1].ends_with('%'),
-            "{skin}"
-        );
-        assert!(
-            lines[2].contains("from the skin tone line toward"),
-            "{skin}"
-        );
-        let yellower = point_values("", [0.8, 0.7, 0.4]);
-        assert!(yellower.ends_with("toward yellow"), "{yellower}");
-        let redder = point_values("", [0.8, 0.45, 0.45]);
-        assert!(redder.ends_with("toward red"), "{redder}");
-        assert!(point_values("", [0.2, 0.3, 0.8]).ends_with('°'));
-        assert!(point_values("", [0.5; 3]).ends_with("Neutral"));
+    fn a_sample_points_reading_places_it_against_the_skin_tone_line() {
+        let skin = Reading::of([0.8, 0.6, 0.5]);
+        let rgb = crate::app::develop::readout::melissa_percent([0.8, 0.6, 0.5]);
+        assert_eq!(skin.melissa, rgb);
+        assert!(skin.hue.is_some() && skin.skin.is_some(), "{skin:?}");
+        assert!(Reading::of([0.8, 0.7, 0.4]).skin.unwrap() > 0., "yellower");
+        assert!(Reading::of([0.8, 0.45, 0.45]).skin.unwrap() < 0., "redder");
+        let blue = Reading::of([0.2, 0.3, 0.8]);
+        assert!(blue.hue.is_some() && blue.skin.is_none());
+        let gray = Reading::of([0.5; 3]);
+        assert_eq!((gray.hue, gray.skin), (None, None));
+    }
+
+    /// A sample point's hover as a tooltip draws it, for `RAWMAKASE_UI_SHOTS`
+    /// ([`crate::app::ui::shots`]): skin near the line, a yellower skin, a
+    /// sky far from it and a neutral gray.
+    #[test]
+    fn shots_of_the_sample_reading() {
+        for (name, title, rgb) in [
+            ("sample-reading-skin", "Sample", [0.78, 0.58, 0.48]),
+            ("sample-reading-yellow", "Reference", [0.8, 0.68, 0.42]),
+            ("sample-reading-sky", "Sample", [0.35, 0.55, 0.85]),
+            ("sample-reading-neutral", "Sample", [0.5; 3]),
+        ] {
+            crate::app::ui::shots::shot(
+                name,
+                Vec2::new(220., 150.),
+                |_, _| {},
+                move |_, ctx| {
+                    crate::app::ui::shots::panel(ctx, 200., |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            sample_reading_ui(ui, title, rgb);
+                        });
+                    });
+                },
+            );
+        }
     }
 
     /// Dragging the card's bottom edge resizes the scope by the drag, no
