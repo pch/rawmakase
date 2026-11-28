@@ -1065,7 +1065,12 @@ fn a_result_key_keeps_its_form() {
 }
 
 /// The Neural Engine's tests: the stand-in loader runs whatever it is asked to.
-#[cfg(all(test, target_vendor = "apple", target_arch = "aarch64"))]
+#[cfg(all(
+    test,
+    target_vendor = "apple",
+    target_arch = "aarch64",
+    not(target_abi = "sim")
+))]
 mod neural_engine {
     use super::*;
 

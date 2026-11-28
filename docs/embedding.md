@@ -24,6 +24,12 @@ That is the only RAWmakase crate an app names. The crates under it
 (`rawmakase-model`, `rawmakase-decode` and the others) are how it is built;
 their own public items promise nothing.
 
+It builds for Linux, Windows, macOS, and iOS and iPadOS (`aarch64-apple-ios`,
+and `aarch64-apple-ios-sim` for the simulator). On Apple's systems a HEIC is
+decoded by ImageIO, and the library links ImageIO's name for an ISO gain map,
+which macOS 15 and iOS and iPadOS 18 added: an app built on it runs on those
+or later.
+
 ## The context
 
 An app makes one [`Context`] when it starts and keeps it. Everything the

@@ -83,12 +83,14 @@ pub fn stalled() -> bool {
 
 /// Whether this computer has a Neural Engine Core ML can run the model on: Apple
 /// Silicon, on macOS 14 or later (iOS and iPadOS 17), which the converted program needs
-/// (Core ML's specification 8).
+/// (Core ML's specification 8); never a simulator, which runs on the Mac's CPU.
 /// Asked of the system once per process: it is asked per request, and per frame while
 /// Preferences shows the choice.
 pub fn supported() -> bool {
     static SUPPORTED: OnceLock<bool> = OnceLock::new();
-    *SUPPORTED.get_or_init(|| cfg!(target_arch = "aarch64") && core_ml::os_at_least(14, 17))
+    *SUPPORTED.get_or_init(|| {
+        cfg!(all(target_arch = "aarch64", not(target_abi = "sim"))) && core_ml::os_at_least(14, 17)
+    })
 }
 
 /// Where the converted model is made, for [`RAWNIND`] installed in `dir`.
