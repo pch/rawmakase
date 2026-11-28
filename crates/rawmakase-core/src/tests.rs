@@ -602,8 +602,9 @@ fn auto_tone_measures_the_photo() {
 }
 
 /// Auto, and a preset's Auto settings, measure the photo they are asked of:
-/// another photo's decode is refused, and the same file opened again, by
-/// another spelling of its path, is the same photo.
+/// another photo's decode is refused, a copy of the file elsewhere too, and
+/// the same file opened again, by another spelling of its path, is the same
+/// photo.
 #[test]
 fn auto_refuses_another_photos_decode() {
     let ctx = context();
@@ -619,11 +620,19 @@ fn auto_refuses_another_photos_decode() {
     let (presets, _) = ctx.presets();
     let e = (photo.apply_preset(&recipe, &presets[0], Some(&image))).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Invalid, "{e:#}");
-    let spelled = chart()
-        .parent()
-        .unwrap()
-        .join(".")
+    let dir = tempfile::tempdir().unwrap();
+    let copy = ctx.open(chart_in(dir.path()), Cancel::NEVER).unwrap();
+    let copied = copy.decode(Decode::Half, Cancel::NEVER).unwrap();
+    let e = photo
+        .auto_tone(&recipe, &copied, Cancel::NEVER)
+        .unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Invalid, "{e:#}");
+    let charts = chart().parent().unwrap().to_path_buf();
+    let spelled = charts
+        .join("..")
+        .join(charts.file_name().unwrap())
         .join(chart().file_name().unwrap());
+    assert_ne!(spelled, chart());
     let again = ctx.open(spelled, Cancel::NEVER).unwrap();
     let ours = again.decode(Decode::Half, Cancel::NEVER).unwrap();
     photo.auto_tone(&recipe, &ours, Cancel::NEVER).unwrap();

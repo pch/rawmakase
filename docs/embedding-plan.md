@@ -492,8 +492,9 @@ The library returns one error type. It says which kind of thing happened,
 for the kinds a caller treats differently, and carries the chain of causes:
 
 - cancelled;
-- unsupported, with the reason (a CMYK JPEG, a HEIC on a system with no
-  decoder);
+- unsupported, with the reason (a CMYK JPEG; a HEIC on a system with no
+  decoder, once its refusal keeps its type: it is made while the pixels
+  decode, through the `image` crate, which keeps only the text);
 - missing, and what: a file, a profile, a mask's raster (`Missing`, which
   gains a preset or a model once an operation of the library can miss
   one: none does yet);
@@ -1529,9 +1530,11 @@ follows each item.
   `ErrorKind::Missing(Missing)` with a `File`, a `Profile` or a `Raster`:
   nothing the library runs can miss a preset or a model yet, so they are
   not variants. The readers' refusals of a file kind they don't read (an
-  AVIF or HEIF image needing what they don't apply, a Super CCD photo too
-  large) became `Unsupported`: by a count of failure sites on the path,
-  260 typed and 292 untyped before, 272 and 283 after. What stays `Other`
+  AVIF or HEIF image needing what they don't apply) became `Unsupported`:
+  by a count of failure sites on the path (`bail!`, `anyhow!` and
+  `ensure!` against typed causes, outside tests, in the RAW decoders,
+  decoding, the engine, export and the library), 257 typed and 292 untyped
+  before, 268 and 284 after. What stays `Other`
   is a damaged or truncated file, an encoder's or the GPU's failure, and
   the crates' own invariants, which a caller can only show; and a HEIC on
   a system with no decoder, refused while its pixels decode, through the

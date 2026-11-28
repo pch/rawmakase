@@ -36,8 +36,8 @@ pub enum ErrorKind {
 pub enum Missing {
     /// A file: the photo, a preset or recipe file, a folder.
     File,
-    /// A camera profile, or a lens profile or calibration, that an edit
-    /// names.
+    /// A camera profile an edit names, or a Lensfun calibration or a look's
+    /// settings that a catalog's edit names by content.
     Profile,
     /// The pixels a mask or an AI Remove spot of the edit was made from,
     /// which RAWmakase keeps apart from the edit.
@@ -78,9 +78,10 @@ impl Error {
     /// say.
     ///
     /// The crates mark each kind with a type somewhere in the chain
-    /// (`rawmakase_cancel::Cancelled`, `rawmakase_model::error`'s four, a
-    /// missing mask raster or catalog asset, the raster and RAW decoders' and
-    /// AI Denoise's `Unsupported`); a missing file is the system's "not found". Work that
+    /// (`rawmakase_cancel::Cancelled`, `rawmakase_model::error`'s `Invalid`,
+    /// `MissingProfile`, `Changed` and `Exists`, a missing mask raster or
+    /// catalog asset, the raster and RAW decoders' and AI Denoise's
+    /// `Unsupported`, the raster readers' `Refused`); a missing file is the system's "not found". Work that
     /// was cancelled is cancelled whatever else its chain says. Otherwise the
     /// first cause in the chain that has a kind gives it, so a failure is the
     /// kind of what went wrong, not of a cause it was handled from.

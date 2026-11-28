@@ -52,14 +52,21 @@ impl Image {
     }
 
     /// Whether this is a decode of the file at `path` as `identity` names
-    /// it: the same photo, as the catalog judges one only touched since,
-    /// whatever its path is spelled as; by its path when either identity
-    /// could not be read.
+    /// it: the same file, however its path is spelled, and the same photo
+    /// when both identities were read, as the catalog judges one only
+    /// touched since. An identity alone is not enough: it is the size and
+    /// the first 64 KB, which two scans with the same border can share.
     pub(crate) fn is_of(&self, path: &Path, identity: Option<&Identity>) -> bool {
-        match (&self.identity, identity) {
-            (Some(ours), Some(theirs)) => ours.same_photo(theirs),
-            _ => *self.source == *path,
-        }
+        let same_file = *self.source == *path
+            || matches!(
+                (std::fs::canonicalize(&self.source), std::fs::canonicalize(path)),
+                (Ok(ours), Ok(theirs)) if ours == theirs
+            );
+        same_file
+            && match (&self.identity, identity) {
+                (Some(ours), Some(theirs)) => ours.same_photo(theirs),
+                _ => true,
+            }
     }
 
     pub(crate) fn camera(&self) -> &Arc<CameraImage> {

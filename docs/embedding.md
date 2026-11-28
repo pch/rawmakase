@@ -302,15 +302,16 @@ the surface is promised (the plan's stage 6).
   place of an `Option<String>`. A photo exports through the context it was
   opened with; a second context is no longer passed.
 - **What is missing**: `ErrorKind::Missing` carries a `Missing`: a `File`,
-  a `Profile` (a camera profile, or a lens profile or calibration, that an
-  edit names) or a `Raster` (a mask's or an AI Remove spot's pixels).
+  a `Profile` (a camera profile an edit names, or a calibration or look
+  that a catalog's edit names) or a `Raster` (a mask's or an AI Remove
+  spot's pixels).
   Nothing the library does can miss a preset or a model yet; `Missing` is
   `#[non_exhaustive]` for when they can.
 - **Files the readers refuse are unsupported**: an AVIF that isn't AV1 or
-  needs a crop applied, a HEIF image that isn't HEVC or needs a property
-  RAWmakase doesn't apply, and a Super CCD photo too large to develop are
-  `Unsupported`, where they were `Other`.
+  needs a crop applied, and a HEIF image that isn't HEVC or needs a
+  property RAWmakase doesn't apply, are `Unsupported`, where they were
+  `Other`.
 - **Auto measures its own photo**: `Photo::auto_tone`,
   `auto_white_balance` and `apply_preset` refuse an image that is not a
-  decode of the photo's file as `Invalid`, where they measured whatever
-  they were given.
+  decode of the photo's file (the same file, and the same contents as
+  opened) as `Invalid`, where they measured whatever they were given.
