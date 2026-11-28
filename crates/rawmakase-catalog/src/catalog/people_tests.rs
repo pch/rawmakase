@@ -1124,3 +1124,55 @@ fn rejecting_settles_a_suggestion_in_any_case() -> Result<()> {
     );
     Ok(())
 }
+
+/// A suggestion lasts only while a region suggests it: the region removed, the name is
+/// no longer suggested, on a rescan either; the user's decisions are what a rescan
+/// keeps.
+#[test]
+fn a_suggestion_goes_with_its_region() -> Result<()> {
+    use crate::xmp::regions::Region;
+    let (_dir, mut cat, ids) = catalog()?;
+    let regions = |cat: &mut Catalog, names: &[&str]| -> Result<()> {
+        let regions: Vec<Region> = names
+            .iter()
+            .map(|n| Region {
+                name: (*n).into(),
+                area: [0.5, 0.5, 0.2, 0.2],
+            })
+            .collect();
+        cat.db
+            .write(|w| super::people::import_regions(w, ids[0], super::people::MWG, &regions, true))
+    };
+    let at = |n: u64| {
+        let mut s = scan(ids[0], n, vec![face(0.4, 0.4)]);
+        s.faces[0].bbox = [0.4, 0.4, 0.2, 0.2];
+        s
+    };
+    regions(&mut cat, &["Ann"])?;
+    let first = cat.save_face_scans(&[at(1)])?;
+    assert!(
+        cat.faces_named_elsewhere(MODEL)?
+            .contains_key(&first.added[0])
+    );
+    regions(&mut cat, &[])?;
+    assert!(
+        cat.faces_named_elsewhere(MODEL)?.is_empty(),
+        "the region is gone"
+    );
+    let again = cat.save_face_scans(&[at(2)])?;
+    assert!(
+        cat.faces_named_elsewhere(MODEL)?.is_empty(),
+        "nor on a rescan"
+    );
+    // A region renamed suggests its new name on the next scan.
+    regions(&mut cat, &["Bo"])?;
+    let third = cat.save_face_scans(&[at(3)])?;
+    let _ = again;
+    assert_eq!(
+        cat.faces_named_elsewhere(MODEL)?
+            .get(&third.added[0])
+            .map(String::as_str),
+        Some("Bo")
+    );
+    Ok(())
+}

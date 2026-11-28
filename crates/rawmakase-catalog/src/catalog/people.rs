@@ -319,7 +319,8 @@ impl Catalog {
     }
 
     /// The faces `model` found that a face region another application named suggests
-    /// a name for, with that name, until the user names them or decides otherwise.
+    /// a name for, with that name, until the user names them or decides otherwise, and
+    /// while the region is still there.
     pub fn faces_named_elsewhere(&self, model: &str) -> Result<HashMap<FaceId, String>> {
         row! {
             struct Row {
@@ -329,9 +330,12 @@ impl Catalog {
         }
         let rows: Vec<Row> = self.db.read(
             sql!(
-                "SELECT id, name FROM faces
-                 WHERE model=? AND state<>'confirmed' AND name IS NOT NULL AND name<>''
-                 ORDER BY id"
+                "SELECT f.id, f.name FROM faces f
+                 WHERE f.model=? AND f.state<>'confirmed' AND f.name IS NOT NULL
+                 AND f.name<>''
+                 AND EXISTS (SELECT 1 FROM faces r WHERE r.photo = f.photo
+                     AND r.model IN ('mwg-rs', 'lightroom') AND r.name = f.name)
+                 ORDER BY f.id"
             ),
             &[&model],
         )?;
@@ -1563,8 +1567,10 @@ fn save_scan(w: &mut Write<'_>, scan: &FaceScan, saved: &mut SavedScans) -> Resu
     let mut used = vec![false; hints.len()];
     let mut pairs = Vec::new();
     for (n, (face, same)) in scan.faces.iter().zip(&sames).enumerate() {
+        // A decision ('') is kept; a suggestion is worked out again from the regions
+        // there now.
         if let Some(o) = same
-            && (o.name.is_some() || o.state == "confirmed")
+            && (o.name.as_deref() == Some("") || o.state == "confirmed")
         {
             names[n] = o.name.clone();
             let mut keys: Vec<String> = o.name.iter().filter(|n| !n.is_empty()).cloned().collect();
