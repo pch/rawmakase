@@ -348,6 +348,9 @@ fn copy_tables(lr: &mut LightroomWrite<'_>) -> Result<()> {
             &[],
         )?;
     }
+    if lr.has_table("AgLibraryFace")? && lr.has_table("AgLibraryKeywordFace")? {
+        super::people::copy_lightroom_faces(lr)?;
+    }
     let imported: i64 = lr
         .write()
         .read_one(sql!("SELECT count(*) FROM photos"), &[])?;

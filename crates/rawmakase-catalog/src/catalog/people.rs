@@ -1331,8 +1331,8 @@ fn save_scan(w: &mut Write<'_>, scan: &FaceScan, saved: &mut SavedScans) -> Resu
         .into_iter()
         .map(|h| {
             let centre = [h.x + h.w / 2., h.y + h.h / 2., h.w, h.h].map(|v| v as f32);
-            let [x, y, w, h2] = crate::xmp::regions::to_upright(scan.orientation, centre)
-                .map(f64::from);
+            let [x, y, w, h2] =
+                crate::xmp::regions::to_upright(scan.orientation, centre).map(f64::from);
             ([x - w / 2., y - h2 / 2., w, h2], h.person)
         })
         .collect();
@@ -1364,10 +1364,8 @@ fn save_scan(w: &mut Write<'_>, scan: &FaceScan, saved: &mut SavedScans) -> Resu
             (Some(o), _) if o.state == "confirmed" => (o.person, "confirmed"),
             (_, Some((_, i, person))) => {
                 hinted.insert(i);
-                let keyword: Option<i64> = w.read_optional(
-                    sql!("SELECT keyword FROM people WHERE id=?"),
-                    &[&person],
-                )?;
+                let keyword: Option<i64> =
+                    w.read_optional(sql!("SELECT keyword FROM people WHERE id=?"), &[&person])?;
                 if let Some(keyword) = keyword {
                     tag(w, &[photo], keyword)?;
                 }
@@ -1572,7 +1570,82 @@ pub(super) fn import_regions(
                 &floats([0.0f32; 10].into_iter()),
                 &floats(std::iter::empty()),
                 &person.map(|p| p.0),
-                &if person.is_some() { "confirmed" } else { "unnamed" },
+                &if person.is_some() {
+                    "confirmed"
+                } else {
+                    "unnamed"
+                },
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// Lightroom Classic's named faces, from the catalog `lr` attaches: each face a person
+/// named (`userPick`) by a keyword is kept as a hint (model [`LIGHTROOM`]) in the frame
+/// its corners give, taken to be the image as stored, as MWG regions are, and the
+/// keyword is that person's. Faces Lightroom only suggested or that were rejected are
+/// left. Lightroom's photo and keyword ids are the catalog's.
+pub(super) fn copy_lightroom_faces(lr: &mut super::db::LightroomWrite<'_>) -> Result<()> {
+    use super::db::sqlite_sql;
+    row! {
+        struct Named {
+            photo: i64,
+            keyword: i64,
+            left: f64,
+            top: f64,
+            right: f64,
+            bottom: f64,
+        }
+    }
+    let named: Vec<Named> = lr.read_sqlite(
+        sqlite_sql!(
+            "SELECT f.image, k.tag,
+                 min(f.tl_x, f.bl_x), min(f.tl_y, f.tr_y), max(f.tr_x, f.br_x), max(f.bl_y, f.br_y)
+             FROM lr.AgLibraryFace f JOIN lr.AgLibraryKeywordFace k ON k.face = f.id_local
+             WHERE k.userPick = 1 AND COALESCE(k.userReject, 0) = 0
+             AND f.image IN (SELECT id FROM photos) AND k.tag IN (SELECT id FROM keywords)
+             AND f.tl_x IS NOT NULL AND f.br_y IS NOT NULL
+             ORDER BY f.image, f.id_local"
+        ),
+        &[],
+    )?;
+    let w = lr.write();
+    for face in named {
+        let (w_, h_) = (face.right - face.left, face.bottom - face.top);
+        if !(w_ > 0. && h_ > 0.) {
+            continue;
+        }
+        let person: Option<i64> = w.read_optional(
+            sql!("SELECT id FROM people WHERE keyword=?"),
+            &[&face.keyword],
+        )?;
+        let person = match person {
+            Some(id) => PersonId(id),
+            None => {
+                let id = PersonId(highest_id(w, Ids::People)? + 1);
+                insert_person(w, id, face.keyword)?;
+                id
+            }
+        };
+        let id = next_id(w, Ids::Faces)?;
+        w.execute(
+            sql!(
+                "INSERT INTO faces(id, photo, model, x, y, w, h, score, pixels, landmarks,
+                     embedding, person, state)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?, 'confirmed')"
+            ),
+            &[
+                &id,
+                &face.photo,
+                &LIGHTROOM,
+                &face.left,
+                &face.top,
+                &w_,
+                &h_,
+                &floats([0.0f32; 10].into_iter()),
+                &floats(std::iter::empty()),
+                &person.0,
             ],
         )?;
     }

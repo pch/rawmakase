@@ -1696,3 +1696,60 @@ fn a_removed_folder_forgets_where_it_was_located() -> Result<()> {
     assert_eq!(added.added, 1);
     Ok(())
 }
+
+/// Lightroom Classic's people come with its catalog: each person keyword a face was
+/// named by is a person, and the face, kept where Lightroom has it, names the face a
+/// scan finds there. Faces Lightroom only suggested or that were rejected are left.
+#[test]
+fn lightroom_faces_name_the_faces_found_where_they_are() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let source = d.path().join("faces.lrcat");
+    fixture(&source)?;
+    {
+        let db = Connection::open(&source)?;
+        db.execute_batch(
+            "CREATE TABLE AgLibraryFace(id_local INTEGER PRIMARY KEY, image INTEGER, tl_x, tl_y, tr_x, tr_y, bl_x, bl_y, br_x, br_y, regionType TEXT);
+             CREATE TABLE AgLibraryKeywordFace(id_local INTEGER PRIMARY KEY, face INTEGER, tag INTEGER, userPick INTEGER, userReject INTEGER);
+             INSERT INTO AgLibraryKeyword VALUES(61,'Ann',NULL),(62,'Bo',NULL);
+             INSERT INTO AgLibraryKeywordImage VALUES(40,61);
+             INSERT INTO AgLibraryFace VALUES(90,40,0.4,0.2,0.6,0.2,0.4,0.5,0.6,0.5,'face'),
+                 (91,40,0.1,0.1,0.2,0.1,0.1,0.2,0.2,0.2,'face');
+             INSERT INTO AgLibraryKeywordFace VALUES(1,90,61,1,NULL),(2,91,62,NULL,NULL);",
+        )?;
+    }
+    let destination = d.path().join("faces.rawmakase");
+    import_lightroom(&source, &destination)?;
+    let mut cat = Catalog::open(&destination)?;
+    let people = cat.people()?;
+    assert_eq!(
+        people
+            .iter()
+            .map(|p| (p.name.as_str(), p.keyword))
+            .collect::<Vec<_>>(),
+        [("Ann", 61)]
+    );
+    let saved = cat.save_face_scans(&[FaceScan {
+        photo: PhotoId(40),
+        model: "m".into(),
+        identity: Identity {
+            size: 1,
+            modified_ns: 1,
+            prefix_hash: "0".into(),
+        },
+        size: (800, 600),
+        orientation: 1,
+        faces: vec![FoundFace {
+            bbox: [0.42, 0.22, 0.17, 0.26],
+            score: 1.,
+            pixels: 100.,
+            landmarks: [[0.; 2]; 5],
+            embedding: vec![1., 0.],
+        }],
+    }])?;
+    let face = &cat.faces_with_ids(&saved.added)?[0];
+    assert_eq!(
+        (face.person, face.state),
+        (Some(people[0].id), FaceState::Confirmed)
+    );
+    Ok(())
+}
