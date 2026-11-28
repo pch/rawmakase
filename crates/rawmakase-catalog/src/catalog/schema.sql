@@ -216,12 +216,12 @@ CREATE TABLE IF NOT EXISTS photo_sequences (
     version INTEGER NOT NULL
 );
 
--- Which Add Photo Folder or Synchronize added each photo; Previous Import is
--- the newest batch.
+-- Which Add Photo Folder, Synchronize, Import Photos or Import from Another
+-- Catalog added each photo; Previous Import is the newest batch.
 CREATE TABLE IF NOT EXISTS import_batches (
     id INTEGER PRIMARY KEY,
     at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    kind TEXT NOT NULL            -- 'add' or 'sync'
+    kind TEXT NOT NULL            -- 'add', 'sync', 'copy' or 'catalog'
 );
 CREATE TABLE IF NOT EXISTS photo_imports (
     photo INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
