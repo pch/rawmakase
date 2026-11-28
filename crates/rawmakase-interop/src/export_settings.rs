@@ -681,6 +681,9 @@ pub struct ExportSettings {
     pub include: Include,
     /// Lightroom's Remove Location Info, for the modes other than Custom.
     pub remove_location: bool,
+    /// Lightroom's Remove Person Info: people's keywords are left out, in every
+    /// mode. On by default, and in settings saved before there was a choice.
+    pub remove_person: bool,
     /// Lightroom's Watermarking: whether to, and which: a preset's name or
     /// the Simple Copyright Watermark.
     pub watermark: bool,
@@ -736,6 +739,7 @@ impl Default for ExportSettings {
             descriptive: true,
             include: Include::Custom,
             remove_location: false,
+            remove_person: true,
             watermark: false,
             watermark_name: SIMPLE_COPYRIGHT.into(),
             after_export: AfterExport::Nothing,
@@ -1465,6 +1469,17 @@ mod tests {
         assert_eq!(saved(&file)?["color_space"], "AdobeRgb");
         Ok(())
     }
+    /// Settings saved before Remove Person Info leave people's keywords out, as
+    /// Lightroom's default does.
+    #[test]
+    fn settings_saved_before_remove_person_info() -> anyhow::Result<()> {
+        let old: ExportSettings = serde_json::from_str(r#"{"remove_location": true}"#)?;
+        assert!(old.remove_person && old.remove_location);
+        let off: ExportSettings = serde_json::from_str(r#"{"remove_person": false}"#)?;
+        assert!(!off.remove_person);
+        Ok(())
+    }
+
     #[test]
     fn settings_this_release_knows_are_saved_as_they_were() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -1495,6 +1510,7 @@ mod tests {
             "descriptive",
             "include",
             "remove_location",
+            "remove_person",
             "watermark",
             "watermark_name",
             "after_export",

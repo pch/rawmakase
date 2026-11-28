@@ -51,7 +51,7 @@ fn settings(folder: &std::path::Path) -> ExportSettings {
 /// Exports `scope` as the dialog's Export button does, short of saving the
 /// settings as the last export's.
 fn export(e: &mut Editor, scope: Scope, settings: ExportSettings) -> anyhow::Result<()> {
-    let batch = e.batch_photos(&scope, false)?;
+    let batch = e.batch_photos(&scope, false, true)?;
     e.plan_export(
         Pending {
             batch,
@@ -179,7 +179,7 @@ fn an_open_photo_whose_edit_isnt_final_holds_back_only_its_own_export() -> anyho
     e.library.as_mut().unwrap().select(Some(ids[0]));
     let scope = e.export_scope().expect("the open photo");
     assert!(scope.photos[0].open);
-    let batch = e.batch_photos(&scope, true)?;
+    let batch = e.batch_photos(&scope, true, true)?;
     assert!(matches!(&batch[0].edit, Edit::Shown { unsaved: true, .. }));
     // Its file gone offline since it was opened: said before the dialog, as it is
     // decoded again from the file.
@@ -508,7 +508,7 @@ fn names_come_from_the_catalog_as_it_was_when_export_was_chosen() -> anyhow::Res
         )
         .0;
     assert_eq!(example, "Harbour Night.tif");
-    let batch = e.batch_photos(&scope, false)?;
+    let batch = e.batch_photos(&scope, false, true)?;
     let plan = batch::plan(&batch, &s, &Default::default(), None).unwrap();
     assert_eq!(
         plan.entries[0].target.file_name().unwrap(),
@@ -2123,5 +2123,47 @@ fn the_export_queue_renders_through_the_editors_backend() -> anyhow::Result<()> 
     // The queue and its worker each hold a clone; a backend of their own would not
     // count here.
     assert!(Arc::strong_count(&e.export_backend) > before);
+    Ok(())
+}
+
+/// Remove Person Info leaves people's keywords out of what an export writes, and
+/// keeps the others; off, they go too.
+#[test]
+fn remove_person_info_leaves_peoples_keywords_out() -> anyhow::Result<()> {
+    let (_dir, mut e, ids, _ctx) = editor()?;
+    let library = e.library.as_mut().unwrap();
+    let catalog = library.session.catalog_mut_for_tests();
+    catalog.add_keywords(&[ids[0]], &[vec!["Trip".into()]])?;
+    let saved = catalog.save_face_scans(&[crate::catalog::FaceScan {
+        photo: ids[0],
+        model: "m".into(),
+        identity: crate::storage::Identity {
+            size: 1,
+            modified_ns: 1,
+            prefix_hash: "0".into(),
+        },
+        faces: vec![crate::catalog::FoundFace {
+            bbox: [0.1, 0.1, 0.2, 0.2],
+            score: 1.,
+            pixels: 100.,
+            landmarks: [[0.; 2]; 5],
+            embedding: vec![1., 0.],
+        }],
+    }])?;
+    catalog.name_faces(&saved.added, "Ann")?;
+    library.select(Some(ids[0]));
+    let scope = e.export_scope().expect("the photo");
+    let names = |batch: &[BatchPhoto]| -> Vec<String> {
+        batch[0]
+            .values
+            .keywords
+            .iter()
+            .map(|k| k.path.join("|"))
+            .collect()
+    };
+    assert_eq!(names(&e.batch_photos(&scope, false, true)?), ["Trip"]);
+    let mut kept = names(&e.batch_photos(&scope, false, false)?);
+    kept.sort();
+    assert_eq!(kept, ["People|Ann", "Trip"]);
     Ok(())
 }

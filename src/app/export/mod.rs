@@ -686,7 +686,7 @@ impl Editor {
         // The open photo is exported as shown; if its edit can't be saved, it is
         // still exported, and the report says so.
         let unsaved = scope.photos.iter().any(|p| p.open) && !self.flush();
-        let batch = match self.batch_photos(&scope, unsaved) {
+        let batch = match self.batch_photos(&scope, unsaved, settings.remove_person) {
             Ok(batch) => batch,
             Err(e) => {
                 self.messages.fail(format!(
@@ -708,15 +708,25 @@ impl Editor {
     }
 
     /// The scope's photos as the catalog has them now, read in one transaction.
-    fn batch_photos(&self, scope: &Scope, unsaved: bool) -> anyhow::Result<Vec<BatchPhoto>> {
+    /// With `remove_person` (Remove Person Info), people's keywords are left out.
+    fn batch_photos(
+        &self,
+        scope: &Scope,
+        unsaved: bool,
+        remove_person: bool,
+    ) -> anyhow::Result<Vec<BatchPhoto>> {
         let ids: Vec<PhotoId> = scope.photos.iter().filter_map(|p| p.id).collect();
         let (mut records, mut uuids) = match &self.library {
             Some(l) if !ids.is_empty() => {
                 let catalog = l.session.catalog();
-                (
-                    catalog.photo_records(&ids)?.into_iter(),
-                    catalog.photo_uuids(&ids)?.into_iter(),
-                )
+                let mut records = catalog.photo_records(&ids)?;
+                if remove_person {
+                    let people = catalog.person_keywords()?;
+                    for record in &mut records {
+                        record.keywords.retain(|k| !people.contains(&k.id));
+                    }
+                }
+                (records.into_iter(), catalog.photo_uuids(&ids)?.into_iter())
             }
             _ => (Vec::new().into_iter(), Vec::new().into_iter()),
         };
@@ -859,7 +869,7 @@ impl Editor {
             return;
         };
         let unsaved = scope.photos.iter().any(|p| p.open) && !self.flush();
-        let batch = match self.batch_photos(&scope, unsaved) {
+        let batch = match self.batch_photos(&scope, unsaved, settings.remove_person) {
             Ok(batch) => batch,
             Err(e) => {
                 self.messages.fail(format!(
