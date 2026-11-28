@@ -416,6 +416,7 @@ fn trees_plan(
             _ => None,
         },
         folders,
+        folders_across: trees.iter().filter(|t| t.copy.is_some()).count(),
         across,
         ..Summary::default()
     };

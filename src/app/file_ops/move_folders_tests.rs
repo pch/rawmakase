@@ -243,3 +243,47 @@ fn shots_of_moving_several_folders() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// What several folders' question says of those copied to another drive:
+/// how many of them, and of those on a network share, which stay there.
+#[test]
+fn several_folders_question_counts_those_copied_and_those_that_stay() {
+    let across = |files, stay| crate::catalog::file_ops::Across {
+        files,
+        companions: 0,
+        bytes: 3_000_000,
+        volume: super::tests::DRIVE.0.into(),
+        available: 2_000_000_000,
+        originals_stay: stay,
+    };
+    let line = super::folders_across_line;
+    let drive = super::tests::DRIVE.1;
+    assert_eq!(
+        line(3, 3, &across(5, 0)),
+        format!(
+            "All 3 folders are copied to “{drive}” with 5 files (3 MB of 2 GB free), checked, and then the originals put in the Trash."
+        )
+    );
+    assert_eq!(
+        line(3, 2, &across(5, 0)),
+        format!(
+            "2 of the 3 folders are copied to “{drive}” with 5 files (3 MB of 2 GB free), checked, and then the originals put in the Trash."
+        )
+    );
+    assert_eq!(
+        line(3, 1, &across(1, 1)),
+        format!(
+            "1 of the 3 folders is copied to “{drive}” with 1 file (3 MB of 2 GB free) and checked. The original stays on the network share: it has no Trash."
+        )
+    );
+    assert_eq!(
+        line(3, 3, &across(5, 1)),
+        format!(
+            "All 3 folders are copied to “{drive}” with 5 files (3 MB of 2 GB free), checked, and then the originals put in the Trash, but for 1 on a network share, which has no Trash: it stays there."
+        )
+    );
+    assert_eq!(
+        line(2, 2, &across(0, 0)),
+        format!("Both folders are made on “{drive}”, and then the originals put in the Trash.")
+    );
+}

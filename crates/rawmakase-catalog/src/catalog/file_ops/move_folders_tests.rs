@@ -455,6 +455,7 @@ fn several_folders_move_to_another_drive_each_by_a_verified_copy() -> Result<()>
     let plan = fx.plan_on(several(&fx, &["d1", "d2"], fx.root_id(), "far"), &disk)?;
     let across = plan.summary().across.clone().expect("it copies");
     assert_eq!(across.files, 4);
+    assert_eq!(plan.summary().folders_across, 2);
     let outcome = execute::execute_with(&mut fx.cat, plan.confirm(), &trash, Cancel::NEVER, &disk)?;
     assert_eq!(
         results(&outcome),
@@ -625,4 +626,35 @@ fn every_fault_at_every_step_of_several_folders_copied_to_another_drive_ends_pro
         }
     }
     assert!(runs >= 60, "{runs}");
+}
+
+#[test]
+fn stop_during_a_copy_to_another_drive_undoes_it_and_begins_no_other() -> Result<()> {
+    let mut fx = to_another_drive();
+    let rows = fx.rows();
+    let (d1, d2) = (tree_of(&fx.root.join("d1")), tree_of(&fx.root.join("d2")));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let disk = Faulty {
+        stop: Some(stop.clone()),
+        ..far_as(&fx, Far::Ids)
+    };
+    let plan = fx.plan_on(several(&fx, &["d1", "d2"], fx.root_id(), "far"), &disk)?;
+    let outcome = execute::execute_with(
+        &mut fx.cat,
+        plan.confirm(),
+        &NoTrash,
+        Cancel::new(&stop),
+        &disk,
+    )?;
+    // The folder being copied is undone; the other isn't begun.
+    let [ItemResult::Unchanged(Some(why))] = &results(&outcome)[..] else {
+        panic!("{outcome:?}")
+    };
+    assert_eq!(why, "Stopped.");
+    assert_eq!(fx.rows(), rows);
+    assert_eq!(tree_of(&fx.root.join("d1")), d1);
+    assert_eq!(tree_of(&fx.root.join("d2")), d2);
+    assert!(!fx.root.join("far/d1").exists() && !fx.root.join("far/d2").exists());
+    assert!(partials(&fx).is_empty(), "{:?}", partials(&fx));
+    Ok(())
 }
