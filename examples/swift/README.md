@@ -74,9 +74,11 @@ swift test                   # the Swift tests on macOS, after scripts/build.sh
 scripts/test-simulator.sh    # the Swift tests in the iOS simulator (an iPad Pro if installed)
 ```
 
-CI's "Reference apps" job formats, lints and tests the Rust side; its
-"Swift example on iOS" job, on macOS, builds it for the simulator and runs
-the Swift tests there.
+CI's "Swift example" workflow formats, lints and tests the Rust side, and,
+on macOS, builds it for the simulator and runs the Swift tests on macOS and
+there, on the pull requests that change this folder or the library crate,
+weekly and on demand; `make check-examples` checks the Rust side here. CI
+checks the library for iOS on every pull request.
 
 The library plan's measures, as this example takes them:
 

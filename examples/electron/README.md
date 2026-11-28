@@ -76,8 +76,11 @@ cargo run --release --bin headless -- bench --home <dir> <photo> --edge <pixels>
   called from Rust, and the editor itself timed from a slider's change to its
   frame's RGBA with no Node. Each records the frame's size.
 
-Node and Electron are not built in CI; its "Reference apps" job formats,
-lints (with and without the addon) and tests the Rust side.
+Node and Electron are not built in CI. Its "Electron example" workflow
+formats, lints (with and without the addon) and tests the Rust side, the
+desktop's pixels included, on the pull requests that change this folder or
+the library crate, weekly and on demand; `make check-examples` does the
+same here.
 
 ## What it does not do
 

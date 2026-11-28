@@ -255,36 +255,6 @@ jobs:
             cargo check --locked --target "$target" -p rawmakase-denoise
           done
 
-  # The Swift example (examples/swift) built for the iOS simulator, and its
-  # tests run there: they render a color chart through the library, which
-  # shows it runs on iOS and not only that it compiles (docs/embedding-plan.md,
-  # step 8 and the ninth measure). Nothing runs on a device.
-  swift-ios:
-    name: Swift example on iOS
-    runs-on: macos-15
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.source-ref || github.sha }}
-      - name: Rust
-        run: |
-          rustup toolchain install stable --profile minimal --target aarch64-apple-ios-sim
-          rustup default stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: examples/swift
-          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.source-ref }}
-      - name: The Rust side and the binding
-        working-directory: examples/swift
-        run: scripts/build.sh
-      - name: The Swift tests on macOS
-        working-directory: examples/swift
-        run: swift test
-      - name: The Swift tests in the iOS simulator
-        working-directory: examples/swift
-        run: scripts/test-simulator.sh -quiet
-
   package:
     name: Build, install and run Arch package
     runs-on: ubuntu-latest
@@ -474,14 +444,13 @@ jobs:
 
   examples:
     name: Reference apps
-    # The apps built on the library (examples/*/), each a workspace of its own
-    # with its own lock file, as a stranger's app would be
-    # (docs/embedding-plan.md, "Reference apps"): formatted, linted and tested
-    # apart from the app's. examples/embed's export is compared with the
-    # desktop's `rawmakase render`, which is built first. examples/electron's
-    # Rust side is linted with and without its Node addon and tested without
-    # it, its export compared with the desktop's too; Node and Electron are
-    # not built here.
+    # examples/embed, the library used from Rust with no interface, a
+    # workspace of its own with its own lock file, as a stranger's app would
+    # be (docs/embedding-plan.md, "Reference apps"): formatted, linted and
+    # tested apart from the app's, its export compared with the desktop's
+    # `rawmakase render`, which is built first. The two apps with an interface
+    # are checked by workflows of their own, on the pull requests that change
+    # them or the library crate (electron-example.yml, swift-example.yml).
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -501,8 +470,6 @@ jobs:
           workspaces: |
             .
             examples/embed
-            examples/electron
-            examples/swift
           save-if: ${{ github.ref == 'refs/heads/main' && !inputs.source-ref }}
       - name: The desktop's binary, which an export is compared with
         run: cargo build --locked --bin rawmakase
@@ -512,21 +479,6 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked -- --include-ignored
-      - name: examples/electron
-        working-directory: examples/electron
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo clippy --locked --all-targets --features addon -- -D warnings
-          cargo test --locked -- --include-ignored
-      # Its Swift side and the simulator are the "Swift example on iOS" job's.
-      - name: examples/swift
-        working-directory: examples/swift
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo clippy --locked --all-targets --features bindgen -- -D warnings
-          cargo test --locked
 
   postgres:
     name: Portable catalog SQL

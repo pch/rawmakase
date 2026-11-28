@@ -1119,7 +1119,7 @@ so the design is proved on one path before it is spread.
    glue (lines that are neither blank nor comments) is 614 lines of Rust
    (679 in the prototype) and 149 of JavaScript that talks to the addon
    (152); measure 4 passes on three chart DNGs, and its Rust side is checked
-   in CI's "Reference apps" job.
+   in CI (since stage 2 by a workflow of its own, `electron-example.yml`).
 
    What the port found missing, settled since (see the revision below):
    the render thread's loop (take an edit, render the
@@ -1372,12 +1372,15 @@ so the design is proved on one path before it is spread.
    position maps to its value through the library's `Scale`, which the
    binding exports, where the Electron page wrote Temp's mapping in
    JavaScript. CI: the macOS job also checks the library without its
-   default features for both iOS targets; a job of its own, "Swift example
-   on iOS", builds the Rust side for macOS and the simulator, and runs the
-   Swift tests on macOS and in the simulator; the "Reference apps" job
-   formats, lints and tests the Rust side; with step 7 the macOS job also
-   checks the library for both iOS targets with `gpu-metal`. Measures: one
-   RAWmakase crate,
+   default features for both iOS targets, and with step 7 with
+   `gpu-metal`, on every pull request. A workflow of its own ("Swift
+   example") formats, lints and tests the Rust side, builds it for macOS
+   and the simulator, and runs the Swift tests on macOS and in the
+   simulator; after the review of stages 1 and 2 it runs, as the Electron
+   example's does, only on the pull requests that change the example, the
+   library crate or the workflow, weekly and on demand, where
+   `examples/embed` stays on every pull request and in `make check`
+   (`make check-examples` runs all three). Measures: one RAWmakase crate,
    checked from its lock file; no environment variable set and no
    `unsafe` written, in Rust (`deny`, as UniFFI's expansion allows it) or
    in Swift; 449 lines of Rust glue (the Electron example's, for the same
