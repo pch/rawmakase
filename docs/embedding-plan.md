@@ -315,8 +315,9 @@ An app makes one `Context` and keeps it. It is given, as values:
   keeps passing what it keys by today, so its caches stay valid;
 - the system font file and the font folders, where the app wants watermarks
   to use them;
-- the GPU, when a `gpu-*` feature is on: the backend, flags and power
-  preference to open one with, or the app's own device and queue;
+- the GPU, when a `gpu-*` feature is on: the backend, flags, power
+  preference and DirectX compiler's folder to open one with (the app's own
+  device and queue are deferred: step 7);
 - the ONNX Runtime library's path, for AI Denoise;
 - this computer's name, and the folders a catalog's file operations must
   never move, for catalogs.
@@ -1214,8 +1215,8 @@ so the design is proved on one path before it is spread.
 7. The engine's backend features and the GPU's options as values, the
    library's `gpu-*` features, renderers made by the context, and
    `examples/embed` and `examples/electron` turning on their target's. A
-   renderer gives a frame
-   either as a texture on the app's own device, to present, or as pixels.
+   renderer gives a frame as pixels (a texture on the app's own device was
+   built and is deferred, below).
    Measure 5 decides whether pixels need a second path, finished on the
    GPU and read back as 8-bit, in place of today's float readback and CPU
    finish. The DirectX shader compiler's folder is one of the options:
@@ -1247,16 +1248,12 @@ so the design is proved on one path before it is spread.
    backend tried in the order given (wgpu's own order is fixed; by default
    DirectX 12 before Vulkan, as the desktop tries them, #623), DirectX 12
    again with FXC when DXC fails, as the desktop's choice does;
-   `Gpu::Device`, the app's own device and queue; or `Gpu::Off`. The
+   or `Gpu::Off`. The
    renderers `Context::renderer` makes render on it, and on the CPU what
    the port doesn't cover (`Frame::on_gpu`). A frame as pixels is finished
    on the GPU and read back as 8-bit RGBA (the engine's `Display::pixels`):
-   measure 5 decided it, below. With the app's device a frame can be a
-   texture there instead (`Renderer::present`, `present_draft`,
-   `Presented`), never written again while the app holds it, whatever the
-   renderer renders meanwhile; one the GPU doesn't render is uploaded, and
-   one larger than the app's textures is refused as unsupported; the engine
-   checks a frame against the device's textures before presenting it, and
+   measure 5 decided it, below. The engine checks a frame against the
+   device's textures before presenting it, and
    against its buffers before finishing it, so one too large is finished on
    the CPU without turning the GPU off. A one-off frame (`Context::render`)
    is the CPU's: a renderer on the GPU compiles its shaders for its first
@@ -1264,11 +1261,21 @@ so the design is proved on one path before it is spread.
    the Radeon 780M, where a kept renderer's takes 1 ms. A device
    lost or destroyed is not recovered (renders on it fail, and may panic in
    wgpu): an app makes a new context, and the engine's recovery is left for
-   later. An app's
-   OpenGL or software adapter is no GPU of the context's
-   (`Context::gpu_adapter` says so). The process-wide lock that keeps GPU work
-   off a surface being configured is the library's `reconfiguring_surface`,
-   for an app that shares its device. `RenderLoop` still gives pixels.
+   later. `RenderLoop` gives pixels.
+
+   Deferred: a frame as a texture on the app's own device. It was built
+   (`Gpu::Device`, `Renderer::present`, `present_draft`, `Presented`, a
+   frame's texture kept while the app held it, a CPU frame uploaded, and
+   `reconfiguring_surface` for an app sharing its device) and removed before
+   it landed: no example or app called it, Electron and a SwiftUI app can't
+   draw a wgpu texture, and pixels finished on the GPU take about 5 ms.
+   Bringing it back, for an app that draws with wgpu on its own device and
+   asks for it: the engine's presenting is the desktop's and stays; the
+   library would hand the context the app's device, pass the textures of
+   the frames the app still holds as the engine's `drawn` on every render,
+   pixels included, upload what the CPU renders with the device's limits
+   checked, refuse an OpenGL or software adapter, and expose the surface
+   lock; the commit that removed it (step 7) holds the code and its tests.
    `examples/embed` and `examples/electron` turn on their target's backend;
    the Electron app passes the addon's folder as DXC's and says on the page
    whether a frame came from the GPU. CI builds the library with each

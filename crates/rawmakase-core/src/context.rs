@@ -110,8 +110,7 @@ impl ContextBuilder {
     }
 
     /// The GPU the context's renderers use: a device of its own, opened as
-    /// the options say ([`Gpu::Open`](crate::Gpu::Open), the default), the
-    /// app's own device and queue ([`Gpu::Device`](crate::Gpu::Device)), or
+    /// the options say ([`Gpu::Open`](crate::Gpu::Open), the default), or
     /// none ([`Gpu::Off`](crate::Gpu::Off)). Only with a `gpu-*` feature:
     /// without one, renderers are the CPU's.
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
@@ -189,26 +188,9 @@ impl Context {
     /// render on the CPU.
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
     pub fn gpu_adapter(&self) -> Result<wgpu::AdapterInfo> {
-        match self.inner.gpu.device() {
-            // The app's device on an adapter the engine doesn't compute on.
-            Some(device)
-                if device.adapter.device_type == wgpu::DeviceType::Cpu
-                    || device.adapter.backend == wgpu::Backend::Gl =>
-            {
-                Err(Error::new(
-                    ErrorKind::Unsupported,
-                    "OpenGL and software adapters are not used for rendering",
-                ))
-            }
-            Some(device) => Ok(device.adapter),
-            None => Err(Error::new(
-                ErrorKind::Unsupported,
-                self.inner
-                    .gpu
-                    .unavailable()
-                    .unwrap_or_else(|| "No GPU".into()),
-            )),
-        }
+        (self.inner.gpu.opened())
+            .map(|device| device.adapter.clone())
+            .map_err(|why| Error::new(ErrorKind::Unsupported, why))
     }
 }
 

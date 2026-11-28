@@ -119,7 +119,6 @@ impl core::fmt::Debug for rawmakase_core::Metadata
 impl core::fmt::Debug for rawmakase_core::OutputSpace
 impl core::fmt::Debug for rawmakase_core::Parameter
 impl core::fmt::Debug for rawmakase_core::Photo
-impl core::fmt::Debug for rawmakase_core::Presented
 impl core::fmt::Debug for rawmakase_core::Preset
 impl core::fmt::Debug for rawmakase_core::Profile
 impl core::fmt::Debug for rawmakase_core::RawDefaults
@@ -180,7 +179,6 @@ impl core::marker::Send for rawmakase_core::Metadata
 impl core::marker::Send for rawmakase_core::OutputSpace
 impl core::marker::Send for rawmakase_core::Parameter
 impl core::marker::Send for rawmakase_core::Photo
-impl core::marker::Send for rawmakase_core::Presented
 impl core::marker::Send for rawmakase_core::Preset
 impl core::marker::Send for rawmakase_core::Profile
 impl core::marker::Send for rawmakase_core::RawDefaults
@@ -220,7 +218,6 @@ impl core::marker::Sync for rawmakase_core::Metadata
 impl core::marker::Sync for rawmakase_core::OutputSpace
 impl core::marker::Sync for rawmakase_core::Parameter
 impl core::marker::Sync for rawmakase_core::Photo
-impl core::marker::Sync for rawmakase_core::Presented
 impl core::marker::Sync for rawmakase_core::Preset
 impl core::marker::Sync for rawmakase_core::Profile
 impl core::marker::Sync for rawmakase_core::RawDefaults
@@ -316,7 +313,6 @@ pub fn rawmakase_core::Frame::rgb8(&self) -> alloc::vec::Vec<u8>
 pub fn rawmakase_core::Frame::rgba8(&self) -> alloc::vec::Vec<u8>
 pub fn rawmakase_core::Frame::view(&self) -> rawmakase_core::View
 pub fn rawmakase_core::Frame::width(&self) -> u32
-pub fn rawmakase_core::Gpu::limits(adapter: &wgpu::api::adapter::Adapter) -> wgpu_types::limits::Limits
 pub fn rawmakase_core::HdrGamut::cicp(self) -> u8
 pub fn rawmakase_core::HdrGamut::from_cicp(code: u8) -> core::option::Option<Self>
 pub fn rawmakase_core::HdrGamut::label(self) -> &'static str
@@ -358,12 +354,6 @@ pub fn rawmakase_core::Photo::set(&self, recipe: &mut rawmakase_core::Recipe, pa
 pub fn rawmakase_core::Photo::set_profile(&self, recipe: &mut rawmakase_core::Recipe, profile: &rawmakase_core::Profile) -> rawmakase_core::Result<()>
 pub fn rawmakase_core::Photo::starting_recipe(&self, defaults: &rawmakase_core::Defaults) -> rawmakase_core::Result<rawmakase_core::Recipe>
 pub fn rawmakase_core::Photo::value(&self, recipe: &rawmakase_core::Recipe, parameter: rawmakase_core::Parameter) -> f32
-pub fn rawmakase_core::Presented::height(&self) -> u32
-pub fn rawmakase_core::Presented::is_draft(&self) -> bool
-pub fn rawmakase_core::Presented::on_gpu(&self) -> bool
-pub fn rawmakase_core::Presented::texture(&self) -> &wgpu::api::texture::Texture
-pub fn rawmakase_core::Presented::view(&self) -> rawmakase_core::View
-pub fn rawmakase_core::Presented::width(&self) -> u32
 pub fn rawmakase_core::Preset::group(&self) -> &str
 pub fn rawmakase_core::Preset::id(&self) -> &str
 pub fn rawmakase_core::Preset::is_builtin(&self) -> bool
@@ -387,8 +377,6 @@ pub fn rawmakase_core::RenderLoop::quiet(self, quiet: core::time::Duration) -> S
 pub fn rawmakase_core::RenderLoop::run(&self, ctx: &rawmakase_core::Context, rendered: impl core::ops::function::FnMut(rawmakase_core::Rendered))
 pub fn rawmakase_core::RenderLoop::submit(&self, job: rawmakase_core::RenderJob)
 pub fn rawmakase_core::Renderer::draft_due(&self, image: &rawmakase_core::Image, recipe: &rawmakase_core::Recipe, view: rawmakase_core::View) -> core::option::Option<(u32, u32)>
-pub fn rawmakase_core::Renderer::present(&mut self, image: &rawmakase_core::Image, recipe: &rawmakase_core::Recipe, view: rawmakase_core::View, cancel: rawmakase_core::Cancel<'_>) -> rawmakase_core::Result<rawmakase_core::Presented>
-pub fn rawmakase_core::Renderer::present_draft(&mut self, image: &rawmakase_core::Image, recipe: &rawmakase_core::Recipe, view: rawmakase_core::View, cancel: rawmakase_core::Cancel<'_>) -> rawmakase_core::Result<rawmakase_core::Presented>
 pub fn rawmakase_core::Renderer::render(&mut self, image: &rawmakase_core::Image, recipe: &rawmakase_core::Recipe, view: rawmakase_core::View, cancel: rawmakase_core::Cancel<'_>) -> rawmakase_core::Result<rawmakase_core::Frame>
 pub fn rawmakase_core::Renderer::render_draft(&mut self, image: &rawmakase_core::Image, recipe: &rawmakase_core::Recipe, view: rawmakase_core::View, cancel: rawmakase_core::Cancel<'_>) -> rawmakase_core::Result<rawmakase_core::Frame>
 pub fn rawmakase_core::Scale::position(self, value: f32, range: &core::ops::range::RangeInclusive<f32>) -> f32
@@ -401,7 +389,6 @@ pub fn rawmakase_core::ToneCurve::move_point(&mut self, i: usize, p: [f32; 2]) -
 pub fn rawmakase_core::ToneCurve::remove(&mut self, i: usize) -> bool
 pub fn rawmakase_core::ToneCurve::sampled(&self, n: usize) -> alloc::vec::Vec<[f32; 2]>
 pub fn rawmakase_core::ToneCurve::validate(&self) -> anyhow::Result<()>
-pub fn rawmakase_core::reconfiguring_surface() -> std::sync::poison::rwlock::RwLockWriteGuard<'static, ()>
 pub rawmakase_core::Applied::recipe: rawmakase_core::Recipe
 pub rawmakase_core::Applied::skipped: alloc::vec::Vec<alloc::string::String>
 pub rawmakase_core::Applied::substitute: core::option::Option<alloc::string::String>
@@ -449,7 +436,6 @@ pub rawmakase_core::ExportSettings::ppi: u32
 pub rawmakase_core::ExportSettings::quality: u8
 pub rawmakase_core::ExportSettings::remove_location: bool
 pub rawmakase_core::ExportSettings::size_limit: core::option::Option<u32>
-pub rawmakase_core::Gpu::Device { device: wgpu::api::device::Device, queue: wgpu::api::queue::Queue, adapter: wgpu_types::adapter::AdapterInfo }
 pub rawmakase_core::Gpu::Off
 pub rawmakase_core::Gpu::Open(rawmakase_core::GpuOptions)
 pub rawmakase_core::GpuBackend::Dx12
@@ -587,7 +573,6 @@ pub struct rawmakase_core::HdrOutput
 pub struct rawmakase_core::Image
 pub struct rawmakase_core::Metadata #[non_exhaustive]
 pub struct rawmakase_core::Photo
-pub struct rawmakase_core::Presented
 pub struct rawmakase_core::Preset
 pub struct rawmakase_core::Profile
 pub struct rawmakase_core::RawDefaults
@@ -611,7 +596,6 @@ rawmakase_core::Error has private fields
 rawmakase_core::Frame has private fields
 rawmakase_core::Image has private fields
 rawmakase_core::Photo has private fields
-rawmakase_core::Presented has private fields
 rawmakase_core::Preset has private fields
 rawmakase_core::Preset is a tuple struct of 1
 rawmakase_core::Profile has private fields

@@ -619,6 +619,34 @@ fn gpu_preview_preserves_regions_spatial_effects_and_falls_back() -> Result<()> 
     Ok(())
 }
 
+/// An image too large to finish on the device (beyond its buffers, then its
+/// dispatches) is left to the CPU, and the GPU stays on for the next one: the
+/// check is made before the GPU is asked, on the image's size alone.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn an_image_too_large_to_finish_keeps_the_gpu() {
+    let mut p = crate::develop::PreviewRenderer::with_gpu(&Default::default());
+    assert!(p.gpu().is_some(), "{:?}", p.fallback_reason());
+    let cancel = AtomicBool::new(false);
+    // 2.4 GB of float RGB, past every device's 2 GiB binding; then a row
+    // wider than 65,535 workgroups of 16.
+    for (width, height) in [(20_000, 10_000), (2_000_000, 2)] {
+        let image = Rendered {
+            width,
+            height,
+            pixels: Vec::new(),
+        };
+        let finished =
+            (p.backend()).finish(&image, &Recipe::default(), 1., 0, Cancel::new(&cancel));
+        assert!(finished.is_none());
+        assert!(
+            p.gpu().is_some(),
+            "{width} × {height}: {:?}",
+            p.fallback_reason()
+        );
+    }
+}
+
 #[test]
 #[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
 fn a_region_beyond_the_gpu_limits_renders_on_the_cpu_and_keeps_the_gpu() {

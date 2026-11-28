@@ -1,7 +1,5 @@
 //! The GPU a context renders on, with a `gpu-*` feature: a device of the
-//! context's own, opened as [`GpuOptions`] say, or the app's own device and
-//! queue, on which a frame can be a texture the app draws.
-use crate::{Error, ErrorKind};
+//! context's own, opened as [`GpuOptions`] say.
 use rawmakase_engine::develop::gpu as engine;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -96,9 +94,6 @@ impl GpuOptions {
 }
 
 /// The GPU a context's renderers use ([`ContextBuilder::gpu`](crate::ContextBuilder::gpu)).
-// The app's device carries its adapter's description; a context is given one
-// once, so its size is no cost worth a box an app would have to make.
-#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug)]
 pub enum Gpu {
     /// None: every renderer renders on the CPU.
@@ -108,19 +103,6 @@ pub enum Gpu {
     /// makes. Without a hardware adapter, renderers render on the CPU. The
     /// default, with [`GpuOptions::default`].
     Open(GpuOptions),
-    /// The app's own device and queue, which the context's renderers share
-    /// and on which they can present frames as textures
-    /// ([`Renderer::present`](crate::Renderer::present)). Made with at least
-    /// [`Gpu::limits`]; with smaller limits large regions render on the CPU.
-    /// An OpenGL or software adapter renders on the CPU.
-    Device {
-        /// The app's device.
-        device: wgpu::Device,
-        /// Its queue.
-        queue: wgpu::Queue,
-        /// The adapter it was made on.
-        adapter: wgpu::AdapterInfo,
-    },
 }
 
 impl Default for Gpu {
@@ -129,35 +111,15 @@ impl Default for Gpu {
     }
 }
 
-impl Gpu {
-    /// The limits to make a device given to the library with, as far as
-    /// `adapter` allows: storage for a whole photo kept on the device (735 MB
-    /// for 61 megapixels), up to 2 GB.
-    pub fn limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
-        engine::required_limits(adapter)
-    }
-}
-
-/// Holds GPU work back while an app reconfigures its window's surface, until
-/// it is dropped. wgpu waits for the GPU to go idle before configuring a
-/// surface and fails if another thread submits meanwhile, so an app that
-/// presents frames from the library, or shares its device, takes this around
-/// `Surface::configure`. One lock for the process: GPU work is held back for
-/// every context.
-pub fn reconfiguring_surface() -> std::sync::RwLockWriteGuard<'static, ()> {
-    engine::reconfiguring_surface()
-}
-
-/// A device the context's renderers share, and whether it is the app's.
+/// The device the context's renderers share.
 #[derive(Clone, Debug)]
 pub(crate) struct Device {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
     pub(crate) adapter: wgpu::AdapterInfo,
-    pub(crate) apps: bool,
 }
 
-/// The context's GPU, as configured, and its own device once opened.
+/// The context's GPU, as configured, and its device once opened.
 #[derive(Debug)]
 pub(crate) struct GpuState {
     config: Gpu,
@@ -172,21 +134,16 @@ impl GpuState {
         }
     }
 
-    /// The device renderers use, opening the context's own the first time;
-    /// none when the GPU is off or no device could be opened.
+    /// The device renderers use, opened the first time; none when the GPU is
+    /// off or no device could be opened.
     pub(crate) fn device(&self) -> Option<Device> {
+        self.opened().ok().cloned()
+    }
+
+    /// The device, or why there is none.
+    pub(crate) fn opened(&self) -> std::result::Result<&Device, String> {
         match &self.config {
-            Gpu::Off => None,
-            Gpu::Device {
-                device,
-                queue,
-                adapter,
-            } => Some(Device {
-                device: device.clone(),
-                queue: queue.clone(),
-                adapter: adapter.clone(),
-                apps: true,
-            }),
+            Gpu::Off => Err("The GPU is turned off".into()),
             Gpu::Open(options) => self
                 .opened
                 .get_or_init(|| {
@@ -195,25 +152,11 @@ impl GpuState {
                             device,
                             queue,
                             adapter,
-                            apps: false,
                         })
                         .map_err(|e| format!("{e:#}"))
                 })
                 .as_ref()
-                .ok()
-                .cloned(),
-        }
-    }
-
-    /// Why renderers render on the CPU, when they do for want of a device.
-    pub(crate) fn unavailable(&self) -> Option<String> {
-        match &self.config {
-            Gpu::Off => Some("The GPU is turned off".into()),
-            Gpu::Device { .. } => None,
-            Gpu::Open(_) => {
-                self.device();
-                self.opened.get()?.as_ref().err().cloned()
-            }
+                .map_err(Clone::clone),
         }
     }
 }
@@ -247,14 +190,6 @@ fn open(options: &GpuOptions) -> anyhow::Result<(wgpu::Device, wgpu::Queue, wgpu
         }
     }
     Err(failed)
-}
-
-/// The error for presenting on a device that isn't the app's.
-pub(crate) fn not_apps() -> Error {
-    Error::new(
-        ErrorKind::Unsupported,
-        "Frames are presented only on the app's own device (Gpu::Device)",
-    )
 }
 
 #[cfg(test)]

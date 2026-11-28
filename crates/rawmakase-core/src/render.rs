@@ -1,7 +1,7 @@
 //! Rendering an image with a recipe, as a view of an editor shows it: the
 //! whole photo at a size, or a region at 100%, with a reduced draft first when
 //! the full frame will be slow. On the CPU, or with a `gpu-*` feature on the
-//! context's GPU: as pixels, or as a texture on the app's own device.
+//! context's GPU, as pixels.
 use crate::{Context, Error, Image, Recipe, Result};
 use rawmakase_cancel::Cancel;
 use rawmakase_engine::develop::draft::{Drafts, draft_edge};
@@ -172,9 +172,8 @@ impl std::fmt::Debug for Frame {
 /// It belongs to the thread that renders, and one photo at a time. Made by
 /// [`Context::renderer`].
 ///
-/// A frame asked for as pixels ([`Renderer::render`]) is finished on the GPU
-/// and read back as 8-bit RGBA; with the app's own device it can be a texture
-/// there instead (`Renderer::present`).
+/// A frame ([`Renderer::render`]) is finished on the GPU and read back as
+/// 8-bit RGBA.
 ///
 /// It doesn't run AI Denoise yet: a recipe with it on renders as if it were
 /// off, where [`Context::export`](crate::Context) refuses it.
@@ -184,13 +183,6 @@ pub struct Renderer {
     region: Drafts,
     /// The image and view of the last full frame, without keeping the image.
     last: Option<(Weak<CameraImage>, View)>,
-    /// The device, when the renderer has the GPU.
-    #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
-    gpu: Option<crate::gpu::Device>,
-    /// Textures of the presented frames, kept while an app holds the frame,
-    /// which are never written again until it lets the frame go.
-    #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
-    shown: Vec<(wgpu::Texture, Weak<()>)>,
 }
 
 impl Context {
@@ -234,10 +226,6 @@ impl Renderer {
             fit: Drafts::default(),
             region: Drafts::default(),
             last: None,
-            #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
-            gpu: None,
-            #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
-            shown: Vec::new(),
         }
     }
 
@@ -254,7 +242,6 @@ impl Renderer {
         );
         Self {
             preview: PreviewRenderer::with_processor(processor),
-            gpu: Some(device),
             ..Self::on_the_cpu()
         }
     }
@@ -344,7 +331,7 @@ impl Renderer {
     }
 
     /// What the engine renders `part` as: pixels, or with a `display` a frame
-    /// on the GPU, presented when the GPU renders it.
+    /// on the GPU, finished there when the GPU renders it.
     fn output(
         &mut self,
         image: &Image,
@@ -378,7 +365,7 @@ impl Renderer {
     ) -> Result<(Pixels, bool)> {
         #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
         if self.preview.gpu().is_some() {
-            let display = display(part, true, self.drawn());
+            let display = display(part);
             return match self.output(image, recipe, part, Some(&display), cancel)? {
                 Output::Frame(frame) => {
                     let (width, height, rgba) = frame.pixels.ok_or_else(|| {
@@ -447,10 +434,10 @@ impl Part {
     }
 }
 
-/// How a frame of `part` is presented: no overlay or monitor profile, read
-/// back as pixels or not, never into a texture in `drawn`.
+/// How a frame of `part` is finished on the GPU: with no overlay or monitor
+/// profile, read back as 8-bit RGBA.
 #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
-fn display(part: Part, pixels: bool, drawn: Vec<wgpu::Texture>) -> gpu::Display {
+fn display(part: Part) -> gpu::Display {
     gpu::Display {
         slot: match part {
             Part::View { region: None, .. } => gpu::Slot::Whole,
@@ -461,201 +448,9 @@ fn display(part: Part, pixels: bool, drawn: Vec<wgpu::Texture>) -> gpu::Display 
         navigator: None,
         thumbnail: None,
         samples: false,
-        pixels,
-        drawn,
+        pixels: true,
+        drawn: Vec::new(),
     }
-}
-
-/// A frame presented on the app's own device: a texture it draws.
-///
-/// The texture is `Rgba8Unorm` and holds encoded sRGB, opaque, as a frame's
-/// pixels do: it is drawn as it is, without decoding. It can be sampled
-/// (`TEXTURE_BINDING`) and copied from (`COPY_SRC`). The renderer never writes
-/// into it again while the frame is held: an app drops a frame once it no
-/// longer draws it, and the renderer reuses its texture after that.
-#[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
-pub struct Presented {
-    texture: wgpu::Texture,
-    view: View,
-    draft: bool,
-    gpu: bool,
-    /// Alive while the app holds the frame; the renderer keeps it weakly.
-    _held: Arc<()>,
-}
-
-#[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
-impl Presented {
-    /// The texture, on the app's device.
-    pub fn texture(&self) -> &wgpu::Texture {
-        &self.texture
-    }
-
-    /// The frame's width in pixels.
-    pub fn width(&self) -> u32 {
-        self.texture.width()
-    }
-
-    /// The frame's height in pixels.
-    pub fn height(&self) -> u32 {
-        self.texture.height()
-    }
-
-    /// The view it shows. A region's draft is smaller than the region, and is
-    /// stretched over it.
-    pub fn view(&self) -> View {
-        self.view
-    }
-
-    /// Whether this is a reduced draft, which the view's full frame follows.
-    pub fn is_draft(&self) -> bool {
-        self.draft
-    }
-
-    /// Whether the GPU rendered it, wholly or in part; one rendered on the CPU
-    /// is uploaded into the texture.
-    pub fn on_gpu(&self) -> bool {
-        self.gpu
-    }
-}
-
-#[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
-impl std::fmt::Debug for Presented {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Presented")
-            .field("width", &self.width())
-            .field("height", &self.height())
-            .field("view", &self.view)
-            .field("draft", &self.draft)
-            .field("on_gpu", &self.gpu)
-            .finish_non_exhaustive()
-    }
-}
-
-/// Frames as textures on the app's own device.
-#[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
-impl Renderer {
-    /// Renders `view` as [`Renderer::render`] does, into a texture on the
-    /// app's own device ([`Gpu::Device`](crate::Gpu::Device)), to draw. What
-    /// the GPU doesn't render is rendered on the CPU and uploaded.
-    ///
-    /// Errors: as [`Renderer::render`]'s, and
-    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) when the
-    /// context's GPU isn't the app's device, or the frame is larger than its
-    /// textures may be (which [`Renderer::render`] gives as pixels).
-    pub fn present(
-        &mut self,
-        image: &Image,
-        recipe: &Recipe,
-        view: View,
-        cancel: Cancel<'_>,
-    ) -> Result<Presented> {
-        recipe.validate()?;
-        let started = Instant::now();
-        let presented = self.presented(image, recipe, Part::full(view), view, false, cancel)?;
-        self.rendered(image, view, started);
-        Ok(presented)
-    }
-
-    /// [`Renderer::render_draft`] into a texture on the app's own device, as
-    /// [`Renderer::present`] renders the frame.
-    pub fn present_draft(
-        &mut self,
-        image: &Image,
-        recipe: &Recipe,
-        view: View,
-        cancel: Cancel<'_>,
-    ) -> Result<Presented> {
-        recipe.validate()?;
-        let (part, draft) = Part::draft(image, recipe, view)?;
-        self.presented(image, recipe, part, view, draft, cancel)
-    }
-
-    fn presented(
-        &mut self,
-        image: &Image,
-        recipe: &Recipe,
-        part: Part,
-        view: View,
-        draft: bool,
-        cancel: Cancel<'_>,
-    ) -> Result<Presented> {
-        let device = (self.gpu.as_ref())
-            .filter(|d| d.apps)
-            .cloned()
-            .ok_or_else(crate::gpu::not_apps)?;
-        if self.preview.gpu().is_some() {
-            let display = display(part, false, self.drawn());
-            match self.output(image, recipe, part, Some(&display), cancel)? {
-                Output::Frame(frame) => {
-                    let held = Arc::new(());
-                    self.shown
-                        .push((frame.texture.clone(), Arc::downgrade(&held)));
-                    return Ok(Presented {
-                        texture: frame.texture,
-                        view,
-                        draft,
-                        gpu: true,
-                        _held: held,
-                    });
-                }
-                Output::Pixels(rendered) => {
-                    let gpu = self.preview.used_gpu();
-                    return upload(
-                        &device,
-                        Frame::new(Pixels::Float(rendered), view, draft, gpu),
-                    );
-                }
-                Output::Hdr(_) => unreachable!("an HDR master is never asked for"),
-            }
-        }
-        let (pixels, gpu) = self.pixels(image, recipe, part, cancel)?;
-        upload(&device, Frame::new(pixels, view, draft, gpu))
-    }
-
-    /// The textures of the frames an app still holds, which no render may write
-    /// into, whether it presents or reads back; those let go are forgotten.
-    fn drawn(&mut self) -> Vec<wgpu::Texture> {
-        self.shown.retain(|(_, held)| held.strong_count() > 0);
-        self.shown.iter().map(|(t, _)| t.clone()).collect()
-    }
-}
-
-/// `frame` in a texture of its own on `device`, or why it can't be: larger than
-/// the device's textures ([`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported)),
-/// or the device failing.
-#[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
-fn upload(device: &crate::gpu::Device, frame: Frame) -> Result<Presented> {
-    let (width, height, view, draft, gpu) = (
-        frame.width(),
-        frame.height(),
-        frame.view,
-        frame.draft,
-        frame.gpu,
-    );
-    let largest = device.device.limits().max_texture_dimension_2d;
-    if width.max(height) > largest {
-        return Err(Error::new(
-            crate::ErrorKind::Unsupported,
-            format!(
-                "A {width} × {height} frame is larger than this GPU's textures ({largest} pixels)"
-            ),
-        ));
-    }
-    let texture = gpu::upload_rgba(
-        &device.device,
-        &device.queue,
-        width,
-        height,
-        &frame.into_rgba8(),
-    )
-    .map_err(Error::of)?;
-    Ok(Presented {
-        texture,
-        view,
-        draft,
-        gpu,
-        _held: Arc::new(()),
-    })
 }
 
 impl std::fmt::Debug for Renderer {
