@@ -60,6 +60,30 @@ impl Editor {
     /// Lightroom-style histogram: filled channels whose overlaps mix to
     /// cyan, magenta, yellow and gray, with clipping indicators in the corners.
     /// Dragging in it moves Blacks, Shadows, Exposure, Highlights or Whites.
+    /// Show Histogram and Show Vectorscope, as Lightroom's histogram menu ends:
+    /// in the histogram's and the vectorscope's menus, so either brings back the
+    /// other, and in the strip left while both hide.
+    pub(in crate::app) fn scope_menu_items(&mut self, ui: &mut egui::Ui) {
+        use crate::app::ui::widgets::menu_item;
+        if menu_item(ui, "Show Histogram", "", true, self.view.histogram_shown) {
+            self.toggle_histogram();
+            ui.close();
+        }
+        if menu_item(
+            ui,
+            "Show Vectorscope",
+            "",
+            true,
+            self.view.vectorscope.shown,
+        ) {
+            self.toggle_vectorscope();
+            ui.close();
+        }
+    }
+    /// Shows or hides Develop's histogram.
+    pub(in crate::app) fn toggle_histogram(&mut self) {
+        self.view.histogram_shown = !self.view.histogram_shown;
+    }
     pub(in crate::app) fn histogram_ui(&mut self, ui: &mut egui::Ui) {
         let palette = theme::palette(ui.ctx());
         let (rect, _) =
@@ -201,15 +225,11 @@ impl Editor {
             &mut self.view.tone_drag,
             self.document.edit.recipe_mut(),
         );
-        // The histogram's menu shows or hides the vectorscope. It hangs on the
-        // drag's own response: a widget under the drag never sees a right-click.
+        // The histogram's menu shows or hides the scopes. It hangs on the drag's
+        // own response: a widget under the drag never sees a right-click.
         crate::app::ui::widgets::context_menu(&drag, |ui| {
             crate::app::ui::widgets::menu_width(ui, 200.);
-            let shown = self.view.vectorscope.shown;
-            if crate::app::ui::widgets::menu_item(ui, "Show Vectorscope", "", true, shown) {
-                self.toggle_vectorscope();
-                ui.close();
-            }
+            self.scope_menu_items(ui);
         });
         if let Some(region) = region {
             let [from, to] = region.span();

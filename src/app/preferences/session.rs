@@ -275,6 +275,13 @@ pub(crate) struct Session {
     /// The Crop tool's guide overlay.
     #[serde(default, deserialize_with = "lenient")]
     pub crop_guides: CropGuideLayout,
+    /// Develop's histogram was hidden from its menu; it shows by default.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub histogram_hidden: bool,
     /// Develop's vectorscope under the histogram; not written while it is hidden
     /// with its other choices at their defaults.
     #[serde(

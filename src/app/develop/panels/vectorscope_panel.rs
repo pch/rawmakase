@@ -814,10 +814,7 @@ impl Editor {
                 }
             }
             menu_separator(ui);
-            if menu_item(ui, "Hide Vectorscope", "", true, false) {
-                self.view.vectorscope.shown = false;
-                ui.close();
-            }
+            self.scope_menu_items(ui);
         });
         if response.double_clicked() {
             self.view.vectorscope.zoomed = !self.view.vectorscope.zoomed;
@@ -2090,15 +2087,26 @@ mod tests {
     }
 
     /// Develop's whole window with the vectorscope shown under the histogram, to
-    /// judge its weight beside the photo and panels, for `RAWMAKASE_UI_SHOTS`
-    /// ([`crate::app::ui::shots`]). It drives its own harness, as the whole window
-    /// draws from a `Ui`.
+    /// judge its weight beside the photo and panels, and with either scope or
+    /// both hidden, for `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]). It drives
+    /// its own harness, as the whole window draws from a `Ui`.
     #[test]
     fn shots_of_develop_with_the_vectorscope() {
         let Some(dir) = std::env::var_os("RAWMAKASE_UI_SHOTS").map(std::path::PathBuf::from) else {
             return;
         };
         std::fs::create_dir_all(&dir).expect("the shots folder");
+        for (name, histogram, vectorscope) in [
+            ("develop-with-vectorscope", true, true),
+            ("develop-vectorscope-alone", false, true),
+            ("develop-histogram-alone", true, false),
+            ("develop-without-scopes", false, false),
+        ] {
+            develop_shot(&dir.join(format!("{name}.png")), histogram, vectorscope);
+        }
+    }
+
+    fn develop_shot(file: &std::path::Path, histogram: bool, vectorscope: bool) {
         let mut editor: Option<Editor> = None;
         let mut harness = egui_kittest::Harness::builder()
             .with_size(Vec2::new(1440., 900.))
@@ -2111,7 +2119,8 @@ mod tests {
                     let session = crate::app::preferences::session::Session::default();
                     let mut e = Editor::with_context(ui.ctx(), None, session, None);
                     e.module = crate::app::Module::Develop;
-                    e.view.vectorscope.shown = true;
+                    e.view.histogram_shown = histogram;
+                    e.view.vectorscope.shown = vectorscope;
                     e.document.opened_at("/photos/Portrait.ARW".into());
                     // A real photo when RAWMAKASE_VECTORSCOPE_PHOTOS names one, its
                     // first path; else the synthetic scene.
@@ -2152,7 +2161,7 @@ mod tests {
                             .into(),
                     );
                     let start = std::time::Instant::now();
-                    while e.vectorscope.shown(e.vectorscope_due()).is_none() {
+                    while vectorscope && e.vectorscope.shown(e.vectorscope_due()).is_none() {
                         assert!(start.elapsed().as_secs() < 20, "no vectorscope");
                         std::thread::sleep(std::time::Duration::from_millis(10));
                     }
@@ -2162,8 +2171,36 @@ mod tests {
             });
         harness.run_steps(6);
         let image = harness.render().expect("wgpu could not draw the shot");
-        image
-            .save(dir.join("develop-with-vectorscope.png"))
-            .expect("the shot");
+        image.save(file).expect("the shot");
+    }
+
+    /// The scopes' menu items, as the histogram's and the vectorscope's menus end,
+    /// with both scopes shown and with the histogram hidden, for
+    /// `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]).
+    #[test]
+    fn shots_of_the_scope_menu_items() {
+        for (name, histogram) in [
+            ("scope-menu-both", true),
+            ("scope-menu-histogram-hidden", false),
+        ] {
+            crate::app::ui::shots::shot(
+                name,
+                Vec2::new(240., 90.),
+                |e, _| {
+                    e.view.histogram_shown = histogram;
+                    e.view.vectorscope.shown = true;
+                },
+                |e, ctx| {
+                    egui::Area::new(egui::Id::new("menu"))
+                        .fixed_pos(Pos2::new(10., 10.))
+                        .show(ctx, |ui| {
+                            egui::Frame::menu(ui.style()).show(ui, |ui| {
+                                crate::app::ui::widgets::menu_width(ui, 200.);
+                                e.scope_menu_items(ui);
+                            });
+                        });
+                },
+            );
+        }
     }
 }

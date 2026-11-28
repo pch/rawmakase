@@ -1820,6 +1820,9 @@ impl Editor {
             if self.keys(ctx).take(&b::CLIPPING).is_some() {
                 self.view.clipping.toggle_both();
             }
+            if self.keys(ctx).take(&b::HISTOGRAM).is_some() {
+                self.toggle_histogram();
+            }
             if self.keys(ctx).take(&b::VECTORSCOPE).is_some() {
                 self.toggle_vectorscope();
             }
@@ -2138,38 +2141,83 @@ impl Editor {
             .rect;
         self.drop_area = Some(area);
     }
-    /// The Histogram, and under it the vectorscope when shown, above the panels
-    /// that scroll, so both stay in view while editing; neither has a header to
-    /// fold or pin it. Develop has no Navigator: the toolbar's zoom slider and the
-    /// minimap over the photo do its work. Both share one card of their well's
-    /// tone, padded as the panels' contents are, at the panel headers' side
-    /// margins; with the vectorscope shown, the card's bottom edge resizes it.
+    /// The Histogram, and under it the vectorscope, each when shown, above the
+    /// panels that scroll, so both stay in view while editing; neither has a
+    /// header to fold or pin it. Develop has no Navigator: the toolbar's zoom
+    /// slider and the minimap over the photo do its work. Both share one card of
+    /// their well's tone, padded as the panels' contents are, at the panel
+    /// headers' side margins; with the vectorscope shown, the card's bottom edge
+    /// resizes it. A right-click anywhere on the card that no scope takes for
+    /// its own menu offers Show Histogram and Show Vectorscope; with neither
+    /// shown, an empty band where the card was offers them.
     pub(in crate::app) fn scope_cards(&mut self, ui: &mut egui::Ui, enabled: bool) {
+        let histogram = self.view.histogram_shown;
+        if !histogram {
+            // The readout falls back on the HDR histogram's master where no HDR
+            // preview shows, so it is still measured while the histogram hides.
+            let _ = self.histogram_source();
+        }
+        if !histogram && !self.view.vectorscope.shown {
+            self.hidden_scopes_band(ui);
+            return;
+        }
         let palette = theme::palette(ui.ctx());
-        let card = egui::Frame::new()
-            .fill(palette.tone(Tone::WELL))
-            .corner_radius(design::radius::CARD)
-            // Its graph lines up with the sections' contents below.
-            .inner_margin(design::margin(design::inset::ADJUSTMENT_CONTENT, space::M))
-            .outer_margin(egui::Margin {
-                left: 0,
-                right: 0,
-                top: space::S as i8,
-                bottom: 0,
-            })
-            .show(ui, |ui| {
-                ui.add_enabled_ui(enabled, |ui| self.histogram_ui(ui));
-                self.view.vectorscope.shown.then(|| {
-                    ui.add_space(space::S);
-                    ui.add_enabled_ui(enabled, |ui| self.vectorscope_ui(ui))
-                        .inner
+        // A Ui that senses clicks takes them beneath its contents, so the
+        // histogram's and the vectorscope's own menus still win over them.
+        let area = egui::UiBuilder::new().sense(egui::Sense::click());
+        let scoped = ui.scope_builder(area, |ui| {
+            egui::Frame::new()
+                .fill(palette.tone(Tone::WELL))
+                .corner_radius(design::radius::CARD)
+                // Its graph lines up with the sections' contents below.
+                .inner_margin(design::margin(design::inset::ADJUSTMENT_CONTENT, space::M))
+                .outer_margin(egui::Margin {
+                    left: 0,
+                    right: 0,
+                    top: space::S as i8,
+                    bottom: 0,
                 })
-            });
+                .show(ui, |ui| {
+                    if histogram {
+                        ui.add_enabled_ui(enabled, |ui| self.histogram_ui(ui));
+                    }
+                    self.view.vectorscope.shown.then(|| {
+                        if histogram {
+                            ui.add_space(space::S);
+                        }
+                        ui.add_enabled_ui(enabled, |ui| self.vectorscope_ui(ui))
+                            .inner
+                    })
+                })
+        });
+        crate::app::ui::widgets::context_menu(&scoped.response, |ui| {
+            crate::app::ui::widgets::menu_width(ui, 200.);
+            self.scope_menu_items(ui);
+        });
+        let card = scoped.inner;
         if let Some((side, widest)) = card.inner {
             // The card's outer margin is only above it, so its response ends at
             // the card's painted bottom edge.
             self.vectorscope_resize_grip(ui, card.response.rect, side, widest);
         }
+    }
+    /// What is left of the scope card while both scopes hide: an empty band
+    /// where its top was. Nothing is drawn, but a right-click there shows the
+    /// scopes again, as it hid them, and a pointer that rests there is told so:
+    /// Linux and Windows have no View menu to show them from.
+    fn hidden_scopes_band(&mut self, ui: &mut egui::Ui) {
+        let (_, response) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), space::S + design::size::ROW),
+            egui::Sense::click(),
+        );
+        let response = response.on_hover_text("Right-click to show the histogram or vectorscope");
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Hidden scopes")
+        });
+        crate::app::ui::widgets::context_menu(&response, |ui| {
+            crate::app::ui::widgets::menu_width(ui, 200.);
+            self.scope_menu_items(ui);
+        });
     }
     pub(in crate::app) fn develop_right_panel(&mut self, ui: &mut egui::Ui) {
         // Dark as the catalog's sidebar, around the lighter photo.

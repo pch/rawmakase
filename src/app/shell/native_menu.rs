@@ -23,6 +23,8 @@ pub(in crate::app) fn command_of(action: Action) -> Option<&'static str> {
         Action::Sidebar => "panels:left",
         Action::Inspector => "panels:right",
         Action::Filmstrip => "panels:filmstrip",
+        Action::Histogram => "histogram",
+        Action::Vectorscope => "vectorscope",
         Action::LightsOut => "lights_out",
         Action::Shortcuts => "shortcuts",
         _ => return None,
@@ -30,7 +32,7 @@ pub(in crate::app) fn command_of(action: Action) -> Option<&'static str> {
 }
 
 /// Every menu item whose key follows the key map.
-pub(in crate::app) const KEYED: [Action; 11] = [
+pub(in crate::app) const KEYED: [Action; 13] = [
     Action::Preferences,
     Action::ImportPhotos,
     Action::Export,
@@ -40,6 +42,8 @@ pub(in crate::app) const KEYED: [Action; 11] = [
     Action::Sidebar,
     Action::Inspector,
     Action::Filmstrip,
+    Action::Histogram,
+    Action::Vectorscope,
     Action::LightsOut,
     Action::Shortcuts,
 ];
@@ -159,6 +163,10 @@ impl Editor {
             | Action::Inspector
             | Action::Filmstrip
             | Action::LightsOut => workspace,
+            // Develop's scopes, there alone.
+            Action::Histogram | Action::Vectorscope => {
+                free && self.module == Module::Develop && !self.onboarding.visible
+            }
         };
         // An item with a key runs its command where AppKit sees the key,
         // before any guard of the command's bindings. An item whose key is
@@ -185,6 +193,8 @@ impl Editor {
             Action::Sidebar => self.panel_shown(WorkspacePanel::Left),
             Action::Inspector => self.panel_shown(WorkspacePanel::Right),
             Action::Filmstrip => self.panel_shown(WorkspacePanel::Filmstrip),
+            Action::Histogram => self.view.histogram_shown,
+            Action::Vectorscope => self.view.vectorscope.shown,
             Action::LightsOut => self.lights != crate::app::shell::lights::Lights::On,
             Action::Fullscreen => ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
             _ => false,
@@ -273,6 +283,8 @@ impl Editor {
                 };
                 self.request_panels(PanelChange::Toggle(panel));
             }
+            Action::Histogram => self.toggle_histogram(),
+            Action::Vectorscope => self.toggle_vectorscope(),
             Action::LightsOut => self.lights = self.lights.next(),
             Action::Fullscreen => crate::app::shell::workspace::toggle_fullscreen(ctx),
             Action::Shortcuts => self.view.shortcuts = true,
@@ -434,6 +446,29 @@ mod tests {
         );
         output.textures_delta.clear();
         assert!(!editor.view.shortcuts, "Cmd+/ closed the card");
+        Ok(())
+    }
+
+    /// View's Show Histogram and Show Vectorscope work in Develop alone, ticked
+    /// while their scope shows, and show or hide it.
+    #[test]
+    fn the_view_menu_shows_and_hides_develops_scopes() -> anyhow::Result<()> {
+        let (_dir, mut editor, _) = editor_with_catalog(&["one.ARW"])?;
+        let ctx = editor.context.clone();
+        editor.onboarding.visible = false;
+        editor.module = Module::Library;
+        assert!(
+            !editor.menu_state(Action::Histogram, &ctx).0,
+            "not in the Library"
+        );
+        editor.module = Module::Develop;
+        assert_eq!(editor.menu_state(Action::Histogram, &ctx), (true, true));
+        assert_eq!(editor.menu_state(Action::Vectorscope, &ctx), (true, false));
+        editor.menu_action(Action::Histogram, &ctx);
+        editor.menu_action(Action::Vectorscope, &ctx);
+        assert!(!editor.view.histogram_shown && editor.view.vectorscope.shown);
+        assert_eq!(editor.menu_state(Action::Histogram, &ctx), (true, false));
+        assert_eq!(editor.menu_state(Action::Vectorscope, &ctx), (true, true));
         Ok(())
     }
 

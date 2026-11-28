@@ -526,6 +526,8 @@ pub(in crate::app) struct ViewState {
     pub(in crate::app) viewport: Vec2,
     /// Before alone or beside the edit.
     pub(in crate::app) compare: crate::app::develop::before_after::Compare,
+    /// Whether Develop shows the histogram above its panels.
+    pub(in crate::app) histogram_shown: bool,
     /// The histogram's clipping warnings.
     pub(in crate::app) clipping: crate::app::develop::clipping::ClippingView,
     /// The vectorscope under the histogram: whether it shows, and how.
@@ -638,6 +640,7 @@ impl Default for ViewState {
             minimap: Default::default(),
             viewport: Vec2::ZERO,
             compare: Default::default(),
+            histogram_shown: true,
             clipping: Default::default(),
             vectorscope: Default::default(),
             sample_points: Default::default(),

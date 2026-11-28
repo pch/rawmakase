@@ -692,6 +692,22 @@ fn hdr_editor(ctx: &egui::Context) -> crate::app::Editor {
     e
 }
 
+/// The readout falls back on the HDR histogram's master, so an HDR edit's master is
+/// still measured while the histogram is hidden and the scope card draws nothing.
+#[test]
+fn a_hidden_histogram_still_measures_the_hdr_master_for_the_readout() {
+    let ctx = egui::Context::default();
+    let mut e = hdr_editor(&ctx);
+    e.view.histogram_shown = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while e.hdr_histogram_master().is_none() {
+        assert!(std::time::Instant::now() < deadline, "never measured");
+        let mut output = ctx.run_ui(Default::default(), |ui| e.scope_cards(ui, true));
+        output.textures_delta.clear();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// The GPU's HDR master, presented with the picture the viewport draws, shows while
 /// the master is due at the headroom it was presented for, and the Basic panel says
 /// so; at another headroom the CPU's renders, and the GPU's texture is kept from

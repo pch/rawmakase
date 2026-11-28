@@ -274,7 +274,8 @@ the next one renders, the last histogram of the same photo stays (another photo'
 never shows), as the SDR histogram stays until its next render. Where the master is
 refused (HDR off, an unmeasured adjustment) or hasn't rendered yet for
 this photo, or failed, the SDR histogram shows, marked SDR, with the reason in its
-tooltip.
+tooltip. The master is measured while the histogram is hidden too, as the readout
+falls back on it where no HDR preview shows.
 
 The display's current headroom is applied only where the histogram is drawn, so a
 change shows at once and renders nothing: what lies beyond it (all light above
