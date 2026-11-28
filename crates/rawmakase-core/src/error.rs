@@ -104,6 +104,7 @@ fn kind_of(cause: &(dyn std::error::Error + 'static)) -> Option<ErrorKind> {
     if let Some(e) = cause.downcast_ref::<Error>() {
         Some(e.kind)
     } else if cause.is::<rawmakase_decode::raster::Unsupported>()
+        || cause.is::<rawmakase_decode::raster::Refused>()
         || cause.is::<rawmakase_decode::raw::Unsupported>()
         || cause.is::<rawmakase_decode::ai::denoise::Unsupported>()
     {

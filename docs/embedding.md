@@ -306,3 +306,7 @@ the surface is promised (the plan's stage 6).
   edit names) or a `Raster` (a mask's or an AI Remove spot's pixels).
   Nothing the library does can miss a preset or a model yet; `Missing` is
   `#[non_exhaustive]` for when they can.
+- **Files the readers refuse are unsupported**: an AVIF that isn't AV1 or
+  needs a crop applied, a HEIF image that isn't HEVC or needs a property
+  RAWmakase doesn't apply, and a Super CCD photo too large to develop are
+  `Unsupported`, where they were `Other`.

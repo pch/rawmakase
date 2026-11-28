@@ -883,6 +883,18 @@ impl std::fmt::Display for Unsupported {
 }
 impl std::error::Error for Unsupported {}
 
+/// A file of a kind the readers know but don't read, saying which in its own
+/// words: an AVIF that isn't AV1, a HEIF image that needs a property they
+/// don't apply.
+#[derive(Debug)]
+pub struct Refused(pub String);
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Refused {}
+
 /// How pixels of type `color` in `profile` are read: RGB, or grey for a colorless
 /// image. `None` for a grey profile on a color image, which does not describe
 /// its pixels, so they are taken as sRGB, as [`decode`] does. Any other color

@@ -34,7 +34,11 @@ impl Unsupported {
     }
     /// Sensor data the decoders gave, which no development of RAWmakase's takes.
     fn sensor_data() -> anyhow::Error {
-        anyhow::Error::new(Self(Why::Develop("Sensor data RAWmakase cannot develop")))
+        Self::develop("Sensor data RAWmakase cannot develop")
+    }
+    /// A photo the development refuses, saying why.
+    fn develop(why: &'static str) -> anyhow::Error {
+        anyhow::Error::new(Self(Why::Develop(why)))
     }
 }
 impl std::fmt::Display for Unsupported {

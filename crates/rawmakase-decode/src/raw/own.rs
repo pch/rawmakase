@@ -379,7 +379,7 @@ fn turned(
     );
     let mut out = Vec::new();
     out.try_reserve_exact(tw * th)
-        .map_err(|_| anyhow::anyhow!("Super CCD image too large to develop"))?;
+        .map_err(|_| super::Unsupported::develop("Super CCD image too large to develop"))?;
     out.resize(tw * th, 0f32);
     // The color at each of the turned mosaic's 2 × 2 period's positions.
     let mut period = [None; 4];

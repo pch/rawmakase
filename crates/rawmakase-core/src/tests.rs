@@ -85,6 +85,17 @@ fn a_file_that_is_not_there_is_missing_and_one_not_a_photo_unsupported() {
     assert_eq!(e.kind(), ErrorKind::Unsupported, "{e:#}");
 }
 
+/// A file of a kind the readers know but don't read, an AVIF that needs a
+/// crop applied here, is unsupported: an app says so and moves on.
+#[test]
+fn a_file_its_readers_refuse_is_unsupported() {
+    let cropped =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/formats/cropped.avif");
+    let e = context().open(&cropped, Cancel::NEVER).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e:#}");
+    assert!(format!("{e:#}").contains("clap"), "{e:#}");
+}
+
 /// A decode reads the file again, and refuses one that is no longer the file
 /// opened, so a replaced photo is never shown as the one opened.
 #[test]
