@@ -39,6 +39,10 @@ pub(in crate::app) fn zoom_button_id() -> egui::Id {
 pub(in crate::app) fn sample_button_id() -> egui::Id {
     egui::Id::new("vectorscope sample points")
 }
+/// The id of the scope's mark for the sample point in `slot`, for tests.
+pub(in crate::app) fn sample_marker_id(slot: usize) -> egui::Id {
+    egui::Id::new(("vectorscope sample point", slot))
+}
 pub(in crate::app) fn mask_label_id() -> egui::Id {
     egui::Id::new("vectorscope-mask")
 }
@@ -363,16 +367,16 @@ fn color(rgb: [f32; 3], alpha: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, (alpha * 255. + 0.5) as u8)
 }
 /// A sample point's mark on the scope: a crosshair, white on a dark edge so it
-/// reads on any trace, with its `number` above and right of it.
-fn point_marker(painter: &egui::Painter, at: Pos2, number: usize) {
+/// reads on any trace, with its `number` above and right of it; larger while
+/// it is `lit`, hovered here or on the photo.
+fn point_marker(painter: &egui::Painter, at: Pos2, number: usize, lit: bool) {
     let dark = Color32::from_black_alpha(150);
-    let light = Color32::from_white_alpha(240);
-    for (width, ink) in [(3., dark), (1.2, light)] {
+    let light = Color32::from_white_alpha(if lit { 255 } else { 240 });
+    let arm = if lit { POINT_ARM + 2. } else { POINT_ARM };
+    let width = if lit { 1.6 } else { 1.2 };
+    for (width, ink) in [(width + 1.8, dark), (width, light)] {
         for axis in [Vec2::X, Vec2::Y] {
-            painter.line_segment(
-                [at - axis * POINT_ARM, at + axis * POINT_ARM],
-                Stroke::new(width, ink),
-            );
+            painter.line_segment([at - axis * arm, at + axis * arm], Stroke::new(width, ink));
         }
     }
     let corner = at + Vec2::new(POINT_ARM - 1., -(POINT_ARM - 1.));
@@ -381,6 +385,58 @@ fn point_marker(painter: &egui::Painter, at: Pos2, number: usize) {
 /// How far a sample point's crosshair reaches either side of its color, in
 /// points.
 const POINT_ARM: f32 = 4.;
+
+/// A sample point's trail, `strength` strong (1 while a gesture is held, less
+/// as it fades): a faint dot where its color was before the gesture and a
+/// line from there to the crosshair at `to`. Nothing when it hasn't moved.
+fn trail_line(painter: &egui::Painter, from: Pos2, to: Pos2, strength: f32) {
+    if from.distance(to) < 2. {
+        return;
+    }
+    let dark = Color32::from_black_alpha((90. * strength) as u8);
+    let light = Color32::from_white_alpha((150. * strength) as u8);
+    // The line stops short of the crosshair, which marks its end.
+    let end = to + (from - to).normalized() * (POINT_ARM * 0.6).min(from.distance(to));
+    for (width, ink) in [(2.5, dark), (1., light)] {
+        painter.line_segment([from, end], Stroke::new(width, ink));
+    }
+    // A dot, not a ring, which marks the pixel under the pointer.
+    painter.circle_filled(from, 2.5, dark);
+    painter.circle_filled(from, 1.75, light);
+}
+
+/// What a sample point's hover says: its number, its Melissa RGB, as the
+/// readout under the histogram reads the pointer's, and its hue angle on the
+/// scope, with how far it lies from the skin tone line when near it.
+fn point_values(number: usize, rgb: [f32; 3]) -> String {
+    use crate::app::develop::readout::{melissa_percent, text};
+    let [cb, cr] = chroma(rgb);
+    let hue = if cb.hypot(cr) < NEUTRAL_CHROMA {
+        "Neutral".to_owned()
+    } else {
+        let angle = cr.atan2(cb).to_degrees().rem_euclid(360.);
+        // From the skin tone line, -180° to 180°: more is toward yellow.
+        let off = (angle - SKIN_TONE_DEGREES + 180.).rem_euclid(360.) - 180.;
+        if off.abs() < 0.5 {
+            format!("Hue angle {angle:.0}°, on the skin tone line")
+        } else if off.abs() <= 45. {
+            let way = if off > 0. { "yellow" } else { "red" };
+            format!(
+                "Hue angle {angle:.0}°, {:.0}° from the skin tone line toward {way}",
+                off.abs()
+            )
+        } else {
+            format!("Hue angle {angle:.0}°")
+        }
+    };
+    format!(
+        "Sample point {number}\n{}\n{hue}",
+        text(melissa_percent(rgb))
+    )
+}
+/// The chroma below which a sample point is called neutral rather than given
+/// a hue: about a hundredth of the way from the centre to a primary.
+const NEUTRAL_CHROMA: f32 = 0.005;
 
 /// The side of the scope's buttons, in points, as the panels' tool buttons.
 const BUTTON: f32 = 22.;
@@ -445,17 +501,9 @@ impl Editor {
         let (row, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), side), Sense::hover());
         let plot = Rect::from_center_size(row.center(), Vec2::splat(side));
-        let response = ui
-            .interact(plot, ui.id().with("vectorscope"), Sense::click())
-            .on_hover_text(
-                "Vectorscope of the whole photo, or of what the selected mask selects: \
-                 hue around the circle, saturation out from the centre, in Rec. 709. \
-                 Ticks of color on the rim key each direction; the rim lights where \
-                 colors clip; the line marks skin tones, a ring the pixel under the \
-                 pointer, and numbered crosshairs the sample points. In Reference View, the reference photo's colors show in \
-                 orange: in color, blended with this photo's azure, white where both \
-                 match; as an outline, lines around them.",
-            );
+        // Its hover text is given once the sample points are drawn, which give
+        // their own over them.
+        let response = ui.interact(plot, ui.id().with("vectorscope"), Sense::click());
         let view = self.view.vectorscope;
         let painter = ui.painter_at(plot);
         painter.rect_filled(plot, radius::SMALL, palette.tone(Tone::WELL));
@@ -597,10 +645,62 @@ impl Editor {
             );
         }
         // Each sample point where its color lands: a numbered crosshair, unlike
-        // the pointer's ring, so the two never read as one.
-        for (slot, rgb) in self.sample_point_colors() {
-            point_marker(&painter, point(chroma(rgb)), slot + 1);
+        // the pointer's ring, so the two never read as one. While a gesture is
+        // held, and a moment after, a trail leads from where it was before.
+        let colors = self.sample_point_colors();
+        let held = self.document.edit.history().in_gesture();
+        let now = ui.input(|i| i.time);
+        let trails = self.view.sample_points.trail(&colors, held, now);
+        if trails.iter().any(|t| t.strength < 1.) {
+            ui.ctx().request_repaint();
         }
+        for trail in &trails {
+            let Some(&(_, rgb)) = colors.iter().find(|(slot, _)| *slot == trail.slot) else {
+                continue;
+            };
+            trail_line(
+                &painter,
+                point(chroma(trail.from)),
+                point(chroma(rgb)),
+                trail.strength,
+            );
+        }
+        let mut hovered = None;
+        for &(slot, rgb) in &colors {
+            let at = point(chroma(rgb));
+            point_marker(&painter, at, slot + 1, self.view.sample_points.lit(slot));
+            let reach = Rect::from_center_size(at, Vec2::splat(2. * POINT_ARM + space::XS));
+            let marker = ui.interact(
+                reach.intersect(plot),
+                sample_marker_id(slot),
+                Sense::hover(),
+            );
+            marker.widget_info(|| {
+                let name = format!("Sample point {}", slot + 1);
+                egui::WidgetInfo::labeled(egui::WidgetType::Other, ui.is_enabled(), name)
+            });
+            if marker.hovered() {
+                hovered = Some(slot);
+                marker.on_hover_text(point_values(slot + 1, rgb));
+            }
+        }
+        if hovered != self.view.sample_points.scope_hover {
+            self.view.sample_points.scope_hover = hovered;
+        }
+        let response = if hovered.is_none() {
+            response.on_hover_text(
+                "Vectorscope of the whole photo, or of what the selected mask selects: \
+                 hue around the circle, saturation out from the centre, in Rec. 709. \
+                 Ticks of color on the rim key each direction; the rim lights where \
+                 colors clip; the line marks skin tones, a ring the pixel under the \
+                 pointer, and numbered crosshairs the sample points. In Reference View, \
+                 the reference photo's colors show in orange: in color, blended with \
+                 this photo's azure, white where both match; as an outline, lines \
+                 around them.",
+            )
+        } else {
+            response
+        };
         // Drawn after the scope's own area, so its clicks stay the buttons'.
         self.vectorscope_buttons(ui, row);
         if let Some((mask, ..)) = isolated {
@@ -1034,6 +1134,86 @@ mod tests {
         assert!(!e.view.sample_points.is_empty());
     }
 
+    /// Hovering a sample point's crosshair lights it, here and on the photo,
+    /// until the pointer leaves it.
+    #[test]
+    fn hovering_a_sample_point_lights_it() {
+        let ctx = egui::Context::default();
+        let (mut e, _) =
+            crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+        e.view.vectorscope.shown = true;
+        e.view.sample_points.add([0.5, 0.5]);
+        let recipe = e.document.edit.recipe().clone();
+        let frame = crate::rendered::Rendered {
+            width: 40,
+            height: 30,
+            pixels: vec![[0.6, 0.4, 0.3]; 1200],
+        };
+        e.show_rendered(&frame, recipe);
+        card_frame(&ctx, &mut e, vec![]);
+        card_frame(&ctx, &mut e, vec![]);
+        let at = ctx
+            .read_response(sample_marker_id(0))
+            .expect("drawn")
+            .rect
+            .center();
+        card_frame(&ctx, &mut e, vec![egui::Event::PointerMoved(at)]);
+        card_frame(&ctx, &mut e, vec![]);
+        assert_eq!(e.view.sample_points.scope_hover, Some(0));
+        assert!(e.view.sample_points.lit(0));
+        card_frame(
+            &ctx,
+            &mut e,
+            vec![egui::Event::PointerMoved(Pos2::new(5., 790.))],
+        );
+        card_frame(&ctx, &mut e, vec![]);
+        assert!(!e.view.sample_points.lit(0));
+    }
+
+    /// A sample point's hover gives its Melissa RGB and its hue angle, with how
+    /// far it lies from the skin tone line near it; a neutral has no hue.
+    #[test]
+    fn a_sample_points_values_place_it_against_the_skin_tone_line() {
+        let skin = point_values(1, [0.8, 0.6, 0.5]);
+        let lines: Vec<&str> = skin.lines().collect();
+        assert_eq!(lines[0], "Sample point 1");
+        assert!(
+            lines[1].starts_with("R ") && lines[1].ends_with('%'),
+            "{skin}"
+        );
+        assert!(
+            lines[2].contains("from the skin tone line toward"),
+            "{skin}"
+        );
+        // Toward yellow: the angle is past the line's.
+        let yellower = point_values(2, [0.8, 0.7, 0.4]);
+        assert!(yellower.ends_with("toward yellow"), "{yellower}");
+        let redder = point_values(2, [0.8, 0.45, 0.45]);
+        assert!(redder.ends_with("toward red"), "{redder}");
+        assert!(
+            point_values(3, [0.2, 0.3, 0.8])
+                .lines()
+                .nth(2)
+                .unwrap()
+                .ends_with('°')
+        );
+        assert!(point_values(4, [0.5; 3]).ends_with("Neutral"));
+    }
+
+    /// The keyless command opens the sample point tool, showing the scope
+    /// first if it is hidden; again, it puts the tool away and leaves the scope.
+    #[test]
+    fn the_sample_point_command_shows_the_scope_and_opens_the_tool() {
+        let ctx = egui::Context::default();
+        let (mut e, _) =
+            crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+        assert!(!e.view.vectorscope.shown);
+        e.place_sample_points_command();
+        assert!(e.view.vectorscope.shown && e.view.is(Tool::SamplePoints));
+        e.place_sample_points_command();
+        assert!(e.view.vectorscope.shown && !e.view.is(Tool::SamplePoints));
+    }
+
     /// Dragging the card's bottom edge resizes the scope by the drag, no
     /// smaller than [`MIN_SIDE`] and no wider than the panel; a double-click
     /// puts it back, and the size is kept in the session only once changed.
@@ -1272,6 +1452,8 @@ mod tests {
             ("vectorscope-no-photo", 300., shown, false),
             ("vectorscope-sample-points", 330., shown, true),
             ("vectorscope-sample-tool", 330., shown, true),
+            ("vectorscope-sample-trail", 330., shown, true),
+            ("vectorscope-sample-lit", 330., shown, true),
             (
                 "vectorscope-sample-points-zoomed",
                 330.,
@@ -1369,6 +1551,41 @@ mod tests {
                     if name == "vectorscope-sample-tool" {
                         e.toggle_sample_points();
                     }
+                    if name == "vectorscope-sample-lit" {
+                        // As the photo's tool finds it under the pointer.
+                        e.view.sample_points.photo_hover = Some(0);
+                    }
+                    if name == "vectorscope-sample-trail" {
+                        // Mid-drag from a cooler, more saturated edit: each point's
+                        // color then is where its trail starts.
+                        let cooler = crate::model::recipe::Recipe {
+                            temperature: 4300.,
+                            saturation: 0.6,
+                            ..e.effective_recipe()
+                        };
+                        let cooler = cooler.checked().unwrap();
+                        let then = crate::develop::render(
+                            &image,
+                            &cooler,
+                            512,
+                            rawmakase_cancel::Cancel::NEVER,
+                        )
+                        .unwrap();
+                        let then = crate::develop::quality::reduced(
+                            &then,
+                            crate::app::develop::vectorscope::EDGE,
+                        );
+                        let before: Vec<_> = e
+                            .view
+                            .sample_points
+                            .iter()
+                            .map(|(slot, at)| {
+                                let rgb = crate::app::develop::sample_points::color_at(&then, at);
+                                (slot, rgb.unwrap())
+                            })
+                            .collect();
+                        e.view.sample_points.trail_from(&before);
+                    }
                     if name == "vectorscope-pointer" {
                         // The pointer on the skin, a fifth of the way across.
                         let (x, y) = (out.width / 5, out.height / 2);
@@ -1387,6 +1604,9 @@ mod tests {
                             ui,
                             crate::app::ui::widgets::SectionGroup::DevelopRight,
                         );
+                        if name == "vectorscope-sample-trail" {
+                            hold_a_slider(e);
+                        }
                         let frame = e.begin_edit_frame();
                         e.scope_cards(ui, photo);
                         e.finish_edit_frame(frame, ctx);
@@ -1394,6 +1614,16 @@ mod tests {
                 },
             );
         }
+    }
+
+    /// Holds a gesture on Temperature, as a slider dragged and held does, for
+    /// the frame drawn next: a shot's frames hold no pointer, so each ends it.
+    fn hold_a_slider(e: &mut Editor) {
+        let frame = e.document.edit.begin();
+        e.document.edit.recipe_mut().temperature += 1.;
+        e.document
+            .edit
+            .finish(frame, crate::edit_session::Gesture::Held);
     }
 
     /// Gives `e` a mask over the scene's skin, on its left, and selects it in

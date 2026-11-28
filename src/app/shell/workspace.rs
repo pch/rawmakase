@@ -1823,6 +1823,9 @@ impl Editor {
             if self.keys(ctx).take(&b::VECTORSCOPE).is_some() {
                 self.toggle_vectorscope();
             }
+            if self.keys(ctx).take(&b::VECTORSCOPE_SAMPLE_POINTS).is_some() {
+                self.place_sample_points_command();
+            }
             if self.keys(ctx).take(&b::CAMERA_THUMBNAIL).is_some() {
                 self.toggle_camera_thumbnail();
             } else if self.keys(ctx).take(&b::BEFORE_ONLY).is_some() {
