@@ -1224,7 +1224,7 @@ so the design is proved on one path before it is spread.
    folder. Main's lookup came with its environment reads, which
    `scripts/deps-ambient.txt` counts until this step removes them.
 
-   Built on Linux (Vulkan); Metal is built and measured on a Mac after it.
+   Built on Linux (Vulkan); Metal was measured on a Mac after it, below.
    The engine has `metal`, `vulkan` and `dx12`, none on by default, and the
    app turns on all three, as eframe already compiled them. How the engine
    opens a device is a value, `develop::gpu::Options` (backends, flags,
@@ -1304,14 +1304,53 @@ so the design is proved on one path before it is spread.
    measured. The rest from a slider to the page (about 7 ms) is IPC to
    the page and a canvas draw.
 
-   What Metal still needs: the engine's GPU tests with `--features metal`
-   (only an M1 Pro is recorded as validated), the library's GPU tests with
-   `gpu-metal`, and measure 5 on Metal. The library's DirectX 12 code
-   compiles in CI's Linux job, and the desktop's in its Windows job; DXC from
-   `dxc_dir` and the library on DirectX 12 run nowhere yet.
-   Three of the engine's GPU tests fail on the Radeon here before and after
-   this step: two exceed their tolerances (an HDR master by 0.0028, a
-   16-bit export by 39 levels against 32) and one needs a private profile.
+   The library's DirectX 12 code compiles in CI's Linux job, and the
+   desktop's in its Windows job; DXC from `dxc_dir` and the library on
+   DirectX 12 run nowhere yet. Three of the engine's GPU tests fail on the
+   Radeon here before and after this step: two exceed their tolerances (an
+   HDR master by 0.0028, a 16-bit export by 39 levels against 32) and one
+   needs a private profile.
+
+   On Metal, on a Mac (2026-11-28; a 16-inch MacBook Pro, MacBookPro18,1,
+   M1 Pro with 32 GB; a browser and the desktop open, the load average
+   falling from 20 after the builds to about 10 during the runs). The
+   engine's GPU tests with `metal` pass, the Radeon's two tolerance
+   failures among them, all but the one that needs a private lens profile:
+   it stops at once without `RAWMAKASE_LCP`, as the same test on `main`
+   does. The library's tests with `gpu-metal` pass on macOS, the eight of
+   its `gpu` module among them, and, run in an iPad simulator, on the simulator's
+   Metal too once the engine asked for no more than the adapter has: the
+   simulator allows 15 inter-stage shader variables to wgpu's default 16,
+   and refused the device, which failed the five tests that need a GPU
+   (`required_limits` now lowers wgpu's defaults to the adapter's). The
+   library builds with `gpu-metal` for both iOS targets, and CI checks
+   both.
+
+   Measure 5 on Metal, medians of 35 to 40 Exposure changes, the Rust bench
+   with 30 ms between them:
+
+   | Photo, frame | Device | Rust render | Inside Electron's main process | Slider to pixels in the page |
+   | --- | --- | --- | --- | --- |
+   | Chart, 970 × 742 | CPU | 42.3 ms | 45.2 ms | 47.4 ms |
+   | Chart, 970 × 742 | GPU | 8.5 ms (4.4 back to back) | 3.7 ms | 6.0 ms |
+   | 20 MP Sony ARW, 1824 × 1026 | CPU | 142 ms (240 with the draft first) | 150 ms | 253 ms, drafts shown |
+   | 20 MP Sony ARW, 1824 × 1026 | GPU | 15.7 ms | 9.8 ms | 14.7 ms |
+
+   The ARW is another than the Linux machine's, and 16:9, so Chromium at a
+   scale factor of 2 shows it 1824 px wide. A frame presented on the GPU,
+   the desktop's (`examples/slider_benchmark`, back to back), took 4.9 ms
+   on the chart (6.9 for Exposure), beside 4.4 ms for the same frame as
+   pixels read back as 8-bit, back to back in the Electron example's bench:
+   two benches, so the readback's own cost isn't isolated, but nothing says
+   it is large on an M1 Pro. On the GPU the plain Rust process is the
+   slower one, most likely the GPU's clock rather than the library: the
+   chart's frame takes 4.4 ms back to back, 5.7 with 5 ms between edits,
+   8.5 with 30 and 9.9 with 100, as an idle GPU would slow down between
+   them, where Electron's compositor keeps it busy; the clock itself was
+   not read. On the CPU the render takes about 6% longer
+   inside Electron's main process (45.2 to 42.3 ms, 150 to 142), not the
+   15–20% of the Linux machine, which fits that gap being glibc's pages,
+   though that was not measured here either.
 8. `examples/swift`, and CI on the macOS runner: the library checked for
    the device target, `aarch64-apple-ios`, with the features it has then,
    each feature added later joining the check; and built for the
@@ -1336,7 +1375,9 @@ so the design is proved on one path before it is spread.
    default features for both iOS targets; a job of its own, "Swift example
    on iOS", builds the Rust side for macOS and the simulator, and runs the
    Swift tests on macOS and in the simulator; the "Reference apps" job
-   formats, lints and tests the Rust side. Measures: one RAWmakase crate,
+   formats, lints and tests the Rust side; with step 7 the macOS job also
+   checks the library for both iOS targets with `gpu-metal`. Measures: one
+   RAWmakase crate,
    checked from its lock file; no environment variable set and no
    `unsafe` written, in Rust (`deny`, as UniFFI's expansion allows it) or
    in Swift; 449 lines of Rust glue (the Electron example's, for the same
