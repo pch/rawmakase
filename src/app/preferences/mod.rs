@@ -947,7 +947,7 @@ impl Editor {
             match answer {
                 Some(true) => {
                     self.preferences.delete_faces = false;
-                    match library.delete_face_data() {
+                    match self.delete_face_data() {
                         Ok(()) => self
                             .messages
                             .done("Face data deleted; finding people is off"),

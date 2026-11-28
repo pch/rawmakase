@@ -220,6 +220,12 @@ impl UndoLog {
         self.undo.clear();
         self.redo.clear();
     }
+    /// Lets go of every change to faces and people, once all face data is deleted:
+    /// none of them can be undone or done again.
+    pub(in crate::app) fn forget_people(&mut self) {
+        self.undo.retain(|c| !matches!(c, Command::People(_)));
+        self.redo.retain(|c| !matches!(c, Command::People(_)));
+    }
     pub(in crate::app) fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -248,6 +254,16 @@ enum Direction {
 }
 
 impl Editor {
+    /// Deletes all face data of the catalog (not undone), and every step of
+    /// people's from the undo log with it.
+    pub(in crate::app) fn delete_face_data(&mut self) -> Result<()> {
+        self.sync_undo();
+        if let Some(library) = &mut self.library {
+            library.delete_face_data()?;
+        }
+        self.undo_log.forget_people();
+        Ok(())
+    }
     /// Moves the changes Library and Develop made into the log, in the order
     /// they were made.
     pub(in crate::app) fn sync_undo(&mut self) {

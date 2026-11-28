@@ -480,3 +480,26 @@ fn shots_of_the_people_view() -> Result<()> {
     });
     Ok(())
 }
+
+/// Delete All Face Data can't be undone, nor can the namings before it: the undo log
+/// lets go of them.
+#[test]
+fn deleting_face_data_leaves_nothing_of_people_to_undo() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(4, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let faces: Vec<FaceId> = library.people_data().faces.iter().map(|f| f.id).collect();
+    library.change_people(PeopleEdit::Name(faces, "Ann".into()), "Name Ann");
+    e.sync_undo();
+    assert!(e.can_undo());
+    e.delete_face_data()?;
+    assert!(
+        !e.can_undo(),
+        "a naming before the deletion is still in the log"
+    );
+    e.undo();
+    assert_eq!(keywords(&e, ids[0]), ["Ann < People"]);
+    Ok(())
+}
