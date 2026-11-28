@@ -761,7 +761,7 @@ impl Editor {
         match batch::plan(
             &pending.batch,
             &pending.settings,
-            &Self::user_folders(),
+            &Self::user_folders(pending.settings.destination),
             answer,
         ) {
             Ok(plan) => {
@@ -876,7 +876,7 @@ impl Editor {
         match batch::plan(
             &batch,
             &settings,
-            &Self::user_folders(),
+            &Self::user_folders(settings.destination),
             Some(Existing::Unique),
         ) {
             Ok(plan) => {

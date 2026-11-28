@@ -207,11 +207,19 @@ pub(crate) struct Editor {
     test_models: Option<tempfile::TempDir>,
 }
 impl Editor {
-    /// The user's Desktop and Pictures folders, which exports can go to, as
-    /// they are now: asked at each use, so a folder moved while the app runs
-    /// (a OneDrive backup, an edited user-dirs.dirs) is followed.
-    pub(in crate::app) fn user_folders() -> crate::export_settings::UserFolders {
-        crate::environment::user_folders()
+    /// The user's Desktop and Pictures folders as they are now, for an export
+    /// to `destination`: asked at each use, so a folder moved while the app
+    /// runs (a OneDrive backup, an edited user-dirs.dirs) is followed, and
+    /// only for those two destinations, so the Export dialog's every frame
+    /// asks the system nothing otherwise.
+    pub(crate) fn user_folders(
+        destination: crate::export_settings::Destination,
+    ) -> crate::export_settings::UserFolders {
+        use crate::export_settings::Destination::{Desktop, Pictures};
+        match destination {
+            Desktop | Pictures => crate::environment::user_folders(),
+            _ => Default::default(),
+        }
     }
     /// The decode cache Develop, neighbour prefetch and Reference View share:
     /// the context's.

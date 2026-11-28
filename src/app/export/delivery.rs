@@ -81,7 +81,7 @@ impl Editor {
             destination: String::new(),
             folder: settings.export_folder(
                 batch.iter().map(|p| p.source.as_path()),
-                &Self::user_folders(),
+                &Self::user_folders(settings.destination),
             ),
             count: u32::try_from(batch.len()).unwrap_or(u32::MAX),
             options: serde_json::Map::new(),
