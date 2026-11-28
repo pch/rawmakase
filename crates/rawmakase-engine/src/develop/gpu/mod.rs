@@ -534,14 +534,17 @@ pub fn upload_rgba(
     Ok(texture)
 }
 /// Device limits previews need: storage buffers for a whole photo kept on the device
-/// (735 MB for 61 megapixels), up to 2 GB where the adapter allows.
+/// (735 MB for 61 megapixels), up to 2 GB where the adapter allows. The rest are
+/// wgpu's defaults, lowered to what the adapter has where it has less: the iOS
+/// simulator's Metal allows 15 inter-stage shader variables, not 16, and a device
+/// asked for with 16 is refused, where the engine's compute passes use none.
 pub fn required_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
     let limits = adapter.limits();
     wgpu::Limits {
         max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size.min(2 << 30),
         max_buffer_size: limits.max_buffer_size.min(2 << 30),
         max_texture_dimension_2d: limits.max_texture_dimension_2d,
-        ..wgpu::Limits::default()
+        ..wgpu::Limits::default().or_worse_values_from(&limits)
     }
 }
 impl Processor {
