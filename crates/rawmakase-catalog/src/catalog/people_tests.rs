@@ -744,7 +744,11 @@ fn face_regions_read_from_files_name_the_faces_found_there() -> Result<()> {
     assert_eq!(keywords_of(&cat, ids[1])?, ["Pierre"]);
     // The regions themselves are no faces of the models', nor grouped, nor counted.
     assert_eq!(faces.len(), 2);
-    let marie = cat.people()?.into_iter().find(|p| p.name == "Marie").context("Marie")?;
+    let marie = cat
+        .people()?
+        .into_iter()
+        .find(|p| p.name == "Marie")
+        .context("Marie")?;
     assert_eq!((marie.faces, marie.photos), (1, 1));
     // A file whose regions were all removed clears the photo's.
     sidecar("a", "", "")?;
@@ -752,7 +756,10 @@ fn face_regions_read_from_files_name_the_faces_found_there() -> Result<()> {
     let regions = |photo: PhotoId| {
         count(
             &cat,
-            &format!("SELECT count(*) FROM faces WHERE model='mwg-rs' AND photo={}", photo.0),
+            &format!(
+                "SELECT count(*) FROM faces WHERE model='mwg-rs' AND photo={}",
+                photo.0
+            ),
         )
     };
     assert_eq!((regions(ids[0])?, regions(ids[1])?), (0, 1));
