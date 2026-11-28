@@ -27,6 +27,8 @@ pub struct Read {
     /// Its headline and where it was taken, as IPTC names them; RAWmakase
     /// keeps none of them, but names files by them.
     pub place: Place,
+    /// Its face regions (`mwg-rs:Regions`), in the frame of the image as stored.
+    pub faces: Option<Vec<super::regions::Region>>,
 }
 
 /// A photo's IPTC headline and place names; each `None` when the packet
@@ -67,6 +69,7 @@ impl Read {
             capture: self.capture.or(fallback.capture),
             location: self.location.or(fallback.location),
             place: self.place.or(fallback.place),
+            faces: self.faces.or(fallback.faces),
         }
     }
 }
@@ -234,6 +237,7 @@ pub fn read(text: &str) -> Result<Read> {
             country: p.text(PHOTOSHOP, "Country"),
             sublocation: p.text(IPTC_CORE, "Location"),
         },
+        faces: super::regions::read(&p.descriptions),
     })
 }
 

@@ -462,6 +462,14 @@ pub fn read(path: &Path) -> Option<CameraExif> {
     directories(path, |tag| MAIN.contains(&tag))
 }
 
+/// The EXIF orientation (1 to 8) of the file at `path`, from its main directory, as
+/// [`read`] finds it; `None` when it has none that can be read.
+pub fn orientation(path: &Path) -> Option<u8> {
+    let exif = directories(path, |t| t == tag::ORIENTATION)?;
+    let value = exif.get(tag::ORIENTATION)?.number()?;
+    (1.0..=8.0).contains(&value).then_some(value as u8)
+}
+
 /// [`read`] of the TIFFs a RAW container keeps its camera's EXIF in, each
 /// on its own, as RAWmakase's RAW decoders find them: `main`'s first
 /// directory is IFD0 (a CR3's `CMT1`, an MRW's or X3F's whole TIFF), whose
@@ -1377,6 +1385,21 @@ mod tiffs_tests {
         let mut v = text.as_bytes().to_vec();
         v.push(0);
         (tag, ASCII, v.len() as u32, v)
+    }
+
+    /// A file's orientation, in either byte order; none where it has none.
+    #[test]
+    fn the_orientation_is_read_from_the_main_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        for (order, six) in [(b"MM", 6u16.to_be_bytes()), (b"II", 6u16.to_le_bytes())] {
+            let path = dir.path().join("o.tif");
+            let fields = [ascii(MAKE, "SONY"), (ORIENTATION, SHORT, 1, six.to_vec())];
+            std::fs::write(&path, tiff(order, &fields)).unwrap();
+            assert_eq!(orientation(&path), Some(6));
+        }
+        let path = dir.path().join("none.tif");
+        std::fs::write(&path, tiff(b"II", &[ascii(MAKE, "SONY")])).unwrap();
+        assert_eq!(orientation(&path), None);
     }
 
     /// The software that wrote a file is left out of what exports keep,

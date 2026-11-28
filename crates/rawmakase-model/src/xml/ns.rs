@@ -16,6 +16,12 @@ pub const EXIF: &str = "http://ns.adobe.com/exif/1.0/";
 pub const AUX: &str = "http://ns.adobe.com/exif/1.0/aux/";
 pub const LR: &str = "http://ns.adobe.com/lightroom/1.0/";
 pub const DIGIKAM: &str = "http://www.digikam.org/ns/1.0/";
+/// Metadata Working Group regions (`mwg-rs:`): faces and other areas of a photo.
+pub const MWG_RS: &str = "http://www.metadataworkinggroup.com/schemas/regions/";
+/// The XMP area structure (`stArea:`) a region's area is written with.
+pub const ST_AREA: &str = "http://ns.adobe.com/xmp/sType/Area#";
+/// The XMP dimensions structure (`stDim:`).
+pub const ST_DIM: &str = "http://ns.adobe.com/xap/1.0/sType/Dimensions#";
 /// RAWmakase's own settings (`rawmakase:`), which Camera Raw doesn't read: the
 /// Lensfun lens an edit chose, by its identity only.
 pub const RAWMAKASE: &str = "https://rawmakase.com/ns/xmp/1.0/";
