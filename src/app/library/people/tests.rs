@@ -746,11 +746,15 @@ fn keys_dont_reach_the_hidden_grid() -> Result<()> {
         (Key::Backspace, Modifiers::NONE),
         (Key::U, Modifiers::COMMAND | Modifiers::SHIFT),
         (Key::Num1, Modifiers::ALT),
+        // Create Virtual Copy and Edit In act on the selection everywhere else.
+        (Key::Quote, Modifiers::COMMAND),
+        (Key::E, Modifiers::COMMAND),
     ] {
         press(&mut e, key, modifiers);
     }
     let library = e.library.as_ref().unwrap();
     assert!(library.people_open());
+    assert_eq!(library.session.photos().len(), 3, "no virtual copy made");
     let a = library.photo(ids[0]).unwrap();
     assert_eq!((a.rating, a.flag, a.label.as_str()), (0, 0, ""));
     assert!(a.keywords.is_empty());

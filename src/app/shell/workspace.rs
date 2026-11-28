@@ -698,13 +698,18 @@ impl Editor {
             if self.keys(ctx).take(&bindings::IMPORT_PHOTOS).is_some() && self.library.is_some() {
                 self.request_import();
             }
+            // The People view hides the photos the selection holds: what acts on
+            // them takes the key and does nothing there.
+            let hidden = self.module == Module::Library
+                && self.library.as_ref().is_some_and(|l| l.people_open());
             // Lightroom's Edit in Photoshop: the first external editor, in
             // Library and Develop.
-            if self.keys(ctx).take(&bindings::EDIT_IN).is_some() {
+            if self.keys(ctx).take(&bindings::EDIT_IN).is_some() && !hidden {
                 self.edit_in_chosen(0);
             }
             // Photo › Photo Merge › HDR…, in Library and Develop.
             if self.keys(ctx).take(&bindings::MERGE_HDR).is_some()
+                && !hidden
                 && let Some(ids) = self.library.as_ref().map(|l| l.selected_ids())
                 && ids.len() > 1
             {
@@ -712,7 +717,7 @@ impl Editor {
             }
             // Lightroom's Create Virtual Copy, in Library and Develop.
             // Only the first key-down: a held key must not make copy after copy.
-            if self.keys(ctx).take(&bindings::VIRTUAL_COPY).is_some() {
+            if self.keys(ctx).take(&bindings::VIRTUAL_COPY).is_some() && !hidden {
                 let id = if self.module == Module::Library {
                     self.library.as_ref().and_then(|l| l.selected())
                 } else {
