@@ -1479,11 +1479,12 @@ fn save_scan(w: &mut Write<'_>, scan: &FaceScan, saved: &mut SavedScans) -> Resu
             ([x - w / 2., y - h2 / 2., w, h2], h.name)
         })
         .collect();
-    let mut hinted = BTreeSet::new();
+    // Which old face each one found is: the most overlapping not yet taken, in the
+    // detector's order.
     let mut taken = BTreeSet::new();
+    let mut sames: Vec<Option<&Old>> = Vec::with_capacity(scan.faces.len());
     for face in &scan.faces {
         let bbox = face.bbox.map(f64::from);
-        // The old face this one is: the most overlapping not yet taken.
         let same = old
             .iter()
             .filter(|o| !taken.contains(&o.id))
@@ -1494,15 +1495,41 @@ fn save_scan(w: &mut Write<'_>, scan: &FaceScan, saved: &mut SavedScans) -> Resu
         if let Some(o) = same {
             taken.insert(o.id);
         }
-        let (person, state) = match same {
-            Some(o) if o.state == "confirmed" => (o.person, "confirmed"),
-            _ => (None, "unnamed"),
-        };
-        // The name a region another application named suggests where this face is,
-        // for the user to confirm: regions are drawn around faces less tightly than
-        // the detector's boxes. A face seen before keeps what it had, a decision
-        // included.
-        // Nor a name the face was rejected for.
+        sames.push(same);
+    }
+    // The names regions other applications named suggest, for the user to confirm.
+    // A face seen before keeps what it had, a decision included, and a region whose
+    // name such a face has or is confirmed as names no other. The others go to the
+    // faces they overlap most, all pairs together (regions are drawn around faces less
+    // tightly than the detector's boxes), never with a name the face was rejected for.
+    let mut names: Vec<Option<String>> = vec![None; scan.faces.len()];
+    let mut used = vec![false; hints.len()];
+    let mut pairs = Vec::new();
+    for (n, (face, same)) in scan.faces.iter().zip(&sames).enumerate() {
+        if let Some(o) = same
+            && (o.name.is_some() || o.state == "confirmed")
+        {
+            names[n] = o.name.clone();
+            let mut keys: Vec<String> = o.name.iter().filter(|n| !n.is_empty()).cloned().collect();
+            if let Some(person) = o.person.filter(|_| o.state == "confirmed") {
+                let name: Option<String> = w.read_optional(
+                    sql!(
+                        "SELECT k.name FROM people p JOIN keywords k ON k.id = p.keyword
+                         WHERE p.id=?"
+                    ),
+                    &[&person],
+                )?;
+                keys.extend(name);
+            }
+            for key in keys.iter().map(|n| crate::metadata::keyword_key(n)) {
+                for (i, (_, hint)) in hints.iter().enumerate() {
+                    if crate::metadata::keyword_key(hint) == key {
+                        used[i] = true;
+                    }
+                }
+            }
+            continue;
+        }
         let rejected: Vec<String> = match same {
             Some(o) => w.read(
                 sql!(
@@ -1517,20 +1544,25 @@ fn save_scan(w: &mut Write<'_>, scan: &FaceScan, saved: &mut SavedScans) -> Resu
             .iter()
             .map(|n| crate::metadata::keyword_key(n))
             .collect();
-        let name = match same {
-            Some(o) if o.name.is_some() || o.state == "confirmed" => o.name.clone(),
-            _ => hints
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| !hinted.contains(i))
-                .filter(|(_, (_, name))| !rejected.contains(&crate::metadata::keyword_key(name)))
-                .map(|(i, (area, name))| (iou(bbox, *area), i, name))
-                .filter(|(overlap, ..)| *overlap >= REGION_FACE)
-                .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
-                .map(|(_, i, name)| {
-                    hinted.insert(i);
-                    name.clone()
-                }),
+        let bbox = face.bbox.map(f64::from);
+        for (i, (area, name)) in hints.iter().enumerate() {
+            let overlap = iou(bbox, *area);
+            if overlap >= REGION_FACE && !rejected.contains(&crate::metadata::keyword_key(name)) {
+                pairs.push((overlap, n, i));
+            }
+        }
+    }
+    pairs.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    for (_, n, i) in pairs {
+        if names[n].is_none() && !used[i] {
+            names[n] = Some(hints[i].1.clone());
+            used[i] = true;
+        }
+    }
+    for ((face, same), name) in scan.faces.iter().zip(&sames).zip(names) {
+        let (person, state) = match same {
+            Some(o) if o.state == "confirmed" => (o.person, "confirmed"),
+            _ => (None, "unnamed"),
         };
         let id = next_id(w, Ids::Faces)?;
         w.execute(

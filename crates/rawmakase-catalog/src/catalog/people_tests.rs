@@ -889,3 +889,53 @@ fn a_region_never_suggests_a_name_the_face_was_rejected_for() -> Result<()> {
     );
     Ok(())
 }
+
+/// Regions go to the faces they overlap most, all faces of a photo together, not to
+/// whichever the detector found first; and a region whose person a face found again
+/// already is names no other face.
+#[test]
+fn regions_go_to_the_faces_they_overlap_most() -> Result<()> {
+    use crate::xmp::regions::Region;
+    let (_dir, mut cat, ids) = catalog()?;
+    let region = |name: &str, x: f32| Region {
+        name: name.into(),
+        area: [x, 0.5, 0.2, 0.2],
+    };
+    let at = |photo: PhotoId, n: u64, xs: &[f32]| {
+        let mut s = scan(photo, n, xs.iter().map(|x| face(*x, 0.4)).collect());
+        for (f, x) in s.faces.iter_mut().zip(xs) {
+            f.bbox = [*x, 0.4, 0.2, 0.2];
+        }
+        s
+    };
+    cat.db.write(|w| {
+        super::people::import_regions(
+            w,
+            ids[0],
+            super::people::MWG,
+            &[region("Ann", 0.32), region("Bo", 0.5)],
+            true,
+        )
+    })?;
+    // The first face overlaps Bo more than Ann, the second Bo far more.
+    let saved = cat.save_face_scans(&[at(ids[0], 1, &[0.32, 0.41])])?;
+    let named = cat.faces_named_elsewhere(MODEL)?;
+    let names: Vec<Option<&str>> = saved
+        .added
+        .iter()
+        .map(|f| named.get(f).map(String::as_str))
+        .collect();
+    assert_eq!(names, [Some("Ann"), Some("Bo")]);
+    // Ann, named here, found again beside a new face that overlaps her region too.
+    let first = cat.save_face_scans(&[at(ids[1], 1, &[0.4])])?;
+    cat.name_faces(&first.added, "Ann")?;
+    cat.db.write(|w| {
+        super::people::import_regions(w, ids[1], super::people::MWG, &[region("Ann", 0.5)], true)
+    })?;
+    let again = cat.save_face_scans(&[at(ids[1], 2, &[0.4, 0.47])])?;
+    assert!(
+        !cat.faces_named_elsewhere(MODEL)?
+            .contains_key(&again.added[1])
+    );
+    Ok(())
+}
