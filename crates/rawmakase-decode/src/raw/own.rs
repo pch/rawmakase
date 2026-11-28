@@ -54,7 +54,7 @@ pub(super) fn typed(e: rawmakase_raw::Error) -> anyhow::Error {
             anyhow::Error::new(rawmakase_cancel::Cancelled::new("Decoding cancelled"))
         }
         e @ (rawmakase_raw::Error::NotRaw | rawmakase_raw::Error::Unsupported(_)) => {
-            anyhow::Error::new(super::Unsupported(e))
+            anyhow::Error::new(super::Unsupported::decoders(e))
         }
         e => e.into(),
     }

@@ -18,13 +18,31 @@ use crate::camera_data::{
 pub use own::whole_file_reads;
 
 /// A file RAWmakase's decoders don't read: not a RAW file they recognise, or
-/// a variant of one (an encoding, a layout, a sensor) they don't decode. It
-/// says what the decoders say.
+/// a variant of one (an encoding, a layout, a sensor) they don't decode, or
+/// sensor data they read but RAWmakase can't develop. It says what the
+/// decoders say, or that.
 #[derive(Debug)]
-pub struct Unsupported(rawmakase_raw::Error);
+pub struct Unsupported(Why);
+#[derive(Debug)]
+enum Why {
+    Decoders(rawmakase_raw::Error),
+    Develop(&'static str),
+}
+impl Unsupported {
+    fn decoders(error: rawmakase_raw::Error) -> Self {
+        Self(Why::Decoders(error))
+    }
+    /// Sensor data the decoders gave, which no development of RAWmakase's takes.
+    fn sensor_data() -> anyhow::Error {
+        anyhow::Error::new(Self(Why::Develop("Sensor data RAWmakase cannot develop")))
+    }
+}
 impl std::fmt::Display for Unsupported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&self.0, f)
+        match &self.0 {
+            Why::Decoders(error) => std::fmt::Display::fmt(error, f),
+            Why::Develop(message) => f.write_str(message),
+        }
     }
 }
 impl std::error::Error for Unsupported {}
@@ -453,10 +471,7 @@ impl Raw {
                 return Err(anyhow::Error::new(crate::ai::denoise::Unsupported(why)));
             }
         };
-        let cfa = self
-            .own
-            .cfa(cancel)?
-            .ok_or_else(|| anyhow::anyhow!("Sensor data RAWmakase cannot develop"))?;
+        let cfa = self.own.cfa(cancel)?.ok_or_else(Unsupported::sensor_data)?;
         cancel.check("Development cancelled")?;
         Ok(crate::ai::denoise::PackedBayer::pack(
             cfa.width as usize,
@@ -510,7 +525,7 @@ impl Raw {
         // allocates its planes, not after: 130 MB of a 61-megapixel ARW.
         self.own.release_file();
         self.develop_mosaic(cfa, decode == Decode::Half, cancel)?
-            .ok_or_else(|| anyhow::anyhow!("Sensor data RAWmakase cannot develop"))
+            .ok_or_else(Unsupported::sensor_data)
     }
     /// The mosaic white balanced and demosaiced, or at half size (`half`,
     /// `demosaic::half`); `None` without a mosaic.
@@ -850,6 +865,14 @@ mod tests {
         let typed = error.downcast_ref::<super::Unsupported>().unwrap();
         assert_eq!(typed.to_string(), rawmakase_raw::Error::NotRaw.to_string());
         assert_eq!(error.to_string(), "Unsupported file format or not RAW file");
+    }
+    /// Sensor data the decoders read and RAWmakase can't develop is refused
+    /// as unsupported too, in its own words.
+    #[test]
+    fn sensor_data_that_cannot_be_developed_is_unsupported() {
+        let error = super::Unsupported::sensor_data();
+        assert!(error.is::<super::Unsupported>());
+        assert_eq!(error.to_string(), "Sensor data RAWmakase cannot develop");
     }
     /// A JPEG XL preview (Lightroom's DNGs embed one, of 1024 pixels, beside
     /// a 256-pixel JPEG) decodes, turned by the RAW's orientation:
