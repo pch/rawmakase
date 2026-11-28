@@ -1,10 +1,22 @@
 # People
 
-Status: in progress (issue #1358). Finding people in photos, opt-in and off by default.
-What is here: the models and their pack, the pipeline from an image to faces, grouping
-faces by person, and the catalog's tables and operations. Not yet: the setting, the
-background scan, the People view, face boxes in the Loupe, MWG regions in XMP and
-Lightroom's faces.
+Status: in progress (issue #1358). Finding people in photos, as Lightroom Classic's
+People view does: faces are found in the background, grouped by person, and named
+once; names are keywords. Opt-in per catalog and off by default. Not yet: MWG face
+regions in XMP and Lightroom Classic's faces on import (stage 3), and a choice of
+custom models.
+
+## Turning it on
+
+Preferences › Catalog › People › **Find people in photos**, kept in the catalog
+(`meta` `find_people`), as its faces are. Turned on the first time, it downloads the
+face models (about 39 MB, once per computer; progress, Cancel, and Retry after a
+failure) into this computer's `models` folder, beside AI Denoise's. The section says
+how many photos were scanned, how many faces and people were found, and offers
+**Delete All Face Data…**, which asks first and then deletes every face, scan,
+rejection and person of the catalog and turns finding people off; people's keywords
+stay, on the photos too. It is not undone: the faces can be found again by turning
+finding people back on.
 
 ## Models
 
@@ -16,77 +28,137 @@ Two ONNX models from OpenCV Zoo, run through the ONNX Runtime the app bundles
 - **SFace 2021dec** turns a face aligned to a 112 × 112 template into 128 numbers, a
   unit vector; two faces of one person are close in angle. Apache-2.0.
 
-They are downloaded, not bundled: 38.9 MB in one pack (both models and their licence
-texts), each file checked by SHA-256, in the `models` folder of this computer's data
-folder, beside AI Denoise's. Their licences, sources and training data's terms are in
+Their licences, sources and training data's terms are in
 [Native dependencies](dependencies.md). Faces are stored with the pair and its version
 (`FaceModels::key`), so another model's faces are never compared with these; a new
 version scans again.
 
-## From an image to faces
+## The scan
 
-The caller passes an 8-bit RGB image, the photo's embedded preview as the Library
-reads it (no demosaic), unrotated. `FaceFinder::find`:
+`app/library/people/scan.rs`, on a thread of its own with the models loaded once, on
+the CPU (about half the performance cores of a recent Mac, at most four, so the app
+stays responsive; CoreML is not used by default: it detects faster but embeds
+slower). It scans each master photo never scanned, or whose file's checksum has
+changed since (`face_scans`), a batch of 32 at a time, online photos only: an offline
+photo is scanned once it is back, and photos added later are picked up. For each:
 
-1. scales it to fit 640 × 640 (each pixel the mean of the area it covers), pads the
-   rest with black and runs YuNet on it in BGR order, 0 to 255, as OpenCV's
-   `FaceDetectorYN` does;
-2. reads each grid cell's face back (OpenCV's decoding for this model) and keeps faces
-   scoring at least 0.8 and at least 25 pixels on their shorter side, overlapping ones
-   removed (intersection over union above 0.3), at most 200;
-3. aligns each face: the similarity transform that best takes its landmarks onto
-   ArcFace's template, then the face warped through it out of the full image, read
-   between pixels;
-4. runs SFace on it in RGB order, 0 to 255, and makes the vector a unit one.
+1. Its file is read before and after: one that changed meanwhile, or can't be read,
+   keeps nothing and is tried again. A file whose preview can't be decoded has no
+   faces.
+2. The image is the photo's embedded preview as the Library reads it (the smallest
+   reaching 1,600 pixels; the decoded file for JPEGs and the like), turned upright by
+   its file's orientation; never a demosaic. Faces are kept in that upright frame, as
+   fractions of its width and height.
+3. YuNet runs twice: on the image fitted to its 640 × 640 input, and fitted to 320
+   pixels of it, for faces too large for the first pass (YuNet finds faces of about 10
+   to 300 of its pixels). Faces scoring at least 0.8 and at least 25 pixels on their
+   shorter side are kept, overlapping ones removed.
+4. Each face is aligned (the similarity transform that best takes its landmarks onto
+   ArcFace's template) and SFace's vector made a unit one.
 
-Boxes and landmarks come back as fractions of the image's width and height. Each
-model runs in a few milliseconds, so a run is not watched by a thread that could stop
-it part way: a cancel is seen between runs.
+Each batch is saved in one transaction, and a scan of a file already recorded as it
+is changes nothing. A rescan keeps names and rejections on the faces found where they
+were. The top bar shows **Finding people · 120 of 4,800** with Stop, which stops
+scanning until the catalog opens again or finding people is turned on again; a scan
+waits to start while heavier work reads files. The scan, grouping and the People view's face
+cut-outs are one row of the app's work table (`work::Kind::FindPeople`): closing
+doesn't wait for them, and they stop at exit ([Shutdown](shutdown.md)).
 
-Measured on an M4 Pro (release build, ONNX Runtime 1.23.2), per photo: detection
-takes 5 to 8 ms on 8 CPU threads, 7 to 9 ms on 4 and 17 to 20 ms on one, whatever the
-image's size (the resampling grows with it: 1024 × 512 and 2048 × 1150 were measured);
-each face then takes 4 ms to align and embed on 8 threads, 5 ms on 4 and 16 ms on one.
-On CoreML, detection takes 3 to 6 ms but each face 12 ms: the embedder runs partly on
-the CPU there.
+Measured on an M4 Pro (release build, ONNX Runtime 1.23.2): detecting takes 13 to 19
+ms per photo on four CPU threads (both passes), and aligning and embedding 5.5 ms per
+face.
 
 ## Grouping
 
 `rawmakase_faces::grouping` is pure and deterministic; its thresholds are the
-embedder's, in its manifest (`GroupingParams`), and are cosine distances (1 − cosine
-similarity).
+embedder's, in its manifest (`GroupingParams`, one place to tune), and are cosine
+distances (1 − cosine similarity). It runs on a thread of its own
+(`app/library/people/worker.rs`): a scan's batch is added to what it holds, and after a
+person names, rejects or merges, it groups every face again; its answer is written to
+the catalog, which never lets it override a name or a rejection.
 
-- **Groups of unnamed faces** are density clusters. Two faces at most 0.5 apart are
-  neighbours; a face with at least three neighbours, itself included, is a core; cores
-  that are neighbours are one group; any other face joins its nearest core neighbour's
-  group, else none. A group starts only where three faces are close to each other.
+- **Groups of unnamed faces** are density clusters over each face's 16 nearest
+  neighbours within reach. Two faces at most 0.5 apart are neighbours; a face with at
+  least three neighbours, itself included, is a core; a core and the cores among its
+  nearest are one group; any other face joins its nearest core's group, else none.
   SFace's own threshold for one person is a similarity of 0.363; linking is stricter
   because a chain of looser links joins strangers.
 - **Suggestions** are never names: a face is suggested for a person when its two
-  nearest confirmed faces of theirs (one when they have one) are each within 0.6, and
-  their mean distance is smaller by 0.05 than the next person's. A face rejected for a
-  person is never suggested for them and doesn't stand in another's way.
+  nearest confirmed faces of theirs (of at most 64 of them, spread over their ids;
+  one when they have one) are each within 0.6, and their mean distance is smaller by
+  0.05 than the next person's. A face rejected for a person is never suggested for
+  them and doesn't stand in another's way.
 - Faces under 64 pixels on their shorter side are kept and shown but neither grouped
   nor suggested.
+- A group keeps its id while most of its faces do; new groups get ids above every id
+  ever given (`face_group_id` in `catalog_counters`).
 
-`Grouper` keeps each face's neighbours: a scan's batch costs a distance to each face
-there, a large insert is shared between threads, and naming or deleting a face costs its
-neighbours. The groups read off the neighbours are the same however they were built,
-which the tests check against grouping everything at once. A group keeps its id while
-most of its faces do; new groups get ids never given before. Measured with synthetic
-faces on the same computer: 20,000 faces grouped from nothing in 0.75 s of distances
-and 0.5 s of groups and suggestions; a batch of 32 more in 20 ms and 0.1 s. The
-distances grow with the square of the faces: 100,000 would take about 20 s from
-nothing.
-The thresholds are first values, to be tuned on real libraries.
+What grouping keeps grows with the faces, not with the square of the biggest
+person's. Measured with synthetic faces: 20,000 faces grouped from nothing in about
+2 s of distances (shared between threads) and 0.15 s of groups and suggestions; a
+batch of 32 more in 40 ms and 80 ms; 15,000 faces with one person of 5,000 keep
+232,064 neighbours, and naming 196 more of that person's faces takes 0.3 s. Grouping
+from nothing grows with the square of the faces: about 50 s for 100,000. The
+thresholds are first values, to be tuned on real libraries.
+
+## The People view
+
+A Library view beside Grid, Loupe, Compare and Survey (its button in the toolbar
+under the photos; no key yet), as Lightroom Classic's People view is one, in place
+of the grid and with the panels as they are. Its keys are none of the grid's: the
+photos behind it are hidden.
+
+- **The overview**: People and its icon, **Search People** (named people whose name
+  holds what is typed) and a **…** menu (sort named people by name or by number of
+  photos, Show Hidden People, Always Show Faces in the Loupe). Round face tiles, the
+  face cut out of its photo's preview with room around it: named people first, by
+  name, each with their name and "N Photos"; then the unnamed groups, the biggest
+  first, with "N Photos" alone. Two people of one name are two tiles.
+- **Naming a group**: click its tile and type a name, or pick a person whose name
+  starts as typed (with their photo count, so two of one name are told apart). A new
+  name makes the person and their keyword *People* › name; a name a person has already
+  joins the group to them. Dropping a group on a person names it so; dropping a
+  person on another merges the first into the second.
+- **A person's page** (click their tile): their name (Rename… in the **…** menu
+  renames their keyword, one step for Undo, as the Keyword List does), the faces
+  suggested for them ("Is this Ann?") with ✓ and ✗ and Confirm All, and their
+  confirmed faces; click faces to choose them, then **Not Ann** rejects them.
+  **Show Photos** shows All Photographs filtered by their keyword, as the Keyword
+  List's arrow does. Hide Person and Remove Person (their faces nobody's, their
+  keyword kept) are in the **…** menu.
+
+Naming, confirming, rejecting, merging and removing are each one step for Undo
+(`PeopleCommand`): the faces and people the change touched, their rejections and the
+person keywords on their photos are put back as they were. Hiding a person isn't
+undone.
+
+## Over the Loupe
+
+The faces of the photo shown, as boxes while the pointer is over it (or always, from
+the People view's menu), at Fit: each with its person's name, a suggestion's name
+with a question mark, or "Who is this?". Clicking the label names the face there; a
+confirmed face's name cleared makes it nobody's. A RAW the Loupe shows through
+Develop's pipeline places the boxes through its edit (crop and transform), as
+Develop's tools place theirs.
+
+## Export
+
+Export's metadata has **Remove Person Info** (on by default, and in settings saved
+before there was a choice), as Lightroom's: the keywords people are named by are left
+out of the file. Faces themselves never go into an export, nor into XMP.
 
 ## In the catalog
 
-The catalog's tables and what Export as Catalog and Import from Another Catalog do with
-them are in [catalogs](catalogs.md#people). Its operations (`Catalog::save_face_scans`,
-`faces`, `face_scans`, `people`, `person_named`, `confirm_faces`, `unname_faces`,
-`reject_faces`, `save_face_grouping`, `merge_people`, `delete_person`,
-`delete_face_data`) each run in one transaction, and the ones the background calls
-check that what they would change still holds: a photo gone keeps nothing, a file
-scanned already as it is changes nothing, and a suggestion never replaces a name or
-comes back once rejected.
+The tables and what Export as Catalog and Import from Another Catalog do with them
+are in [catalogs](catalogs.md#people). A name binds only to a person's keyword or a
+keyword under *People*, and unnaming takes a keyword back only from photos naming gave
+it to (`face_keywords`).
+
+## Not yet
+
+- A keyboard shortcut for the People view (Lightroom's O is Develop's crop overlay
+  here).
+- Tiling large group photos for small faces; grouping from nothing for very large
+  libraries in less than linear-in-pairs time.
+- A photo rotated in RAWmakase after it was scanned shows its boxes in the file's
+  orientation.
