@@ -99,8 +99,8 @@ pub use location::CatalogLocation;
 pub use locations::{Override, Overrides, RootLocations};
 pub use models::{Collection, CollectionKind, Folder, Photo, QUICK_COLLECTION};
 pub use people::{
-    FaceId, FaceScan, FaceState, FoundFace, PEOPLE_KEYWORD, PeopleChange, PeopleRows, Person,
-    PersonId, SavedScans, StoredFace,
+    FaceId, FaceReader, FaceScan, FaceState, FoundFace, GroupingInput, PEOPLE_KEYWORD,
+    PeopleChange, PeopleRows, Person, PersonId, SavedScans, StoredFace,
 };
 pub use rule_inputs::{KeywordNode, RuleTexts};
 pub use sequences::SavedSequence;

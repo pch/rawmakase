@@ -651,3 +651,25 @@ fn undoing_a_name_whose_face_was_found_again_leaves_the_photo_alone() -> Result<
     assert_eq!(keywords_of(&cat, ids[0])?, ["Ann < People"]);
     Ok(())
 }
+
+/// Grouping's start, read on a connection of another thread, is the catalog's.
+#[test]
+fn a_face_reader_reads_what_grouping_starts_from() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.1, 0.2), face(0.5, 0.5)])])?;
+    let (ann, _) = cat.name_faces(&saved.added[..1], "Ann")?;
+    cat.reject_faces(&saved.added[1..], ann)?;
+    cat.save_face_grouping(
+        MODEL,
+        &BTreeMap::from([(saved.added[1], 12)]),
+        &BTreeMap::new(),
+    )?;
+    let reader = cat.face_reader();
+    let read = std::thread::spawn(move || reader.read(MODEL))
+        .join()
+        .unwrap()?;
+    assert_eq!(read.faces, cat.faces(MODEL)?);
+    assert_eq!(read.rejections, cat.face_rejections()?);
+    assert_eq!(read.highest_group, 12);
+    Ok(())
+}

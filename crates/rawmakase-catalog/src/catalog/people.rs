@@ -219,6 +219,59 @@ impl Catalog {
         )
     }
 
+    /// Every face `model` found, by id, without its vector: what the People view and the
+    /// Loupe show.
+    pub fn faces_shown(&self, model: &str) -> Result<Vec<StoredFace>> {
+        row! {
+            struct Row {
+                id: i64,
+                photo: PhotoId,
+                model: String,
+                x: f64,
+                y: f64,
+                w: f64,
+                h: f64,
+                score: f64,
+                pixels: f64,
+                landmarks: Vec<u8>,
+                person: Option<i64>,
+                state: String,
+                cluster: Option<i64>,
+            }
+        }
+        let rows: Vec<Row> = self.db.read(
+            sql!(
+                "SELECT id, photo, model, x, y, w, h, score, pixels, landmarks, person, state,
+                     cluster
+                 FROM faces WHERE model=? ORDER BY id"
+            ),
+            &[&model],
+        )?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                let points = read_floats(&r.landmarks).filter(|p| p.len() == 10)?;
+                let mut landmarks = [[0.0f32; 2]; 5];
+                for (n, point) in landmarks.iter_mut().enumerate() {
+                    *point = [points[2 * n], points[2 * n + 1]];
+                }
+                Some(StoredFace {
+                    id: FaceId(r.id),
+                    photo: r.photo,
+                    model: r.model,
+                    bbox: [r.x as f32, r.y as f32, r.w as f32, r.h as f32],
+                    score: r.score as f32,
+                    pixels: r.pixels as f32,
+                    landmarks,
+                    embedding: Vec::new(),
+                    person: r.person.map(PersonId),
+                    state: FaceState::parse(&r.state)?,
+                    cluster: r.cluster,
+                })
+            })
+            .collect())
+    }
+
     /// Faces `ids`, those still there, by id.
     pub fn faces_with_ids(&self, ids: &[FaceId]) -> Result<Vec<StoredFace>> {
         let mut out = Vec::with_capacity(ids.len());
@@ -780,6 +833,16 @@ impl PeopleRows {
     pub fn photos(&self) -> &[PhotoId] {
         &self.scope.photos
     }
+    /// The faces the rows reach, there or not.
+    pub fn face_ids(&self) -> impl Iterator<Item = FaceId> + '_ {
+        self.scope.faces.iter().map(|f| FaceId(*f))
+    }
+    /// The rejections the rows hold.
+    pub fn rejections(&self) -> impl Iterator<Item = (FaceId, PersonId)> + '_ {
+        self.rejections
+            .iter()
+            .map(|(f, p)| (FaceId(*f), PersonId(*p)))
+    }
     /// Leaves photo `id` out, once it is no longer in the catalog.
     pub fn forget_photo(&mut self, id: PhotoId) {
         self.scope.photos.retain(|p| *p != id);
@@ -1038,6 +1101,73 @@ fn changing(
         before,
         after: snapshot(w, &scope)?,
     })
+}
+
+/// Reads what grouping starts from on a connection of its own, so a thread other than
+/// the one holding the catalog reads every face's vector.
+#[derive(Clone, Debug)]
+pub struct FaceReader {
+    location: super::CatalogLocation,
+}
+
+/// Every face of one model, the rejections and the highest group id given: what
+/// grouping starts from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GroupingInput {
+    pub faces: Vec<StoredFace>,
+    pub rejections: Vec<(FaceId, PersonId)>,
+    pub highest_group: i64,
+}
+
+impl FaceReader {
+    /// Reads `model`'s faces, the rejections and the highest group id, in one read
+    /// transaction.
+    pub fn read(&self, model: &str) -> Result<GroupingInput> {
+        let db = super::db::Db::open_read_only(&self.location)?;
+        db.snapshot(|r| {
+            let faces = read_faces(
+                r,
+                sql!(
+                    "SELECT id, photo, model, x, y, w, h, score, pixels, landmarks, embedding,
+                         person, state, cluster
+                     FROM faces WHERE model=? ORDER BY id"
+                ),
+                &[&model],
+            )?;
+            row! {
+                struct Rejection {
+                    face: i64,
+                    person: i64,
+                }
+            }
+            let rejections: Vec<Rejection> = r.read(
+                sql!("SELECT face, person FROM face_rejections ORDER BY face, person"),
+                &[],
+            )?;
+            let counter: Option<i64> = r.read_optional(
+                sql!("SELECT value FROM catalog_counters WHERE name='face_group_id'"),
+                &[],
+            )?;
+            let highest = faces.iter().filter_map(|f| f.cluster).max().unwrap_or(0);
+            Ok(GroupingInput {
+                faces,
+                rejections: rejections
+                    .into_iter()
+                    .map(|j| (FaceId(j.face), PersonId(j.person)))
+                    .collect(),
+                highest_group: counter.unwrap_or(0).max(highest),
+            })
+        })
+    }
+}
+
+impl Catalog {
+    /// A reader of what grouping starts from, for another thread.
+    pub fn face_reader(&self) -> FaceReader {
+        FaceReader {
+            location: self.location.clone(),
+        }
+    }
 }
 
 /// Person `person`'s keyword; an error when the person or their keyword is gone.
