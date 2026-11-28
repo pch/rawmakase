@@ -309,7 +309,7 @@ impl Editor {
             tag: edit.into(),
             image: document.image.clone(),
             recipe: document.recipe.clone(),
-            view: View::Fit(max_edge),
+            view: view_at(max_edge),
             cancel: state.cancel.clone(),
         });
     }
@@ -469,4 +469,13 @@ fn describe(state: &State) -> Value {
 /// spaced inputs from 0 to 1, as the library evaluates it.
 fn curve(curve: &ToneCurve) -> Value {
     json!({ "points": curve.points, "samples": curve.sampled(CURVE_SAMPLES) })
+}
+
+/// The library's view of the whole photo within `max_edge` pixels, as the
+/// interface sends it: 0 for its full size.
+pub fn view_at(max_edge: u32) -> View {
+    match max_edge {
+        0 => View::Full,
+        edge => View::Fit(edge),
+    }
 }

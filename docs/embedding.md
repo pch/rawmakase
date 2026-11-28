@@ -288,3 +288,6 @@ the surface is promised (the plan's stage 6).
 - **One-off frames by size**: `Context::render` renders a frame of up to a
   megapixel on the CPU, with or without a GPU feature, and a larger one on
   the GPU; a kept `Renderer` uses the GPU.
+- **A named full-size view**: `View::Full` renders the whole photo at its
+  full size, which `View::Fit(0)` did; a `Fit` within 0 pixels is
+  `Invalid`.

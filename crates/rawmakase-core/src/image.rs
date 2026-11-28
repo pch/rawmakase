@@ -90,9 +90,9 @@ impl Image {
     /// The size in pixels `recipe` renders this image at in `view`: a Fit's
     /// whole photo, its long edge at most the view's, or a region's own size.
     pub fn size_in(&self, recipe: &Recipe, view: crate::View) -> crate::Result<(u32, u32)> {
-        match view {
-            crate::View::Fit(edge) => self.size_at(recipe, edge),
-            crate::View::Region([_, _, w, h]) => Ok((w, h)),
+        match (view, view.whole_edge()?) {
+            (crate::View::Region([_, _, w, h]), _) => Ok((w, h)),
+            (_, edge) => self.size_at(recipe, edge.unwrap_or(0)),
         }
     }
 

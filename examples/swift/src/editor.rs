@@ -520,7 +520,7 @@ impl Editor {
             tag: edit.into(),
             image: document.image.clone(),
             recipe: document.recipe.clone(),
-            view: View::Fit(max_edge),
+            view: view_at(max_edge),
             cancel: inner.cancel.clone(),
         });
     }
@@ -577,5 +577,14 @@ fn state(inner: &Inner) -> EditorState {
             .collect(),
         curve: Some(curve(document.recipe.curve())),
         edit: inner.last_edit,
+    }
+}
+
+/// The library's view of the whole photo within `max_edge` pixels, as the
+/// interface sends it: 0 for its full size.
+pub fn view_at(max_edge: u32) -> View {
+    match max_edge {
+        0 => View::Full,
+        edge => View::Fit(edge),
     }
 }

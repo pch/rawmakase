@@ -126,14 +126,14 @@ fn an_image_s_size_at_a_view_is_its_frame_s() {
     let mut recipe = photo.starting_recipe(&adobe()).unwrap();
     recipe.0.straighten = 7.3;
     let mut renderer = ctx.renderer();
-    for edge in [0, 101, 333, 640] {
+    for view in [View::Full, View::Fit(101), View::Fit(333), View::Fit(640)] {
         let frame = renderer
-            .render(&image, &recipe, View::Fit(edge), Cancel::NEVER)
+            .render(&image, &recipe, view, Cancel::NEVER)
             .unwrap();
         assert_eq!(
-            image.size_in(&recipe, View::Fit(edge)).unwrap(),
+            image.size_in(&recipe, view).unwrap(),
             (frame.width(), frame.height()),
-            "Fit({edge})"
+            "{view:?}"
         );
     }
     let draft = renderer
@@ -358,7 +358,7 @@ fn a_full_decode_is_kept_in_the_contexts_cache() {
         let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
         let image = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
         let recipe = photo.starting_recipe(&adobe()).unwrap();
-        ctx.render(&image, &recipe, View::Fit(0), Cancel::NEVER)
+        ctx.render(&image, &recipe, View::Full, Cancel::NEVER)
             .unwrap()
             .rgb16()
     };
@@ -464,7 +464,7 @@ fn a_renderer_renders_the_whole_photo_at_a_size_and_a_region_at_full_size() {
             .all(|(a, b)| a[..3] == *b && a[3] == 255)
     );
     let full = renderer
-        .render(&image, &recipe, View::Fit(0), Cancel::NEVER)
+        .render(&image, &recipe, View::Full, Cancel::NEVER)
         .unwrap();
     assert_eq!((full.width(), full.height()), (width, height));
     let region = renderer
@@ -476,6 +476,19 @@ fn a_renderer_renders_the_whole_photo_at_a_size_and_a_region_at_full_size() {
         )
         .unwrap();
     assert_eq!((region.width(), region.height()), (200, 120));
+    // A fit within no pixels is refused, not taken for the full size.
+    for refused in [
+        image.size_in(&recipe, View::Fit(0)).map(drop),
+        renderer
+            .render(&image, &recipe, View::Fit(0), Cancel::NEVER)
+            .map(drop),
+        renderer
+            .render_draft(&image, &recipe, View::Fit(0), Cancel::NEVER)
+            .map(drop),
+    ] {
+        assert_eq!(refused.unwrap_err().kind(), ErrorKind::Invalid);
+    }
+    assert_eq!(renderer.draft_due(&image, &recipe, View::Fit(0)), None);
 }
 
 /// A draft is due only while the view shown is edited, and a quick full
