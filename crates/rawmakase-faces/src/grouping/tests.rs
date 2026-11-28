@@ -373,8 +373,115 @@ fn a_big_insert_shared_between_threads_groups_as_small_ones() {
     for batch in faces.chunks(16) {
         few.insert(batch);
     }
-    assert_eq!(at_once.neighbours, few.neighbours);
+    assert_eq!(at_once.near, few.near);
     let grouping = at_once.grouping();
     assert_eq!(grouping.partition().len(), 60);
     assert_eq!(grouping.partition(), few.grouping().partition());
+}
+
+/// One person with many faces: what grouping keeps grows with the faces, not with
+/// their square, and suggestions for them are worked out from a bounded number of a
+/// person's faces.
+#[test]
+fn a_person_with_many_faces_keeps_grouping_bounded() {
+    let mut random = Random(41);
+    let centre = random.vector();
+    let mut faces: Vec<FaceEntry> = (0..600)
+        .map(|i| unnamed(i, random.near(&centre, 0.3)))
+        .collect();
+    for face in faces.iter_mut().take(300) {
+        face.person = Some(1);
+    }
+    let mut grouper = Grouper::new(PARAMS);
+    grouper.insert(&faces);
+    assert!(grouper.near.values().all(|n| n.len() <= NEAREST));
+    let grouping = grouper.grouping();
+    assert_eq!(grouping.partition().len(), 1);
+    assert_eq!(grouping.suggestions.len(), 300);
+    // The same as faces added a few at a time, and as named ones taken out again.
+    let mut few = Grouper::new(PARAMS);
+    for batch in faces.chunks(50) {
+        few.insert(batch);
+    }
+    assert_eq!(few.near, grouper.near);
+    let named: Vec<i64> = (300..400).collect();
+    grouper.remove(&named);
+    let rest: Vec<FaceEntry> = faces
+        .iter()
+        .filter(|f| !named.contains(&f.id))
+        .cloned()
+        .collect();
+    let mut fresh = Grouper::new(PARAMS);
+    fresh.insert(&rest);
+    assert_eq!(grouper.near, fresh.near);
+    assert_eq!(grouper.grouping().suggestions, fresh.grouping().suggestions);
+}
+
+/// Group ids never given again, even across sessions: a grouper resumes above the
+/// highest id ever given, which the catalog keeps.
+#[test]
+fn a_resumed_grouper_never_gives_a_group_id_given_before() {
+    let mut grouper = Grouper::resuming(PARAMS, BTreeMap::new(), 57);
+    grouper.insert(&[
+        unnamed(1, at(0.0)),
+        unnamed(2, at(5.0)),
+        unnamed(3, at(10.0)),
+    ]);
+    assert_eq!(grouper.grouping().groups[&1], 58);
+    assert_eq!(grouper.highest_group(), 58);
+}
+
+/// A skewed library: one person with 5,000 faces among 10,000 of 500 others. Run with
+/// `--release --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn time_a_skewed_library() {
+    let mut random = Random(99);
+    let big = random.vector();
+    let others: Vec<Vec<f32>> = (0..500).map(|_| random.vector()).collect();
+    let mut faces: Vec<FaceEntry> = (0..5_000)
+        .map(|i| unnamed(i, random.near(&big, 0.3)))
+        .collect();
+    faces.extend(
+        (0..10_000).map(|i| unnamed(5_000 + i, random.near(&others[i as usize % 500], 0.45))),
+    );
+    for face in faces.iter_mut().filter(|f| f.id % 50 == 0) {
+        face.person = Some(if face.id < 5_000 {
+            0
+        } else {
+            1 + face.id % 500
+        });
+    }
+    let start = std::time::Instant::now();
+    let mut grouper = Grouper::new(PARAMS);
+    grouper.insert(&faces[..faces.len() - 32]);
+    let built = start.elapsed();
+    let grouping = grouper.grouping();
+    let read = start.elapsed() - built;
+    let start = std::time::Instant::now();
+    grouper.insert(&faces[faces.len() - 32..]);
+    grouper.grouping();
+    let batch = start.elapsed();
+    // Naming 100 more of the big person's faces.
+    let start = std::time::Instant::now();
+    let named: Vec<FaceEntry> = faces[1..201]
+        .iter()
+        .filter(|f| f.person.is_none())
+        .map(|f| FaceEntry {
+            person: Some(0),
+            ..f.clone()
+        })
+        .collect();
+    grouper.insert(&named);
+    grouper.grouping();
+    let naming = start.elapsed();
+    let kept: usize = grouper.near.values().map(Vec::len).sum();
+    eprintln!(
+        "15,000 faces, one person 5,000: neighbours {built:.2?} ({kept} kept), groups and \
+         suggestions {read:.2?} ({} groups, {} suggestions); 32 more {batch:.2?}; naming {} \
+         {naming:.2?}",
+        grouping.partition().len(),
+        grouping.suggestions.len(),
+        named.len()
+    );
 }

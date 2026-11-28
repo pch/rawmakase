@@ -105,8 +105,7 @@ impl FaceModels {
     }
 }
 
-/// YuNet (2023mar) and SFace (2021dec) from OpenCV Zoo: the pair digiKam and PhotoPrism
-/// run. Both files are used as published, fetched from OpenCV's Hugging Face
+/// YuNet (2023mar) and SFace (2021dec) from OpenCV Zoo: the pair digiKam runs. Both files are used as published, fetched from OpenCV's Hugging Face
 /// repositories at pinned commits, else from OpenCV Zoo's GitHub repository at a pinned
 /// commit, which holds the same bytes.
 ///

@@ -3,31 +3,42 @@
 //! confirmations and rejections give the same groups and suggestions in whatever order
 //! they arrive.
 //!
-//! **Groups** are density clusters (DBSCAN's, as Immich's incremental variant): two
-//! unnamed faces at most [`GroupingParams::link`] apart are neighbours; a face with at
-//! least [`GroupingParams::min_group`] neighbours, itself included, is a core; cores
-//! that are neighbours are one group; a face that is no core joins the group of its
-//! nearest core neighbour (the lower face id on a tie) and is in none without one. So
-//! a group starts only where that many faces are close to each other.
+//! **Groups** are density clusters (DBSCAN's, as Immich's incremental variant, over
+//! each face's nearest neighbours): two unnamed faces at most [`GroupingParams::link`]
+//! apart are neighbours, and each face keeps its [`NEAREST`] nearest (the lower face
+//! id on a tie); a face with at least [`GroupingParams::min_group`] neighbours, itself
+//! included, is a core; a core and the cores among its nearest neighbours are one
+//! group; a face that is no core joins the group of its nearest core neighbour and is
+//! in none without one. So a group starts only where that many faces are close to
+//! each other, and what is kept grows with the faces, not with their square.
 //!
 //! **Suggestions** are never assignments: a face is suggested for a person when its
-//! [`GroupingParams::votes`] nearest confirmed faces of theirs are each within
+//! [`GroupingParams::votes`] nearest confirmed faces of theirs (of at most
+//! [`REPRESENTATIVES`] of them, spread evenly over their ids) are each within
 //! [`GroupingParams::suggest`], and their mean distance is smaller by at least
 //! [`GroupingParams::margin`] than the next person's. A face rejected for a person is
 //! never suggested for them, nor do they stand in another's way for it.
 //!
-//! [`Grouper`] keeps each unnamed face's neighbours, so adding faces costs a distance
-//! to each face already there (shared between threads when there are many), and
-//! confirming or removing one costs its neighbours; suggestions are worked out again
-//! for the faces added, and for all of them once a confirmed face changes;
-//! the groups are then read off the neighbours, which are the same however they were
-//! built. A face's group keeps its id while the group lasts: the faces of a group are
-//! given the id most of them had (the bigger group first), else a new one, never one
-//! given before.
+//! [`Grouper`] keeps each unnamed face's nearest neighbours, so adding faces costs a
+//! distance to each face already there (shared between threads when there are many),
+//! and removing one costs a distance to each face for those that had it among theirs.
+//! It keeps each face's two best people too: a face added is compared with every
+//! person, and a person whose confirmed faces change with every face. The groups are
+//! read off the neighbours, which are the same however they were built. A face's
+//! group keeps its id while the group lasts: the faces of a group are given the id
+//! most of them had (the bigger group first), else a new one above every id given,
+//! this session or before ([`Grouper::resuming`]).
 
 use crate::embed::cosine_distance;
 use crate::manifest::GroupingParams;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// How many nearest neighbours each unnamed face keeps: at least as many as a core
+/// needs.
+pub const NEAREST: usize = 16;
+
+/// How many of a person's confirmed faces a face is compared with.
+pub const REPRESENTATIVES: usize = 64;
 
 /// A face as grouping sees it.
 #[derive(Debug, Clone, PartialEq)]
@@ -75,44 +86,60 @@ pub struct Grouper {
     params: GroupingParams,
     /// Unnamed faces big enough to group, by id.
     unnamed: BTreeMap<i64, Vec<f32>>,
-    /// Each unnamed face's neighbours and their distances, both ways.
-    neighbours: BTreeMap<i64, BTreeMap<i64, f32>>,
+    /// Each unnamed face's nearest neighbours within reach, nearest first: at most
+    /// [`NEAREST`].
+    pub(crate) near: BTreeMap<i64, Vec<(f32, i64)>>,
     /// Confirmed faces big enough to compare with, by id: their person and vector.
     confirmed: BTreeMap<i64, (i64, Vec<f32>)>,
     /// Face and person pairs a person said are not one.
     rejections: BTreeSet<(i64, i64)>,
     /// Each grouped face's group as last read.
     groups: BTreeMap<i64, i64>,
-    /// Each unnamed face's suggestion as last worked out, and the faces whose
-    /// suggestion is to be worked out again: all of them once a confirmed face changes.
-    suggested: BTreeMap<i64, Suggestion>,
+    /// The highest group id given, this session or before.
+    highest: i64,
+    /// Each unnamed face's two nearest people (mean distance, within reach, person).
+    ranks: BTreeMap<i64, Vec<(f32, bool, i64)>>,
+    /// Faces whose people are to be worked out again, and people whose confirmed faces
+    /// changed.
     stale: BTreeSet<i64>,
-    all_stale: bool,
-    /// The next group id to give: above every id given or seen.
-    next_group: i64,
+    dirty: BTreeSet<i64>,
+}
+
+/// A face's distance to a person and whether it is within reach.
+type Rank = (f32, bool, i64);
+
+/// The order people rank in for a face: nearer first, then the lower id.
+fn by_rank(a: &Rank, b: &Rank) -> std::cmp::Ordering {
+    a.0.total_cmp(&b.0).then(a.2.cmp(&b.2))
 }
 
 impl Grouper {
     pub fn new(params: GroupingParams) -> Self {
-        Self::resuming(params, BTreeMap::new())
+        Self::resuming(params, BTreeMap::new(), 0)
     }
 
-    /// A grouper that gives faces the groups `previous` had where they still hold
-    /// (as stored with them), and new groups ids above all of them.
-    pub fn resuming(params: GroupingParams, previous: BTreeMap<i64, i64>) -> Self {
-        let next_group = previous.values().max().map_or(1, |m| m + 1);
+    /// A grouper that gives faces the groups `previous` had where they still hold (as
+    /// stored with them), and new groups ids above `highest` and all of those: the
+    /// highest group id ever given, as the catalog keeps it.
+    pub fn resuming(params: GroupingParams, previous: BTreeMap<i64, i64>, highest: i64) -> Self {
+        let highest = previous.values().copied().max().unwrap_or(0).max(highest);
         Self {
             params,
             unnamed: BTreeMap::new(),
-            neighbours: BTreeMap::new(),
+            near: BTreeMap::new(),
             confirmed: BTreeMap::new(),
             rejections: BTreeSet::new(),
             groups: previous,
-            next_group,
-            suggested: BTreeMap::new(),
+            highest,
+            ranks: BTreeMap::new(),
             stale: BTreeSet::new(),
-            all_stale: false,
+            dirty: BTreeSet::new(),
         }
+    }
+
+    /// The highest group id given, for the catalog to keep.
+    pub fn highest_group(&self) -> i64 {
+        self.highest
     }
 
     /// Adds faces, or replaces those it has by their id: their vectors, sizes and
@@ -126,65 +153,109 @@ impl Grouper {
                 last.insert(face.id, face);
             }
         }
-        let mut added: Vec<(i64, &[f32])> = Vec::new();
+        let mut added: Vec<(i64, Vec<f32>)> = Vec::new();
         for face in last.into_values() {
             match face.person {
                 Some(person) => {
                     self.confirmed
                         .insert(face.id, (person, face.embedding.clone()));
-                    self.all_stale = true;
+                    self.dirty.insert(person);
                 }
-                None => added.push((face.id, &face.embedding)),
+                None => added.push((face.id, face.embedding.clone())),
             }
         }
-        // Each added face's neighbours among the faces there before and the added
-        // ones before it, so each pair is measured once.
-        let before: Vec<(i64, &[f32])> = self
+        if added.is_empty() {
+            return;
+        }
+        let link = self.params.link;
+        // The added faces' own nearest, among every face there now.
+        for (id, vector) in &added {
+            self.unnamed.insert(*id, vector.clone());
+            self.stale.insert(*id);
+        }
+        let all: Vec<(i64, &[f32])> = self
             .unnamed
             .iter()
-            .map(|(id, v)| (*id, v.as_slice()))
+            .map(|(i, v)| (*i, v.as_slice()))
             .collect();
-        let link = self.params.link;
-        let near_one = |k: usize| -> Vec<(i64, f32)> {
-            let vector = added[k].1;
-            before
-                .iter()
-                .chain(&added[..k])
-                .filter_map(|(other, v)| {
-                    let distance = cosine_distance(vector, v);
-                    (distance <= link).then_some((*other, distance))
-                })
-                .collect()
-        };
-        let near = parallel_map(added.len(), before.len() + added.len(), near_one);
-        for ((id, vector), near) in added.iter().zip(near) {
-            for (other, distance) in &near {
-                if let Some(theirs) = self.neighbours.get_mut(other) {
-                    theirs.insert(*id, *distance);
-                }
+        let lists = parallel_map(added.len(), all.len(), |k| {
+            let (id, vector) = &added[k];
+            nearest(
+                all.iter().filter(|(o, _)| o != id).map(|(o, v)| (*o, *v)),
+                vector,
+                link,
+            )
+        });
+        // The faces there before take the added ones among theirs where they are nearer.
+        let new: BTreeSet<i64> = added.iter().map(|(a, _)| *a).collect();
+        let before: Vec<(i64, &[f32])> = all
+            .iter()
+            .filter(|(o, _)| !new.contains(o))
+            .copied()
+            .collect();
+        let offers = parallel_map(before.len(), added.len(), |k| {
+            let (_, vector) = before[k];
+            nearest(added.iter().map(|(a, v)| (*a, v.as_slice())), vector, link)
+        });
+        for ((id, _), offered) in before.iter().zip(offers) {
+            if offered.is_empty() {
+                continue;
             }
-            self.neighbours.insert(*id, near.into_iter().collect());
-            self.unnamed.insert(*id, vector.to_vec());
-            self.stale.insert(*id);
+            let list = self.near.entry(*id).or_default();
+            list.extend(offered);
+            list.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            list.truncate(NEAREST);
+        }
+        for ((id, _), list) in added.iter().zip(lists) {
+            self.near.insert(*id, list);
         }
     }
 
-    /// Takes faces out: deleted, or about to be inserted again as they now are.
+    /// Takes faces out: deleted, or about to be inserted again as they now are. The
+    /// faces that had one among their nearest look for their nearest again.
     pub fn remove(&mut self, ids: &[i64]) {
-        for id in ids {
-            if self.confirmed.remove(id).is_some() {
-                self.all_stale = true;
+        let gone: BTreeSet<i64> = ids.iter().copied().collect();
+        let mut affected = BTreeSet::new();
+        for id in &gone {
+            if let Some((person, _)) = self.confirmed.remove(id) {
+                self.dirty.insert(person);
             }
-            self.unnamed.remove(id);
-            self.suggested.remove(id);
-            self.stale.remove(id);
-            if let Some(near) = self.neighbours.remove(id) {
-                for other in near.keys() {
-                    if let Some(theirs) = self.neighbours.get_mut(other) {
-                        theirs.remove(id);
-                    }
-                }
+            if self.unnamed.remove(id).is_some() {
+                self.near.remove(id);
+                self.ranks.remove(id);
+                self.stale.remove(id);
+                self.groups.remove(id);
             }
+        }
+        if gone.is_empty() {
+            return;
+        }
+        for (id, list) in &self.near {
+            if list.iter().any(|(_, o)| gone.contains(o)) {
+                affected.insert(*id);
+            }
+        }
+        if affected.is_empty() {
+            return;
+        }
+        let link = self.params.link;
+        let affected: Vec<i64> = affected.into_iter().collect();
+        let all: Vec<(i64, &[f32])> = self
+            .unnamed
+            .iter()
+            .map(|(i, v)| (*i, v.as_slice()))
+            .collect();
+        let unnamed = &self.unnamed;
+        let lists = parallel_map(affected.len(), all.len(), |k| {
+            let id = affected[k];
+            nearest(
+                all.iter().filter(|(o, _)| *o != id).copied(),
+                &unnamed[&id],
+                link,
+            )
+        });
+        for (id, list) in affected.into_iter().zip(lists) {
+            self.near.insert(id, list);
         }
     }
 
@@ -205,18 +276,40 @@ impl Grouper {
     pub fn grouping(&mut self) -> Grouping {
         let groups = self.label(self.components());
         self.groups = groups.clone();
-        self.suggest();
+        self.rank();
+        let suggestions = self
+            .ranks
+            .iter()
+            .filter_map(|(face, ranked)| {
+                let &(best, close, person) = ranked.first()?;
+                let clear = ranked
+                    .get(1)
+                    .is_none_or(|next| next.0 - best >= self.params.margin);
+                (close && clear).then_some((
+                    *face,
+                    Suggestion {
+                        person,
+                        distance: best,
+                    },
+                ))
+            })
+            .collect();
         Grouping {
             groups,
-            suggestions: self.suggested.clone(),
+            suggestions,
         }
     }
 
-    /// The groups as sets of faces: cores joined through their core neighbours, then
-    /// each other face with its nearest core neighbour.
+    /// The groups as sets of faces: cores joined through the cores among their
+    /// nearest, then each other face with its nearest core.
     fn components(&self) -> Vec<Vec<i64>> {
-        let core = |id: &i64| self.neighbours[id].len() + 1 >= self.params.min_group;
-        let cores: BTreeSet<i64> = self.neighbours.keys().copied().filter(core).collect();
+        let need = self.params.min_group.saturating_sub(1);
+        let cores: BTreeSet<i64> = self
+            .near
+            .iter()
+            .filter(|(_, list)| list.len() >= need)
+            .map(|(id, _)| *id)
+            .collect();
         let mut root: BTreeMap<i64, i64> = cores.iter().map(|c| (*c, *c)).collect();
         fn find(root: &mut BTreeMap<i64, i64>, mut id: i64) -> i64 {
             while root[&id] != id {
@@ -227,10 +320,9 @@ impl Grouper {
             id
         }
         for c in &cores {
-            for other in self.neighbours[c].keys().filter(|o| cores.contains(o)) {
+            for (_, other) in self.near[c].iter().filter(|(_, o)| cores.contains(o)) {
                 let (a, b) = (find(&mut root, *c), find(&mut root, *other));
                 if a != b {
-                    // The lower id roots, so the result doesn't depend on the order.
                     root.insert(a.max(b), a.min(b));
                 }
             }
@@ -240,15 +332,11 @@ impl Grouper {
             let r = find(&mut root, *c);
             members.entry(r).or_default().push(*c);
         }
-        for (id, near) in &self.neighbours {
+        for (id, list) in &self.near {
             if cores.contains(id) {
                 continue;
             }
-            let nearest = near
-                .iter()
-                .filter(|(o, _)| cores.contains(o))
-                .min_by(|(a, da), (b, db)| da.total_cmp(db).then(a.cmp(b)));
-            if let Some((c, _)) = nearest {
+            if let Some((_, c)) = list.iter().find(|(_, o)| cores.contains(o)) {
                 let r = find(&mut root, *c);
                 members.entry(r).or_default().push(*id);
             }
@@ -281,9 +369,8 @@ impl Grouper {
                 .max_by(|(a, na), (b, nb)| na.cmp(nb).then(b.cmp(a)))
                 .map(|(group, _)| *group);
             let id = kept.unwrap_or_else(|| {
-                let id = self.next_group;
-                self.next_group += 1;
-                id
+                self.highest += 1;
+                self.highest
             });
             taken.insert(id);
             groups.extend(members.into_iter().map(|face| (face, id)));
@@ -291,57 +378,126 @@ impl Grouper {
         groups
     }
 
-    /// Works out again the suggestions that may have changed: each unnamed face's
-    /// person, where one stands out.
-    fn suggest(&mut self) {
-        let stale: Vec<i64> = if std::mem::take(&mut self.all_stale) {
-            self.suggested.clear();
-            self.unnamed.keys().copied().collect()
-        } else {
-            self.stale.iter().copied().collect()
-        };
-        self.stale.clear();
-        let mut by_person: BTreeMap<i64, Vec<&[f32]>> = BTreeMap::new();
+    /// The faces each person is compared by: at most [`REPRESENTATIVES`] of their
+    /// confirmed faces, spread evenly over their ids.
+    fn representatives(&self) -> BTreeMap<i64, Vec<Vec<f32>>> {
+        let mut by_person: BTreeMap<i64, Vec<Vec<f32>>> = BTreeMap::new();
         for (person, vector) in self.confirmed.values() {
-            by_person.entry(*person).or_default().push(vector);
+            by_person.entry(*person).or_default().push(vector.clone());
         }
-        for face in &stale {
-            self.suggested.remove(face);
-            let Some(vector) = self.unnamed.get(face) else {
-                continue;
-            };
-            // Each person's mean distance over their nearest confirmed faces, and
-            // whether all of those are within reach.
-            let mut ranked: Vec<(f32, bool, i64)> = Vec::new();
-            for (person, faces) in &by_person {
-                if self.rejections.contains(&(*face, *person)) {
-                    continue;
+        for faces in by_person.values_mut() {
+            if faces.len() > REPRESENTATIVES {
+                let n = faces.len();
+                *faces = (0..REPRESENTATIVES)
+                    .map(|i| faces[i * n / REPRESENTATIVES].clone())
+                    .collect();
+            }
+        }
+        by_person
+    }
+
+    /// Face `face`'s distance to a person with faces `faces`, as [`Rank`].
+    fn rank_of(&self, vector: &[f32], person: i64, faces: &[Vec<f32>]) -> Rank {
+        let mut distances: Vec<f32> = faces.iter().map(|v| cosine_distance(vector, v)).collect();
+        distances.sort_by(f32::total_cmp);
+        let k = self.params.votes.clamp(1, distances.len());
+        let mean = distances[..k].iter().sum::<f32>() / k as f32;
+        (mean, distances[k - 1] <= self.params.suggest, person)
+    }
+
+    /// Works out again the two nearest people of the faces that may have changed: the
+    /// faces added or rejected for someone against every person, and every face against
+    /// each person whose confirmed faces changed.
+    fn rank(&mut self) {
+        let stale: Vec<i64> = std::mem::take(&mut self.stale)
+            .into_iter()
+            .filter(|f| self.unnamed.contains_key(f))
+            .collect();
+        let dirty: Vec<i64> = std::mem::take(&mut self.dirty).into_iter().collect();
+        let people = self.representatives();
+        let full = |grouper: &Self, face: i64| -> Vec<Rank> {
+            let vector = &grouper.unnamed[&face];
+            let mut ranked: Vec<Rank> = people
+                .iter()
+                .filter(|(person, _)| !grouper.rejections.contains(&(face, **person)))
+                .map(|(person, faces)| grouper.rank_of(vector, *person, faces))
+                .collect();
+            ranked.sort_by(by_rank);
+            ranked.truncate(2);
+            ranked
+        };
+        let stale_set: BTreeSet<i64> = stale.iter().copied().collect();
+        let ranked = parallel_map(stale.len(), people.len() * REPRESENTATIVES, |k| {
+            full(self, stale[k])
+        });
+        for (face, ranked) in stale.into_iter().zip(ranked) {
+            self.ranks.insert(face, ranked);
+        }
+        if dirty.is_empty() {
+            return;
+        }
+        let faces: Vec<i64> = self
+            .unnamed
+            .keys()
+            .copied()
+            .filter(|f| !stale_set.contains(f))
+            .collect();
+        let updated = parallel_map(faces.len(), dirty.len() * REPRESENTATIVES, |k| {
+            let face = faces[k];
+            let vector = &self.unnamed[&face];
+            let mut ranked = self.ranks.get(&face).cloned().unwrap_or_default();
+            for person in &dirty {
+                let was = ranked.iter().position(|r| r.2 == *person);
+                let now = (!self.rejections.contains(&(face, *person)))
+                    .then(|| people.get(person).map(|f| self.rank_of(vector, *person, f)))
+                    .flatten();
+                match (was, now) {
+                    // Among the two and no nearer now: anyone may take its place.
+                    (Some(i), now) if now.is_none_or(|n| by_rank(&n, &ranked[i]).is_gt()) => {
+                        return full(self, face);
+                    }
+                    (Some(i), Some(n)) => ranked[i] = n,
+                    (None, Some(n))
+                        if ranked.len() < 2 || by_rank(&n, &ranked[ranked.len() - 1]).is_lt() =>
+                    {
+                        ranked.push(n);
+                    }
+                    _ => {}
                 }
-                let mut distances: Vec<f32> =
-                    faces.iter().map(|v| cosine_distance(vector, v)).collect();
-                distances.sort_by(f32::total_cmp);
-                let k = self.params.votes.clamp(1, distances.len());
-                let mean = distances[..k].iter().sum::<f32>() / k as f32;
-                ranked.push((mean, distances[k - 1] <= self.params.suggest, *person));
+                ranked.sort_by(by_rank);
+                ranked.truncate(2);
             }
-            ranked.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)));
-            let Some(&(best, close, person)) = ranked.first() else {
-                continue;
-            };
-            let clear = ranked
-                .get(1)
-                .is_none_or(|next| next.0 - best >= self.params.margin);
-            if close && clear {
-                self.suggested.insert(
-                    *face,
-                    Suggestion {
-                        person,
-                        distance: best,
-                    },
-                );
-            }
+            ranked
+        });
+        for (face, ranked) in faces.into_iter().zip(updated) {
+            self.ranks.insert(face, ranked);
         }
     }
+}
+
+/// The nearest of `others` to `vector` within `link`, at most [`NEAREST`], nearest
+/// first, the lower id on a tie.
+fn nearest<'a>(
+    others: impl Iterator<Item = (i64, &'a [f32])>,
+    vector: &[f32],
+    link: f32,
+) -> Vec<(f32, i64)> {
+    let mut list: Vec<(f32, i64)> = Vec::with_capacity(NEAREST + 1);
+    for (id, other) in others {
+        let distance = cosine_distance(vector, other);
+        if distance > link {
+            continue;
+        }
+        let entry = (distance, id);
+        let worse = |a: &(f32, i64), b: &(f32, i64)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+        if list.len() == NEAREST && worse(&entry, &list[NEAREST - 1]).is_ge() {
+            continue;
+        }
+        let at = list.partition_point(|e| worse(e, &entry).is_lt());
+        list.insert(at, entry);
+        list.truncate(NEAREST);
+    }
+    list
 }
 
 /// `f` of `0..n`, in order, each costing about `width` distances: on several threads
@@ -384,7 +540,7 @@ pub fn regroup(
     rejections: &[(i64, i64)],
     previous: BTreeMap<i64, i64>,
 ) -> Grouping {
-    let mut grouper = Grouper::resuming(params, previous);
+    let mut grouper = Grouper::resuming(params, previous, 0);
     grouper.insert(faces);
     for (face, person) in rejections {
         grouper.reject(*face, *person);
