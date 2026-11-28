@@ -313,5 +313,6 @@ the surface is promised (the plan's stage 6).
   `Other`.
 - **Auto measures its own photo**: `Photo::auto_tone`,
   `auto_white_balance` and `apply_preset` refuse an image that is not a
-  decode of the photo's file (the same file, and the same contents as
-  opened) as `Invalid`, where they measured whatever they were given.
+  decode of the photo's file (the same file, and, where both were read, the
+  same size and first 64 KB as opened) as `Invalid`, where they measured
+  whatever they were given.
