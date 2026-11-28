@@ -45,8 +45,7 @@ pub struct Photo {
     /// A rendered file (JPEG, PNG, TIFF…), which opening decodes.
     rendered: Option<Arc<CameraImage>>,
     /// A RAW's last full decode by [`Photo::decode`], while an [`Image`] of
-    /// it is held: the next full decode through the same context is that
-    /// one.
+    /// it is held: the next full decode, and an export's, is that one.
     full: Mutex<Weak<CameraImage>>,
 }
 

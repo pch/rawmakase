@@ -355,6 +355,18 @@ mod tests {
         Ok(())
     }
 
+    /// No cache keeps nothing, but refuses what a cache refuses: the service
+    /// fails a job on a result beyond half precision either way.
+    #[test]
+    fn no_cache_refuses_a_result_a_cache_would() {
+        let raw = entry(8, 8, [0, 0], 1.3e5);
+        let error = AiCache::none().store("raw", &raw).unwrap_err();
+        assert!(error.is::<BeyondHalfPrecision>());
+        let fine = entry(8, 8, [0, 0], 1.);
+        AiCache::none().store("fine", &fine).unwrap();
+        assert!(!AiCache::none().contains("fine"));
+    }
+
     #[test]
     fn values_beyond_half_precision_fail_the_store_and_damaged_entries_are_misses() -> Result<()> {
         let dir = tempfile::tempdir()?;

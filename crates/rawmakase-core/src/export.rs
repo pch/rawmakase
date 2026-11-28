@@ -185,7 +185,8 @@ impl std::fmt::Display for Notice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match *self {
             Notice::OverSizeLimit { limit, written } => {
-                f.write_str(&rawmakase_export::export::over_limit(limit, written))
+                let note = rawmakase_export::export::OverLimit { limit, written };
+                write!(f, "{note}")
             }
         }
     }
@@ -267,20 +268,14 @@ impl Photo {
             ),
             file: self.identity().cloned(),
         };
-        let noted = job::run(job, &settings, target, replace, cancel, progress)
-            .map_err(Error::of)?
-            .is_some();
-        // Without a watermark, a JPEG over its size limit is the one thing an
-        // export notes.
-        Ok(match request.settings.size_limit {
-            Some(limit) if noted => Some(Notice::OverSizeLimit {
-                limit: u64::from(limit) * 1000,
-                written: std::fs::metadata(target)
-                    .map_err(|e| Error::of(e.into()))?
-                    .len(),
-            }),
-            _ => None,
-        })
+        let noted =
+            job::run(job, &settings, target, replace, cancel, progress).map_err(Error::of)?;
+        // The library draws no watermark, so a JPEG over its size limit is
+        // the one thing its export can note.
+        Ok(noted.over_limit.map(|n| Notice::OverSizeLimit {
+            limit: n.limit,
+            written: n.written,
+        }))
     }
 }
 

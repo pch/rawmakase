@@ -24,7 +24,7 @@ use crate::{
     storage::is_raw,
 };
 use anyhow::{Result, ensure};
-pub use size_limit::over_limit;
+pub use size_limit::OverLimit;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -173,7 +173,7 @@ pub fn export_with(
     replace: Replace,
 ) -> Result<Option<String>> {
     let image = ExportImage::srgb(image.clone());
-    write(path, source, &image, m, options, embed, replace)
+    write(path, source, &image, m, options, embed, replace).map(|n| n.map(|n| n.to_string()))
 }
 
 /// Exports `image` to `path` with the profile of its color space.
@@ -186,7 +186,7 @@ pub fn export_image(
     embed: &Embed,
     replace: Replace,
 ) -> Result<Option<String>> {
-    write(path, source, image, m, options, embed, replace)
+    write(path, source, image, m, options, embed, replace).map(|n| n.map(|n| n.to_string()))
 }
 
 /// Exports `pixels` to `path`: [`export_image`] of an SDR render, [`stage_pixels`] of
@@ -200,7 +200,7 @@ pub fn export_pixels(
     options: &ExportOptions,
     embed: &Embed,
     replace: Replace,
-) -> Result<Option<String>> {
+) -> Result<Option<OverLimit>> {
     match pixels {
         Pixels::Sdr(image) => write(path, source, image, m, options, embed, replace),
         Pixels::Hdr(_) | Pixels::GainMap(_) => {
@@ -241,7 +241,7 @@ fn write(
     options: &ExportOptions,
     embed: &Embed,
     replace: Replace,
-) -> Result<Option<String>> {
+) -> Result<Option<OverLimit>> {
     check_destination(path, source, replace)?;
     options.validate()?;
     let staged = stage_image(path, image, m, options, embed)?;
@@ -257,7 +257,7 @@ pub struct Staged {
     pub file: NamedTempFile,
     /// What the export has to say about the file: a JPEG that couldn't be made as
     /// small as its size limit.
-    pub note: Option<String>,
+    pub note: Option<OverLimit>,
     /// Known to [`remove_unfinished`] until the export is done with, either way.
     _unfinished: Unfinished,
 }

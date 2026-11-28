@@ -17,7 +17,6 @@ fn adobe() -> Defaults {
     context().raw_defaults(&RawDefaults::default())
 }
 
-/// The chart copied into `dir`, for a test that changes or replaces it.
 /// An export to `target` with `settings`, replacing a file there when
 /// `replace`.
 #[cfg(feature = "export")]
@@ -33,6 +32,7 @@ fn request(target: impl Into<PathBuf>, settings: &ExportSettings, replace: bool)
     }
 }
 
+/// The chart copied into `dir`, for a test that changes or replaces it.
 fn chart_in(dir: &Path) -> PathBuf {
     let copy = dir.join("chart.dng");
     std::fs::copy(chart(), &copy).unwrap();
@@ -754,7 +754,11 @@ mod export {
         );
         assert_eq!(
             notice.to_string(),
-            rawmakase_export::export::over_limit(1000, written)
+            rawmakase_export::export::OverLimit {
+                limit: 1000,
+                written
+            }
+            .to_string()
         );
         let roomy = ExportSettings {
             size_limit: Some(100_000),

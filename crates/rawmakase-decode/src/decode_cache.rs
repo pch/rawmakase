@@ -623,6 +623,16 @@ mod tests {
         assert_eq!(one.dir(), dir.path().join("decoded"));
         Ok(())
     }
+    /// No cache keeps nothing, but refuses what a cache refuses.
+    #[test]
+    fn no_cache_refuses_an_image_a_cache_would() {
+        let mut rendered = image(4, 3, 0.2);
+        rendered.metadata.source = rawmakase_model::camera_data::Source::Rendered;
+        let none = DecodeCache::none();
+        assert!(none.store("r", &rendered).is_err(), "RAWs only");
+        none.store("a", &image(4, 3, 0.2)).unwrap();
+        assert!(!none.contains("a") && none.load("a", &image(4, 3, 0.2).metadata).is_none());
+    }
     #[test]
     fn changed_limit_reaches_existing_workers_and_controls_eviction() -> Result<()> {
         let dir = tempfile::tempdir()?;

@@ -231,7 +231,7 @@ impl Outputs {
                 match result {
                     Ok(notice) => {
                         report.status = Status::Completed;
-                        report.notice = notice;
+                        report.notice = notice.text();
                         report.progress = 1.;
                     }
                     Err(e) => {

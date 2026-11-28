@@ -5,7 +5,28 @@ use anyhow::Result;
 pub(super) struct Fitted {
     pub bytes: Vec<u8>,
     /// What the export says when even the lowest quality is larger than the limit.
-    pub note: Option<String>,
+    pub note: Option<OverLimit>,
+}
+
+/// A JPEG that no quality made fit its size limit, written at the lowest:
+/// both sizes in bytes. Prints what the export says of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverLimit {
+    /// The limit asked for.
+    pub limit: u64,
+    /// The size of the file written.
+    pub written: u64,
+}
+
+impl std::fmt::Display for OverLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "larger than the {} limit even at the lowest quality: exported at {}; make it smaller under Image Sizing",
+            kilobytes(self.limit),
+            kilobytes(self.written),
+        )
+    }
 }
 
 /// The file `encode` makes at the highest quality (1–100) whose size is at most
@@ -42,19 +63,12 @@ pub(super) fn fit(limit: u64, mut encode: impl FnMut(u8) -> Result<Vec<u8>>) -> 
         None => encode(1)?,
     };
     Ok(Fitted {
-        note: Some(over_limit(limit, bytes.len() as u64)),
+        note: Some(OverLimit {
+            limit,
+            written: bytes.len() as u64,
+        }),
         bytes,
     })
-}
-
-/// What an export says of a JPEG of `written` bytes that no quality made fit
-/// its `limit`.
-pub fn over_limit(limit: u64, written: u64) -> String {
-    format!(
-        "larger than the {} limit even at the lowest quality: exported at {}; make it smaller under Image Sizing",
-        kilobytes(limit),
-        kilobytes(written),
-    )
 }
 
 /// `bytes` in K of 1000 bytes, as Limit File Size To counts them, rounded up.
@@ -100,7 +114,7 @@ mod tests {
         let fitted = fit(500, sized(|q| 1_000 + usize::from(q), &mut calls))?;
         assert_eq!(fitted.bytes[0], 1);
         assert_eq!(
-            fitted.note.as_deref(),
+            fitted.note.map(|n| n.to_string()).as_deref(),
             Some(
                 "larger than the 1 K limit even at the lowest quality: exported at 2 K; make it smaller under Image Sizing"
             )
@@ -292,7 +306,7 @@ mod tests {
                 rawmakase_cancel::Cancel::NEVER,
                 |_| {},
             )?;
-            Ok((std::fs::read(&target)?, note))
+            Ok((std::fs::read(&target)?, note.text()))
         };
         let (full, _) = run(&s, "full.jpg")?;
         s.limit_size = true;

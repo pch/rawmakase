@@ -748,7 +748,7 @@ fn export(
             &prepared.embed,
         )?;
         progress(0.95);
-        notes.extend(staged.note);
+        notes.extend(staged.note.map(|n| n.to_string()));
         let (path, note) = commit(
             staged.file,
             &shared.sources,
