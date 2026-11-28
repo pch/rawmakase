@@ -187,7 +187,7 @@ impl Editor {
                 if let Some((target, _)) =
                     self.exports
                         .draft
-                        .target_for(&source, &at, &self.user_folders)
+                        .target_for(&source, &at, &Self::user_folders())
                 {
                     bar.add_space(space::L);
                     bar.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -216,7 +216,7 @@ impl Editor {
                 if self
                     .exports
                     .draft
-                    .target(&source, &self.user_folders)
+                    .target(&source, &Self::user_folders())
                     .is_none() =>
             {
                 self.messages.warn("Choose a folder to export to");
@@ -270,7 +270,7 @@ impl Editor {
                 "Export To",
             );
         });
-        let folder = s.base_folder(source, &self.user_folders);
+        let folder = s.base_folder(source, &Self::user_folders());
         form_row(ui, "Folder", |ui| {
             choose = ui
                 .add_enabled(!picking, egui::Button::new("Choose…"))

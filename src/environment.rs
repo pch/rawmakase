@@ -399,6 +399,51 @@ mod tests {
         Ok(())
     }
 
+    /// The Desktop folder before and after user-dirs.dirs moves it, in one
+    /// process, printed for [`a_desktop_moved_while_the_app_runs_is_followed`].
+    #[test]
+    #[ignore = "run by a_desktop_moved_while_the_app_runs_is_followed"]
+    fn print_desktop_before_and_after_a_move() {
+        let config = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap());
+        let desktop = || super::user_folders().desktop.unwrap_or_default();
+        let before = desktop();
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(
+            config.join("user-dirs.dirs"),
+            "XDG_DESKTOP_DIR=\"/srv/moved\"\n",
+        )
+        .unwrap();
+        println!("before={}", before.display());
+        println!("after={}", desktop().display());
+    }
+
+    /// The Desktop and Pictures destinations are asked for at each use, as
+    /// they were before stage 1, so a folder the user moves while the app
+    /// runs is where the next export goes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_desktop_moved_while_the_app_runs_is_followed() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let out = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "environment::tests::print_desktop_before_and_after_a_move",
+            ])
+            .args(["--ignored", "--nocapture", "--test-threads=1"])
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join("config"))
+            .output()?;
+        let out = String::from_utf8(out.stdout)?;
+        let value = |key: &str| {
+            out.lines()
+                .find_map(|line| line.split_once(key).map(|(_, value)| value.to_owned()))
+        };
+        let desktop = home.path().join("Desktop").display().to_string();
+        assert_eq!(value("before=").as_deref(), Some(desktop.as_str()), "{out}");
+        assert_eq!(value("after=").as_deref(), Some("/srv/moved"), "{out}");
+        Ok(())
+    }
+
     #[test]
     fn fontconfig_system_family_is_escaped() {
         use super::fontconfig_pattern;

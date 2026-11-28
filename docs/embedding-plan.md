@@ -995,8 +995,10 @@ so the design is proved on one path before it is spread.
    one, that destination has no folder, as a Folder destination has none
    until chosen, where it used to be a folder of that name in the working
    folder when even the home folder was unknown. The desktop finds them
-   once at startup in its `environment` module, as before (user-dirs.dirs
-   on Linux, the shell's known folders on Windows).
+   in its `environment` module (user-dirs.dirs on Linux, the shell's known
+   folders on Windows) at each use, as before: stage 1 found them once at
+   startup, which missed a folder moved while the app ran, and stage 2 put
+   the asking back.
 
    The keyword sets' folders: `keyword_sets::KeywordSets` has no default
    that reads the environment; without its own folder it lists the
