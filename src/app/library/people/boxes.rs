@@ -15,6 +15,14 @@ pub(in crate::app::library) struct Naming {
     name: String,
 }
 
+/// Whether faces found in an image of `found` pixels can be placed on a photo shown in
+/// a frame of `aspect` (width over height): only in the frame they were found in, which
+/// a photo's edit may not show (a camera's default crop narrower than its preview).
+/// Faces whose image size wasn't kept are placed.
+pub(super) fn fits(found: Option<(u32, u32)>, aspect: f32) -> bool {
+    found.is_none_or(|(w, h)| h > 0 && ((w as f32 / h as f32) / aspect - 1.).abs() < 0.02)
+}
+
 /// What a face's box says under it.
 pub(super) fn label(state: FaceState, name: Option<&str>) -> String {
     match (state, name) {
@@ -27,12 +35,15 @@ pub(super) fn label(state: FaceState, name: Option<&str>) -> String {
 impl Library {
     /// Draws the faces of photo `photo` over it, `to_screen` placing a point of the
     /// upright photo (fractions of its width and height) on the screen, while the
-    /// pointer is over `area` or a face is being named there.
+    /// pointer is over `area` or a face is being named there. `aspect` is the width
+    /// over the height of the frame `to_screen` places points in: faces found in
+    /// another frame are not shown ([`fits`]).
     pub(in crate::app) fn face_boxes(
         &mut self,
         ui: &mut egui::Ui,
         photo: PhotoId,
         area: Rect,
+        aspect: f32,
         to_screen: impl Fn([f32; 2]) -> Pos2,
     ) {
         if !self.finds_people() {
@@ -50,6 +61,9 @@ impl Library {
         let Some(indices) = data.by_photo.get(&master) else {
             return;
         };
+        if !fits(data.sizes.get(&master).copied(), aspect) {
+            return;
+        }
         let faces: Vec<_> = indices.iter().map(|i| data.faces[*i].clone()).collect();
         let names: std::collections::HashMap<_, _> =
             data.people.iter().map(|p| (p.id, p.name.clone())).collect();
@@ -146,6 +160,18 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Faces are placed only on a photo shown in the frame they were found in: one
+    /// whose edit's frame (a camera's default crop, say) differs from its preview's
+    /// shows none rather than boxes in the wrong places.
+    #[test]
+    fn faces_show_only_in_the_frame_they_were_found_in() {
+        assert!(fits(Some((1600, 1067)), 1.5));
+        assert!(fits(Some((1067, 1600)), 2. / 3.));
+        assert!(!fits(Some((1600, 1200)), 1.5));
+        // Found before the size was kept: shown, as before.
+        assert!(fits(None, 1.5));
+    }
 
     #[test]
     fn a_box_says_who_or_asks() {

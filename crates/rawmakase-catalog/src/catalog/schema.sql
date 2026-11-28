@@ -513,6 +513,8 @@ CREATE TABLE IF NOT EXISTS face_scans (
     photo INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
     model TEXT NOT NULL,
     identity TEXT NOT NULL,
+    width INTEGER,                -- of the image the faces were found in
+    height INTEGER,
     PRIMARY KEY(photo, model)
 );
 

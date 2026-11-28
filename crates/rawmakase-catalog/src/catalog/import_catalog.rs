@@ -828,8 +828,8 @@ fn copy_people(w: &mut LightroomWrite<'_>, photo: i64, keywords: &HashMap<i64, i
     raise_id(w.write(), Ids::Faces, highest.unwrap_or(0))?;
     w.execute_sqlite(
         sqlite_sql!(
-            "INSERT INTO face_scans(photo, model, identity)
-             SELECT photo+?1, model, identity FROM src.face_scans
+            "INSERT INTO face_scans(photo, model, identity, width, height)
+             SELECT photo+?1, model, identity, width, height FROM src.face_scans
              WHERE photo IN (SELECT id FROM src.photos)"
         ),
         &[&photo],

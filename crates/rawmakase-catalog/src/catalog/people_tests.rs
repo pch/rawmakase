@@ -51,6 +51,7 @@ fn scan(photo: PhotoId, n: u64, faces: Vec<FoundFace>) -> FaceScan {
         photo,
         model: MODEL.into(),
         identity: identity(n),
+        size: (800, 600),
         faces,
     }
 }
@@ -106,6 +107,12 @@ fn a_scan_keeps_its_faces_with_the_master_and_the_file_it_read() -> Result<()> {
         cat.faces_with_ids(&[saved.added[1], FaceId(999)])?,
         faces[1..]
     );
+    let shown = cat.faces_shown(MODEL)?;
+    assert!(shown.iter().all(|f| f.embedding.is_empty()));
+    assert_eq!(shown[0].bbox, faces[0].bbox);
+    // The preview's size each scan read, to place the faces only on a photo shown in
+    // the same frame.
+    assert_eq!(cat.face_scan_sizes(MODEL)?[&ids[0]], (800, 600));
     // The copy's faces are its master's; other models' faces are apart.
     assert_eq!(cat.faces_in(copy)?, faces);
     assert!(cat.faces("another-model")?.is_empty());

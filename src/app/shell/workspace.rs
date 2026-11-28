@@ -1231,7 +1231,10 @@ impl Editor {
         };
         if let (Some(rect), Some(image)) = (shown, &image) {
             let map = crate::develop::ViewMapping::new(image, &recipe);
-            library.face_boxes(ui, id, area, |p| {
+            // Develop's image space is the camera's default crop, turned: the faces
+            // show only where the preview they were found in has its shape.
+            let aspect = map.frame().aspect();
+            library.face_boxes(ui, id, area, aspect, |p| {
                 let [u, v] = map.to_view(p);
                 egui::pos2(
                     rect.left() + u * rect.width(),

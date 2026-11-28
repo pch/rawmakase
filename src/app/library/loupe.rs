@@ -800,7 +800,7 @@ impl Library {
         }
         // The faces found, over the photo at Fit.
         if let Some(at) = shown.filter(|_| !zoom.on) {
-            self.face_boxes(ui, photo.id, rect, |[u, v]| {
+            self.face_boxes(ui, photo.id, rect, at.width() / at.height(), |[u, v]| {
                 at.min + Vec2::new(u * at.width(), v * at.height())
             });
         }

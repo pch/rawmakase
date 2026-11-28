@@ -44,6 +44,8 @@ pub(super) struct Data {
     pub(super) people: Vec<Person>,
     /// Each master's faces, by index into `faces`.
     pub(super) by_photo: HashMap<PhotoId, Vec<usize>>,
+    /// The size of the image each master's faces were found in.
+    pub(super) sizes: HashMap<PhotoId, (u32, u32)>,
 }
 
 /// Finding people's state in the Library.
@@ -535,10 +537,12 @@ impl Library {
             for (i, f) in faces.iter().enumerate() {
                 by_photo.entry(f.photo).or_default().push(i);
             }
+            let sizes = catalog.face_scan_sizes(&FACES.key()).unwrap_or_default();
             self.people.data = Some(Data {
                 faces,
                 people,
                 by_photo,
+                sizes,
             });
         }
         self.people.data.as_ref().expect("read above")

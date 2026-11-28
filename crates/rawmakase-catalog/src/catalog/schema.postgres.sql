@@ -388,6 +388,8 @@ CREATE TABLE IF NOT EXISTS face_scans (
     photo BIGINT NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
     model TEXT NOT NULL,
     identity TEXT NOT NULL,
+    width BIGINT,
+    height BIGINT,
     PRIMARY KEY(photo, model)
 );
 

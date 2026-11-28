@@ -171,18 +171,19 @@ fn scan(
     let before = Identity::read(path).ok()?;
     // Upright, as the Library shows it: faces are kept in that frame. No preview to
     // read is no face; the models failing, or panicking, is tried again later.
-    let faces = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let (faces, size) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let Ok(image) = crate::app::library::thumbnail_of(path, EDGE) else {
-            return Some(Vec::new());
+            return Some((Vec::new(), (0, 0)));
         };
+        let size = image.dimensions();
         let Ok(view) = RgbImage::new(
             image.width() as usize,
             image.height() as usize,
             image.as_raw(),
         ) else {
-            return Some(Vec::new());
+            return Some((Vec::new(), size));
         };
-        finder.find(&view, cancel).ok()
+        finder.find(&view, cancel).ok().map(|faces| (faces, size))
     }))
     .ok()
     .flatten()?;
@@ -197,6 +198,7 @@ fn scan(
         photo,
         model: FACES.key(),
         identity: before,
+        size,
         faces: faces
             .into_iter()
             .map(|f| FoundFace {

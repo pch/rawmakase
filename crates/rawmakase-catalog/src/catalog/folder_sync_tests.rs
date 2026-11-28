@@ -307,6 +307,7 @@ mod scenarios {
             photo,
             model: "m".into(),
             identity,
+            size: (800, 600),
             faces: vec![],
         };
         let older = crate::storage::Identity {

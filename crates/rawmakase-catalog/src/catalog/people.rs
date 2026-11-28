@@ -59,6 +59,9 @@ pub struct FaceScan {
     pub model: String,
     /// The file as it was read, the same before and after.
     pub identity: Identity,
+    /// The width and height in pixels of the image the faces were found in (the
+    /// preview, upright): the frame their boxes are fractions of.
+    pub size: (u32, u32),
     pub faces: Vec<FoundFace>,
 }
 
@@ -217,6 +220,25 @@ impl Catalog {
             ),
             &[&model],
         )
+    }
+
+    /// The size of the image each master's scan by `model` read, where it was kept.
+    pub fn face_scan_sizes(&self, model: &str) -> Result<HashMap<PhotoId, (u32, u32)>> {
+        row! {
+            struct Row {
+                photo: PhotoId,
+                width: Option<u32>,
+                height: Option<u32>,
+            }
+        }
+        let rows: Vec<Row> = self.db.read(
+            sql!("SELECT photo, width, height FROM face_scans WHERE model=?"),
+            &[&model],
+        )?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| Some((r.photo, (r.width?, r.height?))))
+            .collect())
     }
 
     /// Every face `model` found, by id, without its vector: what the People view and the
@@ -1333,10 +1355,11 @@ fn save_scan(w: &mut Write<'_>, scan: &FaceScan, saved: &mut SavedScans) -> Resu
     }
     w.execute(
         sql!(
-            "INSERT INTO face_scans(photo, model, identity) VALUES (?, ?, ?)
-             ON CONFLICT(photo, model) DO UPDATE SET identity=excluded.identity"
+            "INSERT INTO face_scans(photo, model, identity, width, height) VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(photo, model) DO UPDATE SET identity=excluded.identity,
+                 width=excluded.width, height=excluded.height"
         ),
-        &[&photo, &scan.model, &identity],
+        &[&photo, &scan.model, &identity, &scan.size.0, &scan.size.1],
     )?;
     Ok(())
 }

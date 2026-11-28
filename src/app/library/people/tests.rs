@@ -104,6 +104,7 @@ fn catalog_of_faces(
             photo: *id,
             model: FACES.key(),
             identity: crate::storage::Identity::read(&photos.join(name))?,
+            size: (800, 600),
             faces: vec![FoundFace {
                 bbox,
                 score: 0.95,
@@ -648,6 +649,7 @@ fn time_people_in_a_large_catalog() -> Result<()> {
             photo: *id,
             model: FACES.key(),
             identity: identity.clone(),
+            size: (800, 600),
             faces,
         });
     }
