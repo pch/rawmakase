@@ -471,6 +471,68 @@ pub fn open(
     }))?;
     Ok((device, queue, info))
 }
+/// `rgba`, 8-bit RGBA rows of `width` × `height`, in an `Rgba8Unorm` texture of its
+/// own on `device`, which can be sampled and copied from: a frame rendered on the CPU
+/// for a caller that draws textures. Refused, without touching the device, when it is
+/// empty, its rows don't match or it is larger than the device's textures may be; a
+/// failure of the device (out of memory, lost) is an error, not a panic.
+pub fn upload_rgba(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<wgpu::Texture> {
+    let largest = device.limits().max_texture_dimension_2d;
+    ensure!(
+        width > 0 && height > 0 && width.max(height) <= largest,
+        "A {width} × {height} frame is larger than this GPU's textures ({largest} pixels)"
+    );
+    ensure!(
+        width
+            .checked_mul(4)
+            .and_then(|row| (row as usize).checked_mul(height as usize))
+            == Some(rgba.len()),
+        "The frame's pixels don't match its size"
+    );
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let allocation = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let size = wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Frame"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        texture.as_image_copy(),
+        rgba,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * 4),
+            rows_per_image: None,
+        },
+        size,
+    );
+    let memory_error = pollster::block_on(allocation.pop());
+    let internal_error = pollster::block_on(internal.pop());
+    let validation_error = pollster::block_on(validation.pop());
+    if let Some(error) = memory_error.or(internal_error).or(validation_error) {
+        anyhow::bail!("{error}");
+    }
+    Ok(texture)
+}
 /// Device limits previews need: storage buffers for a whole photo kept on the device
 /// (735 MB for 61 megapixels), up to 2 GB where the adapter allows.
 pub fn required_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {

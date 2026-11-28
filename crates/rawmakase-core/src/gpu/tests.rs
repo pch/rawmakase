@@ -139,11 +139,7 @@ fn frames_rendered_on_the_gpu_match_the_cpus() {
 #[test]
 #[ignore = "needs a hardware GPU adapter of a backend compiled in"]
 fn frames_are_presented_on_the_apps_device_and_kept_while_held() {
-    let (device, queue, adapter) = rawmakase_engine::develop::gpu::open(
-        &rawmakase_engine::develop::gpu::Options::default(),
-        "the app's",
-    )
-    .expect("a hardware GPU adapter");
+    let (device, queue, adapter) = apps_device();
     let ctx = Context::builder()
         .gpu(Gpu::Device {
             device,
@@ -194,4 +190,166 @@ fn frames_are_presented_on_the_apps_device_and_kept_while_held() {
         .render(&image, &recipe, view, Cancel::NEVER)
         .unwrap();
     assert!(frame.on_gpu());
+}
+
+/// A texture's pixels, read back.
+fn read(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Vec<u8> {
+    let width = texture.width() * 4;
+    let row = width.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(row) * u64::from(texture.height()),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: None,
+            },
+        },
+        texture.size(),
+    );
+    queue.submit([encoder.finish()]);
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        })
+        .unwrap();
+    let bytes = buffer.slice(..).get_mapped_range().unwrap();
+    bytes
+        .chunks_exact(row as usize)
+        .flat_map(|r| &r[..width as usize])
+        .copied()
+        .collect()
+}
+
+/// The app's own device, as `rawmakase_engine` opens one, with its queue.
+fn apps_device() -> (wgpu::Device, wgpu::Queue, wgpu::AdapterInfo) {
+    rawmakase_engine::develop::gpu::open(
+        &rawmakase_engine::develop::gpu::Options::default(),
+        "the app's",
+    )
+    .expect("a hardware GPU adapter")
+}
+
+/// Whatever else the renderer renders (pixels, a draft, another region of the
+/// same size), a frame the app holds keeps its pixels.
+#[test]
+#[ignore = "needs a hardware GPU adapter of a backend compiled in"]
+fn a_held_frame_is_never_written_into() {
+    let (device, queue, adapter) = apps_device();
+    let ctx = Context::builder()
+        .gpu(Gpu::Device {
+            device: device.clone(),
+            queue: queue.clone(),
+            adapter,
+        })
+        .build()
+        .unwrap();
+    let (image, dark) = opened(&ctx);
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let mut bright = dark.clone();
+    photo.set(&mut bright, Parameter::Exposure, 2.5).unwrap();
+    let mut renderer = ctx.renderer();
+    for (held_view, then) in [
+        (View::Fit(400), View::Fit(400)),
+        (
+            View::Region([0, 0, 200, 120]),
+            View::Region([100, 50, 200, 120]),
+        ),
+    ] {
+        let held = renderer
+            .present(&image, &dark, held_view, Cancel::NEVER)
+            .unwrap();
+        let before = read(&device, &queue, held.texture());
+        renderer
+            .render(&image, &bright, then, Cancel::NEVER)
+            .unwrap();
+        renderer
+            .render_draft(&image, &bright, then, Cancel::NEVER)
+            .unwrap();
+        let other = renderer
+            .present(&image, &bright, then, Cancel::NEVER)
+            .unwrap();
+        assert!(other.texture() != held.texture(), "{held_view:?}");
+        assert_eq!(
+            read(&device, &queue, held.texture()),
+            before,
+            "{held_view:?}"
+        );
+    }
+}
+
+/// A frame larger than the app's device's textures is refused as
+/// unsupported, not a panic, whether the GPU or the CPU rendered it.
+#[test]
+#[ignore = "needs a hardware GPU adapter of a backend compiled in"]
+fn a_frame_larger_than_the_apps_textures_is_refused() {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::PRIMARY,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter =
+        pollster::block_on(instance.request_adapter(&Default::default())).expect("a GPU adapter");
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: wgpu::Limits {
+            max_texture_dimension_2d: 512,
+            ..wgpu::Limits::downlevel_defaults()
+        },
+        ..Default::default()
+    }))
+    .unwrap();
+    let ctx = Context::builder()
+        .gpu(Gpu::Device {
+            device,
+            queue,
+            adapter: adapter.get_info(),
+        })
+        .build()
+        .unwrap();
+    let (image, recipe) = opened(&ctx);
+    let mut renderer = ctx.renderer();
+    let e = renderer
+        .present(&image, &recipe, View::Fit(0), Cancel::NEVER)
+        .unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e:#}");
+    // A frame that fits is still given.
+    let small = renderer
+        .present(&image, &recipe, View::Fit(400), Cancel::NEVER)
+        .unwrap();
+    assert_eq!(small.width().max(small.height()), 400);
+}
+
+/// The app's device on an adapter renderers don't compute on is no GPU of the
+/// context's: it says so, and frames render on the CPU.
+#[test]
+#[ignore = "needs a hardware GPU adapter of a backend compiled in"]
+fn a_software_adapter_of_the_apps_is_no_gpu() {
+    let (device, queue, mut adapter) = apps_device();
+    adapter.device_type = wgpu::DeviceType::Cpu;
+    let ctx = Context::builder()
+        .gpu(Gpu::Device {
+            device,
+            queue,
+            adapter,
+        })
+        .build()
+        .unwrap();
+    let e = ctx.gpu_adapter().unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Unsupported, "{e:#}");
+    let (image, recipe) = opened(&ctx);
+    let frame = ctx
+        .render(&image, &recipe, View::Fit(300), Cancel::NEVER)
+        .unwrap();
+    assert!(!frame.on_gpu());
 }

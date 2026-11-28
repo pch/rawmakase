@@ -43,7 +43,7 @@ impl Default for CacheLimits {
 /// made. What a new photo starts from is not the context's: an app's
 /// preferences change it while photos are open, so each photo is given it
 /// ([`Context::raw_defaults`]). With a `gpu-*` feature, the GPU its renderers use
-/// ([`ContextBuilder::gpu`]). The ONNX Runtime and the rest join as the crates
+/// (`ContextBuilder::gpu`). The ONNX Runtime and the rest join as the crates
 /// under the library take them as values (`docs/embedding-plan.md`).
 #[derive(Clone, Debug)]
 pub struct Context {
@@ -190,6 +190,16 @@ impl Context {
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
     pub fn gpu_adapter(&self) -> Result<wgpu::AdapterInfo> {
         match self.inner.gpu.device() {
+            // The app's device on an adapter the engine doesn't compute on.
+            Some(device)
+                if device.adapter.device_type == wgpu::DeviceType::Cpu
+                    || device.adapter.backend == wgpu::Backend::Gl =>
+            {
+                Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "OpenGL and software adapters are not used for rendering",
+                ))
+            }
             Some(device) => Ok(device.adapter),
             None => Err(Error::new(
                 ErrorKind::Unsupported,

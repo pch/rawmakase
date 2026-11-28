@@ -49,8 +49,9 @@ impl GpuBackend {
 /// read on their own is theirs.
 #[derive(Clone, Debug)]
 pub struct GpuOptions {
-    /// The backends an adapter is looked for in; the first that has a
-    /// hardware adapter is used. By default every one this build has.
+    /// The backends an adapter is looked for in, in order: the first that
+    /// opens a device on a hardware adapter is used. By default every one this
+    /// build has.
     pub backends: Vec<GpuBackend>,
     /// wgpu's instance flags (validation, debugging). By default wgpu's for
     /// the build: validation in a debug build.
@@ -78,10 +79,12 @@ impl Default for GpuOptions {
 }
 
 impl GpuOptions {
-    fn engine(&self) -> engine::Options {
+    /// The engine's options for `backend` alone: wgpu looks in its backends in
+    /// an order of its own, so they are tried one at a time.
+    fn engine(&self, backend: GpuBackend) -> engine::Options {
         let defaults = engine::Options::default();
         engine::Options {
-            backends: (self.backends.iter()).fold(wgpu::Backends::empty(), |all, b| all | b.wgpu()),
+            backends: backend.wgpu(),
             flags: self.flags,
             power_preference: self.power_preference,
             ..defaults
@@ -185,7 +188,7 @@ impl GpuState {
             Gpu::Open(options) => self
                 .opened
                 .get_or_init(|| {
-                    open(&options.engine())
+                    open(options)
                         .map(|(device, queue, adapter)| Device {
                             device,
                             queue,
@@ -213,25 +216,35 @@ impl GpuState {
     }
 }
 
-/// A device opened as `options` say; one that fails to start under the DirectX
-/// compiler in [`GpuOptions::dxc_dir`] (a Shader Model 5.1 driver, a damaged
-/// DLL) is tried again with FXC, as the desktop's choice does (#1254).
-fn open(
-    options: &engine::Options,
-) -> anyhow::Result<(wgpu::Device, wgpu::Queue, wgpu::AdapterInfo)> {
+/// A device on the first of `options`' backends that opens one. DirectX 12's
+/// device that fails to start under the compiler in [`GpuOptions::dxc_dir`] (a
+/// Shader Model 5.1 driver, a damaged DLL) is tried again with FXC before the
+/// next backend, as the desktop's choice does (#1254).
+fn open(options: &GpuOptions) -> anyhow::Result<(wgpu::Device, wgpu::Queue, wgpu::AdapterInfo)> {
     const LABEL: &str = "RAWmakase library";
-    let opened = engine::open(options, LABEL);
-    if opened.is_err()
-        && matches!(
-            options.backend_options.dx12.shader_compiler,
-            wgpu::Dx12Compiler::DynamicDxc { .. }
-        )
-    {
-        let mut fxc = options.clone();
-        fxc.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
-        return engine::open(&fxc, LABEL);
+    let mut failed = anyhow::anyhow!("No GPU backend was asked for");
+    for &backend in &options.backends {
+        let engine = options.engine(backend);
+        match engine::open(&engine, LABEL) {
+            Ok(opened) => return Ok(opened),
+            Err(e) => failed = e,
+        }
+        #[cfg(feature = "gpu-dx12")]
+        if backend == GpuBackend::Dx12
+            && matches!(
+                engine.backend_options.dx12.shader_compiler,
+                wgpu::Dx12Compiler::DynamicDxc { .. }
+            )
+        {
+            let mut fxc = engine;
+            fxc.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
+            match engine::open(&fxc, LABEL) {
+                Ok(opened) => return Ok(opened),
+                Err(e) => failed = e,
+            }
+        }
     }
-    opened
+    Err(failed)
 }
 
 /// The error for presenting on a device that isn't the app's.

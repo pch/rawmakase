@@ -1243,16 +1243,20 @@ so the design is proved on one path before it is spread.
    on. With one, `ContextBuilder::gpu` takes `Gpu::Open(GpuOptions)` (the
    backends among those compiled, `GpuBackend`, flags, power preference and
    DXC's folder, `dxc_dir`, never the executable's), the default, opened
-   once when the first renderer is made and shared by every renderer, and
-   tried again with FXC when DXC fails as the desktop's choice does;
+   once when the first renderer is made and shared by every renderer, each
+   backend tried in the order given (wgpu's own order is fixed), DirectX 12
+   again with FXC when DXC fails, as the desktop's choice does;
    `Gpu::Device`, the app's own device and queue; or `Gpu::Off`. The
    renderers `Context::renderer` makes render on it, and on the CPU what
    the port doesn't cover (`Frame::on_gpu`). A frame as pixels is finished
    on the GPU and read back as 8-bit RGBA (the engine's `Display::pixels`):
    measure 5 decided it, below. With the app's device a frame can be a
    texture there instead (`Renderer::present`, `present_draft`,
-   `Presented`), never written again while the app holds it; one the GPU
-   doesn't render is uploaded. The process-wide lock that keeps GPU work
+   `Presented`), never written again while the app holds it, whatever the
+   renderer renders meanwhile; one the GPU doesn't render is uploaded, and
+   one larger than the app's textures is refused as unsupported. An app's
+   OpenGL or software adapter is no GPU of the context's
+   (`Context::gpu_adapter` says so). The process-wide lock that keeps GPU work
    off a surface being configured is the library's `reconfiguring_surface`,
    for an app that shares its device. `RenderLoop` still gives pixels.
    `examples/embed` and `examples/electron` turn on their target's backend;

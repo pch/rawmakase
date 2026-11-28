@@ -158,7 +158,7 @@ impl std::fmt::Debug for Frame {
 }
 
 /// A renderer for one view of a photo being edited: on the context's GPU when
-/// it has one (a `gpu-*` feature, [`ContextBuilder::gpu`](crate::ContextBuilder::gpu)),
+/// it has one (a `gpu-*` feature, `ContextBuilder::gpu`),
 /// and on the CPU otherwise, or for what the GPU doesn't render.
 ///
 /// It keeps what makes the next render of the same photo fast: the photo
@@ -170,7 +170,7 @@ impl std::fmt::Debug for Frame {
 ///
 /// A frame asked for as pixels ([`Renderer::render`]) is finished on the GPU
 /// and read back as 8-bit RGBA; with the app's own device it can be a texture
-/// there instead ([`Renderer::present`]).
+/// there instead (`Renderer::present`).
 ///
 /// It doesn't run AI Denoise yet: a recipe with it on renders as if it were
 /// off, where [`Context::export`](crate::Context) refuses it.
@@ -194,7 +194,7 @@ impl Context {
     /// frame of a view.
     ///
     /// With the context's GPU, its first renderer opens the context's own
-    /// device ([`Gpu::Open`](crate::Gpu::Open)), and each renderer compiles
+    /// device (`Gpu::Open`), and each renderer compiles
     /// its shaders as it first needs them.
     pub fn renderer(&self) -> Renderer {
         #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
@@ -355,7 +355,7 @@ impl Renderer {
     ) -> Result<(Pixels, bool)> {
         #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
         if self.preview.gpu().is_some() {
-            let display = display(part, true, Vec::new());
+            let display = display(part, true, self.drawn());
             return match self.output(image, recipe, part, Some(&display), cancel)? {
                 Output::Frame(frame) => {
                     let (width, height, rgba) = frame.pixels.ok_or_else(|| {
@@ -559,10 +559,8 @@ impl Renderer {
             .filter(|d| d.apps)
             .cloned()
             .ok_or_else(crate::gpu::not_apps)?;
-        self.shown.retain(|(_, held)| held.strong_count() > 0);
         if self.preview.gpu().is_some() {
-            let drawn = self.shown.iter().map(|(t, _)| t.clone()).collect();
-            let display = display(part, false, drawn);
+            let display = display(part, false, self.drawn());
             match self.output(image, recipe, part, Some(&display), cancel)? {
                 Output::Frame(frame) => {
                     let held = Arc::new(());
@@ -578,22 +576,31 @@ impl Renderer {
                 }
                 Output::Pixels(rendered) => {
                     let gpu = self.preview.used_gpu();
-                    return Ok(upload(
+                    return upload(
                         &device,
                         Frame::new(Pixels::Float(rendered), view, draft, gpu),
-                    ));
+                    );
                 }
                 Output::Hdr(_) => unreachable!("an HDR master is never asked for"),
             }
         }
         let (pixels, gpu) = self.pixels(image, recipe, part, cancel)?;
-        Ok(upload(&device, Frame::new(pixels, view, draft, gpu)))
+        upload(&device, Frame::new(pixels, view, draft, gpu))
+    }
+
+    /// The textures of the frames an app still holds, which no render may write
+    /// into, whether it presents or reads back; those let go are forgotten.
+    fn drawn(&mut self) -> Vec<wgpu::Texture> {
+        self.shown.retain(|(_, held)| held.strong_count() > 0);
+        self.shown.iter().map(|(t, _)| t.clone()).collect()
     }
 }
 
-/// `frame` in a texture of its own on `device`.
+/// `frame` in a texture of its own on `device`, or why it can't be: larger than
+/// the device's textures ([`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported)),
+/// or the device failing.
 #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
-fn upload(device: &crate::gpu::Device, frame: Frame) -> Presented {
+fn upload(device: &crate::gpu::Device, frame: Frame) -> Result<Presented> {
     let (width, height, view, draft, gpu) = (
         frame.width(),
         frame.height(),
@@ -601,40 +608,30 @@ fn upload(device: &crate::gpu::Device, frame: Frame) -> Presented {
         frame.draft,
         frame.gpu,
     );
-    let size = wgpu::Extent3d {
+    let largest = device.device.limits().max_texture_dimension_2d;
+    if width.max(height) > largest {
+        return Err(Error::new(
+            crate::ErrorKind::Unsupported,
+            format!(
+                "A {width} × {height} frame is larger than this GPU's textures ({largest} pixels)"
+            ),
+        ));
+    }
+    let texture = gpu::upload_rgba(
+        &device.device,
+        &device.queue,
         width,
         height,
-        depth_or_array_layers: 1,
-    };
-    let texture = device.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("RAWmakase frame"),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_SRC
-            | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    device.queue.write_texture(
-        texture.as_image_copy(),
         &frame.into_rgba8(),
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(width * 4),
-            rows_per_image: None,
-        },
-        size,
-    );
-    Presented {
+    )
+    .map_err(Error::of)?;
+    Ok(Presented {
         texture,
         view,
         draft,
         gpu,
         _held: Arc::new(()),
-    }
+    })
 }
 
 impl std::fmt::Debug for Renderer {

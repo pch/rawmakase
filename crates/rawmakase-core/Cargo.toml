@@ -22,6 +22,8 @@ wgpu = { workspace = true, optional = true }
 rayon.workspace = true
 
 [dev-dependencies]
+# Opens a device with limits of a test's own.
+pollster = "1"
 # Reads exported files back.
 image.workspace = true
 tempfile.workspace = true
