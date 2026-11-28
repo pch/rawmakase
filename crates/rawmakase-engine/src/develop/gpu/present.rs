@@ -425,7 +425,8 @@ impl Processor {
     /// Whether a frame of `crop` from developed samples of `width` × `height` fits
     /// this device's textures and dispatches: checked before presenting, so a frame
     /// too large for them renders on the CPU without turning the GPU off, as
-    /// [`Self::fits_develop`] does for the samples' buffers.
+    /// [`Self::fits_develop`] does for the samples' buffers. [`Self::present`] and
+    /// [`Self::present_hdr`] refuse what it refuses, so the two can't disagree.
     pub(crate) fn fits_present(&self, width: u32, height: u32, crop: [u32; 4]) -> bool {
         let limits = self.device.limits();
         let [_, _, w, h] = crop;
@@ -458,13 +459,8 @@ impl Processor {
                 && finish.full[1] > 0,
             "Invalid preview crop"
         );
-        let limits = self.device.limits();
         ensure!(
-            w.max(h) <= limits.max_texture_dimension_2d
-                && w.div_ceil(16).max(h.div_ceil(16))
-                    <= limits.max_compute_workgroups_per_dimension
-                && width.div_ceil(16).max(height.div_ceil(16))
-                    <= limits.max_compute_workgroups_per_dimension,
+            self.fits_present(width, height, finish.crop),
             "Preview exceeds GPU texture limits"
         );
         self.scoped(|gpu| gpu.present_inner(input, params, recipe, finish, display, cancel))
@@ -500,11 +496,9 @@ impl Processor {
             w > 0 && h > 0 && x + w <= width && y + h <= height,
             "Invalid preview crop"
         );
-        let limits = self.device.limits();
+        // The crop's dispatch too: `present_hdr_inner` dispatches over it.
         ensure!(
-            w.max(h) <= limits.max_texture_dimension_2d
-                && width.div_ceil(16).max(height.div_ceil(16))
-                    <= limits.max_compute_workgroups_per_dimension,
+            self.fits_present(width, height, finish.crop),
             "Preview exceeds GPU texture limits"
         );
         self.scoped(|gpu| {

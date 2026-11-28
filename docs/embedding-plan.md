@@ -1256,7 +1256,7 @@ so the design is proved on one path before it is spread.
    renderer renders meanwhile; one the GPU doesn't render is uploaded, and
    one larger than the app's textures is refused as unsupported; the engine
    checks a frame against the device's textures before presenting it, so
-   one too large renders on the CPU without turning the GPU off. A device
+   one too large is finished on the CPU without turning the GPU off. A device
    lost or destroyed is not recovered (renders on it fail, and may panic in
    wgpu): an app makes a new context, and the engine's recovery is left for
    later. An app's
