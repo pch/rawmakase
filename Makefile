@@ -39,6 +39,8 @@ CHECK_VENV ?= target/check-venv
 # - the HEIC pixel tests that CI requires (RAWMAKASE_REQUIRE_HEIF, Arch's
 #   libheif) and the exported-metadata tests that require exiftool: they skip
 #   here when libheif or exiftool is missing;
+# - the library checked for iOS (the macOS job), whose AI Denoise needs
+#   Xcode's compilers;
 # - the build without LibRaw or Little CMS installed (the "crates" job),
 #   which only proves something on a machine without them;
 # - the Arch package build and install, and the portable catalog SQL

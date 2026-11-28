@@ -847,8 +847,9 @@ pub(crate) fn open(path: &Path, cancel: Cancel<'_>) -> Result<CameraImage> {
 }
 
 /// Whether this system can decode a HEIF (HEIC) photo's pixels, or what to
-/// install: macOS can; Windows says so only when decoding; elsewhere, as on
-/// Linux, it takes the system's libheif with its HEVC decoder.
+/// install: Apple's systems can; Windows says so only when decoding;
+/// elsewhere, as on Linux, it takes the system's libheif with its HEVC
+/// decoder.
 pub fn heif_decoder() -> std::result::Result<(), String> {
     heic::decoder()
 }

@@ -278,20 +278,25 @@ pub fn model_dir() -> PathBuf {
     crate::model_install::dir()
 }
 
-/// The provider AI Denoise asks for: on Apple Silicon the Neural Engine, where the user
-/// chose it ([`Service::set_neural_engine`],
+/// The provider AI Denoise asks for: on Apple Silicon (a Mac's, an iPad's or an
+/// iPhone's) the Neural Engine, where the user chose it ([`Service::set_neural_engine`],
 /// docs/rendering-quality.md#ai-denoise-on-the-neural-engine), otherwise CoreML's GPU
-/// (measured equal to the CPU, docs/rendering-quality.md#ai-denoise); the CPU elsewhere.
+/// (measured equal to the CPU, docs/rendering-quality.md#ai-denoise); the CPU elsewhere,
+/// the iOS simulator among them, which runs on a Mac's CPU and has no Neural Engine.
 pub fn preferred_provider() -> Provider {
-    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    if cfg!(all(
+        target_vendor = "apple",
+        target_arch = "aarch64",
+        not(target_abi = "sim")
+    )) {
         Provider::NeuralEngine
     } else {
         Provider::Cpu
     }
 }
 
-/// Whether the app offers the Neural Engine for AI Denoise: on Apple Silicon Macs, where
-/// it's [`preferred_provider`].
+/// Whether the app offers the Neural Engine for AI Denoise: on Apple Silicon, where it's
+/// [`preferred_provider`].
 pub fn neural_engine_offered() -> bool {
     preferred_provider() == Provider::NeuralEngine && neural_engine_supported()
 }

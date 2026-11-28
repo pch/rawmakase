@@ -1,9 +1,9 @@
 # A library for other apps: plan
 
-Status: Plan (2026-11-26), being built on one branch (`t3/library`, one pull
-request); stage 1, steps 1–5, is built, revised after its review (the
-surface closed, the render loop the library's; see step 5), and in review;
-no step has landed.
+Status: Plan (2026-11-26), being built a stage at a time, each stage its
+own pull request. Stage 1, steps 1–5, landed in
+[#1318](https://github.com/pch/rawmakase/pull/1318); stage 2, steps 6–8, is
+being built on `t3/library-stage-2`.
 Its API's shape was tried in a prototype (stage 0), and the plan was
 corrected from it. One library that another app links to open, decode,
 edit, render and export photos as RAWmakase does, without the desktop
@@ -773,8 +773,8 @@ stage 3.
 
 ## Work, in order
 
-The steps are commits in one pull request, each a commit or a short run of
-them, in this order. Moves are mechanical
+Each stage is a pull request of its own, and its steps are commits in it,
+each a commit or a short run of them, in this order. Moves are mechanical
 and separate from any change in behavior. Stage 0 proves the API's shape
 before anything is refactored; stage 1 is a slice through the whole design,
 so the design is proved on one path before it is spread.
@@ -1184,6 +1184,18 @@ so the design is proved on one path before it is spread.
 
 6. Apple platforms: decoding's ImageIO table and the four switches in
    `raster/heic.rs`; AI Denoise's preferred provider.
+
+   Built. ImageIO's dependencies and its module are Apple's
+   (`target_vendor = "apple"`), as are `decoder`'s arm and the read of the
+   whole file a system decoder takes from memory, so a HEIC decodes on iOS
+   as on macOS; its failures name macOS on a Mac and "the system" on
+   Apple's others.
+   AI Denoise prefers the Neural Engine on any Apple Silicon but the iOS
+   simulator's (`target_abi = "sim"`), which runs on the Mac's CPU. The
+   library's crates check for `aarch64-apple-ios` and
+   `aarch64-apple-ios-sim` without an Apple SDK; AI Denoise's crate needs
+   one, since it still reaches the installer's HTTPS client and `ring`'s C
+   (step 17 cuts that), and is checked only where Xcode is.
 7. The engine's backend features and the GPU's options as values, the
    library's `gpu-*` features, renderers made by the context, and
    `examples/embed` and `examples/electron` turning on their target's. A
