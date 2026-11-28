@@ -101,8 +101,10 @@ impl VectorscopeView {
                 .map_or(DEFAULT_SIDE, |side| side.clamp(MIN_SIDE, MAX_SAVED_SIDE)),
             reference_look: if s.reference_outline {
                 ReferenceLook::Outline
-            } else {
+            } else if s.reference_color {
                 ReferenceLook::Color
+            } else {
+                ReferenceLook::Hidden
             },
             mask_only: !s.whole_photo_with_mask,
         }
@@ -113,6 +115,7 @@ impl VectorscopeView {
             no_skin_line: !self.skin_line,
             zoomed: self.zoomed,
             reference_outline: self.reference_look == ReferenceLook::Outline,
+            reference_color: self.reference_look == ReferenceLook::Color,
             side: (self.side != DEFAULT_SIDE).then_some(self.side),
             whole_photo_with_mask: !self.mask_only,
         }
@@ -703,22 +706,35 @@ mod tests {
         })
     }
 
-    /// How a reference is drawn is kept in the session, and a session saved
-    /// without it, as before the choice existed, draws it in color.
+    /// How a reference is drawn is kept in the session. A session saved
+    /// without a choice, or from before the reference could be left out, when
+    /// color was the unwritten default, draws none; one that chose the
+    /// outline keeps it.
     #[test]
     fn the_reference_look_is_kept_in_the_session() {
         use crate::app::preferences::session::VectorscopeLayout;
-        let outline = VectorscopeView {
-            reference_look: ReferenceLook::Outline,
-            ..Default::default()
-        };
-        let saved = serde_json::to_string(&outline.to_session()).unwrap();
-        let read: VectorscopeLayout = serde_json::from_str(&saved).unwrap();
-        assert_eq!(VectorscopeView::from_session(&read), outline);
+        for look in [ReferenceLook::Outline, ReferenceLook::Color] {
+            let chosen = VectorscopeView {
+                reference_look: look,
+                ..Default::default()
+            };
+            let saved = serde_json::to_string(&chosen.to_session()).unwrap();
+            let read: VectorscopeLayout = serde_json::from_str(&saved).unwrap();
+            assert_eq!(VectorscopeView::from_session(&read), chosen);
+        }
+        let old: VectorscopeLayout =
+            serde_json::from_str(r#"{"shown":true,"reference_outline":true}"#).unwrap();
+        let view = VectorscopeView::from_session(&old);
+        assert_eq!(view.reference_look, ReferenceLook::Outline);
         let old: VectorscopeLayout = serde_json::from_str(r#"{"shown":true}"#).unwrap();
         let view = VectorscopeView::from_session(&old);
-        assert_eq!(view.reference_look, ReferenceLook::Color);
-        assert!(!view.to_session().reference_outline);
+        assert_eq!(view.reference_look, ReferenceLook::Hidden);
+        assert_eq!(
+            VectorscopeView::default().reference_look,
+            ReferenceLook::Hidden
+        );
+        let saved = view.to_session();
+        assert!(!saved.reference_outline && !saved.reference_color);
         // So is Selected Mask Only, on unless turned off.
         assert!(view.mask_only, "on in a session saved before it existed");
         let whole = VectorscopeView {

@@ -1,6 +1,6 @@
 //! The vectorscope's card under the histogram: the whole photo's chroma as a
-//! one-color trace, with a Reference View photo's in orange beside it
-//! ([`ReferenceLook`]), on a quiet graticule: a plain rim, a short tick of each primary's and secondary's color on it keying its
+//! one-color trace, with a Reference View photo's in orange beside it if
+//! chosen ([`ReferenceLook`]), on a quiet graticule: a plain rim, a short tick of each primary's and secondary's color on it keying its
 //! direction, a mark at the neutral centre and the skin tone line. While the
 //! pointer is over the photo, a ring marks where the pixel under it lands, and
 //! crosshairs mark the sample points, the edit's in white and the reference's
@@ -160,15 +160,20 @@ pub(in crate::app) struct ReferenceLines {
     light: std::sync::Arc<[f32]>,
 }
 
-/// How the edit's trace and the Reference View photo's are drawn, chosen from
-/// the scope's menu. In both, the reference is in [`REFERENCE_INK`].
+/// Whether and how the Reference View photo's trace is drawn beside the
+/// edit's, chosen from the scope's menu. Drawn, the reference is in
+/// [`REFERENCE_INK`]. Without a reference shown, the edit's trace is in
+/// [`LIVE_GRAY`] whichever is chosen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::app) enum ReferenceLook {
-    /// The edit's trace in [`LIVE_AZURE`], always, and a reference's in
-    /// [`REFERENCE_INK`], blended as the histogram's channels are: white
-    /// where both hold as much, so a match shows as the cloud turning white
-    /// ([`color_image`]).
+    /// No reference trace: the reference is compared by its sample point
+    /// alone, which shows whichever is chosen.
     #[default]
+    Hidden,
+    /// In Reference View, the edit's trace in [`LIVE_AZURE`] and the
+    /// reference's in [`REFERENCE_INK`], blended as the histogram's channels
+    /// are: white where both hold as much, so a match shows as the cloud
+    /// turning white ([`color_image`]).
     Color,
     /// The edit's trace in [`LIVE_GRAY`], and a reference as contour lines
     /// over it ([`ReferenceLines`]).
@@ -180,21 +185,20 @@ pub(in crate::app) enum ReferenceLook {
 /// to its 0.72), so neither photo outshines the other.
 const LIVE_AZURE: [f32; 3] = [0.56, 0.81, 1.];
 
-/// The edit's trace light `live` and the reference's `reference`, if one
-/// shows, as an image the size of the grid or of its middle half `zoomed`.
+/// The edit's trace light `live` and the reference's `reference` as an image the size of the grid or of its middle half `zoomed`.
 /// Each cell is as bright as the stronger photo's light there. Its color goes
 /// from [`LIVE_AZURE`] where only the edit holds colors, through
 /// [`LIVE_GRAY`] where both hold as much, to [`REFERENCE_INK`] where only the
 /// reference does, by how far apart their lights are. Premultiplied, as
 /// [`gray_image`] is.
-fn color_image(live: &[f32], reference: Option<&[f32]>, zoomed: bool) -> egui::ColorImage {
+fn color_image(live: &[f32], reference: &[f32], zoomed: bool) -> egui::ColorImage {
     let n = VECTORSCOPE_CELLS;
     let (from, size) = if zoomed { (n / 4, n / 2) } else { (0, n) };
     let mut pixels = Vec::with_capacity(size * size);
     for row in from..from + size {
         for col in from..from + size {
             let i = row * n + col;
-            let (l, r) = (live[i], reference.map_or(0., |t| t[i]));
+            let (l, r) = (live[i], reference[i]);
             let light = l.max(r);
             if light <= 0. {
                 pixels.push(Color32::TRANSPARENT);
@@ -282,9 +286,24 @@ fn busiest(cells: &[f32]) -> f32 {
     *held.select_nth_unstable_by(k, f32::total_cmp).1
 }
 
-/// The trace drawn: the edit's trace light `live`, of measurement `attempt`, in
-/// color blended with the reference's light, if one shows ([`color_image`]), or
-/// in gray with the reference drawn as an outline ([`gray_image`]).
+/// The edit's trace light `live` as drawn in `look`: in color blended with the
+/// `reference`'s light while one shows in [`ReferenceLook::Color`]
+/// ([`color_image`]), or else in gray ([`gray_image`]), so the trace turns
+/// azure only once there is a reference to tell it from.
+fn drawn_image(
+    live: &[f32],
+    reference: Option<&[f32]>,
+    look: ReferenceLook,
+    zoomed: bool,
+) -> egui::ColorImage {
+    match reference.filter(|_| look == ReferenceLook::Color) {
+        Some(reference) => color_image(live, reference, zoomed),
+        None => gray_image(live, zoomed),
+    }
+}
+
+/// The trace drawn ([`drawn_image`]): the edit's trace light `live`, of
+/// measurement `attempt`, beside the reference's light if one shows.
 fn trace_texture(
     ctx: &egui::Context,
     attempt: u64,
@@ -301,9 +320,8 @@ fn trace_texture(
         look,
         zoomed,
     );
-    cached_texture(ctx, "vectorscope", made, || match look {
-        ReferenceLook::Color => color_image(live, reference.map(|r| &r[..]), zoomed),
-        ReferenceLook::Outline => gray_image(live, zoomed),
+    cached_texture(ctx, "vectorscope", made, || {
+        drawn_image(live, reference.map(|r| &r[..]), look, zoomed)
     })
 }
 
@@ -639,7 +657,7 @@ impl Editor {
             let [extent, core] = &lines.rings;
             let drawn = match view.reference_look {
                 ReferenceLook::Outline => vec![(extent, 1., 0.55), (core, 1.5, 0.95)],
-                ReferenceLook::Color => vec![],
+                ReferenceLook::Color | ReferenceLook::Hidden => vec![],
             };
             for (rings, width, alpha) in drawn {
                 for ring in rings {
@@ -705,9 +723,9 @@ impl Editor {
                  Ticks of color on the rim key each direction; the rim lights where \
                  colors clip; the line marks skin tones, a ring the pixel under the \
                  pointer, and crosshairs the sample points. In Reference View, the \
-                 reference photo's colors show in orange: in color, blended with \
-                 this photo's azure, white where both match; as an outline, lines \
-                 around them.",
+                 reference photo's colors can show in orange, chosen from this menu: \
+                 in color, blended with this photo's azure, white where both match; \
+                 as an outline, lines around them.",
             )
         };
         // Drawn after the scope's own area, so its clicks stay the buttons'.
@@ -743,6 +761,7 @@ impl Editor {
             menu_separator(ui);
             let view = &mut self.view.vectorscope;
             for (label, look) in [
+                ("No Reference", ReferenceLook::Hidden),
                 ("Reference in Color", ReferenceLook::Color),
                 ("Reference as Outline", ReferenceLook::Outline),
             ] {
@@ -1050,9 +1069,9 @@ mod tests {
         }
     }
 
-    /// In color, the edit's trace is azure with no reference; with one, a
-    /// color only the reference has is orange, one both hold as much of is the
-    /// gray, and each is as bright as the stronger photo's light.
+    /// In color, a color only the edit has is azure, one only the reference
+    /// has is orange, one both hold as much of is the gray, and each is as
+    /// bright as the stronger photo's light.
     #[test]
     fn in_color_the_edit_is_azure_the_reference_orange_and_a_match_white() {
         let n = VECTORSCOPE_CELLS;
@@ -1076,10 +1095,13 @@ mod tests {
         };
         let near =
             |a: [f32; 3], b: [f32; 3], k: f32| (0..3).all(|c| (a[c] - b[c] * k).abs() < 0.01);
-        let alone = color_image(&live, None, false);
-        assert!(near(rgb(&alone, cells[0]).0, LIVE_AZURE, 1.));
-        assert_eq!(rgb(&alone, cells[1]).1, 0., "clear where neither is");
-        let both = color_image(&live, Some(&reference), false);
+        let none = vec![0f32; n * n];
+        assert_eq!(
+            rgb(&color_image(&live, &none, false), cells[1]).1,
+            0.,
+            "clear where neither is"
+        );
+        let both = color_image(&live, &reference, false);
         assert!(near(rgb(&both, cells[0]).0, LIVE_AZURE, 1.));
         assert!(near(rgb(&both, cells[1]).0, REFERENCE_INK, 1.));
         let (matched, light) = rgb(&both, cells[2]);
@@ -1088,7 +1110,41 @@ mod tests {
         // reference's brightness.
         let halfway = std::array::from_fn(|c| (LIVE_GRAY + REFERENCE_INK[c]) / 2.);
         assert!(near(rgb(&both, cells[3]).0, halfway, 1.));
-        assert_eq!(color_image(&live, None, true).size, [n / 2; 2]);
+        assert_eq!(color_image(&live, &reference, true).size, [n / 2; 2]);
+    }
+
+    /// Without a reference shown, the edit's trace is gray in every look; it
+    /// turns azure only in color, once a reference shows.
+    #[test]
+    fn the_trace_is_gray_until_a_reference_shows_in_color() {
+        let n = VECTORSCOPE_CELLS;
+        let mut live = vec![0f32; n * n];
+        live[10 * n + 10] = 1.;
+        let reference = vec![0f32; n * n];
+        let at = |image: &egui::ColorImage| {
+            let p = image.pixels[10 * n + 10];
+            [p.r(), p.g(), p.b()].map(|v| f32::from(v) / 255.)
+        };
+        let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|c| (a[c] - b[c]).abs() < 0.01);
+        let looks = [
+            ReferenceLook::Hidden,
+            ReferenceLook::Color,
+            ReferenceLook::Outline,
+        ];
+        for look in looks {
+            let alone = drawn_image(&live, None, look, false);
+            assert!(
+                near(at(&alone), [LIVE_GRAY; 3]),
+                "{look:?} without a reference"
+            );
+            let beside = drawn_image(&live, Some(&reference), look, false);
+            let ink = if look == ReferenceLook::Color {
+                LIVE_AZURE
+            } else {
+                [LIVE_GRAY; 3]
+            };
+            assert!(near(at(&beside), ink), "{look:?} with a reference");
+        }
     }
 
     /// The scope's card drawn in a panel 330 points wide, with `events`.
@@ -1769,6 +1825,7 @@ mod tests {
             return;
         };
         let looks = [
+            ("none", ReferenceLook::Hidden),
             ("color", ReferenceLook::Color),
             ("outline", ReferenceLook::Outline),
         ];
