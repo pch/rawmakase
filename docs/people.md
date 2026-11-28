@@ -57,15 +57,19 @@ checks:
   ArcFace's five-point template, in RGB order with values 0 to 255; one output of
   `[1, n]`, a vector of any length.
 
-Dimensions may be left open in the files. The scan's settings (thresholds, the second
+Dimensions may be left open in the files; each model is one file with its weights
+inside, read once, checked against the digest it was chosen with and loaded from those
+bytes. The scan's settings (thresholds, the second
 pass, the smallest face) and grouping's thresholds are the built-in pair's, which
 another embedder's distances may not suit. Faces are kept under a key made of both
 files' digests (`custom-<detector>-<embedder>-v1`), so they are never compared with
 another model's: choosing them scans every photo again for them, and choosing the
 built-in models again shows the faces those found. People are shared: a person named
-with one set of models is that person with the other. A file changed since it was
-chosen, or one that breaks the contract, isn't loaded; the section says why, with
-**Try Again**.
+with one set of models is that person with the other, and counted with the models in
+use. A file changed since it was chosen, or one whose inputs or outputs break the
+contract, isn't loaded; models that fail on a photo (an answer of the wrong shape) stop
+the scan, keeping the photos read before and recording nothing for the others. Either
+way the section says why, with **Try Again**.
 
 ## The scan
 
@@ -97,7 +101,8 @@ a scan, and a scan whose photos moved since it started is dropped. For each phot
 Each batch is saved in one transaction with the size of the image read (so the Loupe
 places faces only where it shows that frame), and a scan of a file already recorded as
 it is changes nothing. A rescan keeps names and rejections on the faces found where they
-were. The top bar shows **Finding people · 120 of 4,800** with Stop, which stops
+were. A batch that can't be saved is said once, and its photos wait for the next check
+of which photos are online rather than be scanned again at once. The top bar shows **Finding people · 120 of 4,800** with Stop, which stops
 scanning until the catalog opens again or finding people is turned on again; a scan
 waits to start while heavier work reads files. The scan, grouping and the People view's face
 cut-outs are one row of the app's work table (`work::Kind::FindPeople`): closing
@@ -115,9 +120,12 @@ distances (1 − cosine similarity). It runs on a thread of its own
 (`app/library/people/worker.rs`), which reads every face on a read-only connection of
 its own at the start (and after all face data is deleted) and then takes only what
 changed: a scan's batch, and the faces and rejections a person's naming, rejecting,
-merging, removing or Undo touched. Its answer is written to the catalog, which never
-lets it override a name or a rejection; a lost grouping thread is started again,
-three times at most.
+merging, removing or Undo touched. Its answer is written to the catalog for the faces
+it holds, never others, and the catalog never lets it override a name or a rejection.
+Until a read of every face succeeds it answers changes with an error, never with a
+grouping of only the faces they named; a read that failed (the catalog busy) is tried
+again three times before it is said. A lost grouping thread is started again, three
+times at most.
 
 - **Groups of unnamed faces** are density clusters over each face's 16 nearest
   neighbours within reach. Two faces at most 0.5 apart are neighbours; a face with at
@@ -137,10 +145,12 @@ three times at most.
 
 What grouping keeps grows with the faces, not with the square of the biggest
 person's. Measured on an M4 Pro with a synthetic catalog of 48,000 photos and 60,000
-faces of 3,000 people, one of them a fifth of all faces: grouped from nothing in 27 s
-on grouping's thread (it grows with the square of the faces); naming a group of 20
-faces takes 8 ms on the interface's thread and is grouped 0.25 s later, naming one of
-12,000 takes 0.65 s and 0.9 s; an idle frame costs 41 ns. The thresholds are first
+faces of 3,000 people, one of them a fifth of all faces, over several runs: grouped
+from nothing in 15 to 27 s on grouping's thread (it grows with the square of the
+faces); naming a group of 20 faces takes 8 ms on the interface's thread and is grouped
+0.25 s later; naming one of 12,000 takes 0.65 to 0.86 s on the interface's thread and
+0.9 to 1.2 s until grouped, 1.55 s with other work running (it reads each face named
+one query at a time); an idle frame costs 24 to 41 ns. The thresholds are first
 values, to be tuned on real libraries.
 
 ## The People view
@@ -193,7 +203,8 @@ Export's metadata has **Remove Person Info** (Lightroom's name for the option; o
 default, and in settings saved before there was a choice, as RAWmakase's choice for
 privacy). With it off, and descriptive metadata included, each face a person was named
 by goes into the file's XMP as an MWG face region of the exported image (see below),
-with its person's name; the regions are moved by the photo's crop and cut to it, and a
+with its person's name, while the photo has the person's keyword and the keyword is
+included on export (a region never names someone the keywords leave out); the regions are moved by the photo's crop and cut to it, and a
 face the crop cuts off is left out. A photo whose Develop frame isn't the shape of the
 preview its faces were found in (see Over the Loupe) exports no regions rather than
 misplaced ones. With it on, the person keywords and the regions are both left out.
@@ -202,34 +213,43 @@ file.
 
 ## Face regions from other applications
 
-Faces named elsewhere are read as hints: a scan names the face it finds where one of
-them is. The hints are kept in `faces` under a model of their own (`mwg-rs` for files,
-`lightroom` for Lightroom Classic), never grouped, shown or counted, so they don't stand
-in for the models' faces; the face found there is the one shown, confirmed for that
-person, and the photo is given their keyword. A face takes a hint's name when their
-boxes overlap by at least 0.3 (intersection over union), as other applications draw
-regions less tightly than the detector does; a face found where a named face of an
-earlier scan was keeps that name first. Hints wait for finding people: without it, they
-name nobody.
+Faces named elsewhere suggest names; they never name anyone by themselves. Each region
+is kept in `faces` with its name alone (`name`, no person), under a model of its own
+(`mwg-rs` for files, `lightroom` for Lightroom Classic): never grouped, shown or
+counted, and nothing anyone sees, no person and no keyword, is made from it, so
+reading regions while finding people is off leaves no trace but those rows. When a scan
+finds a face where a region is, it suggests the region's name for it (the Loupe says
+"Ann?"); naming the face confirms it, as one step for Undo, and only then is the person
+made with their keyword, the photo's own keyword of that name being theirs where it may
+be a person's (one someone is named by already, one under *People*, or a top-level one,
+as Lightroom names people), never one elsewhere ("Places › Jordan"). Naming, unnaming
+or rejecting a face settles the suggestion: a rescan keeps the decision rather than
+suggest the name again, and a face rejected for someone is never suggested their name.
+
+A face takes a region's name when their boxes overlap by at least 0.3 (intersection
+over union), as other applications draw regions less tightly than the detector does;
+regions go to faces by overlap over all pairs of a photo, each to one face, and a
+region whose name a face found again already has or is confirmed as goes to no other.
+Regions are kept in the frame of the image as stored and turned upright by the file's
+EXIF orientation (an orientation only in XMP, `tiff:Orientation`, is not read); a file
+turned a quarter (orientations 5 to 8) gets no suggestions until that frame is measured
+on real files, as a region read in the wrong frame could suggest a stranger.
 
 - **MWG regions** (`mwg-rs:Regions`, the Metadata Working Group's guidelines 2.0,
   section 5.9, as Lightroom Classic, digiKam, Picasa and phones write them): read with
   the rest of a file's XMP, from its sidecar or its own XMP, on Add Photo Folder and
-  Read Metadata from Files, and only regions of type Face. Their areas are of the image
-  as stored, so they are turned upright by the file's EXIF orientation before they are
-  compared with faces, which are kept upright. A region's name is the person whose
-  keyword the photo already has by that name (the flat person keywords Lightroom
-  writes), else the person of that name as naming finds one, made where missing; a
-  region without a name is kept and names no one. Read Metadata from Files replaces a
-  photo's regions with the file's; Add Photo Folder reads them only for a photo with
-  none. An export writes regions as MWG has them, in the exported image, which is
-  upright.
+  Read Metadata from Files; only named regions of type Face. Read Metadata from Files
+  takes the file's regions as they are now, none when it has none; Add Photo Folder
+  reads them only for a photo with none. Regions read for a photo scanned already
+  suggest names once its file is scanned again. An export writes regions as MWG has
+  them, in the exported image, which is upright.
 - **Lightroom Classic**: importing a catalog brings each face a person was named by
   (`AgLibraryFace` with an `AgLibraryKeywordFace` the user picked and didn't reject),
-  its person being its keyword. Faces Lightroom only suggested, or that were rejected,
-  stay behind, as do its own face vectors. Lightroom's corners are taken to be of the
-  image as stored, as MWG's are; that is an assumption no catalog here could check, and
-  if it is wrong for rotated photos their faces only stay unnamed.
+  with its keyword's name, on the master of the photo Lightroom has it on. Faces
+  Lightroom only suggested, or that were rejected, stay behind, as do its own face
+  vectors; the regions in the XMP Lightroom keeps for a photo are not read, as its face
+  tables are the source. Lightroom's corners are taken to be of the image as stored, as
+  MWG's are, an assumption no catalog here could check.
 
 ## In the catalog
 
