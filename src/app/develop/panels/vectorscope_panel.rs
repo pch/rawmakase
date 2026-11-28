@@ -9,10 +9,9 @@
 //! scope. A 2× button in its top right corner zooms, and dragging the card's
 //! bottom edge resizes it.
 //!
-//! While a mask is selected, the trace is of what the mask selects, over the rest
-//! of the photo's trace drawn dimly behind ([`BACKDROP_LIGHT`]), and the mask's
-//! name sits in the top left corner, so the scope never changes without
-//! saying why.
+//! While a mask is selected, the trace is of what the mask selects alone, and
+//! the mask's name sits in the top left corner, so the scope never changes
+//! without saying why.
 use super::contour;
 use crate::app::Editor;
 use crate::app::develop::vectorscope::{DEFAULT_SIDE, MIN_SIDE};
@@ -34,9 +33,6 @@ pub(in crate::app) fn zoom_button_id() -> egui::Id {
 pub(in crate::app) fn mask_label_id() -> egui::Id {
     egui::Id::new("vectorscope-mask")
 }
-/// How bright the rest of the photo's trace is behind a mask's: enough to place
-/// the selection among the photo's colors, too dim to be taken for it.
-const BACKDROP_LIGHT: f32 = 0.3;
 /// The grip along the scope card's bottom edge that resizes the scope.
 pub(in crate::app) fn resize_grip_id() -> egui::Id {
     egui::Id::new("vectorscope-resize")
@@ -103,7 +99,8 @@ fn trace_light(scope: &Vectorscope) -> Vec<f32> {
 
 /// The trace of `scope` as an image the size of its grid, or of its middle half
 /// `zoomed`: each cell's [`trace_light`] in a light gray ([`gray_image`]).
-pub(in crate::app) fn trace_image(scope: &Vectorscope, zoomed: bool) -> egui::ColorImage {
+#[cfg(test)]
+fn trace_image(scope: &Vectorscope, zoomed: bool) -> egui::ColorImage {
     gray_image(&trace_light(scope), zoomed)
 }
 /// The trace light `light` as an image the size of the grid, or of its middle
@@ -173,7 +170,7 @@ const LIVE_AZURE: [f32; 3] = [0.56, 0.81, 1.];
 /// from [`LIVE_AZURE`] where only the edit holds colors, through
 /// [`LIVE_GRAY`] where both hold as much, to [`REFERENCE_INK`] where only the
 /// reference does, by how far apart their lights are. Premultiplied, as
-/// [`trace_image`] is.
+/// [`gray_image`] is.
 fn color_image(live: &[f32], reference: Option<&[f32]>, zoomed: bool) -> egui::ColorImage {
     let n = VECTORSCOPE_CELLS;
     let (from, size) = if zoomed { (n / 4, n / 2) } else { (0, n) };
@@ -267,20 +264,6 @@ fn busiest(cells: &[f32]) -> f32 {
     }
     let k = ((held.len() - 1) as f32 * 0.995) as usize;
     *held.select_nth_unstable_by(k, f32::total_cmp).1
-}
-
-/// The rest of the photo behind a mask's trace, as [`trace_image`] draws it, made
-/// again only for another measurement or zoom; `None` without a mask.
-fn backdrop_texture(
-    ctx: &egui::Context,
-    measured: &crate::app::develop::vectorscope::Measured,
-    zoomed: bool,
-) -> Option<egui::TextureHandle> {
-    let rest = measured.rest()?;
-    let made = (measured.attempt(), zoomed);
-    Some(cached_texture(ctx, "vectorscope-backdrop", made, || {
-        trace_image(rest, zoomed)
-    }))
 }
 
 /// The trace drawn: the edit's trace light `live`, of measurement `attempt`, in
@@ -461,30 +444,21 @@ impl Editor {
             .is_some()
             .then(|| self.vectorscope.clipped())
             .flatten();
-        // The trace, and with a mask: which one, whether it selects anything, and
-        // the rest of the photo to draw behind it.
+        // The trace, and with a mask: which one, and whether it selects anything.
         let measured = light.as_ref().and(self.vectorscope.shown(due));
         let trace = measured.zip(light.as_ref()).map(|(m, light)| {
             let reference = lines.as_ref().map(|l| &l.light);
             let (look, zoomed) = (view.reference_look, view.zoomed);
             trace_texture(&ctx, m.attempt(), light, reference, look, zoomed)
         });
-        let isolated = measured.and_then(|m| {
-            let mask = m.mask()?;
-            let backdrop = backdrop_texture(&ctx, m, view.zoomed);
-            Some((mask, m.scope().weight() >= 1., backdrop))
-        });
+        let isolated = measured.and_then(|m| Some((m.mask()?, m.scope().weight() >= 1.)));
         // Each image spans Cb ±0.5, or its middle half zoomed: the same size.
         let shown = Rect::from_center_size(centre, Vec2::splat(plot.width() * INSET));
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
-        if let Some((.., Some(backdrop))) = &isolated {
-            let tint = Color32::WHITE.gamma_multiply(BACKDROP_LIGHT);
-            painter.image(backdrop.id(), shown, uv, tint);
-        }
         if let Some(texture) = &trace {
             painter.image(texture.id(), shown, uv, Color32::WHITE);
         }
-        if let Some((_, false, _)) = isolated {
+        if let Some((_, false)) = isolated {
             let galley = painter.layout(
                 "This mask selects nothing".into(),
                 egui::FontId::proportional(text::SMALL),
@@ -679,9 +653,8 @@ impl Editor {
             egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &name)
         });
         response.on_hover_text(format!(
-            "Only what {name} selects; the rest of the photo is the dim trace \
-             behind. Turn off Selected Mask Only in the scope's menu to see the \
-             whole photo."
+            "Only what {name} selects. Turn off Selected Mask Only in the \
+             scope's menu to see the whole photo."
         ));
     }
 
