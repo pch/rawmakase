@@ -85,8 +85,8 @@ the models installed); an idle frame costs nothing measurable. A file operation 
 a scan, and a scan whose photos moved since it started is dropped. For each photo:
 
 1. Its file is read before and after: one that changed meanwhile, or can't be read,
-   keeps nothing and is tried again. A file whose preview can't be decoded has no
-   faces.
+   keeps nothing and is tried again. So does a file whose preview can't be decoded: a
+   read error doesn't make it a photo without faces.
 2. The image is the photo's embedded preview as the Library reads it (the smallest
    reaching 1,600 pixels; the decoded file for JPEGs and the like), turned upright by
    its file's orientation; never a demosaic. Faces are kept in that upright frame, as
@@ -104,7 +104,7 @@ it is changes nothing. A rescan keeps names and rejections on the faces found wh
 were. A batch that can't be saved is said once, and its photos wait for the next check
 of which photos are online rather than be scanned again at once. A photo whose preview
 can't be decoded, or that the models fail on (a runtime error, a panic), is skipped
-for the session; models failing on three photos in a row, or breaking their contract,
+until the next check of which photos are online or a later session, never recorded; models failing on three photos in a row, or breaking their contract,
 stop the scan, and Preferences says why with **Try Again**, for the built-in models as
 for one's own. The top bar shows **Finding people · 120 of 4,800** with Stop, which stops
 scanning until the catalog opens again or finding people is turned on again; a scan

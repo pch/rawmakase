@@ -254,8 +254,10 @@ impl Finds for FaceFinder {
 }
 
 /// What `finder`, the models keyed `model`, finds in the file at `path`, its preview
-/// read by `decode`. A file whose preview can't be decoded (an error or a panic) has
-/// no faces this session: skipped, not recorded, so it is read again in a later one.
+/// read by `decode`. A file whose preview can't be decoded (an error or a panic) is
+/// skipped, not recorded: a read error must not become a photo without faces for good,
+/// so it is tried again at the next check of which photos are online or in a later
+/// session.
 fn scan(
     finder: &mut impl Finds,
     decode: &impl Fn(&Path) -> anyhow::Result<image::RgbImage>,
@@ -273,9 +275,7 @@ fn scan(
     // Upright, as the Library shows it: faces are kept in that frame.
     let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(path)));
     let (faces, size) = match decoded {
-        Err(_) => return Outcome::Skipped,
-        // No preview to read is no face, recorded so the file isn't read again.
-        Ok(Err(_)) => (Vec::new(), (0, 0)),
+        Err(_) | Ok(Err(_)) => return Outcome::Skipped,
         Ok(Ok(image)) => {
             let size = image.dimensions();
             match RgbImage::new(
@@ -410,6 +410,9 @@ mod tests {
             if name.contains("unreadable") {
                 panic!("in the decoder");
             }
+            if name.contains("broken") {
+                anyhow::bail!("a read error");
+            }
             let width = if name.contains("panic") {
                 2
             } else if name.contains("fail") {
@@ -439,6 +442,22 @@ mod tests {
     /// A photo whose preview can't be decoded, or that the models fail on once, is
     /// skipped and the others are scanned; models failing on several photos in a row
     /// stop the scan and say why.
+    /// A preview that fails to decode (a read error, say) skips its photo: it is tried
+    /// again later rather than recorded as a photo without faces.
+    #[test]
+    fn a_preview_that_fails_to_decode_skips_its_photo() {
+        let reads = run_over(&["ok", "broken"]);
+        assert_eq!(scanned(&reads), [PhotoId(1)]);
+        let skipped: Vec<PhotoId> = reads
+            .iter()
+            .flat_map(|r| match r {
+                Read::Skipped(s) => s.clone(),
+                _ => Vec::new(),
+            })
+            .collect();
+        assert_eq!(skipped, [PhotoId(2)]);
+    }
+
     #[test]
     fn one_photo_failing_is_skipped_and_failing_in_a_row_stops() {
         let reads = run_over(&["ok", "unreadable", "panic", "fail", "ok"]);
