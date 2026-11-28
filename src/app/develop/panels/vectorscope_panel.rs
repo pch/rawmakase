@@ -625,7 +625,6 @@ impl Editor {
             centre + at * (rim / at.length().max(rim))
         };
         let hovered = self.sample_marks(ui, &painter, plot, on_scope, [edit_rgb, reference_rgb]);
-        self.sample_points_hint(&painter, centre, rim);
         let response = if hovered {
             response
         } else {
@@ -738,50 +737,6 @@ impl Editor {
             }
         }
         hovered
-    }
-
-    /// While a click on a photo would place its sample point, and a photo shown
-    /// has none yet, the scope says so, near its bottom, clear of the trace's
-    /// usual place: the edit's first, then the reference's.
-    fn sample_points_hint(&self, painter: &egui::Painter, centre: Pos2, rim: f32) {
-        if !self.places_sample_points() {
-            return;
-        }
-        let points = self.view.sample_points;
-        let hint = if points.edit().is_none() {
-            "Click the photo to place a sample point"
-        } else if self.reference_view()
-            && self.reference_side().is_some()
-            && points.reference(self.reference.photo).is_none()
-        {
-            "Click the reference photo too"
-        } else {
-            return;
-        };
-        let palette = theme::palette(painter.ctx());
-        let mut job = egui::text::LayoutJob::simple(
-            hint.into(),
-            egui::FontId::proportional(text::SMALL),
-            palette.tone(Tone::LABEL),
-            rim * 1.3,
-        );
-        job.halign = egui::Align::Center;
-        let galley = painter.layout_job(job);
-        // Centred under the neutral centre, on the well's color, so it reads
-        // over the trace.
-        let pad = Vec2::new(2. * space::XS, space::XXS);
-        let at = centre + Vec2::new(0., rim * 0.45);
-        let back = Rect::from_center_size(at, galley.size() + 2. * pad);
-        painter.rect_filled(
-            back,
-            radius::CONTROL,
-            palette.tone(Tone::WELL).gamma_multiply(0.9),
-        );
-        painter.galley(
-            at - Vec2::new(0., galley.size().y / 2.),
-            galley,
-            Color32::PLACEHOLDER,
-        );
     }
 
     /// The scope's buttons in the top right of its `row`: "2×" in the corner
@@ -1480,7 +1435,6 @@ mod tests {
                 true,
             ),
             ("vectorscope-no-photo", 300., shown, false),
-            ("vectorscope-sample-hint", 330., shown, true),
             ("vectorscope-sample-point", 330., shown, true),
             (
                 "vectorscope-sample-point-zoomed",
@@ -1500,7 +1454,6 @@ mod tests {
                 },
                 true,
             ),
-            ("vectorscope-reference-sample-hint", 330., shown, true),
             ("vectorscope-reference-sample-points", 330., shown, true),
             (
                 "vectorscope-reference-sample-points-outline",
@@ -1582,11 +1535,11 @@ mod tests {
                     }
                     if name.contains("sample") {
                         // On the skin, a fifth of the way across, and on the
-                        // reference's, a little further in; not yet placed in
-                        // the hints.
+                        // reference's, a little further in.
                         use crate::app::develop::sample_points::SamplePoints;
-                        let edit = (name != "vectorscope-sample-hint").then_some([0.2, 0.5]);
-                        let reference = (name.contains("reference") && !name.ends_with("hint"))
+                        let edit = Some([0.2, 0.5]);
+                        let reference = name
+                            .contains("reference")
                             .then_some((crate::catalog::PhotoId(9), [0.3, 0.55]));
                         e.view.sample_points = SamplePoints::placed(true, edit, reference);
                         if name == "vectorscope-mask-sample-point" {
