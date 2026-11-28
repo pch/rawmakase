@@ -1,11 +1,12 @@
 //! The vectorscope's card under the histogram: the whole photo's chroma as a
-//! monochrome trace, on a quiet graticule: a plain rim, a
-//! short tick of each primary's and secondary's color on it keying its
+//! one-color trace, with a Reference View photo's in orange beside it
+//! ([`ReferenceLook`]), on a quiet graticule: a plain rim, a short tick of each primary's and secondary's color on it keying its
 //! direction, a mark at the neutral centre and the skin tone line. While the
 //! pointer is over the photo, a ring marks where the pixel under it lands. It
 //! has no color bar boxes: a photo is never a test signal, and sRGB output can't
 //! break broadcast limits, so they would only be clutter. Its menu shows the
-//! line, zooms to twice the scale or hides the scope; the button in its corner
+//! line, zooms to twice the scale, picks how a reference draws or hides the
+//! scope; the button in its corner
 //! zooms too, and dragging the card's bottom edge resizes it.
 use super::contour;
 use crate::app::Editor;
@@ -125,6 +126,69 @@ const LIVE_GRAY: f32 = 0.9;
 pub(in crate::app) struct ReferenceLines {
     /// The extent's lines, then the core's.
     rings: [Vec<Vec<[f32; 2]>>; 2],
+    /// The reference's [`trace_light`], which [`ReferenceLook::Color`] blends
+    /// with the edit's.
+    light: std::sync::Arc<[f32]>,
+}
+
+/// How the edit's trace and the Reference View photo's are drawn, chosen from
+/// the scope's menu. In both, the reference is in [`REFERENCE_INK`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) enum ReferenceLook {
+    /// The edit's trace in [`LIVE_AZURE`], always, and a reference's in
+    /// [`REFERENCE_INK`], blended as the histogram's channels are: white
+    /// where both hold as much, so a match shows as the cloud turning white
+    /// ([`color_image`]).
+    #[default]
+    Color,
+    /// The edit's trace in [`LIVE_GRAY`], and a reference as contour lines
+    /// over it ([`ReferenceLines`]).
+    Outline,
+}
+/// The edit's trace in [`ReferenceLook::Color`]: a light azure, near the
+/// gray it replaces, and opposite the reference's orange, so the two blend to
+/// white. About as bright as [`REFERENCE_INK`] (a Rec. 709 luminance of 0.77
+/// to its 0.72), so neither photo outshines the other.
+const LIVE_AZURE: [f32; 3] = [0.56, 0.81, 1.];
+
+/// The edit's trace light `live` and the reference's `reference`, if one
+/// shows, as an image the size of the grid or of its middle half `zoomed`.
+/// Each cell is as bright as the stronger photo's light there. Its color goes
+/// from [`LIVE_AZURE`] where only the edit holds colors, through
+/// [`LIVE_GRAY`] where both hold as much, to [`REFERENCE_INK`] where only the
+/// reference does, by how far apart their lights are. Premultiplied, as
+/// [`trace_image`] is.
+fn color_image(live: &[f32], reference: Option<&[f32]>, zoomed: bool) -> egui::ColorImage {
+    let n = VECTORSCOPE_CELLS;
+    let (from, size) = if zoomed { (n / 4, n / 2) } else { (0, n) };
+    let mut pixels = Vec::with_capacity(size * size);
+    for row in from..from + size {
+        for col in from..from + size {
+            let i = row * n + col;
+            let (l, r) = (live[i], reference.map_or(0., |t| t[i]));
+            let light = l.max(r);
+            if light <= 0. {
+                pixels.push(Color32::TRANSPARENT);
+                continue;
+            }
+            // From -1, the reference's alone, to 1, the edit's alone.
+            let balance = (l - r) / light;
+            let (ink, t) = if balance >= 0. {
+                (LIVE_AZURE, balance)
+            } else {
+                (REFERENCE_INK, -balance)
+            };
+            let rgb = std::array::from_fn::<f32, 3, _>(|c| LIVE_GRAY + (ink[c] - LIVE_GRAY) * t);
+            let [r8, g8, b8] = rgb.map(|v| (v * light * 255. + 0.5) as u8);
+            pixels.push(Color32::from_rgba_premultiplied(
+                r8,
+                g8,
+                b8,
+                (light * 255. + 0.5) as u8,
+            ));
+        }
+    }
+    egui::ColorImage::new([size, size], pixels)
 }
 /// The trace's light the extent's line runs at: where a trace first shows
 /// plainly against the well, so the line follows the cloud's visible edge.
@@ -132,15 +196,17 @@ const EXTENT_LIGHT: f32 = 0.15;
 /// The trace's light the core's line runs at: around the bright heart of the
 /// cloud, where most of the photo's pixels lie.
 const CORE_LIGHT: f32 = 0.6;
-/// The lines' color: a pale gold. White lines vanish where they cross the
-/// trace's own white, which is where the two are compared; gold reads over
-/// the trace and the well alike, apart from the skin tone line's darker brown.
-const REFERENCE_INK: [f32; 3] = [1., 0.8, 0.4];
+/// The reference's color in either look: a light orange. As lines,
+/// white would vanish where they cross the trace's own white, which is where
+/// the two are compared; gold reads over the trace and the well alike, apart
+/// from the skin tone line's darker brown. In color, it is opposite the
+/// edit's azure.
+const REFERENCE_INK: [f32; 3] = [1., 0.68, 0.34];
 
 /// The contour lines of `scope`'s trace light, each rounded once, which takes
 /// off the grid's steps without pulling the line in from the edge it follows.
 fn reference_lines(scope: &Vectorscope) -> ReferenceLines {
-    let light = trace_light(scope);
+    let light: std::sync::Arc<[f32]> = trace_light(scope).into();
     let rings = [EXTENT_LIGHT, CORE_LIGHT].map(|level| {
         contour::isolines(&light, VECTORSCOPE_CELLS, level)
             .into_iter()
@@ -148,7 +214,7 @@ fn reference_lines(scope: &Vectorscope) -> ReferenceLines {
             .map(|line| contour::rounded(line, 1))
             .collect()
     });
-    ReferenceLines { rings }
+    ReferenceLines { rings, light }
 }
 /// The least area a reference line encloses, in cells: smaller rings are a
 /// few stray pixels, too small to aim at.
@@ -229,9 +295,9 @@ impl Editor {
                 "Vectorscope of the whole photo: hue around the circle, saturation out \
                  from the centre, in Rec. 709. Ticks of color on the rim key each \
                  direction; the rim lights where colors clip; the line marks skin tones, and \
-                 a ring the pixel under the pointer. In Reference View, lines map where \
-                 the reference photo's colors lie: the outer one around all of them, the inner \
-                 one around its busiest half.",
+                 a ring the pixel under the pointer. In Reference View, the reference \
+                 photo's colors show in orange: in color, blended with this photo's azure, \
+                 white where both match; as an outline, lines around them.",
             );
         let view = self.view.vectorscope;
         let painter = ui.painter_at(plot);
@@ -268,7 +334,7 @@ impl Editor {
 
         let due = self.vectorscope_due();
         let ctx = ui.ctx().clone();
-        let trace = self.vectorscope.trace(due, view.zoomed, |scope| {
+        let trace = self.vectorscope.trace(due.clone(), view.zoomed, |scope| {
             let image = trace_image(scope, view.zoomed);
             ctx.load_texture("vectorscope", image, egui::TextureOptions::LINEAR)
         });
@@ -283,7 +349,48 @@ impl Editor {
         // Each image spans Cb ±0.5, or its middle half zoomed: the same size.
         let shown = Rect::from_center_size(centre, Vec2::splat(plot.width() * INSET));
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
-        if let Some(texture) = &trace {
+        // In color, the edit's trace in azure, blended with a reference's, in
+        // place of the gray one: made again only for another measurement of
+        // either, or zoom.
+        let colored = match (view.reference_look, &trace) {
+            (ReferenceLook::Color, Some(_)) => self.vectorscope.shown(due).map(|live| {
+                type Colored = (
+                    u64,
+                    Option<std::sync::Arc<[f32]>>,
+                    bool,
+                    egui::TextureHandle,
+                );
+                let id = egui::Id::new("vectorscope-color");
+                let attempt = live.attempt();
+                let reference = lines.as_ref().map(|l| l.light.clone());
+                let same = |l: &Option<std::sync::Arc<[f32]>>| match (l, &reference) {
+                    (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                };
+                let cached = ctx
+                    .data(|d| d.get_temp::<Colored>(id))
+                    .filter(|(a, l, z, _)| *a == attempt && same(l) && *z == view.zoomed);
+                cached.map_or_else(
+                    || {
+                        let light = trace_light(live.scope());
+                        let image = color_image(&light, reference.as_deref(), view.zoomed);
+                        let texture = ctx.load_texture(
+                            "vectorscope-color",
+                            image,
+                            egui::TextureOptions::LINEAR,
+                        );
+                        ctx.data_mut(|d| {
+                            d.insert_temp(id, (attempt, reference, view.zoomed, texture.clone()));
+                        });
+                        texture
+                    },
+                    |(.., texture)| texture,
+                )
+            }),
+            _ => None,
+        };
+        if let Some(texture) = colored.as_ref().or(trace.as_ref()) {
             painter.image(texture.id(), shown, uv, Color32::WHITE);
         }
         // In Reference View, the reference's lines over the trace, clipped to
@@ -295,7 +402,11 @@ impl Editor {
             let at = |[x, y]: [f32; 2]| centre + (Vec2::new(x, y) / n - Vec2::splat(0.5)) * grid;
             let painter = painter.with_clip_rect(shown.intersect(plot));
             let [extent, core] = &lines.rings;
-            for (rings, width, alpha) in [(extent, 1., 0.55), (core, 1.5, 0.95)] {
+            let drawn = match view.reference_look {
+                ReferenceLook::Outline => vec![(extent, 1., 0.55), (core, 1.5, 0.95)],
+                ReferenceLook::Color => vec![],
+            };
+            for (rings, width, alpha) in drawn {
                 for ring in rings {
                     let points: Vec<Pos2> = ring.iter().copied().map(at).collect();
                     // No dark edge under it: on the trace's own edge, one would
@@ -358,6 +469,16 @@ impl Editor {
             if menu_item(ui, "Zoom 2×", "", true, view.zoomed) {
                 view.zoomed = !view.zoomed;
                 ui.close();
+            }
+            menu_separator(ui);
+            for (label, look) in [
+                ("Reference in Color", ReferenceLook::Color),
+                ("Reference as Outline", ReferenceLook::Outline),
+            ] {
+                if menu_item(ui, label, "", true, view.reference_look == look) {
+                    view.reference_look = look;
+                    ui.close();
+                }
             }
             menu_separator(ui);
             if menu_item(ui, "Hide Vectorscope", "", true, false) {
@@ -574,6 +695,47 @@ mod tests {
             let mean = points.iter().map(|p| light(*p)).sum::<f32>() / points.len() as f32;
             assert!((mean - want).abs() < 0.04, "at {want}: {mean}");
         }
+    }
+
+    /// In color, the edit's trace is azure with no reference; with one, a
+    /// color only the reference has is orange, one both hold as much of is the
+    /// gray, and each is as bright as the stronger photo's light.
+    #[test]
+    fn in_color_the_edit_is_azure_the_reference_orange_and_a_match_white() {
+        let n = VECTORSCOPE_CELLS;
+        let mut live = vec![0f32; n * n];
+        let mut reference = vec![0f32; n * n];
+        // Cells: the edit's alone, the reference's alone, both alike, and the
+        // edit's at half the reference's light.
+        let cells = [(10, 10), (20, 20), (30, 30), (40, 40)];
+        live[10 * n + 10] = 1.;
+        reference[20 * n + 20] = 1.;
+        live[30 * n + 30] = 0.8;
+        reference[30 * n + 30] = 0.8;
+        live[40 * n + 40] = 0.5;
+        reference[40 * n + 40] = 1.;
+        let rgb = |image: &egui::ColorImage, (row, col): (usize, usize)| {
+            let p = image.pixels[row * n + col];
+            (
+                [p.r(), p.g(), p.b()].map(|v| f32::from(v) / 255.),
+                f32::from(p.a()) / 255.,
+            )
+        };
+        let near =
+            |a: [f32; 3], b: [f32; 3], k: f32| (0..3).all(|c| (a[c] - b[c] * k).abs() < 0.01);
+        let alone = color_image(&live, None, false);
+        assert!(near(rgb(&alone, cells[0]).0, LIVE_AZURE, 1.));
+        assert_eq!(rgb(&alone, cells[1]).1, 0., "clear where neither is");
+        let both = color_image(&live, Some(&reference), false);
+        assert!(near(rgb(&both, cells[0]).0, LIVE_AZURE, 1.));
+        assert!(near(rgb(&both, cells[1]).0, REFERENCE_INK, 1.));
+        let (matched, light) = rgb(&both, cells[2]);
+        assert!(near(matched, [LIVE_GRAY; 3], 0.8) && (light - 0.8).abs() < 0.01);
+        // Half the reference's light: halfway from the gray to orange, at the
+        // reference's brightness.
+        let halfway = std::array::from_fn(|c| (LIVE_GRAY + REFERENCE_INK[c]) / 2.);
+        assert!(near(rgb(&both, cells[3]).0, halfway, 1.));
+        assert_eq!(color_image(&live, None, true).size, [n / 2; 2]);
     }
 
     /// The scope's card drawn in a panel 330 points wide, with `events`.
@@ -941,6 +1103,126 @@ mod tests {
                     });
                 },
             );
+        }
+    }
+
+    /// Each [`ReferenceLook`] on a reference unlike the edit and on one identical
+    /// to it, for `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]): of the
+    /// synthetic scene, and of two real photos when
+    /// `RAWMAKASE_VECTORSCOPE_PHOTOS` names them (the edit's, then the
+    /// reference's, separated by `:`), each at its default settings. A small
+    /// render of each real photo is saved beside them.
+    #[test]
+    fn shots_of_the_reference_looks() {
+        use crate::app::develop::vectorscope::VectorscopeView;
+        use crate::camera_data::CameraImage;
+        use std::sync::Arc;
+        let Some(dir) = std::env::var_os("RAWMAKASE_UI_SHOTS") else {
+            return;
+        };
+        let looks = [
+            ("color", ReferenceLook::Color),
+            ("outline", ReferenceLook::Outline),
+        ];
+        let synthetic = scene(false);
+        // Each scene: its name, the edit's photo, the reference's, and whether
+        // the reference is edited apart (warmer and more vivid).
+        let mut scenes: Vec<(&str, Arc<CameraImage>, Arc<CameraImage>, bool)> = vec![
+            ("synthetic", synthetic.clone(), synthetic.clone(), true),
+            ("synthetic-same", synthetic.clone(), synthetic, false),
+        ];
+        if let Some(paths) = std::env::var_os("RAWMAKASE_VECTORSCOPE_PHOTOS") {
+            let open = |path: &std::path::Path| {
+                let raw = crate::photo::open(path).expect("the photo opens");
+                Arc::new(
+                    raw.develop(
+                        crate::camera_data::Decode::Half,
+                        rawmakase_cancel::Cancel::NEVER,
+                    )
+                    .expect("the photo develops"),
+                )
+            };
+            let paths: Vec<std::path::PathBuf> = std::env::split_paths(&paths).collect();
+            let (ours, theirs) = (open(&paths[0]), open(&paths[1]));
+            for (name, image) in [("photo-edit", &ours), ("photo-reference", &theirs)] {
+                let recipe = crate::model::recipe::Recipe::default();
+                let out = crate::develop::render(
+                    image,
+                    &recipe.checked().unwrap(),
+                    480,
+                    rawmakase_cancel::Cancel::NEVER,
+                )
+                .unwrap();
+                image::RgbImage::from_raw(out.width, out.height, out.rgb8())
+                    .unwrap()
+                    .save(std::path::Path::new(&dir).join(format!("{name}.png")))
+                    .unwrap();
+            }
+            scenes.push(("photos", ours.clone(), theirs, false));
+            scenes.push(("photos-same", ours.clone(), ours, false));
+        }
+        for (scene_name, ours, theirs, apart) in scenes {
+            for zoomed in [false, true] {
+                for (look_name, look) in looks {
+                    let zoom = if zoomed { "-2x" } else { "" };
+                    let name = format!("reference-look-{scene_name}{zoom}-{look_name}");
+                    let view = VectorscopeView {
+                        shown: true,
+                        zoomed,
+                        reference_look: look,
+                        side: 260,
+                        ..Default::default()
+                    };
+                    let (ours, theirs) = (ours.clone(), theirs.clone());
+                    crate::app::ui::shots::shot(
+                        &name,
+                        Vec2::new(300., 560.),
+                        move |e, _| {
+                            e.module = crate::app::Module::Develop;
+                            e.view.vectorscope = view;
+                            e.document.metadata = Some(ours.metadata.clone());
+                            e.document.set_image(ours.clone());
+                            let recipe = e.effective_recipe();
+                            let reference = if apart {
+                                crate::model::recipe::Recipe {
+                                    temperature: 4300.,
+                                    vibrance: 0.3,
+                                    ..recipe.clone()
+                                }
+                            } else {
+                                recipe.clone()
+                            };
+                            let out = crate::develop::render(
+                                &ours,
+                                &recipe.checked().unwrap(),
+                                512,
+                                rawmakase_cancel::Cancel::NEVER,
+                            )
+                            .unwrap();
+                            e.preview.histogram = out.histogram();
+                            e.show_reference(crate::catalog::PhotoId(9), theirs, reference);
+                            let start = std::time::Instant::now();
+                            while e.reference_scope.shown(e.reference_scope_due()).is_none()
+                                || e.vectorscope.shown(e.vectorscope_due()).is_none()
+                            {
+                                assert!(start.elapsed().as_secs() < 60, "no scopes");
+                                std::thread::sleep(std::time::Duration::from_millis(10));
+                            }
+                        },
+                        move |e, ctx| {
+                            crate::app::ui::shots::panel(ctx, 280., |ui| {
+                                let _side = crate::app::ui::widgets::SectionSide::enter(
+                                    ui,
+                                    crate::app::ui::widgets::SectionGroup::DevelopRight,
+                                );
+                                let frame = e.begin_edit_frame();
+                                e.scope_cards(ui, true);
+                                e.finish_edit_frame(frame, ctx);
+                            });
+                        },
+                    );
+                }
+            }
         }
     }
 

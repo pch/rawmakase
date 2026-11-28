@@ -542,14 +542,16 @@ pub(crate) struct CropGuideLayout {
 }
 
 /// Develop's vectorscope: whether it shows, without the skin tone line, at twice
-/// the scale, and the side it was dragged to in points. Each is false or unset by
-/// default, so a missing field reads as it.
+/// the scale, with the reference as an outline rather than in color, and the side
+/// it was dragged to in points. Each is false or unset by default, so a missing
+/// field reads as it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct VectorscopeLayout {
     pub shown: bool,
     pub no_skin_line: bool,
     pub zoomed: bool,
+    pub reference_outline: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub side: Option<u16>,
 }

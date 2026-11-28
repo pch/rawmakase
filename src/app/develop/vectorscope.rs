@@ -1,7 +1,8 @@
 //! Develop's vectorscope: the whole photo's colors by hue and saturation alone,
 //! as a Rec. 709 video vectorscope plots them ([`crate::rendered::Vectorscope`]),
 //! in the histogram's card, under it. It is off until the user shows it, and the
-//! choice, with its skin tone line, zoom and size, is kept in the session.
+//! choice, with its skin tone line, zoom, size and how a reference is drawn, is
+//! kept in the session.
 //!
 //! It is measured from the shown edit of the whole photo [`EDGE`] pixels long, as
 //! the HDR and Tone Curve histograms are, so neither the zoom nor the window
@@ -16,6 +17,7 @@
 //! the worker let go of the photo ([`Vectorscopes::sweep`]). A result for anything
 //! but the latest request is dropped. While the next edit renders, the last scope
 //! of the same photo stays; another photo's never shows.
+use crate::app::develop::panels::vectorscope_panel::ReferenceLook;
 use crate::app::worker::Latest;
 use crate::camera_data::CameraImage;
 use crate::model::recipe::Recipe;
@@ -38,7 +40,8 @@ pub(in crate::app) const MIN_SIDE: u16 = 120;
 const MAX_SAVED_SIDE: u16 = 1000;
 
 /// What the user chose to see: whether the scope shows, with the skin tone line,
-/// at twice the scale and how large. Saved in the session.
+/// at twice the scale, how large and how a reference is drawn. Saved in the
+/// session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) struct VectorscopeView {
     pub(in crate::app) shown: bool,
@@ -46,6 +49,8 @@ pub(in crate::app) struct VectorscopeView {
     /// Twice the scale: Cb and Cr from -0.25 to 0.25 fill the scope, for the
     /// low saturations most photos have.
     pub(in crate::app) zoomed: bool,
+    /// How the edit and the Reference View photo are drawn.
+    pub(in crate::app) reference_look: ReferenceLook,
     /// The side the user dragged the scope to, in points; drawn no wider than
     /// the panel.
     pub(in crate::app) side: u16,
@@ -57,6 +62,7 @@ impl Default for VectorscopeView {
             skin_line: true,
             zoomed: false,
             side: DEFAULT_SIDE,
+            reference_look: Default::default(),
         }
     }
 }
@@ -71,6 +77,11 @@ impl VectorscopeView {
             side: s
                 .side
                 .map_or(DEFAULT_SIDE, |side| side.clamp(MIN_SIDE, MAX_SAVED_SIDE)),
+            reference_look: if s.reference_outline {
+                ReferenceLook::Outline
+            } else {
+                ReferenceLook::Color
+            },
         }
     }
     pub(in crate::app) fn to_session(self) -> crate::app::preferences::session::VectorscopeLayout {
@@ -78,6 +89,7 @@ impl VectorscopeView {
             shown: self.shown,
             no_skin_line: !self.skin_line,
             zoomed: self.zoomed,
+            reference_outline: self.reference_look == ReferenceLook::Outline,
             side: (self.side != DEFAULT_SIDE).then_some(self.side),
         }
     }
@@ -120,6 +132,16 @@ pub(in crate::app) struct Measured {
     key: Key,
     scope: Vectorscope,
     attempt: u64,
+}
+
+impl Measured {
+    pub(in crate::app) fn scope(&self) -> &Vectorscope {
+        &self.scope
+    }
+    /// Which request it answers; a new measurement has a new attempt.
+    pub(in crate::app) fn attempt(&self) -> u64 {
+        self.attempt
+    }
 }
 
 struct Job {
@@ -434,6 +456,24 @@ mod tests {
             scope: Vectorscope::of(&[[1., 0., 0.]; 1]),
             attempt,
         }
+    }
+
+    /// How a reference is drawn is kept in the session, and a session saved
+    /// without it, as before the choice existed, draws it in color.
+    #[test]
+    fn the_reference_look_is_kept_in_the_session() {
+        use crate::app::preferences::session::VectorscopeLayout;
+        let outline = VectorscopeView {
+            reference_look: ReferenceLook::Outline,
+            ..Default::default()
+        };
+        let saved = serde_json::to_string(&outline.to_session()).unwrap();
+        let read: VectorscopeLayout = serde_json::from_str(&saved).unwrap();
+        assert_eq!(VectorscopeView::from_session(&read), outline);
+        let old: VectorscopeLayout = serde_json::from_str(r#"{"shown":true}"#).unwrap();
+        let view = VectorscopeView::from_session(&old);
+        assert_eq!(view.reference_look, ReferenceLook::Color);
+        assert!(!view.to_session().reference_outline);
     }
 
     /// The worker renders the edit shown: a photo turned to black and white has
