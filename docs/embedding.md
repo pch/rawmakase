@@ -207,9 +207,9 @@ moves here as each part is built.
 
 ## Changes
 
-The library's public items are listed in
-[`crates/rawmakase-core/public-api.txt`](../crates/rawmakase-core/public-api.txt),
-which CI compares with the code. Each change to them is noted here.
+Each change to the library's public items is noted here. Nothing is
+promised before 1.0, and the items are not listed or compared in CI until
+the surface is promised (the plan's stage 6).
 
 - **Started**: `Context` with its cache (folder, limits, build id), `Error`
   and `ErrorKind`.
@@ -258,8 +258,7 @@ which CI compares with the code. Each change to them is noted here.
   `CameraDefault` are the library's values. `Cancelled`, which
   `Cancel::check` returns, is re-exported. The model's methods on these,
   which took the decoder's metadata and camera profiles, are no longer
-  shown, and the listing check refuses any item that names a type an app
-  can't name from the library.
+  shown, and no item names a type an app can't name from the library.
 - **Raw defaults given to each photo**: `ContextBuilder::raw_defaults` is
   gone. `Context::raw_defaults` reads raw defaults into `Defaults`, which
   `Photo::starting_recipe` takes, so an app whose preferences change gives
@@ -274,8 +273,7 @@ which CI compares with the code. Each change to them is noted here.
 - **The GPU**: the `gpu-metal`, `gpu-vulkan` and `gpu-dx12` features, and
   with them `Gpu`, `GpuOptions` and `GpuBackend`, `ContextBuilder::gpu`,
   `Context::gpu_adapter`, and wgpu, re-exported as `wgpu`.
-  `Frame::on_gpu` and `into_rgba8` are there with or without them. The
-  listing is read with every GPU feature on.
+  `Frame::on_gpu` and `into_rgba8` are there with or without them.
 - **No texture path yet**: `Renderer::present` and `present_draft`,
   `Presented`, `reconfiguring_surface`, `Gpu::Device` and `Gpu::limits`
   are gone, before any release had them: no app on the library drew with

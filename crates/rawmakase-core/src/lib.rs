@@ -50,8 +50,8 @@
 //!   [`Metadata`] and the export's `ExportSettings` are plain values.
 //!
 //! Every RAWmakase type the library's items name is one an app names from
-//! the library: `scripts/public-api.py` lists them and fails on a type of
-//! another RAWmakase crate. Third-party types show where the re-exported
+//! the library, never a type of a crate under it. Third-party types show
+//! where the re-exported
 //! values carry them (`ToneCurve::validate`'s `anyhow::Result`, `serde`'s
 //! traits on the plain values).
 //! - **A [`Context`]**, which holds the configuration and is where

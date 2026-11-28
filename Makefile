@@ -53,8 +53,6 @@ CHECK_VENV ?= target/check-venv
 # - the Arch package build and install, and the portable catalog SQL
 #   prepared on Postgres, which need an Arch container and a Postgres server.
 # cargo deny and desktop-file-validate run when installed (check-tools).
-# The library's public items are read with the nightly toolchain
-# scripts/public-api.py names: `rustup toolchain install` it once.
 # The tests read an empty data folder, not this machine's: installed camera
 # profiles change what Develop resolves, and saved export settings would send
 # Export with Previous somewhere real.
@@ -71,8 +69,6 @@ check: check-python check-tools check-msrv check-embed
 	rm -rf -- "$(TEST_DATA)" && mkdir -p -- "$(TEST_DATA)"
 	python3 scripts/deps.py check
 	scripts/crate-closures.sh
-	python3 scripts/public-api.py check
-	python3 scripts/test_public_api.py
 	cargo fmt --check
 	cargo clippy --locked --workspace --all-targets -- -D warnings
 	cargo build --locked -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks

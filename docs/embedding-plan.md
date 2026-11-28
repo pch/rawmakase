@@ -45,7 +45,8 @@ Not goals:
 
 - A promise of stability. Nothing is promised before 1.0, as for
   [extensions](extensions-plan.md#decisions-taken); an app pins a release
-  tag, and the library's public items are listed and tracked.
+  tag. The library's public items are listed and compared in CI once the
+  surface is to be promised (stage 6), not while every step changes it.
 - Publishing to crates.io.
 - A C or Swift interface. An app writes its own bindings over the library,
   as Safelight does with UniFFI.
@@ -236,15 +237,15 @@ The library is three things:
   through the curve's methods; the rest of an edit joins as the library
   gives it rules. Plain values (the tone curve, a slider's description, an
   HDR encoding) are re-exported as they are. No item of the library names
-  a type an app can't name from it: the listing's check refuses one. The
+  a type an app can't name from it (review holds this until stage 6's
+  listing checks it). The
   edit session (stage 3) is shown the same way.
 - **A context**, described below, which every operation that needs
   configuration goes through.
 
-`docs/embedding.md` is its guide. A listing of the library's public items,
-the re-exported ones among them, is kept in the repository and compared in
-CI, so a change to the surface is seen in review and written into the
-guide's changes list.
+`docs/embedding.md` is its guide, whose changes list records each change
+to the surface. A listing of the library's public items, compared in CI,
+waits for the surface to be promised (stage 6).
 
 ### Parts are chosen by feature
 
@@ -864,10 +865,11 @@ so the design is proved on one path before it is spread.
    required and stored, and keys the caches from step 4's first change. The app's
    `Editor` holds the context and reads its decode cache from it; the
    command line's AI Denoise cache comes from the same `environment`
-   module. The listing is read from rustdoc's JSON with a pinned nightly
+   module. The listing was read from rustdoc's JSON with a pinned nightly
    (`scripts/public-api.py`, tested on fixture crates beside it), in a CI
-   job of its own, and follows re-exports into the workspace's crates,
-   naming a re-exported type by the library's path. The crates' cache
+   job of its own, following re-exports into the workspace's crates;
+   stage 2 removed it, since the API changes in every step and promises
+   nothing yet, and it returns in stage 6. The crates' cache
    handles the app's workers need are in a `workspace` module behind a
    feature of that name, which only the app turns on, so they are no part
    of the surface; the library's own conversion from the crates' errors is
@@ -1147,8 +1149,8 @@ so the design is proved on one path before it is spread.
    files whole are steps 13 and 15's.
 
    Revised after stage 1's review. The surface is closed: every type an
-   item names is the library's or one it re-exports, and
-   `scripts/public-api.py` fails on any other workspace path. `Recipe`,
+   item names is the library's or one it re-exports, which
+   `scripts/public-api.py` checked while it lasted (stage 2 removed it). `Recipe`,
    `Parameter` (made from the model's one table, `with_parameters!`),
    `Preset`, `Applied`, `Metadata`, `Profile`, `RawDefaults` with its
    choices, and `ExportSettings` (only what an export honours: its folder,
@@ -1517,6 +1519,11 @@ Each is made explicit, then shown through the library.
     library's `gpu-*` features turn the feature on, and
     `scripts/crate-closures.sh` checks a tree built without it, which its
     `--all-features` runs can't.
+25. The library's public items listed and compared in CI, once the surface
+    is to be promised, with an existing tool if one fits (stage 2 removed
+    the repository's own listing, `scripts/public-api.py`, while the API
+    changed in every step); every type an item names is one an app can name
+    from the library.
 
 ## Open
 
@@ -1550,8 +1557,8 @@ Each is made explicit, then shown through the library.
   installed while a context lives is seen by it.
 - Caches: the desktop's entries made before the change are still read; two
   contexts with one cache folder and two build ids don't read each other's.
-- The library: the example crate's tests; its public listing unchanged
-  unless the change says so; a cancelled decode, render and export each
+- The library: the example crate's tests; the guide's changes list says
+  what a change did to the surface; a cancelled decode, render and export each
   return the cancelled kind, and an invalid recipe, a changed file and a
   missing profile theirs; `render` and `render-batch`'s tests through it,
   printing what they print today.
