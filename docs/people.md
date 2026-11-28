@@ -73,10 +73,16 @@ others. The section says why, with **Try Again**.
 
 ## The scan
 
-`app/library/people/scan.rs`, on a thread of its own with the models loaded once, on
-the CPU (about half the performance cores of a recent Mac, at most four, so the app
-stays responsive; CoreML is not used by default: it detects faster but embeds
-slower). It scans each master photo never scanned, or whose file's checksum has
+`app/library/people/scan.rs`, on a thread of its own with the models loaded once, at
+utility quality of service on macOS so the interface and Develop come first. On Apple
+Silicon the detector runs on the Neural Engine (CoreML limited to the CPU and the
+Neural Engine), falling back to the CPU when it can't load there; the embedder runs on
+the CPU everywhere (about half the performance cores of a recent Mac, at most four),
+because the Neural Engine's half precision moves a face's vector and a library's faces
+must stay comparable whatever machine found them. With the detector on the Neural
+Engine the detected faces are the same and their vectors alike to 0.9999 for 95% of
+faces (0.89 at worst, for 2 of 90: within how much two photos of one person differ),
+so faces found either way share one key. It scans each master photo never scanned, or whose file's checksum has
 changed since (`face_scans`), a batch of 32 at a time, online photos only: an offline
 photo is scanned once it is back, and photos added later are picked up. The photos to
 scan are worked out again only when something may have changed them (photos added or
@@ -120,8 +126,10 @@ this one; a CR3's is its 1620 × 1080 preview, not its full-size JPEG.
 Measured on an M4 Pro (release build, ONNX Runtime 1.23.2): detecting takes 13 to 19
 ms per photo on four CPU threads (both passes), and aligning and embedding 5.5 ms per
 face; reading a CR3's or a DNG's 1620-pixel preview 7 to 16 ms. A scan of 60 CR3 and
-DNG photos took 28 ms a photo (165 ms before the mid-sized CR3 preview was read and the
-reads overlapped).
+DNG photos took 28 ms a photo on the CPU alone (165 ms before the mid-sized CR3
+preview was read and the reads overlapped) and 94 ms of CPU time; with the detector on
+the Neural Engine, 32 ms (the models' loading, 0.35 s, included) and 60 ms of CPU
+time.
 
 ## Grouping
 
