@@ -80,7 +80,7 @@ impl Scan {
                 }
             };
             let decode = |path: &Path| crate::app::library::thumbnail_of(path, EDGE);
-            run(&mut finder, decode, &model, &photos, &stop, &tx, &*wake);
+            run(&mut finder, decode, &model, photos, stop, &tx, &*wake);
         });
         Self {
             rx,
@@ -168,58 +168,119 @@ const FAILURES_IN_A_ROW: usize = 3;
 
 /// Scans `photos` with `finder` (the models keyed `model`), their previews read by
 /// `decode`, sending what it read to `tx` a batch at a time and calling `wake` after
-/// each, until done or `stop` is raised. A photo that can't be read, or that the
+/// each, until done or `stop` is raised. The previews are read and decoded on a
+/// background thread of their own, at most [`AHEAD`] photos ahead of the models, so
+/// reading one photo overlaps finding the faces in the one before; it ends after the
+/// photo it is on once the scan ends or stops. A photo that can't be read, or that the
 /// models fail on, is skipped (tried again in a later session or after Try Again);
 /// models breaking their contract, or failing on several photos in a row, stop the
 /// scan with why, keeping what was read.
 fn run(
     finder: &mut impl Finds,
-    decode: impl Fn(&Path) -> anyhow::Result<image::RgbImage>,
+    decode: impl Fn(&Path) -> anyhow::Result<image::RgbImage> + Send + 'static,
     model: &str,
-    photos: &[(PhotoId, PathBuf)],
-    stop: &AtomicBool,
+    photos: Vec<(PhotoId, PathBuf)>,
+    stop: Arc<AtomicBool>,
     tx: &std::sync::mpsc::Sender<Read>,
     wake: &dyn Fn(),
 ) {
-    let mut failing = 0;
-    for batch in photos.chunks(BATCH) {
-        let mut scanned = Vec::new();
-        let mut skipped = Vec::new();
-        for (photo, path) in batch {
-            if stop.load(Ordering::Relaxed) {
+    let (ready, prepared) = std::sync::mpsc::sync_channel::<(PhotoId, PathBuf, Prepared)>(AHEAD);
+    let reading = stop.clone();
+    crate::raw::spawn_background(move || {
+        for (photo, path) in photos {
+            if reading.load(Ordering::Relaxed) {
                 return;
             }
-            let stopped = match scan(finder, &decode, model, *photo, path, Cancel::new(stop)) {
-                Outcome::Scanned(read) => {
-                    failing = 0;
-                    scanned.push(read);
-                    None
-                }
-                Outcome::Skipped => {
-                    skipped.push(*photo);
-                    None
-                }
-                Outcome::ModelFailed(why) => {
-                    skipped.push(*photo);
-                    failing += 1;
-                    (failing >= FAILURES_IN_A_ROW).then(|| {
-                        format!("the face models failed on {failing} photos in a row: {why}")
-                    })
-                }
-                Outcome::Broken(why) => Some(format!("the face models don't work: {why}")),
-            };
-            if let Some(why) = stopped {
-                let _ = tx.send(Read::Scanned(scanned));
-                let _ = tx.send(Read::Skipped(skipped));
-                let _ = tx.send(Read::Failed(why));
-                wake();
+            let p = prepare(&decode, &path);
+            if ready.send((photo, path, p)).is_err() {
                 return;
             }
         }
-        if tx.send(Read::Scanned(scanned)).is_err() || tx.send(Read::Skipped(skipped)).is_err() {
+    });
+    let mut failing = 0;
+    let mut scanned = Vec::new();
+    let mut skipped = Vec::new();
+    for (photo, path, p) in prepared {
+        if stop.load(Ordering::Relaxed) {
             return;
         }
+        let stopped = match finish(finder, model, photo, &path, p, Cancel::new(&stop)) {
+            Outcome::Scanned(read) => {
+                failing = 0;
+                scanned.push(read);
+                None
+            }
+            Outcome::Skipped => {
+                skipped.push(photo);
+                None
+            }
+            Outcome::ModelFailed(why) => {
+                skipped.push(photo);
+                failing += 1;
+                (failing >= FAILURES_IN_A_ROW)
+                    .then(|| format!("the face models failed on {failing} photos in a row: {why}"))
+            }
+            Outcome::Broken(why) => Some(format!("the face models don't work: {why}")),
+        };
+        if let Some(why) = stopped {
+            let _ = tx.send(Read::Scanned(scanned));
+            let _ = tx.send(Read::Skipped(skipped));
+            let _ = tx.send(Read::Failed(why));
+            wake();
+            return;
+        }
+        if scanned.len() + skipped.len() >= BATCH {
+            if tx
+                .send(Read::Scanned(std::mem::take(&mut scanned)))
+                .is_err()
+                || tx
+                    .send(Read::Skipped(std::mem::take(&mut skipped)))
+                    .is_err()
+            {
+                return;
+            }
+            wake();
+        }
+    }
+    if stop.load(Ordering::Relaxed) {
+        return;
+    }
+    if !scanned.is_empty() || !skipped.is_empty() {
+        let _ = tx.send(Read::Scanned(scanned));
+        let _ = tx.send(Read::Skipped(skipped));
         wake();
+    }
+}
+
+/// Photos whose previews are read ahead of the models: enough to keep them busy, few
+/// enough that the decoded previews (about 8 MB each at 1600 pixels) stay small.
+const AHEAD: usize = 2;
+
+/// A photo read for the models: skipped (it can't be read now, or its preview can't be
+/// decoded), or its file as it was before its preview was decoded, and the preview.
+enum Prepared {
+    Skipped,
+    Ready {
+        before: Identity,
+        image: image::RgbImage,
+    },
+}
+
+/// Reads the photo at `path` for the models, its preview decoded by `decode`. A file
+/// whose preview can't be decoded (an error or a panic) is skipped, not recorded: a
+/// read error must not become a photo without faces for good, so it is tried again
+/// at the next check of which photos are online or in a later session.
+fn prepare(decode: &impl Fn(&Path) -> anyhow::Result<image::RgbImage>, path: &Path) -> Prepared {
+    if !crate::catalog_session::background::can_read(path) {
+        return Prepared::Skipped;
+    }
+    let Ok(before) = Identity::read(path) else {
+        return Prepared::Skipped;
+    };
+    // Upright, as the Library shows it: faces are kept in that frame.
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(path))) {
+        Ok(Ok(image)) => Prepared::Ready { before, image },
+        Err(_) | Ok(Err(_)) => Prepared::Skipped,
     }
 }
 
@@ -253,55 +314,40 @@ impl Finds for FaceFinder {
     }
 }
 
-/// What `finder`, the models keyed `model`, finds in the file at `path`, its preview
-/// read by `decode`. A file whose preview can't be decoded (an error or a panic) is
-/// skipped, not recorded: a read error must not become a photo without faces for good,
-/// so it is tried again at the next check of which photos are online or in a later
-/// session.
-fn scan(
+/// What `finder`, the models keyed `model`, finds in photo `photo`'s file at `path`,
+/// read as `prepared`: recorded only if the file is still as it was read.
+fn finish(
     finder: &mut impl Finds,
-    decode: &impl Fn(&Path) -> anyhow::Result<image::RgbImage>,
     model: &str,
     photo: PhotoId,
     path: &Path,
+    prepared: Prepared,
     cancel: Cancel<'_>,
 ) -> Outcome {
-    if !crate::catalog_session::background::can_read(path) {
-        return Outcome::Skipped;
-    }
-    let Ok(before) = Identity::read(path) else {
+    let Prepared::Ready { before, image } = prepared else {
         return Outcome::Skipped;
     };
-    // Upright, as the Library shows it: faces are kept in that frame.
-    let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(path)));
-    let (faces, size) = match decoded {
-        Err(_) | Ok(Err(_)) => return Outcome::Skipped,
-        Ok(Ok(image)) => {
-            let size = image.dimensions();
-            match RgbImage::new(
-                image.width() as usize,
-                image.height() as usize,
-                image.as_raw(),
-            ) {
-                Err(_) => (Vec::new(), size),
-                Ok(view) => {
-                    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        finder.find(&view, cancel)
-                    }));
-                    match found {
-                        Ok(Ok(faces)) => (faces, size),
-                        Ok(Err(rawmakase_inference::InferenceError::Cancelled)) => {
-                            return Outcome::Skipped;
-                        }
-                        Ok(Err(e @ rawmakase_inference::InferenceError::ModelInvalid(_))) => {
-                            return Outcome::Broken(e.to_string());
-                        }
-                        Ok(Err(e)) => return Outcome::ModelFailed(e.to_string()),
-                        Err(_) => {
-                            return Outcome::ModelFailed("they stopped unexpectedly".into());
-                        }
-                    }
+    let size = image.dimensions();
+    let faces = match RgbImage::new(
+        image.width() as usize,
+        image.height() as usize,
+        image.as_raw(),
+    ) {
+        Err(_) => Vec::new(),
+        Ok(view) => {
+            let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                finder.find(&view, cancel)
+            }));
+            match found {
+                Ok(Ok(faces)) => faces,
+                Ok(Err(rawmakase_inference::InferenceError::Cancelled)) => {
+                    return Outcome::Skipped;
                 }
+                Ok(Err(e @ rawmakase_inference::InferenceError::ModelInvalid(_))) => {
+                    return Outcome::Broken(e.to_string());
+                }
+                Ok(Err(e)) => return Outcome::ModelFailed(e.to_string()),
+                Err(_) => return Outcome::ModelFailed("they stopped unexpectedly".into()),
             }
         }
     };
@@ -336,6 +382,18 @@ fn scan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One photo read and scanned on this thread.
+    fn scan(
+        finder: &mut impl Finds,
+        decode: &impl Fn(&Path) -> anyhow::Result<image::RgbImage>,
+        model: &str,
+        photo: PhotoId,
+        path: &Path,
+        cancel: Cancel<'_>,
+    ) -> Outcome {
+        finish(finder, model, photo, path, prepare(decode, path), cancel)
+    }
 
     /// Models that answer with something they shouldn't, as one's own files may.
     struct Broken;
@@ -423,8 +481,8 @@ mod tests {
             Ok(image::RgbImage::new(width, 4))
         };
         let (tx, rx) = channel();
-        let stop = AtomicBool::new(false);
-        run(&mut Picky, decode, "m", &photos, &stop, &tx, &|| {});
+        let stop = Arc::new(AtomicBool::new(false));
+        run(&mut Picky, decode, "m", photos, stop, &tx, &|| {});
         drop(tx);
         rx.into_iter().collect()
     }
@@ -469,6 +527,39 @@ mod tests {
             reads
                 .iter()
                 .any(|r| matches!(r, Read::Failed(why) if why.contains("in a row")))
+        );
+    }
+
+    /// How long reading the previews of the files `RAWMAKASE_FACE_IMAGES` names takes,
+    /// and what each preview is: a measurement. Run with `--release --ignored
+    /// --nocapture`.
+    #[test]
+    #[ignore = "needs photos; a measurement"]
+    fn time_reading_previews() {
+        let paths = std::env::var_os("RAWMAKASE_FACE_IMAGES").expect("RAWMAKASE_FACE_IMAGES");
+        let mut total = std::time::Duration::ZERO;
+        let mut n = 0;
+        for path in std::env::split_paths(&paths) {
+            let start = std::time::Instant::now();
+            let image = crate::app::library::thumbnail_of(&path, EDGE);
+            let took = start.elapsed();
+            total += took;
+            n += 1;
+            let ext = path
+                .extension()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let raw = crate::raw::thumbnail_reaching_from_file(&path, EDGE).map(|i| i.dimensions());
+            eprintln!(
+                "{ext} {:?} from {:?} in {took:.1?}",
+                image.map(|i| i.dimensions()).ok(),
+                raw.ok()
+            );
+        }
+        eprintln!(
+            "{n} previews in {total:.2?}: {:.1} per second",
+            n as f64 / total.as_secs_f64()
         );
     }
 }
