@@ -160,7 +160,9 @@ pub fn chroma(rgb: [f32; 3]) -> [f32; 2] {
 /// them: a [`VECTORSCOPE_CELLS`]-square grid over Cb (left to right, -0.5 to 0.5)
 /// and Cr (top to bottom, 0.5 to -0.5), each pixel's [`chroma`] shared between
 /// the four cells around it by how near it is to each, so the counts don't jump
-/// with the grid. The sum of the cells is the number of pixels.
+/// with the grid. Each pixel counts by its weight: 1 for the whole photo
+/// ([`Vectorscope::of`]), or how much a mask selects it
+/// ([`Vectorscope::weighted`]). The sum of the cells is the sum of the weights.
 ///
 /// It also counts, by hue, the colors that clip: a channel at or beyond the
 /// clipping thresholds ([`HIGHLIGHT_CLIP`], [`SHADOW_CLIP`], so out of sRGB's
@@ -170,31 +172,43 @@ pub fn chroma(rgb: [f32; 3]) -> [f32; 2] {
 #[derive(Clone, PartialEq)]
 pub struct Vectorscope {
     cells: Box<[f32]>,
-    pixels: u32,
-    clipped: [u32; CLIP_SECTORS],
+    weight: f32,
+    clipped: [f32; CLIP_SECTORS],
 }
 impl std::fmt::Debug for Vectorscope {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Vectorscope")
-            .field("pixels", &self.pixels)
+            .field("weight", &self.weight)
             .finish_non_exhaustive()
     }
 }
 impl Vectorscope {
     /// The vectorscope of `pixels`, encoded sRGB.
     pub fn of(pixels: &[[f32; 3]]) -> Self {
+        Self::weighted(pixels, std::iter::repeat(1.))
+    }
+    /// The vectorscope of `pixels`, encoded sRGB, each counted by its weight in
+    /// `weights`, in the same order: 0 leaves it out, 1 counts it whole. A weight
+    /// beyond 0–1 is clamped and NaN is 0; a pixel without a weight is left out.
+    pub fn weighted(pixels: &[[f32; 3]], weights: impl IntoIterator<Item = f32>) -> Self {
         let n = VECTORSCOPE_CELLS;
         let mut cells = vec![0f32; n * n].into_boxed_slice();
         let last = (n - 1) as f32;
-        let mut clipped = [0; CLIP_SECTORS];
-        for p in pixels {
+        let mut clipped = [0.; CLIP_SECTORS];
+        let mut weight = 0.;
+        for (p, w) in pixels.iter().zip(weights) {
+            let w = if w.is_nan() { 0. } else { w.clamp(0., 1.) };
+            if w == 0. {
+                continue;
+            }
+            weight += w;
             let c = chroma(*p);
             if c[0].hypot(c[1]) >= CLIP_CHROMA
                 && p.iter().any(|v| *v >= HIGHLIGHT_CLIP || *v <= SHADOW_CLIP)
             {
                 let turn =
                     c[1].atan2(c[0]).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
-                clipped[((turn * CLIP_SECTORS as f32) as usize).min(CLIP_SECTORS - 1)] += 1;
+                clipped[((turn * CLIP_SECTORS as f32) as usize).min(CLIP_SECTORS - 1)] += w;
             }
             let (col, row) = Self::position(c);
             // The four cells around it, by their centres; at the edge, its share
@@ -204,19 +218,20 @@ impl Vectorscope {
             let (fx, fy) = (x - x0, y - y0);
             let (x0, y0) = (x0 as usize, y0 as usize);
             let (x1, y1) = ((x0 + 1).min(n - 1), (y0 + 1).min(n - 1));
-            cells[y0 * n + x0] += (1. - fx) * (1. - fy);
-            cells[y0 * n + x1] += fx * (1. - fy);
-            cells[y1 * n + x0] += (1. - fx) * fy;
-            cells[y1 * n + x1] += fx * fy;
+            cells[y0 * n + x0] += w * (1. - fx) * (1. - fy);
+            cells[y0 * n + x1] += w * fx * (1. - fy);
+            cells[y1 * n + x0] += w * (1. - fx) * fy;
+            cells[y1 * n + x1] += w * fx * fy;
         }
         Self {
             cells,
-            pixels: pixels.len().min(u32::MAX as usize) as u32,
+            weight,
             clipped,
         }
     }
-    /// How many clipped colors each hue sector holds ([`CLIP_SECTORS`]).
-    pub fn clipped(&self) -> &[u32; CLIP_SECTORS] {
+    /// The weight of the clipped colors each hue sector holds
+    /// ([`CLIP_SECTORS`]): for the whole photo, how many pixels.
+    pub fn clipped(&self) -> &[f32; CLIP_SECTORS] {
         &self.clipped
     }
     /// Where `[Cb, Cr]` falls on the grid, in cells from its top left corner.
@@ -224,13 +239,13 @@ impl Vectorscope {
         let n = VECTORSCOPE_CELLS as f32;
         ((cb + 0.5) * n, (0.5 - cr) * n)
     }
-    /// The cells, row by row from the top, each its share of pixels.
+    /// The cells, row by row from the top, each its share of the weight.
     pub fn cells(&self) -> &[f32] {
         &self.cells
     }
-    /// The number of pixels counted.
-    pub fn pixels(&self) -> u32 {
-        self.pixels
+    /// The weight counted: for the whole photo, the number of pixels.
+    pub fn weight(&self) -> f32 {
+        self.weight
     }
 }
 impl Rendered {
@@ -474,7 +489,7 @@ mod tests {
         assert_eq!(chroma([f32::NAN, 0., 0.]), [0., 0.]);
 
         let scope = rendered(&[[0.5; 3], [0.5; 3], [1., 0., 0.], [0., 0., 1.]]).vectorscope();
-        assert_eq!(scope.pixels(), 4);
+        assert_eq!(scope.weight(), 4.);
         let sum: f32 = scope.cells().iter().sum();
         assert!((sum - 4.).abs() < 1e-4, "{sum}");
         // The neutrals' weight sits on the four cells around the centre.
@@ -514,7 +529,31 @@ mod tests {
         ])
         .vectorscope();
         let red = (102.9 / 360. * CLIP_SECTORS as f32) as usize;
-        assert_eq!(scope.clipped()[red], 2);
-        assert_eq!(scope.clipped().iter().sum::<u32>(), 2);
+        assert_eq!(scope.clipped()[red], 2.);
+        assert_eq!(scope.clipped().iter().sum::<f32>(), 2.);
+    }
+
+    /// A weighted scope, a mask's, counts each pixel by its weight: in its cells,
+    /// its total and its clipped colors. A pixel the mask leaves out counts for
+    /// nothing, a weight beyond 0–1 is clamped and NaN is 0; with every weight 1
+    /// it is the whole photo's.
+    #[test]
+    fn a_weighted_vectorscope_counts_each_pixel_by_its_weight() {
+        let pixels = [[1., 0., 0.], [0., 0., 1.], [0.5; 3], [0.2, 0.6, 0.2]];
+        let scope = Vectorscope::weighted(&pixels, [1., 0., 0.25, f32::NAN]);
+        assert!((scope.weight() - 1.25).abs() < 1e-6, "{}", scope.weight());
+        let sum: f32 = scope.cells().iter().sum();
+        assert!((sum - 1.25).abs() < 1e-4, "{sum}");
+        // Blue, at the right edge, is left out; red clips, blue would have.
+        let n = VECTORSCOPE_CELLS;
+        let right: f32 = (0..n).map(|r| scope.cells()[r * n + n - 1]).sum();
+        assert_eq!(right, 0.);
+        assert_eq!(scope.clipped().iter().sum::<f32>(), 1.);
+        let clamped = Vectorscope::weighted(&pixels, [2., -1., 0.25, 0.]);
+        assert_eq!(clamped, scope);
+        assert_eq!(
+            Vectorscope::weighted(&pixels, [1.; 4]),
+            Vectorscope::of(&pixels)
+        );
     }
 }

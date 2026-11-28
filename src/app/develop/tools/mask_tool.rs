@@ -1478,7 +1478,7 @@ fn drawn_live(recipe: &crate::model::recipe::Recipe, (m, ..): StrokeAt, s: &Brus
             .all(|c| c.op == MaskOp::Add && !c.invert)
 }
 /// "Mask 2", or the name the user gave it.
-fn mask_name(m: &MaskGroup, i: usize) -> String {
+pub(in crate::app) fn mask_name(m: &MaskGroup, i: usize) -> String {
     if m.name.is_empty() {
         format!("Mask {}", i + 1)
     } else {

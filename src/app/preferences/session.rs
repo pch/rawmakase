@@ -542,9 +542,10 @@ pub(crate) struct CropGuideLayout {
 }
 
 /// Develop's vectorscope: whether it shows, without the skin tone line, at twice
-/// the scale, with the reference as an outline rather than in color, and the side
-/// it was dragged to in points. Each is false or unset by default, so a missing
-/// field reads as it.
+/// the scale, with the reference as an outline rather than in color, the side it
+/// was dragged to in points, and whether it shows the whole photo while a mask is
+/// selected rather than what the mask selects. Each is false or unset by
+/// default, so a missing field reads as it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct VectorscopeLayout {
@@ -554,6 +555,7 @@ pub(crate) struct VectorscopeLayout {
     pub reference_outline: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub side: Option<u16>,
+    pub whole_photo_with_mask: bool,
 }
 impl VectorscopeLayout {
     fn is_default(&self) -> bool {

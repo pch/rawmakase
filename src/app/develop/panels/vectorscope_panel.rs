@@ -8,6 +8,11 @@
 //! line, zooms to twice the scale, picks how a reference draws or hides the
 //! scope; the button in its corner
 //! zooms too, and dragging the card's bottom edge resizes it.
+//!
+//! While a mask is selected, the trace is of what the mask selects, over the rest
+//! of the photo's trace drawn dimly behind ([`BACKDROP_LIGHT`]), and the mask's
+//! name sits in the top right corner, so the scope never changes without
+//! saying why.
 use super::contour;
 use crate::app::Editor;
 use crate::app::develop::vectorscope::{DEFAULT_SIDE, MIN_SIDE};
@@ -25,6 +30,13 @@ pub(in crate::app) const SKIN_TONE_DEGREES: f32 = 123.;
 pub(in crate::app) fn zoom_button_id() -> egui::Id {
     egui::Id::new("vectorscope-zoom")
 }
+/// The mask's name in the scope's corner, by its id, so a test can find it.
+pub(in crate::app) fn mask_label_id() -> egui::Id {
+    egui::Id::new("vectorscope-mask")
+}
+/// How bright the rest of the photo's trace is behind a mask's: enough to place
+/// the selection among the photo's colors, too dim to be taken for it.
+const BACKDROP_LIGHT: f32 = 0.3;
 /// The grip along the scope card's bottom edge that resizes the scope.
 pub(in crate::app) fn resize_grip_id() -> egui::Id {
     egui::Id::new("vectorscope-resize")
@@ -253,6 +265,29 @@ fn busiest(cells: &[f32]) -> f32 {
     *held.select_nth_unstable_by(k, f32::total_cmp).1
 }
 
+/// The rest of the photo behind a mask's trace, as [`trace_image`] draws it, made
+/// again only for another measurement or zoom; `None` without a mask.
+fn backdrop_texture(
+    ctx: &egui::Context,
+    measured: &crate::app::develop::vectorscope::Measured,
+    zoomed: bool,
+) -> Option<egui::TextureHandle> {
+    type Backdrop = (u64, bool, egui::TextureHandle);
+    let rest = measured.rest()?;
+    let id = egui::Id::new("vectorscope-backdrop");
+    let attempt = measured.attempt();
+    if let Some((.., texture)) = ctx
+        .data(|d| d.get_temp::<Backdrop>(id))
+        .filter(|(a, z, _)| *a == attempt && *z == zoomed)
+    {
+        return Some(texture);
+    }
+    let image = trace_image(rest, zoomed);
+    let texture = ctx.load_texture("vectorscope-backdrop", image, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, (attempt, zoomed, texture.clone())));
+    Some(texture)
+}
+
 /// The pure hue in the direction `angle` (radians counterclockwise from +Cb), as
 /// encoded sRGB: Rec. 709's inverse of a chroma in that direction, stretched so
 /// its channels span 0 to 1, so blue is `[0, 0, 1]` rather than a pastel.
@@ -292,12 +327,13 @@ impl Editor {
         let response = ui
             .interact(plot, ui.id().with("vectorscope"), Sense::click())
             .on_hover_text(
-                "Vectorscope of the whole photo: hue around the circle, saturation out \
-                 from the centre, in Rec. 709. Ticks of color on the rim key each \
-                 direction; the rim lights where colors clip; the line marks skin tones, and \
-                 a ring the pixel under the pointer. In Reference View, the reference \
-                 photo's colors show in orange: in color, blended with this photo's azure, \
-                 white where both match; as an outline, lines around them.",
+                "Vectorscope of the whole photo, or of what the selected mask selects: \
+                 hue around the circle, saturation out from the centre, in Rec. 709. \
+                 Ticks of color on the rim key each direction; the rim lights where \
+                 colors clip; the line marks skin tones, and a ring the pixel under the \
+                 pointer. In Reference View, the reference photo's colors show in \
+                 orange: in color, blended with this photo's azure, white where both \
+                 match; as an outline, lines around them.",
             );
         let view = self.view.vectorscope;
         let painter = ui.painter_at(plot);
@@ -346,6 +382,16 @@ impl Editor {
             .is_some()
             .then(|| self.vectorscope.clipped())
             .flatten();
+        // With a mask: which one, whether it selects anything, and the rest of
+        // the photo to draw behind it.
+        let isolated = trace
+            .as_ref()
+            .and(self.vectorscope.shown(due.clone()))
+            .and_then(|m| {
+                let mask = m.mask()?;
+                let backdrop = backdrop_texture(&ctx, m, view.zoomed);
+                Some((mask, m.scope().weight() >= 1., backdrop))
+            });
         // Each image spans Cb ±0.5, or its middle half zoomed: the same size.
         let shown = Rect::from_center_size(centre, Vec2::splat(plot.width() * INSET));
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
@@ -390,8 +436,22 @@ impl Editor {
             }),
             _ => None,
         };
+        if let Some((.., Some(backdrop))) = &isolated {
+            let tint = Color32::WHITE.gamma_multiply(BACKDROP_LIGHT);
+            painter.image(backdrop.id(), shown, uv, tint);
+        }
         if let Some(texture) = colored.as_ref().or(trace.as_ref()) {
             painter.image(texture.id(), shown, uv, Color32::WHITE);
+        }
+        if let Some((_, false, _)) = isolated {
+            let galley = painter.layout(
+                "This mask selects nothing".into(),
+                egui::FontId::proportional(text::SMALL),
+                palette.tone(Tone::MUTED),
+                rim * 1.6,
+            );
+            let at = centre - galley.size() / 2. + Vec2::new(0., rim * 0.35);
+            painter.galley(at, galley, Color32::PLACEHOLDER);
         }
         // In Reference View, the reference's lines over the trace, clipped to
         // where the trace is drawn: the full grid spans Cb ±0.5, twice as wide
@@ -457,6 +517,10 @@ impl Editor {
         }
         // Drawn after the scope's own area, so its clicks stay the button's.
         self.vectorscope_zoom_button(ui, row);
+        if let Some((mask, ..)) = isolated {
+            let reach = rim + 1. + KEY_LENGTH;
+            self.vectorscope_mask_label(ui, row, mask, (centre, reach));
+        }
 
         context_menu(&response, |ui| {
             menu_width(ui, 200.);
@@ -468,6 +532,11 @@ impl Editor {
             }
             if menu_item(ui, "Zoom 2×", "", true, view.zoomed) {
                 view.zoomed = !view.zoomed;
+                ui.close();
+            }
+            menu_separator(ui);
+            if menu_item(ui, "Selected Mask Only", "", true, view.mask_only) {
+                view.mask_only = !view.mask_only;
                 ui.close();
             }
             menu_separator(ui);
@@ -541,6 +610,56 @@ impl Editor {
         if response.clicked() {
             self.view.vectorscope.zoomed = !zoomed;
         }
+    }
+
+    /// The name of `mask`, whose selection the scope shows, in the top right of
+    /// the scope's `row`, across from the zoom button and as quiet: it says what
+    /// the trace is, and is no control. A long name is cut short with an
+    /// ellipsis, clear of `circle`, the rim and its keys by their centre and
+    /// reach; the hover shows it whole.
+    fn vectorscope_mask_label(
+        &self,
+        ui: &mut egui::Ui,
+        row: Rect,
+        mask: usize,
+        (centre, reach): (Pos2, f32),
+    ) {
+        let Some(group) = self.document.edit.recipe().masks.get(mask) else {
+            return;
+        };
+        let name = crate::app::develop::tools::mask_tool::mask_name(group, mask);
+        let palette = theme::palette(ui.ctx());
+        let pad = Vec2::new(2. * space::XS, space::XXS);
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            name.clone(),
+            egui::FontId::proportional(text::SMALL),
+            palette.tone(Tone::MUTED),
+        );
+        // The widest it can be with its bottom left corner outside the circle.
+        let height = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(text::SMALL)));
+        let below = centre.y - (row.top() + height + pad.y);
+        let beside = (reach * reach - below.max(0.).powi(2)).max(0.).sqrt();
+        let widest = (row.right() - centre.x - beside - space::XXS).max(0.) - pad.x;
+        job.wrap = egui::text::TextWrapping::truncate_at_width(widest.max(height * 2.));
+        let galley = ui.painter().layout_job(job);
+        let size = galley.size() + pad;
+        let rect = Rect::from_min_size(row.right_top() - Vec2::new(size.x, 0.), size);
+        ui.painter()
+            .rect_filled(rect, radius::CONTROL, palette.tone(Tone::CARD));
+        ui.painter().galley(
+            rect.center() - galley.size() / 2.,
+            galley,
+            Color32::PLACEHOLDER,
+        );
+        let response = ui.interact(rect, mask_label_id(), Sense::hover());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &name)
+        });
+        response.on_hover_text(format!(
+            "Only what {name} selects; the rest of the photo is the dim trace \
+             behind. Turn off Selected Mask Only in the scope's menu to see the \
+             whole photo."
+        ));
     }
 
     /// The grip along the bottom edge of `card`, the scope's card: dragging it
@@ -1035,6 +1154,24 @@ mod tests {
                 true,
             ),
             ("vectorscope-no-photo", 300., shown, false),
+            ("vectorscope-mask", 330., shown, true),
+            ("vectorscope-mask-long-name", 300., shown, true),
+            ("vectorscope-mask-empty", 330., shown, true),
+            (
+                "vectorscope-mask-widest",
+                330.,
+                VectorscopeView { side: 400, ..shown },
+                true,
+            ),
+            (
+                "vectorscope-mask-smallest",
+                330.,
+                VectorscopeView {
+                    side: MIN_SIDE,
+                    ..shown
+                },
+                true,
+            ),
         ] {
             crate::app::ui::shots::shot(
                 name,
@@ -1058,7 +1195,10 @@ mod tests {
                     )
                     .unwrap();
                     e.preview.histogram = out.histogram();
-                    if name.starts_with("vectorscope-reference") {
+                    if name.starts_with("vectorscope-mask") {
+                        select_skin_mask(e, name);
+                    }
+                    if name.contains("reference") {
                         // A reference with another white balance and more vibrance: its
                         // trace sits apart from the edit's.
                         // The "same" shot's reference is the edit itself, so its
@@ -1104,6 +1244,78 @@ mod tests {
                 },
             );
         }
+    }
+
+    /// Gives `e` a mask over the scene's skin, on its left, and selects it in
+    /// the Mask tool: named "Skin", or at length for the long-name `shot`, or
+    /// with nothing in it for the empty one.
+    fn select_skin_mask(e: &mut Editor, shot: &str) {
+        use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+        let components = if shot.ends_with("empty") {
+            vec![]
+        } else {
+            // An ellipse inside the skin's area: left of 45% across, below the
+            // strip of hues along the top 12%. Radii are of the long edge.
+            vec![MaskComponent::new(MaskShape::Radial {
+                center: [0.22, 0.56],
+                radii: [0.2, 0.27],
+                angle: 0.,
+                feather: 0.1,
+            })]
+        };
+        let name = if shot.ends_with("long-name") {
+            "Warm light on the left cheek and hand"
+        } else {
+            "Skin"
+        };
+        e.document.edit.setup_mut().masks = vec![MaskGroup {
+            name: name.into(),
+            components,
+            ..Default::default()
+        }];
+        e.view.set_tool(crate::app::develop::state::Tool::Mask);
+        e.view.masking.selected = Some(0);
+    }
+
+    /// Waits at most twenty seconds for `e`'s scope of the edit shown.
+    fn measured(e: &mut Editor) {
+        let start = std::time::Instant::now();
+        loop {
+            let due = e.vectorscope_due();
+            let key = due.as_ref().map(|(k, _)| k.clone());
+            if e.vectorscope
+                .shown(due)
+                .is_some_and(|m| Some(m.key()) == key.as_ref())
+            {
+                return;
+            }
+            assert!(start.elapsed().as_secs() < 20, "no vectorscope");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// The mask's name shows in the scope's corner once the scope is of what it
+    /// selects, and goes when Selected Mask Only is turned off and the whole
+    /// photo's scope arrives.
+    #[test]
+    fn a_masks_scope_is_labelled_with_its_name() {
+        let ctx = egui::Context::default();
+        let (mut e, _) =
+            crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+        e.view.vectorscope.shown = true;
+        let labelled = |e: &mut Editor| {
+            measured(e);
+            // Twice: a response is read from the last frame or the one before.
+            card_frame(&ctx, e, vec![]);
+            card_frame(&ctx, e, vec![]);
+            ctx.read_response(mask_label_id()).is_some()
+        };
+        assert!(!labelled(&mut e), "the whole photo: no label");
+        select_skin_mask(&mut e, "vectorscope-mask");
+        assert!(labelled(&mut e));
+        e.view.vectorscope.mask_only = false;
+        assert!(!labelled(&mut e));
+        let _ = e.vectorscope.stop();
     }
 
     /// Each [`ReferenceLook`] on a reference unlike the edit and on one identical
