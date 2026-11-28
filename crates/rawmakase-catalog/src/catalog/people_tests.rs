@@ -765,3 +765,37 @@ fn face_regions_read_from_files_name_the_faces_found_there() -> Result<()> {
     assert_eq!((regions(ids[0])?, regions(ids[1])?), (0, 1));
     Ok(())
 }
+
+/// A region's name is a keyword the photo has only where that keyword is a person's:
+/// already someone's, top-level (Lightroom's flat person keywords) or under People.
+/// "Places › Jordan" is a place, so Jordan goes under People.
+#[test]
+fn a_regions_name_binds_only_to_a_keyword_of_the_photos_that_may_be_a_person() -> Result<()> {
+    use crate::xmp::regions::Region;
+    let (_dir, mut cat, ids) = catalog()?;
+    cat.add_keywords(&[ids[0]], &[vec!["Places".into(), "Jordan".into()]])?;
+    cat.add_keywords(&[ids[1]], &[vec!["Pierre".into()]])?;
+    cat.add_keywords(&[ids[1]], &[vec!["Places".into(), "Pierre".into()]])?;
+    let region = |name: &str| Region {
+        name: name.into(),
+        area: [0.5, 0.5, 0.2, 0.2],
+    };
+    cat.db.write(|w| {
+        super::people::import_regions(w, ids[0], super::people::MWG, &[region("Jordan")], true)?;
+        super::people::import_regions(w, ids[1], super::people::MWG, &[region("Pierre")], true)
+    })?;
+    let mut people: Vec<(String, String)> = Vec::new();
+    let labels = keyword_labels(&cat.keyword_list()?);
+    for p in cat.people()? {
+        people.push((p.name.clone(), labels[&p.keyword].clone()));
+    }
+    people.sort();
+    assert_eq!(
+        people,
+        [
+            ("Jordan".to_string(), "Jordan < People".to_string()),
+            ("Pierre".to_string(), "Pierre".to_string())
+        ]
+    );
+    Ok(())
+}

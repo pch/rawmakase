@@ -1706,28 +1706,11 @@ pub(super) fn copy_lightroom_faces(lr: &mut super::db::LightroomWrite<'_>) -> Re
 }
 
 /// The person a region of photo `photo` named `name` is: the one whose keyword the
-/// photo has by that name (Lightroom's flat person keywords), made where needed, else
-/// the person of that name.
+/// photo has by that name where that keyword may be a person's
+/// ([`photo_person_keyword`]), made where needed, else the person of that name as
+/// naming finds one.
 fn region_person(w: &mut Write<'_>, photo: PhotoId, name: &str) -> Result<PersonId> {
-    row! {
-        struct Tagged {
-            id: i64,
-            name: String,
-        }
-    }
-    let key = crate::metadata::keyword_key(name);
-    let tagged: Vec<Tagged> = w.read(
-        sql!(
-            "SELECT k.id, k.name FROM photo_keywords t JOIN keywords k ON k.id = t.keyword
-             WHERE t.photo=? ORDER BY k.id"
-        ),
-        &[&photo],
-    )?;
-    if let Some(keyword) = tagged
-        .iter()
-        .find(|k| crate::metadata::keyword_key(&k.name) == key)
-        .map(|k| k.id)
-    {
+    if let Some(keyword) = photo_person_keyword(w, photo, name)? {
         let person: Option<i64> =
             w.read_optional(sql!("SELECT id FROM people WHERE keyword=?"), &[&keyword])?;
         return match person {
@@ -1744,6 +1727,82 @@ fn region_person(w: &mut Write<'_>, photo: PhotoId, name: &str) -> Result<Person
         insert_person(w, person, keyword)?;
     }
     Ok(person)
+}
+
+/// The keyword named `name` (ignoring case) that photo `photo` has and that may be a
+/// person's: one a person is named by already, else one under *People*, else a
+/// top-level one (the flat person keywords Lightroom writes), the lowest id first
+/// within each. A keyword of that name elsewhere ("Places › Jordan") is a place or a
+/// thing, never taken.
+fn photo_person_keyword(w: &Write<'_>, photo: PhotoId, name: &str) -> Result<Option<i64>> {
+    row! {
+        struct Tagged {
+            id: i64,
+            name: String,
+            parent: Option<i64>,
+            parent_name: Option<String>,
+            person: Option<i64>,
+        }
+    }
+    let key = crate::metadata::keyword_key(name);
+    let tagged: Vec<Tagged> = w.read(
+        sql!(
+            "SELECT k.id, k.name, k.parent, pk.name,
+                 (SELECT pe.id FROM people pe WHERE pe.keyword = k.id)
+             FROM photo_keywords t JOIN keywords k ON k.id = t.keyword
+             LEFT JOIN keywords pk ON pk.id = k.parent
+             WHERE t.photo=? ORDER BY k.id"
+        ),
+        &[&photo],
+    )?;
+    let mut best: Option<(u8, i64)> = None;
+    for k in tagged
+        .iter()
+        .filter(|k| crate::metadata::keyword_key(&k.name) == key)
+    {
+        let under_people = k.parent_name.as_deref().is_some_and(|n| {
+            crate::metadata::keyword_key(n) == crate::metadata::keyword_key(PEOPLE_KEYWORD)
+        }) && top_level(w, k.parent)?;
+        let rank = if k.person.is_some() {
+            0
+        } else if under_people {
+            1
+        } else if top_level(w, Some(k.id))? {
+            2
+        } else {
+            continue;
+        };
+        best = Some(best.map_or((rank, k.id), |b| b.min((rank, k.id))));
+    }
+    Ok(best.map(|(_, id)| id))
+}
+
+/// Whether keyword `id` is at the top of the list: no parent, or Lightroom's hidden
+/// root as its parent.
+fn top_level(w: &Write<'_>, id: Option<i64>) -> Result<bool> {
+    row! {
+        struct Parent {
+            parent: Option<i64>,
+            name: Option<String>,
+            grand: Option<i64>,
+        }
+    }
+    let Some(id) = id else {
+        return Ok(false);
+    };
+    let row: Option<Parent> = w.read_optional(
+        sql!(
+            "SELECT k.parent, p.name, p.parent FROM keywords k
+             LEFT JOIN keywords p ON p.id = k.parent WHERE k.id=?"
+        ),
+        &[&id],
+    )?;
+    Ok(row.is_some_and(|r| {
+        r.parent.is_none()
+            || r.name
+                .as_deref()
+                .is_some_and(|n| super::keywords::is_root(n, r.grand))
+    }))
 }
 
 /// Two boxes' shared area over the area they cover.
