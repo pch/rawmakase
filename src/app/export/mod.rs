@@ -617,11 +617,17 @@ impl Editor {
                     .catalog()
                     .descriptive(p.id)
                     .and_then(|descriptive| {
-                        let keywords = library.session.catalog().keywords(p.id)?;
+                        let catalog = library.session.catalog();
+                        // As Remove Person Info's default has it: people's keywords
+                        // stay out of an output nothing chose them for.
+                        let people = catalog.person_keywords()?;
+                        let keywords = catalog.keywords(p.id)?;
                         Ok(Values {
                             descriptive,
+                            faces: Vec::new(),
                             keywords: keywords
                                 .into_iter()
+                                .filter(|k| !people.contains(&k.id))
                                 .map(|k| crate::xmp::write::KeywordPath {
                                     path: k.path,
                                     exported: k.exported,
@@ -752,6 +758,23 @@ impl Editor {
                         catalog: None,
                     },
                 };
+                // The people named in it, as face regions, unless left out.
+                if let (Some(id), false, Some(l)) = (chosen.id, remove_person, &self.library)
+                    && let Ok(named) = l
+                        .session
+                        .catalog()
+                        .named_faces(id, &rawmakase_faces::FACES.key())
+                {
+                    photo.values.faces = named
+                        .faces
+                        .into_iter()
+                        .map(|(name, bbox)| crate::export::assemble::NamedFace {
+                            name,
+                            bbox,
+                            found: named.found,
+                        })
+                        .collect();
+                }
                 photo.place = Some((chosen.place, scope.chosen));
                 if chosen.open {
                     photo.edit = Edit::Shown {

@@ -99,6 +99,19 @@ pub struct Values {
     pub keywords: Vec<KeywordPath>,
     pub rating: i32,
     pub label: String,
+    /// The people named in the photo, written as face regions with the descriptive
+    /// metadata; none when Remove Person Info leaves them out.
+    pub faces: Vec<NamedFace>,
+}
+
+/// A face a person named, as the catalog keeps it: `[left, top, width, height]` as
+/// fractions of the photo upright (the frame its preview was found in, of `found`
+/// pixels), and the name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedFace {
+    pub name: String,
+    pub bbox: [f32; 4],
+    pub found: Option<(u32, u32)>,
 }
 
 /// What an export writes besides pixels, before its own size and software.
@@ -115,6 +128,8 @@ pub struct XmpFields {
     pub rating: i32,
     pub label: String,
     pub keywords: Vec<KeywordPath>,
+    /// Named faces, written as MWG face regions of the image exported.
+    pub faces: Vec<NamedFace>,
     pub title: Vec<(String, String)>,
     pub caption: Vec<(String, String)>,
     pub rights: Vec<(String, String)>,
@@ -267,6 +282,11 @@ pub fn assemble(
             },
             keywords: if policy.descriptive {
                 values.keywords.clone()
+            } else {
+                Vec::new()
+            },
+            faces: if policy.descriptive {
+                values.faces.clone()
             } else {
                 Vec::new()
             },

@@ -50,6 +50,16 @@ pub struct FoundFace {
     pub embedding: Vec<f32>,
 }
 
+/// The faces in a photo that people are named by, from [`Catalog::named_faces`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NamedFaces {
+    /// Each person's name and their face's box: x, y, width and height as
+    /// fractions of the upright image the face was found in.
+    pub faces: Vec<(String, [f32; 4])>,
+    /// The width and height of that image, when the scan recorded them.
+    pub found: Option<(u32, u32)>,
+}
+
 /// What one scan of a photo's file found.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FaceScan {
@@ -325,6 +335,49 @@ impl Catalog {
         }
         out.sort_by_key(|f| f.id);
         Ok(out)
+    }
+
+    /// The faces of `photo`'s master that `model` found and a person was named by.
+    pub fn named_faces(&self, photo: PhotoId, model: &str) -> Result<NamedFaces> {
+        row! {
+            struct Row {
+                name: String,
+                x: f64,
+                y: f64,
+                w: f64,
+                h: f64,
+            }
+        }
+        let rows: Vec<Row> = self.db.read(
+            sql!(
+                "SELECT k.name, f.x, f.y, f.w, f.h
+                 FROM photos p JOIN faces f ON f.photo = COALESCE(p.master_id, p.id)
+                 JOIN people pe ON pe.id = f.person JOIN keywords k ON k.id = pe.keyword
+                 WHERE p.id=? AND f.model=? AND f.state='confirmed' ORDER BY f.id"
+            ),
+            &[&photo, &model],
+        )?;
+        row! {
+            struct Size {
+                width: Option<u32>,
+                height: Option<u32>,
+            }
+        }
+        let size: Option<Size> = self.db.read_optional(
+            sql!(
+                "SELECT s.width, s.height FROM photos p
+                 JOIN face_scans s ON s.photo = COALESCE(p.master_id, p.id)
+                 WHERE p.id=? AND s.model=?"
+            ),
+            &[&photo, &model],
+        )?;
+        Ok(NamedFaces {
+            faces: rows
+                .into_iter()
+                .map(|r| (r.name, [r.x as f32, r.y as f32, r.w as f32, r.h as f32]))
+                .collect(),
+            found: size.and_then(|s| Some((s.width?, s.height?))),
+        })
     }
 
     /// The faces found in `photo`'s master, of every model, by id.
