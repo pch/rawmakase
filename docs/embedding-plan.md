@@ -4,7 +4,8 @@ Status: Plan (2026-11-26, revised 2026-11-28 after an architectural review
 of stages 1 and 2), being built a stage at a time, each stage its own pull
 request. Stage 1, steps 1–5, landed in
 [#1318](https://github.com/pch/rawmakase/pull/1318); stage 2, steps 6–8, is
-being built on `t3/library-stage-2`. Every step must improve RAWmakase
+being built on `t3/library-stage-2`, and stage 3's foundation on
+`t3/library-foundation`. Every step must improve RAWmakase
 itself, judged alone: a surface with no user fails that.
 Its API's shape was tried in a prototype (stage 0), and the plan was
 corrected from it. One library that another app links to open, decode,
@@ -411,7 +412,10 @@ The desktop's policies stay the desktop's: `RAWMAKASE_DATA_DIR`, each
 platform's default folders, where fonts and the runtime are looked for, the
 GPU variables, the developer switches. They move to one window-free module
 of the app crate (`environment`), which reads them once at startup and
-builds the context, and which the command line shares.
+makes from them what photos are opened with
+(`rawmakase_decode::libraries::Libraries`, the type a context wraps), and
+which the command line shares. The app holds no context: it uses no
+operation of the library (see [its users](#its-users-in-the-tree)).
 `rawmakase-protocol`'s `paths` stays what it was written as: where a control
 client finds the running app.
 
@@ -490,7 +494,9 @@ for the kinds a caller treats differently, and carries the chain of causes:
 - cancelled;
 - unsupported, with the reason (a CMYK JPEG, a HEIC on a system with no
   decoder);
-- missing: a profile, a preset, a model, a mask's raster, a file;
+- missing, and what: a file, a profile, a mask's raster (`Missing`, which
+  gains a preset or a model once an operation of the library can miss
+  one: none does yet);
 - changed: the file is not the one the job was made for;
 - exists: the destination is already there, and the call was not told to
   replace it;
@@ -679,11 +685,12 @@ The desktop is not one of them, and won't be: it presents its frames as
 textures and draws overlays, the monitor profile, the Navigator,
 thumbnails and loupe samples, which the library's pixels don't carry, and
 its render worker keeps its own scheduling. What the desktop and the
-library share is below them: the crates, the `environment` module that
-reads the desktop's policies, and, from stage 3's foundation, one plain
-type holding the handles both make from the configuration (the libraries,
-Lensfun, Camera Look's fits, the caches), which the desktop uses directly
-and the context wraps.
+library share is below them: the crates, and one plain type holding the
+handles both make from the configuration
+(`rawmakase_decode::libraries::Libraries`: the libraries, Lensfun, Camera
+Look's fits, the caches), which the desktop's `environment` module makes
+and its jobs take, and which the context wraps. The app does not depend on
+the library.
 
 ### RAWmakase does this work
 
@@ -1479,7 +1486,9 @@ so the design is proved on one path before it is spread.
 Steps keep the numbers the notes above cite; each stage lists them in the
 order they are done.
 
-The foundation, first, before the session work:
+The foundation, first, before the session work. **Built** (2026-11-28,
+stacked on stage 2); what was done and where the code corrected the plan
+follows each item.
 
 - One plain type holding the handles made from the configuration (the lens
   profiles, camera profiles, presets, Lensfun, Camera Look's fit cache, the
@@ -1488,11 +1497,26 @@ The foundation, first, before the session work:
   `workspace` module and feature and the app's `environment::Libraries`
   are deleted, with the forwarding layers and the three `expect`s in
   `src/environment.rs`.
+  *Built:* `rawmakase_decode::libraries::Libraries`, in decoding as the
+  lowest crate that can name every handle (its caches and Camera Look's
+  fits are decoding's, the presets interop's, the rest the model's). The
+  decode and AI Denoise caches gained a cache-less form, as Camera Look's
+  fit cache had, for a context without a cache folder. The desktop holds
+  the bundle and no `Context`, and no longer depends on `rawmakase-core`.
+  Keyword sets left the bundle for the editor, which gives them to each
+  Library; watermarks and fonts, the user's folders and the GPU's options
+  stay the `environment` module's, each made where it is used.
 - `Library::new` takes the libraries, and `set_libraries` goes: today the
   Library is built with empty ones and filled by a setter, which a read
   before it would miss.
+  *Built:* with the keyword sets, and the AI Denoise cache and the map's
+  cache folder, whose setters went too; a test catches a catalog job's
+  Library before the editor receives it.
 - The command line builds one context: `ai_denoise.rs` and
   `raw_defaults.rs` take the caller's instead of building their own.
+  *Built, corrected:* the command line uses no operation of the library
+  either, so it holds no context: it makes its libraries once, which both
+  helpers and the desktop it starts take. A context joins it with step 20.
 - The library's API: export takes a request value in place of seven
   positional arguments and a bare `bool`, is reached from the photo so no
   second context is passed, and returns its notice as a type; `View::Fit(0)`
@@ -1500,6 +1524,19 @@ The foundation, first, before the session work:
   profile, a preset, a model); the failures still reported as `Other` get
   their kinds; Auto tone and Auto white balance refuse an image that is not
   the photo's decode.
+  *Built, corrected:* `Photo::export(recipe, &ExportRequest, cancel,
+  progress)` returns `Option<Notice>`; `View::Full`, with `Fit(0)` refused;
+  `ErrorKind::Missing(Missing)` with a `File`, a `Profile` or a `Raster`:
+  nothing the library runs can miss a preset or a model yet, so they are
+  not variants. The readers' refusals of a file kind they don't read (an
+  AVIF or HEIF image needing what they don't apply, a Super CCD photo too
+  large) became `Unsupported`: by a count of failure sites on the path,
+  260 typed and 292 untyped before, 272 and 283 after. What stays `Other`
+  is a damaged or truncated file, an encoder's or the GPU's failure, and
+  the crates' own invariants, which a caller can only show; and a HEIC on
+  a system with no decoder, refused while its pixels decode, through the
+  `image` crate, which keeps only the message. Auto's refusal covers a
+  preset's Auto settings too.
 
 10. The session operations, in place in the app crate, one change each:
     opening a stored edit with its four protections; the two-phase save,
