@@ -50,13 +50,17 @@ pub(super) fn thumbnail(path: &std::path::Path) -> Result<image::RgbImage> {
 }
 /// A thumbnail of the photo file at `path` within `edge` pixels, as
 /// [`thumbnail`] makes one but from the smallest embedded preview reaching
-/// `edge`: Import Photos' of a card's photos, which no catalog has yet.
+/// `edge`, else the largest: Import Photos' of a card's photos, which no catalog
+/// has yet, and the previews faces are found in.
 pub(in crate::app) fn thumbnail_of(path: &std::path::Path, edge: u32) -> Result<image::RgbImage> {
     let image = if crate::photo::source(path).is_raw() {
         if crate::platform::preview_reads::in_pieces()
-            && let Ok(image) = crate::raw::thumbnail_reaching_from_file(path, 640)
+            && let Ok(image) = crate::raw::thumbnail_reaching_from_file(path, edge)
+                // None reaches the edge: the largest, which the whole file would
+                // give too, read in pieces all the same.
+                .or_else(|_| crate::raw::largest_thumbnail_from_file(path))
         {
-            return Ok(downscale(&image, 640));
+            return Ok(downscale(&image, edge));
         }
         let mut raw = crate::raw::Raw::open_file(path)?;
         match crate::raw::thumbnail_reaching(&mut raw, edge) {
@@ -102,6 +106,21 @@ mod tests {
         assert_eq!(crate::raw::whole_file_reads(), before, "read whole");
         // Within 640 pixels, the preview's shape kept.
         assert_eq!(thumbnail.dimensions(), (640, 427));
+        Ok(())
+    }
+
+    /// A RAW's preview read in pieces is cut to the edge asked for, not to the
+    /// Library's: finding people asks for more than a thumbnail.
+    #[test]
+    fn a_raw_s_preview_is_cut_to_the_edge_asked_for() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = fixture::dng(dir.path());
+        // The fixture's preview is 720 × 480.
+        assert_eq!(super::thumbnail_of(&path, 700)?.dimensions(), (700, 467));
+        // An edge none reaches: the largest, still read in pieces.
+        let before = crate::raw::whole_file_reads();
+        assert_eq!(super::thumbnail_of(&path, 1600)?.dimensions(), (720, 480));
+        assert_eq!(crate::raw::whole_file_reads(), before, "read whole");
         Ok(())
     }
 
