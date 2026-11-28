@@ -109,6 +109,9 @@ pub(super) struct People {
     restarts: usize,
     /// How many times in a row grouping couldn't read the faces.
     reloads: usize,
+    /// Saving what a scan found failed, and was said; said again only after a save
+    /// succeeded.
+    save_failing: bool,
     /// How many times the photos to scan were worked out, for the tests.
     #[cfg(test)]
     todo_reads: usize,
@@ -333,14 +336,16 @@ impl Library {
                                 });
                             }
                             self.people.data = None;
+                            self.people.save_failing = false;
                         }
                         Err(e) => {
-                            // Scanned again after the next online check.
-                            for scan in &scans {
-                                self.people.tried.remove(&scan.photo);
+                            // Left tried: scanned again after the next online check
+                            // ([`Library::retry_people`]), not on the next frame.
+                            if !self.people.save_failing {
+                                self.messages
+                                    .warn(format!("Faces found could not be saved: {e:#}"));
                             }
-                            self.messages
-                                .warn(format!("Faces found could not be saved: {e:#}"));
+                            self.people.save_failing = true;
                         }
                     }
                 }

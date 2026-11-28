@@ -855,7 +855,7 @@ fn choosing_own_model_files_takes_the_detector_then_the_embedder() -> Result<()>
     assert!(e.custom_faces.is_none());
     // The embedder's chooser closed without a file: the detector chosen is let go,
     // and nothing still asks for the embedder.
-    e.preferences.face_detector = Some(own.detector.clone());
+    e.preferences.face_detector = Some(own.detector);
     let _ = e.tx.send(crate::app::worker::Event::DialogClosed);
     e.events(&ctx);
     assert!(e.preferences.face_detector.is_none());
@@ -928,5 +928,54 @@ fn grouping_that_could_not_read_the_faces_reads_them_again() -> Result<()> {
         library.poll_people(None, None, false);
     }
     assert_eq!(grouped(library), 6);
+    Ok(())
+}
+
+/// A scan whose faces can't be saved isn't started again at once, frame after frame:
+/// its photos wait for the next online check, and the failure is said once.
+#[test]
+fn a_scan_that_cannot_be_saved_waits_and_says_so_once() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (d, path, ids) = catalog_of_faces(1, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.library.as_mut().unwrap();
+    library.session.delete_face_data()?;
+    library.set_finds_people(true)?;
+    let models = d.path().join("models");
+    std::fs::create_dir(&models)?;
+    let photo = library.session.photos()[0].path.clone();
+    let unsavable = || FaceScan {
+        photo: ids[0],
+        model: FACES.key(),
+        identity: crate::storage::Identity::read(&photo).unwrap(),
+        size: (800, 600),
+        orientation: 1,
+        // A box no column takes.
+        faces: vec![FoundFace {
+            bbox: [f32::NAN, 0.1, 0.2, 0.2],
+            score: 0.9,
+            pixels: 100.,
+            landmarks: [[0.; 2]; 5],
+            embedding: vec![1., 0.],
+        }],
+    };
+    for _ in 0..3 {
+        let generation = library.session.generation();
+        library.people.scan = Some(scan::Scan::finished(
+            vec![scan::Read::Scanned(vec![unsavable()])],
+            generation,
+        ));
+        library.poll_people(Some(&models), None, false);
+        library.poll_people(Some(&models), None, false);
+        assert!(library.people.scan.is_none(), "started again at once");
+    }
+    assert!(
+        library.people.save_failing,
+        "said, once, until a save succeeds"
+    );
+    // The next online check tries it again.
+    library.retry_people();
+    library.poll_people(Some(&models), None, false);
+    assert!(library.people.scan.is_some());
     Ok(())
 }

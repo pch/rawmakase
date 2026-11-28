@@ -116,6 +116,23 @@ impl Scan {
         }
     }
 
+    /// A scan that has read `reads` and ended, for the tests.
+    #[cfg(test)]
+    pub(super) fn finished(reads: Vec<Read>, generation: u64) -> Self {
+        let (tx, rx) = channel();
+        for read in reads {
+            let _ = tx.send(read);
+        }
+        Self {
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            thread: None,
+            total: 1,
+            done: 0,
+            generation,
+        }
+    }
+
     /// What was read since the last call, and whether the thread is done (finished,
     /// failed, stopped or gone after a panic).
     pub(super) fn poll(&mut self) -> (Vec<Read>, bool) {
