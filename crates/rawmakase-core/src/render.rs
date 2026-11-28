@@ -201,12 +201,14 @@ impl Context {
     }
 
     /// Renders `image` with `recipe` once, keeping nothing: a thumbnail, a
-    /// preview of a photo not being edited. On the CPU, with or without the
-    /// context's GPU: a renderer on the GPU compiles its shaders for its first
-    /// frame, which made a one-off frame slower there (42 ms at 512 pixels on a
-    /// Radeon 780M, against 29 ms on the CPU). An editor, or an app that
-    /// renders many thumbnails on one thread, keeps a [`Renderer`], which
-    /// renders on the GPU.
+    /// preview of a photo not being edited. A frame of up to a megapixel
+    /// renders on the CPU, with or without the context's GPU; a larger one on
+    /// a new renderer on the GPU. A renderer on the GPU compiles its shaders
+    /// for its first frame, which costs more than the CPU's frame when that is
+    /// small: on a 24 MP photo on a Radeon 780M, 339 ms on the CPU against
+    /// 404 ms at 512 pixels, and 1,759 ms against 512 ms in full. An editor,
+    /// or an app that renders many thumbnails on one thread, keeps a
+    /// [`Renderer`], which renders on the GPU every time.
     pub fn render(
         &self,
         image: &Image,
@@ -214,7 +216,18 @@ impl Context {
         view: View,
         cancel: Cancel<'_>,
     ) -> Result<Frame> {
-        Renderer::on_the_cpu().render(image, recipe, view, cancel)
+        /// The largest one-off frame the CPU renders, in pixels: about where a
+        /// new GPU renderer, its shaders compiled, became the quicker.
+        const ON_THE_CPU: u64 = 1_000_000;
+        // A recipe the size can't be worked out for is the render's to refuse.
+        let small = image
+            .size_in(recipe, view)
+            .map_or(true, |(w, h)| u64::from(w) * u64::from(h) <= ON_THE_CPU);
+        let mut renderer = match small {
+            true => Renderer::on_the_cpu(),
+            false => self.renderer(),
+        };
+        renderer.render(image, recipe, view, cancel)
     }
 }
 

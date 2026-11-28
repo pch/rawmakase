@@ -150,10 +150,13 @@ and the next one that fits is the GPU's again. A device
 that is lost or destroyed is not recovered: renders on it fail, and today
 may panic inside wgpu, so an app that loses its device makes a new context.
 
-Each renderer compiles its shaders as it first needs them, so a one-off
-frame on the GPU is slower than on the CPU: `Context::render`, which keeps
-nothing, renders on the CPU. An editor, or an app rendering many thumbnails
-on one thread, keeps a `Renderer`. The GPU
+Each renderer compiles its shaders as it first needs them, which costs more
+than a small frame on the CPU: `Context::render`, which keeps nothing,
+renders a frame of up to a megapixel on the CPU and a larger one on a new
+renderer on the GPU (on a 24 MP photo on a Radeon 780M, 339 ms on the CPU
+against 404 ms on the GPU at 512 pixels, and 1,759 against 512 ms in full).
+An editor, or an app rendering many thumbnails on one thread, keeps a
+`Renderer`, which renders on the GPU every time. The GPU
 port's agreement with the CPU is validated on an Apple M1 Pro; other GPUs
 can differ a little more (an AMD Radeon 780M exceeds two of its test
 tolerances slightly).
@@ -281,5 +284,6 @@ the surface is promised (the plan's stage 6).
 - **Kinds the docs promised**: a recipe with another camera's profile is
   `Invalid`, `Photo::save_recipe`'s refusal of a mask made from a selection
   is `Invalid`, and sensor data RAWmakase can't develop is `Unsupported`,
-  where each was `Other`. `Context::render` renders on the CPU, with or
-  without a GPU feature; a kept `Renderer` uses the GPU.
+  where each was `Other`. `Context::render` renders a frame of up to a
+  megapixel on the CPU, with or without a GPU feature, and a larger one on
+  the GPU; a kept `Renderer` uses the GPU.

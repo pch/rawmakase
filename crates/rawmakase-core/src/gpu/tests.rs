@@ -1,4 +1,4 @@
-//! The library's GPU: a context of its own device, the app's, and none. The
+//! The library's GPU: a context's own device, and none. The
 //! tests that render on the GPU need a hardware adapter of a backend compiled
 //! in, and are ignored; run them with
 //! `cargo test -p rawmakase-core --features gpu-vulkan -- --ignored gpu::`
@@ -84,7 +84,9 @@ fn a_context_with_no_backend_renders_on_the_cpu() {
     let e = ctx.gpu_adapter().unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Unsupported, "{e:#}");
     let (image, recipe) = opened(&ctx);
+    // A kept renderer, which would be the GPU's.
     let frame = ctx
+        .renderer()
         .render(&image, &recipe, View::Fit(300), Cancel::NEVER)
         .unwrap();
     assert!(!frame.on_gpu());
@@ -136,22 +138,23 @@ fn frames_rendered_on_the_gpu_match_the_cpus() {
     assert!(draft.width() <= 300 && draft.height() <= 200, "{draft:?}");
 }
 
-/// A one-off frame is the CPU's, whatever the context's GPU: a renderer on the
-/// GPU would compile its shaders for it. A kept renderer is the GPU's.
+/// A small one-off frame is the CPU's, whatever the context's GPU, since a
+/// renderer on the GPU would compile its shaders for it; a kept renderer's
+/// is the GPU's. (A one-off over a megapixel goes to the GPU too; no photo
+/// in the repository is that large, so that is measured, not tested here.)
 #[test]
 #[ignore = "needs a hardware GPU adapter of a backend compiled in"]
-fn a_one_off_frame_is_the_cpus_and_a_kept_renderer_the_gpus() {
+fn a_small_one_off_frame_is_the_cpus_and_a_kept_renderer_the_gpus() {
     let ctx = on_gpu();
     let (image, recipe) = opened(&ctx);
-    let view = View::Fit(300);
-    assert!(
-        !ctx.render(&image, &recipe, view, Cancel::NEVER)
-            .unwrap()
-            .on_gpu()
-    );
+    // The chart is 970 × 742, under a megapixel even in full.
+    let small = ctx
+        .render(&image, &recipe, View::Fit(300), Cancel::NEVER)
+        .unwrap();
+    assert!(!small.on_gpu());
     let kept = ctx
         .renderer()
-        .render(&image, &recipe, view, Cancel::NEVER)
+        .render(&image, &recipe, View::Fit(300), Cancel::NEVER)
         .unwrap();
     assert!(kept.on_gpu());
 }

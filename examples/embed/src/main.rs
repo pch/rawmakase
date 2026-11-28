@@ -66,7 +66,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let frame = ctx.render(&image, &recipe, View::Fit(2048), Cancel::NEVER)?;
     println!(
-        "rendered {}×{} in {:?} on the {} (an editor's renderer would use {})",
+        "rendered {}×{} in {:?} on the {} (an editor's renderer uses {})",
         frame.width(),
         frame.height(),
         started.elapsed(),

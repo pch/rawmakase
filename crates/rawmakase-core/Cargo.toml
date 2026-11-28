@@ -16,7 +16,7 @@ rawmakase-export = { path = "../rawmakase-export", version = "0.1.0", optional =
 rawmakase-interop = { path = "../rawmakase-interop", version = "0.1.0" }
 rawmakase-model = { path = "../rawmakase-model", version = "0.1.0" }
 anyhow.workspace = true
-# The GPU's device, queue and textures, which the `gpu-*` features show.
+# The GPU's options and adapter, which the `gpu-*` features show.
 wgpu = { workspace = true, optional = true }
 # A frame's RGBA is converted across cores.
 rayon.workspace = true

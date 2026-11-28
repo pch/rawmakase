@@ -717,7 +717,7 @@ ctx.export(&photo, &recipe, &ExportSettings::jpeg(90), out, cancel)?;
 With `edit`, a session holds the recipe, History and what is to be saved,
 over the same operations. `ctx.renderer()` makes a renderer for a view, on
 the thread that will use it, on the GPU when a `gpu-*` feature is on; a
-one-off frame (`ctx.render`) is the CPU's. Catalogs through the library
+small one-off frame (`ctx.render`) is the CPU's. Catalogs through the library
 wait for an embedder who asks.
 
 ## Proof
@@ -1306,9 +1306,12 @@ so the design is proved on one path before it is spread.
    device's textures before presenting it, and
    against its buffers before finishing it, so one too large is finished on
    the CPU without turning the GPU off. A one-off frame (`Context::render`)
-   is the CPU's: a renderer on the GPU compiles its shaders for its first
-   frame, which made one at 512 pixels take 42 ms against the CPU's 29 ms on
-   the Radeon 780M, where a kept renderer's takes 1 ms. A device
+   of up to a megapixel is the CPU's, and a larger one a new GPU
+   renderer's: a renderer on the GPU compiles its shaders for its first
+   frame, which on a 24 MP ARW on the Radeon 780M made a new GPU renderer
+   404 ms at 512 pixels against the CPU's 339, about even at 1536 pixels
+   (423 and 442), and 512 ms in full against the CPU's 1,759; a kept
+   renderer's frame takes a few milliseconds. A device
    lost or destroyed is not recovered (renders on it fail, and may panic in
    wgpu): an app makes a new context, and the engine's recovery is left for
    later. `RenderLoop` gives pixels.

@@ -19,6 +19,6 @@ an empty data folder of its own, to a 16-bit TIFF, and the pixels are equal.
 
 It turns on its system's GPU backend (Metal, Vulkan or DirectX 12, in
 `Cargo.toml` for each target) and says which adapter an editor's renderer
-would use. Its one frame is a one-off (`Context::render`), which the library
-renders on the CPU, and the export is the CPU's, as the desktop's
-`rawmakase render` is.
+uses. Its one frame is a one-off (`Context::render`), which the library
+renders on the CPU up to a megapixel and on the GPU above it, and says
+which; the export is the CPU's, as the desktop's `rawmakase render` is.
