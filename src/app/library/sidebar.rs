@@ -422,6 +422,22 @@ impl Library {
                                                 },
                                             ))
                                         }
+                                        Some(TreeAction::MoveFolders { folders }) => {
+                                            self.ask(super::outbox::Request::File(
+                                                super::FileRequest::ChooseParents { folders },
+                                            ))
+                                        }
+                                        Some(TreeAction::DropFolders {
+                                            folders,
+                                            to_root,
+                                            to,
+                                        }) => self.ask(super::outbox::Request::File(
+                                            super::FileRequest::MoveFolders {
+                                                folders,
+                                                to_root,
+                                                to,
+                                            },
+                                        )),
                                         Some(TreeAction::TrashFolder { root, logical }) => self
                                             .ask(super::outbox::Request::File(
                                                 super::FileRequest::TrashFolder { root, logical },

@@ -106,6 +106,14 @@ pub(in crate::app) enum Verb {
         into: String,
         joins: Option<String>,
     },
+    /// Moves several folders, each by its root and logical path, into
+    /// logical folder `to` of `to_root`, the folder named `into`.
+    MoveFolders {
+        folders: Vec<(crate::catalog::RootId, String)>,
+        to_root: crate::catalog::RootId,
+        to: String,
+        into: String,
+    },
     /// Puts folder `name` of `root`, at logical path `logical`, in the
     /// Trash.
     TrashFolder {
@@ -147,6 +155,7 @@ impl Verb {
             | Self::MoveFolder { .. }
             | Self::TrashFolder { .. }
             | Self::RenameFolder { .. } => "Stopping after the photo under way…",
+            Self::MoveFolders { .. } => "Stopping after the folder under way…",
         }
     }
 
@@ -157,7 +166,7 @@ impl Verb {
             Self::Trash | Self::TrashFolder { .. } => "nothing was moved to the Trash",
             Self::DeletePermanently => "nothing was deleted",
             Self::Rename { .. } | Self::RenameFolder { .. } => "nothing was renamed",
-            Self::MoveFolder { .. } => "nothing was moved",
+            Self::MoveFolder { .. } | Self::MoveFolders { .. } => "nothing was moved",
             Self::Move { .. } => "nothing was moved",
             Self::Create { .. } => "no folder was made",
         }
@@ -169,7 +178,7 @@ impl Verb {
             Self::Trash | Self::TrashFolder { .. } => "Nothing to move to the Trash",
             Self::DeletePermanently => "Nothing to delete",
             Self::Rename { .. } | Self::RenameFolder { .. } => "Nothing to rename",
-            Self::MoveFolder { .. } => "Nothing to move",
+            Self::MoveFolder { .. } | Self::MoveFolders { .. } => "Nothing to move",
             Self::Move { .. } | Self::Create { moving: true, .. } => "Nothing to move",
             Self::Create { .. } => "No folder to make",
         }
@@ -182,6 +191,7 @@ impl Verb {
             Self::Rename { .. } => "Photos not renamed",
             Self::RenameFolder { .. } => "Folder not renamed",
             Self::MoveFolder { .. } => "Folder not moved",
+            Self::MoveFolders { .. } => "Folders not moved",
             Self::TrashFolder { .. } => "Folder not moved to the Trash",
             Self::Move { .. } => "Photos not moved",
             Self::Create { .. } => "Folder not made",
@@ -877,6 +887,29 @@ fn question_of(plan: &Plan, verb: &Verb) -> (String, Vec<String>, &'static str) 
             }
             (format!("Move folder “{name}” into “{into}”?"), "Move")
         }
+        Verb::MoveFolders { folders, into, .. } => {
+            lines.push(format!(
+                "The folders move on disk with the {} and the folders in them.",
+                widgets::plural(s.photos, "photo", "photos")
+            ));
+            lines.push(names_line(&s.folders));
+            if let Some(across) = &s.across {
+                lines.push(folder_across_line(across));
+            }
+            if s.other_computers {
+                lines.push(
+                    "Other computers using this catalog find these photos missing until the folders move there too."
+                        .into(),
+                );
+            }
+            (
+                format!(
+                    "Move {} into “{into}”?",
+                    widgets::plural(folders.len(), "folder", "folders")
+                ),
+                "Move",
+            )
+        }
         // Their dialogs ask; this is what they planned.
         Verb::Rename { .. } | Verb::RenameFolder { .. } => {
             for (old, new) in s.renames.iter().take(8) {
@@ -932,6 +965,7 @@ fn question_of(plan: &Plan, verb: &Verb) -> (String, Vec<String>, &'static str) 
                 | Verb::Rename { .. }
                 | Verb::RenameFolder { .. }
                 | Verb::MoveFolder { .. }
+                | Verb::MoveFolders { .. }
                 | Verb::TrashFolder { .. } => unreachable!(),
             }
         }
@@ -1149,6 +1183,7 @@ fn summary_of(outcome: &Outcome, verb: &Verb) -> String {
         }
         Verb::MoveFolder { name, .. } if !folder_moved => format!("Folder {name} not moved"),
         Verb::MoveFolder { name, into, .. } => format!("Moved folder {name} into {into}"),
+        Verb::MoveFolders { folders, into, .. } => folders_moved(outcome, folders, into),
         Verb::Trash => format!(
             "Moved {} to the Trash",
             widgets::plural(trashed, "photo", "photos")
@@ -1193,7 +1228,8 @@ fn summary_of(outcome: &Outcome, verb: &Verb) -> String {
             ItemResult::Interrupted => Some("interrupted".into()),
         })
         .collect();
-    if !left.is_empty() {
+    // Several folders' summary names what was left of them itself.
+    if !left.is_empty() && !matches!(verb, Verb::MoveFolders { .. }) {
         let what = match verb {
             Verb::Create { .. } if !created => String::new(),
             Verb::RenameFolder { .. } | Verb::MoveFolder { .. } | Verb::TrashFolder { .. } => {
@@ -1225,6 +1261,62 @@ fn summary_of(outcome: &Outcome, verb: &Verb) -> String {
     }
     if let Some(stopped) = &outcome.stopped {
         text.push_str(&format!(" · stopped: {stopped}"));
+    }
+    text
+}
+
+/// Logical path `parent`, then `name`.
+fn folders_join(parent: &str, name: &str) -> String {
+    if parent.is_empty() {
+        name.to_string()
+    } else {
+        format!("{parent}/{name}")
+    }
+}
+
+/// The top bar after several folders were moved into `into`: how many of
+/// `folders` moved, each that didn't by name with why, and those the run
+/// never came to, which are as they were.
+fn folders_moved(
+    outcome: &Outcome,
+    folders: &[(crate::catalog::RootId, String)],
+    into: &str,
+) -> String {
+    let name = |from: &str| from.rsplit('/').next().unwrap_or_default().to_string();
+    let moved = outcome
+        .items
+        .iter()
+        .filter(|i| i.result == ItemResult::FolderMoved)
+        .count();
+    let mut text = match moved == folders.len() {
+        true => format!(
+            "Moved {} into {into}",
+            widgets::plural(moved, "folder", "folders")
+        ),
+        false => format!("Moved {moved} of {} folders into {into}", folders.len()),
+    };
+    for item in &outcome.items {
+        let why = match &item.result {
+            ItemResult::FolderMoved => continue,
+            ItemResult::Unchanged(why) => why.clone().unwrap_or_else(|| "unchanged".into()),
+            ItemResult::NeedsRecovery(why) => why.clone(),
+            ItemResult::Kept => "kept as it is".into(),
+            _ => "interrupted".into(),
+        };
+        let folder = item
+            .folder
+            .as_ref()
+            .map(|(_, f)| name(f))
+            .unwrap_or_default();
+        text.push_str(&format!(" · {folder} not moved: {why}"));
+    }
+    let untouched: Vec<String> = folders
+        .iter()
+        .filter(|f| !outcome.items.iter().any(|i| i.folder.as_ref() == Some(*f)))
+        .map(|(_, f)| name(f))
+        .collect();
+    if !untouched.is_empty() {
+        text.push_str(&format!(" · Left as they are: {}", names_line(&untouched)));
     }
     text
 }
@@ -1591,7 +1683,7 @@ impl Editor {
             Verb::DeletePermanently => "delete-permanently",
             Verb::Move { .. } | Verb::Create { .. } => "move-photos",
             Verb::Rename { .. } | Verb::RenameFolder { .. } => "rename",
-            Verb::MoveFolder { .. } => "move-folder",
+            Verb::MoveFolder { .. } | Verb::MoveFolders { .. } => "move-folder",
             Verb::TrashFolder { .. } => "trash-folder",
         };
         let labels: Vec<&str> = q.actions.iter().map(|a| a.0).collect();
@@ -1801,6 +1893,16 @@ impl Editor {
         {
             library.folder_renamed(root, from, to_root, to);
         }
+        // Each of several folders moved, as one moved is.
+        if let (Verb::MoveFolders { to_root, to, .. }, Some(library)) = (&verb, &mut self.library) {
+            for item in &outcome.items {
+                if let (ItemResult::FolderMoved, Some((root, from))) = (&item.result, &item.folder)
+                {
+                    let name = from.rsplit('/').next().unwrap_or_default();
+                    library.folder_renamed(*root, from, *to_root, &folders_join(to, name));
+                }
+            }
+        }
         // A selection in a folder put in the Trash goes to its parent.
         let trashed_folder = match &verb {
             Verb::TrashFolder { root, logical, .. }
@@ -2009,6 +2111,10 @@ impl Editor {
                         }
                         Verb::RenameFolder { .. } => "Renaming the folder…".to_string(),
                         Verb::MoveFolder { name, .. } => format!("Moving folder {name}…"),
+                        Verb::MoveFolders { .. } => {
+                            let at = (progress.done + 1).min(progress.steps);
+                            format!("Moving folder {at} of {}…", progress.steps)
+                        }
                         Verb::TrashFolder { name, .. } => {
                             format!("Moving folder {name} to the Trash…")
                         }
@@ -2080,6 +2186,8 @@ impl Editor {
 mod import_tests;
 #[cfg(test)]
 mod move_folder_tests;
+#[cfg(test)]
+mod move_folders_tests;
 #[cfg(test)]
 mod move_tests;
 #[cfg(test)]
