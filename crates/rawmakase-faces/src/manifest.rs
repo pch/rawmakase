@@ -26,6 +26,10 @@ pub struct DetectorSpec {
     pub strides: [usize; 3],
     /// A face is kept when `sqrt(cls × obj)` reaches this.
     pub score_threshold: f32,
+    /// A second pass fits the photo to this many pixels square in the input, for faces
+    /// too large for the first: the detector finds faces of about 10 to 300 of its
+    /// pixels (OpenCV Zoo's README), so a face filling the photo is found only smaller.
+    pub close_up: usize,
     /// Of two boxes overlapping by more than this intersection over union, the lower
     /// scored goes.
     pub nms_iou: f32,
@@ -147,6 +151,7 @@ pub const FACES: FaceModels = FaceModels {
         input: "input",
         side: 640,
         strides: [8, 16, 32],
+        close_up: 320,
         score_threshold: 0.8,
         nms_iou: 0.3,
         top_k: 200,

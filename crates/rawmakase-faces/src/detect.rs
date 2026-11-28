@@ -45,15 +45,17 @@ impl Detection {
     }
 }
 
-/// The detector's input for `image`: scaled to fit `spec.side` square, keeping its
-/// proportions, padded with black on the right and at the bottom, as planes of blue,
-/// green and red, 0 to 255 (OpenCV's `blobFromImage` without swapping channels). Also
-/// the scale from the image's pixels to the input's.
-pub fn input(image: &RgbImage<'_>, spec: &DetectorSpec) -> (Vec<f32>, f32) {
+/// The detector's input for `image`: scaled to fit `fit` pixels square (at most
+/// `spec.side`), keeping its proportions, padded with black to `spec.side` on the
+/// right and at the bottom, as planes of blue, green and red, 0 to 255 (OpenCV's
+/// `blobFromImage` without swapping channels). Also the scale from the image's pixels
+/// to the input's.
+pub fn input(image: &RgbImage<'_>, spec: &DetectorSpec, fit: usize) -> (Vec<f32>, f32) {
     let side = spec.side;
-    let scale = side as f32 / image.width().max(image.height()) as f32;
-    let width = ((image.width() as f32 * scale).round() as usize).clamp(1, side);
-    let height = ((image.height() as f32 * scale).round() as usize).clamp(1, side);
+    let fit = fit.clamp(1, side);
+    let scale = fit as f32 / image.width().max(image.height()) as f32;
+    let width = ((image.width() as f32 * scale).round() as usize).clamp(1, fit);
+    let height = ((image.height() as f32 * scale).round() as usize).clamp(1, fit);
     let planes = image.resized_planes(width, height, [2, 1, 0]);
     let mut out = vec![0.0f32; 3 * side * side];
     for c in 0..3 {
@@ -302,7 +304,7 @@ mod tests {
             .flatten()
             .collect();
         let image = RgbImage::new(1280, 640, &pixels).unwrap();
-        let (input, scale) = input(&image, &SPEC);
+        let (input, scale) = input(&image, &SPEC, SPEC.side);
         assert_eq!(scale, 0.5);
         let side = SPEC.side;
         assert_eq!(input.len(), 3 * side * side);
@@ -313,6 +315,11 @@ mod tests {
         assert_eq!(at(2, 5, 320), 0.0);
         // A small image is enlarged to the input.
         let small = RgbImage::new(64, 32, &pixels[..64 * 32 * 3]).unwrap();
-        assert_eq!(super::input(&small, &SPEC).1, 10.0);
+        assert_eq!(super::input(&small, &SPEC, SPEC.side).1, 10.0);
+        // Fitted to a smaller square, in the corner of the input.
+        let (half, scale) = super::input(&image, &SPEC, SPEC.close_up);
+        assert_eq!(scale, SPEC.close_up as f32 / 1280.0);
+        let at = |c: usize, x: usize, y: usize| half[c * side * side + y * side + x];
+        assert_eq!((at(2, 5, 5), at(2, SPEC.close_up + 1, 5)), (200.0, 0.0));
     }
 }

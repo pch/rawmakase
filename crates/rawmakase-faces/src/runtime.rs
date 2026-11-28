@@ -84,7 +84,56 @@ impl FaceFinder {
         self.provider
     }
 
-    /// The faces in `image`, best scored first: each found, aligned and embedded.
+    /// The faces in `image`, stored as EXIF `orientation` (1 to 8) says, best scored
+    /// first: found and embedded in the image turned upright, as the models were
+    /// trained, and returned in the frame the image is stored in.
+    pub fn find_oriented(
+        &mut self,
+        image: &RgbImage<'_>,
+        orientation: u8,
+        cancel: Cancel<'_>,
+    ) -> Result<Vec<Face>, InferenceError> {
+        let Some(turned) = crate::orient::upright(image, orientation) else {
+            return self.find(image, cancel);
+        };
+        let (width, height) = (image.width(), image.height());
+        let (uw, uh) = crate::orient::upright_size(orientation, width, height);
+        let upright = RgbImage::new(uw, uh, &turned)?;
+        let found = self.find(&upright, cancel)?;
+        let back = |[u, v]: [f32; 2]| {
+            let [x, y] = crate::orient::to_stored(
+                orientation,
+                width,
+                height,
+                [u * (uw - 1) as f32, v * (uh - 1) as f32],
+            );
+            [
+                x / (width - 1).max(1) as f32,
+                y / (height - 1).max(1) as f32,
+            ]
+        };
+        Ok(found
+            .into_iter()
+            .map(|face| {
+                let [x, y, w, h] = face.bbox;
+                let [a, b] = [back([x, y]), back([x + w, y + h])];
+                let (left, top) = (a[0].min(b[0]), a[1].min(b[1]));
+                Face {
+                    bbox: [
+                        left.clamp(0.0, 1.0),
+                        top.clamp(0.0, 1.0),
+                        (a[0] - b[0]).abs().min(1.0 - left.clamp(0.0, 1.0)),
+                        (a[1] - b[1]).abs().min(1.0 - top.clamp(0.0, 1.0)),
+                    ],
+                    landmarks: face.landmarks.map(back),
+                    ..face
+                }
+            })
+            .collect())
+    }
+
+    /// The faces in upright `image`, best scored first: each found, aligned and
+    /// embedded. A face whose vector can't be had is left out.
     pub fn find(
         &mut self,
         image: &RgbImage<'_>,
@@ -95,8 +144,10 @@ impl FaceFinder {
         let mut faces = Vec::with_capacity(detections.len());
         for detection in detections {
             cancelled(cancel)?;
-            let Some(embedding) = self.embed(image, &detection, cancel)? else {
-                continue;
+            let embedding = match self.embed(image, &detection, cancel) {
+                Ok(Some(embedding)) => embedding,
+                Ok(None) | Err(InferenceError::OutputInvalid(_)) => continue,
+                Err(e) => return Err(e),
             };
             let [x, y, w, h] = detection.bbox;
             let (left, top) = (x.max(0.0), y.max(0.0));
@@ -119,15 +170,30 @@ impl FaceFinder {
         Ok(faces)
     }
 
-    /// The faces the detector finds in `image`, in its pixels, best scored first.
+    /// The faces the detector finds in upright `image`, in its pixels, best scored
+    /// first: from the image fitted to the input, and fitted smaller for faces too large
+    /// for it ([`crate::DetectorSpec::close_up`]), overlapping ones removed.
     pub fn detect(
         &mut self,
         image: &RgbImage<'_>,
         cancel: Cancel<'_>,
     ) -> Result<Vec<Detection>, InferenceError> {
+        let spec = &FACES.detector;
+        let mut found = self.detect_fitted(image, spec.side, cancel)?;
+        found.extend(self.detect_fitted(image, spec.close_up, cancel)?);
+        Ok(detect::suppress(found, spec.nms_iou, spec.top_k))
+    }
+
+    /// [`FaceFinder::detect`]'s pass with the image fitted to `fit` pixels square.
+    fn detect_fitted(
+        &mut self,
+        image: &RgbImage<'_>,
+        fit: usize,
+        cancel: Cancel<'_>,
+    ) -> Result<Vec<Detection>, InferenceError> {
         cancelled(cancel)?;
         let spec = &FACES.detector;
-        let (input, scale) = detect::input(image, spec);
+        let (input, scale) = detect::input(image, spec, fit);
         let side = spec.side;
         let detector = &mut self.detector;
         let outputs = unwatched(cancel, || {

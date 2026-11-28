@@ -37,6 +37,11 @@ impl<'a> RgbImage<'a> {
         self.height
     }
 
+    /// The bytes, three a pixel.
+    pub fn pixels(&self) -> &'a [u8] {
+        self.pixels
+    }
+
     /// Channel `c` (0 red, 1 green, 2 blue) of pixel `(x, y)`, 0 outside the image, as
     /// OpenCV's constant border reads it.
     fn at(&self, x: isize, y: isize, c: usize) -> f32 {

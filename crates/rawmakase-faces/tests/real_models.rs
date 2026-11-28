@@ -174,3 +174,75 @@ fn time_per_photo() {
         );
     }
 }
+
+#[test]
+#[ignore = "needs the face models, an ONNX Runtime and photos with faces"]
+fn a_photo_stored_turned_finds_its_faces_upright() {
+    let mut finder = finder();
+    let stop = AtomicBool::new(false);
+    for (path, image) in photos() {
+        let upright = find(&mut finder, &image);
+        // Stored a quarter anticlockwise, as a camera held upright stores it: EXIF 6
+        // turns it back.
+        let stored = image::imageops::rotate270(&image);
+        let view = RgbImage::new(
+            stored.width() as usize,
+            stored.height() as usize,
+            stored.as_raw(),
+        )
+        .unwrap();
+        let turned = finder.find_oriented(&view, 6, Cancel::new(&stop)).unwrap();
+        let sideways = finder.find(&view, Cancel::new(&stop)).unwrap();
+        eprintln!(
+            "{}: {} upright, {} turned back, {} sideways",
+            path.display(),
+            upright.len(),
+            turned.len(),
+            sideways.len()
+        );
+        for face in upright
+            .iter()
+            .filter(|f| f.pixels >= FACES.grouping.min_group_px)
+        {
+            let same = turned
+                .iter()
+                .map(|t| cosine_distance(&face.embedding, &t.embedding))
+                .fold(f32::MAX, f32::min);
+            assert!(same < 1.0 - 0.363, "{}: {same}", path.display());
+        }
+        // In the stored frame: a box upright at (x, y) is stored at (y, 1 - x - w).
+        for t in &turned {
+            assert!(t.bbox.iter().all(|v| (0.0..=1.0).contains(v)));
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs the face models, an ONNX Runtime and photos with faces"]
+fn a_face_filling_the_photo_is_found() {
+    let mut finder = finder();
+    for (path, image) in photos() {
+        let faces = find(&mut finder, &image);
+        let Some(big) = faces.iter().max_by(|a, b| a.pixels.total_cmp(&b.pixels)) else {
+            continue;
+        };
+        // The face with a fifth of its size around it, enlarged to 900 pixels.
+        let (w, h) = (image.width() as f32, image.height() as f32);
+        let [x, y, bw, bh] = big.bbox;
+        let side = (bw * w).max(bh * h) * 1.05;
+        let cx = (x + bw / 2.0) * w;
+        let cy = (y + bh / 2.0) * h;
+        let left = (cx - side / 2.0).clamp(0.0, w - side.min(w)) as u32;
+        let top = (cy - side / 2.0).clamp(0.0, h - side.min(h)) as u32;
+        let side = side.min(w).min(h) as u32;
+        let crop = image::imageops::crop_imm(&image, left, top, side, side).to_image();
+        let close = image::imageops::resize(&crop, 900, 900, image::imageops::FilterType::Triangle);
+        let found = find(&mut finder, &close);
+        eprintln!("{}: {} faces in the close-up", path.display(), found.len());
+        assert!(
+            found.iter().any(|f| f.bbox[2] > 0.5),
+            "{}: no face filling the close-up",
+            path.display()
+        );
+    }
+}
