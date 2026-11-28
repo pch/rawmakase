@@ -606,11 +606,12 @@ pub(super) mod tests {
         RgbImage::new(i.width() as usize, i.height() as usize, i.as_raw()).unwrap()
     }
 
-    /// The process's CPU time so far, user and system.
+    /// The process's CPU time so far, user and system, for the measurements.
     #[cfg(unix)]
     pub(in crate::app::library::people) fn cpu_time() -> std::time::Duration {
         // SAFETY: getrusage fills the struct it is given and reads nothing else.
         let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
         unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
         let t = |v: libc::timeval| {
             std::time::Duration::from_secs(v.tv_sec as u64)
@@ -619,12 +620,17 @@ pub(super) mod tests {
         t(usage.ru_utime) + t(usage.ru_stime)
     }
 
+    /// Not read here: zero.
+    #[cfg(not(unix))]
+    pub(in crate::app::library::people) fn cpu_time() -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
     /// The models on the CPU and on the Neural Engine (CoreML, CPU and Neural Engine
     /// only) over the previews of the files `RAWMAKASE_FACE_IMAGES` names: time and the
     /// process's CPU time per photo, faces found, and how alike the two embeddings of
     /// each face found by both are. A measurement: `--release --ignored --nocapture`,
     /// with `RAWMAKASE_FACE_MODELS` and `RAWMAKASE_ORT_LIB`.
-    #[cfg(unix)]
     #[test]
     #[ignore = "needs the face models, an ONNX Runtime and photos; a measurement"]
     fn compare_cpu_and_neural_engine() {
