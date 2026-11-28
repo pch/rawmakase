@@ -354,9 +354,7 @@ impl Library {
                 scan::Read::Skipped(photos) => self.people.tried.extend(photos),
                 scan::Read::Failed(e) => {
                     self.people.stopped = true;
-                    self.messages.fail(format!(
-                        "Finding people stopped: the models could not be loaded: {e}"
-                    ));
+                    self.messages.fail(format!("Finding people stopped: {e}"));
                     self.people.failure = Some(e);
                 }
             }

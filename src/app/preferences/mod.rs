@@ -959,25 +959,7 @@ impl Editor {
             });
             form_row(ui, "Detector", |ui| value(ui, &name(&models.detector.path)));
             form_row(ui, "Embedder", |ui| value(ui, &name(&models.embedder.path)));
-            if let Some(why) = &failure {
-                let mut retry = false;
-                // Wrapped: the reason names a file and what its graph holds.
-                form_row(ui, "", |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(format!("Not loaded: {why}"))
-                                .color(theme::palette(ui.ctx()).tone(Tone::TEXT)),
-                        )
-                        .wrap(),
-                    );
-                });
-                form_row(ui, "", |ui| {
-                    retry = ui.button("Try Again").clicked();
-                });
-                if retry && let Some(library) = &mut self.library {
-                    library.resume_finding_people();
-                }
-            }
+            self.face_failure_rows(ui, failure.as_deref());
             form_row(ui, "", |ui| {
                 hint(
                     ui,
@@ -989,6 +971,7 @@ impl Editor {
             });
         } else {
             self.face_pack_rows(ui, on);
+            self.face_failure_rows(ui, failure.as_deref());
             form_row(ui, "", |ui| {
                 choose = ui
                     .button("Use Your Own Model Files…")
@@ -1025,6 +1008,30 @@ impl Editor {
                 let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
                 self.faces_model.install(None, tx, ctx);
             }
+        }
+    }
+
+    /// Why the face models stopped finding people, and Try Again.
+    fn face_failure_rows(&mut self, ui: &mut egui::Ui, failure: Option<&str>) {
+        let Some(why) = failure else {
+            return;
+        };
+        let mut retry = false;
+        // Wrapped: the reason may name a file and what its graph holds.
+        form_row(ui, "", |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("Stopped: {why}"))
+                        .color(theme::palette(ui.ctx()).tone(Tone::TEXT)),
+                )
+                .wrap(),
+            );
+        });
+        form_row(ui, "", |ui| {
+            retry = ui.button("Try Again").clicked();
+        });
+        if retry && let Some(library) = &mut self.library {
+            library.resume_finding_people();
         }
     }
 
@@ -2139,6 +2146,7 @@ mod tests {
             ("preferences-people-own-models", 2),
             ("preferences-people-own-models-failed", 3),
             ("preferences-people-own-detector-chosen", 4),
+            ("preferences-people-failed", 5),
         ] {
             let (path, own) = (path.clone(), own.clone());
             crate::app::ui::shots::shot(
@@ -2154,7 +2162,8 @@ mod tests {
                     }
                     if state == 3 {
                         library.fail_people_models(
-                            "the model is invalid: cannot read \
+                            "the face models could not be loaded: the model is invalid: \
+                             cannot read \
                              /Users/someone/Pictures/Face Models/Detectors/2025-11/\
                              my-face-detector.onnx: No such file or \
                              directory (os error 2)",
@@ -2162,6 +2171,13 @@ mod tests {
                     }
                     if state == 4 {
                         e.preferences.face_detector = Some(own.detector.clone());
+                    }
+                    if state == 5 {
+                        library.fail_people_models(
+                            "the face models failed on 3 photos in a row: inference failed: \
+                             Non-zero status code returned while running Conv node. Name: \
+                             'Conv_12' Status Message: out of memory",
+                        );
                     }
                     e.library = Some(Box::new(library));
                 },
