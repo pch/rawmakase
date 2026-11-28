@@ -1,13 +1,16 @@
 //! The vectorscope's card under the histogram: the whole photo's chroma as a
 //! one-color trace, with a Reference View photo's in orange beside it if
-//! chosen ([`ReferenceLook`]), on a quiet graticule: a plain rim, a short tick of each primary's and secondary's color on it keying its
-//! direction, a mark at the neutral centre and the skin tone line. While the
-//! pointer is over the photo, a ring marks where the pixel under it lands, and
-//! crosshairs mark the sample points, the edit's in white and the reference's
-//! in orange ([`crate::app::develop::sample_points`]). It
-//! has no color bar boxes: a photo is never a test signal, and sRGB output can't
-//! break broadcast limits, so they would only be clutter. Its menu shows the
-//! line, zooms to twice the scale, shows the sample points, picks how a
+//! chosen ([`ReferenceLook`]), on a quiet graticule. The graticule has a plain
+//! rim, a short tick of each primary's and secondary's color on it keying its
+//! direction, a soft arc where sRGB's limit lies well beyond the rim (green's
+//! and magenta's, [`limit_corners`]), a mark at the neutral centre and the skin
+//! tone line. While the pointer is over the photo, a ring marks where the pixel
+//! under it lands, and crosshairs mark the sample points, the edit's in white
+//! and the reference's in orange ([`crate::app::develop::sample_points`]).
+//!
+//! It has no color bar boxes: a photo is never a test signal, and sRGB output
+//! can't break broadcast limits, so they would only be clutter. Its menu shows
+//! the line, zooms to twice the scale, shows the sample points, picks how a
 //! reference draws or hides the scope. Two buttons in its top right corner
 //! zoom and show the sample points, and dragging the card's bottom edge
 //! resizes it.
@@ -77,6 +80,13 @@ const CLIP_SATURATION: f32 = 0.6;
 const CENTRE_MARK: f32 = 3.;
 /// How far a target's color key reaches out from the rim, in points.
 const KEY_LENGTH: f32 = 4.;
+/// How far an sRGB limit's arc reaches along each edge of the hexagon from
+/// its corner, in points.
+const LIMIT_CORNER: f32 = 6.;
+/// How far beyond the rim, in Cb and Cr, sRGB's limit in a target's direction
+/// must lie to be marked: green's and magenta's, about 0.1 out, are; the others,
+/// at most 0.013 out, sit on the rim.
+const LIMIT_BEYOND: f32 = 0.05;
 /// How much of a target's own color its key keeps, the rest a mid gray: enough
 /// to name the direction, quiet beside the trace.
 const KEY_SATURATION: f32 = 0.55;
@@ -544,6 +554,21 @@ fn corner_toggle(
     (response.clicked(), ink)
 }
 
+/// The corners of the hexagon sRGB's primaries and secondaries span where it
+/// lies [`LIMIT_BEYOND`] the rim, each with the corners either side of it:
+/// `[before, corner, after]`, as chroma. No color in a corner's direction
+/// reaches beyond it, as the hexagon is all of sRGB's gamut, flattened.
+fn limit_corners() -> Vec<[[f32; 2]; 3]> {
+    let corners = TARGETS.map(chroma);
+    (0..corners.len())
+        .filter(|&i| corners[i][0].hypot(corners[i][1]) > 0.5 + LIMIT_BEYOND)
+        .map(|i| {
+            let n = corners.len();
+            [corners[(i + n - 1) % n], corners[i], corners[(i + 1) % n]]
+        })
+        .collect()
+}
+
 /// How brightly the rim lights for a sector where `share` of the photo's pixels
 /// clip, from 0 to 1 on a logarithmic scale ([`CLIP_SHOWN`]); `None` below it.
 fn clip_light(share: f32) -> Option<f32> {
@@ -595,6 +620,24 @@ impl Editor {
                 ],
                 Stroke::new(2., color(muted, 1.)),
             );
+        }
+        // Where sRGB's limit lies well beyond the rim, a soft arc rounds that
+        // corner of the hexagon its primaries and secondaries span, so a trained
+        // eye can judge how far each hue can go; elsewhere the rim is near enough.
+        // Zoomed, the corners are off the scope.
+        if !view.zoomed {
+            let stroke = Stroke::new(1., palette.tone(Tone::OUTLINE_STRONG).gamma_multiply(0.6));
+            for [before, at, after] in limit_corners() {
+                let towards = |next: [f32; 2]| {
+                    point(at) + (point(next) - point(at)).normalized() * LIMIT_CORNER
+                };
+                painter.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
+                    [towards(before), point(at), towards(after)],
+                    false,
+                    Color32::TRANSPARENT,
+                    stroke,
+                ));
+            }
         }
 
         let due = self.vectorscope_due();
@@ -976,6 +1019,41 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only green's and magenta's limits lie far enough beyond the rim to be
+    /// marked, each between its neighbours on the hexagon; and no sRGB color, a
+    /// grid through the whole cube, plots beyond the hexagon, so a marked corner
+    /// is sRGB's limit in its direction.
+    #[test]
+    fn srgb_limits_are_marked_where_they_pass_the_rim() {
+        let marked: Vec<[f32; 2]> = limit_corners().iter().map(|c| c[1]).collect();
+        assert_eq!(marked, [chroma([1., 0., 1.]), chroma([0., 1., 0.])]);
+        assert_eq!(
+            limit_corners()[1],
+            [
+                chroma([0., 1., 1.]),
+                chroma([0., 1., 0.]),
+                chroma([1., 1., 0.])
+            ]
+        );
+        let hexagon = TARGETS.map(chroma);
+        let steps = 16;
+        for r in 0..=steps {
+            for g in 0..=steps {
+                for b in 0..=steps {
+                    let rgb = [r, g, b].map(|v| v as f32 / steps as f32);
+                    let p = chroma(rgb);
+                    for i in 0..6 {
+                        // TARGETS run clockwise, so every color is on the right
+                        // of each edge or on it.
+                        let (a, z) = (hexagon[i], hexagon[(i + 1) % 6]);
+                        let cross = (z[0] - a[0]) * (p[1] - a[1]) - (z[1] - a[1]) * (p[0] - a[0]);
+                        assert!(cross <= 1e-5, "{rgb:?} plots beyond the hexagon");
+                    }
+                }
+            }
+        }
+    }
 
     /// The rim and the trace share a scale: the trace image spans Cb ±0.5, the
     /// rim's reach, and zoomed its middle half spans the same width, at twice
@@ -2035,7 +2113,22 @@ mod tests {
                     e.module = crate::app::Module::Develop;
                     e.view.vectorscope.shown = true;
                     e.document.opened_at("/photos/Portrait.ARW".into());
-                    let image = scene(false);
+                    // A real photo when RAWMAKASE_VECTORSCOPE_PHOTOS names one, its
+                    // first path; else the synthetic scene.
+                    let image = match std::env::var_os("RAWMAKASE_VECTORSCOPE_PHOTOS")
+                        .and_then(|p| std::env::split_paths(&p).next())
+                    {
+                        Some(path) => std::sync::Arc::new(
+                            crate::photo::open(&path, &crate::photo::LensProfiles::none())
+                                .expect("the photo opens")
+                                .develop(
+                                    crate::camera_data::Decode::Half,
+                                    rawmakase_cancel::Cancel::NEVER,
+                                )
+                                .expect("the photo develops"),
+                        ),
+                        None => scene(false),
+                    };
                     e.document.metadata = Some(image.metadata.clone());
                     e.document.set_image(image.clone());
                     let recipe = e.effective_recipe();
