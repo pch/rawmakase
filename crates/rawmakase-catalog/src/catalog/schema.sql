@@ -475,7 +475,7 @@ CREATE TABLE IF NOT EXISTS people (
 
 -- A face found in a master photo's file by `model` (the models and their
 -- version): its box (`x`, `y`, `w`, `h`) as fractions of the image's width
--- and height in its unrotated frame, the detector's `score`, the box's
+-- and height, the photo's preview turned upright by its file's orientation, the detector's `score`, the box's
 -- shorter side in the pixels of the image analysed (`pixels`), the five
 -- landmarks in the same frame and the model's unit vector, both as
 -- little-endian 32-bit floats. `person` is who a person said it is

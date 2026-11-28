@@ -38,8 +38,8 @@ pub struct PersonId(pub i64);
 /// A face a scan found, as the models gave it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FoundFace {
-    /// Left, top, width and height as fractions of the image's width and height, in its
-    /// unrotated frame.
+    /// Left, top, width and height as fractions of the image's width and height, the
+    /// photo's preview turned upright by its file's orientation.
     pub bbox: [f32; 4],
     pub score: f32,
     /// The box's shorter side in the pixels of the image analysed.
@@ -217,6 +217,24 @@ impl Catalog {
             ),
             &[&model],
         )
+    }
+
+    /// Faces `ids`, those still there, by id.
+    pub fn faces_with_ids(&self, ids: &[FaceId]) -> Result<Vec<StoredFace>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.extend(read_faces(
+                &self.db,
+                sql!(
+                    "SELECT id, photo, model, x, y, w, h, score, pixels, landmarks, embedding,
+                         person, state, cluster
+                     FROM faces WHERE id=?"
+                ),
+                &[&id.0],
+            )?);
+        }
+        out.sort_by_key(|f| f.id);
+        Ok(out)
     }
 
     /// The faces found in `photo`'s master, of every model, by id.

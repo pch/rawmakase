@@ -102,6 +102,10 @@ fn a_scan_keeps_its_faces_with_the_master_and_the_file_it_read() -> Result<()> {
         (first.bbox, first.landmarks, &first.embedding, first.pixels),
         (found.bbox, found.landmarks, &found.embedding, found.pixels)
     );
+    assert_eq!(
+        cat.faces_with_ids(&[saved.added[1], FaceId(999)])?,
+        faces[1..]
+    );
     // The copy's faces are its master's; other models' faces are apart.
     assert_eq!(cat.faces_in(copy)?, faces);
     assert!(cat.faces("another-model")?.is_empty());
