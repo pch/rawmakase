@@ -414,6 +414,9 @@ pub(in crate::app) enum Tool {
     Guided,
     /// The Targeted Adjustment Tool of the Tone Curve, the Color Mixer or B&W.
     Targeted(crate::develop::targeted::Target),
+    /// The vectorscope's sample points: a click on the photo marks a color for
+    /// the scope to follow ([`crate::app::develop::sample_points`]).
+    SamplePoints,
 }
 /// The crop, geometry and lens-distortion settings that decide which scan pixels
 /// [`crate::develop::auto_negative`] and [`crate::develop::ColorSpread::for_recipe`]
@@ -530,6 +533,8 @@ pub(in crate::app) struct ViewState {
     pub(in crate::app) clipping: crate::app::develop::clipping::ClippingView,
     /// The vectorscope under the histogram: whether it shows, and how.
     pub(in crate::app) vectorscope: crate::app::develop::vectorscope::VectorscopeView,
+    /// The places on the open photo whose colors the vectorscope marks.
+    pub(in crate::app) sample_points: crate::app::develop::sample_points::SamplePoints,
     /// The RGB values under the pointer, shown under the histogram.
     pub(in crate::app) readout: crate::app::develop::readout::Readout,
     /// A drag in the histogram in progress.
@@ -637,6 +642,7 @@ impl Default for ViewState {
             compare: Default::default(),
             clipping: Default::default(),
             vectorscope: Default::default(),
+            sample_points: Default::default(),
             readout: Default::default(),
             tone_drag: None,
             tool_slot: ToolSlot::default(),
@@ -1102,6 +1108,8 @@ impl ViewState {
         self.red_eye.clear_document();
         self.masking.clear_document();
         self.guided.clear_document();
+        // Points mark places on this photo; the next one has its own.
+        self.sample_points.clear();
         // The next photo's values come with its first render.
         self.readout.values = None;
         self.readout.shown = None;

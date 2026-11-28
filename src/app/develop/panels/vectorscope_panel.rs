@@ -2,21 +2,25 @@
 //! one-color trace, with a Reference View photo's in orange beside it
 //! ([`ReferenceLook`]), on a quiet graticule: a plain rim, a short tick of each primary's and secondary's color on it keying its
 //! direction, a mark at the neutral centre and the skin tone line. While the
-//! pointer is over the photo, a ring marks where the pixel under it lands. It
+//! pointer is over the photo, a ring marks where the pixel under it lands, and
+//! numbered crosshairs mark the sample points
+//! ([`crate::app::develop::sample_points`]). It
 //! has no color bar boxes: a photo is never a test signal, and sRGB output can't
 //! break broadcast limits, so they would only be clutter. Its menu shows the
 //! line, zooms to twice the scale, picks how a reference draws or hides the
-//! scope; the button in its corner
-//! zooms too, and dragging the card's bottom edge resizes it.
+//! scope. Two buttons in its top right corner zoom and place sample points,
+//! and dragging the card's bottom edge resizes it.
 //!
 //! While a mask is selected, the trace is of what the mask selects, over the rest
 //! of the photo's trace drawn dimly behind ([`BACKDROP_LIGHT`]), and the mask's
-//! name sits in the top right corner, so the scope never changes without
+//! name sits in the top left corner, so the scope never changes without
 //! saying why.
 use super::contour;
 use crate::app::Editor;
+use crate::app::develop::state::Tool;
 use crate::app::develop::vectorscope::{DEFAULT_SIDE, MIN_SIDE};
 use crate::app::ui::design::{Tone, radius, space, text};
+use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{context_menu, menu_item, menu_separator, menu_width};
 use crate::rendered::{CLIP_SECTORS, VECTORSCOPE_CELLS, Vectorscope, chroma};
@@ -31,6 +35,10 @@ pub(in crate::app) fn zoom_button_id() -> egui::Id {
     egui::Id::new("vectorscope-zoom")
 }
 /// The mask's name in the scope's corner, by its id, so a test can find it.
+/// The sample point button's id, for tests and shots.
+pub(in crate::app) fn sample_button_id() -> egui::Id {
+    egui::Id::new("vectorscope sample points")
+}
 pub(in crate::app) fn mask_label_id() -> egui::Id {
     egui::Id::new("vectorscope-mask")
 }
@@ -354,6 +362,70 @@ fn color(rgb: [f32; 3], alpha: f32) -> Color32 {
     let [r, g, b] = rgb.map(|v| (v * 255. + 0.5) as u8);
     Color32::from_rgba_unmultiplied(r, g, b, (alpha * 255. + 0.5) as u8)
 }
+/// A sample point's mark on the scope: a crosshair, white on a dark edge so it
+/// reads on any trace, with its `number` above and right of it.
+fn point_marker(painter: &egui::Painter, at: Pos2, number: usize) {
+    let dark = Color32::from_black_alpha(150);
+    let light = Color32::from_white_alpha(240);
+    for (width, ink) in [(3., dark), (1.2, light)] {
+        for axis in [Vec2::X, Vec2::Y] {
+            painter.line_segment(
+                [at - axis * POINT_ARM, at + axis * POINT_ARM],
+                Stroke::new(width, ink),
+            );
+        }
+    }
+    let corner = at + Vec2::new(POINT_ARM - 1., -(POINT_ARM - 1.));
+    crate::app::develop::sample_points::number(painter, corner, number);
+}
+/// How far a sample point's crosshair reaches either side of its color, in
+/// points.
+const POINT_ARM: f32 = 4.;
+
+/// The side of the scope's buttons, in points, as the panels' tool buttons.
+const BUTTON: f32 = 22.;
+/// The side of an icon on a scope button, in points.
+const ICON: f32 = 14.;
+
+/// A toggle at `rect`, drawn as the panels' tool buttons are
+/// ([`crate::app::develop::tools::targeted_tool::target_button`]): bare at
+/// rest, outlined under the pointer and pressed while `on`. Returns whether it
+/// was clicked and the ink for its label.
+fn corner_toggle(
+    ui: &egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    on: bool,
+    name: &str,
+    tip: &str,
+) -> (bool, Color32) {
+    let palette = theme::palette(ui.ctx());
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), on, name)
+    });
+    let hovered = response.hovered() && ui.is_enabled();
+    let fill = if on {
+        palette.tone(Tone::PRESSED)
+    } else if hovered {
+        palette.tone(Tone::OUTLINE)
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, radius::CONTROL, fill);
+    let ink = palette.tone(if !ui.is_enabled() {
+        Tone::DISABLED
+    } else if on || hovered {
+        Tone::STRONG
+    } else {
+        Tone::LABEL
+    });
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip);
+    (response.clicked(), ink)
+}
+
 /// How brightly the rim lights for a sector where `share` of the photo's pixels
 /// clip, from 0 to 1 on a logarithmic scale ([`CLIP_SHOWN`]); `None` below it.
 fn clip_light(share: f32) -> Option<f32> {
@@ -379,8 +451,8 @@ impl Editor {
                 "Vectorscope of the whole photo, or of what the selected mask selects: \
                  hue around the circle, saturation out from the centre, in Rec. 709. \
                  Ticks of color on the rim key each direction; the rim lights where \
-                 colors clip; the line marks skin tones, and a ring the pixel under the \
-                 pointer. In Reference View, the reference photo's colors show in \
+                 colors clip; the line marks skin tones, a ring the pixel under the \
+                 pointer, and numbered crosshairs the sample points. In Reference View, the reference photo's colors show in \
                  orange: in color, blended with this photo's azure, white where both \
                  match; as an outline, lines around them.",
             );
@@ -524,8 +596,13 @@ impl Editor {
                 Stroke::new(1., palette.tone(Tone::BRIGHT).gamma_multiply(0.85)),
             );
         }
-        // Drawn after the scope's own area, so its clicks stay the button's.
-        self.vectorscope_zoom_button(ui, row);
+        // Each sample point where its color lands: a numbered crosshair, unlike
+        // the pointer's ring, so the two never read as one.
+        for (slot, rgb) in self.sample_point_colors() {
+            point_marker(&painter, point(chroma(rgb)), slot + 1);
+        }
+        // Drawn after the scope's own area, so its clicks stay the buttons'.
+        self.vectorscope_buttons(ui, row);
         if let Some((mask, ..)) = isolated {
             let reach = rim + 1. + KEY_LENGTH;
             self.vectorscope_mask_label(ui, row, mask, (centre, reach));
@@ -549,6 +626,18 @@ impl Editor {
                 ui.close();
             }
             menu_separator(ui);
+            let tool = self.view.is(Tool::SamplePoints);
+            if menu_item(ui, "Place Sample Points", "", true, tool) {
+                self.toggle_sample_points();
+                ui.close();
+            }
+            let any = !self.view.sample_points.is_empty();
+            if menu_item(ui, "Clear Sample Points", "", any, false) {
+                self.view.sample_points.clear();
+                ui.close();
+            }
+            menu_separator(ui);
+            let view = &mut self.view.vectorscope;
             for (label, look) in [
                 ("Reference in Color", ReferenceLook::Color),
                 ("Reference as Outline", ReferenceLook::Outline),
@@ -560,7 +649,7 @@ impl Editor {
             }
             menu_separator(ui);
             if menu_item(ui, "Hide Vectorscope", "", true, false) {
-                view.shown = false;
+                self.show_vectorscope(false);
                 ui.close();
             }
         });
@@ -570,60 +659,48 @@ impl Editor {
         (side, widest)
     }
 
-    /// The zoom button: "2×" in the top left of the scope's `row`, the one
-    /// corner no key reaches, lit while zoomed, as a toolbar's toggles are.
-    fn vectorscope_zoom_button(&mut self, ui: &mut egui::Ui, row: Rect) {
-        let palette = theme::palette(ui.ctx());
+    /// The scope's buttons, in the top right of its `row`: the sample point
+    /// tool's crosshair in the corner, and "2×" beside it. They are drawn as
+    /// the panels' tool buttons are, bare until hovered and pressed while on,
+    /// so they stay quiet beside the trace.
+    fn vectorscope_buttons(&mut self, ui: &mut egui::Ui, row: Rect) {
+        let size = Vec2::splat(BUTTON);
+        let sample = Rect::from_min_size(row.right_top() - Vec2::new(BUTTON, 0.), size);
+        let zoom = sample.translate(Vec2::new(-(BUTTON + space::XXS), 0.));
+
         let zoomed = self.view.vectorscope.zoomed;
-        let galley = ui.painter().layout_no_wrap(
-            "2×".into(),
-            egui::FontId::proportional(text::SMALL),
-            Color32::PLACEHOLDER,
-        );
-        let size = galley.size() + Vec2::new(2. * space::XS, space::XXS);
-        let rect = Rect::from_min_size(row.left_top(), size);
-        let response = ui.interact(rect, zoom_button_id(), Sense::click());
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(
-                egui::WidgetType::Checkbox,
-                ui.is_enabled(),
-                zoomed,
-                "Zoom 2×",
-            )
-        });
-        let hovered = response.hovered() && ui.is_enabled();
-        let fill = palette.tone(if zoomed {
-            Tone::HOVER
-        } else if hovered {
-            Tone::OUTLINE
+        let tip = if zoomed {
+            "Back to the full scale"
         } else {
-            Tone::CARD
-        });
-        ui.painter().rect_filled(rect, radius::CONTROL, fill);
-        let ink = palette.tone(if !ui.is_enabled() {
-            Tone::DISABLED
-        } else if zoomed || hovered {
-            Tone::STRONG
-        } else {
-            Tone::MUTED
-        });
+            "Zoom 2×: twice the scale, for the low saturations most photos have"
+        };
+        let (clicked, ink) = corner_toggle(ui, zoom, zoom_button_id(), zoomed, "Zoom 2×", tip);
+        let font = egui::FontId::proportional(text::SMALL);
         ui.painter()
-            .galley(rect.center() - galley.size() / 2., galley, ink);
-        let response = response
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(if zoomed {
-                "Back to the full scale"
-            } else {
-                "Zoom 2×: twice the scale, for the low saturations most photos have"
-            });
-        if response.clicked() {
+            .text(zoom.center(), egui::Align2::CENTER_CENTER, "2×", font, ink);
+        if clicked {
             self.view.vectorscope.zoomed = !zoomed;
+        }
+
+        let open = self.view.is(Tool::SamplePoints);
+        let tip = if open {
+            "Done placing sample points; they stay in the scope. Escape does the same"
+        } else {
+            "Sample points: click the photo to mark up to four colors, such as a \
+             cheek, and follow them in the scope as you edit. Drag one to move it, \
+             Alt-click it to remove it"
+        };
+        let name = "Place Sample Points";
+        let (clicked, ink) = corner_toggle(ui, sample, sample_button_id(), open, name, tip);
+        icons::paint_at(ui.painter(), Icon::Crosshair, sample.center(), ICON, ink);
+        if clicked {
+            self.toggle_sample_points();
         }
     }
 
-    /// The name of `mask`, whose selection the scope shows, in the top right of
-    /// the scope's `row`, across from the zoom button and as quiet: it says what
-    /// the trace is, and is no control. A long name is cut short with an
+    /// The name of `mask`, whose selection the scope shows, in the top left of
+    /// the scope's `row`, across from its buttons and quieter: it says what the
+    /// trace is, and is no control. A long name is cut short with an
     /// ellipsis, clear of `circle`, the rim and its keys by their centre and
     /// reach; the hover shows it whole.
     fn vectorscope_mask_label(
@@ -644,15 +721,17 @@ impl Editor {
             egui::FontId::proportional(text::SMALL),
             palette.tone(Tone::MUTED),
         );
-        // The widest it can be with its bottom left corner outside the circle.
+        // The widest it can be with its bottom right corner outside the circle.
         let height = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(text::SMALL)));
-        let below = centre.y - (row.top() + height + pad.y);
+        // Centred on the buttons' row across from it.
+        let top = row.top() + ((BUTTON - height - pad.y) / 2.).max(0.);
+        let below = centre.y - (top + height + pad.y);
         let beside = (reach * reach - below.max(0.).powi(2)).max(0.).sqrt();
-        let widest = (row.right() - centre.x - beside - space::XXS).max(0.) - pad.x;
+        let widest = (centre.x - beside - space::XXS - row.left()).max(0.) - pad.x;
         job.wrap = egui::text::TextWrapping::truncate_at_width(widest.max(height * 2.));
         let galley = ui.painter().layout_job(job);
         let size = galley.size() + pad;
-        let rect = Rect::from_min_size(row.right_top() - Vec2::new(size.x, 0.), size);
+        let rect = Rect::from_min_size(egui::pos2(row.left(), top), size);
         ui.painter()
             .rect_filled(rect, radius::CONTROL, palette.tone(Tone::CARD));
         ui.painter().galley(
@@ -927,6 +1006,34 @@ mod tests {
         assert_eq!(e.view.vectorscope.side, DEFAULT_SIDE);
     }
 
+    /// The crosshair beside "2×" opens the sample point tool, and a second
+    /// click puts it away; the two are alike, side by side. Hiding
+    /// the scope puts the tool away too, and leaves the points.
+    #[test]
+    fn the_sample_button_opens_the_sample_point_tool() {
+        let ctx = egui::Context::default();
+        let mut e = editor_with_the_scope(&ctx);
+        // A pair of like buttons, the crosshair in the corner.
+        let zoom = ctx.read_response(zoom_button_id()).expect("drawn").rect;
+        let button = ctx.read_response(sample_button_id()).expect("drawn").rect;
+        assert_eq!(button.size(), zoom.size());
+        assert_eq!(button.top(), zoom.top());
+        assert!(button.left() > zoom.right());
+        let at = button.center();
+        for open in [true, false] {
+            card_frame(&ctx, &mut e, vec![egui::Event::PointerMoved(at)]);
+            card_frame(&ctx, &mut e, vec![press(at, true)]);
+            card_frame(&ctx, &mut e, vec![press(at, false)]);
+            assert_eq!(e.view.is(Tool::SamplePoints), open);
+        }
+        assert!(!e.view.vectorscope.zoomed, "no click reached the scope");
+        e.toggle_sample_points();
+        e.view.sample_points.add([0.5, 0.5]);
+        e.toggle_vectorscope();
+        assert!(!e.view.is(Tool::SamplePoints));
+        assert!(!e.view.sample_points.is_empty());
+    }
+
     /// Dragging the card's bottom edge resizes the scope by the drag, no
     /// smaller than [`MIN_SIDE`] and no wider than the panel; a double-click
     /// puts it back, and the size is kept in the session only once changed.
@@ -1163,6 +1270,26 @@ mod tests {
                 true,
             ),
             ("vectorscope-no-photo", 300., shown, false),
+            ("vectorscope-sample-points", 330., shown, true),
+            ("vectorscope-sample-tool", 330., shown, true),
+            (
+                "vectorscope-sample-points-zoomed",
+                330.,
+                VectorscopeView {
+                    zoomed: true,
+                    ..shown
+                },
+                true,
+            ),
+            (
+                "vectorscope-sample-points-smallest",
+                330.,
+                VectorscopeView {
+                    side: MIN_SIDE,
+                    ..shown
+                },
+                true,
+            ),
             ("vectorscope-mask", 330., shown, true),
             ("vectorscope-mask-long-name", 300., shown, true),
             ("vectorscope-mask-empty", 330., shown, true),
@@ -1229,6 +1356,18 @@ mod tests {
                             assert!(start.elapsed().as_secs() < 20, "no reference scope");
                             std::thread::sleep(std::time::Duration::from_millis(10));
                         }
+                    }
+                    if name.starts_with("vectorscope-sample") {
+                        // Skin, the sky, foliage and the gray ramp, with the
+                        // pointer on the skin's brighter side.
+                        for at in [[0.2, 0.5], [0.7, 0.3], [0.7, 0.65], [0.7, 0.9]] {
+                            e.view.sample_points.add(at);
+                        }
+                        let (x, y) = (out.width * 2 / 5, out.height / 2);
+                        e.view.readout.shown = Some(out.pixels[(y * out.width + x) as usize]);
+                    }
+                    if name == "vectorscope-sample-tool" {
+                        e.toggle_sample_points();
                     }
                     if name == "vectorscope-pointer" {
                         // The pointer on the skin, a fifth of the way across.
@@ -1335,6 +1474,14 @@ mod tests {
         assert!(!labelled(&mut e), "the whole photo: no label");
         select_skin_mask(&mut e, "vectorscope-mask");
         assert!(labelled(&mut e));
+        // Across from the buttons, on their middle.
+        let label = ctx.read_response(mask_label_id()).unwrap().rect;
+        let zoom = ctx.read_response(zoom_button_id()).unwrap().rect;
+        assert!(
+            (label.center().y - zoom.center().y).abs() < 0.5,
+            "{label:?} {zoom:?}"
+        );
+        assert!(label.right() < zoom.left());
         e.view.vectorscope.mask_only = false;
         assert!(!labelled(&mut e));
         let _ = e.vectorscope.stop();
@@ -1513,6 +1660,10 @@ mod tests {
                         assert!(start.elapsed().as_secs() < 20, "no vectorscope");
                         std::thread::sleep(std::time::Duration::from_millis(10));
                     }
+                    // Sample points on the skin and the sky, the tool open.
+                    e.view.sample_points.add([0.2, 0.5]);
+                    e.view.sample_points.add([0.7, 0.3]);
+                    e.toggle_sample_points();
                     e
                 });
                 e.draw(ui);

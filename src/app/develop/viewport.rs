@@ -700,6 +700,9 @@ impl Editor {
         let fit = self.samples_fit(&recipe);
         let hover = hover.filter(|_| fit);
         self.update_readout(hover, rect, region_rect);
+        if edit_shown {
+            self.sample_points_ui(ui, rect, panes.after.clip);
+        }
         if self.wants_samples() {
             // The loupe and the readout read the shown pixels, which renders keep only
             // while they are wanted.

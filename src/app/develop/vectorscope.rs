@@ -141,6 +141,14 @@ impl Frame {
             pixels,
         }
     }
+    /// Whether this frame is of `image`, the photo open now.
+    pub(in crate::app) fn is_of(&self, image: &Arc<CameraImage>) -> bool {
+        std::ptr::eq(self.image.as_ptr(), Arc::as_ptr(image))
+    }
+    /// The frame's pixels: encoded sRGB, 0–1, as the scope measures them.
+    pub(in crate::app) fn pixels(&self) -> &crate::rendered::Rendered {
+        &self.pixels
+    }
 }
 
 /// What a scope was measured for: the decoded photo, by its allocation (held
@@ -610,7 +618,7 @@ impl crate::app::Editor {
     pub(in crate::app) fn vectorscope_due(&self) -> Option<(Key, Arc<CameraImage>)> {
         let image = self.document.full()?;
         let frame = self.preview.scope.as_ref()?;
-        if !std::ptr::eq(frame.image.as_ptr(), Arc::as_ptr(image)) {
+        if !frame.is_of(image) {
             return None;
         }
         let mask = self.scope_mask().filter(|i| *i < frame.recipe.masks.len());
@@ -674,9 +682,17 @@ impl crate::app::Editor {
     /// Shows or hides the vectorscope under the histogram. Shown, the photo renders
     /// again, as its frames carry the scope's copy only while it shows.
     pub(in crate::app) fn toggle_vectorscope(&mut self) {
-        self.view.vectorscope.shown = !self.view.vectorscope.shown;
-        if self.view.vectorscope.shown {
+        self.show_vectorscope(!self.view.vectorscope.shown);
+    }
+    /// Shows the vectorscope, or hides it and puts away its sample point tool,
+    /// which has nothing to mark without it. Shown, the photo renders again.
+    pub(in crate::app) fn show_vectorscope(&mut self, shown: bool) {
+        use crate::app::develop::state::Tool;
+        self.view.vectorscope.shown = shown;
+        if shown {
             self.schedule();
+        } else if self.view.is(Tool::SamplePoints) {
+            self.view.set_tool(Tool::None);
         }
     }
 }

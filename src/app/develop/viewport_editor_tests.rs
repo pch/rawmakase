@@ -1209,3 +1209,113 @@ fn turns_between_orientations_count_as_shown() {
         assert_eq!(then.turns_to(Orientation::of(&r)), None, "{flips:?}");
     }
 }
+
+/// With the vectorscope's sample point tool open, a click on the photo marks a
+/// point where it lands instead of zooming, a drag moves the point it starts on,
+/// an Alt-click removes one, and Escape's tool closing leaves the points; the
+/// next click zooms again. Another photo starts with none.
+#[test]
+fn sample_points_are_placed_moved_and_removed_on_the_photo() {
+    use crate::app::develop::state::Tool;
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    let (_, image) = photo_of(400, 400, false);
+    e.document.set_image(image);
+    e.preview.texture = Some(
+        ctx.load_texture(
+            "photo",
+            egui::ColorImage::filled([200, 200], egui::Color32::GRAY),
+            egui::TextureOptions::LINEAR,
+        )
+        .into(),
+    );
+    e.view.vectorscope.shown = true;
+    e.toggle_sample_points();
+    assert!(e.view.is(Tool::SamplePoints));
+    // The modifiers held come with the frame, as a backend sends them.
+    let mut frame = |e: &mut Editor, mut events: Vec<egui::Event>| {
+        let alt = events
+            .iter()
+            .any(|ev| matches!(ev, egui::Event::PointerButton { modifiers, .. } if modifiers.alt));
+        let held = if alt {
+            egui::Modifiers::ALT
+        } else {
+            egui::Modifiers::NONE
+        };
+        events.insert(0, egui::Event::ModifiersChanged(held));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                e.viewport_ui(ui);
+            },
+        );
+        output.textures_delta.clear();
+    };
+    let button = |pos, pressed, alt| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: if alt {
+            egui::Modifiers::ALT
+        } else {
+            egui::Modifiers::NONE
+        },
+    };
+    let click = |e: &mut Editor, frame: &mut dyn FnMut(&mut Editor, Vec<egui::Event>), p, alt| {
+        frame(e, vec![egui::Event::PointerMoved(p), button(p, true, alt)]);
+        frame(e, vec![button(p, false, alt)]);
+    };
+    frame(&mut e, vec![]);
+    let photo = e.view.shown_rect.expect("the photo drawn");
+    let at = |u: f32, v: f32| photo.min + Vec2::new(u * photo.width(), v * photo.height());
+    let points = |e: &Editor| -> Vec<(usize, [f32; 2])> { e.view.sample_points.iter().collect() };
+    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
+
+    click(&mut e, &mut frame, at(0.25, 0.5), false);
+    click(&mut e, &mut frame, at(0.75, 0.25), false);
+    let placed = points(&e);
+    assert_eq!(placed.len(), 2, "{placed:?}");
+    assert!(near(placed[0].1, [0.25, 0.5]) && near(placed[1].1, [0.75, 0.25]));
+    assert!(!e.view.zoom.on, "a click with the tool places, not zooms");
+    // A click on a point leaves it, and adds none.
+    click(&mut e, &mut frame, at(0.25, 0.5) + Vec2::new(3., 0.), false);
+    assert_eq!(points(&e), placed);
+
+    // A drag from the first point moves it, not the photo.
+    let (from, to) = (at(0.25, 0.5), at(0.5, 0.75));
+    frame(
+        &mut e,
+        vec![egui::Event::PointerMoved(from), button(from, true, false)],
+    );
+    frame(
+        &mut e,
+        vec![egui::Event::PointerMoved(from + (to - from) / 2.)],
+    );
+    frame(&mut e, vec![egui::Event::PointerMoved(to)]);
+    frame(&mut e, vec![button(to, false, false)]);
+    let moved = points(&e);
+    assert!(near(moved[0].1, [0.5, 0.75]), "{moved:?}");
+    assert_eq!(moved[1], placed[1]);
+
+    // Alt-click removes the first; the second keeps its number.
+    click(&mut e, &mut frame, to, true);
+    assert_eq!(points(&e), vec![placed[1]]);
+
+    // Put away, the tool leaves the points, and a click zooms again.
+    e.view.set_tool(Tool::None);
+    click(&mut e, &mut frame, at(0.5, 0.5), false);
+    assert!(e.view.zoom.on);
+    assert_eq!(points(&e), vec![placed[1]]);
+
+    e.view.next_document(true);
+    assert!(e.view.sample_points.is_empty());
+}
