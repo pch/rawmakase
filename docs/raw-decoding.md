@@ -883,7 +883,11 @@ those levels, black is each channel's mean, rounded down, in the masked
 columns from the third to 26 short of the visible (or active, if earlier) area
 over the visible rows. Cameras whose visible area RAWmakase has always read
 otherwise have `compat-observed` rows (`visible`). Files with HEVC previews
-(HDR shots) have no JPEG preview.
+(HDR shots) have no JPEG preview. Beside the full-size JPEG, the mid-sized
+JPEG Canon keeps in a top-level `uuid` box after `moov` (its `PRVW` box,
+1620 × 1080 in the files measured; Laurent Clévy's CR3 description) is a
+candidate too, so a thumbnail needn't decode the full size; without the
+full-size JPEG it is not, so it is never taken for the largest.
 C-RAW tiles next to a tile on their right are coded one column wider at
 each level: the line is extended to an odd length, and below the coarsest
 level its low-pass band is coded at an odd length too, its last sample unused
