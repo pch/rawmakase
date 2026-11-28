@@ -1330,7 +1330,7 @@ impl Editor {
         form_row(ui, "", |ui| {
             hint(
                 ui,
-                "On the left, as in Lightroom Classic, F7 hides them; on the right, F8 does. Right-click their buttons in Develop to move them there too.",
+                "On the right, F8 hides them with the adjustments. On the left, as in Lightroom Classic, they stay when F7 hides the catalog's sidebar. Right-click their buttons in Develop to move them there too.",
             );
         });
         self.set_develop_tabs_side(side);

@@ -4,7 +4,8 @@
 //! the Crop, Remove, Red Eye and Masking drawers, then, under them, switches
 //! the tab; the open tab's button folds the panel and any brings it back. On
 //! the left, the tab buttons move to a rail of their own between the catalog's
-//! sidebar and the panel, and the left panel's toggle (F7) hides them with it.
+//! sidebar and the panel; the left panel's toggle (F7) hides the sidebar alone,
+//! leaving them at the window's left edge, as Lightroom's Develop has them.
 //! A right click on a tab button moves the panel to the other side. A window
 //! too narrow for it and the photo shows it folded until a tab is asked for.
 use crate::app::Editor;
@@ -76,17 +77,29 @@ fn room_id() -> egui::Id {
 impl Editor {
     /// The rails, drawn first so the right one takes the window's right
     /// edge, outside the adjustments, and the left one the catalog's
-    /// sidebar's edge. The right panel's toggle (F8) hides its rail and the
-    /// adjustments, and the tab panel when it is on the right; the left
-    /// panel's toggle (F7) hides the tab panel and its rail when it is on the
-    /// left. The rail folds the adjustments or the tab panel alone.
+    /// sidebar's edge, or the window's while the sidebar is hidden. The right
+    /// panel's toggle (F8) hides its rail and the adjustments, and the tab
+    /// panel when it is on the right. On the left the tab panel is not the
+    /// left panel's: F7 hides the catalog's sidebar alone, and the tab panel
+    /// folds with its rail or Shift+F8. The rail folds the adjustments or the
+    /// tab panel alone.
     /// Returns whether the tab panel opens, for [`Self::develop_tab_panel`]
     /// to draw once the adjustments are.
     pub(in crate::app) fn develop_rail_edge(&mut self, ui: &mut egui::Ui) -> bool {
         let ctx = ui.ctx().clone();
         let side = self.panels.develop_tabs_side;
         let right = self.panel_shown(WorkspacePanel::Right);
-        let left_rail = side == TabsSide::Left && self.panel_shown(WorkspacePanel::Left);
+        // The left rail stays while any side panel shows, so the tab panel can
+        // be folded and brought back with the catalog's sidebar hidden; it
+        // goes once all of them are hidden (Tab).
+        let left_rail = side == TabsSide::Left
+            && [
+                WorkspacePanel::Left,
+                WorkspacePanel::Right,
+                WorkspacePanel::Presets,
+            ]
+            .into_iter()
+            .any(|panel| self.panel_shown(panel));
         let width = |id: &str, default: f32| {
             egui::containers::panel::PanelState::load(&ctx, egui::Id::new(id))
                 .map_or(default, |state| state.outer_rect.width())
@@ -135,8 +148,13 @@ impl Editor {
             Some(TabClick::Side(side)) => self.set_develop_tabs_side(side),
             None => {}
         }
-        let side = self.panels.develop_tabs_side;
-        self.panel_shown(side.panel()) && self.develop_tabs_open()
+        // On the right it goes with the right panel (F8); on the left it is
+        // its own, beside the catalog's sidebar or without it (F7).
+        let side_shown = match self.panels.develop_tabs_side {
+            TabsSide::Right => self.panel_shown(WorkspacePanel::Right),
+            TabsSide::Left => true,
+        };
+        side_shown && self.develop_tabs_open()
     }
     /// Whether the adjustments panel shows, under a shown right panel: the
     /// adjustments unless Edit folded them, or the open tool's drawer.
@@ -237,8 +255,8 @@ impl Editor {
                 }
             });
     }
-    /// The tab buttons' rail on the left, between the catalog's sidebar and
-    /// the tab panel.
+    /// The tab buttons' rail on the left, between the catalog's sidebar (or
+    /// the window's edge) and the tab panel.
     fn develop_tabs_rail(&mut self, ui: &mut egui::Ui, open: bool) -> Option<TabClick> {
         let palette = theme::palette(ui.ctx());
         let mut click = None;

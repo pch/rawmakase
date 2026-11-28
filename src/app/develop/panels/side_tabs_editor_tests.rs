@@ -106,46 +106,145 @@ fn on_the_left_the_tab_panel_sits_between_the_sidebar_and_the_photo() {
     );
 }
 
-#[test]
-fn f7_takes_the_tab_panel_on_the_left_and_f8_leaves_it() {
-    let mut e = develop(on_the_left());
-    let key = |e: &mut Editor, key| {
-        wide_frame(e, key_down(key, egui::Modifiers::NONE));
-        wide_frame(e, vec![]);
-    };
-    key(&mut e, egui::Key::F8);
-    assert!(!adjustments_drawn(&e));
-    assert!(tab_panel(&e).is_some(), "F8 hides the right side only");
-    key(&mut e, egui::Key::F7);
-    assert!(
-        tab_panel(&e).is_none(),
-        "F7 takes the left side's tab panel"
-    );
-    assert!(
-        e.context
+/// What Develop draws around the photo, in a frame of [`wide_frame`].
+#[derive(Debug, PartialEq, Eq)]
+struct Drawn {
+    sidebar: bool,
+    /// Where the Presets and History buttons are: `Some(true)` on a rail
+    /// left of the photo, `Some(false)` on the right rail.
+    tab_buttons: Option<bool>,
+    tab_panel: bool,
+    adjustments: bool,
+    right_rail: bool,
+}
+fn drawn(e: &Editor) -> Drawn {
+    let ctx = &e.context;
+    let photo = e.drop_area.expect("the photo's place");
+    Drawn {
+        sidebar: ctx
+            .read_response(egui::Id::new("library-sidebar").with("__resize"))
+            .is_some(),
+        tab_buttons: ctx
             .read_response(rail_id(DevelopTab::Presets))
-            .is_none()
-    );
-    // Its fold is kept: F7 brings it back as it was.
-    assert!(e.panel_shown(WorkspacePanel::Presets));
-    key(&mut e, egui::Key::F7);
-    assert!(tab_panel(&e).is_some());
-    // Shift+F8 folds it on the left as on the right.
-    wide_frame(&mut e, key_down(egui::Key::F8, egui::Modifiers::SHIFT));
-    wide_frame(&mut e, vec![]);
-    assert!(tab_panel(&e).is_none());
-    assert!(e.panel_shown(WorkspacePanel::Left));
+            .map(|r| r.rect.right() <= photo.left()),
+        tab_panel: tab_panel(e).is_some(),
+        adjustments: adjustments_drawn(e),
+        right_rail: ctx
+            .read_response(crate::app::develop::panels::side_tabs::edit_id())
+            .is_some(),
+    }
+}
+/// A key pressed, then a frame for the panels to settle.
+fn key(e: &mut Editor, key: egui::Key, modifiers: egui::Modifiers) -> Drawn {
+    wide_frame(e, key_down(key, modifiers));
+    wide_frame(e, vec![]);
+    drawn(e)
+}
+const NONE: egui::Modifiers = egui::Modifiers::NONE;
+const SHIFT: egui::Modifiers = egui::Modifiers::SHIFT;
+
+#[test]
+fn on_the_left_each_key_hides_its_own_part() {
+    let mut e = develop(on_the_left());
+    let all = Drawn {
+        sidebar: true,
+        tab_buttons: Some(true),
+        tab_panel: true,
+        adjustments: true,
+        right_rail: true,
+    };
+    assert_eq!(drawn(&e), all);
+    // F7 hides the catalog's sidebar alone: Presets and History stay, their
+    // rail at the window's left edge.
+    let no_sidebar = Drawn {
+        sidebar: false,
+        ..all
+    };
+    assert_eq!(key(&mut e, egui::Key::F7, NONE), no_sidebar);
+    let rail = e
+        .context
+        .read_response(rail_id(DevelopTab::Presets))
+        .unwrap()
+        .rect;
+    assert!(rail.left() < 20., "{rail:?} hugs the window's edge");
+    assert!(tab_panel(&e).unwrap().right() <= e.drop_area.unwrap().left() + 1.);
+    // Shift+F8 folds the panel; its rail stays to bring it back.
+    let folded = Drawn {
+        tab_panel: false,
+        ..no_sidebar
+    };
+    assert_eq!(key(&mut e, egui::Key::F8, SHIFT), folded);
+    assert_eq!(key(&mut e, egui::Key::F8, SHIFT), no_sidebar);
+    assert_eq!(key(&mut e, egui::Key::F7, NONE), all);
+    // F8 hides the adjustments and their rail, not the left side.
+    let no_right = Drawn {
+        adjustments: false,
+        right_rail: false,
+        ..all
+    };
+    assert_eq!(key(&mut e, egui::Key::F8, NONE), no_right);
+    assert_eq!(key(&mut e, egui::Key::F8, NONE), all);
+    // Tab hides every side panel, the left rail too, and brings them back.
+    let none = Drawn {
+        sidebar: false,
+        tab_buttons: None,
+        tab_panel: false,
+        adjustments: false,
+        right_rail: false,
+    };
+    assert_eq!(key(&mut e, egui::Key::Tab, NONE), none);
+    assert_eq!(key(&mut e, egui::Key::Tab, NONE), all);
+    // So does hiding each by hand: the left rail goes with the last of them.
+    key(&mut e, egui::Key::F7, NONE);
+    key(&mut e, egui::Key::F8, SHIFT);
+    assert_eq!(key(&mut e, egui::Key::F8, NONE), none);
+    // The sidebar's state is the Library's too, as before.
+    e.module = Module::Library;
+    assert!(!e.panel_shown(WorkspacePanel::Left));
 }
 
 #[test]
-fn on_the_right_f7_leaves_the_tab_panel() {
+fn on_the_right_each_key_hides_its_own_part_as_before() {
     let mut e = develop(Session::default());
-    wide_frame(&mut e, key_down(egui::Key::F7, egui::Modifiers::NONE));
-    wide_frame(&mut e, vec![]);
-    assert!(tab_panel(&e).is_some());
-    wide_frame(&mut e, key_down(egui::Key::F8, egui::Modifiers::NONE));
-    wide_frame(&mut e, vec![]);
-    assert!(tab_panel(&e).is_none());
+    let all = Drawn {
+        sidebar: true,
+        tab_buttons: Some(false),
+        tab_panel: true,
+        adjustments: true,
+        right_rail: true,
+    };
+    assert_eq!(drawn(&e), all);
+    let no_sidebar = Drawn {
+        sidebar: false,
+        ..all
+    };
+    assert_eq!(key(&mut e, egui::Key::F7, NONE), no_sidebar);
+    assert_eq!(key(&mut e, egui::Key::F7, NONE), all);
+    let folded = Drawn {
+        tab_panel: false,
+        ..all
+    };
+    assert_eq!(key(&mut e, egui::Key::F8, SHIFT), folded);
+    assert_eq!(key(&mut e, egui::Key::F8, SHIFT), all);
+    // F8 takes the right side whole: the rail, its tab buttons and panel.
+    let no_right = Drawn {
+        tab_buttons: None,
+        tab_panel: false,
+        adjustments: false,
+        right_rail: false,
+        ..all
+    };
+    assert_eq!(key(&mut e, egui::Key::F8, NONE), no_right);
+    assert_eq!(key(&mut e, egui::Key::F8, NONE), all);
+    let none = Drawn {
+        sidebar: false,
+        tab_buttons: None,
+        tab_panel: false,
+        adjustments: false,
+        right_rail: false,
+    };
+    assert_eq!(key(&mut e, egui::Key::Tab, NONE), none);
+    assert_eq!(key(&mut e, egui::Key::Tab, NONE), all);
 }
 
 fn button(at: Pos2, button: egui::PointerButton, pressed: bool) -> Vec<egui::Event> {
@@ -200,9 +299,9 @@ fn a_right_click_on_a_tab_moves_the_panel_and_the_session_keeps_it() -> anyhow::
     Ok(())
 }
 
-/// Develop with a catalog's sidebar, the adjustments and the tab panel on
-/// either side, at a laptop's width and a wide one: `RAWMAKASE_UI_SHOTS`
-/// ([`crate::app::ui::shots`]).
+/// Develop with the adjustments and the tab panel on either side, with the
+/// catalog's sidebar, and on the left also without it, at a laptop's width
+/// and a wide one: `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]).
 #[test]
 fn shots_of_develops_tab_panel() -> anyhow::Result<()> {
     let window = |e: &mut Editor, ctx: &egui::Context| {
@@ -217,7 +316,11 @@ fn shots_of_develops_tab_panel() -> anyhow::Result<()> {
     };
     let (dir, _, _) = editor_with_catalog(&["one.ARW", "two.ARW", "three.ARW"])?;
     let catalog = dir.path().join("test.rawmakase");
-    for (side, side_name) in [(TabsSide::Right, "right"), (TabsSide::Left, "left")] {
+    for (side, sidebar, side_name) in [
+        (TabsSide::Right, true, "right"),
+        (TabsSide::Left, true, "left"),
+        (TabsSide::Left, false, "left-no-sidebar"),
+    ] {
         for (tab, tab_name) in [
             (DevelopTab::Presets, "presets"),
             (DevelopTab::History, "history"),
@@ -237,6 +340,11 @@ fn shots_of_develops_tab_panel() -> anyhow::Result<()> {
                         e.onboarding.visible = false;
                         e.panels.develop_tabs_side = side;
                         e.panels.develop_tab = tab;
+                        if !sidebar {
+                            e.change_panels(crate::app::shell::panels::PanelChange::Toggle(
+                                WorkspacePanel::Left,
+                            ));
+                        }
                         e.document.metadata = Some(blue_image().metadata.clone());
                         e.document.set_image(blue_image());
                     },

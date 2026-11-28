@@ -11,8 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 /// A panel the user can hide.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum WorkspacePanel {
-    /// The catalog, folders and collections, in both modules; in Develop also
-    /// the tab panel and its rail when they are on the left.
+    /// The catalog, folders and collections, in both modules.
     Left,
     /// Develop's Histogram and adjustments, or the Library's photo info and
     /// metadata; in Develop also the rail, and the tab panel when it is on the
@@ -20,8 +19,8 @@ pub(in crate::app) enum WorkspacePanel {
     Right,
     /// The filmstrip with the status bar above it.
     Filmstrip,
-    /// Develop's Presets and History tabs: whether they are folded. Drawn
-    /// only while the side they are on ([`TabsSide`]) shows.
+    /// Develop's Presets and History tabs: whether they are folded. On the
+    /// right ([`TabsSide`]) drawn only while the right panel shows.
     Presets,
     /// Develop's adjustments, which the rail's Edit folds; a tool's drawer
     /// shows in their place either way.
@@ -213,8 +212,8 @@ pub(crate) enum TabsSide {
     /// Beside the adjustments, its buttons on their rail; F8 hides it.
     #[default]
     Right,
-    /// Beside the catalog's sidebar, as in Lightroom Classic, its buttons on a
-    /// rail of their own; F7 hides it.
+    /// Left of the photo, as in Lightroom Classic, its buttons on a rail of
+    /// their own; F7 hides the catalog's sidebar beside it, not it.
     Left,
 }
 impl From<String> for TabsSide {
@@ -230,14 +229,6 @@ impl TabsSide {
     /// For the session, which leaves the default out.
     pub(crate) fn is_right(&self) -> bool {
         *self == Self::Right
-    }
-    /// The side panel the tab panel is drawn in, which hides it with the rest
-    /// of its side.
-    pub(in crate::app) fn panel(self) -> WorkspacePanel {
-        match self {
-            Self::Right => WorkspacePanel::Right,
-            Self::Left => WorkspacePanel::Left,
-        }
     }
 }
 
