@@ -1193,5 +1193,12 @@ fn a_user_state_digest_is_what_releases_before_photo_uuids_journalled() -> Resul
              (2, '3f2504e0-4f89-41d3-9a0c-0305e82c3302');",
     )?;
     assert_eq!(hex(&cat)?, journalled, "once an open gave them theirs");
+    // Faces found in the background are no part of what the user made of it.
+    cat.db_for_tests().execute_batch(
+        "INSERT INTO face_scans(photo, model, identity) VALUES (1, 'm', '{}');
+         INSERT INTO faces(photo, model, x, y, w, h, score, pixels, landmarks, embedding,
+             state) VALUES (1, 'm', 0, 0, 1, 1, 1, 100, x'', x'', 'unnamed');",
+    )?;
+    assert_eq!(hex(&cat)?, journalled, "with faces found");
     Ok(())
 }

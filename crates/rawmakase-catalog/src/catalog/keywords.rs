@@ -250,7 +250,7 @@ impl Catalog {
 
 /// Refuses a name Lightroom refuses for a keyword it creates or renames,
 /// with its words.
-fn check_name(name: &str) -> Result<()> {
+pub(super) fn check_name(name: &str) -> Result<()> {
     ensure!(!name.is_empty(), "A name must be provided.");
     for (c, what) in [(',', "commas (,)"), (';', "semicolons (;)")] {
         ensure!(

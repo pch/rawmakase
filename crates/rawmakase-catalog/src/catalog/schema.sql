@@ -457,3 +457,61 @@ CREATE TABLE IF NOT EXISTS photo_uuids (
     photo INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
     uuid TEXT NOT NULL UNIQUE
 );
+
+-- People found in photos (see `people`, docs/people.md). New without a format
+-- change: releases before them ignore these tables, and faces and scans go
+-- with their photo through ON DELETE CASCADE whichever release removes it.
+-- Faces' boxes, landmarks and vectors are kept here only, never in XMP.
+
+-- A person, named by their keyword: `keyword` is no foreign key, so a keyword
+-- deleted (by a release without people, or by a change Undo puts back)
+-- leaves the person to come back with it; keyword ids are never given again.
+CREATE TABLE IF NOT EXISTS people (
+    id INTEGER PRIMARY KEY,
+    keyword INTEGER NOT NULL UNIQUE,
+    cover_face INTEGER,           -- a face of theirs to show; no foreign key
+    hidden INTEGER NOT NULL DEFAULT 0
+);
+
+-- A face found in a master photo's file by `model` (the models and their
+-- version): its box (`x`, `y`, `w`, `h`) as fractions of the image's width
+-- and height in its unrotated frame, the detector's `score`, the box's
+-- shorter side in the pixels of the image analysed (`pixels`), the five
+-- landmarks in the same frame and the model's unit vector, both as
+-- little-endian 32-bit floats. `person` is who a person said it is
+-- ('confirmed') or grouping thinks it is ('suggested'), NULL while
+-- 'unnamed'; `cluster` is the group of unnamed faces it is in.
+CREATE TABLE IF NOT EXISTS faces (
+    id INTEGER PRIMARY KEY,
+    photo INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+    model TEXT NOT NULL,
+    x REAL NOT NULL,
+    y REAL NOT NULL,
+    w REAL NOT NULL,
+    h REAL NOT NULL,
+    score REAL NOT NULL,
+    pixels REAL NOT NULL,
+    landmarks BLOB NOT NULL,
+    embedding BLOB NOT NULL,
+    person INTEGER REFERENCES people(id),
+    state TEXT NOT NULL CHECK(state IN ('unnamed', 'suggested', 'confirmed')),
+    cluster INTEGER
+);
+CREATE INDEX IF NOT EXISTS faces_photo ON faces(photo, model);
+CREATE INDEX IF NOT EXISTS faces_person ON faces(person);
+
+-- A face a person said is not `person`: never suggested for them again.
+CREATE TABLE IF NOT EXISTS face_rejections (
+    face INTEGER NOT NULL REFERENCES faces(id) ON DELETE CASCADE,
+    person INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+    PRIMARY KEY(face, person)
+);
+
+-- Which file of a master photo `model` last scanned (`identity`, the file's
+-- Identity JSON): one that differs now is scanned again.
+CREATE TABLE IF NOT EXISTS face_scans (
+    photo INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+    model TEXT NOT NULL,
+    identity TEXT NOT NULL,
+    PRIMARY KEY(photo, model)
+);

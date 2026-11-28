@@ -1,0 +1,412 @@
+//! Faces found in photos, the people they are, and what the catalog's other
+//! operations do with them.
+use super::*;
+use crate::storage::Identity;
+use anyhow::Context as _;
+use std::collections::BTreeMap;
+
+const MODEL: &str = "yunet-2023mar-sface-2021dec-v1";
+
+/// A catalog of photos a.arw to d.arw in folder `photos`.
+fn catalog() -> Result<(tempfile::TempDir, Catalog, Vec<PhotoId>)> {
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    for name in ["a.arw", "b.arw", "c.arw", "d.arw"] {
+        std::fs::write(folder.join(name), name.as_bytes())?;
+    }
+    let mut cat = Catalog::create(&dir.path().join("Photos.rawmakase"))?;
+    cat.add_folder(&folder)?;
+    let ids = cat.photos()?.iter().map(|p| p.id).collect();
+    Ok((dir, cat, ids))
+}
+
+fn identity(n: u64) -> Identity {
+    Identity {
+        size: 1000 + n,
+        modified_ns: 1_700_000_000_000_000_000,
+        prefix_hash: format!("{n:016x}"),
+    }
+}
+
+/// A face at `x` (fraction of the width), 0.2 wide, with vector `v`.
+fn face(x: f32, v: f32) -> FoundFace {
+    FoundFace {
+        bbox: [x, 0.3, 0.2, 0.25],
+        score: 0.9,
+        pixels: 120.0,
+        landmarks: [
+            [x + 0.05, 0.35],
+            [x + 0.15, 0.35],
+            [x + 0.1, 0.4],
+            [x + 0.06, 0.5],
+            [x + 0.14, 0.5],
+        ],
+        embedding: vec![v, 1.0 - v, 0.5],
+    }
+}
+
+fn scan(photo: PhotoId, n: u64, faces: Vec<FoundFace>) -> FaceScan {
+    FaceScan {
+        photo,
+        model: MODEL.into(),
+        identity: identity(n),
+        faces,
+    }
+}
+
+fn keywords_of(cat: &Catalog, photo: PhotoId) -> Result<Vec<String>> {
+    let labels = keyword_labels(&cat.keyword_list()?);
+    let ids: Vec<i64> = cat
+        .db_for_tests()
+        .prepare("SELECT keyword FROM photo_keywords WHERE photo=? ORDER BY keyword")?
+        .query_map([photo.0], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(labels_of(&ids, &labels))
+}
+
+fn count(cat: &Catalog, sql: &str) -> Result<i64> {
+    Ok(cat.db_for_tests().query_row(sql, [], |r| r.get(0))?)
+}
+
+#[test]
+fn a_scan_keeps_its_faces_with_the_master_and_the_file_it_read() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    assert!(cat.face_scans(MODEL)?.is_empty());
+    let copy = cat.create_virtual_copy(ids[0])?;
+    // Found through a virtual copy, kept with its master.
+    let saved = cat.save_face_scans(&[
+        scan(copy, 1, vec![face(0.1, 0.2), face(0.6, 0.8)]),
+        scan(ids[1], 2, vec![]),
+    ])?;
+    assert_eq!(saved.added.len(), 2);
+    assert!(saved.removed.is_empty());
+    let scans = cat.face_scans(MODEL)?;
+    assert_eq!(
+        scans,
+        [(ids[0], identity(1)), (ids[1], identity(2))]
+            .into_iter()
+            .collect()
+    );
+    let faces = cat.faces(MODEL)?;
+    assert_eq!(faces.len(), 2);
+    assert!(
+        faces
+            .iter()
+            .all(|f| f.photo == ids[0] && f.state == FaceState::Unnamed)
+    );
+    // Everything round-trips: the box, landmarks and vector as the scan gave them.
+    let first = &faces[0];
+    let found = face(0.1, 0.2);
+    assert_eq!(
+        (first.bbox, first.landmarks, &first.embedding, first.pixels),
+        (found.bbox, found.landmarks, &found.embedding, found.pixels)
+    );
+    // The copy's faces are its master's; other models' faces are apart.
+    assert_eq!(cat.faces_in(copy)?, faces);
+    assert!(cat.faces("another-model")?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_scan_of_a_photo_gone_or_a_file_already_scanned_changes_nothing() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.1, 0.2)])])?;
+    let before = cat.faces(MODEL)?;
+    // The same file again (another window, a queued read): nothing changes.
+    let saved = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.5, 0.5), face(0.7, 0.1)])])?;
+    assert_eq!(saved, SavedScans::default());
+    assert_eq!(cat.faces(MODEL)?, before);
+    // A photo removed meanwhile keeps nothing, and its faces went with it, also when
+    // a release without people removes it.
+    cat.db_mut_for_tests()
+        .execute("DELETE FROM photos WHERE id=?", [ids[0].0])?;
+    assert_eq!(count(&cat, "SELECT count(*) FROM faces")?, 0);
+    assert_eq!(count(&cat, "SELECT count(*) FROM face_scans")?, 0);
+    let saved = cat.save_face_scans(&[scan(ids[0], 2, vec![face(0.1, 0.2)])])?;
+    assert_eq!(saved, SavedScans::default());
+    assert_eq!(count(&cat, "SELECT count(*) FROM faces")?, 0);
+    Ok(())
+}
+
+#[test]
+fn a_changed_file_is_scanned_again_and_named_faces_keep_their_names() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.1, 0.2), face(0.6, 0.8)])])?;
+    let (ann_face, other) = (saved.added[0], saved.added[1]);
+    let ann = cat.person_named("Ann")?;
+    let bob = cat.person_named("Bob")?;
+    cat.confirm_faces(&[ann_face], ann)?;
+    cat.reject_faces(&[other], bob)?;
+    cat.set_person_cover(ann, Some(ann_face))?;
+    // Edited elsewhere: the file changed, its faces found a little moved, and a third.
+    let again = cat.save_face_scans(&[scan(
+        ids[0],
+        2,
+        vec![face(0.12, 0.2), face(0.62, 0.8), face(0.35, 0.4)],
+    )])?;
+    assert_eq!(again.removed, vec![ann_face, other]);
+    let faces = cat.faces(MODEL)?;
+    assert_eq!(faces.len(), 3);
+    let at = |x: f32| faces.iter().find(|f| f.bbox[0] == x).context("face");
+    assert_eq!(
+        (at(0.12)?.person, at(0.12)?.state),
+        (Some(ann), FaceState::Confirmed)
+    );
+    assert_eq!(at(0.35)?.state, FaceState::Unnamed);
+    assert_eq!(cat.face_rejections()?, vec![(at(0.62)?.id, bob)]);
+    let people = cat.people()?;
+    assert_eq!(people[0].cover, Some(at(0.12)?.id));
+    // New faces never take an old one's id.
+    assert!(faces.iter().all(|f| f.id > other));
+    // Ann's keyword stays on the photo, as her face is still hers.
+    assert_eq!(keywords_of(&cat, ids[0])?, ["Ann < People"]);
+    Ok(())
+}
+
+#[test]
+fn naming_faces_gives_their_photos_the_persons_keyword_under_people() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[
+        scan(ids[0], 1, vec![face(0.1, 0.2), face(0.6, 0.8)]),
+        scan(ids[1], 1, vec![face(0.1, 0.2)]),
+    ])?;
+    let [a1, a2, b1] = saved.added[..] else {
+        panic!("three faces")
+    };
+    let ann = cat.person_named("Ann")?;
+    // The same name, in any case, is the same person.
+    assert_eq!(cat.person_named(" ann ")?, ann);
+    cat.confirm_faces(&[a1, a2, b1], ann)?;
+    assert_eq!(keywords_of(&cat, ids[0])?, ["Ann < People"]);
+    assert_eq!(keywords_of(&cat, ids[1])?, ["Ann < People"]);
+    let people = cat.people()?;
+    assert_eq!(people.len(), 1);
+    assert_eq!(
+        (people[0].name.as_str(), people[0].faces, people[0].photos),
+        ("Ann", 3, 2)
+    );
+    // One of the photo's two faces unnamed: it keeps the keyword; both, it loses it.
+    cat.unname_faces(&[a2])?;
+    assert_eq!(keywords_of(&cat, ids[0])?, ["Ann < People"]);
+    cat.reject_faces(&[a1], ann)?;
+    assert!(keywords_of(&cat, ids[0])?.is_empty());
+    assert_eq!(cat.face_rejections()?, vec![(a1, ann)]);
+    // Named again, it is no longer rejected.
+    cat.confirm_faces(&[a1], ann)?;
+    assert!(cat.face_rejections()?.is_empty());
+    // A face confirmed as someone else changes keyword.
+    let bob = cat.person_named("Bob")?;
+    cat.confirm_faces(&[a1], bob)?;
+    assert_eq!(keywords_of(&cat, ids[0])?, ["Bob < People"]);
+    // A name that is a keyword already is that keyword.
+    cat.add_keywords(&[ids[3]], &[vec!["Family".into(), "Carla".into()]])?;
+    let carla = cat.person_named("Carla")?;
+    cat.confirm_faces(&[a2], carla)?;
+    assert!(keywords_of(&cat, ids[0])?.contains(&"Carla < Family".to_string()));
+    Ok(())
+}
+
+#[test]
+fn grouping_never_overrides_a_name_or_a_rejection() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[scan(
+        ids[0],
+        1,
+        vec![
+            face(0.0, 0.1),
+            face(0.25, 0.2),
+            face(0.5, 0.3),
+            face(0.75, 0.4),
+        ],
+    )])?;
+    let [f1, f2, f3, f4] = saved.added[..] else {
+        panic!("four faces")
+    };
+    let ann = cat.person_named("Ann")?;
+    let bob = cat.person_named("Bob")?;
+    // Worked out from the faces before these changes landed.
+    let groups = BTreeMap::from([(f1, 7), (f2, 7), (f3, 7), (f4, 8)]);
+    let suggestions = BTreeMap::from([(f1, ann), (f2, ann), (f3, bob)]);
+    cat.confirm_faces(&[f1], bob)?;
+    cat.reject_faces(&[f2], ann)?;
+    cat.save_face_grouping(MODEL, &groups, &suggestions)?;
+    let state = |cat: &Catalog, id: FaceId| -> Result<(Option<PersonId>, FaceState, Option<i64>)> {
+        let f = cat
+            .faces(MODEL)?
+            .into_iter()
+            .find(|f| f.id == id)
+            .context("face")?;
+        Ok((f.person, f.state, f.cluster))
+    };
+    assert_eq!(state(&cat, f1)?, (Some(bob), FaceState::Confirmed, None));
+    // Rejected for Ann: neither suggested nor grouped, as the write was refused whole.
+    assert_eq!(state(&cat, f2)?, (None, FaceState::Unnamed, None));
+    assert_eq!(state(&cat, f3)?, (Some(bob), FaceState::Suggested, Some(7)));
+    assert_eq!(state(&cat, f4)?, (None, FaceState::Unnamed, Some(8)));
+    // A suggestion keeps no keyword; the next grouping clears what it no longer says.
+    assert_eq!(keywords_of(&cat, ids[0])?, ["Bob < People"]);
+    cat.save_face_grouping(MODEL, &BTreeMap::new(), &BTreeMap::new())?;
+    assert_eq!(state(&cat, f3)?, (None, FaceState::Unnamed, None));
+    assert_eq!(state(&cat, f1)?, (Some(bob), FaceState::Confirmed, None));
+    Ok(())
+}
+
+#[test]
+fn people_merge_rename_through_their_keyword_and_go() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[
+        scan(ids[0], 1, vec![face(0.1, 0.2)]),
+        scan(ids[1], 1, vec![face(0.1, 0.2), face(0.5, 0.5)]),
+    ])?;
+    let ann = cat.person_named("Ann")?;
+    let annie = cat.person_named("Annie")?;
+    cat.confirm_faces(&[saved.added[0]], ann)?;
+    cat.confirm_faces(&[saved.added[1]], annie)?;
+    cat.reject_faces(&[saved.added[2]], annie)?;
+    // Renaming is the keyword's: the Keyword List and the person agree.
+    let keyword = cat
+        .people()?
+        .iter()
+        .find(|p| p.id == ann)
+        .context("Ann")?
+        .keyword;
+    cat.rename_keyword(keyword, "Anna")?;
+    assert!(cat.people()?.iter().any(|p| p.name == "Anna"));
+    // Annie is Anna: her faces, photos and rejections become Anna's.
+    cat.merge_people(annie, ann)?;
+    let people = cat.people()?;
+    assert_eq!(people.len(), 1);
+    assert_eq!((people[0].faces, people[0].photos), (2, 2));
+    assert_eq!(keywords_of(&cat, ids[1])?, ["Anna < People"]);
+    assert_eq!(cat.face_rejections()?, vec![(saved.added[2], ann)]);
+    assert!(cat.merge_people(ann, ann).is_err());
+    assert!(cat.confirm_faces(&[saved.added[2]], annie).is_err());
+    // A person whose keyword is deleted is gone with it, and back with an Undo.
+    let change = cat.delete_keywords(&[keyword])?;
+    assert!(cat.people()?.is_empty());
+    cat.restore_keywords(&change.before)?;
+    assert_eq!(cat.people()?.len(), 1);
+    // Deleted, their faces are nobody's; the keyword stays.
+    cat.delete_person(ann)?;
+    assert!(cat.people()?.is_empty());
+    assert!(cat.faces(MODEL)?.iter().all(|f| f.person.is_none()));
+    assert!(cat.face_rejections()?.is_empty());
+    assert_eq!(keywords_of(&cat, ids[1])?, ["Anna < People"]);
+    // A person made since never takes a deleted one's id.
+    assert!(cat.person_named("Dora")?.0 > annie.0);
+    Ok(())
+}
+
+#[test]
+fn deleting_face_data_leaves_the_keywords() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.1, 0.2), face(0.5, 0.5)])])?;
+    let ann = cat.person_named("Ann")?;
+    cat.confirm_faces(&[saved.added[0]], ann)?;
+    cat.reject_faces(&[saved.added[1]], ann)?;
+    cat.delete_face_data()?;
+    for table in ["faces", "face_scans", "face_rejections", "people"] {
+        assert_eq!(
+            count(&cat, &format!("SELECT count(*) FROM {table}"))?,
+            0,
+            "{table}"
+        );
+    }
+    assert_eq!(keywords_of(&cat, ids[0])?, ["Ann < People"]);
+    assert!(cat.face_scans(MODEL)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn set_copy_as_master_takes_the_faces_over() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let copy = cat.create_virtual_copy(ids[0])?;
+    cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.1, 0.2)])])?;
+    cat.set_copy_as_master(copy)?;
+    assert_eq!(cat.faces(MODEL)?[0].photo, copy);
+    assert_eq!(cat.face_scans(MODEL)?.keys().collect::<Vec<_>>(), [&copy]);
+    Ok(())
+}
+
+#[test]
+fn export_as_catalog_keeps_the_faces_and_people_of_the_photos_it_exports() -> Result<()> {
+    let (dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[
+        scan(ids[0], 1, vec![face(0.1, 0.2)]),
+        scan(ids[1], 1, vec![face(0.1, 0.2)]),
+    ])?;
+    let ann = cat.person_named("Ann")?;
+    let bob = cat.person_named("Bob")?;
+    cat.confirm_faces(&[saved.added[0]], ann)?;
+    cat.confirm_faces(&[saved.added[1]], bob)?;
+    let destination = dir.path().join("Export.rawmakase");
+    cat.export_catalog(&ExportScope::Photos(vec![ids[0]]), &destination)?;
+    let exported = Catalog::open(destination.as_path())?;
+    let faces = exported.faces(MODEL)?;
+    assert_eq!(faces.len(), 1);
+    assert_eq!(faces[0].photo, ids[0]);
+    let people = exported.people()?;
+    assert_eq!(
+        people.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        ["Ann"]
+    );
+    assert_eq!(exported.face_scans(MODEL)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn import_from_another_catalog_brings_faces_and_finds_people_by_keyword() -> Result<()> {
+    let main_dir = tempfile::tempdir()?;
+    let (trip_dir, mut trip, trip_ids) = catalog()?;
+    // The main catalog has Ann already, with a face of her own.
+    let folder = main_dir.path().join("home");
+    std::fs::create_dir(&folder)?;
+    std::fs::write(folder.join("h.arw"), b"home")?;
+    let mut main = Catalog::create(&main_dir.path().join("Main.rawmakase"))?;
+    main.add_folder(&folder)?;
+    let home = main.photos()?[0].id;
+    let mine = main.save_face_scans(&[scan(home, 1, vec![face(0.1, 0.2), face(0.4, 0.4)])])?;
+    let ann_here = main.person_named("Ann")?;
+    main.confirm_faces(&[mine.added[0]], ann_here)?;
+    let gone = main.person_named("Gone")?;
+    main.delete_person(gone)?;
+
+    let saved = trip.save_face_scans(&[scan(
+        trip_ids[0],
+        5,
+        vec![face(0.1, 0.2), face(0.5, 0.5), face(0.8, 0.9)],
+    )])?;
+    let ann = trip.person_named("Ann")?;
+    let eve = trip.person_named("Eve")?;
+    trip.confirm_faces(&[saved.added[0]], ann)?;
+    trip.confirm_faces(&[saved.added[1]], eve)?;
+    trip.reject_faces(&[saved.added[2]], ann)?;
+    drop(trip);
+
+    let report = main
+        .import_catalog(&trip_dir.path().join("Photos.rawmakase"), || true)?
+        .context("began")?;
+    assert_eq!(report.added, 4);
+    let people = main.people()?;
+    let names: Vec<&str> = people.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Ann", "Eve"]);
+    // Ann is the main catalog's Ann, with her face from the trip.
+    let ann_main = people.iter().find(|p| p.name == "Ann").context("Ann")?;
+    assert_eq!(
+        (ann_main.id, ann_main.faces, ann_main.photos),
+        (ann_here, 2, 2)
+    );
+    // Every face came, above every face id given here, and the trip's scan with it.
+    let faces = main.faces(MODEL)?;
+    assert_eq!(faces.len(), 5);
+    let added: Vec<&StoredFace> = faces.iter().filter(|f| f.photo != home).collect();
+    assert!(added.iter().all(|f| f.id > mine.added[1]));
+    assert_eq!(main.face_scans(MODEL)?.len(), 2);
+    let rejected = added.iter().find(|f| f.bbox[0] == 0.8).context("face")?;
+    assert_eq!(main.face_rejections()?, vec![(rejected.id, ann_here)]);
+    // New people never take an id given before, a deleted one's included.
+    let eve_main = people.iter().find(|p| p.name == "Eve").context("Eve")?;
+    assert!(eve_main.id.0 > 2, "{:?}", eve_main.id);
+    Ok(())
+}
