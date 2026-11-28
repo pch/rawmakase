@@ -79,7 +79,8 @@ impl Frame {
     /// Whether the GPU rendered it, wholly or in part. A recipe the GPU port
     /// doesn't cover renders on the CPU, and so does a renderer once the GPU
     /// reported an error to it; a frame too large for the device's textures is
-    /// developed there and finished on the CPU. A device
+    /// finished on the CPU, and developed on the GPU only when its samples fit
+    /// the device's buffers. A device
     /// lost or destroyed is not recovered: renders on it fail, and today may
     /// panic in wgpu, so an app that loses its device makes a new context.
     pub fn on_gpu(&self) -> bool {
