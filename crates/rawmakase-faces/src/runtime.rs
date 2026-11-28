@@ -40,6 +40,12 @@ pub struct FaceFinder {
     detector: OrtSession,
     embedder: OrtSession,
     provider: Provider,
+    /// The graphs' input and output names, as their files have them.
+    detector_input: String,
+    embedder_input: String,
+    embedder_output: String,
+    /// The embedder's vector length, when its file says it.
+    dims: Option<usize>,
 }
 
 impl FaceFinder {
@@ -48,21 +54,79 @@ impl FaceFinder {
     /// `options` asks for another provider: on Apple Silicon, CoreML takes both graphs
     /// as they are, their input shapes being fixed.
     pub fn load_with(dir: &Path, options: &LoadOptions) -> Result<Self, InferenceError> {
-        let provider = options.provider.unwrap_or_default();
-        if !matches!(provider, Provider::Cpu | Provider::CoreML) {
-            return Err(InferenceError::Failed(format!(
-                "finding faces does not run on {}",
-                provider.name()
-            )));
-        }
-        let environment = load_runtime_with(options)?;
+        supported(options)?;
         check_files(dir, &face_files())?;
+        let finder = Self::open(
+            &dir.join(FACES.detector.file.name),
+            &dir.join(FACES.embedder.file.name),
+            options,
+        )?;
+        let names = (
+            finder.detector_input.as_str(),
+            finder.embedder_input.as_str(),
+            finder.embedder_output.as_str(),
+        );
+        if names
+            != (
+                FACES.detector.input,
+                FACES.embedder.input,
+                FACES.embedder.output,
+            )
+            || finder.dims.is_some_and(|d| d != FACES.embedder.dims)
+        {
+            return Err(InferenceError::ModelInvalid(
+                "the pack's models are not the ones its manifest pins".into(),
+            ));
+        }
+        Ok(Self {
+            dims: Some(FACES.embedder.dims),
+            ..finder
+        })
+    }
+
+    /// [`FaceFinder::load_with`] for the user's own files, which keep the contract
+    /// [`crate::custom`] describes: refused when either file changed since it was
+    /// chosen, or its graph's inputs and outputs aren't the contract's.
+    pub fn load_files(
+        models: &crate::custom::CustomModels,
+        options: &LoadOptions,
+    ) -> Result<Self, InferenceError> {
+        supported(options)?;
+        for file in [&models.detector, &models.embedder] {
+            match file.unchanged() {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Err(InferenceError::ModelInvalid(format!(
+                        "{} changed since it was chosen; choose it again",
+                        file.path.display()
+                    )));
+                }
+                Err(e) => {
+                    return Err(InferenceError::ModelInvalid(format!(
+                        "cannot read {}: {e}",
+                        file.path.display()
+                    )));
+                }
+            }
+        }
+        Self::open(&models.detector.path, &models.embedder.path, options)
+    }
+
+    /// Both models' sessions, from the files at `detector` and `embedder`, with their
+    /// graphs checked against the contract.
+    fn open(
+        detector: &Path,
+        embedder: &Path,
+        options: &LoadOptions,
+    ) -> Result<Self, InferenceError> {
+        let provider = supported(options)?;
+        let environment = load_runtime_with(options)?;
         let threads = options.threads.unwrap_or_else(default_threads).max(1);
-        let open = |name: &str| {
+        let open = |path: &Path| {
             catch_unwind(AssertUnwindSafe(|| {
                 build_session(
                     &environment,
-                    &dir.join(name),
+                    path,
                     threads,
                     GraphOptimizationLevel::All,
                     provider,
@@ -72,10 +136,45 @@ impl FaceFinder {
                 InferenceError::Failed("ONNX Runtime panicked while loading the model".into())
             })?
         };
+        let detector = open(detector)?;
+        let embedder = open(embedder)?;
+        let side = FACES.detector.side as i64;
+        let detector_input = sole_input(&detector, "detector", [1, 3, side, side])?;
+        for kind in ["cls", "obj", "bbox", "kps"] {
+            for stride in FACES.detector.strides {
+                let name = format!("{kind}_{stride}");
+                if !detector.outputs().iter().any(|o| o.name() == name) {
+                    return Err(InferenceError::ModelInvalid(format!(
+                        "the detector has no output `{name}`"
+                    )));
+                }
+            }
+        }
+        let side = FACES.embedder.side as i64;
+        let embedder_input = sole_input(&embedder, "embedder", [1, 3, side, side])?;
+        let [output] = embedder.outputs() else {
+            return Err(InferenceError::ModelInvalid(
+                "the embedder doesn't have one output".into(),
+            ));
+        };
+        let dims = match output.dtype().tensor_shape().map(|s| &**s) {
+            Some([1 | -1, n]) if *n > 0 => Some(*n as usize),
+            Some([1 | -1, -1]) => None,
+            shape => {
+                return Err(InferenceError::ModelInvalid(format!(
+                    "the embedder's output is {shape:?}, not [1, n]"
+                )));
+            }
+        };
+        let embedder_output = output.name().to_string();
         Ok(Self {
-            detector: open(FACES.detector.file.name)?,
-            embedder: open(FACES.embedder.file.name)?,
+            detector,
+            embedder,
             provider,
+            detector_input,
+            embedder_input,
+            embedder_output,
+            dims,
         })
     }
 
@@ -147,12 +246,13 @@ impl FaceFinder {
         let spec = &FACES.detector;
         let (input, scale) = detect::input(image, spec, fit);
         let side = spec.side;
+        let input_name = self.detector_input.as_str();
         let detector = &mut self.detector;
         let outputs = unwatched(cancel, || {
             let tensor = TensorRef::from_array_view(([1usize, 3, side, side], &input[..]))
                 .map_err(failed)?;
             let outputs = detector
-                .run(ort::inputs![spec.input => tensor])
+                .run(ort::inputs![input_name => tensor])
                 .map_err(failed)?;
             let mut read = Vec::new();
             for kind in ["cls", "obj", "bbox", "kps"] {
@@ -190,25 +290,31 @@ impl FaceFinder {
         let Some(input) = embed::input(image, face, spec) else {
             return Ok(None);
         };
+        let (input_name, output_name, dims) = (
+            self.embedder_input.as_str(),
+            self.embedder_output.as_str(),
+            self.dims,
+        );
         let embedder = &mut self.embedder;
         let vector = unwatched(cancel, || {
             let side = spec.side;
             let tensor = TensorRef::from_array_view(([1usize, 3, side, side], &input[..]))
                 .map_err(failed)?;
             let outputs = embedder
-                .run(ort::inputs![spec.input => tensor])
+                .run(ort::inputs![input_name => tensor])
                 .map_err(failed)?;
-            let output = outputs.get(spec.output).ok_or_else(|| {
-                InferenceError::ModelInvalid(format!(
-                    "the embedder has no output `{}`",
-                    spec.output
-                ))
+            let output = outputs.get(output_name).ok_or_else(|| {
+                InferenceError::ModelInvalid(format!("the embedder has no output `{output_name}`"))
             })?;
             let (shape, data) = output.try_extract_tensor::<f32>().map_err(failed)?;
-            if **shape != [1, spec.dims as i64] {
+            let fits = match **shape {
+                [1, n] => n > 0 && dims.is_none_or(|d| d as i64 == n),
+                _ => false,
+            };
+            if !fits {
                 return Err(InferenceError::OutputInvalid(format!(
                     "the embedder answered with shape {shape:?}, expected [1, {}]",
-                    spec.dims
+                    dims.map_or("n".to_string(), |d| d.to_string())
                 )));
             }
             Ok(data.to_vec())
@@ -217,6 +323,47 @@ impl FaceFinder {
             InferenceError::OutputInvalid("the embedder's vector is not finite".into())
         })
     }
+}
+
+/// The provider `options` asks for, unless finding faces doesn't run on it.
+fn supported(options: &LoadOptions) -> Result<Provider, InferenceError> {
+    let provider = options.provider.unwrap_or_default();
+    if !matches!(provider, Provider::Cpu | Provider::CoreML) {
+        return Err(InferenceError::Failed(format!(
+            "finding faces does not run on {}",
+            provider.name()
+        )));
+    }
+    Ok(provider)
+}
+
+/// The name of `session`'s one input, `model` naming it in errors: refused unless the
+/// graph has one input, of 32-bit floats, whose shape is `shape` where the file says.
+fn sole_input(
+    session: &OrtSession,
+    model: &str,
+    shape: [i64; 4],
+) -> Result<String, InferenceError> {
+    let [input] = session.inputs() else {
+        return Err(InferenceError::ModelInvalid(format!(
+            "the {model} doesn't have one input"
+        )));
+    };
+    let fits = match input.dtype() {
+        ort::value::ValueType::Tensor { ty, shape: has, .. } => {
+            *ty == ort::value::TensorElementType::Float32
+                && has.len() == 4
+                && has.iter().zip(shape).all(|(h, s)| *h == s || *h < 0)
+        }
+        _ => false,
+    };
+    if !fits {
+        return Err(InferenceError::ModelInvalid(format!(
+            "the {model}'s input is {:?}, not 32-bit floats of {shape:?}",
+            input.dtype()
+        )));
+    }
+    Ok(input.name().to_string())
 }
 
 /// Runs `work`, a single run of a model, unless `cancel` is raised, with a panic in the

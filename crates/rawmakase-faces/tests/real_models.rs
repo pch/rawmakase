@@ -5,7 +5,9 @@
 //! `RAWMAKASE_FACE_PROVIDER=CoreML` runs them on CoreML, `RAWMAKASE_FACE_THREADS` sets
 //! the CPU's threads.
 use rawmakase_cancel::Cancel;
-use rawmakase_faces::{FACES, Face, FaceFinder, RgbImage, embed::cosine_distance};
+use rawmakase_faces::{
+    CustomFile, CustomModels, FACES, Face, FaceFinder, RgbImage, embed::cosine_distance,
+};
 use rawmakase_inference::{LoadOptions, Provider};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -203,4 +205,69 @@ fn a_face_filling_the_photo_is_found() {
             path.display()
         );
     }
+}
+
+/// The pack's files at the paths the user chose.
+fn chosen(detector: &str, embedder: &str) -> CustomModels {
+    let dir = PathBuf::from(std::env::var("RAWMAKASE_FACE_MODELS").expect("RAWMAKASE_FACE_MODELS"));
+    CustomModels {
+        detector: CustomFile::read(&dir.join(detector)).unwrap(),
+        embedder: CustomFile::read(&dir.join(embedder)).unwrap(),
+    }
+}
+
+#[test]
+#[ignore = "needs the face models, an ONNX Runtime and photos with faces"]
+fn model_files_of_the_contract_chosen_by_hand_find_what_the_pack_finds() {
+    let models = chosen(FACES.detector.file.name, FACES.embedder.file.name);
+    let mut custom = FaceFinder::load_files(&models, &LoadOptions::default()).unwrap();
+    let mut pack = finder();
+    for (path, image) in photos() {
+        let (a, b) = (find(&mut pack, &image), find(&mut custom, &image));
+        assert!(!a.is_empty(), "{}", path.display());
+        assert_eq!(a, b, "{}", path.display());
+    }
+    assert_ne!(models.key(), FACES.key());
+}
+
+#[test]
+#[ignore = "needs the face models and an ONNX Runtime"]
+fn model_files_that_break_the_contract_are_refused() {
+    let refused =
+        |models: &CustomModels| match FaceFinder::load_files(models, &LoadOptions::default()) {
+            Ok(_) => panic!("loaded"),
+            Err(e) => e.to_string(),
+        };
+    // Each in the other's place: neither input is the other's shape.
+    let swapped = chosen(FACES.embedder.file.name, FACES.detector.file.name);
+    let why = refused(&swapped);
+    assert!(why.contains("detector's input"), "{why}");
+    // The detector twice: the embedder has twelve outputs, not one.
+    let twice = chosen(FACES.detector.file.name, FACES.detector.file.name);
+    let why = refused(&twice);
+    assert!(why.contains("embedder"), "{why}");
+}
+
+#[test]
+fn model_files_changed_since_they_were_chosen_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (detector, embedder) = (dir.path().join("d.onnx"), dir.path().join("e.onnx"));
+    std::fs::write(&detector, b"one").unwrap();
+    std::fs::write(&embedder, b"two").unwrap();
+    let models = CustomModels {
+        detector: CustomFile::read(&detector).unwrap(),
+        embedder: CustomFile::read(&embedder).unwrap(),
+    };
+    std::fs::write(&embedder, b"three").unwrap();
+    let why = match FaceFinder::load_files(&models, &LoadOptions::default()) {
+        Ok(_) => panic!("loaded"),
+        Err(e) => e.to_string(),
+    };
+    assert!(why.contains("changed since it was chosen"), "{why}");
+    std::fs::remove_file(&detector).unwrap();
+    let why = match FaceFinder::load_files(&models, &LoadOptions::default()) {
+        Ok(_) => panic!("loaded"),
+        Err(e) => e.to_string(),
+    };
+    assert!(why.contains("cannot read"), "{why}");
 }

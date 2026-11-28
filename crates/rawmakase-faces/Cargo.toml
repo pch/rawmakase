@@ -16,6 +16,8 @@ rawmakase-model-install = { path = "../rawmakase-model-install", version = "0.1.
 # The same release as rawmakase-inference's, which opens the runtime library:
 # `load-dynamic` links none.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"] }
+# The user's own model files are told apart by their digests.
+sha2.workspace = true
 
 [dev-dependencies]
 # The real-model test reads a JPEG or PNG the developer names.

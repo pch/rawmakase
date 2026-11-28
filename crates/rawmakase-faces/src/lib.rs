@@ -2,7 +2,7 @@
 //! models, and grouped by person.
 //!
 //! This crate owns the face models' pinned contracts ([`manifest`]) and their pack
-//! ([`model_install`]); the pure steps of the pipeline, from an 8-bit RGB [`RgbImage`]
+//! ([`model_install`]), and the contract the user's own model files keep ([`custom`]); the pure steps of the pipeline, from an 8-bit RGB [`RgbImage`]
 //! to the detector's input and its answer read back as faces ([`detect`]), each face
 //! aligned to the embedder's template ([`align`]) and its vector made a unit one
 //! ([`embed`]); the two models' sessions ([`runtime`]); and grouping faces by person
@@ -17,6 +17,7 @@
 #![forbid(unsafe_code)]
 
 pub mod align;
+pub mod custom;
 pub mod detect;
 pub mod embed;
 pub mod grouping;
@@ -27,6 +28,7 @@ pub mod model_install;
 mod orient;
 pub mod runtime;
 
+pub use custom::{CustomFile, CustomModels};
 pub use image::RgbImage;
 pub use manifest::{DetectorSpec, EmbedderSpec, FACES, FaceModels, GroupingParams};
 pub use runtime::{Face, FaceFinder};

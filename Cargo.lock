@@ -4238,6 +4238,7 @@ dependencies = [
  "rawmakase-cancel",
  "rawmakase-inference",
  "rawmakase-model-install",
+ "sha2",
  "tempfile",
 ]
 
