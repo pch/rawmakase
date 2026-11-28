@@ -35,9 +35,6 @@ export = ["dep:rawmakase-export"]
 gpu-metal = ["dep:wgpu", "rawmakase-engine/metal"]
 gpu-vulkan = ["dep:wgpu", "rawmakase-engine/vulkan"]
 gpu-dx12 = ["dep:wgpu", "rawmakase-engine/dx12"]
-# The crates' handles on what a context holds, for RAWmakase's own app
-# (`workspace`, no part of the library's surface).
-workspace = []
 
 [lints]
 workspace = true

@@ -728,7 +728,7 @@ impl Editor {
         self.importing = Some(progress.clone());
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
         let first = picks[0].clone();
-        let presets = self.preset_library().clone();
+        let presets = self.libraries.presets.clone();
         crate::app::task::spawn(
             tx,
             ctx,
@@ -787,10 +787,10 @@ impl Editor {
     }
     /// Lists the open photo's profiles again once an import has added some.
     pub(in crate::app) fn list_profiles_after_import(&mut self) {
-        self.profile_library = self.camera_profiles().fingerprint();
+        self.profile_library = self.libraries.profiles.fingerprint();
         let before = self.document.edit.recipe().clone();
         if let Some(m) = &self.document.metadata {
-            let listed = self.camera_profiles().listed(m);
+            let listed = self.libraries.profiles.listed(m);
             self.document.profiles = crate::app::develop::camera_look::keep_fitted_default(
                 &self.document.profiles,
                 m,

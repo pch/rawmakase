@@ -798,7 +798,7 @@ fn editor_with_a_neighbour_waiting(
         e.tx.clone(),
         ctx.clone(),
         cache.clone(),
-        crate::environment::Libraries {
+        crate::libraries::Libraries {
             profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
             ..Default::default()
         },

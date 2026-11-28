@@ -229,7 +229,7 @@ fn replace(overwrite: bool) -> crate::export::Replace {
 /// as its AI Denoise source is made, so its worker and model are gone before the render.
 pub fn render(
     o: &Render,
-    libraries: &crate::environment::Libraries,
+    libraries: &crate::libraries::Libraries,
     raw_defaults: &dyn Fn() -> DevelopDefaults,
     ai_denoise: &dyn Fn() -> CommandLine,
     cancel: Cancel<'_>,
@@ -487,7 +487,7 @@ pub fn render(
 /// photo is developed, and serves every job, so its model loads once.
 pub fn render_batch(
     o: &RenderBatch,
-    libraries: &crate::environment::Libraries,
+    libraries: &crate::libraries::Libraries,
     ai_denoise: &dyn Fn() -> CommandLine,
     cancel: Cancel<'_>,
     console: &mut Console<'_>,

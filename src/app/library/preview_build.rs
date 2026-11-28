@@ -106,7 +106,7 @@ pub(in crate::app) struct Item {
     /// Where a full-size decode is looked up first.
     pub decode_cache: crate::decode_cache::DecodeCache,
     /// What the photo is opened with and its edit resolved among.
-    pub libraries: crate::environment::Libraries,
+    pub libraries: crate::libraries::Libraries,
     pub identity: String,
     pub kind: PreviewKind,
     /// The long edge asked for; 0 for full size.
@@ -905,7 +905,7 @@ impl Editor {
             .map_err(|e| format!("The catalog could not be read: {e:#}"))?;
         let edge = self.preview_builds.edge(kind);
         let mut items = Vec::with_capacity(chosen.len());
-        let libraries = crate::environment::libraries(&self.core);
+        let libraries = self.libraries.clone();
         for ((photo, name, path), record) in chosen.into_iter().zip(records) {
             let edited = has_edit(&record.edit);
             // A JPEG, PNG, TIFF, WebP, AVIF, HEIF or JPEG XL without an edit is its own
@@ -929,7 +929,7 @@ impl Editor {
                 path,
                 defaults: self.raw_defaults.clone(),
                 demosaic: self.session.demosaic,
-                decode_cache: self.decode_cache().clone(),
+                decode_cache: self.libraries.decoded.clone(),
                 libraries: libraries.clone(),
                 kind,
                 edge,

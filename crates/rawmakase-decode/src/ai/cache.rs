@@ -84,6 +84,8 @@ struct Shared {
     /// The build whose entries the cache reads and writes.
     build: String,
     limit: AtomicU64,
+    /// False for [`AiCache::none`], which keeps nothing.
+    kept: bool,
 }
 impl Default for AiCache {
     /// The desktop's: the platform's cache folder, keyed by this executable.
@@ -112,6 +114,20 @@ impl AiCache {
             }),
             build: build.into(),
             limit: AtomicU64::new(limit),
+            kept: true,
+        }))
+    }
+    /// No cache, as [`crate::decode_cache::DecodeCache::none`].
+    pub fn none() -> Self {
+        Self(Arc::new(Shared {
+            default: PathBuf::new(),
+            dir: RwLock::new(Dir {
+                path: PathBuf::new(),
+                chosen: None,
+            }),
+            build: String::new(),
+            limit: AtomicU64::new(0),
+            kept: false,
         }))
     }
     /// The build whose results this cache reads and writes.
@@ -128,12 +144,18 @@ impl AiCache {
     /// Keeps entries in this cache's subfolder of `folder` (the decode cache's chosen
     /// folder), or in the default directory for `None`.
     pub fn set_folder(&self, folder: Option<&Path>) {
+        if !self.0.kept {
+            return;
+        }
         *self.0.dir.write().unwrap_or_else(|e| e.into_inner()) =
             Dir::of_in(AI, folder, &self.0.default);
     }
     /// [`set_folder`](Self::set_folder), then removes the previous directory's entries,
     /// as [`crate::decode_cache::DecodeCache::relocate`] does.
     pub fn relocate(&self, folder: Option<&Path>) -> std::io::Result<usize> {
+        if !self.0.kept {
+            return Ok(0);
+        }
         let next = Dir::of_in(AI, folder, &self.0.default);
         next.create()?;
         tempfile::tempfile_in(&next.path)?;
@@ -146,6 +168,9 @@ impl AiCache {
     }
     /// Removes every entry, and nothing else. Returns how many.
     pub fn purge(&self) -> usize {
+        if !self.0.kept {
+            return 0;
+        }
         purge(&self.dir(), AI.extension)
     }
     pub fn limit(&self) -> u64 {
@@ -158,11 +183,14 @@ impl AiCache {
         entry_in(&self.dir(), key, AI.extension)
     }
     pub fn contains(&self, key: &str) -> bool {
-        self.file(key).is_file()
+        self.0.kept && self.file(key).is_file()
     }
     /// The entry for `key`; `None` on a miss or an unusable entry (truncated, another
     /// key, a value that is not finite).
     pub fn load(&self, key: &str) -> Option<AiEntry> {
+        if !self.0.kept {
+            return None;
+        }
         let path = self.file(key);
         let entry = read(&path, key).ok()?;
         let _ = fs::File::options()
@@ -174,6 +202,9 @@ impl AiCache {
     /// Stores `entry` under `key` at half precision, then trims to the cap. A value that
     /// is not finite at half precision fails the store (and the job that made it).
     pub fn store(&self, key: &str, entry: &AiEntry) -> Result<()> {
+        if !self.0.kept {
+            return Ok(());
+        }
         let layout = entry.layout;
         let pixels = layout.output_pixels();
         ensure!(

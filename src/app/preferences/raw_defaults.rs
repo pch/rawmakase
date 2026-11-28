@@ -14,7 +14,7 @@ use crate::xmp::Preset;
 /// The raw defaults chosen in Preferences, as the app opens a photo with no edit,
 /// for the command line.
 pub fn user_raw_defaults() -> DevelopDefaults {
-    let lensfun = crate::environment::lensfun(&crate::environment::context()).clone();
+    let lensfun = crate::environment::libraries().lensfun;
     DevelopDefaults::load(crate::app::preferences::session::load_session().raw_defaults)
         .with_lensfun(lensfun)
 }
@@ -94,7 +94,7 @@ impl Editor {
     /// photos without an edit with them. They apply even when the session
     /// cannot be saved, which is returned.
     pub(in crate::app) fn set_raw_defaults(&mut self, settings: RawDefaults) -> anyhow::Result<()> {
-        let defaults = DevelopDefaults::load(settings).with_lensfun(self.lensfun_db().clone());
+        let defaults = DevelopDefaults::load(settings).with_lensfun(self.libraries.lensfun.clone());
         if defaults == *self.raw_defaults {
             return Ok(());
         }
@@ -720,7 +720,7 @@ mod tests {
             tx,
             egui::Context::default(),
             crate::decode_cache::DecodeCache::default(),
-            crate::environment::Libraries {
+            crate::libraries::Libraries {
                 profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
                 ..Default::default()
             },

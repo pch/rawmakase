@@ -244,7 +244,7 @@ impl Editor {
     /// catalogue covers. Only then does the Profile menu offer them.
     pub(in crate::app) fn has_catalogue_profiles(&mut self) -> bool {
         let library = self.profile_library.clone();
-        let installed = self.camera_profiles().clone();
+        let installed = self.libraries.profiles.clone();
         match &self.document.metadata {
             Some(m) => !self
                 .profile_download
@@ -264,7 +264,7 @@ impl Editor {
     pub(in crate::app) fn profile_offer(&mut self) -> Option<Offer> {
         let m = self.document.metadata.clone()?;
         let library = self.profile_library.clone();
-        let installed = self.camera_profiles().clone();
+        let installed = self.libraries.profiles.clone();
         let current = self.document.edit.recipe().profile.clone();
         let camera = camera_key(&m);
         let requested = self.profile_download.requested.contains(&camera);

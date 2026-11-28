@@ -416,7 +416,7 @@ impl Editor {
         // A panic ends the folder change as a failure does, so closing never waits
         // for it.
         let opened = ctx.clone();
-        let libraries = crate::environment::libraries(&self.core);
+        let libraries = self.libraries.clone();
         crate::app::task::spawn(
             self.tx.clone(),
             ctx.clone(),
@@ -553,7 +553,7 @@ fn entry(
 /// it finds here at once.
 pub(in crate::app) fn reopened(
     location: &CatalogLocation,
-    libraries: &crate::environment::Libraries,
+    libraries: &crate::libraries::Libraries,
     chosen: bool,
     change: FolderChange,
     tx: &std::sync::mpsc::Sender<Event>,

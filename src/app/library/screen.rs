@@ -36,7 +36,7 @@ type Key = (PhotoId, PathBuf, u32, u64);
 /// Renders a preview, giving up once the flag is set.
 type Render = fn(
     &Path,
-    &crate::environment::Libraries,
+    &crate::libraries::Libraries,
     u32,
     Option<&EditSource>,
     Cancel<'_>,
@@ -77,7 +77,7 @@ struct Shared {
     ai: Mutex<Option<AiCache>>,
     /// The imported lens profiles photos are opened with: the app's context's,
     /// set before anything is shown; none until then.
-    libraries: Mutex<crate::environment::Libraries>,
+    libraries: Mutex<crate::libraries::Libraries>,
 }
 
 /// What a view can draw for a photo.
@@ -116,7 +116,7 @@ impl ScreenPreviews {
         *self.shared.ai.lock().unwrap() = Some(cache.clone());
     }
     /// Photos are opened with `libraries` from now on.
-    pub(super) fn set_libraries(&self, libraries: &crate::environment::Libraries) {
+    pub(super) fn set_libraries(&self, libraries: &crate::libraries::Libraries) {
         *self.shared.libraries.lock().unwrap() = libraries.clone();
     }
     fn with(ctx: &egui::Context, render: Render) -> Self {
@@ -385,7 +385,7 @@ fn work(
 /// AI Denoise renders from a finished result instead (see `work`).
 fn render(
     path: &Path,
-    libraries: &crate::environment::Libraries,
+    libraries: &crate::libraries::Libraries,
     edge: u32,
     edit: Option<&EditSource>,
     cancel: Cancel<'_>,
@@ -412,7 +412,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let edited = render(
             &path,
-            &crate::environment::Libraries::default(),
+            &crate::libraries::Libraries::default(),
             64,
             Some(&edit),
             Cancel::new(&cancel),
@@ -424,7 +424,7 @@ mod tests {
         );
         let unedited = render(
             &path,
-            &crate::environment::Libraries::default(),
+            &crate::libraries::Libraries::default(),
             64,
             None,
             Cancel::new(&cancel),
@@ -466,7 +466,7 @@ mod tests {
     fn a_failed_or_panicking_render_is_reported_and_the_rest_go_on() {
         fn render(
             path: &Path,
-            _: &crate::environment::Libraries,
+            _: &crate::libraries::Libraries,
             _: u32,
             _: Option<&EditSource>,
             _: Cancel<'_>,
@@ -611,7 +611,7 @@ mod tests {
         static STARTED: AtomicBool = AtomicBool::new(false);
         fn render(
             _: &Path,
-            _: &crate::environment::Libraries,
+            _: &crate::libraries::Libraries,
             _: u32,
             _: Option<&EditSource>,
             cancel: Cancel<'_>,

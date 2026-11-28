@@ -44,11 +44,14 @@ pub(crate) struct Editor {
     tx: Sender<Event>,
     rx: Receiver<Event>,
     loader: worker::Loader,
-    /// The library's context, which the workers take their caches from.
-    core: rawmakase_core::Context,
-    /// The saved watermarks and the fonts they draw with, made from the
-    /// context once, so the fonts are listed once.
+    /// What photos are opened, decoded and resolved with: the libraries and
+    /// caches the environment configured, which the workers are given.
+    pub(in crate::app) libraries: crate::libraries::Libraries,
+    /// The saved watermarks and the fonts they draw with, made once, so the
+    /// fonts are listed once.
     watermarks: crate::watermark::Watermarks,
+    /// The keyword sets the Library offers each catalog it opens.
+    keyword_sets: crate::keyword_sets::KeywordSets,
     /// AI Denoise's queue, worker and cache, shared with exports.
     ai_denoise: crate::ai_denoise::Service,
     /// AI Denoise's model pack: installed, being installed or removed.
@@ -221,34 +224,9 @@ impl Editor {
             SameFolder | Folder => Default::default(),
         }
     }
-    /// The decode cache Develop, neighbour prefetch and Reference View share:
-    /// the context's.
-    pub(in crate::app) fn decode_cache(&self) -> &crate::decode_cache::DecodeCache {
-        crate::environment::decode_cache(&self.core)
-    }
-    /// The imported lens profiles every photo is opened with: the context's.
-    pub(in crate::app) fn lens_profiles(&self) -> &crate::photo::LensProfiles {
-        crate::environment::lens_profiles(&self.core)
-    }
-    /// The libraries a photo is opened and fitted with: the context's.
-    pub(in crate::app) fn libraries(&self) -> crate::environment::Libraries {
-        crate::environment::libraries(&self.core)
-    }
-    /// The saved watermarks, the context's data folder's, and their fonts.
+    /// The saved watermarks, the data folder's, and their fonts.
     pub(in crate::app) fn watermarks(&self) -> crate::watermark::Watermarks {
         self.watermarks.clone()
-    }
-    /// The installed XMP presets and their layout: the context's.
-    pub(in crate::app) fn preset_library(&self) -> &crate::presets::PresetLibrary {
-        crate::environment::presets(&self.core)
-    }
-    /// Lensfun's database as it is installed now: the context's.
-    pub(in crate::app) fn lensfun_db(&self) -> &crate::lens::lensfun::installed::Handle {
-        crate::environment::lensfun(&self.core)
-    }
-    /// The installed camera profiles: the context's.
-    pub(in crate::app) fn camera_profiles(&self) -> &crate::camera_profiles::ProfileLibrary {
-        crate::environment::camera_profiles(&self.core)
     }
 }
 impl Editor {
@@ -414,16 +392,16 @@ impl Editor {
         let first_catalog = session.last_path.is_none() && session_file.is_some();
         let (tx, rx) = mpsc::channel();
         let copy_groups = session.copy_groups();
-        // The library's context, as the environment configures it: the caches
-        // are its, with the limits and folder the session chose.
-        let core = crate::environment::context();
-        let decode_cache = crate::environment::decode_cache(&core).clone();
+        // What photos are opened with, as the environment configures it: the
+        // caches with the limits and folder the session chose.
+        let libraries = crate::environment::libraries();
+        let decode_cache = libraries.decoded.clone();
         decode_cache.set_limit(u64::from(session.decoded_cache_size_gib()) << 30);
         crate::catalog::preview_cache::set_thumbnail_budget(
             u64::from(session.thumbnail_cache_size_mib()) << 20,
         );
         decode_cache.set_folder(session.decoded_cache_folder.as_deref());
-        let ai_cache = crate::environment::ai_denoise_cache(&core).clone();
+        let ai_cache = libraries.ai_denoise.clone();
         ai_cache.set_folder(session.decoded_cache_folder.as_deref());
         let ai_denoise =
             crate::ai_denoise::Service::new(ai_cache, crate::model_install::runtime_dir());
@@ -437,9 +415,8 @@ impl Editor {
                 .send(worker::Event::AiDenoiseStored(path.to_path_buf()));
             stored_ctx.request_repaint();
         }));
-        let libraries = crate::environment::libraries(&core);
         let lensfun = libraries.lensfun.clone();
-        let profile_library = crate::environment::camera_profiles(&core).fingerprint();
+        let profile_library = libraries.profiles.fingerprint();
         let loader = worker::Loader::new(
             tx.clone(),
             ctx.clone(),
@@ -476,7 +453,7 @@ impl Editor {
             activity: Default::default(),
             presets: PresetBrowser {
                 favorites: crate::presets::load_favorites(),
-                layout: crate::environment::presets(&core).load_layout(),
+                layout: libraries.presets.load_layout(),
                 view: if session.preset_list {
                     crate::app::presets::PresetView::List
                 } else {
@@ -519,8 +496,9 @@ impl Editor {
             tx,
             rx,
             loader,
-            watermarks: crate::environment::watermarks(&core),
-            core,
+            watermarks: crate::environment::watermarks(),
+            keyword_sets: crate::environment::keyword_sets(),
+            libraries: libraries.clone(),
             ai_denoise,
             ai_denoise_model: crate::app::develop::model_installer::Installer::new(
                 crate::model_install::dir(),
@@ -706,11 +684,11 @@ impl Editor {
                 .into(),
                 raw_defaults: self.raw_defaults.settings().clone(),
                 standard_preview_size: Some(self.preview_builds.standard_size),
-                decoded_cache_size_gib: Some((self.decode_cache().limit() >> 30) as u32),
+                decoded_cache_size_gib: Some((self.libraries.decoded.limit() >> 30) as u32),
                 thumbnail_cache_size_mib: Some(
                     (crate::catalog::preview_cache::thumbnail_budget() >> 20) as u32,
                 ),
-                decoded_cache_folder: self.decode_cache().folder(),
+                decoded_cache_folder: self.libraries.decoded.folder(),
                 one_to_one_discard_days: Some(
                     self.preview_builds.discard_one_to_one_after.unwrap_or(0),
                 ),

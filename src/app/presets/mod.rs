@@ -17,7 +17,7 @@ impl Editor {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let scan = self.presets.next_scan();
-        let presets = self.preset_library().clone();
+        let presets = self.libraries.presets.clone();
         crate::app::task::spawn(
             tx,
             ctx,
@@ -74,9 +74,15 @@ impl Editor {
             .presets
             .iter()
             .map(|p| {
-                p.apply(&base, m, &self.document.profiles, None, self.lensfun_db())
-                    .err()
-                    .map(|e| format!("{e:#}"))
+                p.apply(
+                    &base,
+                    m,
+                    &self.document.profiles,
+                    None,
+                    &self.libraries.lensfun,
+                )
+                .err()
+                .map(|e| format!("{e:#}"))
             })
             .collect();
         self.presets.substitutes = self
@@ -272,7 +278,7 @@ impl Editor {
                                     thumbnail_inputs(
                                         &self.document,
                                         &self.presets.library,
-                                        crate::environment::lensfun(&self.core),
+                                        &self.libraries.lensfun,
                                         self.view.display_profile(),
                                     )
                                 })
@@ -505,7 +511,7 @@ impl Editor {
                         .measures()
                         .as_ref()
                         .map(|m| m as &dyn crate::xmp::PhotoMeasures),
-                    self.lensfun_db(),
+                    &self.libraries.lensfun,
                 )
             {
                 self.presets.preview = Some(applied.recipe);
@@ -627,7 +633,7 @@ impl Editor {
                 .measures()
                 .as_ref()
                 .map(|m| m as &dyn crate::xmp::PhotoMeasures),
-            self.lensfun_db(),
+            &self.libraries.lensfun,
         )?;
         let before = self.document.edit.replace(recipe);
         self.ensure_analysis();

@@ -177,7 +177,7 @@ impl Editor {
         let place = self.default_catalog();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-        let libraries = crate::environment::libraries(&self.core);
+        let libraries = self.libraries.clone();
         crate::app::task::spawn(
             tx,
             ctx.clone(),
@@ -272,7 +272,7 @@ impl Editor {
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone());
-        let libraries = crate::environment::libraries(&self.core);
+        let libraries = self.libraries.clone();
         crate::app::task::spawn(
             tx,
             ctx.clone(),
@@ -476,7 +476,7 @@ impl Editor {
         self.catalog_work = Some(format!("Importing {name}…"));
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-        let libraries = crate::environment::libraries(&self.core);
+        let libraries = self.libraries.clone();
         crate::app::task::spawn(
             tx,
             ctx.clone(),

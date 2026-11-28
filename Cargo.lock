@@ -3973,7 +3973,6 @@ dependencies = [
  "rawmakase-ai-masks",
  "rawmakase-cancel",
  "rawmakase-catalog",
- "rawmakase-core",
  "rawmakase-ctl",
  "rawmakase-decode",
  "rawmakase-denoise",

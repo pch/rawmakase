@@ -427,10 +427,9 @@ fn main() -> Result<()> {
         rawmakase::photo::camera_exif,
         rawmakase::photo::raw_xmp,
     );
-    // The library's context, as the environment configures it, which the
-    // commands open photos with. Making it reads nothing.
-    let core = rawmakase::environment::context();
-    let libraries = &rawmakase::environment::libraries(&core);
+    // What the commands open photos with, as the environment configures it.
+    // Making it reads nothing.
+    let libraries = &rawmakase::environment::libraries();
     let lenses = &libraries.lenses;
     match a.command {
         Some(Command::Mcp { data_dir }) => mcp(data_dir)?,

@@ -25,6 +25,7 @@ pub mod decode_cache;
 mod demosaic;
 pub mod dev;
 pub mod editable_preview;
+pub mod libraries;
 pub mod photo;
 pub mod raster;
 pub mod raw;

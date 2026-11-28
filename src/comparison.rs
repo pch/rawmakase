@@ -6,7 +6,7 @@ use rawmakase_cancel::Cancel;
 use std::path::Path;
 pub fn compare(
     input: &Path,
-    libraries: &crate::environment::Libraries,
+    libraries: &crate::libraries::Libraries,
     reference: &Path,
     output: &Path,
     recipe: Option<&Path>,

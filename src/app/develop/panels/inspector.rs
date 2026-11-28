@@ -634,7 +634,7 @@ impl Editor {
                 .then_some(crate::app::develop::ai_denoise::CONNECT_FOR_AI_DENOISE),
         };
         // Cached per camera: this scans Adobe's profile folders.
-        let profiles = self.camera_profiles().clone();
+        let profiles = self.libraries.profiles.clone();
         let adobe_key = self
             .document
             .metadata
@@ -941,12 +941,12 @@ impl Editor {
     /// edit; the Library's previews follow them then, once it is known whether
     /// the open photo's recipe changed.
     pub(in crate::app) fn list_imported_profiles(&mut self, m: &crate::camera_data::Metadata) {
-        self.profile_library = self.camera_profiles().fingerprint();
+        self.profile_library = self.libraries.profiles.fingerprint();
         let crate::camera_profiles::Listed {
             profiles,
             errors,
             groups,
-        } = self.camera_profiles().listed(m);
+        } = self.libraries.profiles.listed(m);
         let profiles = crate::app::develop::camera_look::keep_fitted_default(
             &self.document.profiles,
             m,

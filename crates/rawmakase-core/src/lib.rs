@@ -103,8 +103,6 @@ mod recipe;
 mod render;
 mod render_loop;
 
-#[cfg(feature = "workspace")]
-pub use context::workspace;
 pub use context::{CacheLimits, Context, ContextBuilder};
 pub use defaults::{CameraDefault, DefaultChoice, Defaults, RawDefaults};
 pub use edit::{Applied, Control, Parameter, Preset, Scale};

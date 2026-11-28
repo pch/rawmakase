@@ -1,35 +1,16 @@
 //! The context: the configuration an app gives the library once, as values,
 //! and what is made from them.
 use crate::{Error, ErrorKind, Result};
-use rawmakase_decode::ai::cache::{self as ai_cache, AiCache};
 use rawmakase_decode::camera_look::cache::FitCache;
-use rawmakase_decode::decode_cache::{self, DecodeCache};
+use rawmakase_decode::decode_cache::DecodeCache;
+pub use rawmakase_decode::libraries::CacheLimits;
+use rawmakase_decode::libraries::Libraries;
 use rawmakase_decode::photo::LensProfiles;
 use rawmakase_interop::presets::PresetLibrary;
 use rawmakase_model::camera_profiles::ProfileLibrary;
-use rawmakase_model::lens::lensfun::installed::{self, Handle as LensfunHandle};
+use rawmakase_model::lens::lensfun::installed::Handle as LensfunHandle;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-/// How much the caches in the context's cache folder may hold, in bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CacheLimits {
-    /// Decoded photos.
-    pub decoded: u64,
-    /// AI Denoise's results.
-    pub ai_denoise: u64,
-}
-
-impl Default for CacheLimits {
-    /// The desktop's defaults: 4 GiB of decoded photos and 10 GiB of AI
-    /// Denoise's results.
-    fn default() -> Self {
-        Self {
-            decoded: decode_cache::DEFAULT_LIMIT,
-            ai_denoise: ai_cache::DEFAULT_LIMIT,
-        }
-    }
-}
 
 /// The library's configuration, given as values, and what is made from them:
 /// an app makes one and keeps it. A clone is the same context; it is `Send` and
@@ -53,23 +34,9 @@ pub struct Context {
 #[derive(Debug)]
 struct Inner {
     data_dirs: Vec<PathBuf>,
-    lenses: LensProfiles,
-    profiles: ProfileLibrary,
-    presets: PresetLibrary,
-    lensfun: LensfunHandle,
-    cache: Option<Cache>,
+    libraries: Libraries,
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
     gpu: crate::gpu::GpuState,
-}
-
-#[derive(Debug)]
-struct Cache {
-    dir: PathBuf,
-    build_id: String,
-    decoded: DecodeCache,
-    #[cfg_attr(not(feature = "workspace"), allow(dead_code))]
-    ai_denoise: AiCache,
-    fits: FitCache,
 }
 
 /// Builds a [`Context`]; made by [`Context::builder`].
@@ -121,38 +88,20 @@ impl ContextBuilder {
 
     /// The context, or [`ErrorKind::Invalid`] for an empty build id.
     pub fn build(self) -> Result<Context> {
-        let cache = match self.cache {
-            None => None,
-            Some((dir, limits, build_id)) => {
-                if build_id.trim().is_empty() {
-                    return Err(Error::new(
-                        ErrorKind::Invalid,
-                        "A cache needs a build id: the id of the build that made its entries",
-                    ));
-                }
-                Some(Cache {
-                    decoded: DecodeCache::under(&dir, limits.decoded, &build_id),
-                    ai_denoise: AiCache::under(&dir, limits.ai_denoise, &build_id),
-                    fits: FitCache::under(&dir, &build_id),
-                    dir,
-                    build_id,
-                })
-            }
-        };
-        let lensfun = self
-            .data_dirs
-            .first()
-            .map_or_else(LensfunHandle::none, |data| {
-                LensfunHandle::installed_in(installed::dir_in(data))
-            });
+        if let Some((_, _, build_id)) = &self.cache
+            && build_id.trim().is_empty()
+        {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                "A cache needs a build id: the id of the build that made its entries",
+            ));
+        }
+        let cache =
+            (self.cache.as_ref()).map(|(dir, limits, id)| (dir.as_path(), *limits, id.as_str()));
         Ok(Context {
             inner: Arc::new(Inner {
-                lenses: LensProfiles::in_data_dirs(&self.data_dirs),
-                profiles: ProfileLibrary::in_data_dirs(&self.data_dirs),
-                presets: PresetLibrary::in_data_dirs(&self.data_dirs),
-                lensfun,
+                libraries: Libraries::new(&self.data_dirs, cache),
                 data_dirs: self.data_dirs,
-                cache,
                 #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
                 gpu: crate::gpu::GpuState::new(self.gpu.unwrap_or_default()),
             }),
@@ -173,12 +122,16 @@ impl Context {
 
     /// The cache folder as given.
     pub fn cache_dir(&self) -> Option<&Path> {
-        self.inner.cache.as_ref().map(|c| c.dir.as_path())
+        self.inner.libraries.cache_dir.as_deref()
     }
 
     /// The build id the cache's entries belong to.
     pub fn build_id(&self) -> Option<&str> {
-        self.inner.cache.as_ref().map(|c| c.build_id.as_str())
+        let libraries = &self.inner.libraries;
+        libraries
+            .cache_dir
+            .as_ref()
+            .map(|_| libraries.decoded.build())
     }
 
     /// The adapter of the GPU the context's renderers use, opening the
@@ -201,91 +154,28 @@ impl Context {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
     pub(crate) fn lenses(&self) -> &LensProfiles {
-        &self.inner.lenses
+        &self.inner.libraries.lenses
     }
     pub(crate) fn profiles(&self) -> &ProfileLibrary {
-        &self.inner.profiles
+        &self.inner.libraries.profiles
     }
     pub(crate) fn preset_library(&self) -> &PresetLibrary {
-        &self.inner.presets
+        &self.inner.libraries.presets
     }
     pub(crate) fn lensfun(&self) -> &LensfunHandle {
-        &self.inner.lensfun
+        &self.inner.libraries.lensfun
     }
+    /// The decode cache, when the context was given a cache folder.
     pub(crate) fn decoded(&self) -> Option<&DecodeCache> {
-        self.inner.cache.as_ref().map(|c| &c.decoded)
+        let libraries = &self.inner.libraries;
+        libraries.cache_dir.as_ref().map(|_| &libraries.decoded)
     }
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
     pub(crate) fn gpu_device(&self) -> Option<crate::gpu::Device> {
         self.inner.gpu.device()
     }
     pub(crate) fn fits(&self) -> FitCache {
-        self.inner
-            .cache
-            .as_ref()
-            .map_or_else(FitCache::none, |c| c.fits.clone())
-    }
-}
-
-/// The crates' own handles on what a [`Context`] holds, for RAWmakase's own
-/// app, whose workers pass them to the crates under the library. Only with the
-/// `workspace` feature, which the app turns on: they name types the library
-/// doesn't show, and are no part of its surface.
-#[cfg(feature = "workspace")]
-#[doc(hidden)]
-pub mod workspace {
-    use super::Context;
-    use rawmakase_decode::ai::cache::AiCache;
-    use rawmakase_decode::decode_cache::DecodeCache;
-    use rawmakase_decode::photo::LensProfiles;
-    use rawmakase_model::camera_profiles::ProfileLibrary;
-
-    /// The context's decode cache, when it has a cache. A clone is the same
-    /// cache, and its folder and limit can be changed while it is in use, as
-    /// the desktop's Preferences do.
-    pub fn decode_cache(ctx: &Context) -> Option<&DecodeCache> {
-        ctx.inner.cache.as_ref().map(|c| &c.decoded)
-    }
-
-    /// The context's AI Denoise cache, beside the decode cache.
-    pub fn ai_denoise_cache(ctx: &Context) -> Option<&AiCache> {
-        ctx.inner.cache.as_ref().map(|c| &c.ai_denoise)
-    }
-
-    /// Camera Look's fit cache, in the cache folder, keyed by the build id;
-    /// none without a cache.
-    pub fn fit_cache(ctx: &Context) -> rawmakase_decode::camera_look::cache::FitCache {
-        ctx.inner
-            .cache
-            .as_ref()
-            .map_or_else(rawmakase_decode::camera_look::cache::FitCache::none, |c| {
-                c.fits.clone()
-            })
-    }
-
-    /// The imported lens profiles in the context's data folders, which every
-    /// photo is opened with. A clone shares what was read.
-    pub fn lens_profiles(ctx: &Context) -> &LensProfiles {
-        &ctx.inner.lenses
-    }
-
-    /// The camera profiles installed in the context's data folders, which a
-    /// photo's profiles are listed from and its edit resolved among. A clone
-    /// shares what was read.
-    pub fn camera_profiles(ctx: &Context) -> &ProfileLibrary {
-        &ctx.inner.profiles
-    }
-
-    /// The XMP presets installed in the context's data folders, and their
-    /// layout file in the first.
-    pub fn presets(ctx: &Context) -> &rawmakase_interop::presets::PresetLibrary {
-        &ctx.inner.presets
-    }
-
-    /// Lensfun's database installed in the context's first data folder, as it
-    /// is when asked: an install while the context lives is seen.
-    pub fn lensfun(ctx: &Context) -> &rawmakase_model::lens::lensfun::installed::Handle {
-        &ctx.inner.lensfun
+        self.inner.libraries.fits.clone()
     }
 }
 
@@ -309,21 +199,10 @@ mod tests {
             .unwrap();
         assert_eq!(ctx.cache_dir(), Some(root().as_path()));
         assert_eq!(ctx.build_id(), Some("build-1"));
-        let decoded = &ctx.inner.cache.as_ref().unwrap().decoded;
+        let decoded = ctx.decoded().unwrap();
         assert_eq!(decoded.dir(), root().join("decoded"));
         assert_eq!(decoded.limit(), 7);
-        let ai = &ctx.inner.cache.as_ref().unwrap().ai_denoise;
-        assert_eq!(ai.dir(), root().join("ai-denoise"));
-        assert_eq!(ai.limit(), 9);
-        // A clone is the same context: a limit changed through one is the other's.
-        ctx.clone()
-            .inner
-            .cache
-            .as_ref()
-            .unwrap()
-            .decoded
-            .set_limit(11);
-        assert_eq!(ctx.inner.cache.as_ref().unwrap().decoded.limit(), 11);
+        assert_eq!(ctx.inner.libraries.ai_denoise.limit(), 9);
     }
 
     #[test]
@@ -338,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn the_lens_profiles_are_looked_for_in_each_data_folder() {
+    fn the_libraries_are_made_from_the_data_folders() {
         let ctx = Context::builder()
             .data_dirs(["/data", "/older"])
             .build()
@@ -348,27 +227,19 @@ mod tests {
             [PathBuf::from("/data"), PathBuf::from("/older")]
         );
         assert_eq!(
-            ctx.inner.lenses.dirs(),
+            ctx.lenses().dirs(),
             [
                 PathBuf::from("/data/lens-profiles"),
                 PathBuf::from("/older/lens-profiles")
             ]
         );
-        assert_eq!(
-            ctx.inner.profiles.dirs(),
-            [
-                PathBuf::from("/data/camera-profiles"),
-                PathBuf::from("/older/camera-profiles")
-            ]
-        );
-        let none = Context::builder().build().unwrap();
-        assert!(none.inner.lenses.dirs().is_empty() && none.inner.profiles.dirs().is_empty());
     }
 
     #[test]
     fn a_context_without_a_cache_has_none() {
         let ctx = Context::builder().build().unwrap();
         assert!(ctx.cache_dir().is_none() && ctx.build_id().is_none());
+        assert!(ctx.decoded().is_none() && ctx.fits().dir().is_none());
     }
 
     #[test]
