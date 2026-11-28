@@ -566,14 +566,23 @@ impl Catalog {
                         unname(w, *face, &was)?;
                     }
                     // Not them: a region suggesting their name is no longer heeded.
-                    w.execute(
+                    // Names compare as keywords do, whatever the case of any letter.
+                    let suggested: Option<Option<String>> =
+                        w.read_optional(sql!("SELECT name FROM faces WHERE id=?"), &[&face.0])?;
+                    let theirs: Option<String> = w.read_optional(
                         sql!(
-                            "UPDATE faces SET name='' WHERE id=?1 AND name IS NOT NULL
-                             AND lower(name) = (SELECT lower(k.name) FROM people p
-                                 JOIN keywords k ON k.id = p.keyword WHERE p.id=?2)"
+                            "SELECT k.name FROM people p JOIN keywords k ON k.id = p.keyword
+                             WHERE p.id=?"
                         ),
-                        &[&face.0, &person.0],
+                        &[&person.0],
                     )?;
+                    if let (Some(Some(suggested)), Some(theirs)) = (suggested, theirs)
+                        && !suggested.is_empty()
+                        && crate::metadata::keyword_key(&suggested)
+                            == crate::metadata::keyword_key(&theirs)
+                    {
+                        w.execute(sql!("UPDATE faces SET name='' WHERE id=?"), &[&face.0])?;
+                    }
                     w.execute(
                         sql!(
                             "INSERT INTO face_rejections(face, person) VALUES (?, ?)

@@ -1089,3 +1089,38 @@ fn a_suggested_name_someone_has_is_them() -> Result<()> {
     assert_eq!(cat.people(MODEL)?.len(), 1);
     Ok(())
 }
+
+/// Rejecting a face for a person settles a suggestion of their name whatever its
+/// letters' case, accented ones too.
+#[test]
+fn rejecting_settles_a_suggestion_in_any_case() -> Result<()> {
+    use crate::xmp::regions::Region;
+    let (_dir, mut cat, ids) = catalog()?;
+    let first = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.4, 0.4)])])?;
+    let (emile, _) = cat.name_faces(&first.added, "Émile")?;
+    cat.db.write(|w| {
+        super::people::import_regions(
+            w,
+            ids[1],
+            super::people::MWG,
+            &[Region {
+                name: "émile".into(),
+                area: [0.5, 0.5, 0.2, 0.2],
+            }],
+            true,
+        )
+    })?;
+    let mut s = scan(ids[1], 1, vec![face(0.4, 0.4)]);
+    s.faces[0].bbox = [0.4, 0.4, 0.2, 0.2];
+    let second = cat.save_face_scans(&[s])?;
+    assert!(
+        cat.faces_named_elsewhere(MODEL)?
+            .contains_key(&second.added[0])
+    );
+    cat.reject_faces(&second.added, emile)?;
+    assert!(
+        !cat.faces_named_elsewhere(MODEL)?
+            .contains_key(&second.added[0])
+    );
+    Ok(())
+}
