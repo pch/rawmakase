@@ -308,7 +308,9 @@ metadata field being typed, and the session file ([shutdown](shutdown.md#where-t
   session's background reads (capture times, photo info, checksums).
 - **Rayon pools** inside a job, for pixel work; background work such as the
   neighbour's prefetch uses a small pool at background priority
-  (`raw::background_pool`).
+  (`raw::background_pool`); Build Editable Previews takes every core but one
+  while the Library is in front (`raw::wide_background_pool`, lower still on
+  macOS).
 
 Every worker, what it blocks on, how it stops and whether quitting waits for it is
 in the [shutdown contract](shutdown.md); a change that adds a worker or changes

@@ -3,6 +3,7 @@ use crate::app::testing::editor_with_catalog;
 use rawmakase_cancel::Cancel;
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// Every render the test renderer was asked for, by file.
@@ -64,6 +65,27 @@ fn renders_of(path: &Path) -> usize {
         .iter()
         .filter(|p| *p == path)
         .count()
+}
+/// Holds the file's builds again until it is released.
+fn hold(path: &Path) {
+    if let Some(released) = RELEASED.lock().unwrap().as_mut() {
+        released.remove(path);
+    }
+}
+/// Waits until `n` builds of the file have started.
+fn wait_starts(path: &Path, n: usize) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while STARTED
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|p| *p == path)
+        .count()
+        < n
+    {
+        assert!(Instant::now() < until, "the build never started");
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }
 fn wait_started(path: &Path) {
     let until = Instant::now() + Duration::from_secs(10);
@@ -1329,4 +1351,46 @@ fn a_refresh_with_nothing_to_build_keeps_the_last_failures() {
     assert_eq!(state.enqueue(Vec::new()), 0);
     assert_eq!(state.progress.failed.len(), 1, "{:?}", state.progress);
     assert_eq!((state.progress.done, state.progress.total), (2, 2));
+}
+
+/// A refresh that queues photos wakes the interface, which paces other work
+/// by whether builds run and shows their progress, before the first of them
+/// finishes.
+#[test]
+fn a_refresh_that_queues_photos_wakes_the_interface() {
+    let (_dir, mut e, ids, cache) = editor(&["slow-woken.ARW"]);
+    let path = path_of(&e, ids[0]);
+    let woken = Arc::new(AtomicUsize::new(0));
+    let count = woken.clone();
+    e.preview_builds.builder = Some(Builder::start(
+        cache,
+        test_render,
+        Arc::new(ExportBackend::cpu_only()),
+        move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        },
+    ));
+    release(&path);
+    e.build_previews(&ids, PreviewKind::Standard).unwrap();
+    settle(&mut e);
+    // The first build wakes it once, after its result is sent: taken before
+    // counting, so only the refresh's wake counts.
+    let wait_woken = |n: usize| {
+        let until = Instant::now() + Duration::from_secs(10);
+        while woken.load(Ordering::SeqCst) < n {
+            assert!(Instant::now() < until, "nothing woke the interface");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    wait_woken(1);
+    hold(&path);
+    save_edit(&mut e, ids[0], 1.);
+    e.refresh_previews(&ids);
+    wait_starts(&path, 2);
+    assert!(e.preview_builds.running());
+    // Woken by the refresh while its build is held, not after it.
+    wait_woken(2);
+    assert_eq!(woken.load(Ordering::SeqCst), 2);
+    release(&path);
+    settle(&mut e);
 }

@@ -355,7 +355,8 @@ pub(in crate::app) struct Builder {
 
 impl Builder {
     /// Starts the worker on the cache at `cache_path`, rendering through `backend`;
-    /// `changed` is called after each photo.
+    /// `changed` is called after each photo, and when a refresh queues photos:
+    /// what the interface paces by and shows changes then too.
     pub(in crate::app) fn start(
         cache_path: PathBuf,
         render: Render,
@@ -377,8 +378,10 @@ impl Builder {
             while let Some(next) = worker.next(release) {
                 let (item, cancel) = match next {
                     Next::Op(Op::Refresh(items), generation) => {
-                        if let Some(cache) = &cache {
-                            worker.refresh(cache, items, generation);
+                        if let Some(cache) = &cache
+                            && worker.refresh(cache, items, generation)
+                        {
+                            changed();
                         }
                         continue;
                     }
@@ -536,6 +539,15 @@ impl Builder {
             .progress
             .clone()
     }
+    /// Whether a build is waiting or under way, without copying the report.
+    fn running(&self) -> bool {
+        self.shared
+            .state
+            .lock()
+            .expect("preview builds")
+            .progress
+            .running()
+    }
 
     /// A finished report is put away; a running one stays.
     fn dismiss(&self) {
@@ -612,16 +624,17 @@ impl State {
 }
 
 impl Shared {
-    /// The items of a refresh that are to be built again.
-    /// The cache and file checks run without the lock the interface queues
-    /// through, as a file on a stalled share can hold them up.
-    fn refresh(&self, cache: &PreviewCache, items: Vec<Item>, generation: u64) {
+    /// Queues the items of a refresh that are to be built again; returns
+    /// whether it queued any. The cache and file checks run without the lock
+    /// the interface queues through, as a file on a stalled share can hold
+    /// them up.
+    fn refresh(&self, cache: &PreviewCache, items: Vec<Item>, generation: u64) -> bool {
         let pending: Vec<bool> = match self.state.lock() {
             Ok(state) => items
                 .iter()
                 .map(|item| state.pending(item.photo, item.kind))
                 .collect(),
-            Err(_) => return,
+            Err(_) => return false,
         };
         let stale: Vec<Item> = items
             .into_iter()
@@ -638,10 +651,9 @@ impl Shared {
             })
             .map(|(item, _)| item)
             .collect();
-        if let Ok(mut state) = self.state.lock()
-            && state.generation == generation
-        {
-            state.enqueue(stale);
+        match self.state.lock() {
+            Ok(mut state) if state.generation == generation => state.enqueue(stale) > 0,
+            _ => false,
         }
     }
     /// Upkeep first, then the next photo, then, when `release`, a step of
@@ -772,6 +784,11 @@ impl PreviewBuilds {
             .as_ref()
             .map(Builder::progress)
             .filter(|p| p.total > 0 || !p.failed.is_empty())
+    }
+    /// Whether a build is waiting or under way: read for the pace every pass,
+    /// so the failures a report lists aren't copied.
+    pub(in crate::app) fn running(&self) -> bool {
+        self.builder.as_ref().is_some_and(Builder::running)
     }
     /// Stops the worker at exit; its thread, to wait for.
     pub(in crate::app) fn close(&mut self) -> Option<std::thread::JoinHandle<()>> {

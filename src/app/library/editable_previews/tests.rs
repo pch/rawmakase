@@ -58,7 +58,9 @@ fn gated(names: &[&str]) -> (tempfile::TempDir, Editor, Vec<PhotoId>, Gate) {
 /// Takes results until nothing is being built and none is left to take.
 fn settle(e: &mut Editor) {
     let until = Instant::now() + Duration::from_secs(10);
-    while e.editable_builds.running() {
+    // Until every file built is recorded too: the worker counts a photo done
+    // before its result arrives.
+    while e.editable_builds.running() || !e.editable_builds.settled() {
         assert!(Instant::now() < until, "the builds never finished");
         std::thread::sleep(Duration::from_millis(2));
         e.poll_editable_builds();
@@ -194,6 +196,7 @@ fn a_finished_build_not_yet_taken_keeps_cleanup_waiting() {
         discards: 0,
         discarded: HashMap::new(),
         swept: None,
+        pace: Pace::Background,
     };
     assert!(builds.settled());
     let item = Item {
@@ -208,7 +211,7 @@ fn a_finished_build_not_yet_taken_keeps_cleanup_waiting() {
         discards: 0,
     };
     shared.lock().enqueue(vec![item]);
-    let (item, _cancel) = shared.next().unwrap();
+    let (item, _cancel, _pace) = shared.next().unwrap();
     assert!(!builds.settled(), "under way");
     let finished = Finished {
         item,
@@ -242,7 +245,7 @@ fn a_failing_or_panicking_build_clears_the_busy_state() {
     e.build_editable_previews(&ids).unwrap();
     settle(&mut e);
     assert!(!e.editable_builds.running());
-    assert!(!e.work_slows_previews());
+    assert!(!e.work_pauses_checksums());
     let progress = e.editable_builds.progress().unwrap();
     assert_eq!(progress.failed.len(), 2, "{:?}", progress.failed);
     assert!(progress.failed[1].1.contains("stopped unexpectedly"));
@@ -259,11 +262,12 @@ fn a_cancelled_build_records_nothing_and_clears_the_busy_state() {
     e.build_editable_previews(&ids).unwrap();
     gate.reached(1);
     assert!(e.editable_builds.running());
-    assert!(e.work_slows_previews());
+    assert!(e.work_pauses_checksums());
     e.editable_builds.builder.as_ref().unwrap().cancel();
     gate.open();
     settle(&mut e);
     assert!(!e.editable_builds.running());
+    assert!(!e.work_pauses_checksums());
     assert!(recorded(&e, ids[0]).is_none());
     assert!(recorded(&e, ids[1]).is_none());
     assert!(files(&e).is_empty(), "{:?}", files(&e));
@@ -524,4 +528,75 @@ fn closing_stops_the_worker() {
         std::thread::sleep(Duration::from_millis(2));
     }
     thread.join().unwrap();
+}
+
+/// The pool a photo was built on, from the stand-in's thread: the wider
+/// pool's threads are `editable-previews-full-*`.
+fn pool_of_thread() -> &'static str {
+    match std::thread::current().name() {
+        Some(name) if name.starts_with("editable-previews-full-") => "full",
+        Some(name) if name.starts_with("editable-previews-") => "background",
+        other => panic!("built on {other:?}"),
+    }
+}
+
+/// The pools photos finished on, in order.
+type Pools = Arc<Mutex<Vec<&'static str>>>;
+
+/// Builds `names` through stand-ins held at a gate, recording the pool each
+/// finished on.
+fn pools_seen(names: &[&str]) -> (tempfile::TempDir, Editor, Vec<PhotoId>, Gate, Pools) {
+    let gate = Gate::default();
+    let pools = Arc::new(Mutex::new(Vec::new()));
+    let (held, seen) = (gate.clone(), pools.clone());
+    let (dir, e, ids) = editor(
+        names,
+        StandIn::building(move |_| {
+            held.wait();
+            // After the wait: the pool the photo finishes on.
+            seen.lock().unwrap().push(pool_of_thread());
+            Ok(())
+        }),
+    );
+    (dir, e, ids, gate, pools)
+}
+
+/// Each photo is built on the pool of the pace it starts at, which the
+/// workspace sets while the window isn't drawn too: every core but one with
+/// the Library in front, two threads with Develop. A photo under way when the
+/// pace drops finishes on the wider pool. The build doesn't slow the edited
+/// previews.
+#[test]
+fn each_photo_is_built_at_the_pace_it_starts_at() {
+    use crate::app::Module;
+    let (_dir, mut e, ids, gate, pools) = pools_seen(&["a.ARW", "b.ARW"]);
+    let ctx = e.context.clone();
+    e.background(&ctx);
+    e.build_editable_previews(&ids).unwrap();
+    gate.reached(1);
+    assert_eq!(e.preview_pace(), Pace::Full);
+    e.module = Module::Develop;
+    e.background(&ctx);
+    gate.open();
+    settle(&mut e);
+    assert_eq!(*pools.lock().unwrap(), ["full", "background"]);
+    assert!(recorded(&e, ids[0]).is_some() && recorded(&e, ids[1]).is_some());
+}
+
+/// Develop opened by a key in the frame slows the next photo before the next
+/// pass: a photo finishing right after the frame doesn't start another at
+/// full pace.
+#[test]
+fn develop_opened_in_a_frame_slows_the_next_photo() {
+    use crate::app::Module;
+    let (_dir, mut e, ids, gate, pools) = pools_seen(&["a.ARW", "b.ARW"]);
+    let ctx = e.context.clone();
+    e.background(&ctx);
+    e.build_editable_previews(&ids).unwrap();
+    gate.reached(1);
+    crate::app::testing::press(&mut e, egui::Key::D, egui::Modifiers::NONE);
+    assert_eq!(e.module, Module::Develop);
+    gate.open();
+    settle(&mut e);
+    assert_eq!(*pools.lock().unwrap(), ["full", "background"]);
 }
