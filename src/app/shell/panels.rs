@@ -227,6 +227,10 @@ impl From<String> for TabsSide {
     }
 }
 impl TabsSide {
+    /// For the session, which leaves the default out.
+    pub(crate) fn is_right(&self) -> bool {
+        *self == Self::Right
+    }
     /// The side panel the tab panel is drawn in, which hides it with the rest
     /// of its side.
     pub(in crate::app) fn panel(self) -> WorkspacePanel {
@@ -244,8 +248,11 @@ pub(crate) struct WorkspacePanels {
     pub develop: PanelLayout,
     pub library: PanelLayout,
     pub develop_tab: DevelopTab,
-    /// Where Develop's tab panel is; sessions from before it could move read
-    /// as the right.
+    /// Where Develop's tab panel is. Saved at the session's top level
+    /// ([`Session::develop_tabs_side`](crate::app::preferences::session::Session::develop_tabs_side)),
+    /// not here: releases before it keep a top-level field they don't know,
+    /// but drop one in `panels`.
+    #[serde(skip)]
     pub develop_tabs_side: TabsSide,
 }
 impl WorkspacePanels {
@@ -660,10 +667,14 @@ mod tests {
         let json = serde_json::to_value(panels).unwrap();
         assert_eq!(json["develop"]["left"], "hidden");
         assert_eq!(json["develop_tab"], "history");
-        assert_eq!(json["develop_tabs_side"], "left");
+        // The side is the session's, at its top level.
+        assert!(json.get("develop_tabs_side").is_none());
         assert_eq!(
             serde_json::from_value::<WorkspacePanels>(json).unwrap(),
-            panels
+            WorkspacePanels {
+                develop_tabs_side: TabsSide::Right,
+                ..panels
+            }
         );
         let odd: WorkspacePanels = serde_json::from_str(
             r#"{"develop":{"left":"folded","right":"hidden","extra":1},"future":{},"develop_tab":"ai"}"#,
@@ -672,10 +683,6 @@ mod tests {
         assert_eq!(odd.develop, layout(SHOWN, HIDDEN, SHOWN));
         assert_eq!(odd.library, PanelLayout::default());
         assert_eq!(odd.develop_tab, DevelopTab::Presets);
-        // Sessions from before the tab panel could move keep it on the right.
-        assert_eq!(odd.develop_tabs_side, TabsSide::Right);
-        let odd: WorkspacePanels = serde_json::from_str(r#"{"develop_tabs_side":"top"}"#).unwrap();
-        assert_eq!(odd.develop_tabs_side, TabsSide::Right);
         // Sessions from before the tab panel show it.
         assert!(odd.develop.shown(WorkspacePanel::Presets));
     }

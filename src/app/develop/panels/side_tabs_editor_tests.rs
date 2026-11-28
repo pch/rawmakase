@@ -56,9 +56,10 @@ fn adjustments_drawn(e: &Editor) -> bool {
 }
 
 fn on_the_left() -> Session {
-    let mut session = Session::default();
-    session.panels.develop_tabs_side = TabsSide::Left;
-    session
+    Session {
+        develop_tabs_side: TabsSide::Left,
+        ..Default::default()
+    }
 }
 
 #[test]
@@ -189,13 +190,13 @@ fn a_right_click_on_a_tab_moves_the_panel_and_the_session_keeps_it() -> anyhow::
     let photo = e.drop_area.unwrap();
     assert!(tab_panel(&e).expect("drawn").right() <= photo.left() + 1.);
     let saved: Session = serde_json::from_slice(&std::fs::read(&file)?)?;
-    assert_eq!(saved.panels.develop_tabs_side, TabsSide::Left);
+    assert_eq!(saved.develop_tabs_side, TabsSide::Left);
     // And back, from the left rail.
     move_by_menu(&mut e, "Show on the Right");
     assert_eq!(e.panels.develop_tabs_side, TabsSide::Right);
     assert!(tab_panel(&e).expect("drawn").left() >= e.drop_area.unwrap().right() - 1.);
     let saved: Session = serde_json::from_slice(&std::fs::read(&file)?)?;
-    assert_eq!(saved.panels.develop_tabs_side, TabsSide::Right);
+    assert_eq!(saved.develop_tabs_side, TabsSide::Right);
     Ok(())
 }
 

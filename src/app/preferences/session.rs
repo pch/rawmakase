@@ -96,6 +96,15 @@ pub(crate) struct Session {
     /// The panels Develop and the Library show; all of them by default.
     #[serde(default, deserialize_with = "crate::app::shell::panels::lenient")]
     pub panels: crate::app::shell::panels::WorkspacePanels,
+    /// Develop's Presets and History on the right of the photo, or on the left;
+    /// none, or a value this release does not know, is the right. At the top
+    /// level, not in `panels`, so releases before it keep it as an unknown field.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "crate::app::shell::panels::TabsSide::is_right"
+    )]
+    pub develop_tabs_side: crate::app::shell::panels::TabsSide,
     /// The first-run setup was completed; until then it opens on launch.
     #[serde(default, deserialize_with = "lenient")]
     pub onboarding_done: bool,
@@ -1151,6 +1160,37 @@ mod compatibility_tests {
         assert_eq!(saved["onboarding_done"], true);
         assert_eq!(saved["theme"], "nord.toml");
         assert_eq!(saved["decoded_cache_size_gib"], 16);
+    }
+
+    /// Develop's tab panel's side is a top-level field: a session without it, or
+    /// with a value this release does not know, keeps the panel on the right and
+    /// leaves the field out; one on the left is read and written back at the top
+    /// level, where releases before it keep it as a field they do not know (as
+    /// [`fields_this_release_does_not_know_survive_a_save`] shows).
+    #[test]
+    fn the_tab_panels_side_is_kept_at_the_top_level() {
+        use crate::app::shell::panels::TabsSide;
+        let read = |session: serde_json::Value| {
+            let session: Session = serde_json::from_value(session).unwrap();
+            Editor::with_context(&eframe::egui::Context::default(), None, session, None)
+                .panels
+                .develop_tabs_side
+        };
+        assert_eq!(read(later_release_session()), TabsSide::Right);
+        let saved = saved_through_the_editor(later_release_session());
+        assert!(saved.get("develop_tabs_side").is_none());
+        let mut odd = later_release_session();
+        odd["develop_tabs_side"] = json!("top");
+        assert_eq!(read(odd), TabsSide::Right);
+
+        let mut left = later_release_session();
+        left["develop_tabs_side"] = json!("left");
+        assert_eq!(read(left.clone()), TabsSide::Left);
+        let saved = saved_through_the_editor(left);
+        assert_eq!(saved["develop_tabs_side"], "left");
+        assert!(saved["panels"].get("develop_tabs_side").is_none());
+        // And read back from there.
+        assert_eq!(read(saved), TabsSide::Left);
     }
 
     /// A field that does not read as this release expects resets alone: the rest of

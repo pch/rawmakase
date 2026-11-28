@@ -543,7 +543,10 @@ impl Editor {
             } else {
                 crate::app::shell::workspace::RestoreMaximized::Done
             },
-            panels: session.panels,
+            panels: crate::app::shell::panels::WorkspacePanels {
+                develop_tabs_side: session.develop_tabs_side,
+                ..session.panels
+            },
             tabbed: None,
             onboarding: crate::app::catalog::onboarding::Onboarding::new(show_onboarding),
             preferences: Default::default(),
@@ -674,6 +677,7 @@ impl Editor {
                 monitor: self.view.monitor.session_path(),
                 monitor_srgb: self.view.monitor.session_srgb(),
                 panels: self.panels,
+                develop_tabs_side: self.panels.develop_tabs_side,
                 no_update_checks: !self.updates.automatic,
                 confirm_quit: self.confirm_quit,
                 map: self.map.to_session().0,

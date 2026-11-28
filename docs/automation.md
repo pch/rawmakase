@@ -115,9 +115,9 @@ Panel actions hide or show the open module's panels, as the keyboard does:
 `panels:sides` (Tab), `panels:all` (Shift+Tab, with the filmstrip and status
 bar), and `panels:left`, `panels:right` and `panels:filmstrip` (F7, F8, F6).
 `panels:presets` folds or opens Develop's Presets and History panel, on
-whichever side of the photo it is, as its rail does. They need no photo. `state.panels` reports each panel of the open module as
-`shown` or `hidden`. A device button can also be set to `tab`, `shift+tab` or
-`f6`–`f8`.
+whichever side of the photo it is, as its rail does. They need no photo.
+`state.panels` reports each panel of the open module as `shown` or `hidden`. A
+device button can also be set to `tab`, `shift+tab` or `f6`–`f8`.
 
 `chrome` hides or shows everything but the photo, as F does: the workspace bar,
 the panels, the filmstrip and the views' toolbars. It needs no photo. In the
