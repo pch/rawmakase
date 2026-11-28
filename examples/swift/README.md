@@ -54,6 +54,11 @@ sRGB); on iPadOS and iOS a JPEG goes into the app's Documents folder.
 | [`Sources/EditorApp/`](Sources/EditorApp/EditorApp.swift) | The app. |
 | [`SwiftTests/EditorTests/`](SwiftTests/EditorTests/RenderTests.swift) | The Swift tests, which open a color chart, render it, change Exposure and export, through the model the window uses. |
 
+It renders on Metal, the library's `gpu-metal`, where the system has a GPU
+for it (a Mac and the iOS simulator on a Mac are tested; nothing has run on
+a device), and on the CPU where not; the window says which rendered each
+frame.
+
 Where the app keeps RAWmakase's data is given to the library as values: a
 data folder in Application Support, a cache folder in Caches, and the app's
 executable's size and time as the cache's build id. The app sets no
@@ -78,14 +83,14 @@ The library plan's measures, as this example takes them:
 - **One dependency.** `Cargo.toml` names `rawmakase-core` and UniFFI;
   `scripts/crate-closures.sh` checks its tree from its lock file.
 - **No environment, no `unsafe`.** As above.
-- **Small glue.** 442 lines of Rust (`src/lib.rs` and `src/editor.rs`, lines
-  that are neither blank nor comments), and 190 of Swift that talk to the
-  binding (`EditorModel.swift`); the views are 181. The Electron example's
-  Rust for the same editor is 509, its binding included.
+- **Small glue.** 449 lines of Rust (`src/lib.rs` and `src/editor.rs`, lines
+  that are neither blank nor comments), and 192 of Swift that talk to the
+  binding (`EditorModel.swift`); the views are 185. The Electron example's
+  Rust for the same editor is 531, its binding included.
 - **iOS.** The Swift tests render the chart in the iOS simulator.
 
 ## What it does not do
 
-No Undo or Redo (the edit session is still in the desktop app), no GPU, no
+No Undo or Redo (the edit session is still in the desktop app), no
 crop, masks or presets, no 100% view, no raw defaults other than Adobe
 Default, and no Xcode project for an iPad or iPhone app bundle.

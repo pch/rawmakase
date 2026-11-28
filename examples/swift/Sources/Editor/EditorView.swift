@@ -59,7 +59,11 @@ public struct EditorView: View {
                         Text("\(photo.camera) · \(photo.width) × \(photo.height)")
                             .font(.caption).foregroundStyle(.secondary)
                         if let shown = model.shown {
-                            Text(String(format: "%@ in %.0f ms", shown.draft ? "Draft" : "Frame", shown.renderMs))
+                            Text(
+                                String(
+                                    format: "%@ on the %@ in %.0f ms",
+                                    shown.draft ? "Draft" : "Frame", shown.gpu ? "GPU" : "CPU",
+                                    shown.renderMs))
                                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         }
                     }

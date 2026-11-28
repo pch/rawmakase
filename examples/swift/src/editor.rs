@@ -12,8 +12,9 @@
 //! first when one is due, and a frame older than the one shown never reaches
 //! Swift.
 use rawmakase_core::{
-    CacheLimits, Cancel, Context, Decode, Defaults, ErrorKind, ExportSettings, Image, Inserted,
-    Parameter, Photo, RawDefaults, Recipe, RenderJob, RenderLoop, Rendered, Scale, ToneCurve, View,
+    CacheLimits, Cancel, Context, Decode, Defaults, ErrorKind, ExportSettings, Gpu, Image,
+    Inserted, Parameter, Photo, RawDefaults, Recipe, RenderJob, RenderLoop, Rendered, Scale,
+    ToneCurve, View,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,6 +42,9 @@ pub struct Config {
     pub cache_dir: String,
     /// What the cache's entries belong to: the app's build.
     pub build_id: String,
+    /// Whether frames render on the GPU, where there is one; the measures
+    /// compare it with the CPU.
+    pub gpu: bool,
 }
 
 /// The library's kinds of error, as Swift sees them.
@@ -245,6 +249,8 @@ pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// Whether the GPU rendered it.
+    pub gpu: bool,
     /// The render, from the recipe to RGBA, in milliseconds.
     pub render_ms: f64,
 }
@@ -314,6 +320,8 @@ impl Editor {
         let ctx = Context::builder()
             .data_dirs([PathBuf::from(config.data_dir)])
             .cache(config.cache_dir, CacheLimits::default(), config.build_id)
+            // The GPU as the library opens it by default, Metal's here.
+            .gpu(if config.gpu { Gpu::default() } else { Gpu::Off })
             .build()?;
         let renders = RenderLoop::new();
         let (running, renderers) = (renders.clone(), ctx.clone());
@@ -323,13 +331,16 @@ impl Editor {
                 running.run(&renderers, |rendered| match rendered {
                     Rendered::Frame { tag, frame, took } => {
                         let started = Instant::now();
-                        let rgba = frame.rgba8();
+                        let (edit, draft, gpu) = (tag as u32, frame.is_draft(), frame.on_gpu());
+                        let (width, height) = (frame.width(), frame.height());
+                        let rgba = frame.into_rgba8();
                         sink.frame(Frame {
-                            edit: tag as u32,
-                            draft: frame.is_draft(),
-                            width: frame.width(),
-                            height: frame.height(),
+                            edit,
+                            draft,
+                            width,
+                            height,
                             rgba,
+                            gpu,
                             render_ms: (took + started.elapsed()).as_secs_f64() * 1000.,
                         });
                     }

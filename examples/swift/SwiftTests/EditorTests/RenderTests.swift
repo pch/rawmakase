@@ -68,6 +68,9 @@ final class RenderTests: XCTestCase {
 
         model.setView(edge: 400)
         let first = try await frame(of: model, after: 0)
+        // Metal where the system gives the simulator a GPU, the CPU where not
+        // (a runner may have none): either renders the photo.
+        print("The first frame rendered on the \(first.gpu ? "GPU" : "CPU")")
         XCTAssertEqual(max(first.image.width, first.image.height), 400)
         let before = mean(first.image)
         XCTAssertGreaterThan(before, 10)

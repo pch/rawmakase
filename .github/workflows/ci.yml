@@ -241,15 +241,17 @@ jobs:
           cargo build --locked -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks
           cargo test --locked --workspace --lib --bins --tests
           cargo test --locked --workspace --doc
-      # The library compiles for iPadOS and iOS (docs/embedding-plan.md, step
-      # 6): its crates, and AI Denoise's, which reaches the installer's `ring`,
-      # whose C needs Xcode's compilers.
+      # The library compiles for iPadOS and iOS (docs/embedding-plan.md, steps
+      # 6 and 8): with its default features, none, and Metal, the GPU backend
+      # Apple's systems have; and AI Denoise's crate, which reaches the
+      # installer's `ring`, whose C needs Xcode's compilers.
       - name: The library for iOS
         run: |
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim
           for target in aarch64-apple-ios aarch64-apple-ios-sim; do
             cargo check --locked --target "$target" -p rawmakase-core --all-targets
             cargo check --locked --target "$target" -p rawmakase-core --all-targets --no-default-features
+            cargo check --locked --target "$target" -p rawmakase-core --all-targets --features gpu-metal
             cargo check --locked --target "$target" -p rawmakase-denoise
           done
 

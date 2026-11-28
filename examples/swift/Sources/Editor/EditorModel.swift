@@ -11,6 +11,8 @@ import RawmakaseBinding
 public struct Shown: Sendable {
     public let edit: UInt32
     public let draft: Bool
+    /// Whether the GPU rendered it.
+    public let gpu: Bool
     public let image: CGImage
     /// The render, from the recipe to RGBA, in milliseconds.
     public let renderMs: Double
@@ -35,11 +37,12 @@ public final class EditorModel {
     /// as long as the photo is open, as an export reads it again.
     private var picked: URL?
 
-    /// An editor keeping RAWmakase's data and cache in `data` and `cache`.
-    public init(data: URL, cache: URL) throws {
+    /// An editor keeping RAWmakase's data and cache in `data` and `cache`,
+    /// rendering on the GPU where there is one, unless `gpu` is false.
+    public init(data: URL, cache: URL, gpu: Bool = true) throws {
         let sink = Sink()
         let config = Config(
-            dataDir: data.path, cacheDir: cache.path, buildId: Self.buildId())
+            dataDir: data.path, cacheDir: cache.path, buildId: Self.buildId(), gpu: gpu)
         editor = try Editor(config: config, sink: sink)
         state = editor.state()
         sink.model = self
@@ -240,7 +243,8 @@ private final class Sink: FrameSink, @unchecked Sendable {
     func frame(frame: Frame) {
         guard let image = Self.image(frame) else { return }
         let shown = Shown(
-            edit: frame.edit, draft: frame.draft, image: image, renderMs: frame.renderMs)
+            edit: frame.edit, draft: frame.draft, gpu: frame.gpu, image: image,
+            renderMs: frame.renderMs)
         Task { @MainActor [weak model] in model?.show(shown) }
     }
 

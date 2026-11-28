@@ -1339,11 +1339,15 @@ so the design is proved on one path before it is spread.
    formats, lints and tests the Rust side. Measures: one RAWmakase crate,
    checked from its lock file; no environment variable set and no
    `unsafe` written, in Rust (`deny`, as UniFFI's expansion allows it) or
-   in Swift; 442 lines of Rust glue (the Electron example's, for the same
-   editor, 509 now) and 190 of Swift that talk to the binding, the views
-   181; and the ninth: the chart renders in the iOS simulator. There is no
+   in Swift; 449 lines of Rust glue (the Electron example's, for the same
+   editor, 531 now) and 192 of Swift that talk to the binding, the views
+   185; and the ninth: the chart renders in the iOS simulator. There is no
    Xcode project, so no app bundle for an iPad or iPhone: the simulator
-   runs the tests, not the window.
+   runs the tests, not the window. With step 7 the example turns on
+   `gpu-metal`, as the other two turn on their target's backend: Metal is
+   the only one Apple's systems have, and the simulator test then renders on
+   it (the iOS simulator's Metal on a Mac) where the system gives one, and
+   on the CPU where not; each frame says which.
 
    The cold start, taken for the first time with this example: an agent
    (Claude Sonnet 5.5) given the guide, the library's rustdoc and a chart

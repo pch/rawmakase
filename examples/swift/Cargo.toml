@@ -26,8 +26,10 @@ required-features = ["bindgen"]
 bindgen = ["uniffi/cli"]
 
 [dependencies]
-# The one RAWmakase crate this app depends on.
-rawmakase-core = { path = "../../crates/rawmakase-core" }
+# The one RAWmakase crate this app depends on, with Metal, the GPU backend of
+# Apple's systems, which its renderers use when there is a hardware adapter,
+# and the CPU otherwise (as where the Rust side is linted on Linux).
+rawmakase-core = { path = "../../crates/rawmakase-core", features = ["gpu-metal"] }
 uniffi = "0.33"
 
 [dev-dependencies]

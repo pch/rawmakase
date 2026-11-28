@@ -35,11 +35,17 @@ impl FrameSink for Sink {
 }
 
 fn editor(home: &Path) -> (Arc<Editor>, Receiver<Frame>) {
+    editor_on(home, true)
+}
+
+/// An editor that renders on the GPU where there is one (`gpu`), or on the CPU.
+fn editor_on(home: &Path, gpu: bool) -> (Arc<Editor>, Receiver<Frame>) {
     let (frames_tx, frames) = channel();
     let config = Config {
         data_dir: home.join("data").to_string_lossy().into_owned(),
         cache_dir: home.join("cache").to_string_lossy().into_owned(),
         build_id: "test".into(),
+        gpu,
     };
     let editor = Editor::new(config, Box::new(Sink(Mutex::new(frames_tx)))).unwrap();
     (editor, frames)
@@ -210,4 +216,24 @@ fn an_older_open_is_superseded_even_when_it_fails() {
         editor.open("/no/such/photo.dng".into(), 3),
         Err(EditorError::Library { .. })
     ));
+}
+
+/// Frames render on the CPU when the GPU is turned off, and otherwise on Metal
+/// where there is a GPU (a Mac's, but not every virtual machine's), to the same
+/// pixels within the GPU's rounding.
+#[test]
+fn frames_render_on_the_gpu_where_there_is_one_and_on_the_cpu_when_asked() {
+    let home = tempfile::tempdir().unwrap();
+    let mut means = Vec::new();
+    for gpu in [true, false] {
+        let (editor, frames) = editor_on(home.path(), gpu);
+        editor.open(chart(), 1).unwrap();
+        editor.set_view(400, 2);
+        let frame = frame_of(&frames, 2);
+        if !gpu {
+            assert!(!frame.gpu);
+        }
+        means.push(mean(&frame));
+    }
+    assert!((means[0] - means[1]).abs() < 0.5, "{means:?}");
 }
