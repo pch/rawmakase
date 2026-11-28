@@ -962,6 +962,18 @@ pub(super) fn item(db: &impl Reads, id: OperationId) -> Result<Option<Item>> {
     row.map(|row| read(db, row)).transpose()
 }
 
+/// The item of `batch` journalled last, if any.
+pub(super) fn last_of_batch(db: &impl Reads, batch: &str) -> Result<Option<Item>> {
+    let row: Option<ItemRow> = db.read_optional(
+        sql!(
+            "SELECT id, batch, computer, kind, state, preconditions, error FROM file_operations
+             WHERE batch=? ORDER BY id DESC LIMIT 1"
+        ),
+        &[&batch],
+    )?;
+    row.map(|row| read(db, row)).transpose()
+}
+
 /// Every item of `batch`, in the order they were journalled.
 pub(super) fn of_batch(db: &impl Reads, batch: &str) -> Result<Vec<Item>> {
     let rows: Vec<ItemRow> = db.read(
