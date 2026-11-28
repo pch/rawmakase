@@ -515,3 +515,11 @@ CREATE TABLE IF NOT EXISTS face_scans (
     identity TEXT NOT NULL,
     PRIMARY KEY(photo, model)
 );
+
+-- A person's keyword naming a face gave a photo, which unnaming it takes back:
+-- one the photo had already, or was given by hand, is never taken off.
+CREATE TABLE IF NOT EXISTS face_keywords (
+    photo INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+    keyword INTEGER NOT NULL REFERENCES keywords(id) ON DELETE CASCADE,
+    PRIMARY KEY(photo, keyword)
+);

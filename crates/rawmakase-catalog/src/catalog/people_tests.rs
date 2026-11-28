@@ -199,11 +199,17 @@ fn naming_faces_gives_their_photos_the_persons_keyword_under_people() -> Result<
     let bob = cat.person_named("Bob")?;
     cat.confirm_faces(&[a1], bob)?;
     assert_eq!(keywords_of(&cat, ids[0])?, ["Bob < People"]);
-    // A name that is a keyword already is that keyword.
-    cat.add_keywords(&[ids[3]], &[vec!["Family".into(), "Carla".into()]])?;
+    // A name that is a keyword under People already is that keyword.
+    cat.add_keywords(&[ids[3]], &[vec!["People".into(), "Carla".into()]])?;
     let carla = cat.person_named("Carla")?;
     cat.confirm_faces(&[a2], carla)?;
-    assert!(keywords_of(&cat, ids[0])?.contains(&"Carla < Family".to_string()));
+    assert!(keywords_of(&cat, ids[0])?.contains(&"Carla < People".to_string()));
+    let carlas = cat
+        .keyword_list()?
+        .iter()
+        .filter(|k| k.name == "Carla")
+        .count();
+    assert_eq!(carlas, 1);
     Ok(())
 }
 
@@ -382,6 +388,8 @@ fn import_from_another_catalog_brings_faces_and_finds_people_by_keyword() -> Res
     trip.confirm_faces(&[saved.added[0]], ann)?;
     trip.confirm_faces(&[saved.added[1]], eve)?;
     trip.reject_faces(&[saved.added[2]], ann)?;
+    // Eve's cover is a face that is gone.
+    trip.set_person_cover(eve, Some(FaceId(9_999)))?;
     drop(trip);
 
     let report = main
@@ -405,6 +413,14 @@ fn import_from_another_catalog_brings_faces_and_finds_people_by_keyword() -> Res
     assert_eq!(main.face_scans(MODEL)?.len(), 2);
     let rejected = added.iter().find(|f| f.bbox[0] == 0.8).context("face")?;
     assert_eq!(main.face_rejections()?, vec![(rejected.id, ann_here)]);
+    // A cover that didn't come is none, never an id a face may take later.
+    assert_eq!(
+        count(
+            &main,
+            "SELECT count(*) FROM people WHERE cover_face IS NOT NULL"
+        )?,
+        0
+    );
     // New people never take an id given before, a deleted one's included.
     let eve_main = people.iter().find(|p| p.name == "Eve").context("Eve")?;
     assert!(eve_main.id.0 > 2, "{:?}", eve_main.id);
@@ -512,7 +528,57 @@ fn set_copy_as_master_gives_the_new_master_the_peoples_keywords() -> Result<()> 
     cat.name_faces(&saved.added, "Ann")?;
     cat.set_copy_as_master(copy)?;
     assert_eq!(keywords_of(&cat, copy)?, ["Ann < People"]);
-    // The old master keeps it: whether a person gave it by hand can't be told.
+    // Naming gave it to the old master: it goes with the faces.
+    assert!(keywords_of(&cat, ids[0])?.is_empty());
+    // Given by hand, it stays: back and forth with a keyword the photo had.
+    cat.add_keywords(&[ids[0]], &[vec!["People".into(), "Ann".into()]])?;
+    cat.set_copy_as_master(ids[0])?;
     assert_eq!(keywords_of(&cat, ids[0])?, ["Ann < People"]);
+    assert!(keywords_of(&cat, copy)?.is_empty());
+    cat.set_copy_as_master(copy)?;
+    assert_eq!(keywords_of(&cat, ids[0])?, ["Ann < People"]);
+    Ok(())
+}
+
+#[test]
+fn a_keyword_a_person_gave_stays_when_a_face_is_unnamed_rejected_or_merged() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[
+        scan(ids[0], 1, vec![face(0.1, 0.2)]),
+        scan(ids[1], 1, vec![face(0.1, 0.2)]),
+        scan(ids[2], 1, vec![face(0.1, 0.2)]),
+    ])?;
+    // Given by hand before any face was named.
+    for id in &ids[..3] {
+        cat.add_keywords(&[*id], &[vec!["People".into(), "Ann".into()]])?;
+    }
+    let (ann, _) = cat.name_faces(&saved.added, "Ann")?;
+    cat.unname_faces(&[saved.added[0]])?;
+    cat.reject_faces(&[saved.added[1]], ann)?;
+    for id in &ids[..2] {
+        assert_eq!(keywords_of(&cat, *id)?, ["Ann < People"], "{id:?}");
+    }
+    let (annie, _) = cat.name_faces(&[], "Annie")?;
+    cat.merge_people(ann, annie)?;
+    assert!(keywords_of(&cat, ids[2])?.contains(&"Ann < People".to_string()));
+    // One naming gave is taken back with the name.
+    let more = cat.save_face_scans(&[scan(ids[3], 1, vec![face(0.1, 0.2)])])?;
+    cat.confirm_faces(&more.added, annie)?;
+    cat.unname_faces(&more.added)?;
+    assert!(keywords_of(&cat, ids[3])?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_name_binds_only_to_a_persons_keyword_or_one_under_people() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    cat.add_keywords(&[ids[3]], &[vec!["Places".into(), "Jordan".into()]])?;
+    cat.add_keywords(&[ids[3]], &[vec!["Apple".into()]])?;
+    let saved = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.1, 0.2), face(0.5, 0.5)])])?;
+    cat.name_faces(&saved.added[..1], "Jordan")?;
+    cat.name_faces(&saved.added[1..], "apple")?;
+    let mut names = keywords_of(&cat, ids[0])?;
+    names.sort();
+    assert_eq!(names, ["Jordan < People", "apple < People"]);
     Ok(())
 }

@@ -72,6 +72,7 @@ const TABLES: &[(&str, Carried)] = &[
     ("faces", Carried::Copied),
     ("face_rejections", Carried::Copied),
     ("face_scans", Carried::Copied),
+    ("face_keywords", Carried::Copied),
 ];
 
 #[test]

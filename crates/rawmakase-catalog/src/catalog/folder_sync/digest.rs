@@ -15,7 +15,7 @@ use std::collections::HashMap;
 /// photo's rows and every row keyed by its photo, written out whole so the
 /// portable-SQL check reads them.
 /// `family_tables_cover_the_schema` checks it against `schema.sql`.
-pub(super) const PHOTO_TABLES: [(&str, Sql, Sql); 21] = [
+pub(super) const PHOTO_TABLES: [(&str, Sql, Sql); 22] = [
     (
         "photo_keywords",
         sql!("SELECT * FROM photo_keywords WHERE photo=?"),
@@ -120,6 +120,11 @@ pub(super) const PHOTO_TABLES: [(&str, Sql, Sql); 21] = [
         "face_scans",
         sql!("SELECT * FROM face_scans WHERE photo=?"),
         sql!("SELECT photo, * FROM face_scans"),
+    ),
+    (
+        "face_keywords",
+        sql!("SELECT * FROM face_keywords WHERE photo=?"),
+        sql!("SELECT photo, * FROM face_keywords"),
     ),
 ];
 
@@ -248,7 +253,7 @@ pub(in crate::catalog) const BACKGROUND_TABLES: [&str; 7] = [
 /// leaves out while they hold none of a photo's rows, as [`FILLED_IN_ON_OPEN`]'s:
 /// so a family without faces has the digest those releases journalled, and
 /// [`user_state`], which leaves these background tables out, always does.
-const UNNAMED_WHEN_EMPTY: [&str; 2] = ["faces", "face_scans"];
+const UNNAMED_WHEN_EMPTY: [&str; 3] = ["faces", "face_scans", "face_keywords"];
 
 /// A photo's UUID, which [`user_state`] leaves out too: the first open in a
 /// release that has them fills it in for every photo, and must not make an

@@ -168,18 +168,8 @@ impl Catalog {
                 sql!("UPDATE faces SET photo=? WHERE photo=?"),
                 &[&id, &master],
             )?;
-            // The people named in them go with them as keywords; the old master
-            // keeps its own, which can't be told from one a person gave it.
-            w.execute(
-                sql!(
-                    "INSERT INTO photo_keywords(photo, keyword)
-                     SELECT DISTINCT ?1, p.keyword FROM faces f JOIN people p ON p.id = f.person
-                     WHERE f.photo=?1 AND f.state='confirmed'
-                     AND EXISTS (SELECT 1 FROM keywords k WHERE k.id = p.keyword)
-                     ON CONFLICT DO NOTHING"
-                ),
-                &[&id],
-            )?;
+            // The people named in them go with them as keywords.
+            super::people::follow_master(w, id, master)?;
             w.execute(
                 sql!("UPDATE photos SET master_id=NULL, copy_name='' WHERE id=?"),
                 &[&id],

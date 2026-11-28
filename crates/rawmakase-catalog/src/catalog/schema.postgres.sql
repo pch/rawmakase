@@ -390,3 +390,9 @@ CREATE TABLE IF NOT EXISTS face_scans (
     identity TEXT NOT NULL,
     PRIMARY KEY(photo, model)
 );
+
+CREATE TABLE IF NOT EXISTS face_keywords (
+    photo BIGINT NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+    keyword BIGINT NOT NULL REFERENCES keywords(id) ON DELETE CASCADE,
+    PRIMARY KEY(photo, keyword)
+);

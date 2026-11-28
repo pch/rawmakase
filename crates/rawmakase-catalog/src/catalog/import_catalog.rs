@@ -859,7 +859,20 @@ fn copy_people(w: &mut LightroomWrite<'_>, photo: i64, keywords: &HashMap<i64, i
             None => {
                 let id = highest_id(w.write(), Ids::People)? + 1;
                 raise_id(w.write(), Ids::People, id)?;
-                let cover = person.cover.map(|c| c + face);
+                // Only a face that came: an id no face has may be given to one later.
+                let cover: Option<i64> = match person.cover {
+                    Some(c) => w
+                        .read_sqlite::<i64>(
+                            sqlite_sql!(
+                                "SELECT id+?1 FROM src.faces
+                                 WHERE id=?2 AND photo IN (SELECT id FROM src.photos)"
+                            ),
+                            &[&face, &c],
+                        )?
+                        .first()
+                        .copied(),
+                    None => None,
+                };
                 w.write().execute(
                     sql!("INSERT INTO people(id, keyword, cover_face, hidden) VALUES (?, ?, ?, ?)"),
                     &[&id, keyword, &cover, &person.hidden],
@@ -875,6 +888,15 @@ fn copy_people(w: &mut LightroomWrite<'_>, photo: i64, keywords: &HashMap<i64, i
                      AND photo IN (SELECT id FROM src.photos))"
             ),
             &[&id, &face, &person.id],
+        )?;
+        w.execute_sqlite(
+            sqlite_sql!(
+                "INSERT INTO face_keywords(photo, keyword)
+                 SELECT photo+?1, ?2 FROM src.face_keywords
+                 WHERE keyword=?3 AND photo IN (SELECT id FROM src.photos)
+                 ON CONFLICT DO NOTHING"
+            ),
+            &[&photo, keyword, &person.keyword],
         )?;
         w.execute_sqlite(
             sqlite_sql!(

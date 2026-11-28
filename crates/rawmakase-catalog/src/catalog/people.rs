@@ -533,12 +533,9 @@ impl Catalog {
             )?;
             w.execute(sql!("DELETE FROM people WHERE id=?"), &[&from.0])?;
             for photo in &photos {
-                w.execute(
-                    sql!("DELETE FROM photo_keywords WHERE photo=? AND keyword=?"),
-                    &[photo, &old],
-                )?;
+                untag(w, *photo, old)?;
             }
-            super::descriptive::apply(w, &photos, new)?;
+            tag(w, &photos, new)?;
             Ok(PeopleChange {
                 before,
                 after: snapshot(w, &scope)?,
@@ -575,6 +572,7 @@ impl Catalog {
         self.db.write(|w| {
             for statement in [
                 sql!("DELETE FROM face_rejections"),
+                sql!("DELETE FROM face_keywords"),
                 sql!("DELETE FROM faces"),
                 sql!("DELETE FROM face_scans"),
                 sql!("DELETE FROM people"),
@@ -597,10 +595,9 @@ row! {
 /// with their keyword (found or made) and whether the person is to be made.
 fn resolve_person(w: &mut Write<'_>, name: &str) -> Result<(PersonId, i64, bool)> {
     let all = super::keywords::keyword_list(w)?;
-    // A person's keyword of that name, then a keyword of that name as a typed one
-    // is found (Lightroom's flat person keywords among them), then made under
-    // *People*.
-    let existing: Vec<PersonRow> = w.read(sql!("SELECT id, keyword FROM people"), &[])?;
+    // A person's keyword of that name, then *People* › name, then made there.
+    let existing: Vec<PersonRow> =
+        w.read(sql!("SELECT id, keyword FROM people ORDER BY id"), &[])?;
     let key = crate::metadata::keyword_key(name);
     let named = existing.iter().find(|p| {
         all.iter()
@@ -609,8 +606,10 @@ fn resolve_person(w: &mut Write<'_>, name: &str) -> Result<(PersonId, i64, bool)
     if let Some(p) = named {
         return Ok((PersonId(p.id), p.keyword, false));
     }
+    // Only under *People*: a keyword of that name elsewhere ("Places › Jordan",
+    // "Apple") may be anything, and taking it would name a person by it.
     let path = [PEOPLE_KEYWORD.to_string(), name.to_string()];
-    let keyword = match super::keywords::find_typed_keyword(&all, &path[1..]) {
+    let keyword = match super::keywords::find_typed_keyword(&all, &path) {
         Some(keyword) => keyword,
         None => super::keywords::typed_keyword(w, &path)?,
     };
@@ -654,7 +653,64 @@ fn confirm(w: &mut Write<'_>, faces: &[FaceId], person: PersonId) -> Result<()> 
         )?;
         photos.push(was.photo);
     }
-    super::descriptive::apply(w, &photos, keyword)
+    tag(w, &photos, keyword)
+}
+
+/// Gives `photos` `keyword` as naming a face does, noting where it is naming that gave
+/// it (`face_keywords`): only that is taken back when the face is unnamed. A photo
+/// that had it already keeps it as it was given.
+fn tag(w: &mut Write<'_>, photos: &[PhotoId], keyword: i64) -> Result<()> {
+    let mut any = false;
+    for photo in photos {
+        if super::descriptive::tag_photo(w, *photo, keyword)? {
+            w.execute(
+                sql!(
+                    "INSERT INTO face_keywords(photo, keyword) VALUES (?, ?)
+                     ON CONFLICT DO NOTHING"
+                ),
+                &[photo, &keyword],
+            )?;
+            any = true;
+        }
+    }
+    if any {
+        super::keywords::stamp_applied(w, keyword)?;
+    }
+    Ok(())
+}
+
+/// Set Copy as Master moved the faces of `old` to `new`: the keywords of the people
+/// named in them go too. `new` is given them as naming gives them; `old` loses only
+/// those naming gave it.
+pub(super) fn follow_master(w: &mut Write<'_>, new: PhotoId, old: PhotoId) -> Result<()> {
+    let keywords: Vec<i64> = w.read(
+        sql!(
+            "SELECT DISTINCT p.keyword FROM faces f JOIN people p ON p.id = f.person
+             JOIN keywords k ON k.id = p.keyword
+             WHERE f.photo=? AND f.state='confirmed' ORDER BY p.keyword"
+        ),
+        &[&new],
+    )?;
+    for keyword in keywords {
+        tag(w, &[new], keyword)?;
+        untag(w, old, keyword)?;
+    }
+    Ok(())
+}
+
+/// Takes `keyword` off `photo` if naming a face gave it there, as [`tag`] noted.
+fn untag(w: &mut Write<'_>, photo: PhotoId, keyword: i64) -> Result<()> {
+    let given = w.execute(
+        sql!("DELETE FROM face_keywords WHERE photo=? AND keyword=?"),
+        &[&photo, &keyword],
+    )?;
+    if given > 0 {
+        w.execute(
+            sql!("DELETE FROM photo_keywords WHERE photo=? AND keyword=?"),
+            &[&photo, &keyword],
+        )?;
+    }
+    Ok(())
 }
 
 /// What a change of faces and people was before and after, for Undo and Redo
@@ -675,6 +731,8 @@ pub struct PeopleRows {
     people: Vec<(i64, i64, Option<i64>, bool)>,
     rejections: Vec<(i64, i64)>,
     tagged: Vec<(PhotoId, i64)>,
+    /// Which of `tagged` naming gave (`face_keywords`).
+    given: Vec<(PhotoId, i64)>,
 }
 
 impl PeopleRows {
@@ -686,6 +744,7 @@ impl PeopleRows {
     pub fn forget_photo(&mut self, id: PhotoId) {
         self.scope.photos.retain(|p| *p != id);
         self.tagged.retain(|(p, _)| *p != id);
+        self.given.retain(|(p, _)| *p != id);
     }
 }
 
@@ -792,6 +851,13 @@ fn snapshot(db: &impl Reads, scope: &Scope) -> Result<PeopleRows> {
             if has.is_some() {
                 rows.tagged.push((*photo, *keyword));
             }
+            let given: Option<i64> = db.read_optional(
+                sql!("SELECT keyword FROM face_keywords WHERE photo=? AND keyword=?"),
+                &[photo, keyword],
+            )?;
+            if given.is_some() {
+                rows.given.push((*photo, *keyword));
+            }
         }
     }
     Ok(rows)
@@ -851,7 +917,22 @@ fn put(w: &mut Write<'_>, rows: &PeopleRows) -> Result<()> {
                 sql!("DELETE FROM photo_keywords WHERE photo=? AND keyword=?"),
                 &[photo, keyword],
             )?;
+            w.execute(
+                sql!("DELETE FROM face_keywords WHERE photo=? AND keyword=?"),
+                &[photo, keyword],
+            )?;
         }
+    }
+    for (photo, keyword) in &rows.given {
+        w.execute(
+            sql!(
+                "INSERT INTO face_keywords(photo, keyword)
+                 SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM photos WHERE id=?1)
+                 AND EXISTS (SELECT 1 FROM keywords WHERE id=?2)
+                 ON CONFLICT DO NOTHING"
+            ),
+            &[photo, keyword],
+        )?;
     }
     for (photo, keyword) in &rows.tagged {
         w.execute(
@@ -939,10 +1020,7 @@ fn unname(w: &mut Write<'_>, face: FaceId, was: &Was) -> Result<()> {
         let keyword: Option<i64> =
             w.read_optional(sql!("SELECT keyword FROM people WHERE id=?"), &[&person.0])?;
         if let (0, Some(keyword)) = (others, keyword) {
-            w.execute(
-                sql!("DELETE FROM photo_keywords WHERE photo=? AND keyword=?"),
-                &[&was.photo, &keyword],
-            )?;
+            untag(w, was.photo, keyword)?;
         }
     }
     Ok(())
