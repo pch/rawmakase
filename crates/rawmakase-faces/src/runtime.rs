@@ -182,8 +182,8 @@ impl FaceFinder {
             }
         ) {
             return Err(InferenceError::ModelInvalid(format!(
-                "the embedder's output is {:?}, not 32-bit floats",
-                output.dtype()
+                "the embedder's output is {}, not 32-bit floats",
+                described(output.dtype())
             )));
         }
         let dims = match output.dtype().tensor_shape().map(|s| &**s) {
@@ -375,8 +375,28 @@ fn floats_of(
         Ok(())
     } else {
         Err(InferenceError::ModelInvalid(format!(
-            "{what} is {value:?}, not 32-bit floats of {shape:?}"
+            "{what} is {}, not 32-bit floats of {shape:?}",
+            described(value)
         )))
+    }
+}
+
+/// A graph's input or output as an error names it: its element type and shape, `?`
+/// for a dimension left open.
+fn described(value: &ort::value::ValueType) -> String {
+    match value {
+        ort::value::ValueType::Tensor { ty, shape, .. } => {
+            let dims: Vec<String> = shape
+                .iter()
+                .map(|d| if *d < 0 { "?".into() } else { d.to_string() })
+                .collect();
+            format!(
+                "{} of [{}]",
+                format!("{ty:?}").to_lowercase(),
+                dims.join(", ")
+            )
+        }
+        _ => "not a tensor".into(),
     }
 }
 
@@ -414,8 +434,8 @@ fn sole_input(
     };
     if !fits {
         return Err(InferenceError::ModelInvalid(format!(
-            "the {model}'s input is {:?}, not 32-bit floats of {shape:?}",
-            input.dtype()
+            "the {model}'s input is {}, not 32-bit floats of {shape:?}",
+            described(input.dtype())
         )));
     }
     Ok(input.name().to_string())

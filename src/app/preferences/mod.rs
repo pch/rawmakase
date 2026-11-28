@@ -884,8 +884,9 @@ impl Editor {
                 value(
                     ui,
                     &format!(
-                        "{} of {photos} photos scanned · {} · {}",
+                        "{} of {} scanned · {} · {}",
                         scanned.min(photos),
+                        plural(photos, "photo", "photos"),
                         plural(faces, "face", "faces"),
                         plural(people, "person", "people"),
                     ),
@@ -960,8 +961,17 @@ impl Editor {
             form_row(ui, "Embedder", |ui| value(ui, &name(&models.embedder.path)));
             if let Some(why) = &failure {
                 let mut retry = false;
+                // Wrapped: the reason names a file and what its graph holds.
                 form_row(ui, "", |ui| {
-                    value(ui, &format!("Not loaded: {why}"));
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("Not loaded: {why}"))
+                                .color(theme::palette(ui.ctx()).tone(Tone::TEXT)),
+                        )
+                        .wrap(),
+                    );
+                });
+                form_row(ui, "", |ui| {
                     retry = ui.button("Try Again").clicked();
                 });
                 if retry && let Some(library) = &mut self.library {
@@ -2133,7 +2143,7 @@ mod tests {
             let (path, own) = (path.clone(), own.clone());
             crate::app::ui::shots::shot(
                 name,
-                Vec2::new(760., 400.),
+                Vec2::new(760., 470.),
                 move |e, ctx| {
                     let mut library =
                         crate::app::library::Library::load(&path, ctx.clone()).unwrap();
@@ -2143,7 +2153,12 @@ mod tests {
                         e.custom_faces = Some(own.clone());
                     }
                     if state == 3 {
-                        library.fail_people_models("the detector's input is not 32-bit floats");
+                        library.fail_people_models(
+                            "the model is invalid: cannot read \
+                             /Users/someone/Pictures/Face Models/Detectors/2025-11/\
+                             my-face-detector.onnx: No such file or \
+                             directory (os error 2)",
+                        );
                     }
                     if state == 4 {
                         e.preferences.face_detector = Some(own.detector.clone());
