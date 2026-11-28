@@ -4229,6 +4229,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rawmakase-faces"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "ort",
+ "rawmakase-cancel",
+ "rawmakase-inference",
+ "rawmakase-model-install",
+ "tempfile",
+]
+
+[[package]]
 name = "rawmakase-fs"
 version = "0.1.0"
 dependencies = [

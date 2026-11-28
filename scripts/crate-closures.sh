@@ -96,6 +96,11 @@ check rawmakase-inference "rawmakase|rawmakase-model|rawmakase-catalog|rawmakase
 # app, catalog, export, selection model, window, GUI or C imaging library. It
 # reaches wgpu only through the renderer, whose decoded-image types it passes on.
 check rawmakase-denoise "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-selection|rawmakase-remote|$gui|$c_imaging"
+# Finding people takes pixels and returns faces: no workspace crate but inference,
+# the model installer (with the model it reads the data folder from) and the
+# cancellation token, and no catalog, renderer, decoder, window, GUI or imaging
+# library.
+check rawmakase-faces "rawmakase|rawmakase-catalog|rawmakase-engine|rawmakase-export|rawmakase-interop|rawmakase-decode|rawmakase-selection|rawmakase-remote|rawmakase-extension.*|wgpu.*|naga|$gui|$native"
 # The selection models take pixels and return coverage: no workspace crate but
 # inference and the cancellation token, and no edit, catalog, renderer, decoder,
 # extension host, window, GPU or imaging library.

@@ -1,0 +1,251 @@
+//! The two models' sessions, and a photo's faces from them: detected, aligned and
+//! embedded, in the photo's own frame.
+
+use crate::detect::{self, Detection, Grid};
+use crate::embed;
+use crate::image::RgbImage;
+use crate::manifest::{FACES, face_files};
+use rawmakase_cancel::Cancel;
+use rawmakase_inference::runtime::{
+    build_session, cancelled, check_files, default_threads, failed, load_runtime_with,
+};
+use rawmakase_inference::{InferenceError, LoadOptions, Provider};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
+
+use ort::session::Session as OrtSession;
+use ort::session::builder::GraphOptimizationLevel;
+use ort::value::TensorRef;
+
+/// A face found in a photo, in its image's frame as fractions of its width and height
+/// (0 to 1, the frame Metadata Working Group regions use), with its identity.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Face {
+    /// Left, top, width and height, clamped to the image.
+    pub bbox: [f32; 4],
+    /// The detector's score, 0 to 1.
+    pub score: f32,
+    /// The subject's right eye, left eye, nose tip, right and left mouth corners.
+    pub landmarks: [[f32; 2]; 5],
+    /// The box's shorter side in the image's pixels: whether the face is big enough to
+    /// group ([`crate::GroupingParams::min_group_px`]).
+    pub pixels: f32,
+    /// The embedder's unit vector of [`crate::EmbedderSpec::dims`] numbers.
+    pub embedding: Vec<f32>,
+}
+
+/// The loaded detector and embedder. One photo at a time; dropping it releases their
+/// memory.
+pub struct FaceFinder {
+    detector: OrtSession,
+    embedder: OrtSession,
+    provider: Provider,
+}
+
+impl FaceFinder {
+    /// Opens the runtime as `rawmakase_selection::Subject::load_with` does and both
+    /// models in folder `dir`, the pack's ([`crate::model_install`]). The CPU unless
+    /// `options` asks for another provider: on Apple Silicon, CoreML takes both graphs
+    /// as they are, their input shapes being fixed.
+    pub fn load_with(dir: &Path, options: &LoadOptions) -> Result<Self, InferenceError> {
+        let provider = options.provider.unwrap_or_default();
+        if !matches!(provider, Provider::Cpu | Provider::CoreML) {
+            return Err(InferenceError::Failed(format!(
+                "finding faces does not run on {}",
+                provider.name()
+            )));
+        }
+        let environment = load_runtime_with(options)?;
+        check_files(dir, &face_files())?;
+        let threads = options.threads.unwrap_or_else(default_threads).max(1);
+        let open = |name: &str| {
+            catch_unwind(AssertUnwindSafe(|| {
+                build_session(
+                    &environment,
+                    &dir.join(name),
+                    threads,
+                    GraphOptimizationLevel::All,
+                    provider,
+                )
+            }))
+            .map_err(|_| {
+                InferenceError::Failed("ONNX Runtime panicked while loading the model".into())
+            })?
+        };
+        Ok(Self {
+            detector: open(FACES.detector.file.name)?,
+            embedder: open(FACES.embedder.file.name)?,
+            provider,
+        })
+    }
+
+    /// The provider the runtime accepted.
+    pub fn provider(&self) -> Provider {
+        self.provider
+    }
+
+    /// The faces in `image`, best scored first: each found, aligned and embedded.
+    pub fn find(
+        &mut self,
+        image: &RgbImage<'_>,
+        cancel: Cancel<'_>,
+    ) -> Result<Vec<Face>, InferenceError> {
+        let detections = self.detect(image, cancel)?;
+        let (width, height) = (image.width() as f32, image.height() as f32);
+        let mut faces = Vec::with_capacity(detections.len());
+        for detection in detections {
+            cancelled(cancel)?;
+            let Some(embedding) = self.embed(image, &detection, cancel)? else {
+                continue;
+            };
+            let [x, y, w, h] = detection.bbox;
+            let (left, top) = (x.max(0.0), y.max(0.0));
+            let (right, bottom) = ((x + w).min(width), (y + h).min(height));
+            faces.push(Face {
+                bbox: [
+                    left / width,
+                    top / height,
+                    (right - left).max(0.0) / width,
+                    (bottom - top).max(0.0) / height,
+                ],
+                score: detection.score,
+                landmarks: detection
+                    .landmarks
+                    .map(|[px, py]| [px / width, py / height]),
+                pixels: detection.short_side(),
+                embedding,
+            });
+        }
+        Ok(faces)
+    }
+
+    /// The faces the detector finds in `image`, in its pixels, best scored first.
+    pub fn detect(
+        &mut self,
+        image: &RgbImage<'_>,
+        cancel: Cancel<'_>,
+    ) -> Result<Vec<Detection>, InferenceError> {
+        cancelled(cancel)?;
+        let spec = &FACES.detector;
+        let (input, scale) = detect::input(image, spec);
+        let side = spec.side;
+        let detector = &mut self.detector;
+        let outputs = unwatched(cancel, || {
+            let tensor = TensorRef::from_array_view(([1usize, 3, side, side], &input[..]))
+                .map_err(failed)?;
+            let outputs = detector
+                .run(ort::inputs![spec.input => tensor])
+                .map_err(failed)?;
+            let mut read = Vec::new();
+            for kind in ["cls", "obj", "bbox", "kps"] {
+                for stride in spec.strides {
+                    let name = format!("{kind}_{stride}");
+                    let output = outputs.get(name.as_str()).ok_or_else(|| {
+                        InferenceError::ModelInvalid(format!("the detector has no output `{name}`"))
+                    })?;
+                    let (_, data) = output.try_extract_tensor::<f32>().map_err(failed)?;
+                    read.push(data.to_vec());
+                }
+            }
+            Ok(read)
+        })?;
+        let grids: Vec<Grid<'_>> = (0..3)
+            .map(|g| Grid {
+                stride: spec.strides[g],
+                cls: &outputs[g],
+                obj: &outputs[3 + g],
+                bbox: &outputs[6 + g],
+                kps: &outputs[9 + g],
+            })
+            .collect();
+        detect::decode(&grids, scale, spec)
+    }
+
+    /// The unit vector of `face` in `image`; `None` when its landmarks can't be aligned.
+    pub fn embed(
+        &mut self,
+        image: &RgbImage<'_>,
+        face: &Detection,
+        cancel: Cancel<'_>,
+    ) -> Result<Option<Vec<f32>>, InferenceError> {
+        let spec = &FACES.embedder;
+        let Some(input) = embed::input(image, face, spec) else {
+            return Ok(None);
+        };
+        let embedder = &mut self.embedder;
+        let vector = unwatched(cancel, || {
+            let side = spec.side;
+            let tensor = TensorRef::from_array_view(([1usize, 3, side, side], &input[..]))
+                .map_err(failed)?;
+            let outputs = embedder
+                .run(ort::inputs![spec.input => tensor])
+                .map_err(failed)?;
+            let output = outputs.get(spec.output).ok_or_else(|| {
+                InferenceError::ModelInvalid(format!(
+                    "the embedder has no output `{}`",
+                    spec.output
+                ))
+            })?;
+            let (shape, data) = output.try_extract_tensor::<f32>().map_err(failed)?;
+            if **shape != [1, spec.dims as i64] {
+                return Err(InferenceError::OutputInvalid(format!(
+                    "the embedder answered with shape {shape:?}, expected [1, {}]",
+                    spec.dims
+                )));
+            }
+            Ok(data.to_vec())
+        })?;
+        embed::normalized(vector).map(Some).ok_or_else(|| {
+            InferenceError::OutputInvalid("the embedder's vector is not finite".into())
+        })
+    }
+}
+
+/// Runs `work`, a single run of a model, unless `cancel` is raised, with a panic in the
+/// runtime turned into an error. Unlike
+/// [`guarded`](rawmakase_inference::runtime::guarded) no watcher stops a run part way:
+/// either model runs in a few milliseconds, so a cancel is seen between runs, and the
+/// watcher's own wait (up to its 15 ms poll) would more than double each run.
+fn unwatched<T>(
+    cancel: Cancel<'_>,
+    work: impl FnOnce() -> Result<T, InferenceError>,
+) -> Result<T, InferenceError> {
+    cancelled(cancel)?;
+    catch_unwind(AssertUnwindSafe(work))
+        .map_err(|_| InferenceError::Failed("ONNX Runtime panicked during inference".into()))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn a_run_is_not_started_once_cancelled_and_a_panic_is_an_error() {
+        let raised = AtomicBool::new(true);
+        let mut ran = false;
+        let result = unwatched(Cancel::new(&raised), || {
+            ran = true;
+            Ok(())
+        });
+        assert_eq!(result, Err(InferenceError::Cancelled));
+        assert!(!ran);
+        let lowered = AtomicBool::new(false);
+        let result: Result<(), _> = unwatched(Cancel::new(&lowered), || panic!("in the runtime"));
+        assert!(matches!(result, Err(InferenceError::Failed(_))));
+        assert_eq!(unwatched(Cancel::new(&lowered), || Ok(7)), Ok(7));
+    }
+
+    #[test]
+    fn missing_models_or_another_provider_are_errors_before_any_run() {
+        let empty = std::env::temp_dir().join("rawmakase-faces-no-models");
+        let options = LoadOptions {
+            provider: Some(Provider::Cuda),
+            ..Default::default()
+        };
+        assert!(matches!(
+            FaceFinder::load_with(&empty, &options),
+            Err(InferenceError::Failed(_))
+        ));
+    }
+}
