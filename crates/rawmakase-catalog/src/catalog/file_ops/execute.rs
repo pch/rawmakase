@@ -151,12 +151,22 @@ pub(super) fn execute_with(
             stopped = Some(format!("{e:#}"));
             break;
         }
-        let last = journal::of_batch(&catalog.db, run.batch)?;
-        let moved = last.last().is_some_and(|item| {
-            matches!(
-                super::recover::outcome_of(item).result,
-                super::ItemResult::FolderMoved | super::ItemResult::FolderRenamed
-            )
+        // This folder's item, journalled last: read alone, so a run of many
+        // folders reads the journal once for each.
+        let last = match journal::last_of_batch(&catalog.db, run.batch) {
+            Ok(last) => last,
+            Err(e) => {
+                stopped = Some(format!("{e:#}"));
+                break;
+            }
+        };
+        let moved = last.is_some_and(|item| {
+            let outcome = super::recover::outcome_of(&item);
+            outcome.folder == Some((tree.state.root, tree.state.from.clone()))
+                && matches!(
+                    outcome.result,
+                    super::ItemResult::FolderMoved | super::ItemResult::FolderRenamed
+                )
         });
         if !moved {
             break;
