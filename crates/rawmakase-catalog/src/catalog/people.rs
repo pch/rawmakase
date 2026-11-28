@@ -783,6 +783,7 @@ impl PeopleRows {
     /// Leaves photo `id` out, once it is no longer in the catalog.
     pub fn forget_photo(&mut self, id: PhotoId) {
         self.scope.photos.retain(|p| *p != id);
+        self.scope.face_photos.retain(|(_, p)| *p != id);
         self.tagged.retain(|(p, _)| *p != id);
         self.given.retain(|(p, _)| *p != id);
     }
@@ -793,6 +794,8 @@ impl PeopleRows {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Scope {
     faces: Vec<i64>,
+    /// The photo each face was on.
+    face_photos: Vec<(i64, PhotoId)>,
     people: Vec<i64>,
     photos: Vec<PhotoId>,
     keywords: Vec<i64>,
@@ -809,9 +812,11 @@ fn scope_of(
     let mut photos = BTreeSet::new();
     let mut persons: BTreeSet<i64> = people.iter().map(|p| p.0).collect();
     let mut ids = BTreeSet::new();
+    let mut face_photos = Vec::new();
     for face in faces {
         if let Some(was) = face_row(db, *face)? {
             photos.insert(was.photo);
+            face_photos.push((face.0, was.photo));
             persons.extend(was.person.map(|p| p.0));
             ids.insert(face.0);
         }
@@ -822,8 +827,10 @@ fn scope_of(
             db.read_optional(sql!("SELECT keyword FROM people WHERE id=?"), &[person])?;
         words.extend(keyword);
     }
+    face_photos.sort_unstable();
     Ok(Scope {
         faces: ids.into_iter().collect(),
+        face_photos,
         people: persons.into_iter().collect(),
         photos: photos.into_iter().collect(),
         keywords: words.into_iter().collect(),
@@ -924,11 +931,40 @@ fn put(w: &mut Write<'_>, rows: &PeopleRows) -> Result<()> {
     }
     for person in &scope.people {
         if !rows.people.iter().any(|p| p.0 == *person) {
+            // A person named in faces the change didn't touch (a face found again
+            // since took its name) stays.
+            let named: i64 = w.read_one(
+                sql!("SELECT count(*) FROM faces WHERE person=? AND state='confirmed'"),
+                &[person],
+            )?;
+            if named > 0 {
+                continue;
+            }
             w.execute(
                 sql!("UPDATE faces SET person=NULL, state='unnamed' WHERE person=?"),
                 &[person],
             )?;
             w.execute(sql!("DELETE FROM people WHERE id=?"), &[person])?;
+        }
+    }
+    // Keywords are put back only on photos where a face the change touched still is:
+    // on one whose faces were all found again since, they follow those faces.
+    let mut photos = Vec::new();
+    for photo in &scope.photos {
+        let mine: Vec<i64> = scope
+            .face_photos
+            .iter()
+            .filter(|(_, p)| p == photo)
+            .map(|(f, _)| *f)
+            .collect();
+        let mut here = mine.is_empty();
+        for face in &mine {
+            let found: Option<i64> =
+                w.read_optional(sql!("SELECT id FROM faces WHERE id=?"), &[face])?;
+            here |= found.is_some();
+        }
+        if here {
+            photos.push(*photo);
         }
     }
     for face in &scope.faces {
@@ -951,7 +987,7 @@ fn put(w: &mut Write<'_>, rows: &PeopleRows) -> Result<()> {
             &[face, person],
         )?;
     }
-    for photo in &scope.photos {
+    for photo in &photos {
         for keyword in &scope.keywords {
             w.execute(
                 sql!("DELETE FROM photo_keywords WHERE photo=? AND keyword=?"),
@@ -963,7 +999,7 @@ fn put(w: &mut Write<'_>, rows: &PeopleRows) -> Result<()> {
             )?;
         }
     }
-    for (photo, keyword) in &rows.given {
+    for (photo, keyword) in rows.given.iter().filter(|(p, _)| photos.contains(p)) {
         w.execute(
             sql!(
                 "INSERT INTO face_keywords(photo, keyword)
@@ -974,7 +1010,7 @@ fn put(w: &mut Write<'_>, rows: &PeopleRows) -> Result<()> {
             &[photo, keyword],
         )?;
     }
-    for (photo, keyword) in &rows.tagged {
+    for (photo, keyword) in rows.tagged.iter().filter(|(p, _)| photos.contains(p)) {
         w.execute(
             sql!(
                 "INSERT INTO photo_keywords(photo, keyword)

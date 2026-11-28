@@ -611,7 +611,12 @@ fn a_keyword_taken_off_and_given_again_by_hand_is_the_users() -> Result<()> {
     let (_dir, mut cat, ids) = catalog()?;
     let saved = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.1, 0.2)])])?;
     let (ann, _) = cat.name_faces(&saved.added, "Ann")?;
-    let keyword = cat.people()?.iter().find(|p| p.id == ann).context("Ann")?.keyword;
+    let keyword = cat
+        .people()?
+        .iter()
+        .find(|p| p.id == ann)
+        .context("Ann")?
+        .keyword;
     cat.remove_keyword(&[ids[0]], keyword)?;
     cat.add_keyword(&[ids[0]], keyword)?;
     cat.unname_faces(&saved.added)?;
@@ -624,6 +629,25 @@ fn a_keyword_taken_off_and_given_again_by_hand_is_the_users() -> Result<()> {
     )?;
     cat.add_keyword(&[ids[0]], keyword)?;
     cat.unname_faces(&saved.added)?;
+    assert_eq!(keywords_of(&cat, ids[0])?, ["Ann < People"]);
+    Ok(())
+}
+
+/// An Undo after the photo was scanned again, its face's name carried to the face found
+/// again: the faces the change touched are gone, so the photo and its keywords are
+/// left as they are, and no confirmed face is left without its person's keyword.
+#[test]
+fn undoing_a_name_whose_face_was_found_again_leaves_the_photo_alone() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.1, 0.2)])])?;
+    let (ann, change) = cat.name_faces(&saved.added, "Ann")?;
+    cat.save_face_scans(&[scan(ids[0], 2, vec![face(0.11, 0.2)])])?;
+    cat.restore_people(&change.before)?;
+    let faces = cat.faces(MODEL)?;
+    assert_eq!(
+        (faces[0].person, faces[0].state),
+        (Some(ann), FaceState::Confirmed)
+    );
     assert_eq!(keywords_of(&cat, ids[0])?, ["Ann < People"]);
     Ok(())
 }
