@@ -356,7 +356,9 @@ impl Catalog {
         Ok(out)
     }
 
-    /// The faces of `photo`'s master that `model` found and a person was named by.
+    /// The faces of `photo`'s master that `model` found and a person was named by,
+    /// while `photo` has the person's keyword and it is included on export: what an
+    /// export writes as regions, never a name its keywords leave out.
     pub fn named_faces(&self, photo: PhotoId, model: &str) -> Result<NamedFaces> {
         row! {
             struct Row {
@@ -372,7 +374,10 @@ impl Catalog {
                 "SELECT k.name, f.x, f.y, f.w, f.h
                  FROM photos p JOIN faces f ON f.photo = COALESCE(p.master_id, p.id)
                  JOIN people pe ON pe.id = f.person JOIN keywords k ON k.id = pe.keyword
-                 WHERE p.id=? AND f.model=? AND f.state='confirmed' ORDER BY f.id"
+                 JOIN photo_keywords t ON t.photo = p.id AND t.keyword = pe.keyword
+                 LEFT JOIN keyword_export e ON e.keyword = pe.keyword
+                 WHERE p.id=? AND f.model=? AND f.state='confirmed'
+                 AND COALESCE(e.include, 1) <> 0 ORDER BY f.id"
             ),
             &[&photo, &model],
         )?;
