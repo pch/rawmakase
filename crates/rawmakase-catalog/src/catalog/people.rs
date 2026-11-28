@@ -431,6 +431,16 @@ impl Catalog {
                 ),
                 &[&model],
             )?;
+            if let Some(highest) = groups.values().max() {
+                w.execute(
+                    sql!(
+                        "INSERT INTO catalog_counters(name, value) VALUES ('face_group_id', ?1)
+                         ON CONFLICT(name) DO UPDATE SET value=excluded.value
+                         WHERE excluded.value > catalog_counters.value"
+                    ),
+                    &[highest],
+                )?;
+            }
             for row in rows {
                 let face = FaceId(row.id);
                 let cluster = groups.get(&face).copied();
@@ -456,6 +466,18 @@ impl Catalog {
             }
             Ok(())
         })
+    }
+
+    /// The highest group id grouping was ever given to write, to resume above.
+    pub fn highest_face_group(&self) -> Result<i64> {
+        let counter: Option<i64> = self.db.read_optional(
+            sql!("SELECT value FROM catalog_counters WHERE name='face_group_id'"),
+            &[],
+        )?;
+        let highest: Option<i64> = self
+            .db
+            .read_one(sql!("SELECT max(cluster) FROM faces"), &[])?;
+        Ok(counter.unwrap_or(0).max(highest.unwrap_or(0)))
     }
 
     /// Chooses the face shown for `person`, or none.

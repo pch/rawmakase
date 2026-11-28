@@ -582,3 +582,19 @@ fn a_name_binds_only_to_a_persons_keyword_or_one_under_people() -> Result<()> {
     assert_eq!(names, ["Jordan < People", "apple < People"]);
     Ok(())
 }
+
+#[test]
+fn group_ids_given_are_never_given_again() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.1, 0.2)])])?;
+    assert_eq!(cat.highest_face_group()?, 0);
+    cat.save_face_grouping(
+        MODEL,
+        &BTreeMap::from([(saved.added[0], 41)]),
+        &BTreeMap::new(),
+    )?;
+    // The group gone with its faces, the catalog still knows its id was given.
+    cat.delete_face_data()?;
+    assert_eq!(cat.highest_face_group()?, 41);
+    Ok(())
+}
