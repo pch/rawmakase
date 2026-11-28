@@ -77,8 +77,10 @@ impl Frame {
     }
 
     /// Whether the GPU rendered it, wholly or in part. A recipe the GPU port
-    /// doesn't cover, a photo too large for the device and a renderer whose
-    /// GPU failed render on the CPU.
+    /// doesn't cover and a frame too large for the device render on the CPU,
+    /// and so does a renderer once the GPU reported an error to it. A device
+    /// lost or destroyed is not recovered: renders on it fail, and today may
+    /// panic in wgpu, so an app that loses its device makes a new context.
     pub fn on_gpu(&self) -> bool {
         self.gpu
     }
@@ -517,7 +519,8 @@ impl Renderer {
     ///
     /// Errors: as [`Renderer::render`]'s, and
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) when the
-    /// context's GPU isn't the app's device.
+    /// context's GPU isn't the app's device, or the frame is larger than its
+    /// textures may be (which [`Renderer::render`] gives as pixels).
     pub fn present(
         &mut self,
         image: &Image,

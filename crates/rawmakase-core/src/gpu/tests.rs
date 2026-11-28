@@ -304,7 +304,7 @@ fn a_frame_larger_than_the_apps_textures_is_refused() {
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_limits: wgpu::Limits {
             max_texture_dimension_2d: 512,
-            ..wgpu::Limits::downlevel_defaults()
+            ..Gpu::limits(&adapter)
         },
         ..Default::default()
     }))
@@ -319,15 +319,25 @@ fn a_frame_larger_than_the_apps_textures_is_refused() {
         .unwrap();
     let (image, recipe) = opened(&ctx);
     let mut renderer = ctx.renderer();
+    let before = renderer
+        .present(&image, &recipe, View::Fit(400), Cancel::NEVER)
+        .unwrap();
+    assert!(before.on_gpu());
     let e = renderer
         .present(&image, &recipe, View::Fit(0), Cancel::NEVER)
         .unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Unsupported, "{e:#}");
-    // A frame that fits is still given.
+    // As pixels it is given, finished on the CPU. A frame that fits is still
+    // given, and still from the GPU: one too large turned nothing off.
+    let pixels = renderer
+        .render(&image, &recipe, View::Fit(0), Cancel::NEVER)
+        .unwrap();
+    assert_eq!(pixels.width(), 970);
     let small = renderer
         .present(&image, &recipe, View::Fit(400), Cancel::NEVER)
         .unwrap();
     assert_eq!(small.width().max(small.height()), 400);
+    assert!(small.on_gpu());
 }
 
 /// The app's device on an adapter renderers don't compute on is no GPU of the

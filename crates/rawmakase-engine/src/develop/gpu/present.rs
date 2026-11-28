@@ -422,6 +422,18 @@ impl Presenter {
 }
 
 impl Processor {
+    /// Whether a frame of `crop` from developed samples of `width` × `height` fits
+    /// this device's textures and dispatches: checked before presenting, so a frame
+    /// too large for them renders on the CPU without turning the GPU off, as
+    /// [`Self::fits_develop`] does for the samples' buffers.
+    pub(crate) fn fits_present(&self, width: u32, height: u32, crop: [u32; 4]) -> bool {
+        let limits = self.device.limits();
+        let [_, _, w, h] = crop;
+        w.max(h) <= limits.max_texture_dimension_2d
+            && w.div_ceil(16).max(h.div_ceil(16)) <= limits.max_compute_workgroups_per_dimension
+            && width.div_ceil(16).max(height.div_ceil(16))
+                <= limits.max_compute_workgroups_per_dimension
+    }
     /// Develops `samples` and finishes them into a texture for `display`, reading back
     /// the histogram and what `display` asks for. Fails without side effects on the
     /// CPU.

@@ -148,6 +148,11 @@ frame once a newer one is drawn. An app that shares its device takes
 `reconfiguring_surface()` around configuring its window's surface, since
 wgpu fails to configure one while another thread submits work.
 
+A frame larger than the device's textures renders on the CPU, and
+`present` refuses it as `Unsupported`, since it fits no texture. A device
+that is lost or destroyed is not recovered: renders on it fail, and today
+may panic inside wgpu, so an app that loses its device makes a new context.
+
 Each renderer compiles its shaders as it first needs them, so a one-off
 `Context::render` pays for that; an editor keeps its renderer. The GPU
 port's agreement with the CPU is validated on an Apple M1 Pro; other GPUs

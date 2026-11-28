@@ -124,7 +124,7 @@ fn render_resident(
     if !backend
         .gpu
         .as_ref()
-        .is_some_and(|gpu| gpu.fits_develop(w, h, &params))
+        .is_some_and(|gpu| gpu.fits_develop(w, h, &params) && gpu.fits_present(w, h, finish.crop))
     {
         return Ok(None);
     }

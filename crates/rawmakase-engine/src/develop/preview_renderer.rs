@@ -741,6 +741,17 @@ impl Backend {
             .as_ref()
             .is_some_and(|gpu| gpu.fits_develop(samples.width, samples.height, params))
     }
+    /// [`Self::fits`], and the frame `finish` crops fits the device's textures.
+    fn fits_frame(
+        &self,
+        samples: &super::pipeline::Samples,
+        params: &super::pipeline::pixel_params::PixelParams,
+        finish: &gpu::Finish,
+    ) -> bool {
+        self.fits(samples, params)
+            && (self.gpu.as_ref())
+                .is_some_and(|gpu| gpu.fits_present(samples.width, samples.height, finish.crop))
+    }
     pub(crate) fn develop(
         &mut self,
         samples: &Arc<super::pipeline::Samples>,
@@ -761,7 +772,7 @@ impl Backend {
         display: &gpu::Display,
         cancel: Cancel<'_>,
     ) -> Option<gpu::Frame> {
-        if !self.fits(samples, params) {
+        if !self.fits_frame(samples, params, finish) {
             return None;
         }
         self.run(cancel, |gpu| {
@@ -787,7 +798,7 @@ impl Backend {
         headroom: f32,
         cancel: Cancel<'_>,
     ) -> Option<gpu::HdrFrame> {
-        if !self.fits(samples, params) {
+        if !self.fits_frame(samples, params, finish) {
             return None;
         }
         self.run(cancel, |gpu| {
