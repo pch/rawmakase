@@ -853,6 +853,12 @@ fn choosing_own_model_files_takes_the_detector_then_the_embedder() -> Result<()>
     assert_eq!(again.custom_faces.as_ref(), Some(&own));
     e.use_face_models(None);
     assert!(e.custom_faces.is_none());
+    // The embedder's chooser closed without a file: the detector chosen is let go,
+    // and nothing still asks for the embedder.
+    e.preferences.face_detector = Some(own.detector.clone());
+    let _ = e.tx.send(crate::app::worker::Event::DialogClosed);
+    e.events(&ctx);
+    assert!(e.preferences.face_detector.is_none());
     Ok(())
 }
 

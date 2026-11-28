@@ -521,6 +521,9 @@ impl Editor {
                 Event::DialogClosed => {
                     self.catalog_work = None;
                     self.activity.finish_dialog();
+                    // The embedder's chooser closed without one: the detector
+                    // chosen before it waits for nothing.
+                    self.preferences.face_detector = None;
                 }
                 Event::Extensions(done) => self.extension_done(*done),
                 Event::MergeHdr(done) => self.merge_hdr_done(*done),
