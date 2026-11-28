@@ -1616,10 +1616,17 @@ fn save_scan(w: &mut Write<'_>, scan: &FaceScan, saved: &mut SavedScans) -> Resu
         }
     }
     pairs.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    // A name goes to one face: regions of one name (written twice, or by a master
+    // and its virtual copy) are used up together.
     for (_, n, i) in pairs {
         if names[n].is_none() && !used[i] {
+            let key = crate::metadata::keyword_key(&hints[i].1);
+            for (j, (_, other)) in hints.iter().enumerate() {
+                if crate::metadata::keyword_key(other) == key {
+                    used[j] = true;
+                }
+            }
             names[n] = Some(hints[i].1.clone());
-            used[i] = true;
         }
     }
     for ((face, same), name) in scan.faces.iter().zip(&sames).zip(names) {

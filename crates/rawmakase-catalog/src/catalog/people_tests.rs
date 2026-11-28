@@ -1176,3 +1176,32 @@ fn a_suggestion_goes_with_its_region() -> Result<()> {
     );
     Ok(())
 }
+
+/// Two regions of one name on a photo (written twice, or by a master and its virtual
+/// copy) suggest that name for one face only, the one it fits best.
+#[test]
+fn a_name_is_suggested_for_one_face_of_a_photo() -> Result<()> {
+    use crate::xmp::regions::Region;
+    let (_dir, mut cat, ids) = catalog()?;
+    let region = |x: f32| Region {
+        name: "Ann".into(),
+        area: [x, 0.5, 0.2, 0.2],
+    };
+    cat.db.write(|w| {
+        super::people::import_regions(
+            w,
+            ids[0],
+            super::people::MWG,
+            &[region(0.3), region(0.72)],
+            true,
+        )
+    })?;
+    let mut s = scan(ids[0], 1, vec![face(0.2, 0.4), face(0.6, 0.4)]);
+    s.faces[0].bbox = [0.2, 0.4, 0.2, 0.2];
+    s.faces[1].bbox = [0.6, 0.4, 0.2, 0.2];
+    let saved = cat.save_face_scans(&[s])?;
+    let named = cat.faces_named_elsewhere(MODEL)?;
+    assert_eq!(named.len(), 1);
+    assert!(named.contains_key(&saved.added[0]), "the closer fit");
+    Ok(())
+}
