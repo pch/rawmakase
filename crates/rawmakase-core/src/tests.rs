@@ -77,7 +77,7 @@ fn a_file_that_is_not_there_is_missing_and_one_not_a_photo_unsupported() {
     let e = context()
         .open("/nonexistent/photo.dng", Cancel::NEVER)
         .unwrap_err();
-    assert_eq!(e.kind(), ErrorKind::Missing, "{e:#}");
+    assert_eq!(e.kind(), ErrorKind::Missing(Missing::File), "{e:#}");
     let dir = tempfile::tempdir().unwrap();
     let text = dir.path().join("notes.dng");
     std::fs::write(&text, b"not a photo").unwrap();
@@ -100,7 +100,7 @@ fn a_decode_refuses_a_file_changed_since_it_was_opened() {
     assert_eq!(e.kind(), ErrorKind::Changed, "{e:#}");
     std::fs::remove_file(&path).unwrap();
     let e = photo.decode(Decode::Full, Cancel::NEVER).unwrap_err();
-    assert_eq!(e.kind(), ErrorKind::Missing, "{e:#}");
+    assert_eq!(e.kind(), ErrorKind::Missing(Missing::File), "{e:#}");
 }
 
 /// A cancelled open or decode returns the cancelled kind, the fast paths
@@ -664,7 +664,7 @@ mod export {
         let pixels = |path: &Path| ::image::open(path).unwrap().into_rgb16().into_raw();
         assert_eq!(pixels(&tiff), pixels(&reread));
         let e = ctx.load_recipe(dir.path().join("none.json")).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Missing, "{e:#}");
+        assert_eq!(e.kind(), ErrorKind::Missing(Missing::File), "{e:#}");
         // The settings' own format doesn't decide the file's: a ProPhoto
         // export, which only a TIFF holds, goes to a .tif from JPEG settings.
         let mut prophoto = settings;

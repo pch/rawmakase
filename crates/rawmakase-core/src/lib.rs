@@ -107,7 +107,7 @@ mod render_loop;
 pub use context::{CacheLimits, Context, ContextBuilder};
 pub use defaults::{CameraDefault, DefaultChoice, Defaults, RawDefaults};
 pub use edit::{Applied, Control, Parameter, Preset, Scale};
-pub use error::{Error, ErrorKind, Result};
+pub use error::{Error, ErrorKind, Missing, Result};
 #[cfg(feature = "export")]
 pub use export::{Existing, ExportRequest, ExportSettings, Notice};
 #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]

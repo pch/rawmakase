@@ -174,7 +174,7 @@ happened, for the kinds an app treats differently:
 | --- | --- | --- |
 | `Cancelled` | The `Cancel` the call was given was set | Nothing: the app asked for it |
 | `Unsupported` | A file or request RAWmakase doesn't handle (a CMYK JPEG) | Says so, with the message |
-| `Missing` | A file, camera profile or preset that isn't there | Offers to find or install it |
+| `Missing(what)` | Something named isn't there: a `File`, a `Profile` an edit names, or the `Raster` a mask or AI Remove spot was made from | Offers to find or install it |
 | `Changed` | The file is not the one the work was made for | Opens the photo again |
 | `Exists` | The destination is already there | Asks whether to replace it |
 | `Invalid` | A recipe, setting or value that doesn't validate | Shows the message |
@@ -301,3 +301,8 @@ the surface is promised (the plan's stage 6).
   `Cancel` and the progress callback, and returns an `Option<Notice>` in
   place of an `Option<String>`. A photo exports through the context it was
   opened with; a second context is no longer passed.
+- **What is missing**: `ErrorKind::Missing` carries a `Missing`: a `File`,
+  a `Profile` (a camera profile, or a lens profile or calibration, that an
+  edit names) or a `Raster` (a mask's or an AI Remove spot's pixels).
+  Nothing the library does can miss a preset or a model yet; `Missing` is
+  `#[non_exhaustive]` for when they can.

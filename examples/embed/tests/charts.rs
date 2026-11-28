@@ -2,7 +2,7 @@
 //! DNGs (`tests/corpus/charts`): every one opens, decodes, renders and
 //! exports, and an export's pixels are the desktop's.
 use rawmakase_core::{
-    CacheLimits, Cancel, Context, Decode, ErrorKind, Existing, ExportRequest, Parameter,
+    CacheLimits, Cancel, Context, Decode, ErrorKind, Existing, ExportRequest, Missing, Parameter,
     RawDefaults, Recipe, View,
 };
 use std::path::{Path, PathBuf};
@@ -90,7 +90,7 @@ fn what_an_app_acts_on_has_its_kind() {
     let e = ctx
         .open(dir.path().join("none.dng"), Cancel::NEVER)
         .unwrap_err();
-    assert_eq!(e.kind(), ErrorKind::Missing, "{e:#}");
+    assert_eq!(e.kind(), ErrorKind::Missing(Missing::File), "{e:#}");
     let chart = &charts()[0];
     let photo = ctx.open(chart, Cancel::NEVER).unwrap();
     let recipe = start(&ctx, &photo);

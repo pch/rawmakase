@@ -21,7 +21,9 @@ fn js_error(error: editor::Error) -> napi::Error {
         editor::Error::Superseded => Status::Cancelled,
         editor::Error::Library(e) => match e.kind() {
             ErrorKind::Cancelled => Status::Cancelled,
-            ErrorKind::Invalid | ErrorKind::Unsupported | ErrorKind::Missing => Status::InvalidArg,
+            ErrorKind::Invalid | ErrorKind::Unsupported | ErrorKind::Missing(_) => {
+                Status::InvalidArg
+            }
             _ => Status::GenericFailure,
         },
         _ => Status::InvalidArg,

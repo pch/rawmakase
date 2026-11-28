@@ -161,7 +161,7 @@ impl SavedTemplates {
             let before = entries.len();
             entries.retain(|e| template(e).is_none_or(|t| t.name != name));
             if entries.len() == before {
-                return Err(rawmakase_model::error::Missing::new(format!(
+                return Err(rawmakase_model::error::MissingPreset::new(format!(
                     "No preset is called “{name}”"
                 ))
                 .into());
@@ -210,7 +210,8 @@ fn find<'a>(entries: &'a mut [Value], name: &str) -> Result<&'a mut Map<String, 
         .filter(|e| template(e).is_some_and(|t| t.name == name))
         .find_map(Value::as_object_mut)
         .ok_or_else(|| {
-            rawmakase_model::error::Missing::new(format!("No preset is called “{name}”")).into()
+            rawmakase_model::error::MissingPreset::new(format!("No preset is called “{name}”"))
+                .into()
         })
 }
 
@@ -252,10 +253,10 @@ mod tests {
         saved.delete("Apple")?;
         assert_eq!(names(&SavedTemplates::load_from(&file).unwrap()), ["Zoo"]);
         let missing = saved.delete("Apple").unwrap_err();
-        assert!(missing.is::<rawmakase_model::error::Missing>());
+        assert!(missing.is::<rawmakase_model::error::MissingPreset>());
         assert_eq!(missing.to_string(), "No preset is called “Apple”");
         let missing = saved.update("Apple", "x").unwrap_err();
-        assert!(missing.is::<rawmakase_model::error::Missing>());
+        assert!(missing.is::<rawmakase_model::error::MissingPreset>());
         Ok(())
     }
 

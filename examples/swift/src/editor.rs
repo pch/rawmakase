@@ -64,7 +64,7 @@ impl From<ErrorKind> for Kind {
         match kind {
             ErrorKind::Cancelled => Self::Cancelled,
             ErrorKind::Unsupported => Self::Unsupported,
-            ErrorKind::Missing => Self::Missing,
+            ErrorKind::Missing(_) => Self::Missing,
             ErrorKind::Changed => Self::Changed,
             ErrorKind::Exists => Self::Exists,
             ErrorKind::Invalid => Self::Invalid,
