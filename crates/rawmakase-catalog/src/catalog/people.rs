@@ -1502,12 +1502,28 @@ fn save_scan(w: &mut Write<'_>, scan: &FaceScan, saved: &mut SavedScans) -> Resu
         // for the user to confirm: regions are drawn around faces less tightly than
         // the detector's boxes. A face seen before keeps what it had, a decision
         // included.
+        // Nor a name the face was rejected for.
+        let rejected: Vec<String> = match same {
+            Some(o) => w.read(
+                sql!(
+                    "SELECT k.name FROM face_rejections r JOIN people p ON p.id = r.person
+                     JOIN keywords k ON k.id = p.keyword WHERE r.face=? ORDER BY k.id"
+                ),
+                &[&o.id],
+            )?,
+            None => Vec::new(),
+        };
+        let rejected: BTreeSet<String> = rejected
+            .iter()
+            .map(|n| crate::metadata::keyword_key(n))
+            .collect();
         let name = match same {
             Some(o) if o.name.is_some() || o.state == "confirmed" => o.name.clone(),
             _ => hints
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| !hinted.contains(i))
+                .filter(|(_, (_, name))| !rejected.contains(&crate::metadata::keyword_key(name)))
                 .map(|(i, (area, name))| (iou(bbox, *area), i, name))
                 .filter(|(overlap, ..)| *overlap >= REGION_FACE)
                 .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))

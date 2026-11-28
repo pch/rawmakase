@@ -844,3 +844,48 @@ fn a_regions_name_binds_only_to_a_keyword_of_the_photos_that_may_be_a_person() -
     );
     Ok(())
 }
+
+/// A face rejected for a person is never suggested their name by a region read
+/// afterwards, on a rescan either; one named or unnamed keeps the user's decision.
+#[test]
+fn a_region_never_suggests_a_name_the_face_was_rejected_for() -> Result<()> {
+    use crate::xmp::regions::Region;
+    let (_dir, mut cat, ids) = catalog()?;
+    let at = |photo: PhotoId, n: u64| {
+        let mut s = scan(photo, n, vec![face(0.4, 0.4)]);
+        s.faces[0].bbox = [0.4, 0.4, 0.2, 0.2];
+        s
+    };
+    let first = cat.save_face_scans(&[at(ids[0], 1), at(ids[1], 1)])?;
+    let (ann, _) = cat.name_faces(&first.added[1..], "Ann")?;
+    cat.reject_faces(&first.added[..1], ann)?;
+    let region = Region {
+        name: "ann".into(),
+        area: [0.5, 0.5, 0.2, 0.2],
+    };
+    cat.db.write(|w| {
+        super::people::import_regions(w, ids[0], super::people::MWG, &[region.clone()], true)
+    })?;
+    let again = cat.save_face_scans(&[at(ids[0], 2)])?;
+    assert!(
+        !cat.faces_named_elsewhere(MODEL)?
+            .contains_key(&again.added[0]),
+        "rejected for Ann"
+    );
+    // A face the user dismissed the suggestion for keeps that decision on a rescan.
+    cat.db.write(|w| {
+        super::people::import_regions(w, ids[2], super::people::MWG, &[region.clone()], true)
+    })?;
+    let third = cat.save_face_scans(&[at(ids[2], 1)])?;
+    assert!(
+        cat.faces_named_elsewhere(MODEL)?
+            .contains_key(&third.added[0])
+    );
+    cat.unname_faces(&third.added)?;
+    let rescanned = cat.save_face_scans(&[at(ids[2], 2)])?;
+    assert!(
+        !cat.faces_named_elsewhere(MODEL)?
+            .contains_key(&rescanned.added[0])
+    );
+    Ok(())
+}
