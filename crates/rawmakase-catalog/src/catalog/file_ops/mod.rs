@@ -150,6 +150,19 @@ pub enum FileOp {
         to_root: RootId,
         parent: String,
     },
+    /// Moves several folders, each at its root and logical path, into
+    /// logical folder `parent` of `to_root` in one run, each as
+    /// [`Self::MoveFolder`] moves one and journalled as its own item. The
+    /// set is checked whole first: a folder inside another of them, two
+    /// that would have one name there, and anything one folder's move
+    /// refuses refuse them all, and a root folder moves only on its own.
+    /// A folder that doesn't move stops the run: those before it stay
+    /// moved, those after it untouched.
+    MoveFolders {
+        folders: Vec<(RootId, String)>,
+        to_root: RootId,
+        parent: String,
+    },
     /// Moves root folder `root` into logical folder `parent` of another
     /// root, `to_root` (#586), with every catalog folder of it: on its
     /// drive by one rename, onto another by a copy of its whole tree, as
@@ -342,8 +355,10 @@ pub struct Summary {
     /// Whether another computer uses the catalog, whose copies of the files
     /// don't move with them.
     pub other_computers: bool,
-    /// The folder it makes, by name.
+    /// The folder it makes, renames or moves, by name: when it is one.
     pub folder: Option<String>,
+    /// The folders it renames or moves, by name, in order.
+    pub folders: Vec<String>,
     /// The photos' file names and the names they are given, in order.
     pub renames: Vec<(String, String)>,
     /// What it copies to another drive, when the destination is on one.
@@ -406,8 +421,9 @@ pub struct Plan {
     kind: journal::Kind,
     /// The folder it makes before its moves, if any.
     create: Option<folder::NewFolder>,
-    /// The folder it renames, if it renames one.
-    tree: Option<tree::TreeMove>,
+    /// The folders it renames or moves, in order: one, or several moved
+    /// together.
+    trees: Vec<tree::TreeMove>,
     /// The folder it puts in the Trash, if it trashes one.
     trash_tree: Option<tree_trash::TrashTree>,
     items: Vec<plan::Item>,
@@ -432,7 +448,7 @@ impl Plan {
             .iter()
             .flat_map(|i| i.preconditions.rows.iter().copied())
             .chain(
-                self.tree
+                self.trees
                     .iter()
                     .flat_map(|t| t.state.photos.iter().copied()),
             )
@@ -443,19 +459,19 @@ impl Plan {
             )
             .collect()
     }
-    /// How many items it runs: each family, and the folder it makes,
-    /// renames or puts in the Trash.
+    /// How many items it runs: each family, the folder it makes or puts
+    /// in the Trash, and each it renames or moves.
     pub fn steps(&self) -> usize {
         self.items.len()
             + usize::from(self.create.is_some())
-            + usize::from(self.tree.is_some())
+            + self.trees.len()
             + usize::from(self.trash_tree.is_some())
     }
     /// Whether there is anything to do.
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
             && self.create.is_none()
-            && self.tree.is_none()
+            && self.trees.is_empty()
             && self.trash_tree.is_none()
     }
     /// The user's confirmation, which only the confirming dialog's action
@@ -654,6 +670,8 @@ pub struct ItemOutcome {
     /// Of a folder put in the Trash, what it also took that was added after
     /// it was checked, when that can be read.
     pub note: Option<String>,
+    /// Of a folder renamed or moved, its root and the logical path it had.
+    pub folder: Option<(RootId, String)>,
 }
 
 /// An original a move to another drive left at its source.
@@ -704,6 +722,8 @@ mod journal_tests;
 mod lock_tests;
 #[cfg(test)]
 mod move_folder_tests;
+#[cfg(test)]
+mod move_folders_tests;
 #[cfg(test)]
 mod move_root_tests;
 #[cfg(test)]

@@ -59,7 +59,7 @@ fn run(fx: &mut Fx, op: FileOp, trash: &dyn Trash, disk: &Faulty, cancel: Cancel
 
 /// Every name below `dir`, by path relative to it, with a file's bytes
 /// (`None` for a folder).
-fn tree_of(dir: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
+pub(super) fn tree_of(dir: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
     fn walk(dir: &Path, base: &Path, out: &mut BTreeMap<String, Option<Vec<u8>>>) {
         let Ok(names) = std::fs::read_dir(dir) else {
             return;
@@ -92,7 +92,7 @@ fn tree_of(dir: &Path) -> BTreeMap<String, Option<Vec<u8>>> {
 }
 
 /// Partial copies or hidden folders a copy made, anywhere but the Trash.
-fn partials(fx: &Fx) -> Vec<String> {
+pub(super) fn partials(fx: &Fx) -> Vec<String> {
     tree_of(fx.dir.path())
         .into_keys()
         .filter(|k| k.contains(".rawmakase-part") && !k.starts_with("trash/"))

@@ -34,6 +34,10 @@
 //! A plan that makes a folder makes it first, as its own item (see
 //! [`super::folder`]); its moves go on only once the catalog has it.
 //!
+//! Folders moved together are each an item of their own, run one after
+//! another; one that doesn't move (left unchanged, or for recovery) stops
+//! the run, and those after it are not journalled and untouched.
+//!
 //! Cancelling stops between items (between batches, for those batched),
 //! and between the chunks of a copy, whose item is then undone.
 use super::super::db::{Write, sql};
@@ -137,10 +141,26 @@ pub(super) fn execute_with(
             }
         }
     }
-    if let Some(tree) = &plan.tree
-        && let Err(e) = run.tree(catalog, tree, &busy, cancel)
-    {
-        stopped = Some(format!("{e:#}"));
+    // Folders moved together go one after another; one that doesn't move
+    // stops them, so those after it are left as they are.
+    for tree in &plan.trees {
+        if cancel.is_cancelled() {
+            break;
+        }
+        if let Err(e) = run.tree(catalog, tree, &busy, cancel) {
+            stopped = Some(format!("{e:#}"));
+            break;
+        }
+        let last = journal::of_batch(&catalog.db, run.batch)?;
+        let moved = last.last().is_some_and(|item| {
+            matches!(
+                super::recover::outcome_of(item).result,
+                super::ItemResult::FolderMoved | super::ItemResult::FolderRenamed
+            )
+        });
+        if !moved {
+            break;
+        }
     }
     if let Some(tree) = &plan.trash_tree {
         let cx = super::tree_trash::Cx {
