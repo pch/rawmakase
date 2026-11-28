@@ -278,3 +278,8 @@ the surface is promised (the plan's stage 6).
   `Presented`, `reconfiguring_surface`, `Gpu::Device` and `Gpu::limits`
   are gone, before any release had them: no app on the library drew with
   wgpu. A frame is pixels, finished on the GPU.
+- **Kinds the docs promised**: a recipe with another camera's profile is
+  `Invalid`, `Photo::save_recipe`'s refusal of a mask made from a selection
+  is `Invalid`, and sensor data RAWmakase can't develop is `Unsupported`,
+  where each was `Other`. `Context::render` renders on the CPU, with or
+  without a GPU feature; a kept `Renderer` uses the GPU.

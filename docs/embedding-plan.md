@@ -1,9 +1,11 @@
 # A library for other apps: plan
 
-Status: Plan (2026-11-26), being built a stage at a time, each stage its
-own pull request. Stage 1, steps 1–5, landed in
+Status: Plan (2026-11-26, revised 2026-11-28 after an architectural review
+of stages 1 and 2), being built a stage at a time, each stage its own pull
+request. Stage 1, steps 1–5, landed in
 [#1318](https://github.com/pch/rawmakase/pull/1318); stage 2, steps 6–8, is
-being built on `t3/library-stage-2`.
+being built on `t3/library-stage-2`. Every step must improve RAWmakase
+itself, judged alone: a surface with no user fails that.
 Its API's shape was tried in a prototype (stage 0), and the plan was
 corrected from it. One library that another app links to open, decode,
 edit, render and export photos as RAWmakase does, without the desktop
@@ -38,8 +40,15 @@ A library a Rust programmer would choose to use:
 - **Safe.** Nothing in its API is `unsafe` or needs `unsafe` to use.
 - **Errors a caller can act on**: cancelled, unsupported, missing, changed on
   disk, invalid, and the rest, as a type and not as text.
-- **The desktop app and the command line use it too**, so it is the way
-  RAWmakase itself is put together, not a second path beside it.
+- **Used in the tree.** `render` and `render-batch` and the example apps are
+  its users in the repository. It is a product for apps that embed
+  RAWmakase, not the desktop's renderer, and it won't become that: the
+  desktop presents textures and needs the clip overlay, the monitor
+  profile, the Navigator, thumbnails and loupe samples. The desktop shares
+  the crates under the library and one bundle of their handles
+  ([its users](#its-users-in-the-tree)).
+- **No operation without a user.** The library gains an operation only for
+  an example app, the command line, or a named request from an embedder.
 
 Not goals:
 
@@ -238,8 +247,8 @@ The library is three things:
   gives it rules. Plain values (the tone curve, a slider's description, an
   HDR encoding) are re-exported as they are. No item of the library names
   a type an app can't name from it (review holds this until stage 6's
-  listing checks it). The
-  edit session (stage 3) is shown the same way.
+  listing checks it). There is [one way](#one-way-to-change-a-recipe) to
+  change a recipe.
 - **A context**, described below, which every operation that needs
   configuration goes through.
 
@@ -255,16 +264,16 @@ waits for the surface to be promised (stage 6).
 | The edit session, History and the tools' rules | `edit`, on by default | `rawmakase-editing` |
 | Writing files: JPEG, TIFF, PNG, JPEG XL, HDR, watermarks | `export`, on by default | `rawmakase-export` |
 | GPU previews | `gpu-metal`, `gpu-vulkan`, `gpu-dx12` | wgpu's backend |
-| Catalogs | `catalog` | `rawmakase-catalog`, SQLite |
+| Catalogs (deferred until an embedder asks; step 13) | `catalog` | `rawmakase-catalog`, SQLite |
 | AI Denoise | `ai-denoise` | `rawmakase-denoise`, the ONNX Runtime binding |
-| Merge to HDR | `hdr-merge` | `rawmakase-hdr-merge` |
+| Merge to HDR (deferred until an embedder asks; step 19) | `hdr-merge` | `rawmakase-hdr-merge` |
 | Downloading model packs and Lensfun's database | `install` | `rawmakase-install`, an HTTPS client |
 
 A feature is an optional dependency on a crate, so the boundaries between
 the parts are the ones Cargo already keeps: none of the base's crates may
 reach the catalog, inference or the installer today, by
-`scripts/deps-crates.txt`. The app turns every feature on, and links all of
-these crates already.
+`scripts/deps-crates.txt`. The app links all of these crates already, and
+uses them directly, not through the library's features.
 
 Two of today's dependencies cut across the table and are removed:
 
@@ -301,7 +310,7 @@ takes coverage back as a mask's raster with what the mask records of its
 source. An app that runs the models links both; an app that gets coverage
 some other way links the library alone.
 
-### A context holds the configuration
+### A context is values and caches, and it makes what runs
 
 An app makes one `Context` and keeps it. It is given, as values:
 
@@ -326,12 +335,18 @@ An app makes one `Context` and keeps it. It is given, as values:
 It owns what is made from them, each shareable between threads: the camera
 profile, lens profile and preset libraries with their caches, a handle on
 the installed Lensfun database that sees an install made while the app
-runs, the fonts, the decode and AI Denoise caches, AI
-Denoise's service, and the list of its own exports in flight. What the
-desktop changes while it runs stays changeable: a cache's limit and folder,
-the Neural Engine choice, and a cache moved back to its default folder goes
-to the context's, not to one looked up. A renderer is not owned by the
-context but made by it: it holds the pyramid and, with a `gpu-*` feature,
+runs, the fonts, Camera Look's fits, and the decode and AI Denoise caches.
+What the desktop changes while it runs stays changeable: a cache's limit
+and folder, and a cache moved back to its default folder goes to the
+context's, not to one looked up.
+
+It owns no thread and no list of work in flight. What runs is made by the
+context and owned by the app: a renderer, and AI Denoise's service, whose
+worker the app stops with a deadline (step 17), as it holds the Neural
+Engine choice. An export runs on the caller's thread and leaves nothing
+behind it; the desktop's cleanup at quit of the exports it started
+(`export::remove_unfinished`) stays the desktop's (step 15). A renderer is
+not owned by the context but made by it: it holds the pyramid and, with a `gpu-*` feature,
 the GPU's state for one view, and belongs to the thread that renders, as
 the app's does. It gives a view what the desktop's gives its own: the whole
 photo at a size, a region at 100%, and a reduced draft first when the full
@@ -420,9 +435,9 @@ case is written into the guide:
 - **The mask store**, with its readers. A raster is named by the digest of
   its pixels and checked against it when read, so whichever reader has it
   gives the same pixels; and an export in flight must outlive the catalog
-  it started under. A reader is registered through the library's catalog
-  handle for the catalog an app shows, as the app does today, and stays
-  registered; `Catalog::open` itself never registers, because Export as
+  it started under. A reader is registered for the catalog an app shows,
+  as the desktop does today (and the library's catalog handle would, if an
+  embedder asks for one), and stays registered; `Catalog::open` itself never registers, because Export as
   Catalog and the app's workers open connections that must not. Two
   contexts therefore share rasters, and nothing else.
 - **The recipe asset cache and the look sources**, content addressed and
@@ -446,10 +461,9 @@ case is written into the guide:
 
 Everything else moves: the libraries, the Lensfun database, the camera
 profile headers and the fonts to the context; the catalog's file readers to
-an argument of opening a catalog, which the library passes itself, having
-both the catalog and decoding; the thumbnail budget to the preview cache;
-the exports in flight to the context, so one context's cleanup never
-deletes another's.
+an argument of opening a catalog; the thumbnail budget to the preview
+cache; the exports in flight to the program that started them, so a
+library's export is never deleted by another's cleanup.
 
 ### A safe API
 
@@ -500,8 +514,8 @@ app would share them, and say so; long operations take a `Cancel` and
 report progress through a callback; pixel work uses rayon's pools. The
 guide says which threads it starts and when each ends:
 
-- AI Denoise's worker, the context's own, stopped through a call with a
-  deadline;
+- AI Denoise's worker, made by the context and owned by the app, which
+  stops it through a call with a deadline;
 - threads inside one call that end before it returns (the lanes of a batch
   export, a catalog's ingest readers);
 - on Apple platforms, a thread that loads a model into Core ML, which the
@@ -582,6 +596,21 @@ front end cannot get their order wrong:
   process, so a frame finished against the next photo's session records
   nothing.
 
+### One way to change a recipe
+
+A recipe is changed through `Photo::set` and the model's rule under it
+(`model::edit::change_setting`), through the curve's methods, and through
+the operations a photo gives (a profile, a preset, Auto). The edit session
+of stage 3 is the stateful layer over those same operations, keeping
+History and what is to be saved: it is not a second implementation of what
+a change brings with it.
+
+Where handles must correspond, the library checks: a render refuses a
+recipe made for another camera's photo (`Invalid`), and Auto tone and Auto
+white balance are to refuse an image that is not that photo's decode
+(stage 3's foundation). An edit handle
+that owns its photo and recipe is not added unless an app needs one.
+
 ### One crate for what is downloaded on request
 
 `rawmakase-model-install` becomes `rawmakase-install`: what RAWmakase
@@ -630,22 +659,31 @@ for the ones it ships. `ctx.renderer()` is always there. Without a `gpu-*`
 feature the context has no GPU to configure and its renderers are the
 CPU's: there is no way to ask for a GPU that was not compiled.
 
-### The app and the command line are its first users
+### Its users in the tree
 
-A library only its guests use decays. So:
+A library only its guests use decays, so it has users in the repository,
+and an operation joins only for one of them or for an embedder who names
+it:
 
-- The app builds one context at startup from its `environment` module, and
-  its workers take libraries, caches and services from it. The rest of the
-  app keeps using the crates directly where it needs more than the library
-  shows; it is in the workspace and may.
-- `render` and `render-batch` are written over the library once it has what
-  they use, AI Denoise last. Their tests are its acceptance tests, and they
-  are the headless binary's commands. `--tap`, which writes a stage of the
+- `render` and `render-batch` are written over the library (step 20, early
+  in stage 4). Their tests are its acceptance tests, and they are the
+  headless binary's commands. `--tap`, which writes a stage of the
   pipeline, is RAWmakase's own tool and not a library's API: a tap run
   stays written on the engine from decode to file. The line of numbers a
   normal run prints comes from the decoded image's statistics.
-- `examples/embed` is a crate that depends on the library and nothing else,
-  as a stranger's would.
+- The example apps (`examples/embed`, `examples/electron`,
+  `examples/swift`), each depending on the library and nothing else, as a
+  stranger's would.
+
+The desktop is not one of them, and won't be: it presents its frames as
+textures and draws overlays, the monitor profile, the Navigator,
+thumbnails and loupe samples, which the library's pixels don't carry, and
+its render worker keeps its own scheduling. What the desktop and the
+library share is below them: the crates, the `environment` module that
+reads the desktop's policies, and, from stage 3's foundation, one plain
+type holding the handles both make from the configuration (the libraries,
+Lensfun, Camera Look's fits, the caches), which the desktop uses directly
+and the context wraps.
 
 ### RAWmakase does this work
 
@@ -676,10 +714,11 @@ let pixels = ctx.render(&image, &recipe, Size::fit(2048), cancel)?;
 ctx.export(&photo, &recipe, &ExportSettings::jpeg(90), out, cancel)?;
 ```
 
-With `edit`, a session holds the recipe, History and what is to be saved.
-With `catalog`, `ctx.catalog(path)` opens one, and a photo's edit comes from
-it and is saved to it. `ctx.renderer()` makes a renderer for a view, on the
-thread that will use it, on the GPU when a `gpu-*` feature is on.
+With `edit`, a session holds the recipe, History and what is to be saved,
+over the same operations. `ctx.renderer()` makes a renderer for a view, on
+the thread that will use it, on the GPU when a `gpu-*` feature is on; a
+one-off frame (`ctx.render`) is the CPU's. Catalogs through the library
+wait for an embedder who asks.
 
 ## Proof
 
@@ -716,7 +755,10 @@ the root one, depending on the library by path as a stranger's would:
   built for macOS and run in the iOS simulator.
 
 They share nothing but the library. A helper both would want is an API the
-library is missing.
+library is missing. Both UI examples stay, since each proves a binding the
+other doesn't. `examples/embed` gates every pull request; the Electron and
+Swift examples run when their folder or `crates/rawmakase-core` changes,
+and weekly.
 
 ### What each must pass
 
@@ -766,12 +808,14 @@ stage 3.
   rustdoc, and nothing of the repository, writes the Electron app's Rust
   side. Needing to read a crate under the library is a failure of the API
   or its guide. It is cheap to repeat at every stage.
-- **The app itself.** The desktop builds its context through the library
-  and `render` is written over it, as above.
+- **The command line.** `render` and `render-batch` written over the
+  library (step 20), printing what they print today.
 - **Safelight.** The count of its fork's commits, its copies and its
   dependencies on crates under the library, kept in the guide. The plan is
   done for an embedder when its author can bring each to zero, or one for
-  the selection crate.
+  the selection crate. Its author is asked to build on stage 2 and report
+  what it lets them delete; the counts stay out of the guide until they
+  answer.
 
 ## Work, in order
 
@@ -1140,12 +1184,14 @@ so the design is proved on one path before it is spread.
    is to be taken again on a quiet one before the 15–20% gap is explained.
 
    What the library's review found its error kinds don't yet tell apart,
-   left for a change of typed causes of its own (before stage 1 ends with
-   step 13's catalog causes, or with it): a rendered file the decoders
-   can't read and a HEIC with no system decoder are `Other`, not
-   `Unsupported`; a region outside the photo, a profile for another camera,
-   a recipe or preset file that doesn't parse or comes from a later
-   release are `Other`, not `Invalid`. An export reads the camera's EXIF
+   left for a change of typed causes of its own (stage 3's foundation): a
+   rendered file the decoders can't read and a HEIC with no system decoder
+   are `Other`, not `Unsupported`; a region outside the photo, a recipe or
+   preset file that doesn't parse or comes from a later release are
+   `Other`, not `Invalid`. Stage 2 typed three others the docs promised: a
+   profile for another camera (`Invalid`), a preset's refusal of a
+   selection mask (`Invalid`) and sensor data RAWmakase can't develop
+   (`Unsupported`). An export reads the camera's EXIF
    from the file after the photo was decoded, as the desktop's does, and
    checks the file again only through AI Denoise; exports capturing their
    files whole are steps 13 and 15's.
@@ -1333,8 +1379,8 @@ so the design is proved on one path before it is spread.
    engine's GPU tests with `metal` pass, the Radeon's two tolerance
    failures among them, all but the one that needs a private lens profile:
    it stops at once without `RAWMAKASE_LCP`, as the same test on `main`
-   does. The library's tests with `gpu-metal` pass on macOS, the eight of
-   its `gpu` module among them, and, run in an iPad simulator, on the simulator's
+   does. The library's tests with `gpu-metal` pass on macOS, the eight its
+   `gpu` module had then among them (five since the texture path left), and, run in an iPad simulator, on the simulator's
    Metal too once the engine asked for no more than the adapter has: the
    simulator allows 15 inter-stage shader variables to wgpu's default 16,
    and refused the device, which failed the five tests that need a GPU
@@ -1427,51 +1473,55 @@ so the design is proved on one path before it is spread.
 
 ### 3. Editing
 
-9. `edit_session` moves to `rawmakase-editing`, with its tests.
-10. The session operations, one change each: opening a stored edit with its
-    four protections; the two-phase save, under the save before navigation,
-    autosave and the save with a deadline; autosave's readiness; the four
-    other transitions, with `restore` and `set` marking what they changed;
-    export options into the session, after which `save_state_mut` is
-    removed; the whole-recipe step, taken up by Paste, Reset and Before and
-    After; the frame's load.
+Steps keep the numbers the notes above cite; each stage lists them in the
+order they are done.
+
+The foundation, first, before the session work:
+
+- One plain type holding the handles made from the configuration (the lens
+  profiles, camera profiles, presets, Lensfun, Camera Look's fit cache, the
+  decode and AI Denoise caches), in a crate under the library, which the
+  desktop uses directly and `Context` wraps privately. `rawmakase-core`'s
+  `workspace` module and feature and the app's `environment::Libraries`
+  are deleted, with the forwarding layers and the three `expect`s in
+  `src/environment.rs`.
+- `Library::new` takes the libraries, and `set_libraries` goes: today the
+  Library is built with empty ones and filled by a setter, which a read
+  before it would miss.
+- The command line builds one context: `ai_denoise.rs` and
+  `raw_defaults.rs` take the caller's instead of building their own.
+- The library's API: export takes a request value in place of seven
+  positional arguments and a bare `bool`, is reached from the photo so no
+  second context is passed, and returns its notice as a type; `View::Fit(0)`
+  becomes a named full-size view; `Missing` says what is missing (a file, a
+  profile, a preset, a model); the failures still reported as `Other` get
+  their kinds; Auto tone and Auto white balance refuse an image that is not
+  the photo's decode.
+
+10. The session operations, in place in the app crate, one change each:
+    opening a stored edit with its four protections; the two-phase save,
+    under the save before navigation, autosave and the save with a
+    deadline; autosave's readiness; the four other transitions, with
+    `restore` and `set` marking what they changed; export options into the
+    session, after which `save_state_mut` is removed; the whole-recipe step,
+    taken up by Paste, Reset and Before and After; the frame's load. They
+    hold `AGENTS.md`'s rule that session operations keep edits, History and
+    dirty state consistent, and need no library.
+9. `edit_session` moves to `rawmakase-editing`, with its tests, so the
+   crate's boundary holds what step 10 established.
 11. Before and After's settings rules to `rawmakase-editing`, as a function
     from Before and After to what each becomes and the step's name, applied
     with the whole-recipe step.
-12. The library's `edit` feature, and the examples editing through a
-    session: Undo, Redo and unsaved changes in the two apps.
+12. The library's `edit` feature, over the same operations as `Photo::set`
+    ([one way to change a recipe](#one-way-to-change-a-recipe)), and the
+    examples editing through a session: Undo, Redo and unsaved changes in
+    the two apps.
 
 ### 4. The optional parts
 
-Each is made explicit, then shown through the library.
-
-13. Catalogs: the file readers passed at open; the thumbnail budget in the
-    preview cache; this computer's id from the local data folder and its
-    name from the context, with no program started; the folders file
-    operations protect (in planning and in `holds_own`), and the legacy
-    sidecar's, passed in; a Lightroom import's snapshot made beside its
-    destination; the catalog's
-    own files in the data folder (new-photo and import defaults, the
-    preview cache's path) given their folder; the kinds of the catalog's
-    other failures (a folder sync or Find on Disk stopped, an Export as
-    Catalog over an existing one, a legacy sidecar's file changed), which
-    are still text; the library's catalog handle,
-    which registers the mask reader for the catalog an app shows. The
-    Library's sort moves to `rawmakase-catalog`, with the label order.
-14. A photo's info and capture time to `rawmakase-decode`, with whether to
-    read in pieces passed in.
-15. Export's rest: a watermark by name; export settings read and written at
-    a path and to and from the saved JSON, both through the code that keeps
-    what a later release wrote; rename settings and saved templates given
-    their folder; the context's own list of exports in flight.
-16. Importing profiles and presets from files: the three importers leave
-    `src/app/presets/bulk_import.rs` for `rawmakase-interop` with their
-    destinations passed in and progress through a callback;
-    `lcp::import_into` becomes public; saved curves, favorites and user
-    presets given their folder; the editor keeps the task.
-17. AI Denoise, in several changes. The pinned-file record and the receipt
-    to the model's `storage`, used by the installer, AI Denoise and the AI
-    masks extension. `rawmakase-denoise` without the installer: its
+17. AI Denoise, first, in several changes. The pinned-file record and the
+    receipt to the model's `storage`, used by the installer, AI Denoise and
+    the AI masks extension. `rawmakase-denoise` without the installer: its
     `install` and what it re-exports of the installer go to the app, which
     has both. Its benchmark to the app's binary. The runtime's path a
     value, recorded by inference: looking for the runtime (the variable,
@@ -1480,30 +1530,59 @@ Each is made explicit, then shown through the library.
     and the remote worker, and the selection crate's loaders take the path
     they are given. AI Denoise's cache keys from the context's build id,
     its photos opened with the context's lens profiles, its model and
-    cache folders from the context; its service owned by the context and
-    stopped with a deadline. Its failures keep their kinds: today the
-    service records a failed run as text (`Outcome::Failed(String)`), and
-    a file changed under a run is an untyped error, so both become the
-    typed causes of step 2 here.
-18. The installer crate, in two changes: `rawmakase-model-install` becomes
-    `rawmakase-install` over the model's file record (the rename reaches
-    the root manifest, the AI masks extension, `scripts/deps-crates.txt`,
-    the `Makefile`, CI, `docs/architecture.md`, `docs/code-map.md` and the
-    headless plan; `scripts/crate-closures.sh` gains its rule, which
-    forbids inference); then
-    `lensfun_install` moves in, with its test archives left in
-    `tests/lensfun/` where the app's tests read them too.
-19. Merge to HDR through the library.
+    cache folders from the context. Its service is made by the context and
+    owned by the app, which stops it with a deadline: the context owns no
+    thread. Its failures keep their kinds: today the service records a
+    failed run as text (`Outcome::Failed(String)`), and a file changed
+    under a run is an untyped error, so both become the typed causes of
+    step 2 here.
 20. `render` and `render-batch` over the library, in place, with their
-    tests. A catalog's edit and a legacy sidecar's are passed in by the
-    binary, as raw defaults are today; a `--tap` run stays on the engine.
+    tests as the library's acceptance tests. A catalog's edit and a legacy
+    sidecar's are passed in by the binary, as raw defaults are today; a
+    `--tap` run stays on the engine.
+13. Catalogs, made explicit: the file readers passed at open; the thumbnail
+    budget in the preview cache; this computer's id from the local data
+    folder and its name given, with no program started; the folders file
+    operations protect (in planning and in `holds_own`), and the legacy
+    sidecar's, passed in; a Lightroom import's snapshot made beside its
+    destination; the catalog's own files in the data folder (new-photo and
+    import defaults, the preview cache's path) given their folder; the
+    kinds of the catalog's other failures (a folder sync or Find on Disk
+    stopped, an Export as Catalog over an existing one, a legacy sidecar's
+    file changed), which are still text. Deferred until an embedder asks:
+    the library's catalog handle (which would register the mask reader for
+    the catalog an app shows), its `catalog` feature, and the Library's
+    sort moving to `rawmakase-catalog`.
+14. A photo's info and capture time to `rawmakase-decode`, with whether to
+    read in pieces passed in.
+15. Export's rest, as values: a watermark by name; export settings read and
+    written at a path and to and from the saved JSON, both through the code
+    that keeps what a later release wrote; rename settings and saved
+    templates given their folder. The context keeps no list of exports in
+    flight.
+16. Importing profiles and presets from files: the three importers leave
+    `src/app/presets/bulk_import.rs` for `rawmakase-interop` with their
+    destinations passed in and progress through a callback;
+    `lcp::import_into` becomes public; saved curves, favorites and user
+    presets given their folder; the editor keeps the task.
+18. The installer crate, in two changes: `rawmakase-model-install` becomes
+    `rawmakase-install` over the model's file record, since a crate named
+    for model packs that installs Lensfun's database is misnamed (the
+    rename reaches the root manifest, the AI masks extension,
+    `scripts/deps-crates.txt`, the `Makefile`, CI, `docs/architecture.md`,
+    `docs/code-map.md` and the headless plan; `scripts/crate-closures.sh`
+    gains its rule, which forbids inference); then `lensfun_install` moves
+    in, with its test archives left in `tests/lensfun/` where the app's
+    tests read them too.
+19. Merge to HDR through the library: deferred until an embedder asks.
 
 ### 5. The selection models
 
-21. The selection crate's seam and documented surface, with the re-exports
-    its API needs; the model's and the input's identity to their owners,
-    after tests that pin today's texts; the library taking coverage as a
-    mask's raster with its source.
+21. The selection crate's seam, done with the Core ML work that needs it:
+    the model's and the input's identity to their owners, after tests that
+    pin today's texts, and the library taking coverage as a mask's raster
+    with its source. Its documented surface, with the re-exports its API
+    needs, is deferred until an embedder asks.
 
 ### 6. Finishing
 
@@ -1513,14 +1592,13 @@ Each is made explicit, then shown through the library.
 23. Tool and panel math, when a second front end needs a tool, in the order
     it asks: first `Space` to `model::image_frame`; a rule that is inline
     today becomes a named function with a test where it is, then moves.
-24. The engine without a GPU, in two changes. First the types the CPU path
-    shares with the GPU port are separated (`render_preview` builds
+24. The engine's CPU path apart from its GPU port: the types the CPU path
+    shares with the port are separated (`render_preview` builds
     `develop::gpu::Finish`; `quality::Output` carries GPU frames) and the
     preview renderer's GPU entry points are put behind an engine feature.
-    Then wgpu and what comes with it become optional in the engine, the
-    library's `gpu-*` features turn the feature on, and
-    `scripts/crate-closures.sh` checks a tree built without it, which its
-    `--all-features` runs can't.
+    Making wgpu optional in the engine, with `scripts/crate-closures.sh`
+    checking a tree built without it, follows only if measured to matter: it
+    adds a build the desktop never runs.
 25. The library's public items listed and compared in CI, once the surface
     is to be promised, with an existing tool if one fits (stage 2 removed
     the repository's own listing, `scripts/public-api.py`, while the API
@@ -1543,6 +1621,11 @@ Each is made explicit, then shown through the library.
   `283a9b68`): a decoding change to decide on its own merits.
 - **The catalog session** (`src/catalog_session/`): no window in it, but it
   depends on `platform` and nobody has asked for it.
+- **The desktop's pixel readers on the GPU's 8-bit readback.** The loupe
+  and the other places the desktop reads finished pixels back could take
+  the RGBA readback the library uses (4.7 ms where the loupe's RGB repack
+  takes 17 ms, step 7), behind a parity check against the float path. A
+  candidate, not built.
 - **Memory limits** a caller can't set (the stage cache's 512 MB, the mask
   store's 256 MB, the kept AI Remove patches' 192 MiB): they become the
   context's when measured to matter.
@@ -1565,9 +1648,10 @@ Each is made explicit, then shown through the library.
   missing profile theirs; `render` and `render-batch`'s tests through it,
   printing what they print today.
 - Features: CI builds the library with none, with each alone and with all,
-  and checks that a build without `catalog` has no SQLite in its tree,
-  without `install` no HTTP client, and without `ai-denoise` no ONNX
-  Runtime binding. The app's tree has no selection crate, as today.
+  and checks that its tree has no SQLite (no `catalog` feature yet), and,
+  as those features join, that a build without `install` has no HTTP
+  client and one without `ai-denoise` no ONNX Runtime binding. The app's
+  tree has no selection crate, as today.
 - The session operations, at the session's own boundary: each of the four
   protections on opening; a save that fails; an edit made between a save's
   two phases; a held gesture through a save; export options changed alone;
@@ -1586,9 +1670,10 @@ Each is made explicit, then shown through the library.
 - Saved masks' identities: the pinned texts before and after.
 - Apple platforms: the iOS build and the simulator test of step 8. What
   happens on a device is Safelight's to report.
-- The reference apps: the measures under "Proof", each taken in CI from
-  the stage that makes it possible, and the cold start repeated at the end
-  of each stage.
+- The reference apps: the measures under "Proof", each taken from the stage
+  that makes it possible, `examples/embed` on every pull request and the
+  UI examples when they or the library change, and the cold start repeated
+  at the end of each stage.
 
 ## Beside the headless plan
 
@@ -1606,5 +1691,4 @@ nothing is read from the environment, a job's inputs are the values a
 context holds.
 
 That plan made removing wgpu from a headless build a question to measure
-first. Step 24 answers it for the library's sake, and the binary gets it
-with it.
+first. Step 24 measures it, and makes wgpu optional only if it matters.
