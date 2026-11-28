@@ -8,7 +8,12 @@ fn counting(
     cache: Option<PreviewCache>,
     wanted: Wanted,
 ) -> (Renders, Receiver<EditResult>) {
-    fn render(_: &Path, _: &EditSource, _: Cancel<'_>) -> anyhow::Result<image::RgbImage> {
+    fn render(
+        _: &Path,
+        _: &crate::environment::Libraries,
+        _: &EditSource,
+        _: Cancel<'_>,
+    ) -> anyhow::Result<image::RgbImage> {
         RENDERED.fetch_add(1, Ordering::SeqCst);
         Ok(image::RgbImage::new(4, 4))
     }
@@ -37,7 +42,7 @@ fn rendering_with(
         },
         render,
         render_ai: render_edited_with_ai,
-        profiles: String::new,
+        profiles: |_| String::new(),
     };
     (renders, rx)
 }
@@ -390,7 +395,12 @@ fn render_results(
 #[test]
 fn a_file_changed_while_its_edited_preview_renders_is_shown_not_kept() -> anyhow::Result<()> {
     /// Changes the file it renders, as a save to it mid-render does.
-    fn render(path: &Path, _: &EditSource, _: Cancel<'_>) -> anyhow::Result<image::RgbImage> {
+    fn render(
+        path: &Path,
+        _: &crate::environment::Libraries,
+        _: &EditSource,
+        _: Cancel<'_>,
+    ) -> anyhow::Result<image::RgbImage> {
         use std::io::Write;
         std::fs::OpenOptions::new()
             .append(true)
@@ -427,7 +437,12 @@ fn a_file_changed_while_its_edited_preview_renders_is_shown_not_kept() -> anyhow
 /// A render the cache can't keep is still shown, and the failure reported.
 #[test]
 fn an_edited_preview_the_cache_fails_to_keep_is_reported() -> anyhow::Result<()> {
-    fn render(_: &Path, _: &EditSource, _: Cancel<'_>) -> anyhow::Result<image::RgbImage> {
+    fn render(
+        _: &Path,
+        _: &crate::environment::Libraries,
+        _: &EditSource,
+        _: Cancel<'_>,
+    ) -> anyhow::Result<image::RgbImage> {
         // Larger than the cache keeps.
         Ok(image::RgbImage::new(2048, 8))
     }
@@ -461,7 +476,7 @@ fn stored(
         &Arc::<Shared>::default(),
         Some(cache),
         Wanted::default(),
-        |_, _, _| unreachable!(),
+        |_, _, _, _| unreachable!(),
     );
     renders.store(path, "edit-1", "edit-1", stamp, image);
     let sent = rx.try_iter().collect();
@@ -531,7 +546,7 @@ fn storing_an_edited_preview_of_an_unreachable_file_is_no_failure() -> anyhow::R
             &Arc::<Shared>::default(),
             Some(cache),
             Wanted::default(),
-            |_, _, _| unreachable!(),
+            |_, _, _, _| unreachable!(),
         );
         renders.store(
             &path,
