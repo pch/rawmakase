@@ -207,7 +207,8 @@ const FAILURES_IN_A_ROW: usize = 3;
 /// Scans `photos` with `finder` (the models keyed `model`), their previews read by
 /// `decode`, sending what it read to `tx` a batch at a time and calling `wake` after
 /// each, until done or `stop` is raised. The previews are read and decoded on a
-/// background thread of their own, at most [`AHEAD`] photos ahead of the models, so
+/// background thread of their own, [`AHEAD`] photos queued for the models and one
+/// more being read at most, so
 /// reading one photo overlaps finding the faces in the one before; it ends after the
 /// photo it is on once the scan ends or stops. A photo that can't be read, or that the
 /// models fail on, is skipped (tried again in a later session or after Try Again);
@@ -291,8 +292,9 @@ fn run(
     }
 }
 
-/// Photos whose previews are read ahead of the models: enough to keep them busy, few
-/// enough that the decoded previews (about 8 MB each at 1600 pixels) stay small.
+/// Photos whose previews wait for the models, read ahead (and one more being read):
+/// enough to keep them busy, few enough that the decoded previews (about 8 MB each at
+/// 1600 pixels) stay small.
 const AHEAD: usize = 2;
 
 /// A photo read for the models: skipped (it can't be read now, or its preview can't be

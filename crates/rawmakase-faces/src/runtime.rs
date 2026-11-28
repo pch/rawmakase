@@ -148,11 +148,12 @@ impl FaceFinder {
             })?
         };
         let detector = open(detector, provider)?;
-        // The embedder runs on the CPU whatever the detector runs on: on the Neural
-        // Engine, in half precision, a face's vector moves by up to 0.11 in cosine
-        // similarity (measured), enough to cross grouping's thresholds, so vectors made
-        // on different hardware couldn't be kept under one key. Only CoreML on the
-        // GPU too (`Provider::CoreML`) is the user's own choice for both.
+        // Asked for the Neural Engine, the embedder still runs on the CPU, where it is
+        // faster: measured on an M4 Pro over 60 photos, 17 ms a photo with the
+        // detector alone on the Neural Engine against 29 ms with both there. The
+        // vectors were as alike to the CPU's either way (a mean cosine similarity of
+        // 0.9985, the worst 0.89), the differences coming from the detector's
+        // landmarks.
         let embedder = open(
             embedder,
             if provider == Provider::NeuralEngine {

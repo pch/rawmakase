@@ -78,11 +78,14 @@ utility quality of service on macOS so the interface and Develop come first. On 
 Silicon the detector runs on the Neural Engine (CoreML limited to the CPU and the
 Neural Engine), falling back to the CPU when it can't load there; the embedder runs on
 the CPU everywhere (about half the performance cores of a recent Mac, at most four),
-because the Neural Engine's half precision moves a face's vector and a library's faces
-must stay comparable whatever machine found them. With the detector on the Neural
-Engine the detected faces are the same and their vectors alike to 0.9999 for 95% of
-faces (0.89 at worst, for 2 of 90: within how much two photos of one person differ),
-so faces found either way share one key. It scans each master photo never scanned, or whose file's checksum has
+where it is faster (17 ms a photo with the detector alone on the Neural Engine, 29 ms
+with both there). The Neural Engine computes in half precision, and its detector's
+landmarks move a few faces' alignment: over 90 faces the detected faces were the same,
+and their vectors alike to the CPU's at a cosine similarity of 0.9999 or more for 95%
+of them, below 0.98 for 2 (the worst 0.89). That is rare and within how much two
+photos of one person differ, so faces found either way share one key rather than a
+library being scanned again on each kind of Mac it is opened on; a face found near a
+threshold may still group differently. It scans each master photo never scanned, or whose file's checksum has
 changed since (`face_scans`), a batch of 32 at a time, online photos only: an offline
 photo is scanned once it is back, and photos added later are picked up. The photos to
 scan are worked out again only when something may have changed them (photos added or
@@ -119,8 +122,8 @@ waits to start while heavier work reads files. The scan, grouping and the People
 cut-outs are one row of the app's work table (`work::Kind::FindPeople`): closing
 doesn't wait for them, and they stop at exit ([Shutdown](shutdown.md)).
 
-The previews are read and decoded on a background thread of their own, at most two
-photos ahead of the models, so reading the next photos overlaps finding the faces in
+The previews are read and decoded on a background thread of their own, at most three
+photos ahead of the models (two waiting, one being read), so reading the next photos overlaps finding the faces in
 this one; a CR3's is its 1620 × 1080 preview, not its full-size JPEG.
 
 Measured on an M4 Pro (release build, ONNX Runtime 1.23.2): detecting takes 13 to 19
