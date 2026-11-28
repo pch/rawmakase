@@ -1,7 +1,8 @@
 //! Preview display on the device: the developed pixels are finished (`present.wgsl`)
 //! straight into a texture the viewport draws, so a preview is never read back or
-//! uploaded again. Only the histogram and, when asked, a small thumbnail or the
-//! shown pixels for the white balance loupe come back.
+//! uploaded again. Only the histogram and, when asked, a small thumbnail, the shown
+//! pixels for the white balance loupe, or the whole frame as RGBA for a caller that
+//! wants pixels (a library's renderer) come back.
 use super::{Processor, develop::Input, uniforms::PresentParams};
 use crate::develop::{
     effects::{GrainField, PostCropVignette},
@@ -422,7 +423,8 @@ impl Presenter {
 
 impl Processor {
     /// Develops `samples` and finishes them into a texture for `display`, reading back
-    /// only the histogram and the thumbnail. Fails without side effects on the CPU.
+    /// the histogram and what `display` asks for. Fails without side effects on the
+    /// CPU.
     pub(crate) fn present(
         &mut self,
         input: Input,

@@ -1350,7 +1350,7 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
                 navigator: Some(20),
                 thumbnail: Some(30),
                 samples: true,
-                pixels: false,
+                pixels: true,
                 drawn: Vec::new(),
             };
             let expected = cpu.render(&image, &recipe, max_edge, region, Cancel::new(&cancel))?;
@@ -1375,6 +1375,18 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
             // The photo stayed on the device: sampled there, not on the CPU.
             assert!(!processor.resident.as_ref().unwrap().samples.is_empty());
             let mut actual = read_texture(processor, &frame.texture)?;
+            // The frame read back as RGBA is the texture, opaque, row by row
+            // whatever the copy's row padding (none of these widths is aligned).
+            let (width, height, rgba) = frame.pixels.as_ref().expect("asked for");
+            assert_eq!((*width, *height), (frame.width, frame.height));
+            assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+            assert!(
+                (rgba.as_chunks::<4>().0.iter().map(|p| [p[0], p[1], p[2]])).eq(actual
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .copied())
+            );
             // A value within float rounding of a clipping threshold may land on
             // either side of it; such pixels are compared without the overlay.
             let near = |v: f32| {

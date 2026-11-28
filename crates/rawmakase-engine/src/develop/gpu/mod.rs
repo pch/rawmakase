@@ -404,6 +404,10 @@ fn dx12_compiler(
 /// Vulkan need real hardware: their software adapters must not hide a usable OpenGL
 /// driver.
 fn device_starts(options: &Options) -> bool {
+    // wgpu refuses to make an instance with no backend compiled in.
+    if !wgpu::Instance::enabled_backend_features().intersects(options.backends) {
+        return false;
+    }
     let instance = options.instance();
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: options.power_preference,
@@ -434,32 +438,15 @@ fn device_starts(options: &Options) -> bool {
 }
 /// A hardware compute device of its own, opened as `options` say, with the limits
 /// previews need ([`required_limits`]), named `label`: what [`Processor::new`] and a
-/// library's context open. A device that fails to start under a bundled DirectX
-/// compiler is tried again with FXC, as [`windows_choice`] does. Fails cleanly when no
-/// hardware adapter of a backend this build has is found.
+/// library's context open. Fails cleanly when no hardware adapter of a backend this
+/// build has is found.
 pub fn open(
     options: &Options,
     label: &str,
 ) -> Result<(wgpu::Device, wgpu::Queue, wgpu::AdapterInfo)> {
-    let opened = open_once(options, label);
-    if opened.is_err()
-        && options.backends.contains(wgpu::Backends::DX12)
-        && matches!(
-            options.backend_options.dx12.shader_compiler,
-            wgpu::Dx12Compiler::DynamicDxc { .. }
-        )
-    {
-        return open_once(&options.with_compiler(wgpu::Dx12Compiler::Fxc), label);
-    }
-    opened
-}
-fn open_once(
-    options: &Options,
-    label: &str,
-) -> Result<(wgpu::Device, wgpu::Queue, wgpu::AdapterInfo)> {
     ensure!(
-        !wgpu::Instance::enabled_backend_features().is_empty(),
-        "No GPU backend in this build"
+        wgpu::Instance::enabled_backend_features().intersects(options.backends),
+        "No GPU backend asked for is in this build"
     );
     let instance = options.instance();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {

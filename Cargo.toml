@@ -57,7 +57,9 @@ tempfile = "3"
 tiff = "0.11.3"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 unicode-normalization = "0.1"
-wgpu = { version = "30", default-features = false, features = ["wgsl"] }
+# `std` for thread-local error scopes and unwinding checks, which eframe turned
+# on for the app; the library builds wgpu without eframe.
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
 
 [dependencies]
 rawmakase-cancel = { path = "crates/rawmakase-cancel", version = "0.1.0" }

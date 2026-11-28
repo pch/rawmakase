@@ -271,7 +271,7 @@ pub fn export_backend() -> crate::develop::ExportBackend {
     use crate::develop::{EXPORT_GPU_ENV, ExportBackend, ExportBackendPolicy};
     let switch = std::env::var(EXPORT_GPU_ENV).ok();
     ExportBackend::with_switch(ExportBackendPolicy::Auto, switch.as_deref(), false)
-        .with_gpu(gpu_options().clone())
+        .with_gpu(|| gpu_options().clone())
 }
 
 /// How the desktop opens its GPUs (the window's, previews' and exports'), read
