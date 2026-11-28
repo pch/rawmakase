@@ -124,7 +124,7 @@ fn parent_rows(
 }
 
 /// Logical path `parent`, then `name`.
-fn join(parent: &str, name: &str) -> String {
+pub(super) fn join(parent: &str, name: &str) -> String {
     if parent.is_empty() {
         name.to_string()
     } else {
