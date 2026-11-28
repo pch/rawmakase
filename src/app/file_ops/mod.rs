@@ -1265,15 +1265,6 @@ fn summary_of(outcome: &Outcome, verb: &Verb) -> String {
     text
 }
 
-/// Logical path `parent`, then `name`.
-fn folders_join(parent: &str, name: &str) -> String {
-    if parent.is_empty() {
-        name.to_string()
-    } else {
-        format!("{parent}/{name}")
-    }
-}
-
 /// The top bar after several folders were moved into `into`: how many of
 /// `folders` moved, each that didn't by name with why, and those the run
 /// never came to, which are as they were.
@@ -1899,7 +1890,7 @@ impl Editor {
                 if let (ItemResult::FolderMoved, Some((root, from))) = (&item.result, &item.folder)
                 {
                     let name = from.rsplit('/').next().unwrap_or_default();
-                    library.folder_renamed(*root, from, *to_root, &folders_join(to, name));
+                    library.folder_renamed(*root, from, *to_root, &folders::join(to, name));
                 }
             }
         }
