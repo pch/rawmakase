@@ -75,8 +75,8 @@ struct Shared {
     cancel: AtomicBool,
     /// Where AI Denoise's finished results are; none until the app sets it.
     ai: Mutex<Option<AiCache>>,
-    /// The imported lens profiles photos are opened with: the app's context's,
-    /// set before anything is shown; none until then.
+    /// What photos are opened with: the editor's libraries, given as the
+    /// Library is made.
     libraries: Mutex<crate::libraries::Libraries>,
 }
 

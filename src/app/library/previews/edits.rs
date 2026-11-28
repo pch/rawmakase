@@ -134,8 +134,8 @@ struct State {
     /// Where AI Denoise's results are, which an edit with it renders from once
     /// finished; none until the app sets it.
     ai: Option<AiCache>,
-    /// The imported lens profiles photos are opened with: the app's context's,
-    /// set before anything is asked for; none until then.
+    /// What photos are opened with: the editor's libraries, given as the
+    /// Library is made.
     libraries: crate::libraries::Libraries,
 }
 struct Queued {

@@ -117,7 +117,8 @@ impl AiCache {
             kept: true,
         }))
     }
-    /// No cache, as [`crate::decode_cache::DecodeCache::none`].
+    /// No cache, as [`crate::decode_cache::DecodeCache::none`]: a result a
+    /// cache would refuse to store is still refused.
     pub fn none() -> Self {
         Self(Arc::new(Shared {
             default: PathBuf::new(),
@@ -202,9 +203,6 @@ impl AiCache {
     /// Stores `entry` under `key` at half precision, then trims to the cap. A value that
     /// is not finite at half precision fails the store (and the job that made it).
     pub fn store(&self, key: &str, entry: &AiEntry) -> Result<()> {
-        if !self.0.kept {
-            return Ok(());
-        }
         let layout = entry.layout;
         let pixels = layout.output_pixels();
         ensure!(
@@ -219,6 +217,10 @@ impl AiCache {
             .collect();
         if !half.par_iter().all(|b| f16::from_bits(*b).is_finite()) {
             return Err(BeyondHalfPrecision.into());
+        }
+        // Refused as a kept one would be, then not kept.
+        if !self.0.kept {
+            return Ok(());
         }
         let header = serde_json::to_vec(&Header {
             format: FORMAT,

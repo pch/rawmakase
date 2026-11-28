@@ -175,7 +175,7 @@ pub(crate) struct Editor {
     /// Library's previews.
     raw_defaults: std::sync::Arc<crate::raw_defaults::DevelopDefaults>,
     /// The profile library as unedited photos' previews were last built from
-    /// (`ProfileLibrary::fingerprint` of the context's): read at start and after every
+    /// (`ProfileLibrary::fingerprint` of the editor's libraries): read at start and after every
     /// profile import, rather than scanned for each preview.
     profile_library: String,
     /// Shared automation queue and independently configured input adapters.

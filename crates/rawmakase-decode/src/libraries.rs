@@ -6,9 +6,9 @@
 //! The desktop app makes one at startup and passes it to its jobs; the
 //! library's `Context` makes one from the values it is given and keeps it
 //! privately. It is here, not in either of them, because this is the lowest
-//! crate that can name every handle in it: the lens profiles and caches are
-//! decoding's, the presets interop's, and the camera profiles and Lensfun's
-//! database the model's.
+//! crate that can name every handle in it: the caches and Camera Look's fits
+//! are decoding's, the presets interop's, and the lens profiles, camera
+//! profiles and Lensfun's database the model's.
 use crate::ai::cache::{self as ai_cache, AiCache};
 use crate::camera_look::cache::FitCache;
 use crate::decode_cache::{self, DecodeCache};

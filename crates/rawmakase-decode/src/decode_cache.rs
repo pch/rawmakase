@@ -193,7 +193,8 @@ impl DecodeCache {
         }))
     }
     /// No cache: nothing is stored or found, and moving or purging it does
-    /// nothing. What a library context without a cache folder has.
+    /// nothing, but an image a cache would refuse to store is still refused.
+    /// What a library context without a cache folder has.
     pub fn none() -> Self {
         Self(Arc::new(Shared {
             default: PathBuf::new(),
@@ -372,9 +373,6 @@ impl DecodeCache {
     /// trims the directory to the size cap. Written to a temporary file and renamed,
     /// so a concurrent reader never sees a partial entry.
     pub fn store(&self, key: &str, image: &CameraImage) -> Result<()> {
-        if !self.0.kept {
-            return Ok(());
-        }
         // RAWs only: a rendered file opens fast enough, and an HDR file's light isn't
         // in the cache's format (docs/records/hdr-stage4-design.md).
         ensure!(
@@ -386,6 +384,10 @@ impl DecodeCache {
             recovered.pixels.len() == image.pixels.len(),
             "Recovered size mismatch"
         );
+        // Refused as a kept one would be, then not kept.
+        if !self.0.kept {
+            return Ok(());
+        }
         let change = |i: usize| Change {
             index: i as u32,
             value: recovered.pixels[i],

@@ -828,7 +828,7 @@ impl Editor {
             cache: self.libraries.decoded.clone(),
             lenses: self.libraries.lenses.clone(),
             profiles: self.libraries.profiles.clone(),
-            fits: self.libraries.clone().fits,
+            fits: self.libraries.fits.clone(),
             watermarks: self.watermarks(),
             ai: self.ai_service(),
         };
