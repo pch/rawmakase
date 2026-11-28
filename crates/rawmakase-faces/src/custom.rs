@@ -20,6 +20,10 @@
 //!   one output of `[1, n]`, a vector of any length, which is made a unit vector and
 //!   compared by cosine distance.
 //!
+//! Each model is one file with its weights inside: it is read once, checked against
+//! its digest and loaded from those bytes, so weights kept in a separate file aren't
+//! found.
+//!
 //! Faces are stored under [`CustomModels::key`], made of both files' SHA-256 digests,
 //! so they are never compared with another model's faces, and files changed since
 //! they were chosen are refused rather than mixed with the faces found before.
@@ -48,7 +52,15 @@ impl CustomFile {
 
     /// Whether the file's bytes are still those it was chosen with.
     pub fn unchanged(&self) -> std::io::Result<bool> {
-        Ok(sha256(&self.path)? == self.sha256)
+        Ok(self.bytes_if_unchanged()?.is_some())
+    }
+
+    /// The file's bytes, read once, when they are still those it was chosen with:
+    /// what a model is loaded from, so the bytes checked are the bytes run.
+    pub fn bytes_if_unchanged(&self) -> std::io::Result<Option<Vec<u8>>> {
+        let bytes = std::fs::read(&self.path)?;
+        let digest = hex(&Sha256::digest(&bytes));
+        Ok((digest == self.sha256).then_some(bytes))
     }
 }
 
@@ -86,11 +98,12 @@ fn sha256(path: &Path) -> std::io::Result<String> {
         }
         hasher.update(&block[..read]);
     }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    Ok(hex(&hasher.finalize()))
+}
+
+/// `bytes` in lower-case hex.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]
@@ -129,10 +142,16 @@ mod tests {
             embedder: detector.clone(),
         };
         assert_ne!(swapped.key(), key);
-        // A file rewritten since it was chosen is told apart.
+        // A file rewritten since it was chosen is told apart, and its bytes are those
+        // the digest was checked on.
         assert!(detector.unchanged().unwrap());
+        assert_eq!(
+            detector.bytes_if_unchanged().unwrap().as_deref(),
+            Some(&b"detector"[..])
+        );
         write("d.onnx", b"another detector");
         assert!(!detector.unchanged().unwrap());
+        assert!(detector.bytes_if_unchanged().unwrap().is_none());
         assert!(CustomFile::read(&dir.path().join("missing.onnx")).is_err());
     }
 }

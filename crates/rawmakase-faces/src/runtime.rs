@@ -7,7 +7,8 @@ use crate::image::RgbImage;
 use crate::manifest::{FACES, face_files};
 use rawmakase_cancel::Cancel;
 use rawmakase_inference::runtime::{
-    build_session, cancelled, check_files, default_threads, failed, load_runtime_with,
+    build_session, build_session_from_memory, cancelled, check_files, default_threads, failed,
+    load_runtime_with,
 };
 use rawmakase_inference::{InferenceError, LoadOptions, Provider};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -57,8 +58,8 @@ impl FaceFinder {
         supported(options)?;
         check_files(dir, &face_files())?;
         let finder = Self::open(
-            &dir.join(FACES.detector.file.name),
-            &dir.join(FACES.embedder.file.name),
+            (&dir.join(FACES.detector.file.name), None),
+            (&dir.join(FACES.embedder.file.name), None),
             options,
         )?;
         let names = (
@@ -92,45 +93,55 @@ impl FaceFinder {
         options: &LoadOptions,
     ) -> Result<Self, InferenceError> {
         supported(options)?;
-        for file in [&models.detector, &models.embedder] {
-            match file.unchanged() {
-                Ok(true) => {}
-                Ok(false) => {
-                    return Err(InferenceError::ModelInvalid(format!(
-                        "{} changed since it was chosen; choose it again",
-                        file.path.display()
-                    )));
-                }
-                Err(e) => {
-                    return Err(InferenceError::ModelInvalid(format!(
-                        "cannot read {}: {e}",
-                        file.path.display()
-                    )));
-                }
-            }
-        }
-        Self::open(&models.detector.path, &models.embedder.path, options)
+        // Read once: the bytes checked are the bytes loaded, whatever happens to the
+        // file meanwhile.
+        let read = |file: &crate::custom::CustomFile| match file.bytes_if_unchanged() {
+            Ok(Some(bytes)) => Ok(bytes),
+            Ok(None) => Err(InferenceError::ModelInvalid(format!(
+                "{} changed since it was chosen; choose it again",
+                file.path.display()
+            ))),
+            Err(e) => Err(InferenceError::ModelInvalid(format!(
+                "cannot read {}: {e}",
+                file.path.display()
+            ))),
+        };
+        let detector = read(&models.detector)?;
+        let embedder = read(&models.embedder)?;
+        Self::open(
+            (&models.detector.path, Some(&detector)),
+            (&models.embedder.path, Some(&embedder)),
+            options,
+        )
     }
 
-    /// Both models' sessions, from the files at `detector` and `embedder`, with their
-    /// graphs checked against the contract.
+    /// Both models' sessions, from the files at `detector` and `embedder` or the bytes
+    /// read from them, with their graphs checked against the contract.
     fn open(
-        detector: &Path,
-        embedder: &Path,
+        detector: (&Path, Option<&Vec<u8>>),
+        embedder: (&Path, Option<&Vec<u8>>),
         options: &LoadOptions,
     ) -> Result<Self, InferenceError> {
         let provider = supported(options)?;
         let environment = load_runtime_with(options)?;
         let threads = options.threads.unwrap_or_else(default_threads).max(1);
-        let open = |path: &Path| {
-            catch_unwind(AssertUnwindSafe(|| {
-                build_session(
+        let open = |(path, bytes): (&Path, Option<&Vec<u8>>)| {
+            catch_unwind(AssertUnwindSafe(|| match bytes {
+                Some(bytes) => build_session_from_memory(
+                    &environment,
+                    path,
+                    bytes,
+                    threads,
+                    GraphOptimizationLevel::All,
+                    provider,
+                ),
+                None => build_session(
                     &environment,
                     path,
                     threads,
                     GraphOptimizationLevel::All,
                     provider,
-                )
+                ),
             }))
             .map_err(|_| {
                 InferenceError::Failed("ONNX Runtime panicked while loading the model".into())
