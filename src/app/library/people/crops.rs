@@ -106,6 +106,15 @@ impl Crops {
     }
 }
 
+/// Let go of without [`Crops::stop`] (its Library dropped), the thread drops the faces
+/// still asked for as well.
+impl Drop for Crops {
+    fn drop(&mut self) {
+        self.closing
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// The face at `bbox` in the preview of the file at `path`, square, `SIDE` pixels.
 fn cut(path: &std::path::Path, bbox: [f32; 4]) -> Option<egui::ColorImage> {
     let image = crate::app::library::thumbnail_of(path, EDGE).ok()?;

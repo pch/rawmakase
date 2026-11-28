@@ -220,6 +220,14 @@ impl Worker {
     }
 }
 
+/// Let go of without [`Worker::stop`] (its Library dropped), the thread drops what is
+/// still asked as well, and ends after the step it is on.
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.closing.store(true, Ordering::Relaxed);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,5 +320,15 @@ mod tests {
             std::thread::yield_now();
         };
         assert!(second.is_err(), "nothing read to change");
+    }
+
+    /// A worker let go of without being stopped (its Library dropped when another
+    /// catalog opens) drops what is still asked too, rather than work through it.
+    #[test]
+    fn a_worker_dropped_drops_what_is_still_asked() {
+        let worker = Worker::with(FACES.grouping, std::sync::Arc::new(|| {}));
+        let closing = worker.closing.clone();
+        drop(worker);
+        assert!(closing.load(Ordering::Relaxed));
     }
 }
