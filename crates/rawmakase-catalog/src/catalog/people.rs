@@ -325,21 +325,46 @@ impl Catalog {
         row! {
             struct Row {
                 id: i64,
+                photo: PhotoId,
                 name: String,
             }
         }
-        let rows: Vec<Row> = self.db.read(
+        let suggested: Vec<Row> = self.db.read(
             sql!(
-                "SELECT f.id, f.name FROM faces f
-                 WHERE f.model=? AND f.state<>'confirmed' AND f.name IS NOT NULL
-                 AND f.name<>''
-                 AND EXISTS (SELECT 1 FROM faces r WHERE r.photo = f.photo
-                     AND r.model IN ('mwg-rs', 'lightroom') AND r.name = f.name)
-                 ORDER BY f.id"
+                "SELECT id, photo, name FROM faces
+                 WHERE model=? AND state<>'confirmed' AND name IS NOT NULL AND name<>''
+                 ORDER BY id"
             ),
             &[&model],
         )?;
-        Ok(rows.into_iter().map(|r| (FaceId(r.id), r.name)).collect())
+        row! {
+            struct Region {
+                photo: PhotoId,
+                name: String,
+            }
+        }
+        let regions: Vec<Region> = self.db.read(
+            sql!(
+                "SELECT photo, name FROM faces
+                 WHERE model IN ('mwg-rs', 'lightroom') AND name IS NOT NULL AND name<>''
+                 ORDER BY id"
+            ),
+            &[],
+        )?;
+        // Each photo's regions by name as keywords compare them, whatever the case:
+        // the name shown is the region's as it is now.
+        let mut live: HashMap<(PhotoId, String), String> = HashMap::new();
+        for r in regions {
+            live.entry((r.photo, crate::metadata::keyword_key(&r.name)))
+                .or_insert(r.name);
+        }
+        Ok(suggested
+            .into_iter()
+            .filter_map(|f| {
+                let name = live.get(&(f.photo, crate::metadata::keyword_key(&f.name)))?;
+                Some((FaceId(f.id), name.clone()))
+            })
+            .collect())
     }
 
     /// Faces `ids`, those still there, by id.

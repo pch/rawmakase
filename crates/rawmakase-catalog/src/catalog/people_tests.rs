@@ -1205,3 +1205,36 @@ fn a_name_is_suggested_for_one_face_of_a_photo() -> Result<()> {
     assert!(named.contains_key(&saved.added[0]), "the closer fit");
     Ok(())
 }
+
+/// A region renamed only in case ("ann" to "Ann") still holds the suggestion it made:
+/// names compare as keywords do.
+#[test]
+fn a_region_renamed_in_case_keeps_its_suggestion() -> Result<()> {
+    use crate::xmp::regions::Region;
+    let (_dir, mut cat, ids) = catalog()?;
+    let regions = |cat: &mut Catalog, name: &str| -> Result<()> {
+        let region = Region {
+            name: name.into(),
+            area: [0.5, 0.5, 0.2, 0.2],
+        };
+        cat.db.write(|w| {
+            super::people::import_regions(
+                w,
+                ids[0],
+                super::people::MWG,
+                std::slice::from_ref(&region),
+                true,
+            )
+        })
+    };
+    regions(&mut cat, "ann")?;
+    let mut s = scan(ids[0], 1, vec![face(0.4, 0.4)]);
+    s.faces[0].bbox = [0.4, 0.4, 0.2, 0.2];
+    let saved = cat.save_face_scans(&[s])?;
+    regions(&mut cat, "Ann")?;
+    assert!(
+        cat.faces_named_elsewhere(MODEL)?
+            .contains_key(&saved.added[0])
+    );
+    Ok(())
+}
