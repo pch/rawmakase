@@ -109,6 +109,10 @@ pub(super) struct People {
     restarts: usize,
     /// How many times in a row grouping couldn't read the faces.
     reloads: usize,
+    /// When grouping reads the faces again after it gave up, and how many times it
+    /// waited so.
+    read_again_at: Option<std::time::Instant>,
+    rounds: usize,
     /// Saving what a scan found failed, and was said; said again only after a save
     /// succeeded.
     save_failing: bool,
@@ -119,9 +123,12 @@ pub(super) struct People {
 
 /// How many times grouping is started again after its thread is lost.
 const RESTARTS: usize = 3;
-/// How many times grouping reads the faces again after it couldn't, until something
-/// else is asked of it.
+/// How many times grouping reads the faces again after it couldn't, at once.
 const RELOADS: usize = 3;
+/// After those, how long grouping waits before reading again, twice as long each
+/// time, and how many times it does.
+const READ_AGAIN: std::time::Duration = std::time::Duration::from_secs(30);
+const ROUNDS: usize = 5;
 
 impl Library {
     /// Whether finding people is on for this catalog.
@@ -218,6 +225,15 @@ impl Library {
         }
         if self.people.worker.is_none() && self.people.restarts <= RESTARTS {
             self.people.worker = Some(worker::Worker::start(self.wake()));
+            self.reload_grouping();
+        }
+        if self
+            .people
+            .read_again_at
+            .is_some_and(|at| std::time::Instant::now() >= at)
+        {
+            self.people.read_again_at = None;
+            self.people.reloads = 0;
             self.reload_grouping();
         }
         let idle = self.people.scan.is_none() && !self.people.stopped && !pause;
@@ -372,17 +388,26 @@ impl Library {
         let worker::Answer { grouping, known } = match answer {
             Ok(answer) => {
                 self.people.reloads = 0;
+                self.people.rounds = 0;
+                self.people.read_again_at = None;
                 answer
             }
             // The faces could not be read (the catalog busy, say): read again, a few
-            // times, before saying so.
+            // times, before saying so; then again later, waiting longer each time.
             Err(e) => {
                 self.people.reloads += 1;
                 if self.people.reloads <= RELOADS {
                     self.reload_grouping();
                 } else if self.people.reloads == RELOADS + 1 {
-                    self.messages
-                        .warn(format!("People could not be grouped: {e}"));
+                    if self.people.rounds == 0 {
+                        self.messages
+                            .warn(format!("People could not be grouped: {e}"));
+                    }
+                    if self.people.rounds < ROUNDS {
+                        let wait = READ_AGAIN * 2u32.pow(self.people.rounds as u32);
+                        self.people.read_again_at = Some(std::time::Instant::now() + wait);
+                        self.people.rounds += 1;
+                    }
                 }
                 return;
             }

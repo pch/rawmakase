@@ -979,3 +979,31 @@ fn a_scan_that_cannot_be_saved_waits_and_says_so_once() -> Result<()> {
     assert!(library.people.scan.is_some());
     Ok(())
 }
+
+/// Grouping that gave up reading the faces reads them again later, and groups.
+#[test]
+fn grouping_that_gave_up_reads_again_later() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(6, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.library.as_mut().unwrap();
+    // Given up: as after a few failed reads, and the wait over.
+    library.people.reloads = RELOADS + 1;
+    library.people.rounds = 1;
+    library.people.read_again_at = Some(std::time::Instant::now());
+    library.poll_people(None, None, false);
+    assert!(library.people.read_again_at.is_none());
+    assert_eq!(library.people.reloads, 0);
+    assert!(
+        library
+            .people
+            .worker
+            .as_ref()
+            .is_some_and(worker::Worker::busy),
+        "reading again"
+    );
+    settle_grouping(&mut e);
+    assert_eq!(e.library.as_ref().unwrap().people.rounds, 0);
+    Ok(())
+}
