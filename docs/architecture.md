@@ -44,7 +44,7 @@ flowchart TD
     hdrmerge[rawmakase-hdr-merge]
 
     app --> export & decode & catalog & engine & interop & model
-    app --> ctl & denoise & fs & exthost & hdrmerge & core
+    app --> ctl & denoise & faces & fs & exthost & hdrmerge & core
     core --> export
     core --> engine
     core --> decode

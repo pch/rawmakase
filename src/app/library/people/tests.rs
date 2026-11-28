@@ -1,0 +1,482 @@
+//! Finding people in the Library: grouping and naming at the undo log's boundary,
+//! the scan's failure and the views, with synthetic faces drawn into JPEGs (no
+//! photo of a person). `RAWMAKASE_UI_SHOTS=<dir>` draws the views to PNGs.
+use super::*;
+use crate::app::Editor;
+use crate::app::testing::*;
+use crate::catalog::{FaceScan, FoundFace};
+use anyhow::Result;
+use eframe::egui;
+
+/// A cartoon face's colours: skin, hair and shirt, one set per person.
+const LOOKS: [([u8; 3], [u8; 3], [u8; 3]); 8] = [
+    ([236, 196, 164], [60, 40, 30], [70, 110, 170]),
+    ([198, 150, 110], [20, 20, 20], [180, 70, 60]),
+    ([241, 210, 180], [200, 150, 60], [90, 150, 90]),
+    ([150, 100, 70], [30, 25, 20], [230, 180, 60]),
+    ([225, 185, 150], [120, 70, 40], [120, 80, 160]),
+    ([250, 220, 195], [230, 220, 200], [60, 60, 60]),
+    ([180, 130, 95], [80, 50, 30], [200, 120, 150]),
+    ([230, 190, 160], [160, 60, 40], [50, 140, 150]),
+];
+
+/// An 800 × 600 photo of one synthetic face of `person` at `(x, y)` (fractions of
+/// the width and height), `size` across, on a plain backdrop; and the face's box.
+fn face_photo(person: usize, x: f32, y: f32, size: f32) -> (image::RgbImage, [f32; 4]) {
+    let (w, h) = (800u32, 600u32);
+    let (skin, hair, shirt) = LOOKS[person % LOOKS.len()];
+    let back = [
+        120 + (person * 17 % 80) as u8,
+        130 + (person * 29 % 70) as u8,
+        140,
+    ];
+    let (cx, cy) = (x * w as f32, y * h as f32);
+    let r = size / 2.;
+    let image = image::RgbImage::from_fn(w, h, |px, py| {
+        let (dx, dy) = (px as f32 - cx, py as f32 - cy);
+        let inside = |ax: f32, ay: f32, rx: f32, ry: f32| {
+            ((px as f32 - ax) / rx).powi(2) + ((py as f32 - ay) / ry).powi(2) <= 1.
+        };
+        let eye = |side: f32| inside(cx + side * r * 0.35, cy - r * 0.1, r * 0.1, r * 0.12);
+        let mouth = inside(cx, cy + r * 0.42, r * 0.32, r * 0.1) && dy > r * 0.4;
+        let c = if eye(-1.) || eye(1.) {
+            [30, 30, 40]
+        } else if mouth {
+            [170, 60, 70]
+        } else if inside(cx, cy, r * 0.8, r) {
+            skin
+        } else if inside(cx, cy - r * 0.25, r * 0.95, r) && dy < 0. {
+            hair
+        } else if dy > r * 0.9 && dx.abs() < r * 1.6 {
+            shirt
+        } else {
+            back
+        };
+        image::Rgb(c)
+    });
+    let bbox = [
+        (cx - r * 0.8) / w as f32,
+        (cy - r) / h as f32,
+        r * 1.6 / w as f32,
+        r * 2. / h as f32,
+    ];
+    (image, bbox)
+}
+
+/// A unit vector for person `person`, a little different for each `n`.
+fn vector(person: usize, n: usize) -> Vec<f32> {
+    let mut v = vec![0.0f32; 16];
+    v[person % 16] = 1.0;
+    v[(person + 1 + n) % 16] += 0.05 * (n % 3) as f32;
+    rawmakase_faces::embed::normalized(v).unwrap()
+}
+
+/// A catalog of `faces` synthetic photos, each with one face of the person
+/// `person_of(i)` given, recorded as found, and finding people on.
+fn catalog_of_faces(
+    count: usize,
+    person_of: impl Fn(usize) -> usize,
+) -> Result<(tempfile::TempDir, std::path::PathBuf, Vec<PhotoId>)> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    for i in 0..count {
+        let person = person_of(i);
+        let x = 0.35 + 0.3 * ((i * 7) % 5) as f32 / 5.;
+        let (image, _) = face_photo(person, x, 0.45, 220.);
+        image.save(photos.join(format!("face-{i:03}.jpg")))?;
+    }
+    let path = d.path().join("people.rawmakase");
+    let mut catalog = crate::catalog::Catalog::create(&path)?;
+    catalog.add_folder(&photos)?;
+    let mut ids: Vec<(String, PhotoId)> = catalog
+        .photos()?
+        .into_iter()
+        .map(|p| (p.filename, p.id))
+        .collect();
+    ids.sort();
+    let mut scans = Vec::new();
+    for (i, (name, id)) in ids.iter().enumerate() {
+        let person = person_of(i);
+        let x = 0.35 + 0.3 * ((i * 7) % 5) as f32 / 5.;
+        let (_, bbox) = face_photo(person, x, 0.45, 220.);
+        scans.push(FaceScan {
+            photo: *id,
+            model: FACES.key(),
+            identity: crate::storage::Identity::read(&photos.join(name))?,
+            faces: vec![FoundFace {
+                bbox,
+                score: 0.95,
+                pixels: 176.,
+                landmarks: [[bbox[0], bbox[1]]; 5],
+                embedding: vector(person, i),
+            }],
+        });
+    }
+    catalog.save_face_scans(&scans)?;
+    catalog.set_finds_people(true)?;
+    Ok((d, path, ids.into_iter().map(|(_, id)| id).collect()))
+}
+
+/// Draws frames until grouping has answered and its answer is written.
+fn settle_grouping(e: &mut Editor) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let library = e.library.as_mut().unwrap();
+        library.poll_people(None, false);
+        let grouped = library.people.worker.as_ref().is_some_and(|w| !w.busy())
+            && library
+                .session
+                .catalog()
+                .faces(&FACES.key())
+                .unwrap()
+                .iter()
+                .any(|f| f.cluster.is_some() || f.state == FaceState::Confirmed);
+        if grouped {
+            library.poll_people(None, false);
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "grouping never answered"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn editor_of(path: &std::path::Path, ctx: &egui::Context) -> Result<Editor> {
+    let mut e = Editor::with_context(
+        ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.library = Some(Box::new(crate::app::library::Library::load(
+        path,
+        ctx.clone(),
+    )?));
+    e.module = crate::app::Module::Library;
+    Ok(e)
+}
+
+fn keywords(e: &Editor, id: PhotoId) -> Vec<String> {
+    e.library
+        .as_ref()
+        .unwrap()
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.id == id)
+        .map(|p| p.keywords.clone())
+        .unwrap_or_default()
+}
+
+/// Faces of one person grouped, named in the view, and the name taken back with one
+/// Undo and given again with Redo, keywords and all.
+#[test]
+fn naming_a_group_is_one_undo_step() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(8, |i| usize::from(i >= 5))?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let data = library.people_data();
+    let tiles = view::tiles(&data.faces, &data.people, view::Sort::Name, false, "");
+    assert_eq!(
+        tiles.iter().map(|t| t.photos).collect::<Vec<_>>(),
+        [5, 3],
+        "two groups, the biggest first"
+    );
+    library.change_people(
+        PeopleEdit::Name(tiles[0].faces.clone(), "Ann".into()),
+        "Name Ann",
+    );
+    e.sync_undo();
+    assert_eq!(keywords(&e, ids[0]), ["Ann < People"]);
+    e.undo();
+    assert!(keywords(&e, ids[0]).is_empty());
+    assert!(e.library.as_mut().unwrap().people_data().people.is_empty());
+    e.redo();
+    assert_eq!(keywords(&e, ids[0]), ["Ann < People"]);
+    // Grouping again after the name keeps it.
+    settle_grouping(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let data = library.people_data();
+    let named = data
+        .faces
+        .iter()
+        .filter(|f| f.state == FaceState::Confirmed)
+        .count();
+    assert_eq!(named, 5);
+    Ok(())
+}
+
+/// Models that can't be loaded stop the scan with the reason, and the busy state
+/// clears; nothing is scanned again until finding people is turned on again.
+#[test]
+fn a_scan_whose_models_fail_says_why_and_stops() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (d, path, _) = catalog_of_faces(2, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    // The faces recorded are of other files than the ones there: scanned again.
+    let library = e.library.as_mut().unwrap();
+    library.session.delete_face_data()?;
+    library.set_finds_people(true)?;
+    let empty = d.path().join("no-models");
+    std::fs::create_dir(&empty)?;
+    library.poll_people(Some(&empty), false);
+    assert!(library.people_progress().is_some());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while library.people.scan.is_some() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        library.poll_people(Some(&empty), false);
+    }
+    assert!(library.people.failure.is_some());
+    library.poll_people(Some(&empty), false);
+    assert!(library.people.scan.is_none(), "stopped after a failure");
+    Ok(())
+}
+
+/// The People view takes no photo keys: the grid behind it is hidden.
+#[test]
+fn the_people_view_takes_no_grid_keys() -> Result<()> {
+    let (_d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    e.library.as_mut().unwrap().open_people();
+    let live = e.live_keys(&e.context.clone());
+    assert!(!live.has(crate::app::shell::keymap::Context::Grid));
+    e.library.as_mut().unwrap().show_grid();
+    assert!(!e.library.as_ref().unwrap().people_open());
+    Ok(())
+}
+
+/// A real scan of the photos `RAWMAKASE_FACE_IMAGES` names, through the Library, with
+/// the models in `RAWMAKASE_FACE_MODELS`: how long it takes. Run with `--release
+/// --ignored --nocapture`.
+#[test]
+#[ignore = "needs the face models, an ONNX Runtime and photos; a measurement"]
+fn time_a_real_scan() -> Result<()> {
+    let models = std::path::PathBuf::from(std::env::var("RAWMAKASE_FACE_MODELS")?);
+    let images = std::env::var_os("RAWMAKASE_FACE_IMAGES").expect("RAWMAKASE_FACE_IMAGES");
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    let mut n = 0;
+    for (i, file) in std::env::split_paths(&images).enumerate() {
+        std::fs::copy(
+            &file,
+            photos.join(format!(
+                "{i}-{}",
+                file.file_name().unwrap().to_string_lossy()
+            )),
+        )?;
+        n += 1;
+    }
+    let path = d.path().join("scan.rawmakase");
+    let mut catalog = crate::catalog::Catalog::create(&path)?;
+    catalog.add_folder(&photos)?;
+    catalog.set_finds_people(true)?;
+    drop(catalog);
+    let ctx = egui::Context::default();
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.library.as_mut().unwrap();
+    let start = std::time::Instant::now();
+    library.poll_people(Some(&models), false);
+    while library.people.scan.is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.poll_people(Some(&models), false);
+    }
+    let took = start.elapsed();
+    let (scanned, faces, _) = library.session.catalog().face_counts(&FACES.key())?;
+    eprintln!(
+        "{scanned} of {n} photos scanned in {took:.2?} ({:.0} ms each, {} threads): {faces} faces",
+        took.as_secs_f64() * 1000. / n.max(1) as f64,
+        scan::threads()
+    );
+    assert_eq!(scanned, n);
+    Ok(())
+}
+
+/// An installer whose folder holds files standing in for the face models, as an
+/// install leaves them: nothing loads them in a shot.
+fn fake_models(dir: &std::path::Path) -> crate::app::develop::model_installer::Installer {
+    use rawmakase_model_install::{RECEIPT, receipt};
+    let files = rawmakase_faces::manifest::face_files();
+    for file in &files {
+        std::fs::File::create(dir.join(file.name))
+            .unwrap()
+            .set_len(file.size_bytes)
+            .unwrap();
+    }
+    std::fs::write(dir.join(RECEIPT), receipt(&files)).unwrap();
+    crate::app::develop::model_installer::Installer::new(
+        crate::app::develop::model_installer::FACES,
+        dir.to_path_buf(),
+    )
+}
+
+/// Draws `add` over the whole window, as the app draws itself.
+fn whole_window(ctx: &egui::Context, add: impl FnOnce(&mut egui::Ui)) {
+    let screen = ctx.content_rect();
+    egui::Area::new(egui::Id::new("people-shot"))
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            ui.set_min_size(screen.size());
+            ui.set_max_size(screen.size());
+            add(ui);
+        });
+}
+
+/// Every face's cut-out, waited for, so a shot shows them.
+fn wait_for_crops(library: &mut Library, ctx: &egui::Context) {
+    let faces = library.people_data().faces.clone();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while faces.iter().any(|f| library.face_crop(ctx, f).is_none()) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the faces were never cut out"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// About 30 people, named and not: the overview at a wide window.
+fn crowd() -> Result<(tempfile::TempDir, std::path::PathBuf)> {
+    // 32 people with 1 to 4 photos each.
+    let sizes: Vec<usize> = (0..32).map(|p| 1 + (p * 7) % 4).collect();
+    let mut owners = Vec::new();
+    for (p, n) in sizes.iter().enumerate() {
+        owners.extend(std::iter::repeat_n(p, *n));
+    }
+    let (d, path, _) = catalog_of_faces(owners.len(), |i| owners[i])?;
+    let mut catalog = crate::catalog::Catalog::open(path.as_path())?;
+    let faces = catalog.faces(&FACES.key())?;
+    // A group per person; a person of one photo is alone, as grouping leaves it.
+    let groups: BTreeMap<FaceId, i64> = faces
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| sizes[owners[*i]] > 1)
+        .map(|(i, f)| (f.id, owners[i] as i64 + 1))
+        .collect();
+    catalog.save_face_grouping(&FACES.key(), &groups, &BTreeMap::new())?;
+    const NAMES: [&str; 18] = [
+        "Ada", "Bo", "Carla", "Dev", "Elif", "Finn", "Greta", "Henrik", "Henrik", "Ines", "Jonas",
+        "Kai", "Lena", "Mats", "Noor", "Olu", "Pia", "Quinn",
+    ];
+    for (p, name) in NAMES.iter().enumerate() {
+        let mine: Vec<FaceId> = faces
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| owners[*i] == p)
+            .map(|(_, f)| f.id)
+            .collect();
+        if name == &"Henrik" && p == 8 {
+            // A second Henrik: another person of the same name, as a Lightroom
+            // catalog may bring.
+            let keyword = catalog.create_keyword("Henrik ", None)?.0;
+            catalog
+                .db_for_tests()
+                .execute("INSERT INTO people(id, keyword) VALUES (900, ?)", [keyword])?;
+            catalog.confirm_faces(&mine, PersonId(900))?;
+        } else {
+            catalog.name_faces(&mine, name)?;
+        }
+    }
+    Ok((d, path))
+}
+
+#[test]
+fn shots_of_the_people_view() -> Result<()> {
+    if std::env::var_os("RAWMAKASE_UI_SHOTS").is_none() {
+        return Ok(());
+    }
+    let (_d, path) = crowd()?;
+    let models = tempfile::tempdir()?;
+    let open = |e: &mut Editor, ctx: &egui::Context| {
+        let mut library = crate::app::library::Library::load(&path, ctx.clone()).unwrap();
+        library.open_people();
+        // The models stand installed, the scan stopped: nothing runs in a shot.
+        library.stop_finding_people();
+        e.faces_model = fake_models(models.path());
+        wait_for_crops(&mut library, ctx);
+        e.library = Some(Box::new(library));
+        e.module = crate::app::Module::Library;
+    };
+    let overview = |e: &mut Editor, ctx: &egui::Context| {
+        open(e, ctx);
+        e.panels.library.right = crate::app::shell::panels::Visibility::Hidden;
+    };
+    crate::app::ui::shots::shot(
+        "people-overview",
+        egui::vec2(1760., 1100.),
+        overview,
+        |e, ctx| {
+            whole_window(ctx, |ui| e.draw(ui));
+        },
+    );
+    let naming = |e: &mut Editor, ctx: &egui::Context| {
+        overview(e, ctx);
+        let library = e.library.as_mut().unwrap();
+        let data = library.people_data();
+        let tiles = view::tiles(&data.faces, &data.people, view::Sort::Name, false, "");
+        let group = tiles.iter().find_map(|t| t.group).unwrap();
+        library.people.view.naming_for_shot(group, "He");
+    };
+    crate::app::ui::shots::shot(
+        "people-naming",
+        egui::vec2(1760., 1100.),
+        naming,
+        |e, ctx| {
+            whole_window(ctx, |ui| e.draw(ui));
+        },
+    );
+    let person = |e: &mut Editor, ctx: &egui::Context| {
+        open(e, ctx);
+        let library = e.library.as_mut().unwrap();
+        let ada = library
+            .people_data()
+            .people
+            .iter()
+            .find(|p| p.name == "Dev")
+            .unwrap()
+            .id;
+        // Two of Dev's faces suggested, as grouping would suggest them.
+        let theirs: Vec<FaceId> = library
+            .people_data()
+            .faces
+            .iter()
+            .filter(|f| f.person == Some(ada))
+            .map(|f| f.id)
+            .collect();
+        library.change_people(PeopleEdit::Unname(theirs[1..].to_vec()), "Unname");
+        let suggested: BTreeMap<FaceId, PersonId> = theirs[1..].iter().map(|f| (*f, ada)).collect();
+        library
+            .session
+            .save_face_grouping(&FACES.key(), &BTreeMap::new(), &suggested)
+            .unwrap();
+        library.people.data = None;
+        library.people.view.person = Some(ada);
+        wait_for_crops(library, ctx);
+    };
+    crate::app::ui::shots::shot(
+        "people-person",
+        egui::vec2(1400., 800.),
+        person,
+        |e, ctx| {
+            whole_window(ctx, |ui| e.draw(ui));
+        },
+    );
+    let loupe = |e: &mut Editor, ctx: &egui::Context| {
+        open(e, ctx);
+        let library = e.library.as_mut().unwrap();
+        let first = library.session.photos()[0].id;
+        library.people.open = false;
+        library.people.show_boxes = true;
+        library.select(Some(first));
+        library.open_loupe();
+    };
+    crate::app::ui::shots::shot("people-loupe", egui::vec2(1200., 800.), loupe, |e, ctx| {
+        whole_window(ctx, |ui| e.draw(ui));
+    });
+    Ok(())
+}

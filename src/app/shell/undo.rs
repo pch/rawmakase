@@ -56,6 +56,9 @@ pub(in crate::app) enum Command {
     Keywords(Box<KeywordCommand>),
     /// A smart collection's rules changed; undone in the Library.
     SmartRules(Box<crate::app::library::smart_editor::SmartRulesCommand>),
+    /// Faces named, confirmed, rejected or unnamed, or people merged or removed;
+    /// undone in the Library.
+    People(Box<crate::app::library::PeopleCommand>),
 }
 
 impl Command {
@@ -130,6 +133,11 @@ impl Command {
             Command::Sync(sync) => {
                 sync.edits.retain(|e| e.id != id);
                 !sync.edits.is_empty()
+            }
+            // The faces and people change whichever photos are left.
+            Command::People(change) => {
+                change.forget_photo(id);
+                true
             }
         }
     }
@@ -311,6 +319,12 @@ impl Editor {
             );
             commands.extend(
                 library
+                    .take_people_done()
+                    .into_iter()
+                    .map(|change| (change.sequence, Command::People(Box::new(change)))),
+            );
+            commands.extend(
+                library
                     .take_descriptive_done()
                     .into_iter()
                     .map(|change| (change.sequence, Command::Descriptive(Box::new(change)))),
@@ -489,6 +503,15 @@ impl Editor {
                 };
                 self.apply_library(verb, &change.summary, &change.place, None, |library| {
                     library.restore_keywords(rows, other)
+                })
+            }
+            Command::People(change) => {
+                let (rows, other) = match direction {
+                    Direction::Undo => (&change.change.before, &change.change.after),
+                    Direction::Redo => (&change.change.after, &change.change.before),
+                };
+                self.apply_library(verb, &change.summary, &change.place, None, |library| {
+                    library.restore_people(rows, other)
                 })
             }
             // Applied by `apply_tree`, which can keep what it takes away.

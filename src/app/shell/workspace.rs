@@ -190,7 +190,8 @@ impl Editor {
         match self.module {
             Module::Library => {
                 live.push(Context::Library);
-                if let Some(library) = &self.library {
+                // The People view takes no photo keys: the grid behind it is hidden.
+                if let Some(library) = self.library.as_ref().filter(|l| !l.people_open()) {
                     live.push(if library.survey_open() {
                         Context::Survey
                     } else if library.compare_open() {
@@ -352,6 +353,7 @@ impl Editor {
             library.set_map(self.map.source());
             library.publish_shown();
             library.poll_previews(&ctx);
+            library.poll_people(self.faces_model.path().as_deref(), busy);
             if stack_bursts {
                 library.make_import_stacks();
             }
@@ -1106,6 +1108,9 @@ impl Editor {
                     self.preview_build_progress(ui);
                     self.editable_build_progress(ui);
                     self.folder_sync_progress(ui);
+                    if let Some(library) = &mut self.library {
+                        library.people_progress_bar(ui);
+                    }
                     self.file_op_progress(ui);
                     self.merge_hdr_progress(ui);
                     self.messages.work_ui(ui);
@@ -1214,9 +1219,23 @@ impl Editor {
                 self.viewport_ui(ui)
             })
             .inner;
+        // The faces found, placed through the edit as Develop places its tools'.
+        let shown = self.view.shown_rect.filter(|_| !self.view.zoom.on);
+        let image = self.document.full().cloned();
+        let recipe = self.effective_recipe();
         let Some(library) = &mut self.library else {
             return;
         };
+        if let (Some(rect), Some(image)) = (shown, &image) {
+            let map = crate::develop::ViewMapping::new(image, &recipe);
+            library.face_boxes(ui, id, area, |p| {
+                let [u, v] = map.to_view(p);
+                egui::pos2(
+                    rect.left() + u * rect.width(),
+                    rect.top() + v * rect.height(),
+                )
+            });
+        }
         library.loupe_overlay(ui.painter(), area);
         if self.document.opened_from_copy() {
             crate::app::develop::viewport::editable_preview_badge(ui, area);

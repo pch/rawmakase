@@ -80,6 +80,7 @@ pub(in crate::app) use descriptive::parse_keywords;
 pub(crate) use filmstrip::{DraggedPhoto, Module, Pick};
 pub(crate) use keyword_list::KeywordCommand;
 pub(crate) use metadata::{Metadata, MetadataCommand};
+pub(crate) use people::PeopleCommand;
 pub(in crate::app) use previews::{EditSource, Pace, PreviewAi, PreviewDefaults};
 pub(crate) use quick::CollectionCommand;
 pub(in crate::app) use stacks::StackAction;
@@ -288,6 +289,8 @@ pub(crate) struct Library {
     loupe: loupe::Loupe,
     compare: compare::Compare,
     survey: survey::Survey,
+    /// Finding people: the scan, grouping and the People view.
+    people: people::People,
     /// Photos rendered at the size Compare and Survey show them.
     screen: screen::ScreenPreviews,
     stamps: stage::Stamps,
@@ -427,6 +430,7 @@ impl Library {
             loupe,
             compare: Default::default(),
             survey: Default::default(),
+            people: Default::default(),
             screen,
             defaults: Default::default(),
             stamps: Default::default(),
@@ -2063,6 +2067,7 @@ pub(in crate::app) mod smart_editor;
 #[cfg(test)]
 mod smart_tests;
 pub(crate) use sidebar::take_folder_filter_escape;
+pub(in crate::app) mod people;
 mod sort;
 mod stacks;
 mod stage;

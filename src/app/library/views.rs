@@ -17,23 +17,36 @@ pub(super) enum View {
     Loupe,
     Compare,
     Survey,
+    /// Lightroom Classic's People view: the faces found, by person.
+    People,
 }
 impl View {
-    const ALL: [Self; 4] = [Self::Grid, Self::Loupe, Self::Compare, Self::Survey];
+    const ALL: [Self; 5] = [
+        Self::Grid,
+        Self::Loupe,
+        Self::Compare,
+        Self::Survey,
+        Self::People,
+    ];
     fn icon(self) -> Icon {
         match self {
             Self::Grid => Icon::GridView,
             Self::Loupe => Icon::LoupeView,
             Self::Compare => Icon::BeforeAfter,
             Self::Survey => Icon::SurveyView,
+            Self::People => Icon::People,
         }
     }
     fn hover(self) -> String {
+        if self == Self::People {
+            return "People".into();
+        }
         let (name, key) = match self {
             Self::Grid => ("Grid", "G"),
             Self::Loupe => ("Loupe", "E"),
             Self::Compare => ("Compare", "C"),
             Self::Survey => ("Survey", "N"),
+            Self::People => unreachable!("said above"),
         };
         format!("{name} ({})", keys_text(key))
     }
@@ -41,7 +54,9 @@ impl View {
 
 impl Library {
     pub(super) fn view(&self) -> View {
-        if self.compare.open {
+        if self.people.open {
+            View::People
+        } else if self.compare.open {
             View::Compare
         } else if self.survey.open {
             View::Survey
@@ -57,13 +72,26 @@ impl Library {
             View::Loupe => self.open_loupe(),
             View::Compare => self.open_compare(),
             View::Survey => self.open_survey(),
+            View::People => self.open_people(),
         }
     }
     /// G: the grid, from any other view.
     pub(crate) fn show_grid(&mut self) {
+        self.people.open = false;
         self.close_loupe();
         self.close_compare();
         self.close_survey();
+    }
+    /// The People view, from any other; a person's page open before opens again.
+    pub(crate) fn open_people(&mut self) {
+        self.close_loupe();
+        self.close_compare();
+        self.close_survey();
+        self.people.open = true;
+    }
+    /// Whether the People view shows.
+    pub(crate) fn people_open(&self) -> bool {
+        self.people.open
     }
     /// Whether rating, flag and label keys go to the active photo alone, as
     /// in the Loupe, Compare and Survey, rather than to every photo selected.

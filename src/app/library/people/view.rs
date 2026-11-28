@@ -1,0 +1,841 @@
+//! The People view, as Lightroom Classic's: a page of round face tiles, named people
+//! first by name, then the unnamed groups biggest first. Typing a name under an
+//! unnamed tile names it; a name a person has already joins it to them. Clicking a
+//! named person opens their page: their faces, the faces suggested for them to confirm
+//! or reject, and their photos.
+use super::super::{Action, Library};
+use crate::app::ui::design::{Tone, space, text};
+use crate::app::ui::icons::{self, Icon};
+use crate::app::ui::theme;
+use crate::app::ui::widgets::plural;
+use crate::catalog::{FaceId, FaceState, PersonId, StoredFace};
+use crate::catalog_session::PeopleEdit;
+use eframe::egui::{self, Color32, Sense, Vec2};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// A tile's face, across, at 1x.
+const TILE: f32 = 150.;
+/// A face's on a person's page.
+const SMALL: f32 = 96.;
+/// Between tiles.
+const GAP: f32 = 28.;
+
+/// How named people are ordered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Sort {
+    #[default]
+    Name,
+    Photos,
+}
+
+/// What the view shows and what is being typed.
+#[derive(Default)]
+pub(in crate::app::library) struct State {
+    search: String,
+    sort: Sort,
+    show_hidden: bool,
+    /// The person whose page is open.
+    pub(super) person: Option<PersonId>,
+    /// The unnamed group being named, and the name typed.
+    naming: Option<(i64, String)>,
+    /// The person being renamed, and the name typed.
+    renaming: Option<(PersonId, String)>,
+    /// Faces chosen on a person's page.
+    chosen: BTreeSet<FaceId>,
+}
+
+#[cfg(test)]
+impl State {
+    /// Group `group` being named, `typed` so far.
+    pub(super) fn naming_for_shot(&mut self, group: i64, typed: &str) {
+        self.naming = Some((group, typed.to_string()));
+    }
+}
+
+/// One tile: a person or an unnamed group.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Tile {
+    pub(super) person: Option<PersonId>,
+    pub(super) group: Option<i64>,
+    pub(super) name: String,
+    pub(super) keyword: Option<i64>,
+    pub(super) hidden: bool,
+    pub(super) photos: usize,
+    /// The face shown.
+    pub(super) cover: Option<FaceId>,
+    /// Every face it stands for: a person's confirmed ones, a group's.
+    pub(super) faces: Vec<FaceId>,
+}
+
+/// Something dragged in the view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Dragged {
+    Group(i64),
+    Person(PersonId),
+}
+
+/// What a click in the view asks for, carried out once it is drawn.
+#[derive(Debug, PartialEq)]
+enum Do {
+    Edit(PeopleEdit, String),
+    Open(Option<PersonId>),
+    Rename(PersonId, i64, String),
+    Hide(PersonId, bool),
+    ShowPhotos(i64),
+}
+
+/// The tiles of the overview: named people (by name, or by photos), then the unnamed
+/// groups by photos, the biggest first. `search` keeps the named ones whose name
+/// holds it, ignoring case.
+pub(super) fn tiles(
+    faces: &[StoredFace],
+    people: &[crate::catalog::Person],
+    sort: Sort,
+    show_hidden: bool,
+    search: &str,
+) -> Vec<Tile> {
+    let key = search.trim().to_lowercase();
+    let mut named: Vec<Tile> = people
+        .iter()
+        .filter(|p| show_hidden || !p.hidden)
+        .filter(|p| key.is_empty() || p.name.to_lowercase().contains(&key))
+        .map(|p| {
+            let mine: Vec<&StoredFace> = faces
+                .iter()
+                .filter(|f| f.person == Some(p.id) && f.state == FaceState::Confirmed)
+                .collect();
+            let best = mine
+                .iter()
+                .max_by(|a, b| a.pixels.total_cmp(&b.pixels).then(b.id.cmp(&a.id)))
+                .map(|f| f.id);
+            Tile {
+                person: Some(p.id),
+                group: None,
+                name: p.name.clone(),
+                keyword: Some(p.keyword),
+                hidden: p.hidden,
+                photos: p.photos,
+                cover: p.cover.or(best),
+                faces: mine.iter().map(|f| f.id).collect(),
+            }
+        })
+        .collect();
+    match sort {
+        Sort::Name => named.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then(a.person.cmp(&b.person))
+        }),
+        Sort::Photos => named.sort_by(|a, b| {
+            b.photos
+                .cmp(&a.photos)
+                .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        }),
+    }
+    let mut groups: BTreeMap<i64, Vec<&StoredFace>> = BTreeMap::new();
+    if key.is_empty() {
+        for f in faces.iter().filter(|f| f.state != FaceState::Confirmed) {
+            if let Some(group) = f.cluster {
+                groups.entry(group).or_default().push(f);
+            }
+        }
+    }
+    let mut unnamed: Vec<Tile> = groups
+        .into_iter()
+        .map(|(group, members)| {
+            let photos: BTreeSet<_> = members.iter().map(|f| f.photo).collect();
+            let cover = members
+                .iter()
+                .max_by(|a, b| a.pixels.total_cmp(&b.pixels).then(b.id.cmp(&a.id)))
+                .map(|f| f.id);
+            Tile {
+                person: None,
+                group: Some(group),
+                name: String::new(),
+                keyword: None,
+                hidden: false,
+                photos: photos.len(),
+                cover,
+                faces: members.iter().map(|f| f.id).collect(),
+            }
+        })
+        .collect();
+    unnamed.sort_by(|a, b| b.photos.cmp(&a.photos).then(a.group.cmp(&b.group)));
+    named.extend(unnamed);
+    named
+}
+
+/// "1 Photo", "12 Photos".
+fn photos(n: usize) -> String {
+    plural(n, "Photo", "Photos")
+}
+
+impl Library {
+    /// The People view in place of the grid. `chrome` is whether its bars are drawn.
+    pub(in crate::app::library) fn people_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        chrome: bool,
+    ) -> Action {
+        let palette = theme::palette(ui.ctx());
+        let mut todo = Vec::new();
+        if chrome {
+            egui::Panel::bottom("library-people-toolbar")
+                .frame(egui::Frame::new().fill(palette.photo_backdrop()))
+                .show_separator_line(false)
+                .show(ui, |ui| {
+                    egui::Frame::new()
+                        .fill(palette.tone(Tone::FIELD))
+                        .inner_margin(crate::app::ui::design::inset::BAR)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| self.view_buttons(ui));
+                        });
+                });
+        }
+        egui::Frame::new()
+            .fill(palette.photo_backdrop())
+            .inner_margin(egui::Margin::same(space::XXL as i8))
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                match self.people.view.person {
+                    Some(person) => self.person_page(ui, person, &mut todo),
+                    None => self.overview(ui, &mut todo),
+                }
+            });
+        for d in todo {
+            self.people_do(d);
+        }
+        Action::None
+    }
+
+    fn people_do(&mut self, d: Do) {
+        match d {
+            Do::Edit(edit, summary) => {
+                self.change_people(edit, &summary);
+                self.people.view.chosen.clear();
+            }
+            Do::Open(person) => {
+                self.people.view.person = person;
+                self.people.view.chosen.clear();
+            }
+            Do::Rename(_, keyword, name) => self.edit_keyword_list(
+                crate::catalog_session::KeywordListEdit::Rename { id: keyword, name },
+                "Rename Person",
+            ),
+            Do::Hide(person, hidden) => {
+                if let Err(e) = self.session.set_person_hidden(person, hidden) {
+                    self.messages.fail(format!("Person not hidden: {e:#}"));
+                }
+                self.people.data = None;
+            }
+            Do::ShowPhotos(keyword) => {
+                self.people.open = false;
+                self.show_keyword(keyword);
+            }
+        }
+    }
+
+    /// The page of every person and unnamed group.
+    fn overview(&mut self, ui: &mut egui::Ui, todo: &mut Vec<Do>) {
+        let palette = theme::palette(ui.ctx());
+        let on = self.finds_people();
+        let progress = self.people_progress();
+        let models = self.people.models;
+        let (sort, hidden, search) = (
+            self.people.view.sort,
+            self.people.view.show_hidden,
+            self.people.view.search.clone(),
+        );
+        let data = self.people_data();
+        let tiles = tiles(&data.faces, &data.people, sort, hidden, &search);
+        let faces: HashMap<FaceId, StoredFace> =
+            data.faces.iter().map(|f| (f.id, f.clone())).collect();
+        let named_people: Vec<(PersonId, String, usize)> = data
+            .people
+            .iter()
+            .map(|p| (p.id, p.name.clone(), p.photos))
+            .collect();
+        // The title, the search and the menu.
+        ui.horizontal(|ui| {
+            let (icon, _) = ui.allocate_exact_size(Vec2::splat(26.), Sense::hover());
+            icons::paint_at(
+                ui.painter(),
+                Icon::People,
+                icon.center(),
+                22.,
+                palette.tone(Tone::STRONG),
+            );
+            ui.label(
+                egui::RichText::new("People")
+                    .size(text::TITLE)
+                    .color(palette.tone(Tone::STRONG)),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let more = ui
+                    .add(egui::Button::new("…").frame(false))
+                    .on_hover_text("Sort and show");
+                egui::Popup::menu(&more).show(|ui| {
+                    ui.label(egui::RichText::new("Sort").small());
+                    ui.radio_value(&mut self.people.view.sort, Sort::Name, "By Name");
+                    ui.radio_value(
+                        &mut self.people.view.sort,
+                        Sort::Photos,
+                        "By Number of Photos",
+                    );
+                    ui.separator();
+                    ui.checkbox(&mut self.people.view.show_hidden, "Show Hidden People");
+                    ui.checkbox(
+                        &mut self.people.show_boxes,
+                        "Always Show Faces in the Loupe",
+                    );
+                });
+                ui.add_space(space::L);
+                ui.allocate_ui(Vec2::new(240., 28.), |ui| {
+                    crate::app::ui::widgets::search_field(
+                        ui,
+                        &mut self.people.view.search,
+                        "Search People",
+                    );
+                });
+            });
+        });
+        ui.add_space(space::XL);
+        if !on {
+            ui.label(
+                egui::RichText::new(
+                    "Finding people is off for this catalog. Turn it on in Preferences › Catalog › People.",
+                )
+                .color(palette.tone(Tone::SECONDARY)),
+            );
+        } else if !models {
+            ui.label(
+                egui::RichText::new(
+                    "The face models aren't downloaded yet: Preferences › Catalog › People.",
+                )
+                .color(palette.tone(Tone::SECONDARY)),
+            );
+        } else if let Some((done, total)) = progress {
+            ui.label(
+                egui::RichText::new(format!("Finding people · {} of {total}", done.min(total)))
+                    .small()
+                    .color(palette.tone(Tone::SECONDARY)),
+            );
+            ui.add_space(space::M);
+        }
+        if tiles.is_empty() {
+            if on {
+                ui.label(
+                    egui::RichText::new(if search.trim().is_empty() {
+                        "No faces found yet."
+                    } else {
+                        "No one of that name."
+                    })
+                    .color(palette.tone(Tone::SECONDARY)),
+                );
+            }
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        egui::ScrollArea::vertical()
+            .id_salt("people-overview")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                let width = ui.available_width();
+                let cell = TILE + GAP;
+                let columns = ((width + GAP) / cell).floor().max(1.) as usize;
+                for row in tiles.chunks(columns) {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = GAP;
+                        for tile in row {
+                            let cover = tile.cover.and_then(|id| faces.get(&id)).cloned();
+                            let texture = cover.as_ref().and_then(|f| self.face_crop(&ctx, f));
+                            self.tile(ui, tile, texture, &named_people, todo);
+                        }
+                    });
+                    ui.add_space(space::XL);
+                }
+            });
+    }
+
+    /// One round tile with its name and photo count; a person opens their page, a
+    /// group's name is typed under it.
+    fn tile(
+        &mut self,
+        ui: &mut egui::Ui,
+        tile: &Tile,
+        texture: Option<egui::TextureHandle>,
+        named: &[(PersonId, String, usize)],
+        todo: &mut Vec<Do>,
+    ) {
+        let palette = theme::palette(ui.ctx());
+        ui.vertical(|ui| {
+            ui.set_width(TILE);
+            let id = egui::Id::new(("people-tile", tile.person, tile.group));
+            let dragged = match (tile.person, tile.group) {
+                (Some(p), _) => Dragged::Person(p),
+                (None, Some(g)) => Dragged::Group(g),
+                _ => return,
+            };
+            let response = ui
+                .dnd_drag_source(id, dragged, |ui| {
+                    face_disc(ui, texture.as_ref(), TILE, tile.hidden);
+                })
+                .response;
+            // A group or another person dropped on a person is theirs.
+            if let Some(person) = tile.person {
+                let hovered = response
+                    .dnd_hover_payload::<Dragged>()
+                    .is_some_and(|d| *d != dragged);
+                if hovered {
+                    let rect = response.rect;
+                    ui.painter().circle_stroke(
+                        rect.center(),
+                        TILE / 2. + 3.,
+                        egui::Stroke::new(2., palette.accent()),
+                    );
+                }
+                if let Some(payload) = response.dnd_release_payload::<Dragged>() {
+                    match *payload {
+                        Dragged::Group(g) if Some(g) != tile.group => todo.push(Do::Edit(
+                            PeopleEdit::Confirm(self.group_faces(g), person),
+                            format!("Name {}", tile.name),
+                        )),
+                        Dragged::Person(from) if from != person => todo.push(Do::Edit(
+                            PeopleEdit::Merge { from, into: person },
+                            format!("Merge into {}", tile.name),
+                        )),
+                        _ => {}
+                    }
+                }
+            }
+            let clicked = response.clicked();
+            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+            match tile.person {
+                Some(person) => {
+                    if clicked {
+                        todo.push(Do::Open(Some(person)));
+                    }
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            egui::RichText::new(&tile.name)
+                                .size(text::LABEL)
+                                .color(palette.tone(Tone::STRONG)),
+                        );
+                        ui.label(
+                            egui::RichText::new(photos(tile.photos))
+                                .small()
+                                .color(palette.tone(Tone::SECONDARY)),
+                        );
+                    });
+                }
+                None => {
+                    let group = tile.group.unwrap_or_default();
+                    if clicked {
+                        self.people.view.naming = Some((group, String::new()));
+                    }
+                    let naming = self
+                        .people
+                        .view
+                        .naming
+                        .as_mut()
+                        .filter(|(g, _)| *g == group);
+                    match naming {
+                        Some((_, name)) => {
+                            let field = ui.add(
+                                egui::TextEdit::singleline(name)
+                                    .hint_text("Who is this?")
+                                    .desired_width(TILE),
+                            );
+                            if clicked {
+                                field.request_focus();
+                            }
+                            // People whose name starts as typed, to choose from: two of
+                            // one name are told apart by their photos.
+                            let typed = name.trim().to_lowercase();
+                            let mut chosen = None;
+                            if !typed.is_empty() {
+                                for (person, known, count) in named
+                                    .iter()
+                                    .filter(|(_, n, _)| n.to_lowercase().starts_with(&typed))
+                                    .take(4)
+                                {
+                                    let button =
+                                        ui.small_button(format!("{known} · {}", photos(*count)));
+                                    if button.clicked() {
+                                        chosen = Some((*person, known.clone()));
+                                    }
+                                }
+                            }
+                            if let Some((person, known)) = chosen {
+                                todo.push(Do::Edit(
+                                    PeopleEdit::Confirm(tile.faces.clone(), person),
+                                    format!("Name {known}"),
+                                ));
+                                self.people.view.naming = None;
+                                return;
+                            }
+                            let entered =
+                                field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            let name = entered.then(|| name.trim().to_string());
+                            if let Some(name) = name.filter(|n| !n.is_empty()) {
+                                todo.push(Do::Edit(
+                                    PeopleEdit::Name(tile.faces.clone(), name.clone()),
+                                    format!("Name {name}"),
+                                ));
+                                self.people.view.naming = None;
+                            } else if field.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Escape))
+                            {
+                                self.people.view.naming = None;
+                            }
+                        }
+                        None => {
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    egui::RichText::new(photos(tile.photos))
+                                        .small()
+                                        .color(palette.tone(Tone::SECONDARY)),
+                                );
+                            });
+                        }
+                    }
+                    let _ = response.on_hover_text("Click to name");
+                }
+            }
+        });
+    }
+
+    /// The faces of unnamed group `group`.
+    fn group_faces(&mut self, group: i64) -> Vec<FaceId> {
+        self.people_data()
+            .faces
+            .iter()
+            .filter(|f| f.cluster == Some(group) && f.state != FaceState::Confirmed)
+            .map(|f| f.id)
+            .collect()
+    }
+
+    /// A person's page: their name, their faces and those suggested for them.
+    fn person_page(&mut self, ui: &mut egui::Ui, person: PersonId, todo: &mut Vec<Do>) {
+        let palette = theme::palette(ui.ctx());
+        let ctx = ui.ctx().clone();
+        let data = self.people_data();
+        let Some(who) = data.people.iter().find(|p| p.id == person).cloned() else {
+            todo.push(Do::Open(None));
+            return;
+        };
+        let mine: Vec<StoredFace> = data
+            .faces
+            .iter()
+            .filter(|f| f.person == Some(person) && f.state == FaceState::Confirmed)
+            .cloned()
+            .collect();
+        let suggested: Vec<StoredFace> = data
+            .faces
+            .iter()
+            .filter(|f| f.person == Some(person) && f.state == FaceState::Suggested)
+            .cloned()
+            .collect();
+        ui.horizontal(|ui| {
+            if ui
+                .add(egui::Button::new("‹ People").frame(false))
+                .on_hover_text("Back to everyone")
+                .clicked()
+            {
+                todo.push(Do::Open(None));
+            }
+            ui.add_space(space::L);
+            match &mut self.people.view.renaming {
+                Some((p, name)) if *p == person => {
+                    let field = ui.add(egui::TextEdit::singleline(name).desired_width(220.));
+                    field.request_focus();
+                    if field.lost_focus() {
+                        if ui.input(|i| i.key_pressed(egui::Key::Enter)) && !name.trim().is_empty()
+                        {
+                            todo.push(Do::Rename(person, who.keyword, name.trim().to_string()));
+                        }
+                        self.people.view.renaming = None;
+                    }
+                }
+                _ => {
+                    ui.label(
+                        egui::RichText::new(&who.name)
+                            .size(text::TITLE)
+                            .color(palette.tone(Tone::STRONG)),
+                    );
+                }
+            }
+            ui.label(egui::RichText::new(photos(who.photos)).color(palette.tone(Tone::SECONDARY)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let more = ui.add(egui::Button::new("…").frame(false));
+                egui::Popup::menu(&more).show(|ui| {
+                    if ui.button("Rename…").clicked() {
+                        self.people.view.renaming = Some((person, who.name.clone()));
+                    }
+                    if ui
+                        .button(if who.hidden {
+                            "Show Person"
+                        } else {
+                            "Hide Person"
+                        })
+                        .clicked()
+                    {
+                        todo.push(Do::Hide(person, !who.hidden));
+                    }
+                    if ui.button("Remove Person").clicked() {
+                        todo.push(Do::Edit(
+                            PeopleEdit::Delete(person),
+                            format!("Remove {}", who.name),
+                        ));
+                        todo.push(Do::Open(None));
+                    }
+                });
+                if ui.button("Show Photos").clicked() {
+                    todo.push(Do::ShowPhotos(who.keyword));
+                }
+                let chosen: Vec<FaceId> = self.people.view.chosen.iter().copied().collect();
+                if !chosen.is_empty()
+                    && ui
+                        .button(format!("Not {}", who.name))
+                        .on_hover_text("These faces are not this person")
+                        .clicked()
+                {
+                    todo.push(Do::Edit(
+                        PeopleEdit::Reject(chosen, person),
+                        format!("Not {}", who.name),
+                    ));
+                }
+            });
+        });
+        ui.add_space(space::XL);
+        egui::ScrollArea::vertical()
+            .id_salt("people-person")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                if !suggested.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("Is this {}?", who.name))
+                                .size(text::LABEL)
+                                .color(palette.tone(Tone::STRONG)),
+                        );
+                        if ui.small_button("Confirm All").clicked() {
+                            todo.push(Do::Edit(
+                                PeopleEdit::Confirm(
+                                    suggested.iter().map(|f| f.id).collect(),
+                                    person,
+                                ),
+                                format!("Confirm {}", who.name),
+                            ));
+                        }
+                    });
+                    ui.add_space(space::M);
+                    self.face_row(
+                        ui,
+                        &ctx,
+                        &suggested,
+                        false,
+                        |ui, face, todo| {
+                            ui.horizontal(|ui| {
+                                if ui.small_button("✓").on_hover_text("Confirm").clicked() {
+                                    todo.push(Do::Edit(
+                                        PeopleEdit::Confirm(vec![face.id], person),
+                                        format!("Confirm {}", who.name),
+                                    ));
+                                }
+                                if ui
+                                    .small_button("✗")
+                                    .on_hover_text("Not this person")
+                                    .clicked()
+                                {
+                                    todo.push(Do::Edit(
+                                        PeopleEdit::Reject(vec![face.id], person),
+                                        format!("Not {}", who.name),
+                                    ));
+                                }
+                            });
+                        },
+                        todo,
+                    );
+                    ui.add_space(space::XXL);
+                }
+                ui.label(
+                    egui::RichText::new("Confirmed")
+                        .size(text::LABEL)
+                        .color(palette.tone(Tone::STRONG)),
+                );
+                ui.add_space(space::M);
+                let toggled = self.face_row(ui, &ctx, &mine, true, |_, _, _| {}, todo);
+                for face in toggled {
+                    if !self.people.view.chosen.remove(&face) {
+                        self.people.view.chosen.insert(face);
+                    }
+                }
+            });
+    }
+
+    /// Faces in rows, each with `under` below it. With `choosing`, a click on a face
+    /// chooses it or lets it go, and the faces chosen are ringed; returns those clicked.
+    fn face_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        faces: &[StoredFace],
+        choosing: bool,
+        mut under: impl FnMut(&mut egui::Ui, &StoredFace, &mut Vec<Do>),
+        todo: &mut Vec<Do>,
+    ) -> Vec<FaceId> {
+        let accent = theme::palette(ctx).accent();
+        let mut clicked = Vec::new();
+        let columns = ((ui.available_width() + GAP) / (SMALL + GAP))
+            .floor()
+            .max(1.) as usize;
+        for row in faces.chunks(columns) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                for face in row {
+                    let texture = self.face_crop(ctx, face);
+                    let chosen = choosing && self.people.view.chosen.contains(&face.id);
+                    ui.vertical(|ui| {
+                        ui.set_width(SMALL);
+                        let disc = face_disc(ui, texture.as_ref(), SMALL, false);
+                        if chosen {
+                            ui.painter().circle_stroke(
+                                disc.rect.center(),
+                                SMALL / 2. + 3.,
+                                egui::Stroke::new(2.5, accent),
+                            );
+                        }
+                        if choosing {
+                            let disc = disc
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Click to choose; then Not this person");
+                            if disc.clicked() {
+                                clicked.push(face.id);
+                            }
+                        }
+                        under(ui, face, todo);
+                    });
+                }
+            });
+            ui.add_space(space::L);
+        }
+        clicked
+    }
+}
+
+/// A face in a disc `side` across, or a placeholder until its cut-out is in.
+fn face_disc(
+    ui: &mut egui::Ui,
+    texture: Option<&egui::TextureHandle>,
+    side: f32,
+    hidden: bool,
+) -> egui::Response {
+    let palette = theme::palette(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click_and_drag());
+    let tint = if hidden {
+        Color32::from_white_alpha(110)
+    } else {
+        Color32::WHITE
+    };
+    match texture {
+        Some(texture) => {
+            egui::Image::new((texture.id(), rect.size()))
+                .corner_radius(egui::CornerRadius::same((side / 2.) as u8))
+                .tint(tint)
+                .paint_at(ui, rect);
+        }
+        None => {
+            ui.painter()
+                .circle_filled(rect.center(), side / 2., palette.tone(Tone::FIELD));
+            icons::paint_at(
+                ui.painter(),
+                Icon::Person,
+                rect.center(),
+                side * 0.4,
+                palette.tone(Tone::FAINT),
+            );
+        }
+    }
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::Person;
+
+    fn face(
+        id: i64,
+        photo: i64,
+        person: Option<i64>,
+        state: FaceState,
+        cluster: Option<i64>,
+        pixels: f32,
+    ) -> StoredFace {
+        StoredFace {
+            id: FaceId(id),
+            photo: crate::catalog::PhotoId(photo),
+            model: "m".into(),
+            bbox: [0.; 4],
+            score: 1.,
+            pixels,
+            landmarks: [[0.; 2]; 5],
+            embedding: vec![],
+            person: person.map(PersonId),
+            state,
+            cluster,
+        }
+    }
+
+    fn person(id: i64, name: &str, photos: usize, hidden: bool) -> Person {
+        Person {
+            id: PersonId(id),
+            keyword: 100 + id,
+            name: name.into(),
+            cover: None,
+            hidden,
+            faces: photos,
+            photos,
+        }
+    }
+
+    /// Named people first by name (two of one name both shown), then unnamed groups by
+    /// photos, the biggest first; hidden people and searches as asked.
+    #[test]
+    fn named_people_come_first_by_name_then_the_biggest_groups() {
+        let faces = vec![
+            face(1, 1, Some(1), FaceState::Confirmed, None, 80.),
+            face(2, 2, Some(1), FaceState::Confirmed, None, 120.),
+            face(3, 3, None, FaceState::Unnamed, Some(7), 90.),
+            face(4, 4, None, FaceState::Unnamed, Some(9), 90.),
+            face(5, 5, Some(2), FaceState::Suggested, Some(9), 95.),
+            face(6, 5, None, FaceState::Unnamed, Some(9), 70.),
+        ];
+        let people = vec![
+            person(1, "henrik", 2, false),
+            person(2, "Ann", 0, false),
+            person(3, "Henrik", 0, false),
+            person(4, "Zed", 0, true),
+        ];
+        let all = tiles(&faces, &people, Sort::Name, false, "");
+        let names: Vec<(&str, usize)> = all.iter().map(|t| (t.name.as_str(), t.photos)).collect();
+        assert_eq!(
+            names,
+            [("Ann", 0), ("henrik", 2), ("Henrik", 0), ("", 2), ("", 1)]
+        );
+        // The biggest face is a person's cover; a group's too.
+        assert_eq!(all[1].cover, Some(FaceId(2)));
+        assert_eq!(all[3].group, Some(9));
+        assert_eq!(all[3].cover, Some(FaceId(5)));
+        // Hidden people when asked; a search keeps the names that hold it.
+        assert_eq!(tiles(&faces, &people, Sort::Name, true, "").len(), 6);
+        let found = tiles(&faces, &people, Sort::Name, false, "enr");
+        assert_eq!(found.len(), 2);
+        // By photos.
+        let by_photos = tiles(&faces, &people, Sort::Photos, false, "");
+        assert_eq!(by_photos[0].name, "henrik");
+    }
+}

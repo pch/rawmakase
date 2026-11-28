@@ -56,6 +56,8 @@ pub(crate) struct Editor {
     ai_denoise: crate::ai_denoise::Service,
     /// AI Denoise's model pack: installed, being installed or removed.
     ai_denoise_model: crate::app::develop::model_installer::Installer,
+    /// The face models finding people runs: installed, or being installed.
+    faces_model: crate::app::develop::model_installer::Installer,
     /// Loads the finished AI Denoise results the Library's Loupe shows.
     ai_loupe: worker::Latest<crate::app::develop::ai_denoise::CachedLoad>,
     renderer: worker::Renderer,
@@ -303,8 +305,14 @@ impl Editor {
         // RAWMAKASE_DATA_DIR (on macOS, nor with XDG_DATA_HOME), so a test editor
         // gets an empty one of its own instead.
         let models = tempfile::tempdir().expect("a temporary models folder");
-        editor.ai_denoise_model =
-            crate::app::develop::model_installer::Installer::new(models.path().to_path_buf());
+        editor.ai_denoise_model = crate::app::develop::model_installer::Installer::new(
+            crate::app::develop::model_installer::DENOISE,
+            models.path().to_path_buf(),
+        );
+        editor.faces_model = crate::app::develop::model_installer::Installer::new(
+            crate::app::develop::model_installer::FACES,
+            models.path().join("faces"),
+        );
         editor.test_models = Some(models);
         editor
     }
@@ -513,7 +521,12 @@ impl Editor {
             core,
             ai_denoise,
             ai_denoise_model: crate::app::develop::model_installer::Installer::new(
+                crate::app::develop::model_installer::DENOISE,
                 crate::model_install::dir(),
+            ),
+            faces_model: crate::app::develop::model_installer::Installer::new(
+                crate::app::develop::model_installer::FACES,
+                rawmakase_faces::model_install::dir(),
             ),
             ai_loupe,
             renderer,

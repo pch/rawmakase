@@ -204,6 +204,20 @@ impl Editor {
                         self.messages.say(level, said);
                     }
                 }
+                Event::FaceModelInstalled(result) => {
+                    self.faces_model.finished(&result);
+                    match result {
+                        Ok(()) => self
+                            .messages
+                            .done("Face models installed: finding people starts"),
+                        Err(crate::model_install::InstallError::Cancelled) => {
+                            self.messages.note("Face model download cancelled")
+                        }
+                        Err(e) => self
+                            .messages
+                            .fail(format!("Face models not installed: {e}")),
+                    }
+                }
                 Event::ModelRemoved(result) => {
                     self.ai_denoise_model.removed();
                     match result {
