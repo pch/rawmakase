@@ -7,6 +7,7 @@
 //! break broadcast limits, so they would only be clutter. Its menu shows the
 //! line, zooms to twice the scale or hides the scope; the button in its corner
 //! zooms too, and dragging the card's bottom edge resizes it.
+use super::contour;
 use crate::app::Editor;
 use crate::app::develop::vectorscope::{DEFAULT_SIDE, MIN_SIDE};
 use crate::app::ui::design::{Tone, radius, space, text};
@@ -66,35 +67,38 @@ fn scale(plot: Rect, zoomed: bool) -> f32 {
     plot.width() * INSET * if zoomed { 2. } else { 1. }
 }
 
-/// The trace of `scope` as an image the size of its grid, or of its middle half
-/// `zoomed`: each cell's light by how many pixels it holds, on a logarithmic
-/// scale up to its busiest cells', in `look`'s color. Premultiplied, so it adds
-/// light over the well behind it.
-pub(in crate::app) fn trace_image(
-    scope: &Vectorscope,
-    zoomed: bool,
-    look: Look,
-) -> egui::ColorImage {
+/// The trace's light in each of `scope`'s cells, 0 to 1, row by row: how many
+/// pixels the cell holds, smoothed, on a logarithmic scale up to its busiest
+/// cells'. The edit's trace is drawn from it, and the reference's lines are
+/// traced on it, so a reference identical to the edit lines up with its trace.
+fn trace_light(scope: &Vectorscope) -> Vec<f32> {
     let n = VECTORSCOPE_CELLS;
-    let (from, size) = if zoomed { (n / 4, n / 2) } else { (0, n) };
-    if look == Look::Reference {
-        return footprint_image(scope, from, size);
-    }
     // Smoothed, as a density estimate: the cloud's shape, not each sample's
     // cell, which at this grid's size is mostly the sampling's own speckle.
-    let smoothed = box_blur(&box_blur(scope.cells(), n), n);
-    let cells = &smoothed[..];
-    let full = busiest(cells);
+    let mut cells = box_blur(&box_blur(scope.cells(), n), n);
+    let full = busiest(&cells);
     let ln_scale = (1. + TRACE_GAIN).ln();
+    for d in &mut cells {
+        *d = if *d > 0. && full > 0. {
+            ((1. + TRACE_GAIN * *d / full).ln() / ln_scale).min(1.)
+        } else {
+            0.
+        };
+    }
+    cells
+}
+
+/// The trace of `scope` as an image the size of its grid, or of its middle half
+/// `zoomed`: each cell's [`trace_light`] in a light gray. Premultiplied, so it
+/// adds light over the well behind it.
+pub(in crate::app) fn trace_image(scope: &Vectorscope, zoomed: bool) -> egui::ColorImage {
+    let n = VECTORSCOPE_CELLS;
+    let (from, size) = if zoomed { (n / 4, n / 2) } else { (0, n) };
+    let light = trace_light(scope);
     let mut pixels = Vec::with_capacity(size * size);
     for row in from..from + size {
         for col in from..from + size {
-            let d = cells[row * n + col];
-            if d <= 0. || full <= 0. {
-                pixels.push(Color32::TRANSPARENT);
-                continue;
-            }
-            let light = ((1. + TRACE_GAIN * d / full).ln() / ln_scale).min(1.);
+            let light = light[row * n + col];
             let [r, g, b] = [LIVE_GRAY; 3].map(|v| v * light);
             pixels.push(Color32::from_rgba_premultiplied(
                 (r * 255. + 0.5) as u8,
@@ -106,58 +110,50 @@ pub(in crate::app) fn trace_image(
     }
     egui::ColorImage::new([size, size], pixels)
 }
-/// How a trace is drawn: the edit's as monochrome points, as most scopes draw
-/// it, leaving color to mean something; the Reference View photo's as a solid
-/// blue footprint under it ([`footprint_image`]), so the two read apart
-/// wherever they lie.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum Look {
-    Live,
-    Reference,
-}
 /// The live trace's gray.
 const LIVE_GRAY: f32 = 0.9;
-/// The reference's color: the histogram's blue, so it reads as solidly.
-const REFERENCE_BLUE: [f32; 3] = [0.22, 0.41, 0.86];
-/// How opaque the reference's footprint is inside, where it is solid.
-const REFERENCE_OPACITY: f32 = 0.7;
-/// Where the footprint's soft edge runs, in the trace's light (0–1) of the
-/// blurred grid: clear below the first, solid from the second.
-const FOOTPRINT_EDGE: (f32, f32) = (0.12, 0.3);
 
-/// The reference's footprint: the area its colors cover, a solid fill of
-/// [`REFERENCE_BLUE`] with a soft edge, not a trace of points, so the edit's
-/// white points read over it as plainly as the histogram's solid channels. The
-/// grid is blurred first, so the area follows the cloud, not each speck; the
-/// image covers `size` cells from `from` across and down.
-fn footprint_image(scope: &Vectorscope, from: usize, size: usize) -> egui::ColorImage {
-    let n = VECTORSCOPE_CELLS;
-    let blurred = box_blur(&box_blur(scope.cells(), n), n);
-    let full = busiest(&blurred);
-    let ln_scale = (1. + TRACE_GAIN).ln();
-    let (lo, hi) = FOOTPRINT_EDGE;
-    let [r, g, b] = REFERENCE_BLUE;
-    let mut pixels = Vec::with_capacity(size * size);
-    for row in from..from + size {
-        for col in from..from + size {
-            let d = blurred[row * n + col];
-            let light = if d > 0. && full > 0. {
-                ((1. + TRACE_GAIN * d / full).ln() / ln_scale).min(1.)
-            } else {
-                0.
-            };
-            let t = ((light - lo) / (hi - lo)).clamp(0., 1.);
-            let a = t * t * (3. - 2. * t) * REFERENCE_OPACITY;
-            pixels.push(Color32::from_rgba_premultiplied(
-                (r * a * 255. + 0.5) as u8,
-                (g * a * 255. + 0.5) as u8,
-                (b * a * 255. + 0.5) as u8,
-                (a * 255. + 0.5) as u8,
-            ));
-        }
-    }
-    egui::ColorImage::new([size, size], pixels)
+/// The Reference View photo's colors as contour lines, as a map draws heights,
+/// traced on the light its own trace would have ([`trace_light`]): one along
+/// its faint visible edge ([`EXTENT_LIGHT`]) and one around where it is bright
+/// ([`CORE_LIGHT`]). Lines drawn over the edit's trace hide almost none of it,
+/// so both read at once, overlapping or apart, and the edit is matched to the
+/// reference by moving its cloud into the lines; a reference identical to the
+/// edit lines up with its trace. Each line is in cells of the full grid
+/// ([`contour`]), so one set serves both zooms.
+#[derive(Clone)]
+pub(in crate::app) struct ReferenceLines {
+    /// The extent's lines, then the core's.
+    rings: [Vec<Vec<[f32; 2]>>; 2],
 }
+/// The trace's light the extent's line runs at: where a trace first shows
+/// plainly against the well, so the line follows the cloud's visible edge.
+const EXTENT_LIGHT: f32 = 0.15;
+/// The trace's light the core's line runs at: around the bright heart of the
+/// cloud, where most of the photo's pixels lie.
+const CORE_LIGHT: f32 = 0.6;
+/// The lines' color: a pale gold. White lines vanish where they cross the
+/// trace's own white, which is where the two are compared; gold reads over
+/// the trace and the well alike, apart from the skin tone line's darker brown.
+const REFERENCE_INK: [f32; 3] = [1., 0.8, 0.4];
+
+/// The contour lines of `scope`'s trace light, each rounded once, which takes
+/// off the grid's steps without pulling the line in from the edge it follows.
+fn reference_lines(scope: &Vectorscope) -> ReferenceLines {
+    let light = trace_light(scope);
+    let rings = [EXTENT_LIGHT, CORE_LIGHT].map(|level| {
+        contour::isolines(&light, VECTORSCOPE_CELLS, level)
+            .into_iter()
+            .filter(|line| contour::area(line) >= SMALLEST_RING)
+            .map(|line| contour::rounded(line, 1))
+            .collect()
+    });
+    ReferenceLines { rings }
+}
+/// The least area a reference line encloses, in cells: smaller rings are a
+/// few stray pixels, too small to aim at.
+const SMALLEST_RING: f32 = 6.;
+
 /// `cells`, an `n`-square grid, averaged over 3 × 3 cells.
 fn box_blur(cells: &[f32], n: usize) -> Vec<f32> {
     let mut out = vec![0.; n * n];
@@ -233,8 +229,9 @@ impl Editor {
                 "Vectorscope of the whole photo: hue around the circle, saturation out \
                  from the centre, in Rec. 709. Ticks of color on the rim key each \
                  direction; the rim lights where colors clip; the line marks skin tones, and \
-                 a ring the pixel under the pointer. In Reference View, the reference \
-                 photo's colors show as a blue area beneath.",
+                 a ring the pixel under the pointer. In Reference View, lines map where \
+                 the reference photo's colors lie: the outer one around all of them, the inner \
+                 one around its busiest half.",
             );
         let view = self.view.vectorscope;
         let painter = ui.painter_at(plot);
@@ -272,15 +269,13 @@ impl Editor {
         let due = self.vectorscope_due();
         let ctx = ui.ctx().clone();
         let trace = self.vectorscope.trace(due, view.zoomed, |scope| {
-            let image = trace_image(scope, view.zoomed, Look::Live);
+            let image = trace_image(scope, view.zoomed);
             ctx.load_texture("vectorscope", image, egui::TextureOptions::LINEAR)
         });
-        // In Reference View, the reference photo's trace as a ghost under it.
         let reference = self.reference_scope_due();
-        let ghost = self.reference_scope.trace(reference, view.zoomed, |scope| {
-            let image = trace_image(scope, view.zoomed, Look::Reference);
-            ctx.load_texture("vectorscope-reference", image, egui::TextureOptions::LINEAR)
-        });
+        let lines = self
+            .reference_scope
+            .trace(reference, false, reference_lines);
         let clipped = trace
             .is_some()
             .then(|| self.vectorscope.clipped())
@@ -288,9 +283,29 @@ impl Editor {
         // Each image spans Cb ±0.5, or its middle half zoomed: the same size.
         let shown = Rect::from_center_size(centre, Vec2::splat(plot.width() * INSET));
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
-        // The reference under the edit's trace.
-        for texture in [&ghost, &trace].into_iter().flatten() {
+        if let Some(texture) = &trace {
             painter.image(texture.id(), shown, uv, Color32::WHITE);
+        }
+        // In Reference View, the reference's lines over the trace, clipped to
+        // where the trace is drawn: the full grid spans Cb ±0.5, twice as wide
+        // zoomed.
+        if let Some(lines) = lines {
+            let grid = plot.width() * INSET * if view.zoomed { 2. } else { 1. };
+            let n = VECTORSCOPE_CELLS as f32;
+            let at = |[x, y]: [f32; 2]| centre + (Vec2::new(x, y) / n - Vec2::splat(0.5)) * grid;
+            let painter = painter.with_clip_rect(shown.intersect(plot));
+            let [extent, core] = &lines.rings;
+            for (rings, width, alpha) in [(extent, 1., 0.55), (core, 1.5, 0.95)] {
+                for ring in rings {
+                    let points: Vec<Pos2> = ring.iter().copied().map(at).collect();
+                    // No dark edge under it: on the trace's own edge, one would
+                    // read as a border around the cloud.
+                    painter.add(egui::Shape::line(
+                        points,
+                        Stroke::new(width, color(REFERENCE_INK, alpha)),
+                    ));
+                }
+            }
         }
 
         // The rim lights in the hues whose colors clip, by how much of the photo
@@ -494,28 +509,71 @@ mod tests {
         assert!(degrees < SKIN_TONE_DEGREES && SKIN_TONE_DEGREES < yellow);
     }
 
-    /// The edit's trace is a neutral, smoothed cloud; the reference is a solid
-    /// blue area over where its colors lie, covering the cloud, and clear far
-    /// from it.
+    /// The reference is drawn as closed lines around where its colors lie: the
+    /// core inside the extent, both around the cloud, and none for an empty
+    /// photo.
     #[test]
-    fn the_reference_is_a_solid_blue_footprint() {
-        let scope = Vectorscope::of(&[[0.9, 0.2, 0.2]; 100]);
-        let live = trace_image(&scope, false, Look::Live);
-        let reference = trace_image(&scope, false, Look::Reference);
-        let n = VECTORSCOPE_CELLS;
-        let (x, y) = Vectorscope::position(chroma([0.9, 0.2, 0.2]));
-        let at = |img: &egui::ColorImage, dx: i32, dy: i32| {
-            img.pixels[(y as i32 + dy) as usize * n + (x as i32 + dx) as usize]
+    fn the_reference_is_lines_around_its_colors() {
+        let mut pixels = vec![[0.9, 0.2, 0.2]; 100];
+        pixels.extend([[0.85, 0.25, 0.2]; 100]);
+        let scope = Vectorscope::of(&pixels);
+        let lines = reference_lines(&scope);
+        let (x, y) = Vectorscope::position(chroma([0.88, 0.22, 0.2]));
+        let reach = |rings: &Vec<Vec<[f32; 2]>>| {
+            assert!(!rings.is_empty());
+            rings
+                .iter()
+                .flatten()
+                .map(|[px, py]| ((px - x).powi(2) + (py - y).powi(2)).sqrt())
+                .fold(0f32, f32::max)
         };
-        let (l, t) = (at(&live, 0, 0), at(&reference, 0, 0));
-        assert!(l.r() == l.g() && l.g() == l.b() && l.a() > 200, "{l:?}");
-        let solid = (REFERENCE_OPACITY * 255.) as u8;
-        assert!(t.a() >= solid - 2 && t.b() > t.r() + 40, "{t:?}");
-        // Smoothed: the cloud spreads a little beside its cell, and the reference
-        // covers it there; far off, both are clear.
-        assert!(at(&live, 2, 0).a() > 0 && at(&reference, 2, 0).a() > 0);
-        assert_eq!(at(&live, 20, 0), Color32::TRANSPARENT);
-        assert_eq!(at(&reference, 20, 0), Color32::TRANSPARENT);
+        for rings in lines.rings.iter() {
+            assert!(rings.iter().all(|r| r.first() == r.last()), "closed");
+        }
+        let (extent, core) = (reach(&lines.rings[0]), reach(&lines.rings[1]));
+        assert!(core < extent && extent < 20., "{core} < {extent}");
+        let empty = reference_lines(&Vectorscope::of(&[]));
+        assert!(empty.rings.iter().all(Vec::is_empty));
+    }
+
+    /// On a reference identical to the edit, the lines run along the trace's
+    /// own light: the outer one at its faint visible edge, the inner one where
+    /// it is bright, not outside the cloud with dark well between.
+    #[test]
+    fn an_identical_reference_lines_up_with_the_trace() {
+        // A cloud of skin tones, spread by deterministic noise.
+        let mut seed = 7u32;
+        let mut noise = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+        };
+        let pixels: Vec<[f32; 3]> = (0..20_000)
+            .map(|_| {
+                let (a, b) = (noise() + noise(), noise() + noise());
+                [0.75 + 0.12 * a, 0.5 + 0.1 * b, 0.4 + 0.05 * a]
+            })
+            .collect();
+        let scope = Vectorscope::of(&pixels);
+        let trace = trace_image(&scope, false);
+        let n = VECTORSCOPE_CELLS;
+        // The trace's light at a point in cells, as its texture is filtered.
+        let light = |[x, y]: [f32; 2]| {
+            let (x, y) = (x - 0.5, y - 0.5);
+            let (x0, y0) = (x.floor(), y.floor());
+            let (fx, fy) = (x - x0, y - y0);
+            let at =
+                |c: f32, r: f32| f32::from(trace.pixels[r as usize * n + c as usize].a()) / 255.;
+            let top = at(x0, y0) * (1. - fx) + at(x0 + 1., y0) * fx;
+            let bottom = at(x0, y0 + 1.) * (1. - fx) + at(x0 + 1., y0 + 1.) * fx;
+            top * (1. - fy) + bottom * fy
+        };
+        let lines = reference_lines(&scope);
+        for (rings, want) in lines.rings.iter().zip([0.15, 0.6]) {
+            let points: Vec<[f32; 2]> = rings.iter().flatten().copied().collect();
+            assert!(!points.is_empty());
+            let mean = points.iter().map(|p| light(*p)).sum::<f32>() / points.len() as f32;
+            assert!((mean - want).abs() < 0.04, "at {want}: {mean}");
+        }
     }
 
     /// The scope's card drawn in a panel 330 points wide, with `events`.
@@ -654,7 +712,7 @@ mod tests {
         let mut pixels = vec![[0.5f32; 3]; 10_000];
         pixels.extend([[0.9, 0.2, 0.2]; 100]);
         let scope = Vectorscope::of(&pixels);
-        let image = trace_image(&scope, false, Look::Live);
+        let image = trace_image(&scope, false);
         assert_eq!(image.size, [VECTORSCOPE_CELLS; 2]);
         let pixel = |rgb: [f32; 3]| {
             let (x, y) = Vectorscope::position(chroma(rgb));
@@ -673,12 +731,9 @@ mod tests {
         }
         assert_eq!(pixel([0., 1., 1.]), Color32::TRANSPARENT);
         // Zoomed, the middle half fills the image.
-        assert_eq!(
-            trace_image(&scope, true, Look::Live).size,
-            [VECTORSCOPE_CELLS / 2; 2]
-        );
+        assert_eq!(trace_image(&scope, true).size, [VECTORSCOPE_CELLS / 2; 2]);
         // An empty scope is clear.
-        let empty = trace_image(&Vectorscope::of(&[]), false, Look::Live);
+        let empty = trace_image(&Vectorscope::of(&[]), false);
         assert!(empty.pixels.iter().all(|p| *p == Color32::TRANSPARENT));
     }
 
@@ -762,6 +817,24 @@ mod tests {
             ("vectorscope-clipping", 330., shown, true),
             ("vectorscope-reference", 330., shown, true),
             (
+                "vectorscope-reference-same",
+                330.,
+                VectorscopeView {
+                    zoomed: true,
+                    ..shown
+                },
+                true,
+            ),
+            (
+                "vectorscope-reference-zoomed",
+                330.,
+                VectorscopeView {
+                    zoomed: true,
+                    ..shown
+                },
+                true,
+            ),
+            (
                 "vectorscope-zoomed",
                 300.,
                 VectorscopeView {
@@ -823,13 +896,19 @@ mod tests {
                     )
                     .unwrap();
                     e.preview.histogram = out.histogram();
-                    if name == "vectorscope-reference" {
+                    if name.starts_with("vectorscope-reference") {
                         // A reference with another white balance and more vibrance: its
                         // trace sits apart from the edit's.
-                        let reference = crate::model::recipe::Recipe {
-                            temperature: 4300.,
-                            vibrance: 0.3,
-                            ..e.effective_recipe()
+                        // The "same" shot's reference is the edit itself, so its
+                        // lines should run along the trace's own edges.
+                        let reference = if name == "vectorscope-reference-same" {
+                            e.effective_recipe()
+                        } else {
+                            crate::model::recipe::Recipe {
+                                temperature: 4300.,
+                                vibrance: 0.3,
+                                ..e.effective_recipe()
+                            }
                         };
                         e.show_reference(crate::catalog::PhotoId(9), scene(false), reference);
                         let start = std::time::Instant::now();

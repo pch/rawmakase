@@ -152,7 +152,9 @@ struct Kept {
 /// tests.
 type Render = fn(&Job, &mut Option<Kept>) -> anyhow::Result<Vectorscope>;
 
-pub(in crate::app) struct Vectorscopes {
+/// One photo's scopes, measured on a worker, and what was last drawn from one:
+/// `T`, a texture of the edit's trace, or the reference's contour lines.
+pub(in crate::app) struct Vectorscopes<T = egui::TextureHandle> {
     worker: Latest<Message>,
     done: Arc<Mutex<Option<Outcome>>>,
     requested: Option<Key>,
@@ -163,11 +165,11 @@ pub(in crate::app) struct Vectorscopes {
     holding: bool,
     /// Whether the frame being drawn asked for a scope ([`Self::sweep`]).
     asked: bool,
-    /// The trace drawn last: its attempt, zoom and texture.
-    trace: Option<(u64, bool, egui::TextureHandle)>,
+    /// The trace drawn last: its attempt, zoom and what was made of it.
+    trace: Option<(u64, bool, T)>,
 }
 
-impl Vectorscopes {
+impl<T: Clone> Vectorscopes<T> {
     pub(in crate::app) fn new(ctx: egui::Context) -> Self {
         Self::with_render(ctx, render)
     }
@@ -288,14 +290,14 @@ impl Vectorscopes {
         self.request(key, image);
         self.measured.as_ref()
     }
-    /// [`Self::shown`]'s scope as a texture `make` makes, made again only for
+    /// What `make` makes of [`Self::shown`]'s scope, made again only for
     /// another measurement or zoom.
     pub(in crate::app) fn trace(
         &mut self,
         due: Option<(Key, Arc<CameraImage>)>,
         zoomed: bool,
-        make: impl FnOnce(&Vectorscope) -> egui::TextureHandle,
-    ) -> Option<egui::TextureHandle> {
+        make: impl FnOnce(&Vectorscope) -> T,
+    ) -> Option<T> {
         if self.shown(due).is_none() {
             self.trace = None;
             return None;
@@ -391,11 +393,11 @@ impl crate::app::Editor {
         let ai = self.shown_ai_source(image, &recipe.ai_denoise);
         Some((Key::new(image, &recipe, ai.as_ref()), image.clone()))
     }
-    /// The reference photo's scope due while Reference View shows, drawn as a
-    /// ghost under the edit's so a look can be matched by making them overlap:
-    /// its key and decoded photo, or `None` without Reference View or before the
-    /// reference is developed. It renders without AI Denoise, as the Reference
-    /// side shows it.
+    /// The reference photo's scope due while Reference View shows, drawn as
+    /// contour lines over the edit's so a look can be matched by making them
+    /// overlap: its key and decoded photo, or `None` without Reference View or
+    /// before the reference is developed. It renders without AI Denoise, as the
+    /// Reference side shows it.
     pub(in crate::app) fn reference_scope_due(&self) -> Option<(Key, Arc<CameraImage>)> {
         if !self.reference_view() {
             return None;
@@ -440,7 +442,7 @@ mod tests {
     fn the_scope_measures_the_edit_shown() {
         let ctx = egui::Context::default();
         let image = photo(&ctx);
-        let mut v = Vectorscopes::new(ctx);
+        let mut v: Vectorscopes = Vectorscopes::new(ctx);
         let key = |r: &Recipe| Some((Key::new(&image, r, None), image.clone()));
         let spread = |scope: &Vectorscope| {
             let n = crate::rendered::VECTORSCOPE_CELLS;
@@ -474,7 +476,7 @@ mod tests {
         let _ = v.stop();
     }
 
-    /// The ghost is due only while Reference View shows a developed reference,
+    /// The reference's scope is due only while Reference View shows a developed reference,
     /// and is the reference's own photo and edit, not the edit being made.
     #[test]
     fn the_reference_scope_is_due_only_in_reference_view() {
@@ -503,7 +505,7 @@ mod tests {
     fn a_stale_or_other_photos_scope_never_shows() {
         let ctx = egui::Context::default();
         let image = photo(&ctx);
-        let mut v = Vectorscopes::new(ctx.clone());
+        let mut v: Vectorscopes = Vectorscopes::new(ctx.clone());
         let _ = v.worker.stop();
         let a = Key::new(&image, &Recipe::default(), None);
         let brighter = Recipe {
@@ -543,7 +545,7 @@ mod tests {
     fn a_frame_without_the_card_lets_go_of_the_photo() {
         let ctx = egui::Context::default();
         let image = photo(&ctx);
-        let mut v = Vectorscopes::new(ctx);
+        let mut v: Vectorscopes = Vectorscopes::new(ctx);
         let _ = v.worker.stop();
         let key = Key::new(&image, &Recipe::default(), None);
         v.shown(Some((key.clone(), image.clone())));
@@ -621,7 +623,7 @@ mod tests {
         }
         let ctx = egui::Context::default();
         let image = photo(&ctx);
-        let mut v = Vectorscopes::with_render(ctx, panics);
+        let mut v: Vectorscopes = Vectorscopes::with_render(ctx, panics);
         let key = Key::new(&image, &Recipe::default(), None);
         assert!(v.shown(Some((key.clone(), image.clone()))).is_none());
         finished(&v);

@@ -69,9 +69,11 @@ pub(crate) struct Editor {
     curve_histogram: crate::app::develop::curve_histogram::CurveHistograms,
     /// Develop's vectorscope, and its worker.
     vectorscope: crate::app::develop::vectorscope::Vectorscopes,
-    /// The Reference View photo's scope, the ghost under the edit's, and its
-    /// worker.
-    reference_scope: crate::app::develop::vectorscope::Vectorscopes,
+    /// The Reference View photo's scope, drawn as contour lines over the
+    /// edit's, and its worker.
+    reference_scope: crate::app::develop::vectorscope::Vectorscopes<
+        crate::app::develop::panels::vectorscope_panel::ReferenceLines,
+    >,
     /// The Presets panel's tiles in Grid view, and their worker.
     preset_thumbnails: crate::app::presets::thumbnails::Thumbnails,
     /// The window's wgpu state this frame, for the HDR preview's texture.
