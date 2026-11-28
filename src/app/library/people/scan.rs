@@ -85,8 +85,17 @@ impl Scan {
                         return;
                     }
                     match scan(&mut finder, &model, *photo, path, Cancel::new(&stop)) {
-                        Some(read) => scanned.push(read),
-                        None => skipped.push(*photo),
+                        Ok(Some(read)) => scanned.push(read),
+                        Ok(None) => skipped.push(*photo),
+                        // The models fail on photos: what was read is kept, the
+                        // rest waits for Try Again, never recorded as without faces.
+                        Err(why) => {
+                            let _ = tx.send(Read::Scanned(scanned));
+                            let _ = tx.send(Read::Skipped(skipped));
+                            let _ = tx.send(Read::Failed(why));
+                            wake();
+                            return;
+                        }
                     }
                 }
                 if tx.send(Read::Scanned(scanned)).is_err()
@@ -160,25 +169,48 @@ fn load_options() -> rawmakase_inference::LoadOptions {
     }
 }
 
+/// What finds the faces in an image: the models, or a stand-in in the tests.
+trait Finds {
+    fn find(
+        &mut self,
+        image: &RgbImage<'_>,
+        cancel: Cancel<'_>,
+    ) -> Result<Vec<rawmakase_faces::Face>, rawmakase_inference::InferenceError>;
+}
+
+impl Finds for FaceFinder {
+    fn find(
+        &mut self,
+        image: &RgbImage<'_>,
+        cancel: Cancel<'_>,
+    ) -> Result<Vec<rawmakase_faces::Face>, rawmakase_inference::InferenceError> {
+        FaceFinder::find(self, image, cancel)
+    }
+}
+
 /// The faces `finder`, the models keyed `model`, finds in the file at `path`: `None`
-/// when it can't be read now or changed while it was read. A file whose preview can't
-/// be decoded has no faces, so it isn't read again until it changes.
+/// when it can't be read now, changed while it was read, or the scan was stopped. A
+/// file whose preview can't be decoded has no faces, so it isn't read again until it
+/// changes. The models failing or panicking is an error, why: the scan stops rather
+/// than record photos as without faces.
 fn scan(
-    finder: &mut FaceFinder,
+    finder: &mut impl Finds,
     model: &str,
     photo: PhotoId,
     path: &Path,
     cancel: Cancel<'_>,
-) -> Option<FaceScan> {
+) -> Result<Option<FaceScan>, String> {
     if !crate::catalog_session::background::can_read(path) {
-        return None;
+        return Ok(None);
     }
-    let before = Identity::read(path).ok()?;
+    let Ok(before) = Identity::read(path) else {
+        return Ok(None);
+    };
     // Upright, as the Library shows it: faces are kept in that frame. No preview to
-    // read is no face; the models failing, or panicking, is tried again later.
-    let (faces, size) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    // read is no face.
+    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let Ok(image) = crate::app::library::thumbnail_of(path, EDGE) else {
-            return Some((Vec::new(), (0, 0)));
+            return Ok((Vec::new(), (0, 0)));
         };
         let size = image.dimensions();
         let Ok(view) = RgbImage::new(
@@ -186,20 +218,26 @@ fn scan(
             image.height() as usize,
             image.as_raw(),
         ) else {
-            return Some((Vec::new(), size));
+            return Ok((Vec::new(), size));
         };
-        finder.find(&view, cancel).ok().map(|faces| (faces, size))
+        finder.find(&view, cancel).map(|faces| (faces, size))
     }))
-    .ok()
-    .flatten()?;
+    .map_err(|_| "the models stopped unexpectedly".to_string())?;
+    let (faces, size) = match found {
+        Ok(found) => found,
+        Err(rawmakase_inference::InferenceError::Cancelled) => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
     if cancel.is_cancelled() {
-        return None;
+        return Ok(None);
     }
-    let after = Identity::read(path).ok()?;
+    let Ok(after) = Identity::read(path) else {
+        return Ok(None);
+    };
     if after != before {
-        return None;
+        return Ok(None);
     }
-    Some(FaceScan {
+    Ok(Some(FaceScan {
         photo,
         model: model.to_string(),
         identity: before,
@@ -215,5 +253,42 @@ fn scan(
                 embedding: f.embedding,
             })
             .collect(),
-    })
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Models that answer with something they shouldn't, as one's own files may.
+    struct Broken;
+    impl Finds for Broken {
+        fn find(
+            &mut self,
+            _: &RgbImage<'_>,
+            _: Cancel<'_>,
+        ) -> Result<Vec<rawmakase_faces::Face>, rawmakase_inference::InferenceError> {
+            Err(rawmakase_inference::InferenceError::OutputInvalid(
+                "the embedder answered with shape [1, 3]".into(),
+            ))
+        }
+    }
+
+    /// Models that fail on a photo stop the scan with why, rather than record the
+    /// photo as scanned without faces, which would never be scanned again.
+    #[test]
+    fn models_failing_on_a_photo_say_why_rather_than_find_nobody() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.jpg");
+        image::RgbImage::from_pixel(64, 48, image::Rgb([120, 90, 60]))
+            .save(&path)
+            .unwrap();
+        let stop = AtomicBool::new(false);
+        let read = scan(&mut Broken, "m", PhotoId(1), &path, Cancel::new(&stop));
+        assert!(
+            read.as_ref().is_err_and(|why| why.contains("[1, 3]")),
+            "{:?}",
+            read.map(|r| r.is_some())
+        );
+    }
 }

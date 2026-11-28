@@ -140,14 +140,20 @@ impl FaceFinder {
         let embedder = open(embedder)?;
         let side = FACES.detector.side as i64;
         let detector_input = sole_input(&detector, "detector", [1, 3, side, side])?;
-        for kind in ["cls", "obj", "bbox", "kps"] {
+        for (kind, width) in [("cls", 1), ("obj", 1), ("bbox", 4), ("kps", 10)] {
             for stride in FACES.detector.strides {
                 let name = format!("{kind}_{stride}");
-                if !detector.outputs().iter().any(|o| o.name() == name) {
+                let Some(output) = detector.outputs().iter().find(|o| o.name() == name) else {
                     return Err(InferenceError::ModelInvalid(format!(
                         "the detector has no output `{name}`"
                     )));
-                }
+                };
+                let cells = (FACES.detector.side / stride).pow(2) as i64;
+                floats_of(
+                    output.dtype(),
+                    &format!("the detector's `{name}`"),
+                    &[1, cells, width],
+                )?;
             }
         }
         let side = FACES.embedder.side as i64;
@@ -157,6 +163,18 @@ impl FaceFinder {
                 "the embedder doesn't have one output".into(),
             ));
         };
+        if !matches!(
+            output.dtype(),
+            ort::value::ValueType::Tensor {
+                ty: ort::value::TensorElementType::Float32,
+                ..
+            }
+        ) {
+            return Err(InferenceError::ModelInvalid(format!(
+                "the embedder's output is {:?}, not 32-bit floats",
+                output.dtype()
+            )));
+        }
         let dims = match output.dtype().tensor_shape().map(|s| &**s) {
             Some([1 | -1, n]) if *n > 0 => Some(*n as usize),
             Some([1 | -1, -1]) => None,
@@ -311,8 +329,9 @@ impl FaceFinder {
                 [1, n] => n > 0 && dims.is_none_or(|d| d as i64 == n),
                 _ => false,
             };
+            // The model's own contract broken: no face can be told by it.
             if !fits {
-                return Err(InferenceError::OutputInvalid(format!(
+                return Err(InferenceError::ModelInvalid(format!(
                     "the embedder answered with shape {shape:?}, expected [1, {}]",
                     dims.map_or("n".to_string(), |d| d.to_string())
                 )));
@@ -322,6 +341,31 @@ impl FaceFinder {
         embed::normalized(vector).map(Some).ok_or_else(|| {
             InferenceError::OutputInvalid("the embedder's vector is not finite".into())
         })
+    }
+}
+
+/// Refused unless `value`, which `what` names in errors, is a tensor of 32-bit floats
+/// whose shape is `shape` where the file says: a dimension left open (negative) is
+/// taken.
+fn floats_of(
+    value: &ort::value::ValueType,
+    what: &str,
+    shape: &[i64],
+) -> Result<(), InferenceError> {
+    let fits = match value {
+        ort::value::ValueType::Tensor { ty, shape: has, .. } => {
+            *ty == ort::value::TensorElementType::Float32
+                && has.len() == shape.len()
+                && has.iter().zip(shape).all(|(h, s)| h == s || *h < 0)
+        }
+        _ => false,
+    };
+    if fits {
+        Ok(())
+    } else {
+        Err(InferenceError::ModelInvalid(format!(
+            "{what} is {value:?}, not 32-bit floats of {shape:?}"
+        )))
     }
 }
 
