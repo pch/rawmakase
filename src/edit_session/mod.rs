@@ -17,8 +17,10 @@ pub(crate) enum Gesture {
     Released,
 }
 
-/// The settings as a frame of the editor found them, from [`EditSession::begin`].
+/// The settings as a frame of the editor found them, from [`EditSession::begin`]:
+/// a frame of one session, which no other records.
 pub(crate) struct Frame {
+    session: u64,
     before: Recipe,
 }
 impl Frame {
@@ -75,8 +77,10 @@ pub(crate) struct Saving {
 
 /// The edit of the photo open in Develop: its settings, the History of how they
 /// came to be, and whether they still need saving.
-#[derive(Default)]
 pub(crate) struct EditSession {
+    /// Tells this edit, as one photo opened it, apart from every other in the
+    /// process: a frame begun on it records nothing in another.
+    id: u64,
     recipe: Recipe,
     history: History,
     /// The export options saved with the edit, in the same transaction.
@@ -87,6 +91,25 @@ pub(crate) struct EditSession {
     frame_open: bool,
     /// See [`Self::mask_lists`].
     mask_lists: u64,
+}
+impl Default for EditSession {
+    fn default() -> Self {
+        Self {
+            id: next_session(),
+            recipe: Recipe::default(),
+            history: History::default(),
+            export: ExportOptions::default(),
+            save: SaveState::default(),
+            frame_open: false,
+            mask_lists: 0,
+        }
+    }
+}
+/// A new session identity, unique in the process.
+fn next_session() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 impl EditSession {
     /// The settings.
@@ -289,6 +312,8 @@ impl EditSession {
                 reason,
             } => (recipe, export, None, Some(reason)),
         };
+        self.id = next_session();
+        self.frame_open = false;
         self.set_whole(|s| s.recipe = recipe);
         self.export = export;
         self.history = match history {
@@ -403,13 +428,23 @@ impl EditSession {
         self.frame_open = true;
         self.history.begin_frame();
         Frame {
+            session: self.id,
             before: self.recipe.clone(),
         }
     }
+    /// Whether `frame` was begun on this session, as the photo opened now: one
+    /// begun before another photo opened (or this one opened again) is not.
+    pub(crate) fn owns(&self, frame: &Frame) -> bool {
+        frame.session == self.id
+    }
     /// Ends `frame`: an edit made while a `gesture` is held is recorded once it is
     /// released, as one step; Undo and History clicks are not recorded again. An
-    /// edit that changed only a switched-off panel turns it on.
+    /// edit that changed only a switched-off panel turns it on. A frame of
+    /// another session records nothing.
     pub(crate) fn finish(&mut self, frame: Frame, gesture: Gesture) -> FrameOutcome {
+        if !self.owns(&frame) {
+            return FrameOutcome::Unchanged;
+        }
         self.frame_open = false;
         if !self.history.is_replaying() {
             crate::model::edit::turn_on_edited_panel(&frame.before, &mut self.recipe);

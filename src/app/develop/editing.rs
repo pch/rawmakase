@@ -1,4 +1,4 @@
-//! A frame edits exactly one document generation, even when navigation happens mid-frame.
+//! A frame edits exactly one photo's edit, even when navigation happens mid-frame.
 use crate::app::Editor;
 use crate::edit_session::FrameOutcome;
 use crate::model::recipe::Recipe;
@@ -6,7 +6,6 @@ use eframe::egui;
 
 pub(in crate::app) struct EditFrame {
     pub(in crate::app) command_adjust: bool,
-    generation: u64,
     edit: crate::edit_session::Frame,
     modes: RenderModes,
     overlay: crate::app::worker::Overlay,
@@ -37,7 +36,7 @@ impl Editor {
     /// drawn after edits the new photo, in a frame of its own. The old photo's
     /// frame ends with its document.
     pub(in crate::app) fn follow_edit_frame(&mut self, frame: &mut EditFrame) {
-        if frame.generation != self.document.load_id() {
+        if !self.document.edit.owns(&frame.edit) {
             *frame = self.begin_edit_frame();
         }
     }
@@ -48,7 +47,6 @@ impl Editor {
         self.sync_command_revision();
         let frame = EditFrame {
             command_adjust: false,
-            generation: self.document.load_id(),
             edit: self.document.edit.begin(),
             modes: self.render_modes(),
             overlay: self.overlay(),
@@ -82,7 +80,7 @@ impl Editor {
     }
     pub(in crate::app) fn finish_edit_frame(&mut self, frame: EditFrame, ctx: &egui::Context) {
         let step = self.step_name.take();
-        if frame.generation != self.document.load_id() {
+        if !self.document.edit.owns(&frame.edit) {
             return;
         }
         // Something other than the wheel changing the edit ends a scroll first, as its
