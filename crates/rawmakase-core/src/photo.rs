@@ -179,18 +179,22 @@ impl Photo {
     /// is no longer the one opened, [`ErrorKind::Missing`](crate::ErrorKind::Missing)
     /// when it is gone, and [`ErrorKind::Cancelled`](crate::ErrorKind::Cancelled).
     pub fn decode(&self, decode: Decode, cancel: Cancel<'_>) -> Result<Image> {
-        self.decode_in(decode, true, cancel)
+        self.decode_in(decode, false, cancel)
     }
 
-    /// [`Photo::decode`], keeping a full decode in the context's cache only
-    /// when `keep`: an export reads the cache and leaves it as it was, as the
-    /// desktop's does.
+    /// [`Photo::decode`], or an export's decode (`for_export`), which reads
+    /// the context's cache and leaves it as it was, as the desktop's does, and
+    /// isn't held for the next decode. An app's own full decode is kept in the
+    /// cache unless the context keeps none
+    /// ([`ContextBuilder::keep_decodes`](crate::ContextBuilder::keep_decodes)),
+    /// and is held either way.
     pub(crate) fn decode_in(
         &self,
         decode: Decode,
-        keep: bool,
+        for_export: bool,
         cancel: Cancel<'_>,
     ) -> Result<Image> {
+        let keep = !for_export && self.ctx.keeps_decodes();
         cancelled(cancel, "Decoding cancelled")?;
         self.still_the_file_opened()?;
         let held = || {
@@ -202,9 +206,9 @@ impl Photo {
             (None, Decode::Full) if let Some(image) = held() => image,
             (None, _) => {
                 let image = Arc::new(self.decode_raw(decode, keep, cancel)?);
-                // Only a decode the cache has kept: one an export made isn't,
-                // and a decode that used it would leave the cache without it.
-                if decode == Decode::Full && keep {
+                // An app's decode, which the next decode and an export use
+                // while the app holds it; an export's own is let go of.
+                if decode == Decode::Full && !for_export {
                     *self.full.lock().unwrap_or_else(PoisonError::into_inner) =
                         Arc::downgrade(&image);
                 }

@@ -37,6 +37,7 @@ pub struct Context {
 struct Inner {
     data_dirs: Vec<PathBuf>,
     libraries: Libraries,
+    decodes_unkept: bool,
     #[cfg(feature = "ai-denoise")]
     local_data_dir: Option<PathBuf>,
     #[cfg(feature = "ai-denoise")]
@@ -58,6 +59,8 @@ pub struct ContextBuilder {
     data_dirs: Vec<PathBuf>,
     cache: Option<(PathBuf, CacheLimits, String)>,
     cache_folder: Option<PathBuf>,
+    /// An app's full decodes are not added to the cache.
+    decodes_unkept: bool,
     #[cfg(feature = "ai-denoise")]
     local_data_dir: Option<PathBuf>,
     #[cfg(feature = "ai-denoise")]
@@ -128,6 +131,17 @@ impl ContextBuilder {
         self
     }
 
+    /// Whether an app's full decodes ([`Photo::decode`](crate::Photo::decode))
+    /// are added to the cache, as the desktop's are, so that the photo opens
+    /// fast next time: on by default. A program that renders each photo once,
+    /// such as `rawmakase render`, turns it off, to read the cache without
+    /// adding a photo's whole decode to it (hundreds of megabytes for a large
+    /// RAW) or evicting another program's entries for it.
+    pub fn keep_decodes(mut self, on: bool) -> Self {
+        self.decodes_unkept = !on;
+        self
+    }
+
     /// The GPU the context's renderers use: a device of its own, opened as
     /// the options say ([`Gpu::Open`](crate::Gpu::Open), the default), or
     /// none ([`Gpu::Off`](crate::Gpu::Off)). Only with a `gpu-*` feature:
@@ -177,6 +191,7 @@ impl ContextBuilder {
         Ok(Context {
             inner: Arc::new(Inner {
                 libraries,
+                decodes_unkept: self.decodes_unkept,
                 data_dirs: self.data_dirs,
                 #[cfg(feature = "ai-denoise")]
                 local_data_dir: self.local_data_dir,
@@ -239,6 +254,9 @@ impl Context {
     #[cfg(feature = "ai-denoise")]
     pub(crate) fn is(&self, other: &Context) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
+    }
+    pub(crate) fn keeps_decodes(&self) -> bool {
+        !self.inner.decodes_unkept
     }
     pub(crate) fn lenses(&self) -> &LensProfiles {
         &self.inner.libraries.lenses

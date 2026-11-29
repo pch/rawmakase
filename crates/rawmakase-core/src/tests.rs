@@ -462,7 +462,7 @@ fn a_held_full_decode_is_used_again() {
     let photo = ctx.open(&file, Cancel::NEVER).unwrap();
     // An export's own decode, which the cache doesn't keep, is not used
     // again: a decode after it decodes, and keeps, its own.
-    let exported = photo.decode_in(Decode::Full, false, Cancel::NEVER).unwrap();
+    let exported = photo.decode_in(Decode::Full, true, Cancel::NEVER).unwrap();
     let held = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
     assert!(!Arc::ptr_eq(held.camera(), exported.camera()));
     let again = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
@@ -850,6 +850,27 @@ mod export {
         assert_eq!(kept(&dir.path().join("cache/decoded")), 0);
         photo.decode(Decode::Full, Cancel::NEVER).unwrap();
         assert_eq!(kept(&dir.path().join("cache/decoded")), 1);
+    }
+
+    /// A context that keeps no decodes adds nothing to the cache, and its
+    /// photo's full decode is still held for the export, which reuses it.
+    #[test]
+    fn a_context_that_keeps_no_decodes_adds_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Context::builder()
+            .cache(dir.path().join("cache"), CacheLimits::default(), "test")
+            .keep_decodes(false)
+            .build()
+            .unwrap();
+        let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+        let held = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
+        let kept = |dir: &Path| std::fs::read_dir(dir).map_or(0, |d| d.count());
+        assert_eq!(kept(&dir.path().join("cache/decoded")), 0);
+        let again = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
+        assert!(
+            Arc::ptr_eq(held.camera(), again.camera()),
+            "the held decode"
+        );
     }
 
     /// An HDR export needs the edit in HDR, which the recipe turns on.

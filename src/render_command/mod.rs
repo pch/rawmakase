@@ -249,6 +249,10 @@ pub fn context(
             limits,
             crate::environment::build_id(),
         )
+        // It reads the desktop's decodes, but adds none: a command renders a
+        // photo once, and a full decode is hundreds of megabytes the desktop's
+        // own entries would be evicted for.
+        .keep_decodes(false)
         .local_data_dir(crate::storage::local_data_dir())
         .gpu(if gpu && !off {
             Gpu::Open(library_gpu())
@@ -398,8 +402,8 @@ pub fn render(
     edit.validate()?;
     let decode = if o.fast { Decode::Half } else { Decode::Full };
     // Decoded once it is needed: by an XMP or Auto, which measure it, and by
-    // the export, which uses it. A developer's output reads a full decode
-    // from the cache the two share, or decodes on the engine.
+    // the export, which uses it. A developer's output decodes on the engine,
+    // or reads the desktop's full decode from the cache when it has one.
     let decoded = std::cell::OnceCell::new();
     let image = || -> Result<&crate::library::Image> {
         if decoded.get().is_none() {
@@ -588,9 +592,9 @@ fn stored_edit(
 }
 
 /// `render --tap`, `--hdr` and `--fast`, the developer's outputs: `edit`
-/// rendered on the engine from the photo's full decode in the cache the
-/// library shares, else decoded again (always, at half size, with `--fast`),
-/// and written as the option asks. Not the library's: a stage of the
+/// rendered on the engine from the photo's full decode in the desktop's
+/// cache, else decoded again (always, at half size, with `--fast`), and
+/// written as the option asks. Not the library's: a stage of the
 /// pipeline, an HDR master in linear ProPhoto RGB and a half-size export are
 /// RAWmakase's own tools.
 fn developer_output(
@@ -612,8 +616,8 @@ fn developer_output(
         camera_data::Decode::full(Default::default())
     };
     let raw = crate::photo::open(input, &libraries.lenses)?;
-    // The full decode an XMP or Auto had the library make is in the cache it
-    // shares with `libraries`: read from there rather than decoded again.
+    // The desktop's full decode, when its cache has one: read from there
+    // rather than decoded again.
     let cached = (!o.fast)
         .then(|| {
             crate::decode::FullSize::of_version(
