@@ -182,6 +182,23 @@ fn the_folder_given_is_where_presets_and_images_are() -> Result<()> {
     Ok(())
 }
 
+/// An export names its watermark: Simple Copyright is always there, with or
+/// without a folder; a saved preset is found by its name.
+#[test]
+fn a_watermark_is_found_by_its_name() -> Result<()> {
+    let (dir, w) = graphic(4, 4, false)?;
+    let marks = Watermarks::in_dir(dir.path().join("watermarks"));
+    assert_eq!(marks.named(&w.name), Some(w.clone()));
+    assert_eq!(marks.named("Nobody's"), None);
+    for marks in [marks, Watermarks::none()] {
+        assert_eq!(
+            marks.named(SIMPLE_COPYRIGHT).unwrap().name,
+            SIMPLE_COPYRIGHT
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn without_a_folder_nothing_is_saved_and_no_image_is_found() -> Result<()> {
     let (_dir, w) = graphic(4, 4, false)?;
