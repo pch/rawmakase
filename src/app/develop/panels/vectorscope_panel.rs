@@ -54,12 +54,8 @@ pub(in crate::app) fn sample_mark_id(reference: bool) -> egui::Id {
     egui::Id::new(("vectorscope-sample-point", reference))
 }
 /// The mask's name in the scope's corner, by its id, so a test can find it.
-/// The brightness bar beside the scope, by its id, so a test can find it.
-pub(in crate::app) fn brightness_bar_id() -> egui::Id {
-    egui::Id::new("vectorscope-brightness-bar")
-}
-/// A sample point's mark on the brightness bar, the `reference`'s or the
-/// edit's, by its id, so a test can find it.
+/// A sample point's brightness tick under the histogram, the `reference`'s
+/// or the edit's, by its id, so a test can find it.
 pub(in crate::app) fn brightness_mark_id(reference: bool) -> egui::Id {
     egui::Id::new(("vectorscope-brightness-mark", reference))
 }
@@ -724,85 +720,71 @@ fn clip_light(share: f32) -> Option<f32> {
     (share >= from).then(|| ((share / from).ln() / (full / from).ln()).clamp(0., 1.))
 }
 
-/// How far the brightness bar's column reaches beside the scope, in points:
-/// a gap, then room for a point's tick either side of the track.
-const BAR_REACH: f32 = space::M + BAR_TICK;
-/// How long a point's tick across the brightness bar is, in points.
-const BAR_TICK: f32 = 8.;
-
-/// Where the brightness bar stands in the scope's `row`, beside `plot`: its
-/// column right of the scope, from below the corner buttons to the scope's
-/// foot, its track down the middle. Where there is room, it stands under the
-/// sample point button, which shows it.
-fn bar_rect(row: Rect, plot: Rect) -> Rect {
-    let half = BAR_TICK / 2.;
-    let under_button = row.right() - BUTTON - space::XXS - BUTTON / 2.;
-    let x = under_button.max(plot.right() + space::M + half);
-    Rect::from_x_y_ranges(
-        (x - half)..=(x + half),
-        (row.top() + BUTTON + space::M)..=plot.bottom(),
-    )
-}
-
-/// The height on the bar at `bar` of a `brightness` (0–100 %): black at its
-/// foot, white at its head.
-fn bar_y(bar: Rect, brightness: f32) -> f32 {
-    bar.bottom() + (bar.top() - bar.bottom()) * (brightness / 100.).clamp(0., 1.)
-}
-
-/// The brightness bar at `bar`: the axis the scope can't show, so two points
-/// whose hue and saturation are to be matched can be brought to one
-/// brightness first, which is what makes their distances out comparable. It
-/// is a helper beside the scope, so it is drawn as quietly as the rim: a
-/// hairline track, black at its foot and white at its head, crossed by a
-/// short tick where each sample point's brightness lies (`colors`, the
-/// edit's white and the reference's orange, as their crosses on the scope),
-/// and a faint dot for the color under the pointer (`pointer`). Nothing is
-/// drawn until a point is placed. Hovering it gives the values.
-fn brightness_bar(
-    ui: &egui::Ui,
-    bar: Rect,
-    colors: [Option<[f32; 3]>; 2],
+/// The colors the scope marked in a frame: each sample point's (the edit's
+/// and the reference's, while the points show) and the pointer's, so the
+/// histogram can tick their brightness from the same measurement.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(in crate::app) struct Marks {
+    points: [Option<[f32; 3]>; 2],
     pointer: Option<[f32; 3]>,
-) {
-    if colors.iter().all(Option::is_none) {
+}
+
+/// How tall a sample point's brightness tick under the histogram is, in points.
+const TICK: f32 = 4.;
+
+/// The sample points' brightness under the histogram's bars at `axis`, the
+/// one axis the scope can't show: two points whose hue and saturation are to
+/// be matched can be brought to one brightness first, which is what makes
+/// their distances out comparable. The histogram's axis is the same encoded
+/// 0–100 % the scope reads, so a tick sits under the tones its color has.
+/// Drawn as quietly as the scope's rim, a helper rather than a second scope: a
+/// short tick hanging under the well at each point's brightness, white for the
+/// edit's and orange for the reference's as their crosses on the scope, and a
+/// faint dot for the color under the pointer. Nothing is drawn until a point
+/// is placed. Hovering a tick gives the values.
+pub(in crate::app) fn brightness_ticks(ui: &egui::Ui, axis: Rect, marks: Marks) {
+    let Marks { points, pointer } = marks;
+    if points.iter().all(Option::is_none) {
         return;
     }
     let palette = theme::palette(ui.ctx());
     let painter = ui.painter();
-    let x = bar.center().x;
-    painter.line_segment(
-        [Pos2::new(x, bar.top()), Pos2::new(x, bar.bottom())],
-        Stroke::new(1., palette.tone(Tone::OUTLINE)),
-    );
-    let at = |rgb: [f32; 3]| Pos2::new(x, bar_y(bar, Reading::of(rgb).brightness));
+    let x = |rgb: [f32; 3]| axis.left() + axis.width() * Reading::of(rgb).brightness / 100.;
+    // Hung from the bars' baseline, so a tick reads as a mark on its axis.
+    let top = axis.bottom() + 1.;
+    let bottom = top + TICK;
     if let Some(rgb) = pointer {
         let dot = palette.tone(Tone::BRIGHT).gamma_multiply(0.5);
-        painter.circle_filled(at(rgb), 1.5, dot);
+        painter.circle_filled(Pos2::new(x(rgb), (top + bottom) / 2.), 1.5, dot);
     }
     // The reference's first, so the edit's, which moves, draws over it.
-    for (reference, rgb) in [(true, colors[1]), (false, colors[0])] {
+    for (reference, rgb) in [(true, points[1]), (false, points[0])] {
         let Some(rgb) = rgb else {
             continue;
         };
-        let p = at(rgb);
+        let at = x(rgb);
         let ink = if reference {
             color(REFERENCE_INK, 1.)
         } else {
             Color32::from_white_alpha(230)
         };
-        let half = Vec2::new(BAR_TICK / 2., 0.);
-        painter.line_segment([p - half, p + half], Stroke::new(1.5, ink));
-        let reach = Rect::from_center_size(p, Vec2::new(BAR_TICK, space::XS));
-        ui.interact(reach, brightness_mark_id(reference), Sense::hover());
+        painter.line_segment(
+            [Pos2::new(at, top), Pos2::new(at, bottom)],
+            Stroke::new(1.5, ink),
+        );
+        let reach = Rect::from_x_y_ranges((at - space::XS)..=(at + space::XS), top..=bottom);
+        let response = ui.interact(reach, brightness_mark_id(reference), Sense::hover());
+        let name = if reference {
+            "Reference brightness"
+        } else {
+            "Sample brightness"
+        };
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, name));
+        response.on_hover_ui(|ui| brightness_tip_ui(ui, points));
     }
-
-    let response = ui.interact(bar, brightness_bar_id(), Sense::hover());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Brightness"));
-    response.on_hover_ui(|ui| brightness_tip_ui(ui, colors));
 }
 
-/// The brightness bar's hover: what it is, then each sample point's
+/// A brightness tick's hover: what it is, then each sample point's
 /// brightness and, with both placed, how far apart they are.
 fn brightness_tip_ui(ui: &mut egui::Ui, [edit, reference]: [Option<[f32; 3]>; 2]) {
     let palette = theme::palette(ui.ctx());
@@ -843,12 +825,11 @@ impl Editor {
     /// The vectorscope: the trace of the shown edit's whole photo on its
     /// graticule, square, at the side the user chose, or as wide as the panel
     /// allows if it is narrower. A right-click opens its menu. Returns the side
-    /// drawn and the widest it could be, for [`Self::vectorscope_resize_grip`].
-    pub(in crate::app) fn vectorscope_ui(&mut self, ui: &mut egui::Ui) -> (f32, f32) {
+    /// drawn and the widest it could be, for [`Self::vectorscope_resize_grip`],
+    /// and the colors it marked, for [`brightness_ticks`].
+    pub(in crate::app) fn vectorscope_ui(&mut self, ui: &mut egui::Ui) -> (f32, f32, Marks) {
         let palette = theme::palette(ui.ctx());
-        // Room either side for the brightness bar, kept whether it shows or
-        // not, so the scope doesn't change size as the points are turned on.
-        let widest = (ui.available_width() - 2. * BAR_REACH).max(f32::from(MIN_SIDE));
+        let widest = ui.available_width();
         let side = f32::from(self.view.vectorscope.side).min(widest);
         let (row, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), side), Sense::hover());
@@ -1012,14 +993,6 @@ impl Editor {
             centre + at * (rim / at.length().max(rim))
         };
         let hovered = self.sample_marks(ui, &painter, plot, on_scope, [edit_rgb, reference_rgb]);
-        if points.on() {
-            brightness_bar(
-                ui,
-                bar_rect(row, plot),
-                [edit_rgb, reference_rgb],
-                pointer_rgb,
-            );
-        }
         let response = if hovered {
             response
         } else if on_skin {
@@ -1040,7 +1013,11 @@ impl Editor {
         if response.double_clicked() {
             self.view.vectorscope.zoomed = !self.view.vectorscope.zoomed;
         }
-        (side, widest)
+        let marks = Marks {
+            points: [edit_rgb, reference_rgb].map(|c| c.filter(|_| points.on())),
+            pointer: pointer_rgb,
+        };
+        (side, widest, marks)
     }
 
     /// The vectorscope's right-click menu.
@@ -1589,76 +1566,75 @@ mod tests {
         let _ = (e.vectorscope.stop(), e.reference_scope.stop());
     }
 
-    /// Once a sample point is placed, a brightness bar stands beside the scope,
-    /// right of it and below its buttons, marking each point's brightness, the
-    /// scope's one missing axis: a brighter color higher. Before a point is
-    /// placed, or with the points hidden, there is no bar. It fits beside the
-    /// scope at its largest.
+    /// Once a sample point is placed, a tick hangs under the histogram at its
+    /// brightness, the scope's one missing axis, on the histogram's own scale:
+    /// a brighter color further right, under the tones it has. Before a point
+    /// is placed, with the points hidden, or with the histogram hidden, there
+    /// is no tick.
     #[test]
-    fn the_brightness_bar_marks_the_points_beside_the_scope() {
+    fn the_histogram_ticks_the_sample_points_brightness() {
         let ctx = egui::Context::default();
         let (mut e, _) =
             crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
         e.module = crate::app::Module::Develop;
         e.view.vectorscope.shown = true;
         e.toggle_sample_points();
-        let flat = |rgb: [f32; 3]| crate::rendered::Rendered {
+        let flat = |v: f32| crate::rendered::Rendered {
             width: 40,
             height: 30,
-            pixels: vec![rgb; 1200],
+            pixels: vec![[v; 3]; 1200],
         };
         let recipe = e.document.edit.recipe().clone();
-        let read = |e: &mut Editor| {
+        let tick = |e: &mut Editor| {
             card_frame(&ctx, e, vec![]);
             card_frame(&ctx, e, vec![]);
-            let mark = ctx
-                .read_response(brightness_mark_id(false))
-                .map(|r| r.rect.center());
-            let bar = ctx.read_response(brightness_bar_id()).map(|r| r.rect);
-            (mark, bar)
+            ctx.read_response(brightness_mark_id(false)).map(|r| r.rect)
         };
-        e.show_rendered(&flat([0.3, 0.2, 0.15]), recipe.clone());
-        assert_eq!(
-            read(&mut e),
-            (None, None),
-            "nothing until a point is placed"
-        );
+        e.show_rendered(&flat(0.25), recipe.clone());
+        assert_eq!(tick(&mut e), None, "nothing until a point is placed");
         e.view.sample_points = placed(true, Some([0.5, 0.5]), None);
         let start = std::time::Instant::now();
-        let (dark, bar) = loop {
-            if let (Some(at), Some(bar)) = read(&mut e) {
-                break (at, bar);
+        let dark = loop {
+            if let Some(at) = tick(&mut e) {
+                break at;
             }
-            assert!(start.elapsed().as_secs() < 20, "no brightness mark");
+            assert!(start.elapsed().as_secs() < 20, "no brightness tick");
             std::thread::sleep(std::time::Duration::from_millis(10));
         };
+        // Under the histogram, above the scope.
         let scope_mark = ctx.read_response(sample_mark_id(false)).unwrap().rect;
-        let zoom = ctx.read_response(zoom_button_id()).unwrap().rect;
-        assert!(bar.left() > scope_mark.right(), "right of the scope");
-        assert!(bar.top() > zoom.bottom(), "below the buttons");
-        assert!(bar.contains(dark));
+        assert!(
+            dark.bottom() < scope_mark.top(),
+            "{dark:?} above {scope_mark:?}"
+        );
 
-        e.show_rendered(&flat([0.9, 0.8, 0.7]), recipe);
+        e.show_rendered(&flat(0.75), recipe);
         let start = std::time::Instant::now();
         let bright = loop {
-            match read(&mut e).0 {
+            match tick(&mut e) {
                 Some(at) if at != dark => break at,
                 _ => {}
             }
-            assert!(start.elapsed().as_secs() < 20, "the mark stayed");
+            assert!(start.elapsed().as_secs() < 20, "the tick stayed");
             std::thread::sleep(std::time::Duration::from_millis(10));
         };
-        assert!(bright.y < dark.y, "brighter is higher");
-        assert!((bright.x - dark.x).abs() < 1e-3, "on one bar");
-
-        // Dragged as wide as the panel, the scope leaves the bar its room.
-        e.view.vectorscope.side = 1000;
-        let (_, bar) = read(&mut e);
+        assert!(
+            (bright.center().y - dark.center().y).abs() < 1e-3,
+            "on one axis"
+        );
+        // A gray's brightness is its own value: a quarter and three quarters of
+        // the way along the histogram, half its width apart.
+        let apart = bright.center().x - dark.center().x;
         let card = ctx.read_response(resize_grip_id()).unwrap().rect;
-        assert!(bar.unwrap().right() <= card.right(), "{bar:?} in {card:?}");
+        let well = card.width() - 2. * crate::app::ui::design::inset::ADJUSTMENT_CONTENT;
+        assert!((apart - well / 2.).abs() < 1., "{apart} of {well}");
 
+        e.view.histogram_shown = false;
+        assert_eq!(tick(&mut e), None, "hidden with the histogram");
+        e.view.histogram_shown = true;
+        assert!(tick(&mut e).is_some());
         e.toggle_sample_points();
-        assert_eq!(read(&mut e), (None, None), "hidden with the points");
+        assert_eq!(tick(&mut e), None, "hidden with the points");
         let _ = e.vectorscope.stop();
     }
 
@@ -1867,10 +1843,9 @@ mod tests {
         // The card's edge, and the grip on it, follow the scope up.
         let higher = ctx.read_response(resize_grip_id()).unwrap().rect;
         assert!((grip.top() - higher.top() - f32::from(side() - 30 - MIN_SIDE)).abs() < 0.5);
-        // The card's contents are 330 points less the padding either side, and
-        // the scope leaves room either side for the brightness bar.
+        // The card's contents are 330 points less the padding either side.
         drag(&mut e, 500.);
-        let widest = 330. - 2. * crate::app::ui::design::inset::ADJUSTMENT_CONTENT - 2. * BAR_REACH;
+        let widest = 330. - 2. * crate::app::ui::design::inset::ADJUSTMENT_CONTENT;
         assert_eq!(f32::from(e.view.vectorscope.side), widest);
         let session = e.view.vectorscope.to_session();
         assert_eq!(session.side, Some(widest as u16));

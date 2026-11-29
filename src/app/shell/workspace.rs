@@ -2178,15 +2178,25 @@ impl Editor {
                     bottom: 0,
                 })
                 .show(ui, |ui| {
-                    if histogram {
-                        ui.add_enabled_ui(enabled, |ui| self.histogram_ui(ui));
-                    }
+                    let axis = histogram
+                        .then(|| ui.add_enabled_ui(enabled, |ui| self.histogram_ui(ui)).inner)
+                        .flatten();
                     self.view.vectorscope.shown.then(|| {
                         if histogram {
                             ui.add_space(space::S);
                         }
-                        ui.add_enabled_ui(enabled, |ui| self.vectorscope_ui(ui))
-                            .inner
+                        let (side, widest, marks) = ui
+                            .add_enabled_ui(enabled, |ui| self.vectorscope_ui(ui))
+                            .inner;
+                        // The sample points' brightness under the histogram,
+                        // drawn after the scope so they come from the colors
+                        // it marked in this frame.
+                        if let Some(axis) = axis {
+                            crate::app::develop::panels::vectorscope_panel::brightness_ticks(
+                                ui, axis, marks,
+                            );
+                        }
+                        (side, widest)
                     })
                 })
         });

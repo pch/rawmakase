@@ -84,7 +84,11 @@ impl Editor {
     /// Lightroom-style histogram: filled channels whose overlaps mix to
     /// cyan, magenta, yellow and gray, with clipping indicators in the corners.
     /// Dragging in it moves Blacks, Shadows, Exposure, Highlights or Whites.
-    pub(in crate::app) fn histogram_ui(&mut self, ui: &mut egui::Ui) {
+    /// The histogram. Returns where its bars stand while it shows the SDR
+    /// rendition, whose axis is the encoded 0–100 % the vectorscope's sample
+    /// points are read on, for their brightness ticks; `None` for an HDR
+    /// master's, whose axis is another.
+    pub(in crate::app) fn histogram_ui(&mut self, ui: &mut egui::Ui) -> Option<Rect> {
         let palette = theme::palette(ui.ctx());
         let (rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 96.), Sense::hover());
@@ -117,6 +121,7 @@ impl Editor {
             .flat_map(|c| c.counts)
             .fold(1., f32::max);
         let plot = rect.shrink2(Vec2::new(0., 4.));
+        let axis = hdr.is_none().then_some(plot);
         let colors = [
             Color32::from_rgb(196, 58, 52),
             Color32::from_rgb(62, 170, 70),
@@ -342,7 +347,7 @@ impl Editor {
             && let Some(job) = readout
         {
             ui.vertical_centered(|ui| ui.label(job).on_hover_text(hover));
-            return;
+            return axis;
         }
         let exif = region_text.unwrap_or_else(|| {
             self.document
@@ -366,6 +371,7 @@ impl Editor {
             ui.label(egui::RichText::new(exif).size(text::SMALL).color(label))
                 .on_hover_text(hover);
         });
+        axis
     }
     /// The open tool's drawer title: the app's name for its own tools, and
     /// a generator's own name for its tool. None without a drawer.
