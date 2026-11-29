@@ -685,3 +685,51 @@ fn an_xmp_keeps_the_upright_it_records() {
 fn the_command_lines_jpeg_xl_is_lossless() {
     assert!(!command_line_settings().jxl_lossy);
 }
+
+/// `--rule-dump` writes the global tone rule's diagnostics beside a stage tap,
+/// for `scripts/corpus/scene-tone-rule.py`; a tap without it writes none.
+#[test]
+fn a_stage_tap_writes_the_tone_rules_diagnostics_only_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "chart.dng");
+    let xmp = dir.path().join("shadows.xmp");
+    std::fs::write(
+        &xmp,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Version="15.0" crs:ProcessVersion="11.0" crs:Shadows2012="+100"/></rdf:RDF></x:xmpmeta>"#,
+    )
+    .unwrap();
+    let dump = dir.path().join("rule");
+    let tap = |output: &str, rule_dump: Option<PathBuf>| {
+        let options = Render {
+            input: photo.clone(),
+            output: dir.path().join(output),
+            xmp: Some(xmp.clone()),
+            tap: Some(Tap::SceneInput),
+            rule_dump,
+            ..Default::default()
+        };
+        let run = run(|console| {
+            render(
+                &options,
+                &Desktop {
+                    ctx: &context(),
+                    libraries: &Default::default(),
+                    raw_defaults: &RawDefaults::default,
+                },
+                Cancel::NEVER,
+                console,
+            )
+        });
+        assert!(run.result.is_ok(), "{:?}: {}", run.result, run.err);
+    };
+    tap("plain.tif", None);
+    assert!(!dump.with_extension("map").exists());
+    tap("dumped.tif", Some(dump.clone()));
+    for written in [
+        dump.clone(),
+        dump.with_extension("map"),
+        dump.with_extension("white"),
+    ] {
+        assert!(written.is_file(), "{}", written.display());
+    }
+}

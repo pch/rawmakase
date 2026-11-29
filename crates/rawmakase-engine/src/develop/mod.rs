@@ -38,6 +38,7 @@ mod pipeline;
 pub mod point_color;
 mod preview_renderer;
 mod pyramid;
+mod rule_dump;
 pub mod sharpening;
 mod slots;
 pub mod targeted;

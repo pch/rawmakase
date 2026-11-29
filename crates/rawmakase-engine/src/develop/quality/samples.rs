@@ -213,6 +213,19 @@ pub fn render_stage(
 ) -> Result<crate::rendered::Rendered> {
     render_stage_sized(im, r, stage, 0, cancel)
 }
+/// [`render_stage`], with the global tone rule's diagnostics written under
+/// `dump` as it renders (`rawmakase render --tap … --rule-dump`): the
+/// developer's, for `scripts/corpus/scene-tone-rule.py`. One such render runs at
+/// a time; another waits for it.
+pub fn render_stage_dumping_rule(
+    im: &CameraImage,
+    r: &Recipe,
+    stage: Stage,
+    dump: &std::path::Path,
+    cancel: Cancel<'_>,
+) -> Result<crate::rendered::Rendered> {
+    develop::rule_dump::dumping(dump, || render_stage(im, r, stage, cancel))
+}
 /// [`render_stage`] at most `max_edge` pixels on the long edge (0 for full size),
 /// sampled from the full-size photo as a preview is.
 pub fn render_stage_sized(

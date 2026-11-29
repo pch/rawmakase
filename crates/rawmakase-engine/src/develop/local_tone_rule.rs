@@ -26,9 +26,8 @@
 //! 48 base levels, which gives a [`Curve`] the per-pixel code and the GPU read like any
 //! other. With both sliders set, each curve is blended toward a uniform gain at its
 //! extreme ([`Pair`], 2026-11-17): Camera Raw's two sliders together are not the product
-//! of their single gains. With `RAWMAKASE_RULE_DUMP=<path>` set, each curve built appends
-//! its statistics and table to `<path>` as a JSON line and writes the map it read to
-//! `<path>.map` (diagnostics; `scene-tone-rule.py taps` trains on those maps and curves).
+//! of their single gains. A developer's stage tap can have each curve built write its
+//! statistics, its table and the map it read ([`super::rule_dump`]).
 use super::local_tone::{Curve, blur};
 use super::local_tone_rule_data::{
     B1, B2, B3, FEATURES, MU, PB1, PB2, PB3, PW1, PW2, PW3, SD, W1, W2, W3,
@@ -174,7 +173,7 @@ impl RuleStats {
         rendered: bool,
         exposure: f32,
     ) -> Self {
-        if let Ok(path) = std::env::var("RAWMAKASE_RULE_DUMP") {
+        if let Some(path) = super::rule_dump::path() {
             // Diagnostics: the map's log luminance and base level as raw f32 (w, h, logs, base).
             let mut bytes = Vec::with_capacity(8 + 8 * logs.len());
             bytes.extend((w as f32).to_le_bytes());
@@ -426,7 +425,7 @@ impl RuleStats {
         }
         monotone(&mut table, step);
         let curve = Curve { lo, hi, table };
-        if let Ok(path) = std::env::var("RAWMAKASE_RULE_DUMP") {
+        if let Some(path) = super::rule_dump::path() {
             let pix = self.curve_pix(kind, &curve);
             let (pix_lo, pix_hi, pix_table) = match pix {
                 Some(p) => (p.lo, p.hi, p.table),

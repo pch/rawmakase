@@ -117,6 +117,11 @@ pub struct Render {
     /// of linear ProPhoto RGB at full size (docs/scene-tone-stage.md).
     #[arg(long, value_enum)]
     pub tap: Option<Tap>,
+    /// With --tap, also write the global tone rule's diagnostics under this
+    /// path: its curves, the map they read, and the scene tone stage's white
+    /// curve and measures (scripts/corpus/scene-tone-rule.py reads them).
+    #[arg(long, requires = "tap")]
+    pub rule_dump: Option<PathBuf>,
     /// Write the edit's HDR master (the edit needs HDR on) as a 32-bit float TIFF
     /// of linear ProPhoto RGB, 1 = graphics white, for comparisons with Camera Raw.
     #[arg(long, conflicts_with_all = ["tap", "color_space"])]
@@ -637,7 +642,12 @@ fn developer_output(
             Tap::SceneInput => develop::quality::Stage::SceneInput,
             Tap::SceneOutput => develop::quality::Stage::SceneOutput,
         };
-        let out = develop::quality::render_stage(&im, &edit, stage, cancel)?;
+        let out = match &o.rule_dump {
+            Some(dump) => {
+                develop::quality::render_stage_dumping_rule(&im, &edit, stage, dump, cancel)?
+            }
+            None => develop::quality::render_stage(&im, &edit, stage, cancel)?,
+        };
         return save_stage(output, input, out, o.overwrite);
     }
     let developed = started.elapsed();
