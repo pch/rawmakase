@@ -101,6 +101,8 @@ impl BatchPhoto {
                     .collect(),
                 rating: record.rating,
                 label: record.label,
+                // The caller's to give, as Remove Person Info says.
+                faces: Vec::new(),
             },
         }
     }

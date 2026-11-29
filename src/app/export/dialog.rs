@@ -706,7 +706,9 @@ impl Editor {
             });
             form_row(ui, "", |ui| {
                 ui.checkbox(&mut s.remove_person, "Remove Person Info")
-                    .on_hover_text("Leaves out the keywords people are named by");
+                    .on_hover_text(
+                        "Leaves out the people named in the photo: their keywords and face regions",
+                    );
             });
         } else {
             let forced = s.include.removes_location();
@@ -722,7 +724,9 @@ impl Editor {
             }
             form_row(ui, "", |ui| {
                 ui.checkbox(&mut s.remove_person, "Remove Person Info")
-                    .on_hover_text("Leaves out the keywords people are named by");
+                    .on_hover_text(
+                        "Leaves out the people named in the photo: their keywords and face regions",
+                    );
             });
             for _ in 0..3 {
                 form_row(ui, "", |_| {});

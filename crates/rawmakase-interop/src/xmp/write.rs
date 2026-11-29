@@ -49,6 +49,10 @@ pub struct Photo {
     pub rating: i32,
     pub label: String,
     pub keywords: Vec<KeywordPath>,
+    /// Face regions of the image written, which is upright (orientation 1), and its
+    /// width and height in pixels.
+    pub regions: Vec<super::regions::Region>,
+    pub size: (u32, u32),
     /// Languages of each, as (language, text), `x-default` first.
     pub title: Vec<(String, String)>,
     pub caption: Vec<(String, String)>,
@@ -799,8 +803,16 @@ fn packet_for(r: &Recipe, m: &Metadata, photo: &Photo, merged: Option<&MergedDng
          xmlns:xmpMM=\"{XMP_MM}\"\n    \
          xmlns:dc=\"{DC}\"\n    \
          xmlns:lr=\"{LR}\"\n    \
-         xmlns:crs=\"{CRS}\"{}",
-        super::rawmakase_namespace(attributes.iter().map(|(k, _)| k.as_str()))
+         xmlns:crs=\"{CRS}\"{}{}",
+        super::rawmakase_namespace(attributes.iter().map(|(k, _)| k.as_str())),
+        if photo.regions.is_empty() {
+            String::new()
+        } else {
+            super::regions::NAMESPACES
+                .iter()
+                .map(|(prefix, uri)| format!("\n    xmlns:{prefix}=\"{uri}\""))
+                .collect()
+        }
     );
     for (key, value) in &attributes {
         let _ = write!(out, "\n   {key}=\"{}\"", escape_text(value));
@@ -813,6 +825,11 @@ fn packet_for(r: &Recipe, m: &Metadata, photo: &Photo, merged: Option<&MergedDng
     let (subject, hierarchical) = keyword_lists(&photo.keywords);
     list(&mut out, "dc:subject", "Bag", &subject);
     list(&mut out, "lr:hierarchicalSubject", "Bag", &hierarchical);
+    out.push_str(&super::regions::element(
+        &photo.regions,
+        photo.size.0,
+        photo.size.1,
+    ));
     if photo.settings {
         out.extend(look_element(r));
         curve(&mut out, "ToneCurvePV2012", &r.curve);

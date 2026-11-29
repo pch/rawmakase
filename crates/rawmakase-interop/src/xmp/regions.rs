@@ -6,7 +6,7 @@
 //! EXIF orientation turns it has its regions in the frame before the turn. RAWmakase
 //! keeps faces upright, as the photo is shown, so [`to_upright`] turns a stored area
 //! into that frame.
-use crate::xml::ns::{MWG_RS, RDF, ST_AREA};
+use crate::xml::ns::{MWG_RS, RDF, ST_AREA, ST_DIM};
 use roxmltree::Node;
 
 /// One face region: its name (empty when unnamed) and its area as `[x, y, w, h]`, the
@@ -91,6 +91,42 @@ pub(crate) fn read(descriptions: &[Node<'_, '_>]) -> Option<Vec<Region>> {
     }
     Some(out)
 }
+
+/// The `mwg-rs:Regions` element for `regions` of an image of `width × height` pixels
+/// as stored, indented as a description's property, ready to go in a packet whose
+/// description declares the `mwg-rs`, `stArea` and `stDim` namespaces
+/// ([`NAMESPACES`]). Nothing when there are no regions.
+pub fn element(regions: &[Region], width: u32, height: u32) -> String {
+    if regions.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    out.push_str("   <mwg-rs:Regions rdf:parseType=\"Resource\">\n");
+    out.push_str(&format!(
+        "    <mwg-rs:AppliedToDimensions stDim:w=\"{width}\" stDim:h=\"{height}\" stDim:unit=\"pixel\"/>\n"
+    ));
+    out.push_str("    <mwg-rs:RegionList>\n     <rdf:Bag>\n");
+    for r in regions {
+        let [x, y, w, h] = r.area;
+        out.push_str("      <rdf:li rdf:parseType=\"Resource\">\n");
+        out.push_str(&format!(
+            "       <mwg-rs:Area stArea:x=\"{x:.6}\" stArea:y=\"{y:.6}\" stArea:w=\"{w:.6}\" stArea:h=\"{h:.6}\" stArea:unit=\"normalized\"/>\n"
+        ));
+        if !r.name.is_empty() {
+            out.push_str(&format!(
+                "       <mwg-rs:Name>{}</mwg-rs:Name>\n",
+                crate::xml::escape_text(&r.name)
+            ));
+        }
+        out.push_str("       <mwg-rs:Type>Face</mwg-rs:Type>\n      </rdf:li>\n");
+    }
+    out.push_str("     </rdf:Bag>\n    </mwg-rs:RegionList>\n   </mwg-rs:Regions>\n");
+    out
+}
+
+/// The namespace declarations [`element`] needs.
+pub const NAMESPACES: [(&str, &str); 3] =
+    [("mwg-rs", MWG_RS), ("stArea", ST_AREA), ("stDim", ST_DIM)];
 
 /// A stored area `[x, y, w, h]` (centre and size) as a photo stored with EXIF
 /// `orientation` shows it upright: mirrored or upside down for 2 to 4. A quarter turn
@@ -218,6 +254,33 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn faces_written_read_back() {
+        let regions = vec![
+            Region {
+                name: "Ann & Bo".into(),
+                area: [0.25, 0.5, 0.1, 0.15],
+            },
+            Region {
+                name: String::new(),
+                area: [0.75, 0.5, 0.1, 0.15],
+            },
+        ];
+        let packet = format!(
+            "<rdf:RDF xmlns:rdf=\"{RDF}\"><rdf:Description rdf:about=\"\" {}>\n{}</rdf:Description></rdf:RDF>",
+            NAMESPACES
+                .iter()
+                .map(|(p, u)| format!("xmlns:{p}=\"{u}\""))
+                .collect::<Vec<_>>()
+                .join(" "),
+            element(&regions, 6000, 4000)
+        );
+        let doc = roxmltree::Document::parse(&packet).unwrap();
+        assert_eq!(read(&descriptions(&doc)).unwrap(), regions);
+        assert!(element(&[], 1, 1).is_empty());
+    }
+
     /// MWG regions are of the image as stored: a file mirrored (2) has its face, upright
     /// at the left, at the right of the stored image; upside down (3), at the bottom
     /// right.

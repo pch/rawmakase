@@ -670,6 +670,7 @@ impl Editor {
                         People::read(catalog)?.leave_out(&mut keywords);
                         Ok(Values {
                             descriptive,
+                            faces: Vec::new(),
                             keywords: keywords
                                 .into_iter()
                                 .map(|k| crate::xmp::write::KeywordPath {
@@ -786,10 +787,10 @@ impl Editor {
             }
             _ => (Vec::new().into_iter(), Vec::new().into_iter()),
         };
-        Ok(scope
+        scope
             .photos
             .iter()
-            .map(|chosen| {
+            .map(|chosen| -> anyhow::Result<BatchPhoto> {
                 let mut photo = match chosen.id {
                     Some(_) => BatchPhoto::from_record(
                         records.next().expect("a record for each photo"),
@@ -808,6 +809,22 @@ impl Editor {
                         catalog: None,
                     },
                 };
+                // The people named in it, as face regions, unless left out.
+                if let (Some(id), false, Some(l)) = (chosen.id, remove_person, &self.core.library) {
+                    let named = l
+                        .session
+                        .catalog()
+                        .named_faces(id, &rawmakase_faces::FACES.key())?;
+                    photo.values.faces = named
+                        .faces
+                        .into_iter()
+                        .map(|(name, bbox)| crate::export::assemble::NamedFace {
+                            name,
+                            bbox,
+                            found: named.found,
+                        })
+                        .collect();
+                }
                 photo.place = Some((chosen.place, scope.chosen));
                 if chosen.open {
                     photo.edit = Edit::Shown {
@@ -816,9 +833,9 @@ impl Editor {
                         file: self.core.document.file.clone(),
                     };
                 }
-                photo
+                Ok(photo)
             })
-            .collect())
+            .collect()
     }
 
     /// Plans where each file goes and queues the batch, or asks about the files
