@@ -427,6 +427,9 @@ fn build_session_with(
 /// would not be the one that runs. When none loads, every one is named with
 /// why.
 pub fn load_runtime(candidates: &[PathBuf]) -> Result<Environment, InferenceError> {
+    if candidates.is_empty() {
+        return Err(none_given());
+    }
     let mut loaded = ENVIRONMENT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((from, environment)) = loaded.as_ref() {
         return the_one_loaded(from, candidates).map(|()| environment.clone());
@@ -436,6 +439,14 @@ pub fn load_runtime(candidates: &[PathBuf]) -> Result<Environment, InferenceErro
     Ok(environment)
 }
 
+/// No runtime to try, whether or not one has loaded.
+fn none_given() -> InferenceError {
+    InferenceError::RuntimeUnavailable(format!(
+        "no ONNX Runtime library was given or found ({} or the like)",
+        runtime_file_names()[0]
+    ))
+}
+
 /// The first of `candidates` that `open` opens, with it, else every one
 /// named with why it didn't.
 fn first_that_opens<T>(
@@ -443,10 +454,7 @@ fn first_that_opens<T>(
     open: impl Fn(&Path) -> Result<T, String>,
 ) -> Result<(PathBuf, T), InferenceError> {
     if candidates.is_empty() {
-        return Err(InferenceError::RuntimeUnavailable(format!(
-            "no ONNX Runtime library was given or found ({} or the like)",
-            runtime_file_names()[0]
-        )));
+        return Err(none_given());
     }
     let mut tried = Vec::new();
     for path in candidates {
@@ -631,6 +639,19 @@ mod tests {
         };
         assert!(why.contains(&*other.to_string_lossy()), "{why}");
         assert!(why.contains(&*loaded.to_string_lossy()), "{why}");
+    }
+
+    /// No runtime to try says so, whether or not one has loaded: it is
+    /// answered before the loaded one is looked at.
+    #[test]
+    fn no_runtime_to_try_says_none_was_given() {
+        let Err(InferenceError::RuntimeUnavailable(why)) = load_runtime(&[]) else {
+            panic!("an empty list loaded a runtime")
+        };
+        assert!(
+            why.starts_with("no ONNX Runtime library was given or found"),
+            "{why}"
+        );
     }
 
     /// The variable's library, then the files in the program's folders, in
