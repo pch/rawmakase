@@ -138,7 +138,7 @@ impl Library {
                 continue;
             }
             let galley = painter.layout_no_wrap(
-                said.clone(),
+                said,
                 egui::FontId::proportional(text::SMALL),
                 if confirmed {
                     Color32::WHITE
