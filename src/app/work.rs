@@ -63,6 +63,7 @@ enum Label {
     Fixed(&'static str),
     /// The batch edit's own name: Sync Settings, Auto Settings or a preset's.
     Batch,
+    PhotoMerge,
 }
 
 /// What the close guard calls an export or preview a control command started.
@@ -250,7 +251,7 @@ const WORK: &[Row] = &[
     Row {
         kind: Kind::MergeHdr,
         running: Some(|e| e.merge_hdr.running()),
-        closing: Some(Label::Fixed(crate::app::merge_hdr::MERGE_HDR)),
+        closing: Some(Label::PhotoMerge),
         status: None,
         slows_previews: true,
         pauses_checksums: true,
@@ -573,6 +574,7 @@ impl Editor {
             .filter(|row| row.closing.is_some() && running(self, row))
             .find_map(|row| match row.closing? {
                 Label::Fixed(text) => Some(text.into()),
+                Label::PhotoMerge => self.merge_hdr.running_title().map(Cow::Borrowed),
                 Label::Batch => self.activity.batch().map(|b| b.name().to_string().into()),
             })
     }

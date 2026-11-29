@@ -45,6 +45,7 @@ pub(in crate::app) enum Request {
     Read(Vec<PhotoId>),
     /// Merge to HDR… of these photos, a bracket, once its window says how.
     MergeHdr(Vec<PhotoId>),
+    MergePanorama(Vec<PhotoId>),
     /// A file operation (Delete, the thumbnail menu), for the editor to plan and
     /// confirm.
     File(FileRequest),
@@ -67,6 +68,7 @@ impl Request {
             Self::Read(ids) => Self::Read(keep(ids)?),
             Self::ExportPhotos(ids, previous) => Self::ExportPhotos(keep(ids)?, previous),
             Self::MergeHdr(ids) => Self::MergeHdr(keep(ids)?),
+            Self::MergePanorama(ids) => Self::MergePanorama(keep(ids)?),
             Self::EditIn(ids, which) => Self::EditIn(keep(ids)?, which),
             Self::Export(CatalogExportRequest {
                 name,

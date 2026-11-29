@@ -2,7 +2,7 @@ use crate::app::Editor;
 use crate::app::Module;
 use crate::app::develop::state::Tool;
 use crate::app::develop::workflow::Flushed;
-use crate::app::merge_hdr::MERGE_HDR;
+use crate::app::merge_hdr::{MERGE_HDR, MERGE_PANORAMA};
 use crate::app::shell::commands::registry::bindings;
 use crate::app::shell::dialogs::{CatalogDialog, FolderAction};
 use crate::app::shell::keymap::FrameKeys;
@@ -53,6 +53,7 @@ impl Editor {
                     | Request::Removal(_)
                     | Request::Read(_)
                     | Request::MergeHdr(_)
+                    | Request::MergePanorama(_)
                     | Request::ExportPhotos(..)
                     | Request::ConfigureEditors
                     | Request::File(_)
@@ -85,6 +86,7 @@ impl Editor {
                 Request::Read(ids) => self.modal = Some(crate::app::Modal::ReadMetadata(ids)),
                 Request::ExportPhotos(ids, previous) => self.export_photos(ids, previous),
                 Request::MergeHdr(ids) => self.open_merge_hdr(ids),
+                Request::MergePanorama(ids) => self.open_merge_panorama(ids),
                 Request::EditIn(ids, which) => self.edit_in(ids, which),
                 Request::ConfigureEditors => {
                     self.open_preferences(crate::app::preferences::Tab::ExternalEditing)
@@ -2288,7 +2290,7 @@ impl Editor {
                 // What only runs without its own way to stop it: closing anyway
                 // must stay possible should it stall on a network share.
                 let anyway = match waits_for.as_deref() {
-                    Some(OUTPUT | MERGE_HDR) => Some("Cancel it and close"),
+                    Some(OUTPUT | MERGE_HDR | MERGE_PANORAMA) => Some("Cancel it and close"),
                     Some(FOLDER_CHANGE | FILE_CHANGE | AUTO_SYNC) => Some("Close anyway"),
                     Some(SENDING) => Some("Stop sending and close"),
                     _ => None,

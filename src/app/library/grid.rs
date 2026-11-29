@@ -356,10 +356,13 @@ impl Library {
                 self.ask(super::outbox::Request::Read(ids));
             }
             // The selection's, wherever the menu is: see `MenuTarget`.
-            PhotoAction::MergeHdr => {
+            PhotoAction::MergeHdr | PhotoAction::MergePanorama => {
                 if self.menu_target(photo.id, whole_selection).merges() {
                     let ids = self.selected_ids();
-                    self.ask(super::outbox::Request::MergeHdr(ids));
+                    self.ask(match action {
+                        PhotoAction::MergePanorama => super::outbox::Request::MergePanorama(ids),
+                        _ => super::outbox::Request::MergeHdr(ids),
+                    });
                 }
             }
             PhotoAction::MoveToFolder => {

@@ -1,4 +1,4 @@
-//! Merge to HDR… in the app: its window, the merge on a thread of its own,
+//! Photo Merge in the app: its window, the merge on a thread of its own,
 //! and the merged DNG added to the catalog, stacked and shown.
 //!
 //! The Library's thumbnail menu, Photo › Merge to HDR… and the `merge_hdr`
@@ -30,17 +30,19 @@
 use crate::app::{Editor, Module, task, worker::Event};
 use crate::catalog::{CatalogLocation, PhotoId};
 use crate::edits::EditRecord;
-use crate::merge_hdr::{ActiveEdit, Published};
+use crate::merge_hdr::{ActiveEdit, LinearMerge, Published};
 use crate::raw_defaults::DevelopDefaults;
 use anyhow::{Context, Result};
 use eframe::egui;
 use rawmakase_cancel::Cancel;
+use rawmakase_hdr_merge::panorama::{self, Projection, StitchOptions, StitchStage};
 use rawmakase_hdr_merge::{Deghost, Destination, FrameInput, MergeOptions, Stage, bracket};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// What the close guard calls a merge.
 pub(in crate::app) const MERGE_HDR: &str = "Merge to HDR";
+pub(in crate::app) const MERGE_PANORAMA: &str = "Merge Panorama";
 
 /// Merge to HDR's window, its merge and the DNG on its way into the catalog.
 #[derive(Default)]
@@ -71,10 +73,34 @@ struct Dialog {
     frames: Vec<Frame>,
     /// Why these photos can't be merged; Merge waits for another selection.
     problem: Option<String>,
-    align: bool,
-    deghost: Deghost,
-    stack: bool,
+    options: Settings,
     open: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Settings {
+    Hdr {
+        align: bool,
+        deghost: Deghost,
+        stack: bool,
+    },
+    Panorama {
+        projection: Projection,
+        auto_crop: bool,
+    },
+}
+
+impl Settings {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Hdr { .. } => MERGE_HDR,
+            Self::Panorama { .. } => MERGE_PANORAMA,
+        }
+    }
+
+    fn panorama(self) -> bool {
+        matches!(self, Self::Panorama { .. })
+    }
 }
 
 /// A photo as the window lists it.
@@ -91,14 +117,20 @@ pub(in crate::app) struct Job {
     pub(in crate::app) active: usize,
     /// The active photo's edit as the catalog had it.
     record: EditRecord,
-    options: MergeOptions,
+    options: JobOptions,
     raw_defaults: Arc<DevelopDefaults>,
     /// The imported lens profiles the photos and the merge are opened with.
     libraries: crate::libraries::Libraries,
 }
 
+enum JobOptions {
+    Hdr(MergeOptions),
+    Panorama(StitchOptions),
+}
+
 /// A merge under way, from Merge until its DNG is in the catalog.
 struct Running {
+    title: &'static str,
     generation: u64,
     catalog: CatalogLocation,
     /// The photos merged, to stack the DNG with.
@@ -115,6 +147,7 @@ enum Progress {
     #[default]
     Starting,
     Stage(Stage, f32),
+    Panorama(StitchStage, f32),
     Saving,
 }
 
@@ -129,6 +162,7 @@ enum Phase {
 /// What the merge's and the import's workers send back.
 pub(crate) enum Done {
     Merged {
+        title: &'static str,
         generation: u64,
         result: Result<Box<Published>, String>,
         cancelled: bool,
@@ -157,6 +191,10 @@ impl MergeHdr {
             .as_ref()
             .is_some_and(|r| !matches!(r.phase, Phase::Adding(_)))
     }
+    pub(in crate::app) fn running_title(&self) -> Option<&'static str> {
+        self.running.as_ref().map(|running| running.title)
+    }
+
     /// Stops the merge, or forgets a DNG waiting to be added; returns the
     /// DNG left outside the catalog, if one was published. A merge stopped
     /// publishes nothing. An import under way is left to finish.
@@ -181,6 +219,28 @@ impl MergeHdr {
 impl Editor {
     /// Opens Merge to HDR's window for `ids`, the Library's selection.
     pub(in crate::app) fn open_merge_hdr(&mut self, ids: Vec<PhotoId>) {
+        self.open_photo_merge(
+            ids,
+            Settings::Hdr {
+                align: true,
+                deghost: Deghost::None,
+                stack: false,
+            },
+        );
+    }
+
+    /// Opens the Panorama window for the Library selection.
+    pub(in crate::app) fn open_merge_panorama(&mut self, ids: Vec<PhotoId>) {
+        self.open_photo_merge(
+            ids,
+            Settings::Panorama {
+                projection: Projection::Cylindrical,
+                auto_crop: true,
+            },
+        );
+    }
+
+    fn open_photo_merge(&mut self, ids: Vec<PhotoId>, options: Settings) {
         if self.merge_hdr.running.is_some() {
             self.messages
                 .warn("A merge is already running: wait for it, or cancel it, first.");
@@ -200,21 +260,42 @@ impl Editor {
         let Some(library) = &self.library else {
             return;
         };
-        let ids: Vec<PhotoId> = ids
+        let mut ids: Vec<PhotoId> = ids
             .into_iter()
             .filter(|id| library.photo(*id).is_some())
             .collect();
-        let active = library
-            .selected()
-            .filter(|id| ids.contains(id))
-            .or(ids.first().copied());
+        if options.panorama() {
+            let all_dated = ids
+                .iter()
+                .all(|id| library.photo(*id).is_some_and(|p| !p.captured.is_empty()));
+            ids.sort_by_key(|id| {
+                let p = library.photo(*id).expect("already filtered");
+                (
+                    all_dated.then(|| p.captured.clone()),
+                    p.filename.clone(),
+                    *id,
+                )
+            });
+        }
+        let active = if options.panorama() {
+            ids.first().copied()
+        } else {
+            library
+                .selected()
+                .filter(|id| ids.contains(id))
+                .or(ids.first().copied())
+        };
         let Some(active) = active else {
             return;
         };
         let catalog = library.session.catalog();
         let photos: Vec<_> = ids.iter().filter_map(|id| library.photo(*id)).collect();
-        // A selection too large to be a bracket reads nothing more.
-        let infos: Vec<_> = if photos.len() <= bracket::MAX_FRAMES {
+        let max = if options.panorama() {
+            panorama::MAX_FRAMES
+        } else {
+            bracket::MAX_FRAMES
+        };
+        let infos: Vec<_> = if photos.len() <= max {
             ids.iter()
                 .map(|id| catalog.photo_info(*id).ok().flatten().unwrap_or_default())
                 .collect()
@@ -223,7 +304,7 @@ impl Editor {
         };
         let frames = photos
             .iter()
-            .take(bracket::MAX_FRAMES)
+            .take(max)
             .zip(&infos)
             .map(|(photo, info)| Frame {
                 name: photo.filename.clone(),
@@ -234,13 +315,15 @@ impl Editor {
                     .join(", "),
             })
             .collect();
-        let problem = problem(
-            &photos
-                .iter()
-                .map(|p| (p.filename.as_str(), p.path.as_path()))
-                .collect::<Vec<_>>(),
-            &infos,
-        );
+        let selection: Vec<_> = photos
+            .iter()
+            .map(|p| (p.filename.as_str(), p.path.as_path()))
+            .collect();
+        let problem = if options.panorama() {
+            panorama_problem(&selection)
+        } else {
+            problem(&selection, &infos)
+        };
         let catalog = catalog.location().clone();
         self.merge_hdr.dialog = Some(Dialog {
             catalog,
@@ -248,10 +331,8 @@ impl Editor {
             active,
             frames,
             problem,
-            align: true,
-            deghost: Deghost::None,
-            stack: false,
-            open: true,
+            options,
+            open: !options.panorama(),
         });
     }
 
@@ -262,16 +343,23 @@ impl Editor {
         let Some(mut dialog) = self.merge_hdr.dialog.take() else {
             return;
         };
+        let title = dialog.options.title();
+        let panorama = dialog.options.panorama();
         let palette = crate::app::ui::theme::palette(ctx);
         let mut merge = false;
         let mut cancel = false;
-        let response = egui::Modal::new(egui::Id::new("merge-hdr"))
+        let id = if panorama {
+            "merge-panorama"
+        } else {
+            "merge-hdr"
+        };
+        let response = egui::Modal::new(egui::Id::new(id))
             .frame(widgets::modal_frame(&palette).inner_margin(design::margin_same(inset::DIALOG)))
             .show(ctx, |ui| {
-                crate::app::ui::widgets::name_dialog(ui, "Merge to HDR");
+                crate::app::ui::widgets::name_dialog(ui, title);
                 ui.set_width(400.);
                 ui.label(
-                    egui::RichText::new("Merge to HDR")
+                    egui::RichText::new(title)
                         .size(text::TITLE)
                         .color(palette.tone(Tone::STRONG)),
                 );
@@ -295,18 +383,20 @@ impl Editor {
                     );
                 }
                 ui.add_space(space::M);
-                ui.checkbox(&mut dialog.align, "Auto Align");
+                let help = match &mut dialog.options {
+                    Settings::Hdr { align, deghost, stack } => {
+                        ui.checkbox(align, "Auto Align");
                 crate::app::ui::widgets::dropdown_row(ui, |ui| {
                     ui.label("Deghost");
                     crate::app::ui::widgets::named_menu(
                         crate::app::ui::widgets::dropdown(ui, "merge-hdr-deghost")
-                            .selected_text(deghost_name(dialog.deghost))
+                            .selected_text(deghost_name(*deghost))
                             .show_ui(ui, |ui| {
                                 for level in
                                     [Deghost::None, Deghost::Low, Deghost::Medium, Deghost::High]
                                 {
                                     ui.selectable_value(
-                                        &mut dialog.deghost,
+                                        deghost,
                                         level,
                                         deghost_name(level),
                                     );
@@ -315,29 +405,62 @@ impl Editor {
                         "Deghost",
                     );
                 });
-                ui.checkbox(&mut dialog.stack, "Create Stack");
-                ui.checkbox(&mut dialog.open, "Open after Merge");
+                        ui.checkbox(stack, "Create Stack");
+                        ui.checkbox(&mut dialog.open, "Open after Merge");
+                        "The merge is saved as a DNG beside the active photo, named after it, and starts with its white balance, profile and lens corrections."
+                    }
+                    Settings::Panorama { projection, auto_crop } => {
+                        widgets::dropdown_row(ui, |ui| {
+                            ui.label("Projection");
+                            widgets::named_menu(
+                                widgets::dropdown(ui, "panorama-projection")
+                                    .selected_text(projection_name(*projection))
+                                    .show_ui(ui, |ui| {
+                                        for choice in [Projection::Cylindrical, Projection::Spherical] {
+                                            ui.selectable_value(projection, choice, projection_name(choice));
+                                        }
+                                    }),
+                                "Projection",
+                            );
+                        });
+                        ui.add_space(space::XS);
+                        ui.horizontal(|ui| {
+                            ui.label("Auto Crop");
+                            if widgets::switch(ui, *auto_crop, "Auto Crop").clicked() {
+                                *auto_crop = !*auto_crop;
+                            }
+                        });
+                        "Use a single row taken in sequence at one focal length and exposure. The DNG is saved beside the first photo and added to this catalog."
+                    }
+                };
                 ui.label(
-                    egui::RichText::new(
-                        "The merge is saved as a DNG beside the active photo, named after it, \
-                         and starts with its white balance, profile and lens corrections.",
-                    )
+                    egui::RichText::new(help)
                     .size(text::LABEL)
                     .color(palette.tone(Tone::MUTED)),
                 );
                 ui.add_space(space::XL);
-                ui.horizontal(|ui| {
+                let controls = |ui: &mut egui::Ui| {
                     ui.spacing_mut().button_padding = button::DIALOG;
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
-                    merge = ui
-                        .add_enabled_ui(dialog.problem.is_none(), |ui| {
+                    let merge_button = |ui: &mut egui::Ui| {
+                        ui.add_enabled_ui(dialog.problem.is_none(), |ui| {
                             widgets::primary_button(ui, "Merge")
                         })
                         .inner
-                        .clicked();
-                });
+                        .clicked()
+                    };
+                    if panorama {
+                        merge = merge_button(ui);
+                        cancel = ui.button("Cancel").clicked();
+                    } else {
+                        cancel = ui.button("Cancel").clicked();
+                        merge = merge_button(ui);
+                    }
+                };
+                if panorama {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), controls);
+                } else {
+                    ui.horizontal(controls);
+                }
             });
         if cancel || response.should_close() {
             return;
@@ -352,18 +475,20 @@ impl Editor {
     /// Starts merging what `dialog` says, once the open edit is saved: the
     /// active photo's edit is read from the catalog.
     fn start_merge_hdr(&mut self, dialog: Dialog) {
+        let title = dialog.options.title();
         if !self.flush() {
-            self.messages
-                .warn("Merge to HDR didn't start: the open edit couldn't be saved first.");
+            self.messages.warn(format!(
+                "{title} didn't start: the open edit couldn't be saved first."
+            ));
             return;
         }
         let Some(library) = &self.library else {
             return;
         };
         if *library.session.catalog().location() != dialog.catalog {
-            self.messages.warn(
-                "Merge to HDR didn't start: another catalog is open now. Choose the photos again.",
-            );
+            self.messages.warn(format!(
+                "{title} didn't start: another catalog is open now. Choose the photos again."
+            ));
             return;
         }
         let sources: Vec<PathBuf> = dialog
@@ -373,28 +498,53 @@ impl Editor {
             .collect();
         let active = dialog.photos.iter().position(|id| *id == dialog.active);
         let (Some(active), true) = (active, sources.len() == dialog.photos.len()) else {
-            self.messages
-                .warn("Merge to HDR didn't start: its photos are no longer in the catalog.");
+            self.messages.warn(format!(
+                "{title} didn't start: its photos are no longer in the catalog."
+            ));
             return;
         };
         let record = match library.session.catalog().edit_record(dialog.active) {
             Ok(record) => record,
             Err(e) => {
                 self.messages.fail(format!(
-                    "Merge to HDR didn't start: the active photo's edit couldn't be read: {e:#}"
+                    "{title} didn't start: the active photo's edit couldn't be read: {e:#}"
                 ));
                 return;
             }
         };
+        let software = format!("RAWmakase {}", env!("CARGO_PKG_VERSION"));
+        let demosaic = self.session.demosaic;
+        let (options, stack) = match dialog.options {
+            Settings::Hdr {
+                align,
+                deghost,
+                stack,
+            } => (
+                JobOptions::Hdr(MergeOptions {
+                    demosaic,
+                    align,
+                    deghost,
+                    software,
+                }),
+                stack,
+            ),
+            Settings::Panorama {
+                projection,
+                auto_crop,
+            } => (
+                JobOptions::Panorama(StitchOptions {
+                    projection,
+                    auto_crop,
+                    demosaic,
+                    software,
+                }),
+                false,
+            ),
+        };
         let job = Job {
             active,
             record,
-            options: MergeOptions {
-                demosaic: self.session.demosaic,
-                align: dialog.align,
-                deghost: dialog.deghost,
-                software: format!("RAWmakase {}", env!("CARGO_PKG_VERSION")),
-            },
+            options,
             raw_defaults: self.raw_defaults.clone(),
             libraries: self.libraries.clone(),
             sources,
@@ -402,11 +552,12 @@ impl Editor {
         let (generation, cancel) = self.merge_hdr.task.start();
         let progress = Arc::new(Mutex::new(Progress::default()));
         self.merge_hdr.running = Some(Running {
+            title,
             generation,
             catalog: library.session.catalog().location().clone(),
             photos: dialog.photos,
             frames: job.sources.len(),
-            stack: dialog.stack,
+            stack,
             open: dialog.open,
             progress: progress.clone(),
             phase: Phase::Merging,
@@ -432,6 +583,7 @@ impl Editor {
                     )
                 });
                 let _ = tx.send(Event::MergeHdr(Box::new(Done::Merged {
+                    title,
                     generation,
                     result: result.map(Box::new).map_err(|e| format!("{e:#}")),
                     cancelled,
@@ -439,6 +591,7 @@ impl Editor {
             },
             move |tx, why| {
                 let _ = tx.send(Event::MergeHdr(Box::new(Done::Merged {
+                    title,
                     generation,
                     result: Err(why),
                     cancelled: false,
@@ -455,23 +608,35 @@ impl Editor {
         let Some(running) = &self.merge_hdr.running else {
             return;
         };
+        let title = running.title;
         let (line, fraction) = match &running.phase {
             Phase::Merging => match *running.progress.lock().unwrap_or_else(|e| e.into_inner()) {
-                Progress::Starting => ("Merge to HDR: starting".to_string(), 0.),
+                Progress::Starting => (format!("{title}: starting"), 0.),
                 Progress::Stage(stage, done) => (
                     format!(
-                        "Merge to HDR: {}",
+                        "{title}: {}",
                         crate::merge_hdr::stage_text(stage, running.frames)
                             .unwrap_or_else(|| "merging".into())
                             .to_lowercase()
                     ),
                     done,
                 ),
-                Progress::Saving => ("Merge to HDR: saving".to_string(), 1.),
+                Progress::Panorama(stage, done) => {
+                    let detail = match stage {
+                        StitchStage::Read(i) => {
+                            format!("reading frame {} of {}", i + 1, running.frames)
+                        }
+                        StitchStage::Align => "aligning frames".into(),
+                        StitchStage::Blend(i) => {
+                            format!("stitching frame {} of {}", i + 1, running.frames)
+                        }
+                        StitchStage::Encode => "encoding DNG".into(),
+                    };
+                    (format!("{title}: {detail}"), done)
+                }
+                Progress::Saving => (format!("{title}: saving"), 1.),
             },
-            Phase::Waiting(_) | Phase::Adding(_) => {
-                ("Merge to HDR: adding to the catalog".to_string(), 1.)
-            }
+            Phase::Waiting(_) | Phase::Adding(_) => (format!("{title}: adding to the catalog"), 1.),
         };
         let palette = crate::app::ui::theme::palette(ui.ctx());
         let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(230., 28.), egui::Sense::hover());
@@ -533,12 +698,13 @@ impl Editor {
     /// publishes nothing; a DNG already saved stays outside the catalog.
     pub(in crate::app) fn cancel_merge_hdr(&mut self) {
         let running = self.merge_hdr.running();
+        let title = self.merge_hdr.running_title().unwrap_or(MERGE_HDR);
         match self.merge_hdr.cancel() {
             Some(path) => self.messages.warn(format!(
-                "Merge to HDR: saved at {}, not added to the catalog",
+                "{title}: saved at {}, not added to the catalog",
                 path.display()
             )),
-            None if running => self.messages.note("Merge to HDR cancelled"),
+            None if running => self.messages.note(format!("{title} cancelled")),
             None => {}
         }
     }
@@ -547,15 +713,22 @@ impl Editor {
     pub(in crate::app) fn merge_hdr_done(&mut self, done: Done) {
         match done {
             Done::Merged {
+                title,
                 generation,
                 result,
                 cancelled,
-            } => self.merged(generation, result, cancelled),
+            } => self.merged(title, generation, result, cancelled),
             Done::Added { generation, result } => self.merge_added(generation, result),
         }
     }
 
-    fn merged(&mut self, generation: u64, result: Result<Box<Published>, String>, cancelled: bool) {
+    fn merged(
+        &mut self,
+        title: &'static str,
+        generation: u64,
+        result: Result<Box<Published>, String>,
+        cancelled: bool,
+    ) {
         let current = self
             .merge_hdr
             .running
@@ -565,7 +738,7 @@ impl Editor {
             // Cancelled, but done just before it saw that.
             if let Ok(published) = result {
                 self.messages.warn(format!(
-                    "Merge to HDR: saved at {}, not added to the catalog",
+                    "{title}: saved at {}, not added to the catalog",
                     published.path.display()
                 ));
             }
@@ -577,15 +750,15 @@ impl Editor {
             Err(why) => {
                 self.merge_hdr.running = None;
                 if cancelled {
-                    self.messages.note("Merge to HDR cancelled");
+                    self.messages.note(format!("{title} cancelled"));
                 } else {
-                    self.messages.fail(format!("Merge to HDR: {why}"));
+                    self.messages.fail(format!("{title}: {why}"));
                 }
                 return;
             }
         };
         for note in &published.notes {
-            self.messages.warn(format!("Merge to HDR: {note}"));
+            self.messages.warn(format!("{title}: {note}"));
         }
         if !self.merging_into_open_catalog() {
             let name = self
@@ -595,7 +768,7 @@ impl Editor {
                 .map(|r| r.catalog.name())
                 .unwrap_or_default();
             self.messages.warn(format!(
-                "Merge to HDR: saved at {}, but not added to {name}: another catalog is open now",
+                "{title}: saved at {}, but not added to {name}: another catalog is open now",
                 published.path.display()
             ));
             return;
@@ -608,6 +781,7 @@ impl Editor {
     /// Adds the DNG waiting to the catalog once nothing else holds it;
     /// called each frame meanwhile.
     pub(in crate::app) fn add_merged(&mut self) {
+        let title = self.merge_hdr.running_title().unwrap_or(MERGE_HDR);
         let waiting = self
             .merge_hdr
             .running
@@ -620,7 +794,7 @@ impl Editor {
             if let Some(Phase::Waiting(published)) = self.merge_hdr.running.take().map(|r| r.phase)
             {
                 self.messages.warn(format!(
-                    "Merge to HDR: saved at {}, but not added: another catalog is open now",
+                    "{title}: saved at {}, but not added: another catalog is open now",
                     published.path.display()
                 ));
             }
@@ -702,6 +876,7 @@ impl Editor {
         }
         self.activity.finish_dialog();
         let running = self.merge_hdr.running.take().expect("checked above");
+        let title = running.title;
         let Phase::Adding(published) = running.phase else {
             unreachable!("checked above");
         };
@@ -709,7 +884,7 @@ impl Editor {
         let added = match result {
             Ok(added) => added,
             Err(why) => {
-                self.messages.fail(format!("Merge to HDR: {why}"));
+                self.messages.fail(format!("{title}: {why}"));
                 return;
             }
         };
@@ -719,7 +894,7 @@ impl Editor {
             .is_some_and(|l| *l.session.catalog().location() == running.catalog);
         if !same {
             self.messages.warn(format!(
-                "Merge to HDR: {} was added to {}, which is no longer open",
+                "{title}: {} was added to {}, which is no longer open",
                 path.display(),
                 running.catalog.name()
             ));
@@ -735,13 +910,13 @@ impl Editor {
             match library.reread_after_added() {
                 Ok(()) => library.start_background_reads(),
                 Err(e) => self.messages.fail(format!(
-                    "Merge to HDR: added, but the catalog could not be read again: {e:#}"
+                    "{title}: added, but the catalog could not be read again: {e:#}"
                 )),
             }
         }
         let Some(photo) = self.catalog_photo_at(&path) else {
             self.messages.warn(format!(
-                "Merge to HDR: {} added, but not stacked or shown: it shows once the catalog \
+                "{title}: {} added, but not stacked or shown: it shows once the catalog \
                  is read again",
                 file_name(&path)
             ));
@@ -753,11 +928,11 @@ impl Editor {
             match library.stack_merge(photo, running.photos, "Stacked the merge with its photos") {
                 Ok(true) => {}
                 Ok(false) => self.messages.warn(format!(
-                    "Merge to HDR: {} wasn't stacked: none of its photos is in its folder",
+                    "{title}: {} wasn't stacked: none of its photos is in its folder",
                     file_name(&path)
                 )),
                 Err(e) => self.messages.fail(format!(
-                    "Merge to HDR: {} added, but not stacked: {e:#}",
+                    "{title}: {} added, but not stacked: {e:#}",
                     file_name(&path)
                 )),
             }
@@ -765,12 +940,16 @@ impl Editor {
         }
         if !added {
             self.messages.note(format!(
-                "Merge to HDR: {} was in the catalog already, which keeps its edit there",
+                "{title}: {} was in the catalog already, which keeps its edit there",
                 file_name(&path)
             ));
         } else {
-            self.messages
-                .done(format!("Merged to HDR: {}", file_name(&path)));
+            let done = if title == MERGE_HDR {
+                "Merged to HDR"
+            } else {
+                "Merged panorama"
+            };
+            self.messages.done(format!("{done}: {}", file_name(&path)));
         }
         if running.open {
             self.develop_catalog_photo(photo);
@@ -801,22 +980,50 @@ fn run(job: &Job, progress: &Mutex<Progress>, cancel: Cancel<'_>) -> Result<Publ
         cancel,
     )?;
     let set = |p: Progress| *progress.lock().unwrap_or_else(|e| e.into_inner()) = p;
-    let merged = rawmakase_hdr_merge::merge(
-        &inputs,
-        &job.options,
-        &|stage, done| set(Progress::Stage(stage, done)),
-        cancel,
-    )?;
-    set(Progress::Saving);
-    let mut published = crate::merge_hdr::publish(
-        &merged,
-        active.active(),
-        &job.raw_defaults,
-        &job.libraries,
-        &Destination::beside(active_path),
-        &job.options.software,
-        cancel,
-    )?;
+    let mut published = match &job.options {
+        JobOptions::Hdr(options) => {
+            let merged = rawmakase_hdr_merge::merge(
+                &inputs,
+                options,
+                &|stage, done| set(Progress::Stage(stage, done)),
+                cancel,
+            )?;
+            set(Progress::Saving);
+            crate::merge_hdr::publish(
+                &merged,
+                active.active(),
+                &job.raw_defaults,
+                &job.libraries,
+                &Destination::beside(active_path),
+                &options.software,
+                cancel,
+            )?
+        }
+        JobOptions::Panorama(options) => {
+            let stitched = panorama::stitch(
+                &inputs,
+                options,
+                &|stage, done| set(Progress::Panorama(stage, done)),
+                cancel,
+            )?;
+            set(Progress::Saving);
+            crate::merge_hdr::publish_linear(
+                LinearMerge {
+                    dng: &stitched.dng,
+                    inputs: &inputs,
+                    crop: stitched.crop,
+                    reference: active_path,
+                    kind: crate::xmp::write::MergeKind::Panorama,
+                },
+                active.active(),
+                &job.raw_defaults,
+                &job.libraries,
+                &Destination::panorama_beside(active_path),
+                &options.software,
+                cancel,
+            )?
+        }
+    };
     published.notes.splice(0..0, active.warnings);
     Ok(published)
 }
@@ -880,6 +1087,31 @@ fn problem(photos: &[(&str, &Path)], infos: &[crate::metadata::PhotoInfo]) -> Op
         }
     }
     None
+}
+
+fn panorama_problem(photos: &[(&str, &Path)]) -> Option<String> {
+    if !(2..=panorama::MAX_FRAMES).contains(&photos.len()) {
+        return Some(format!(
+            "Choose 2 to {} overlapping RAW photos.",
+            panorama::MAX_FRAMES
+        ));
+    }
+    for (i, (name, path)) in photos.iter().enumerate() {
+        if !crate::storage::is_raw(path) {
+            return Some(format!("{name} is not a RAW photo."));
+        }
+        if photos[..i].iter().any(|(_, other)| other == path) {
+            return Some(format!("{name} is chosen twice. Choose each source once."));
+        }
+    }
+    None
+}
+
+fn projection_name(projection: Projection) -> &'static str {
+    match projection {
+        Projection::Cylindrical => "Cylindrical",
+        Projection::Spherical => "Spherical",
+    }
 }
 
 fn deghost_name(level: Deghost) -> &'static str {

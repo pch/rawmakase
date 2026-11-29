@@ -58,7 +58,9 @@ fn merge(e: &mut Editor, ids: &[PhotoId], stack: bool, open: bool, stub: Stub) {
     e.open_merge_hdr(ids.to_vec());
     let mut dialog = e.merge_hdr.dialog.take().expect("the window opens");
     assert_eq!(dialog.problem, None);
-    dialog.stack = stack;
+    if let Settings::Hdr { stack: option, .. } = &mut dialog.options {
+        *option = stack;
+    }
     dialog.open = open;
     e.start_merge_hdr(dialog);
     assert!(e.merge_hdr.running.is_some(), "{}", e.messages.line());
@@ -626,5 +628,236 @@ fn shots_of_merge_to_hdr() -> Result<()> {
         },
         |e, ctx| e.merge_hdr_window(ctx),
     );
+    Ok(())
+}
+
+#[test]
+fn panorama_options_reach_the_merge_and_the_result_is_selected() -> Result<()> {
+    let (_dir, mut e, ids) = editor_with_catalog(&NAMES)?;
+    e.open_merge_panorama(ids.iter().rev().copied().collect());
+    let mut dialog = e.merge_hdr.dialog.take().unwrap();
+    assert_eq!(dialog.problem, None);
+    let filenames: Vec<_> = dialog.frames.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(filenames, NAMES);
+    dialog.options = Settings::Panorama {
+        projection: Projection::Spherical,
+        auto_crop: false,
+    };
+    e.merge_hdr.stub = Some(Arc::new(|job, _| {
+        let JobOptions::Panorama(options) = &job.options else {
+            panic!("wrong merge")
+        };
+        assert_eq!(options.projection, Projection::Spherical);
+        assert!(!options.auto_crop);
+        let path = job.sources[0].with_file_name("IMG_1-Pano.dng");
+        std::fs::write(&path, b"fixture")?;
+        Ok(Published {
+            path,
+            recipe: starting(),
+            notes: Vec::new(),
+        })
+    }));
+    e.start_merge_hdr(dialog);
+    assert_eq!(e.closing_waits_for().as_deref(), Some(MERGE_PANORAMA));
+    settle(&mut e);
+    let photo = listed(&e, "IMG_1-Pano.dng").unwrap();
+    let library = e.library.as_ref().unwrap();
+    assert_eq!(library.selected(), Some(photo));
+    assert_eq!(photos_in_catalog(&e), 4);
+    let path = &library.photo(photo).unwrap().path;
+    assert_eq!(
+        library
+            .session
+            .catalog()
+            .load_edit(photo, path)?
+            .unwrap()
+            .recipe,
+        starting()
+    );
+    Ok(())
+}
+
+#[test]
+fn shots_of_panorama() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    std::fs::create_dir_all(&photos)?;
+    for name in [
+        "IMG_1.NEF",
+        "IMG_2.NEF",
+        "IMG_3_with_a_long_name_from_a_trip_in_the_mountains.NEF",
+        "notes.jpg",
+    ] {
+        std::fs::write(photos.join(name), format!("fixture {name}"))?;
+    }
+    let path = d.path().join("test.rawmakase");
+    crate::catalog::Catalog::create(&path)?.add_folder(&photos)?;
+    for (shot, count, include_jpeg) in [
+        ("panorama", 2, false),
+        ("panorama-long-name", 3, false),
+        ("panorama-one-photo", 1, false),
+        ("panorama-unsupported", 3, true),
+    ] {
+        let path = path.clone();
+        crate::app::ui::shots::shot(
+            shot,
+            egui::vec2(800., 640.),
+            move |e, ctx| {
+                let library = crate::app::library::Library::load(&path, ctx.clone()).unwrap();
+                let mut ids: Vec<_> = library
+                    .session
+                    .photos()
+                    .iter()
+                    .filter(|p| !p.filename.ends_with(".jpg"))
+                    .take(count)
+                    .map(|p| p.id)
+                    .collect();
+                if include_jpeg {
+                    ids.push(
+                        library
+                            .session
+                            .photos()
+                            .iter()
+                            .find(|p| p.filename.ends_with(".jpg"))
+                            .unwrap()
+                            .id,
+                    );
+                }
+                e.library = Some(Box::new(library));
+                e.open_merge_panorama(ids);
+            },
+            |e, ctx| e.merge_hdr_window(ctx),
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs a folder containing a real panorama RAW sequence"]
+fn real_panorama_is_published_and_imported() -> Result<()> {
+    let source = std::path::PathBuf::from(
+        std::env::var_os("RAWMAKASE_PANORAMA_FIXTURE")
+            .expect("point to a folder of overlapping RAWs"),
+    );
+    let dir = tempfile::tempdir()?;
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    let mut expected = Vec::new();
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        if crate::storage::is_raw(&entry.path()) {
+            std::fs::copy(entry.path(), photos.join(entry.file_name()))?;
+            expected.push(entry.file_name());
+        }
+    }
+    expected.sort();
+    assert!(expected.len() >= 2);
+    let file = Path::new(&expected[0])
+        .file_stem()
+        .unwrap()
+        .to_string_lossy();
+    let catalog = dir.path().join("panorama-test.rawmakase");
+    crate::catalog::Catalog::create(&catalog)?.add_folder(&photos)?;
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    let library = crate::app::library::Library::load(&catalog, ctx.clone())?;
+    let ids: Vec<_> = library.session.photos().iter().map(|p| p.id).collect();
+    e.library = Some(Box::new(library));
+    e.open_merge_panorama(ids);
+    let dialog = e.merge_hdr.dialog.take().unwrap();
+    assert_eq!(dialog.problem, None);
+    let started = Instant::now();
+    e.start_merge_hdr(dialog);
+    while e.merge_hdr.running.is_some() && started.elapsed() < Duration::from_secs(120) {
+        std::thread::sleep(Duration::from_millis(8));
+        e.events(&ctx);
+        e.add_merged();
+    }
+    let path = photos.join(format!("{file}-Pano.dng"));
+    assert!(path.is_file(), "{}", e.messages.line());
+    let photo = listed(&e, path.file_name().unwrap().to_str().unwrap()).expect(e.messages.line());
+    let library = e.library.as_ref().unwrap();
+    assert_eq!(library.selected(), Some(photo));
+    let edit = library.session.catalog().load_edit(photo, &path)?.unwrap();
+    assert!(!edit.recipe.lens_profile);
+    assert!(edit.recipe.crop != Recipe::default().crop);
+    let raw = crate::photo::open(&path, &crate::photo::LensProfiles::none())?;
+    assert!(raw.metadata.wb.iter().all(|v| *v > 0.));
+    eprintln!(
+        "{} × {} DNG published, opened and catalogued in {:.1}s",
+        raw.metadata.width,
+        raw.metadata.height,
+        started.elapsed().as_secs_f64()
+    );
+    Ok(())
+}
+
+#[test]
+fn the_panorama_window_applies_projection_and_crop_controls() -> Result<()> {
+    use crate::app::testing::{centre, press_and_release};
+    let (_dir, mut e, ids) = editor_with_catalog(&NAMES)?;
+    let ctx = e.context.clone();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    e.open_merge_panorama(ids);
+    let frame = |e: &mut Editor, events| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800., 640.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| e.merge_hdr_window(ui.ctx()),
+        );
+        output.textures_delta.clear();
+        output
+            .platform_output
+            .accesskit_update
+            .expect("accessibility enabled")
+    };
+    let node =
+        |update: &egui::accesskit::TreeUpdate, label: &str, role: Option<egui::accesskit::Role>| {
+            update
+                .nodes
+                .iter()
+                .map(|(_, n)| n)
+                .find(|n| {
+                    (n.label() == Some(label) || n.value() == Some(label))
+                        && role.is_none_or(|role| n.role() == role)
+                })
+                .cloned()
+                .unwrap_or_else(|| panic!("no {label}"))
+        };
+    use egui::accesskit::Role;
+    frame(&mut e, Vec::new());
+    let shown = frame(&mut e, Vec::new());
+    let label = node(&shown, "Projection", Some(Role::Label));
+    let menu = node(&shown, "Cylindrical", Some(Role::ComboBox));
+    assert!((centre(&label).y - centre(&menu).y).abs() < 1.);
+    for (label, role) in [
+        ("Cylindrical", Some(Role::ComboBox)),
+        ("Spherical", None),
+        ("Auto Crop", Some(Role::CheckBox)),
+    ] {
+        let shown = frame(&mut e, Vec::new());
+        let [down, up] = press_and_release(centre(&node(&shown, label, role)));
+        frame(&mut e, down);
+        frame(&mut e, up);
+    }
+    assert!(matches!(
+        e.merge_hdr.dialog.unwrap().options,
+        Settings::Panorama {
+            projection: Projection::Spherical,
+            auto_crop: false
+        }
+    ));
     Ok(())
 }
