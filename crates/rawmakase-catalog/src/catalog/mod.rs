@@ -148,6 +148,16 @@ impl Catalog {
     pub fn create(path: &Path) -> Result<Self> {
         Opener::for_tests().create(path)
     }
+    /// A new catalog at `path`, opened as tests open one with `readers` of
+    /// the photos it adds.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn create_reading(path: &Path, readers: FileReaders) -> Result<Self> {
+        Opener {
+            readers: Some(readers),
+            ..Opener::for_tests()
+        }
+        .create(path)
+    }
     /// The catalog at `location`, opened as tests open one
     /// ([`Opener::for_tests`]).
     #[cfg(any(test, feature = "test-support"))]

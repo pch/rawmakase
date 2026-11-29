@@ -20,11 +20,13 @@ pub struct PresetLibrary {
     favorites: Option<PathBuf>,
 }
 impl PresetLibrary {
+    /// The folder of a data folder the presets are kept in.
+    pub(crate) const FOLDER: &str = "xmp-presets";
     /// The presets in the `xmp-presets` folder of each data folder, where
     /// RAWmakase imports them, and the layout and favorites files in the first.
     pub fn in_data_dirs(data_dirs: &[PathBuf]) -> Self {
         Self {
-            dirs: data_dirs.iter().map(|d| d.join("xmp-presets")).collect(),
+            dirs: data_dirs.iter().map(|d| d.join(Self::FOLDER)).collect(),
             layout: data_dirs.first().map(|d| d.join("preset-layout.json")),
             favorites: data_dirs.first().map(|d| d.join("preset-favorites.json")),
         }
@@ -36,6 +38,10 @@ impl PresetLibrary {
     /// The folders searched, in order.
     pub fn dirs(&self) -> &[PathBuf] {
         &self.dirs
+    }
+    /// The folder imports write to: the first, if there is one.
+    pub fn destination(&self) -> Option<&std::path::Path> {
+        self.dirs.first().map(PathBuf::as_path)
     }
     /// Every preset: the built-in ones first, as in Lightroom, then the
     /// installed ones by group and name, with the files that failed to read.

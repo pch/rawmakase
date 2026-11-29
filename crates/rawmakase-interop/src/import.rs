@@ -334,8 +334,8 @@ fn check_name(
 /// (`camera_profiles::import_into_dir`).
 const PROFILE_LIMIT: u64 = 16_000_000;
 
-/// Where an import puts what it takes: each a library folder RAWmakase
-/// searches, its data folder's by default ([`Destinations::in_data_dir`]).
+/// Where an import puts what it takes: the folder each library imports
+/// into, which it searches first ([`Destinations::of`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Destinations {
     /// The camera profile library: DCPs, look XMPs and the looks LUTs become.
@@ -347,14 +347,19 @@ pub struct Destinations {
 }
 
 impl Destinations {
-    /// The libraries in the data folder `dir`: its `camera-profiles`,
-    /// `lens-profiles` and `xmp-presets`, where the libraries look first.
-    pub fn in_data_dir(dir: &Path) -> Self {
-        Self {
-            profiles: dir.join("camera-profiles"),
-            lens_profiles: dir.join("lens-profiles"),
-            presets: dir.join("xmp-presets"),
-        }
+    /// Where imports into these libraries go: each one's
+    /// [`destination`](crate::presets::PresetLibrary::destination), the
+    /// folder it searches first. `None` when one of them has no folder.
+    pub fn of(
+        profiles: &crate::camera_profiles::ProfileLibrary,
+        lenses: &crate::lens::lcp::Profiles,
+        presets: &crate::presets::PresetLibrary,
+    ) -> Option<Self> {
+        Some(Self {
+            profiles: profiles.destination()?.to_path_buf(),
+            lens_profiles: lenses.destination()?.to_path_buf(),
+            presets: presets.destination()?.to_path_buf(),
+        })
     }
 }
 

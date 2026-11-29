@@ -67,31 +67,21 @@ impl ImportOptions {
 /// RAW decoders), so the app passes its reader in: `photo::camera_exif`.
 pub type CameraExifReader = fn(&Path) -> Option<crate::exif::CameraExif>;
 
-/// What photos added from folders get where their files have none: the
-/// Preferences' Creator and Copyright, which give way to the camera's own,
-/// read by the reader given; and the reader of the XMP a RAW's camera
-/// embeds, which the defaults give way to as well. The default is none,
-/// which reads nothing. Also the Preferences' choices for what is done with
-/// the photos added, taken once when adding starts.
+/// What Preferences give photos added from folders, taken once when adding
+/// starts: the Creator and Copyright, where neither the photo's files nor
+/// its camera's EXIF (read by the catalog's
+/// [`FileReaders`](super::FileReaders)) has one, and the choices for what is
+/// done with the photos added. The default is none of either.
 #[derive(Clone, Debug, Default)]
 pub struct NewPhotoDefaults {
     metadata: MetadataDefaults,
-    camera_exif: Option<CameraExifReader>,
-    raw_xmp: Option<super::RawXmpReader>,
     options: ImportOptions,
 }
 impl NewPhotoDefaults {
-    /// `metadata` where `camera_exif` finds no Artist or Copyright of the
-    /// camera's; new photos' RAWs' own XMP read by `raw_xmp`.
-    pub fn new(
-        metadata: MetadataDefaults,
-        camera_exif: CameraExifReader,
-        raw_xmp: super::RawXmpReader,
-    ) -> Self {
+    /// `metadata` where a photo and its camera have none.
+    pub fn new(metadata: MetadataDefaults) -> Self {
         Self {
             metadata,
-            camera_exif: Some(camera_exif),
-            raw_xmp: Some(raw_xmp),
             options: ImportOptions::default(),
         }
     }
@@ -103,40 +93,28 @@ impl NewPhotoDefaults {
     pub(super) fn snapshot(&self) -> (MetadataDefaults, ImportOptions) {
         (self.metadata.clone(), self.options.clone())
     }
-    /// These readers, with the Preferences an import journalled.
-    pub(super) fn with_snapshot(&self, metadata: MetadataDefaults, options: ImportOptions) -> Self {
-        Self {
-            metadata,
-            options,
-            ..self.clone()
-        }
-    }
-    /// `readers`, the catalog's opener's, with no metadata defaults: what
-    /// recovery of an import starts from, which journalled its Preferences
-    /// but can't journal the readers.
-    pub(super) fn reading(readers: Option<super::FileReaders>) -> Self {
-        Self {
-            camera_exif: readers.map(|r| r.camera_exif),
-            raw_xmp: readers.map(|r| r.raw_xmp),
-            ..Self::default()
-        }
+    /// The Preferences an import journalled.
+    pub(super) fn from_snapshot(metadata: MetadataDefaults, options: ImportOptions) -> Self {
+        Self { metadata, options }
     }
     /// Whether the bursts of the photos added are to be stacked.
     pub(super) fn stack_bursts(&self) -> bool {
         self.options.stack_bursts
     }
-    /// What reads the XMP a new photo's RAW embeds; nothing by default.
-    pub(super) fn raw_xmp(&self) -> super::RawXmpReader {
-        self.raw_xmp.unwrap_or(|_| None)
-    }
     /// What of the defaults a photo added from `file` gets: each one the
-    /// metadata read from its files (`read`) and its camera's EXIF both lack.
-    pub(super) fn for_file(&self, file: &Path, read: Option<&Read>) -> Fill {
+    /// metadata read from its files (`read`) and its camera's EXIF, read by
+    /// `camera_exif`, both lack.
+    pub(super) fn for_file(
+        &self,
+        file: &Path,
+        read: Option<&Read>,
+        camera_exif: Option<CameraExifReader>,
+    ) -> Fill {
         let defaults = &self.metadata;
         let (creator, copyright) = (defaults.creator.trim(), defaults.copyright.trim());
         let creator = !creator.is_empty() && read.is_none_or(|r| r.creator.is_none());
         let copyright = !copyright.is_empty() && read.is_none_or(|r| r.copyright.is_none());
-        let Some(camera_exif) = self.camera_exif.filter(|_| creator || copyright) else {
+        let Some(camera_exif) = camera_exif.filter(|_| creator || copyright) else {
             return Fill::default();
         };
         // Read once for both.

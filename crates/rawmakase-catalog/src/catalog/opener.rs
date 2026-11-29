@@ -30,9 +30,9 @@ pub struct Opener {
     /// when it couldn't write beside them (the data folder); `None` reads
     /// only the edits beside the photos.
     pub legacy_edits: Option<PathBuf>,
-    /// What reads a photo's camera EXIF and a RAW's own XMP for the photos
-    /// an interrupted Import Photos run adds when recovery finishes it, as
-    /// every photo added reads them; `None` reads neither.
+    /// What reads a photo's camera EXIF and a RAW's own XMP for every photo
+    /// the catalog adds, an interrupted Import Photos run's included when
+    /// recovery finishes it; `None` reads neither.
     pub readers: Option<FileReaders>,
 }
 

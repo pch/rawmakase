@@ -208,8 +208,6 @@ fn add(
     let path = &published.path;
     let defaults = crate::catalog::NewPhotoDefaults::new(
         crate::catalog::MetadataDefaults::load_in(&crate::environment::data_dir()),
-        crate::photo::camera_exif,
-        crate::photo::raw_xmp,
     );
     let added = crate::merge_hdr::import(catalog, published, &defaults)?;
     let mut notes = Vec::new();

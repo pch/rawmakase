@@ -307,7 +307,7 @@ pub struct ImportRequest {
     /// one place could be it.
     pub choices: Vec<Choice>,
     /// What the photos get as Add Folder's: the Preferences' metadata
-    /// defaults and readers, and Stack Camera Bursts.
+    /// defaults and Stack Camera Bursts, journalled with the run.
     pub defaults: NewPhotoDefaults,
     /// Lightroom's Apply During Import, applied over what the files hold.
     pub apply: ImportMetadata,
@@ -1362,7 +1362,7 @@ pub(super) fn execute_on(
             )? {
                 return set(catalog, *id, ItemState::NoChange, &why);
             }
-            run_item(&cx, catalog, *id, &request.defaults, false, cancel)
+            run_item(&cx, catalog, *id, false, cancel)
         })();
         if let Err(e) = run {
             stopped = Some(format!("{e:#}"));
@@ -1492,7 +1492,6 @@ fn run_item(
     cx: &copy::Cx<'_>,
     catalog: &mut Catalog,
     id: OperationId,
-    defaults: &NewPhotoDefaults,
     recovering: bool,
     cancel: Cancel<'_>,
 ) -> Result<()> {
@@ -1526,7 +1525,7 @@ fn run_item(
         }
     }
     let now = journal::item(&catalog.db, id)?.context("the journalled item is gone")?;
-    commit(cx, catalog, &now, defaults, recovering)
+    commit(cx, catalog, &now, recovering)
 }
 
 /// Whether the source of member `m` is the file scanned, as `proof` says.
@@ -1806,13 +1805,7 @@ fn leave(cx: &copy::Cx<'_>, catalog: &mut Catalog, item: &Item, why: &str) -> Re
 /// adds one (with the run's defaults), its import facts, in the run's
 /// import batch (made with the first photo), and the item `done`. A photo
 /// of the catalog there already leaves it `needs_recovery`, kept as it is.
-fn commit(
-    cx: &copy::Cx<'_>,
-    catalog: &mut Catalog,
-    item: &Item,
-    defaults: &NewPhotoDefaults,
-    recovering: bool,
-) -> Result<()> {
+fn commit(cx: &copy::Cx<'_>, catalog: &mut Catalog, item: &Item, recovering: bool) -> Result<()> {
     let Subject::Import(state) = &item.subject else {
         anyhow::bail!("not an import");
     };
@@ -1882,12 +1875,13 @@ fn commit(
         }
     }
     // What each photo's files hold, read before the transaction as Add
-    // Folder reads them, with what it was on the card.
+    // Folder reads them, with what it was on the card, and the Preferences
+    // the run journalled.
     let files: Vec<(PathBuf, &ImportedPhoto)> = photos
         .iter()
         .filter_map(|p| Some((item.members.get(p.member as usize)?.destination.clone()?, p)))
         .collect();
-    let defaults = defaults.with_snapshot(state.metadata.clone(), state.options.clone());
+    let defaults = NewPhotoDefaults::from_snapshot(state.metadata.clone(), state.options.clone());
     let mut read = catalog.read_new_photos(files, &defaults);
     for photo in &mut read {
         photo.facts = ImportFacts {
@@ -2092,11 +2086,7 @@ pub(super) fn decide(cx: &copy::Cx<'_>, catalog: &mut Catalog, item: &Item) -> R
                 false => finish_run(catalog, item.id),
             }
         }
-        Role::Photos { .. } => {
-            let defaults = NewPhotoDefaults::reading(catalog.opener.readers)
-                .with_snapshot(state.metadata.clone(), state.options.clone());
-            run_item(cx, catalog, item.id, &defaults, true, Cancel::NEVER)
-        }
+        Role::Photos { .. } => run_item(cx, catalog, item.id, true, Cancel::NEVER),
     }
 }
 

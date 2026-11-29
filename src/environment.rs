@@ -120,8 +120,7 @@ fn lightroom_keyword_sets() -> Option<std::path::PathBuf> {
 /// The saved watermarks, the data folder's `watermarks`, drawing text with
 /// this computer's [`fonts`]. Made once: its clones share the fonts listed.
 pub fn watermarks() -> crate::watermark::Watermarks {
-    crate::watermark::Watermarks::in_dir(crate::environment::data_dir().join("watermarks"))
-        .with_fonts(fonts())
+    crate::watermark::Watermarks::in_data_dir(&data_dir()).with_fonts(fonts())
 }
 
 /// The fonts text watermarks draw with on this computer: the platform's
@@ -270,10 +269,9 @@ pub fn previews() -> &'static crate::catalog::preview_cache::Previews {
 /// shows; the folders file operations never touch (the data folders and the
 /// freedesktop Trash); the data folder, where older releases kept the edits
 /// they couldn't save beside a photo; and the RAW decoders' readers of a
-/// photo's camera EXIF and a RAW's own XMP, which photos an interrupted
-/// Import Photos run adds when recovery finishes it get, as every photo
-/// added does. A test build opens every catalog as the catalog's tests do,
-/// on a computer named for tests.
+/// photo's camera EXIF and a RAW's own XMP, which every photo added gets. A
+/// test build opens every catalog on a computer named for tests, as the
+/// catalog's tests do, with the same readers.
 pub fn catalogs() -> &'static crate::catalog::Opener {
     static OPENER: std::sync::OnceLock<crate::catalog::Opener> = std::sync::OnceLock::new();
     OPENER.get_or_init(opener)
@@ -281,13 +279,24 @@ pub fn catalogs() -> &'static crate::catalog::Opener {
 
 #[cfg(test)]
 fn opener() -> crate::catalog::Opener {
-    crate::catalog::Opener::for_tests()
+    crate::catalog::Opener {
+        readers: Some(readers()),
+        ..crate::catalog::Opener::for_tests()
+    }
+}
+
+/// The RAW decoders' readers of what a catalog can't read from every photo.
+fn readers() -> crate::catalog::FileReaders {
+    crate::catalog::FileReaders {
+        camera_exif: crate::photo::camera_exif,
+        raw_xmp: crate::photo::raw_xmp,
+    }
 }
 
 #[cfg(not(test))]
 fn opener() -> crate::catalog::Opener {
+    use crate::catalog::Opener;
     use crate::catalog::locations::Computer;
-    use crate::catalog::{FileReaders, Opener};
     use std::path::PathBuf;
     let name = computer_name();
     let local = crate::environment::local_data_dir();
@@ -308,10 +317,7 @@ fn opener() -> crate::catalog::Opener {
         own: vec![data.clone(), local],
         trash: trash.into_iter().collect(),
         legacy_edits: Some(data),
-        readers: Some(FileReaders {
-            camera_exif: crate::photo::camera_exif,
-            raw_xmp: crate::photo::raw_xmp,
-        }),
+        readers: Some(readers()),
     }
 }
 

@@ -31,19 +31,23 @@ fn folder() -> Result<(tempfile::TempDir, PathBuf, Catalog, Recipe)> {
         </rdf:Description></rdf:RDF></x:xmpmeta>"#,
     )?;
     std::fs::write(folder.join("plain.dng"), b"synthetic raw plain")?;
-    let cat = Catalog::create(&dir.path().join("Photos.rawmakase"))?;
+    let cat = Catalog::create_reading(&dir.path().join("Photos.rawmakase"), readers())?;
     Ok((dir, folder, cat, edit))
 }
 
+/// The EXIF reader the catalog has, and no reader of a RAW's own XMP.
+fn readers() -> crate::catalog::FileReaders {
+    crate::catalog::FileReaders {
+        camera_exif: crate::exif::read,
+        raw_xmp: |_| None,
+    }
+}
+
 fn defaults() -> NewPhotoDefaults {
-    NewPhotoDefaults::new(
-        MetadataDefaults {
-            creator: "Default Creator".into(),
-            copyright: "© Default".into(),
-        },
-        crate::exif::read,
-        |_| None,
-    )
+    NewPhotoDefaults::new(MetadataDefaults {
+        creator: "Default Creator".into(),
+        copyright: "© Default".into(),
+    })
 }
 
 /// Everything adding `folder` should have given its photos.
@@ -216,15 +220,14 @@ fn a_legacy_edit_is_not_given_to_a_raw_replaced_while_its_folder_is_read() -> Re
         ..Default::default()
     };
     legacy_sidecar::save(&raw, &edit, &ExportOptions::default(), dir.path())?;
-    let mut cat = Catalog::create(&dir.path().join("Photos.rawmakase"))?;
-    let defaults = NewPhotoDefaults::new(
-        MetadataDefaults {
-            creator: String::new(),
-            copyright: String::new(),
+    let mut cat = Catalog::create_reading(
+        &dir.path().join("Photos.rawmakase"),
+        crate::catalog::FileReaders {
+            camera_exif: crate::exif::read,
+            raw_xmp: replacing,
         },
-        crate::exif::read,
-        replacing,
-    );
+    )?;
+    let defaults = NewPhotoDefaults::default();
     assert_eq!(cat.import_folder(&folder, &defaults, &[])?.added, 1);
     let photo = cat.photos()?.into_iter().next().unwrap();
     // The edit was saved for the file as it was: never the replacement's.

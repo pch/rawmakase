@@ -429,8 +429,12 @@ fn main() -> Result<()> {
         Some(Command::Control(cli)) => rawmakase_ctl::run(cli).map_err(anyhow::Error::msg)?,
         Some(Command::ImportLensProfiles { files }) => {
             // One unusable file (Adobe ships a few) leaves the rest importing.
-            let to =
-                rawmakase::import::Destinations::in_data_dir(&rawmakase::environment::data_dir());
+            let to = rawmakase::import::Destinations::of(
+                &libraries.profiles,
+                &libraries.lenses,
+                &libraries.presets,
+            )
+            .context("There is no data folder to import into")?;
             let done = rawmakase::lens::lcp::import_each(&files, &to.lens_profiles);
             for p in &done.imported {
                 println!("Imported {}", p.display());
@@ -445,8 +449,12 @@ fn main() -> Result<()> {
         Some(Command::ImportProfiles { lut_space, files }) => {
             // Files and folders, imported as the app's Import does: a file that
             // can't be imported is reported and leaves the rest importing.
-            let to =
-                rawmakase::import::Destinations::in_data_dir(&rawmakase::environment::data_dir());
+            let to = rawmakase::import::Destinations::of(
+                &libraries.profiles,
+                &libraries.lenses,
+                &libraries.presets,
+            )
+            .context("There is no data folder to import into")?;
             let summary =
                 rawmakase::import::import_profiles(&files, lut_space.into(), &to.profiles);
             for line in summary.lines() {
@@ -870,11 +878,9 @@ fn sync_folder(
         &plan.default_accepted(),
         &online,
         None,
-        &rawmakase::catalog::NewPhotoDefaults::new(
-            rawmakase::catalog::MetadataDefaults::load_in(&rawmakase::environment::data_dir()),
-            rawmakase::photo::camera_exif,
-            rawmakase::photo::raw_xmp,
-        )
+        &rawmakase::catalog::NewPhotoDefaults::new(rawmakase::catalog::MetadataDefaults::load_in(
+            &rawmakase::environment::data_dir(),
+        ))
         .with_options(rawmakase::catalog::ImportOptions::load_in(
             &rawmakase::environment::data_dir(),
         )),
