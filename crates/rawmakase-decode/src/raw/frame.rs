@@ -61,6 +61,19 @@ impl Raw {
         // callers capture it with the rest of a merge's inputs, and matched so
         // another one can't be passed and ignored.
         let Demosaic::Rawmakase = demosaic;
+        self.frame(false, cancel)
+    }
+
+    /// [`Self::develop_frame`] at half size, ⌈W/2⌉ × ⌈H/2⌉: each pixel a 2 × 2
+    /// block of the mosaic, as drafts develop it (`demosaic::half`), for work
+    /// that needs the frame small (a panorama's proxies) at a fraction of the
+    /// demosaic's cost. A pixel is clipped when any full-size pixel of its
+    /// block would be.
+    pub fn develop_frame_half(self, cancel: Cancel<'_>) -> Result<Frame> {
+        self.frame(true, cancel)
+    }
+
+    fn frame(self, half: bool, cancel: Cancel<'_>) -> Result<Frame> {
         let cfa = self
             .own
             .cfa(cancel)?
@@ -72,12 +85,11 @@ impl Raw {
             BAYER_REACH
         };
         let saturation = saturation(&cfa);
-        let clipped = dilate(
-            &clipped_sites(&cfa, saturation),
-            cfa.width as usize,
-            cfa.height as usize,
-            reach,
-        );
+        let (w, h) = (cfa.width as usize, cfa.height as usize);
+        let mut clipped = dilate(&clipped_sites(&cfa, saturation), w, h, reach);
+        if half {
+            clipped = blocks(&clipped, w, h);
+        }
         cancel.check("Development cancelled")?;
         let wb = self.metadata.wb;
         ensure!(
@@ -85,7 +97,7 @@ impl Raw {
             "No white balance as shot to take off"
         );
         let image = self
-            .develop_mosaic(Some(cfa), false, cancel)?
+            .develop_mosaic(Some(cfa), half, cancel)?
             .ok_or_else(|| anyhow::anyhow!("Not a mosaic RAW"))?;
         let unbalance = wb.map(|w| 1. / w);
         let mut pixels = image.pixels.into_vec();
@@ -104,6 +116,23 @@ impl Raw {
             metadata: image.metadata,
         })
     }
+}
+
+/// `marks` of a `width` × `height` image at half size, as `demosaic::half`
+/// takes its blocks: a pixel is marked when any of its 2 × 2 block is, the
+/// block reaching one pixel back where an odd side leaves a single row or
+/// column.
+fn blocks(marks: &[bool], width: usize, height: usize) -> Vec<bool> {
+    let (w, h) = (width.div_ceil(2), height.div_ceil(2));
+    let start = |i: usize, n: usize| (2 * i).min(n.saturating_sub(2));
+    let span = |n: usize| if n < 2 { 1 } else { 2 };
+    (0..w * h)
+        .into_par_iter()
+        .map(|k| {
+            let (x0, y0) = (start(k % w, width), start(k / w, height));
+            (y0..y0 + span(height)).any(|y| (x0..x0 + span(width)).any(|x| marks[y * width + x]))
+        })
+        .collect()
 }
 
 /// Each color's saturation in `cfa`: the highest level its samples pile up
@@ -242,6 +271,19 @@ mod tests {
 
     /// A sensor that clips below its stated white clips there, whatever hot
     /// pixel lies above; a bright, smooth, unclipped area clips nowhere.
+    #[test]
+    fn half_size_marks_take_their_blocks() {
+        // 3 × 3: the odd row and column reach back one pixel.
+        let marks = [
+            false, false, true, //
+            false, false, false, //
+            false, false, false,
+        ];
+        assert_eq!(blocks(&marks, 3, 3), vec![false, true, false, false]);
+        let marks = [true, false, false, false];
+        assert_eq!(blocks(&marks, 2, 2), vec![true]);
+    }
+
     #[test]
     fn saturation_is_where_samples_pile_up() {
         // A quarter of a million samples at 0.95 of white: hundreds of them

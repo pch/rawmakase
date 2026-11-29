@@ -892,3 +892,70 @@ fn names_that_are_taken_are_not_replaced() {
         .count();
     assert_eq!(leftovers, 0);
 }
+
+/// A frame developed at half size is the full one's 2 × 2 blocks: their
+/// light, and clipped where any of the block is.
+#[test]
+fn a_half_size_frame_is_the_full_ones_blocks() {
+    let (dir, _, _) = written();
+    let open = || {
+        rawmakase_decode::photo::open(
+            &dir.path().join("IMG_3.dng"),
+            &rawmakase_decode::photo::LensProfiles::none(),
+        )
+        .unwrap()
+    };
+    let full = open()
+        .develop_frame(Demosaic::Rawmakase, Cancel::NEVER)
+        .unwrap();
+    let half = open().develop_frame_half(Cancel::NEVER).unwrap();
+    let (fw, fh) = (full.width as usize, full.height as usize);
+    assert_eq!(
+        (half.width as usize, half.height as usize),
+        (fw.div_ceil(2), fh.div_ceil(2))
+    );
+    assert_eq!(half.saturation, full.saturation);
+    let hw = half.width as usize;
+    let mut compared = 0;
+    for y in 0..fh / 2 {
+        for x in 0..fw / 2 {
+            let block = [
+                (2 * y) * fw + 2 * x,
+                (2 * y) * fw + 2 * x + 1,
+                (2 * y + 1) * fw + 2 * x,
+                (2 * y + 1) * fw + 2 * x + 1,
+            ];
+            let h = y * hw + x;
+            assert_eq!(
+                half.clipped[h],
+                block.iter().any(|&i| full.clipped[i]),
+                "at {x}, {y}"
+            );
+            if half.clipped[h] {
+                continue;
+            }
+            // The scene is flat but for its blocks' edges, where the
+            // demosaic and the block differ. Every channel: a white balance
+            // left on would move red and blue (by about twice), not green;
+            // a block's one red and one blue sample are noisier than the
+            // demosaic's, so theirs is checked more loosely.
+            if (x % 16 > 1 && x % 16 < 14) && (y % 16 > 1 && y % 16 < 14) {
+                for c in 0..3 {
+                    let mean = block.iter().map(|&i| full.pixels[i][c]).sum::<f32>() / 4.;
+                    let (floor, tolerance) = if c == 1 { (0.01, 0.08) } else { (0.03, 0.25) };
+                    if mean > floor {
+                        assert!(
+                            (half.pixels[h][c] / mean - 1.).abs() < tolerance,
+                            "at {x}, {y}, channel {c}: {} against {mean}",
+                            half.pixels[h][c]
+                        );
+                        compared += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(compared > 1000, "{compared}");
+    // The brightest frame clips somewhere, so the marks were compared.
+    assert!(half.clipped.contains(&true));
+}
