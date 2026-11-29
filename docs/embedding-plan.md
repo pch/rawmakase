@@ -347,7 +347,7 @@ context and owned by the app: a renderer, and AI Denoise's service, whose
 worker the app stops with a deadline (step 17), as it holds the Neural
 Engine choice. An export runs on the caller's thread and leaves nothing
 behind it; the desktop's cleanup at quit of the exports it started
-(`export::remove_unfinished`) stays the desktop's (step 15). A renderer is
+(its `export::InFlight`, step 15) stays the desktop's. A renderer is
 not owned by the context but made by it: it holds the pyramid and, with a `gpu-*` feature,
 the GPU's state for one view, and belongs to the thread that renders, as
 the app's does. It gives a view what the desktop's gives its own: the whole
@@ -1746,6 +1746,30 @@ follows each item.
     the library's catalog handle (which would register the mask reader for
     the catalog an app shows), its `catalog` feature, and the Library's
     sort moving to `rawmakase-catalog`.
+    *Built, corrected* (2026-11-29): the computer, the folders file
+    operations protect, the legacy sidecar's folder and the file readers are
+    not passed to each operation that reads them but given once, as one
+    value a catalog is opened with and keeps (`catalog::Opener`): file
+    operations, import recovery and the catalogs a catalog makes (Export as
+    Catalog, a Lightroom import) need them long after the open, and an
+    opener is what "this program, on this computer" is to a catalog. Its
+    folders are the program's own (the data folders, never moved into, out
+    of or renamed with a folder holding them) and the system's Trash (the
+    freedesktop one, beside folders named as a Trash, which stay refused by
+    name). The desktop's and the command line's opener is
+    `environment::catalogs`, made once, where the computer's name is still
+    asked of `scutil` or `hostname`: a desktop policy, out of the catalog.
+    `install_file_readers`, `Computer::this` and the ambient
+    `Catalog::open` and `create` went; tests open catalogs on a computer
+    named for tests, as before. The thumbnail budget is a value of the
+    preview cache's handle (`preview_cache::Previews`: its file and the
+    budget its clones share, which every connection opened from it prunes
+    to), and the desktop's handle is `environment::previews`. The new-photo
+    and import defaults are read and saved in a folder given (`load_in`,
+    `save_in`). The failures' kinds are `Cancelled`, `Exists` and
+    `Changed`, each with its wording; a Lightroom import over an existing
+    catalog is `Exists` too. The schema, migrations and stored settings
+    are unchanged, and the catalog's crate reads nothing ambient.
 14. A photo's info and capture time to `rawmakase-decode`, with whether to
     read in pieces passed in.
     *Built, corrected:* one change, not a move and then a behavior change:
@@ -1763,6 +1787,19 @@ follows each item.
     that keeps what a later release wrote; rename settings and saved
     templates given their folder. The context keeps no list of exports in
     flight.
+    *Built, corrected* (2026-11-29): export settings are read and written at
+    a path (`ExportSettings::load_from`, `save_to`), through the code that
+    keeps a later release's choices, which tests of files a later release
+    wrote cover. The JSON form has no user (nothing stores export settings
+    but their file), so it is not offered. Rename Photos' choices and the
+    saved file-name templates take their folder (`load_in`, `save_in`). The
+    watermark an export names is `Watermarks::named` (Simple Copyright, or a
+    saved preset), where the Export dialog had the rule. The export crate's
+    list of temporary files in flight became a value the program owns
+    (`export::InFlight`): the desktop records its batches' files in the
+    editor's, which its quit deletes, and an export staged with none (the
+    library's, the command line's) is recorded nowhere, so no program's
+    cleanup deletes another's export.
 16. Importing profiles and presets from files: the three importers leave
     `src/app/presets/bulk_import.rs` for `rawmakase-interop` with their
     destinations passed in and progress through a callback;
