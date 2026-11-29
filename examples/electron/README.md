@@ -31,8 +31,9 @@ Open a photo, drag the sliders (double-click a label to reset it), click the
 curve to add a point, drag it, double-click it to remove it, and Export. Each
 drag is one step for Undo and Redo (Ctrl+Z and Ctrl+Shift+Z, ⌘ on a Mac),
 which come from the library's edit session, and the line under the photo says
-"Edited" while the edit has changes not yet saved. Save writes the edit as a
-RAWmakase recipe (`rawmakase render --recipe` reads it). The
+"Edited" while the edit has changes not yet saved. Save writes the whole edit in
+RAWmakase's saved form (`Recipe::to_json`), which `Recipe::from_json` reads
+back. The
 format is the extension you choose: JPEG, 16-bit TIFF or PNG, in sRGB. A file
 already there is replaced, as the save dialog asked.
 
@@ -75,7 +76,8 @@ cargo run --release --bin headless -- bench --home <dir> <photo> --edge <pixels>
   unsaved changes, a new view or photo.
 - **The desktop's pixels** ([`tests/pixels.rs`](tests/pixels.rs)): the
   example's 16-bit TIFF and `rawmakase render --recipe` of the same photo with
-  the recipe the example saved decode to equal pixels, each program with an
+  the recipe the example saved as a preset (`headless --recipe`) decode to
+  equal pixels, each program with an
   empty data folder of its own.
 - **Live editing** (`npm run probe`, `headless bench`): the time from a
   slider's change to pixels in the page, in parts, beside the same render
