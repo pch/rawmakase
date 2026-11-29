@@ -1397,3 +1397,18 @@ mod neural_engine {
         );
     }
 }
+
+/// Issue 808 (D5): the renders of one `render-batch` share one service, so the model
+/// loads once rather than for each job.
+#[test]
+fn one_services_renders_load_the_model_once() {
+    let f = fixture(Provider::Cpu, Behaviour::default());
+    let plain = f.plain();
+    for name in ["a.raw", "b.raw"] {
+        let photo = f.photo(name);
+        export(&f.service, &photo, &plain, Cancel::NEVER).unwrap();
+    }
+    assert_eq!(*f.behaviour.loads.lock().unwrap(), vec![Provider::Cpu]);
+    assert!(f.service.stop_within(Duration::from_secs(3)));
+    assert!(!f.service.busy());
+}

@@ -307,7 +307,7 @@ fn a_profile_is_chosen_from_the_photos_own() {
     // A profile read from a file for this photo is chosen as a listed one is.
     let read = photo.load_profile(looks.join("mono.xmp")).unwrap();
     assert_eq!(read.name(), "Test Monochrome");
-    let mut chosen = kept.clone();
+    let mut chosen = kept;
     photo.set_profile(&mut chosen, &read).unwrap();
     assert_eq!(chosen.profile(), Some("Test Monochrome"));
     let e = photo.load_profile(looks.join("gone.dcp")).unwrap_err();

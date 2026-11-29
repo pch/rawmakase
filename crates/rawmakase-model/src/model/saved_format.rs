@@ -114,6 +114,34 @@ pub fn serialize_envelope_recipe<S: serde::Serializer>(
     )
 }
 
+/// `recipe` whole in its saved envelope, inline, at the version its settings
+/// need ([`schema_for`]): what a legacy sidecar holds, and what
+/// [`from_text`] reads back.
+pub fn to_text(recipe: &super::recipe::Recipe) -> String {
+    #[derive(serde::Serialize)]
+    struct Saved<'a> {
+        schema: u32,
+        pipeline: u32,
+        #[serde(serialize_with = "serialize_envelope_recipe")]
+        recipe: &'a super::recipe::Recipe,
+    }
+    let schema = schema_for(recipe);
+    serde_json::to_string(&Saved {
+        schema,
+        pipeline: schema,
+        recipe,
+    })
+    .expect("a recipe serializes")
+}
+
+/// A recipe in its saved envelope ([`to_text`]), of this release or an
+/// earlier one, brought up to date ([`migrate_recipe`]).
+pub fn from_text(text: &str) -> Result<super::recipe::Recipe> {
+    let mut value: serde_json::Value = serde_json::from_str(text)?;
+    migrate_recipe(&mut value)?;
+    Ok(serde_json::from_value(value["recipe"].take())?)
+}
+
 /// Whether `key` is one of the [`OBSOLETE_SETTINGS`].
 pub fn is_obsolete(key: &str) -> bool {
     OBSOLETE_SETTINGS.contains(&key)

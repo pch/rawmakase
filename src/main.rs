@@ -566,10 +566,10 @@ fn main() -> Result<()> {
             );
         }
         Some(Command::RenderBatch(options)) => {
+            let ctx = command_line_context(libraries, options.gpu)?;
             rawmakase::render_command::render_batch(
                 &options,
-                libraries,
-                &|| user_ai_denoise(libraries),
+                &command_line_desktop(&ctx, libraries),
                 Cancel::NEVER,
                 &mut rawmakase::render_command::Console {
                     out: &mut std::io::stdout(),
@@ -587,11 +587,10 @@ fn main() -> Result<()> {
             f.write_all(&data)?;
         }
         Some(Command::Render(options)) => {
+            let ctx = command_line_context(libraries, options.gpu)?;
             rawmakase::render_command::render(
                 &options,
-                libraries,
-                &|| rawmakase::app::user_raw_defaults(libraries),
-                &|| user_ai_denoise(libraries),
+                &command_line_desktop(&ctx, libraries),
                 Cancel::NEVER,
                 &mut rawmakase::render_command::Console {
                     out: &mut std::io::stdout(),
@@ -764,17 +763,34 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// AI Denoise for `render` and `render-batch`, as the app runs it: with the AI
-/// Denoise cache of `libraries` where the app keeps it, and the model and the
-/// ONNX Runtime installed in this computer's own data folder.
-fn user_ai_denoise(
+/// The library's context `render` and `render-batch` run in, as the app
+/// keeps its files: the desktop's folders, its caches in the folder
+/// Preferences chose, AI Denoise's model and runtime, and the GPU with `gpu`.
+/// `libraries`' AI Denoise cache is moved to the chosen folder too, for the
+/// developer's outputs, which run AI Denoise on the crates.
+fn command_line_context(
     libraries: &rawmakase::libraries::Libraries,
-) -> rawmakase::ai_denoise::CommandLine {
-    rawmakase::ai_denoise::CommandLine::new(
-        rawmakase::app::user_ai_denoise_cache(libraries),
-        rawmakase::environment::ai_denoise_model(),
-        rawmakase::environment::onnx_runtime(),
-    )
+    gpu: bool,
+) -> Result<rawmakase::library::Context> {
+    let folder = rawmakase::app::user_cache_folder();
+    libraries.ai_denoise.set_folder(folder.as_deref());
+    rawmakase::render_command::context(folder.as_deref(), gpu)
+}
+
+/// What the desktop keeps that `render` and `render-batch` use, with `ctx`.
+fn command_line_desktop<'a>(
+    ctx: &'a rawmakase::library::Context,
+    libraries: &'a rawmakase::libraries::Libraries,
+) -> rawmakase::render_command::Desktop<'a> {
+    rawmakase::render_command::Desktop {
+        ctx,
+        libraries,
+        raw_defaults: &|| {
+            rawmakase::render_command::library_raw_defaults(
+                &rawmakase::app::user_raw_default_choices(),
+            )
+        },
+    }
 }
 
 /// `rawmakase sync-folder`: scans, prints the plan, and applies it with

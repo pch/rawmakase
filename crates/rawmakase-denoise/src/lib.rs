@@ -4,8 +4,10 @@
 //! ([`pack`]). The app re-exports it as `rawmakase::ai_denoise`, and knows
 //! nothing of the app: the desktop editor's side (the open photo's result, the
 //! Library's Loupe) is the app's `app/develop/ai_denoise.rs`; the command line's
-//! is [`CommandLine`]; the `rawmakase denoise` development command is the binary's
-//! (`src/denoise_command.rs`), over [`Service::on`] and [`Service::entry`]. Export reaches it as a
+//! is the library's `AiDenoise`, one service for a whole command, which an
+//! export asks as an [`AiBase`]; the `rawmakase denoise` development command
+//! is the binary's (`src/denoise_command.rs`), over [`Service::on`] and
+//! [`Service::entry`]. Export reaches it as a
 //! [`rawmakase_decode::ai::denoise::AiBase`]; Develop asks for a photo with
 //! [`Service::request`] and receives its progress, a partial result after the tiles
 //! covering the 100% view, and the final result as [`Update`]s.
@@ -22,7 +24,7 @@
 use rawmakase_decode::ai::cache as ai_cache;
 use rawmakase_decode::photo;
 use rawmakase_engine::develop;
-use rawmakase_model::{camera_data, model, storage};
+use rawmakase_model::{camera_data, storage};
 
 use crate::camera_data::CameraImage;
 use crate::develop::AiSource;
@@ -1388,9 +1390,7 @@ fn wait_within(thread: Option<std::thread::JoinHandle<()>>, deadline: Duration) 
     finished()
 }
 
-mod command_line;
 pub mod pack;
-pub use command_line::CommandLine;
 
 /// The stand-in model and service, for this crate's tests and the app's.
 #[cfg(any(test, feature = "test-support"))]

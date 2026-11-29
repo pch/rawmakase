@@ -19,3 +19,11 @@ merge_hdr never app platform catalog_session edit_session
 # platform and the environment say, for the app and the command line alike:
 # it has no window in it.
 environment never app platform catalog_session edit_session
+# The desktop shares the crates under the library, not the library: it
+# presents frames as textures and keeps its own scheduling
+# (docs/embedding-plan.md, "Its users in the tree"). Only the command line's
+# `render` and `render-batch`, and the context the environment makes for
+# them, are written over it.
+app never library
+catalog_session never library
+platform never library

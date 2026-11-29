@@ -1,5 +1,6 @@
 use super::*;
-use crate::raw_defaults::{DefaultChoice, RawDefaults};
+use crate::library::DefaultChoice;
+use crate::model::recipe::Recipe;
 
 const CHART: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -27,26 +28,19 @@ fn exposure_xmp(dir: &Path, name: &str, exposure: &str) -> PathBuf {
 }
 
 /// Raw defaults whose master is the preset at `preset`, which need not exist.
-fn defaults(preset: &Path) -> DevelopDefaults {
-    DevelopDefaults::load(RawDefaults {
+fn defaults(preset: &Path) -> RawDefaults {
+    RawDefaults {
         master: DefaultChoice::Preset {
             id: preset.to_string_lossy().into_owned(),
             name: "Brighter".into(),
         },
         ..Default::default()
-    })
+    }
 }
 
-/// AI Denoise with a cache in `dir` and no model installed.
-fn no_denoise(dir: &Path) -> impl Fn() -> CommandLine {
-    let dir = dir.to_path_buf();
-    move || {
-        CommandLine::new(
-            crate::ai_cache::AiCache::new(dir.join("ai"), 1 << 30, "test"),
-            dir.join("model"),
-            None,
-        )
-    }
+/// A context with no data or cache folder, as an app's first one.
+fn context() -> Context {
+    Context::builder().build().unwrap()
 }
 
 /// What a command printed, and how it ended.
@@ -73,7 +67,7 @@ fn run(command: impl FnOnce(&mut Console<'_>) -> Result<()>) -> Run {
 /// rendered with, and what it printed.
 fn exposure_rendered(
     photo: &Path,
-    raw_defaults: &DevelopDefaults,
+    raw_defaults: &RawDefaults,
     change: impl FnOnce(&mut Render),
 ) -> (f32, Run) {
     static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -88,13 +82,14 @@ fn exposure_rendered(
         ..Default::default()
     };
     change(&mut options);
-    let ai = no_denoise(dir);
     let run = run(|console| {
         render(
             &options,
-            &crate::libraries::Libraries::default(),
-            &|| raw_defaults.clone(),
-            &ai,
+            &Desktop {
+                ctx: &context(),
+                libraries: &Default::default(),
+                raw_defaults: &|| raw_defaults.clone(),
+            },
             Cancel::NEVER,
             console,
         )
@@ -200,13 +195,14 @@ fn render_refuses_an_existing_output_without_overwrite() {
         ..Default::default()
     };
     let raw_defaults = defaults(&dir.path().join("none.xmp"));
-    let ai = no_denoise(dir.path());
     let refused = run(|console| {
         render(
             &options,
-            &crate::libraries::Libraries::default(),
-            &|| raw_defaults.clone(),
-            &ai,
+            &Desktop {
+                ctx: &context(),
+                libraries: &Default::default(),
+                raw_defaults: &|| raw_defaults.clone(),
+            },
             Cancel::NEVER,
             console,
         )
@@ -220,9 +216,11 @@ fn render_refuses_an_existing_output_without_overwrite() {
                 overwrite: true,
                 ..options.clone()
             },
-            &crate::libraries::Libraries::default(),
-            &|| raw_defaults.clone(),
-            &ai,
+            &Desktop {
+                ctx: &context(),
+                libraries: &Default::default(),
+                raw_defaults: &|| raw_defaults.clone(),
+            },
             Cancel::NEVER,
             console,
         )
@@ -232,23 +230,19 @@ fn render_refuses_an_existing_output_without_overwrite() {
     assert_eq!(written.width().max(written.height()), 64);
 }
 
-/// The raw defaults are read only when the photo starts from them, and AI Denoise is
-/// made only for a photo that is developed and rendered: an explicit recipe, a
-/// sidecar or a refused output never wait on the presets the defaults read.
+/// The raw defaults are read only when the photo starts from them: an explicit
+/// recipe, a sidecar or a refused output never wait on the presets the defaults
+/// read.
 #[test]
 fn render_asks_for_what_the_desktop_keeps_only_when_it_needs_it() {
     use std::cell::Cell;
     let dir = tempfile::tempdir().unwrap();
     let photo = chart(dir.path(), "chart.dng");
     let raw_defaults = defaults(&dir.path().join("none.xmp"));
-    let (defaults_read, denoise_made) = (Cell::new(0), Cell::new(0));
+    let defaults_read = Cell::new(0);
     let read_defaults = || {
         defaults_read.set(defaults_read.get() + 1);
         raw_defaults.clone()
-    };
-    let make_denoise = || {
-        denoise_made.set(denoise_made.get() + 1);
-        no_denoise(dir.path())()
     };
     let render_to = |output: &str, change: &dyn Fn(&mut Render)| {
         let mut options = Render {
@@ -261,29 +255,24 @@ fn render_asks_for_what_the_desktop_keeps_only_when_it_needs_it() {
         let run = run(|console| {
             render(
                 &options,
-                &crate::libraries::Libraries::default(),
-                &read_defaults,
-                &make_denoise,
+                &Desktop {
+                    ctx: &context(),
+                    libraries: &Default::default(),
+                    raw_defaults: &read_defaults,
+                },
                 Cancel::NEVER,
                 console,
             )
         });
-        (
-            run.result.is_ok(),
-            defaults_read.replace(0),
-            denoise_made.replace(0),
-        )
+        (run.result.is_ok(), defaults_read.replace(0))
     };
-    // A refused output asks for neither.
-    assert_eq!(render_to("out.webp", &|_| {}), (false, 0, 0));
+    // A refused output doesn't ask.
+    assert_eq!(render_to("out.webp", &|_| {}), (false, 0));
     assert_eq!(
         render_to("out.tif", &|o| o.jxl_quality = Some(80)),
-        (false, 0, 0)
+        (false, 0)
     );
-    assert_eq!(
-        render_to("out.tif", &|o| o.quality = Some(80)),
-        (false, 0, 0)
-    );
+    assert_eq!(render_to("out.tif", &|o| o.quality = Some(80)), (false, 0));
     // An explicit recipe needs no raw defaults.
     let explicit = dir.path().join("explicit.json");
     let metadata = crate::photo::open(&photo, &crate::photo::LensProfiles::none())
@@ -292,15 +281,15 @@ fn render_asks_for_what_the_desktop_keeps_only_when_it_needs_it() {
     crate::presets::save_preset(&explicit, &Recipe::default(), &metadata).unwrap();
     assert_eq!(
         render_to("recipe.tif", &|o| o.recipe = Some(explicit.clone())),
-        (true, 0, 1)
+        (true, 0)
     );
     // A stage tap renders without AI Denoise.
     assert_eq!(
         render_to("tap.tif", &|o| o.tap = Some(Tap::SceneOutput)),
-        (true, 1, 0)
+        (true, 1)
     );
     // A photo without an edit reads them once.
-    assert_eq!(render_to("plain.tif", &|_| {}), (true, 1, 1));
+    assert_eq!(render_to("plain.tif", &|_| {}), (true, 1));
 }
 
 /// `--quality` sets a JPEG's quality, 92 when it isn't given as before, and is
@@ -310,7 +299,6 @@ fn render_writes_a_jpeg_at_the_quality_asked_for() {
     let dir = tempfile::tempdir().unwrap();
     let photo = chart(dir.path(), "chart.dng");
     let raw_defaults = defaults(&dir.path().join("none.xmp"));
-    let ai = no_denoise(dir.path());
     let jpeg = |name: &str, quality: Option<u8>| {
         let output = dir.path().join(name);
         let options = Render {
@@ -323,9 +311,11 @@ fn render_writes_a_jpeg_at_the_quality_asked_for() {
         let run = run(|console| {
             render(
                 &options,
-                &crate::libraries::Libraries::default(),
-                &|| raw_defaults.clone(),
-                &ai,
+                &Desktop {
+                    ctx: &context(),
+                    libraries: &Default::default(),
+                    raw_defaults: &|| raw_defaults.clone(),
+                },
                 Cancel::NEVER,
                 console,
             )
@@ -353,7 +343,6 @@ fn render_batch_writes_its_jpegs_at_the_quality_asked_for() {
     let dir = tempfile::tempdir().unwrap();
     let photo = chart(dir.path(), "chart.dng");
     let xmp = exposure_xmp(dir.path(), "a.xmp", "0");
-    let ai = no_denoise(dir.path());
     let batch = |folder: &str, quality: Option<u8>| {
         let folder = dir.path().join(folder);
         std::fs::create_dir(&folder).unwrap();
@@ -373,8 +362,11 @@ fn render_batch_writes_its_jpegs_at_the_quality_asked_for() {
         let run = run(|console| {
             render_batch(
                 &options,
-                &crate::libraries::Libraries::default(),
-                &ai,
+                &Desktop {
+                    ctx: &context(),
+                    libraries: &Default::default(),
+                    raw_defaults: &RawDefaults::default,
+                },
                 Cancel::NEVER,
                 console,
             )
@@ -408,7 +400,6 @@ fn render_batch_skips_existing_outputs_and_reports_failed_jobs() {
     ]);
     let listing = dir.path().join("jobs.json");
     std::fs::write(&listing, jobs.to_string()).unwrap();
-    let ai = no_denoise(dir.path());
     let batch = run(|console| {
         render_batch(
             &RenderBatch {
@@ -418,8 +409,11 @@ fn render_batch_skips_existing_outputs_and_reports_failed_jobs() {
                 quality: None,
                 gpu: false,
             },
-            &crate::libraries::Libraries::default(),
-            &ai,
+            &Desktop {
+                ctx: &context(),
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+            },
             Cancel::NEVER,
             console,
         )
@@ -501,7 +495,6 @@ fn render_and_render_batch_with_gpu_flag_match_cpu_output() {
     let dir = tempfile::tempdir().unwrap();
     let photo = chart(dir.path(), "chart.dng");
     let xmp = exposure_xmp(dir.path(), "a.xmp", "+0.25");
-    let ai = no_denoise(dir.path());
 
     // Single `render` to PNG (Rgb8 zero-copy) and 16-bit TIFF (Rgb16 zero-copy).
     for ext in ["png", "tif"] {
@@ -519,9 +512,11 @@ fn render_and_render_batch_with_gpu_flag_match_cpu_output() {
             let res = run(|console| {
                 render(
                     &options,
-                    &crate::libraries::Libraries::default(),
-                    &DevelopDefaults::default,
-                    &ai,
+                    &Desktop {
+                        ctx: &context(),
+                        libraries: &Default::default(),
+                        raw_defaults: &RawDefaults::default,
+                    },
                     Cancel::NEVER,
                     console,
                 )
@@ -580,8 +575,11 @@ fn render_and_render_batch_with_gpu_flag_match_cpu_output() {
         let res = run(|console| {
             render_batch(
                 &options,
-                &crate::libraries::Libraries::default(),
-                &ai,
+                &Desktop {
+                    ctx: &context(),
+                    libraries: &Default::default(),
+                    raw_defaults: &RawDefaults::default,
+                },
                 Cancel::NEVER,
                 console,
             )

@@ -1262,7 +1262,13 @@ fn survive_surface_errors(device: &wgpu::Device) {
 }
 
 pub use crate::app::develop::ai_denoise::user_ai_denoise_cache;
-pub use crate::app::preferences::raw_defaults::user_raw_defaults;
+pub use crate::app::preferences::raw_defaults::{user_raw_default_choices, user_raw_defaults};
+
+/// The folder Preferences chose for decoded photos and AI Denoise's
+/// results, if one was: where the command line keeps them as the app does.
+pub fn user_cache_folder() -> Option<std::path::PathBuf> {
+    crate::app::preferences::session::load_session().decoded_cache_folder
+}
 pub use crate::app::presets::bulk_import::import_profiles;
 #[cfg(test)]
 mod accessibility_audit_tests;

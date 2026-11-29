@@ -3973,6 +3973,7 @@ dependencies = [
  "rawmakase-ai-masks",
  "rawmakase-cancel",
  "rawmakase-catalog",
+ "rawmakase-core",
  "rawmakase-ctl",
  "rawmakase-decode",
  "rawmakase-denoise",
@@ -4072,8 +4073,6 @@ dependencies = [
  "rawmakase-interop",
  "rawmakase-model",
  "rayon",
- "serde",
- "serde_json",
  "tempfile",
  "wgpu",
 ]

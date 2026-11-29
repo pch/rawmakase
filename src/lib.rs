@@ -42,6 +42,9 @@ pub(crate) use rawmakase_decode::{decode, editable_preview, raster};
 pub use rawmakase_denoise as ai_denoise;
 // Installing model packs (crates/rawmakase-model-install).
 pub(crate) use rawmakase_model_install as model_install;
+// The library other apps link (crates/rawmakase-core), which the command line's
+// `render` and `render-batch` are written over; the desktop never uses it.
+pub use rawmakase_core as library;
 // The edit session, apart from the window (crates/rawmakase-editing).
 pub(crate) use rawmakase_editing as edit_session;
 // File formats and presets over the model, and which edit a photo develops with

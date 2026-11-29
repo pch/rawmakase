@@ -54,6 +54,7 @@ struct Inner {
 pub struct ContextBuilder {
     data_dirs: Vec<PathBuf>,
     cache: Option<(PathBuf, CacheLimits, String)>,
+    cache_folder: Option<PathBuf>,
     #[cfg(feature = "ai-denoise")]
     local_data_dir: Option<PathBuf>,
     #[cfg(feature = "ai-denoise")]
@@ -111,6 +112,16 @@ impl ContextBuilder {
         self
     }
 
+    /// A folder chosen for the cache's decoded photos and AI Denoise's
+    /// results, in place of the cache folder's own, as the desktop's
+    /// Preferences choose one: they are kept in its `RAWmakase Cache` and
+    /// `RAWmakase AI Denoise`. Only
+    /// with a [`cache`](Self::cache), whose limits and build id still hold.
+    pub fn cache_folder(mut self, folder: impl Into<PathBuf>) -> Self {
+        self.cache_folder = Some(folder.into());
+        self
+    }
+
     /// The GPU the context's renderers use: a device of its own, opened as
     /// the options say ([`Gpu::Open`](crate::Gpu::Open), the default), or
     /// none ([`Gpu::Off`](crate::Gpu::Off)). Only with a `gpu-*` feature:
@@ -133,9 +144,16 @@ impl ContextBuilder {
         }
         let cache =
             (self.cache.as_ref()).map(|(dir, limits, id)| (dir.as_path(), *limits, id.as_str()));
+        let libraries = Libraries::new(&self.data_dirs, cache);
+        if let Some(folder) = &self.cache_folder
+            && libraries.cache_dir.is_some()
+        {
+            libraries.decoded.set_folder(Some(folder));
+            libraries.ai_denoise.set_folder(Some(folder));
+        }
         Ok(Context {
             inner: Arc::new(Inner {
-                libraries: Libraries::new(&self.data_dirs, cache),
+                libraries,
                 data_dirs: self.data_dirs,
                 #[cfg(feature = "ai-denoise")]
                 local_data_dir: self.local_data_dir,
@@ -268,6 +286,31 @@ mod tests {
         assert_eq!(decoded.dir(), root().join("decoded"));
         assert_eq!(decoded.limit(), 7);
         assert_eq!(ctx.inner.libraries.ai_denoise.limit(), 9);
+    }
+
+    /// A chosen folder holds both caches' entries, in the subfolders the
+    /// desktop's Preferences keep them in.
+    #[test]
+    fn a_chosen_cache_folder_holds_the_entries() {
+        let ctx = Context::builder()
+            .cache(root(), CacheLimits::default(), "build-1")
+            .cache_folder("/chosen")
+            .build()
+            .unwrap();
+        assert!(
+            ctx.decoded()
+                .unwrap()
+                .dir()
+                .starts_with("/chosen/RAWmakase Cache")
+        );
+        assert!(
+            ctx.inner
+                .libraries
+                .ai_denoise
+                .dir()
+                .starts_with("/chosen/RAWmakase AI Denoise")
+        );
+        assert_eq!(ctx.cache_dir(), Some(root().as_path()));
     }
 
     #[test]

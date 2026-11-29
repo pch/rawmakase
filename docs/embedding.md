@@ -54,6 +54,7 @@ What the context takes today:
 | --- | --- | --- |
 | The data folders, in order | Imported lens profiles, camera profiles and XMP presets are looked for in each one's `lens-profiles`, `camera-profiles` and `xmp-presets`; Lensfun's database and the presets' order are kept in the first | None: only RAWmakase's own profiles and presets |
 | The cache folder, its limits and a build id, given together | Decoded photos and AI Denoise's results are kept there, up to the limits (4 GiB and 10 GiB by default), and Camera Look's fits | No cache |
+| A folder chosen for the cache's entries (`ContextBuilder::cache_folder`) | Decoded photos and AI Denoise's results are kept in it instead, as the desktop's Preferences choose one | The cache folder's own |
 | The GPU, with a `gpu-*` feature (`ContextBuilder::gpu`) | What renderers render on: a device of the context's own, opened with the backends, flags, power preference and DirectX compiler's folder an app gives (`Gpu::Open`), or none (`Gpu::Off`) | A device of its own, with every backend compiled in |
 | This computer's own data folder, with `ai-denoise` (`ContextBuilder::local_data_dir`) | AI Denoise's model pack is looked for in its `models`, where the desktop installs it | None: no model |
 | The ONNX Runtime library, with `ai-denoise` (`ContextBuilder::onnx_runtime`) | The library file AI Denoise runs on, by its absolute path; never looked for | None: AI Denoise fails saying so |
@@ -385,7 +386,8 @@ the surface is promised (the plan's stage 6).
   feature; `Photo::load_profile` reads a profile file for the photo, and
   `Photo::set_profile` takes one, as it refuses only another camera's;
   `Recipe::to_json` and `Recipe::from_json`, the whole edit as RAWmakase
-  saves one.
+  saves one; `ContextBuilder::cache_folder`, a folder chosen for the
+  cache's entries.
 - **AI Denoise**: the `ai-denoise` feature, with `ContextBuilder::local_data_dir`
   and `onnx_runtime`, `Context::ai_denoise`, `AiDenoise` (`is_installed`,
   `stop`) and `ExportRequest::ai_denoise`; `Missing::Model`. An export of an

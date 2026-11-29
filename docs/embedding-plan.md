@@ -415,8 +415,9 @@ GPU variables, the developer switches. They move to one window-free module
 of the app crate (`environment`), which reads them once at startup and
 makes from them what photos are opened with
 (`rawmakase_decode::libraries::Libraries`, the type a context wraps), and
-which the command line shares. The app holds no context: it uses no
-operation of the library (see [its users](#its-users-in-the-tree)).
+which the command line shares. The desktop holds no context: it uses no
+operation of the library (see [its users](#its-users-in-the-tree)); the
+command line's `render` and `render-batch` make one (step 20).
 `rawmakase-protocol`'s `paths` stays what it was written as: where a control
 client finds the running app.
 
@@ -697,8 +698,10 @@ library share is below them: the crates, and one plain type holding the
 handles both make from the configuration
 (`rawmakase_decode::libraries::Libraries`: the libraries, Lensfun, Camera
 Look's fits, the caches), which the desktop's `environment` module makes
-and its jobs take, and which the context wraps. The app does not depend on
-the library.
+and its jobs take, and which the context wraps. The desktop does not use the
+library. (*Built, corrected* with step 20: the app crate depends on it, for
+its command line's `render` and `render-batch`, and a rule in
+`scripts/deps-closures.txt` keeps the desktop's modules off it.)
 
 ### RAWmakase does this work
 
@@ -1646,10 +1649,90 @@ follows each item.
     failed run as text (`Outcome::Failed(String)`), and a file changed
     under a run is an untyped error, so both become the typed causes of
     step 2 here.
+    *Built, corrected* (2026-11-29), in seven changes:
+    - `storage::pinned` owns `PinnedFile`, the receipt's format and
+      `is_installed`; the installer takes the model's record and no longer
+      depends on inference (`deps-crates.txt` holds that). Inference keeps
+      `ModelFile`, and AI Denoise and the AI masks extension turn their
+      records into the model's, as planned.
+    - `rawmakase-denoise` links neither the installer nor an HTTP client
+      (the closure check holds that): its `model_install` became `pack`,
+      which files the pack holds and its folder under a local data folder
+      given; the app installs it. The ambient `model_dir` and the
+      installer's `models_dir` went.
+    - The benchmark became the binary's `denoise_command`, over the
+      service's public API (`Service::on`, `entry`, `key`, `open_mosaic`),
+      and `stop_within` is the one way to stop the worker with a deadline.
+    - Inference opens the one runtime its caller names
+      (`LoadOptions::runtime`) and records it; a load naming another file
+      is refused with both paths. The search is each program's (the app's
+      `environment`, the AI masks extension, the remote worker) over
+      `find_runtime` and `dirs_beside`, which read nothing. *Corrected:* a
+      library found first that doesn't load is now an error, where the
+      search went on to the next candidate.
+    - The cache keys were already the cache's build id; what was left of the
+      ambient caches was the desktop's: the cache folder and build id
+      lookups moved from decoding to the app's `environment`, and the
+      caches' `Default`s, which only tests used (some wrote to the user's
+      real cache), went.
+    - Failures keep their kinds: a run's failure is kept with its kind for
+      every waiter (`Changed`, the model's new `MissingModel`,
+      `Unsupported`, `Cancelled`), and `ai::failed`'s one message keeps the
+      run's error inside it for the library to read.
+    - The library's `ai-denoise` feature: `ContextBuilder::local_data_dir`
+      and `onnx_runtime`, `Context::ai_denoise`, `AiDenoise` (owned by the
+      app, `stop(deadline)`, the last handle dropped asks the worker to end
+      and waits for nothing) and `ExportRequest::ai_denoise`.
+      *Corrected:* only exports run it. A renderer would need the service's
+      progressive results, which no app on the library asks for, so a frame
+      of an edit with AI Denoise on renders as if it were off, as before.
+      The Neural Engine choice stays the desktop's: no app asked for it.
+      The command line's `CommandLine` wrapper, which waited in `Drop`,
+      went: `render` and `render-batch` stop the library's service with a
+      deadline.
 20. `render` and `render-batch` over the library, in place, with their
     tests as the library's acceptance tests. A catalog's edit and a legacy
     sidecar's are passed in by the binary, as raw defaults are today; a
     `--tap` run stays on the engine.
+    *Built, corrected* (2026-11-29): `render_command` makes a `Context`
+    from the desktop's folders, the cache folder Preferences chose, AI
+    Denoise's model and runtime and, with `--gpu`, the desktop's GPU, and
+    opens, edits, decodes and exports through it; the app crate depends on
+    the library for this alone (re-exported as `library`, which the
+    desktop's modules may not reach). Compared before and after on the chart
+    DNGs in 37 cases (each format and color space, `--max-edge`,
+    `--quality`, lossy and lossless JPEG XL, `--exposure`, `--xmp`, Auto,
+    `--recipe`, `--save-recipe`, every HDR export, `--hdr`, `--tap`,
+    `--fast`, `--gpu`, the refusals, and `render-batch` on the CPU and the
+    GPU): every SDR file and saved recipe is byte for byte the same, every
+    message the same, and the HDR exports' pixels the same; their files now
+    carry the camera's EXIF as the desktop's do, in place of zeroed
+    exposure fields. Where the command line had to reach around the
+    library, the library changed: `Started` (the raw defaults' note,
+    which it dropped), `Exported` (what was written, and an HDR export's
+    peak), `Photo::load_profile` (with `set_profile` taking any profile of
+    the photo's camera), exports on the context's GPU,
+    `ContextBuilder::cache_folder`, and `Recipe::to_json` and `from_json`,
+    the whole edit in RAWmakase's saved form. What stays on the crates, and
+    why:
+    - *A catalog's or a legacy sidecar's edit*: reading them needs the
+      catalog (deferred) or the data folder's old sidecars, and a Lightroom
+      edit is resolved against the photo's decoder facts. The command line
+      reads them and hands the recipe across in its saved form, which reads
+      back whole (a test holds that).
+    - *The developer's outputs*: `--tap`, `--hdr` (a master in linear
+      ProPhoto RGB for comparisons with Camera Raw) and `--fast` (a
+      half-size export) are RAWmakase's own tools, written on the engine
+      from the library's edit; they decode the photo again.
+    - *Option checks* stay the command's, in its words, before anything
+      renders: the library refuses the same things in its own.
+    *Corrected:* a preset given with `--xmp` is applied as the desktop and
+    the library apply one, leniently, so what doesn't fit is listed on
+    standard error rather than failing the render; `--profile` follows the
+    desktop's Profile menu, so a monochrome profile turns Black & White on;
+    the command line's decodes read and keep the desktop's decode cache,
+    where they decoded afresh; and a render's AI Denoise worker now lives
+    until its export is written, where it was stopped before the render.
 13. Catalogs, made explicit: the file readers passed at open; the thumbnail
     budget in the preview cache; this computer's id from the local data
     folder and its name given, with no program started; the folders file
