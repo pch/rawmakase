@@ -7,6 +7,8 @@ app -> environment
 app -> merge_hdr
 app -> platform
 app -> updates
+catalog_command -> environment
+catalog_session -> environment
 catalog_session -> platform
 diagnostics -> platform
 diagnostics -> updates
