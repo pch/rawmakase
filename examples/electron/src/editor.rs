@@ -501,10 +501,11 @@ impl Editor {
         let written = photo.save_recipe(&recipe, path);
         let mut state = self.state();
         let document = state.document.as_mut().ok_or(Error::NoPhoto)?;
-        // Another photo opened meanwhile has a session of its own.
-        if save.is_some() && Arc::ptr_eq(&document.photo, &photo) {
+        // A save of a photo since replaced counts for nothing in the new one's
+        // session.
+        if let Some(save) = save {
             let result = written.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"));
-            document.session.finish_save(result);
+            document.session.finish_save(save, result);
         }
         written?;
         Ok(history(&document.session).to_string())

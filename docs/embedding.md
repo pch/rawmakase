@@ -108,9 +108,10 @@ let notice = photo.export(&recipe, &ExportRequest::new("out.jpg"), cancel, |_| {
   History step once it is released (or `release` is called), and a change
   that changes nothing is none. `undo`, `redo`, `can_undo`, `can_redo` and
   `has_unsaved_changes` are what an Edit menu shows. Where the recipe is
-  saved is the app's: `begin_save` gives the recipe to write, and
-  `finish_save` says how the write went, so an edit made while it is
-  written, on another thread, still needs saving afterwards.
+  saved is the app's: `begin_save` gives a `Save` with the recipe to write,
+  and `finish_save` takes it back with how the write went, so an edit made
+  while it is written, on another thread, still needs saving afterwards, and
+  the result of a save another has replaced counts for nothing.
 - **A renderer** (`Context::renderer`) is kept by the thread that renders
   a view: the whole photo at a size, or a region at 100%. Before an edit's
   frame, `Renderer::draft_due` says whether a reduced draft should be shown

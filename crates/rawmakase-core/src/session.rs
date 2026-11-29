@@ -36,7 +36,7 @@ pub use rawmakase_editing::Gesture;
 /// session.undo();
 /// if let Some(save) = session.begin_save() {
 ///     let written: Result<(), String> = Ok(()); // write save.recipe() here
-///     session.finish_save(written);
+///     session.finish_save(save, written);
 /// }
 /// # }
 /// ```
@@ -47,10 +47,12 @@ pub struct EditSession {
     recipe: Recipe,
 }
 
-/// A save begun with [`EditSession::begin_save`]: the recipe to write.
+/// A save begun with [`EditSession::begin_save`]: the recipe to write, given
+/// back to [`EditSession::finish_save`] once it is written.
 #[derive(Debug)]
 pub struct Save {
     recipe: Recipe,
+    ticket: rawmakase_editing::save_state::SaveTicket,
 }
 
 impl Save {
@@ -67,7 +69,6 @@ impl EditSession {
         let mut session = rawmakase_editing::EditSession::default();
         session.open(rawmakase_editing::Opening {
             recipe: recipe.0.clone(),
-            export: Default::default(),
             stored: rawmakase_editing::Stored::Nothing,
         });
         Self { session, recipe }
@@ -131,23 +132,24 @@ impl EditSession {
         self.session.save_state().needs_save()
     }
 
-    /// Starts saving: the recipe to write, a gesture still held included as the
-    /// step it will become, or `None` when there is nothing to save. Every save
-    /// begun is finished with [`EditSession::finish_save`].
+    /// Starts saving: the recipe to write, or `None` when there is nothing to
+    /// save. A gesture still held goes on, and is written as it stands. A save
+    /// begun while another is being written replaces it: only the newer one's
+    /// result counts.
     pub fn begin_save(&mut self) -> Option<Save> {
         let saving = self.session.begin_save()?;
-        self.changed();
         Some(Save {
             recipe: Recipe(saving.recipe),
+            ticket: saving.ticket,
         })
     }
 
-    /// Finishes the save begun last, with how the write went: written, the
-    /// recipe needs no saving unless it changed meanwhile; failed, it still
-    /// does, and the error is kept.
-    pub fn finish_save(&mut self, result: std::result::Result<(), String>) {
-        self.session.finish_save(result);
-        self.changed();
+    /// Finishes `save` with how its write went: written, the recipe needs no
+    /// saving unless it changed meanwhile; failed, it still does, and the
+    /// error is kept. A save another has replaced, or one of another session,
+    /// changes nothing; returns whether it counted.
+    pub fn finish_save(&mut self, save: Save, result: std::result::Result<(), String>) -> bool {
+        self.session.finish_save(save.ticket, result)
     }
 
     /// Why the last save failed, while the recipe still needs saving.
@@ -212,6 +214,31 @@ mod tests {
         assert_eq!(exposure(&s), 0.);
     }
 
+    /// Saved mid-drag, the drag goes on and is still one step once released.
+    #[test]
+    fn a_save_mid_drag_leaves_the_drag_one_step() {
+        let mut s = session();
+        s.edit(Gesture::Held, |r| r.0.exposure = 0.5);
+        let save = s.begin_save().unwrap();
+        assert!(s.finish_save(save, Ok(())));
+        s.edit(Gesture::Held, |r| r.0.exposure = 1.);
+        s.release();
+        assert!(s.undo());
+        assert_eq!(exposure(&s), 0.);
+    }
+
+    #[test]
+    fn redo_mid_drag_ends_the_drag_and_redoes_nothing() {
+        let mut s = session();
+        s.edit(Gesture::Released, |r| r.0.exposure = 1.);
+        s.undo();
+        s.edit(Gesture::Held, |r| r.0.exposure = 0.3);
+        assert!(!s.redo());
+        assert_eq!(exposure(&s), 0.3);
+        assert!(s.undo());
+        assert_eq!(exposure(&s), 0.);
+    }
+
     #[test]
     fn a_change_of_nothing_is_no_step() {
         let mut s = session();
@@ -225,17 +252,21 @@ mod tests {
         assert!(s.begin_save().is_none());
         s.edit(Gesture::Released, |r| r.0.exposure = 1.);
         let save = s.begin_save().unwrap();
+        assert_eq!(save.recipe().0.exposure, 1.);
         // Changed while the recipe was written: still to be saved.
         s.edit(Gesture::Released, |r| r.0.exposure = 2.);
-        s.finish_save(Ok(()));
-        assert_eq!(save.recipe().0.exposure, 1.);
+        assert!(s.finish_save(save, Ok(())));
         assert!(s.has_unsaved_changes());
-        s.begin_save().unwrap();
-        s.finish_save(Err("Disk full".into()));
+        let save = s.begin_save().unwrap();
+        assert!(s.finish_save(save, Err("Disk full".into())));
         assert_eq!(s.save_error(), Some("Disk full"));
         assert!(s.has_unsaved_changes());
-        s.begin_save().unwrap();
-        s.finish_save(Ok(()));
+        // Two saves at once: the first one's result no longer counts.
+        let first = s.begin_save().unwrap();
+        let second = s.begin_save().unwrap();
+        assert!(!s.finish_save(first, Ok(())));
+        assert!(s.has_unsaved_changes());
+        assert!(s.finish_save(second, Ok(())));
         assert!(!s.has_unsaved_changes());
         assert_eq!(s.save_error(), None);
         // An undo is a change to save.

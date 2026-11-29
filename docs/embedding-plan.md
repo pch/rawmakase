@@ -1552,22 +1552,30 @@ follows each item.
     hold `AGENTS.md`'s rule that session operations keep edits, History and
     dirty state consistent, and need no library.
     *Built, corrected* (2026-11-29): `EditSession::open` takes an `Opening`
-    (the settings, the export options and what is `Stored`: nothing, an edit
-    with its History, or an edit that can't be read) and protects in the four
-    cases; `begin_save` and `finish_save` are the two phases, which
-    `Editor::start_save` puts in front of the save before navigation,
+    (the settings and what is `Stored`: nothing, an edit with its History, or
+    an edit that can't be read) and protects in the four cases; `begin_save`
+    returns what to write with a `SaveTicket`, and `finish_save` takes the
+    ticket, so a result counts only while its save is the one in flight (not
+    after the edit opened again, its changes were forgotten, or another save
+    began); `fail_save` fails a save that can't start without a snapshot;
+    `Editor::start_save` puts them in front of the save before navigation,
     autosave and the save with a deadline; `autosave_due`; `settle_start`,
-    `discard_changes` (Close without saving, and a Sync reopening the photo:
-    two callers), `retry_save_now` and `store_analysis`, which saves only
-    when something was stored; `restore` marks a move of History as well as
-    of the settings, and the editor's unconditional mark after an Undo went;
-    `replace_as_step`; and `owns`, the frame's session. Where the code
-    corrected the plan:
+    `forget_unsaved_changes` (Close without saving, and a Sync reopening the
+    photo), which leave a protected edit protected, `retry_save_now` and
+    `store_analysis`, which saves only when something was stored and now
+    takes Guided's solution too (`analysed_mut` went); `restore` marks a
+    move of History as well as of the settings, and the editor's
+    unconditional mark after an Undo went; `replace_as_step`; and `owns`,
+    the frame's session. Where the code corrected the plan:
     - *Nothing changes the export options* while a photo is open: the
-      per-photo options are only read and written back. The session holds
-      them for the save's snapshot, but has no setter, and the edit frame's
-      check of their change, which no control could make, is deleted, as is
-      the plan's test of "export options changed alone".
+      per-photo options are only read and written back. They stay the
+      document's, captured into the save job beside its target, and the edit
+      frame's check of their change, which no control could make, is
+      deleted, as is the plan's test of "export options changed alone".
+    - *A save does not end a held gesture.* Leaving the photo ends it as its
+      step first, then saves: a drag is never split by a save made while it
+      is held (the library's Save during a drag), and a save that fails on
+      leaving keeps the step, still to be saved, where it kept the drag held.
     - *A frame belongs to a session, not a load.* Each session has an
       identity unique in the process, renewed when a photo's edit opens; a
       load given up while the photo stays (quitting, a file moving) keeps
@@ -1602,9 +1610,10 @@ follows each item.
     on the recipe it is given inside one editing frame, so a drag held is
     one step once released (`release` ends one with no last change), and a
     change of nothing is none; `undo`, `redo`, `can_undo`, `can_redo`,
-    `has_unsaved_changes`, and `begin_save` and `finish_save` around the
-    app's own write. The editing session's Undo and Redo became operations
-    of their own (saved, and ending a held gesture first) for it; History's
+    `has_unsaved_changes`, and `begin_save` and `finish_save`, which takes
+    back the `Save` it began, around the app's own write. The editing
+    session's Undo and Redo became operations of their own (saved, and
+    ending a held gesture first) for it; History's
     log of steps for an app-wide Undo is the desktop's, and the library's
     session keeps none. Unsaved changes mean nothing without a save, so
     each example gained Save, which writes the edit as a recipe through the
