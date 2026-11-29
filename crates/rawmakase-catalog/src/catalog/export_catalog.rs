@@ -409,7 +409,9 @@ fn known_tables() -> BTreeSet<&'static str> {
 /// with their synonyms, collections (but a used one's sets, and smart
 /// collections with their sets: their rules are kept as text and see what
 /// the exported catalog has), stacks, import batches (and every
-/// batch's bursts still to stack), the Lightroom
+/// batch's bursts still to stack), people no face kept is or whose keyword
+/// went (their faces then nobody's), the marks of person keywords that went,
+/// the Lightroom
 /// catalog it was imported from (every other photo's too), and the journal of
 /// file operations, all finished.
 pub(super) fn prune_unreferenced(w: &mut Write<'_>) -> Result<()> {
@@ -465,6 +467,16 @@ pub(super) fn prune_unreferenced(w: &mut Write<'_>) -> Result<()> {
              WHERE collection NOT IN (SELECT id FROM collections)"
         ),
         sql!("DELETE FROM stacks WHERE id NOT IN (SELECT stack FROM stack_photos)"),
+        sql!(
+            "UPDATE faces SET person=NULL, state='unnamed'
+             WHERE person IN (SELECT id FROM people WHERE keyword NOT IN (SELECT id FROM keywords))"
+        ),
+        sql!(
+            "DELETE FROM people WHERE keyword NOT IN (SELECT id FROM keywords)
+             OR id NOT IN (SELECT person FROM faces WHERE person IS NOT NULL)"
+        ),
+        // A keyword deleted here is no person's: its id may be given to another.
+        sql!("DELETE FROM person_keywords WHERE keyword NOT IN (SELECT id FROM keywords)"),
         // Bursts still to stack are this catalog's to stack, not the copy's.
         sql!("DELETE FROM import_burst_stacks"),
         sql!("DELETE FROM import_batches WHERE id NOT IN (SELECT batch FROM photo_imports)"),
