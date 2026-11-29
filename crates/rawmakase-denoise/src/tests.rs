@@ -135,12 +135,16 @@ pub fn fixture(provider: Provider, behaviour: Behaviour) -> Fixture {
             && b.neural_engine_load_fails_once
                 .swap(false, Ordering::SeqCst)
         {
-            return Err("the Neural Engine's model would not compile this time".into());
+            return Err(InferenceError::Failed(
+                "the Neural Engine's model would not compile this time".into(),
+            ));
         }
         if provider == Provider::NeuralEngine && b.neural_engine_load_fails {
             // Held at the gate, as a slow first compile is.
             let _gate = b.gate.lock().unwrap();
-            return Err("the Neural Engine's model would not compile".into());
+            return Err(InferenceError::Failed(
+                "the Neural Engine's model would not compile".into(),
+            ));
         }
         Ok(Box::new(Fake {
             provider,

@@ -39,7 +39,7 @@ struct Inner {
     #[cfg(feature = "ai-denoise")]
     local_data_dir: Option<PathBuf>,
     #[cfg(feature = "ai-denoise")]
-    onnx_runtime: Option<PathBuf>,
+    onnx_runtimes: Vec<PathBuf>,
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
     gpu: crate::gpu::GpuState,
     /// Whether exports render on the GPU too.
@@ -62,7 +62,7 @@ pub struct ContextBuilder {
     #[cfg(feature = "ai-denoise")]
     local_data_dir: Option<PathBuf>,
     #[cfg(feature = "ai-denoise")]
-    onnx_runtime: Option<PathBuf>,
+    onnx_runtimes: Vec<PathBuf>,
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
     gpu: Option<crate::Gpu>,
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
@@ -106,15 +106,21 @@ impl ContextBuilder {
         self
     }
 
-    /// The ONNX Runtime library AI Denoise runs on: the library file itself,
-    /// by its absolute path (`onnxruntime.dll`, `libonnxruntime.dylib` or
-    /// `libonnxruntime.so`), which the library never looks for. A process
-    /// runs one ONNX Runtime: once one has loaded, a context that names
-    /// another is refused when it first runs a model. With the `ai-denoise`
+    /// The ONNX Runtime libraries AI Denoise may run on, tried in order
+    /// until one loads: each the library file itself, by its absolute path
+    /// (`onnxruntime.dll`, `libonnxruntime.dylib` or `libonnxruntime.so`),
+    /// which the library never looks for. An app that found several (its own
+    /// download, then the one it was installed with) gives them all, so one
+    /// that won't load gives way to the next. A process runs one ONNX
+    /// Runtime: once one has loaded, a context none of whose libraries is
+    /// that one is refused when it first runs a model. With the `ai-denoise`
     /// feature.
     #[cfg(feature = "ai-denoise")]
-    pub fn onnx_runtime(mut self, library: impl Into<PathBuf>) -> Self {
-        self.onnx_runtime = Some(library.into());
+    pub fn onnx_runtimes<P: Into<PathBuf>>(
+        mut self,
+        libraries: impl IntoIterator<Item = P>,
+    ) -> Self {
+        self.onnx_runtimes = libraries.into_iter().map(Into::into).collect();
         self
     }
 
@@ -194,7 +200,7 @@ impl ContextBuilder {
                 #[cfg(feature = "ai-denoise")]
                 local_data_dir: self.local_data_dir,
                 #[cfg(feature = "ai-denoise")]
-                onnx_runtime: self.onnx_runtime,
+                onnx_runtimes: self.onnx_runtimes,
                 #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
                 gpu: crate::gpu::GpuState::new(self.gpu.unwrap_or_default()),
                 #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
@@ -308,8 +314,8 @@ impl Context {
         self.inner.local_data_dir.as_deref()
     }
     #[cfg(feature = "ai-denoise")]
-    pub(crate) fn onnx_runtime(&self) -> Option<&Path> {
-        self.inner.onnx_runtime.as_deref()
+    pub(crate) fn onnx_runtimes(&self) -> &[PathBuf] {
+        &self.inner.onnx_runtimes
     }
 }
 

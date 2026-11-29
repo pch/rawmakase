@@ -60,26 +60,39 @@ pub fn ai_denoise_model() -> std::path::PathBuf {
     crate::ai_denoise::pack::dir(&crate::environment::local_data_dir())
 }
 
-/// The ONNX Runtime library AI Denoise runs on, found once as the desktop
-/// has always looked for it: one downloaded into this computer's own data
-/// folder's `runtime`, then the file `RAWMAKASE_ORT_LIB` names, then the
-/// one the package put beside the executable ([`onnx_runtime_dirs`]). `None`
-/// when there is none: AI Denoise's jobs then fail saying so.
-pub fn onnx_runtime() -> Option<std::path::PathBuf> {
-    use rawmakase_inference::runtime::find_runtime;
-    static RUNTIME: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+/// The ONNX Runtime libraries AI Denoise runs on, found once as the desktop
+/// has always looked for them, and tried in this order until one loads
+/// ([`runtime_search`]). Empty when there is none: AI Denoise's jobs then fail
+/// saying so.
+pub fn onnx_runtime() -> Vec<std::path::PathBuf> {
+    static RUNTIME: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
     RUNTIME
         .get_or_init(|| {
-            let local = crate::environment::local_data_dir()
-                .join(rawmakase_inference::runtime::LOCAL_RUNTIME);
-            let local = find_runtime(None, None, &[local]);
-            find_runtime(
-                local.as_deref(),
+            runtime_search(
+                &crate::environment::local_data_dir()
+                    .join(rawmakase_inference::runtime::LOCAL_RUNTIME),
                 std::env::var_os(rawmakase_inference::RUNTIME_ENV),
                 &onnx_runtime_dirs(),
             )
         })
         .clone()
+}
+
+/// The desktop's search for ONNX Runtime: one downloaded into `local` (this
+/// computer's own data folder's `runtime`), then the file `variable`
+/// (`RAWMAKASE_ORT_LIB`) names, then the ones the package put in `beside`,
+/// the folders beside the executable. Every one is kept, so one that doesn't
+/// load (an old or foreign copy in `runtime`, a variable left naming another)
+/// gives way to the next.
+fn runtime_search(
+    local: &std::path::Path,
+    variable: Option<std::ffi::OsString>,
+    beside: &[std::path::PathBuf],
+) -> Vec<std::path::PathBuf> {
+    use rawmakase_inference::runtime::runtime_candidates;
+    let mut candidates = runtime_candidates(None, &[local.to_path_buf()]);
+    candidates.extend(runtime_candidates(variable, beside));
+    candidates
 }
 
 /// The folders beside this executable a package puts ONNX Runtime in, which
@@ -474,6 +487,40 @@ pub fn build_id() -> String {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+
+    /// A runtime downloaded into the local data folder comes first, then the
+    /// variable's, then the package's beside the executable, and every one
+    /// is kept: an old copy left in `runtime`, or a variable naming one that
+    /// won't load, must give way to the package's rather than stop AI
+    /// Denoise.
+    #[test]
+    fn every_runtime_is_kept_the_local_one_first_then_the_variables_then_the_packages() {
+        let root = tempfile::tempdir().unwrap();
+        let name = rawmakase_inference::runtime::runtime_file_names()[0];
+        let folder = |path: &str| {
+            let dir = root.path().join(path);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), b"").unwrap();
+            dir
+        };
+        let (local, beside) = (folder("local/runtime"), folder("beside"));
+        let variable = root.path().join("variable's libonnxruntime");
+        assert_eq!(
+            super::runtime_search(
+                &local,
+                Some(variable.clone().into()),
+                std::slice::from_ref(&beside)
+            ),
+            [local.join(name), variable, beside.join(name)]
+        );
+        let empty = root.path().join("nothing");
+        assert_eq!(
+            super::runtime_search(&empty, Some("".into()), std::slice::from_ref(&beside)),
+            [beside.join(name)],
+            "an empty variable names nothing"
+        );
+        assert!(super::runtime_search(&empty, None, &[]).is_empty());
+    }
 
     /// The Desktop and Pictures folders, printed for
     /// [`desktop_and_pictures_are_the_xdg_user_folders`], which runs this

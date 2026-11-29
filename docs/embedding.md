@@ -64,7 +64,7 @@ What the context takes today:
 | A folder chosen for the cache's entries (`ContextBuilder::cache_folder`) | Decoded photos and AI Denoise's results are kept in it instead, as the desktop's Preferences choose one | The cache folder's own |
 | The GPU, with a `gpu-*` feature (`ContextBuilder::gpu`) | What renderers render on: a device of the context's own, opened with the backends, flags, power preference and DirectX compiler's folder an app gives (`Gpu::Open`), or none (`Gpu::Off`) | A device of its own, with every backend compiled in |
 | This computer's own data folder, with `ai-denoise` (`ContextBuilder::local_data_dir`) | AI Denoise's model pack is looked for in its `models`, where the desktop installs it | None: no model |
-| The ONNX Runtime library, with `ai-denoise` (`ContextBuilder::onnx_runtime`) | The library file AI Denoise runs on, by its absolute path; never looked for | None: AI Denoise fails saying so |
+| The ONNX Runtime library, with `ai-denoise` (`ContextBuilder::onnx_runtimes`) | The library files AI Denoise may run on, by their absolute paths, tried in order until one loads; never looked for | None: AI Denoise fails saying so |
 
 The build id names the build that made a cache's entries; entries of another
 id are not read. There is no default, since a default would let a newer
@@ -148,9 +148,11 @@ fn main() -> rawmakase_core::Result<()> {
   one of `Photo::profiles`, or a file read for the photo
   (`Photo::load_profile`), chosen with `Photo::set_profile`. Each
   `Parameter` has a name (`exposure`, `temperature`) for a binding.
-  Presets apply with `Photo::apply_preset`, measuring their Auto settings
-  on a decode, and `Photo::auto_tone` and `auto_white_balance` are the
-  Basic panel's Auto.
+  HDR and AI Denoise are switches on the recipe itself (`set_hdr`,
+  `set_ai_denoise`), which need nothing of the photo. Presets apply with
+  `Photo::apply_preset`, measuring their Auto settings and Upright on a
+  decode, and `Photo::auto_tone` and `auto_white_balance` are the Basic
+  panel's Auto.
 - **An edit session** (`EditSession`, the `edit` feature, on by default)
   holds the recipe while it is edited, with its History and whether it has
   changes not yet saved. Each change is `EditSession::edit` with the same
@@ -213,7 +215,7 @@ same file again, with any setting changed, reuses the result.
 ```rust
 let ctx = Context::builder()
     .local_data_dir(&app.local_data)       // models/ holds the model pack
-    .onnx_runtime(&app.onnx_runtime_library) // the library file itself
+    .onnx_runtimes([&app.onnx_runtime_library]) // the library files themselves
     .cache(&app.cache_dir, CacheLimits::default(), app.build_id())
     .build()?;
 let ai = ctx.ai_denoise();
@@ -229,12 +231,19 @@ edit with AI Denoise on is `Missing(Model)`; without a service in the request,
 with another context's, or with a context given no local data folder or no
 ONNX Runtime library, it is `Invalid`; with a service that was stopped,
 `Other`; and without the feature, `Unsupported`. Each is refused before the
-photo decodes. A renderer does not
+photo decodes. Libraries given none of which loads (no such file, not an
+ONNX Runtime library, or a version this build can't use) are `Invalid` too,
+as giving none is: they are the app's values, and the message names each
+with why. That is found out when the model first loads, after the photo has
+decoded. The library looks for none: an app that found several, such as its
+own download and the one it was installed with, gives each
+(`ContextBuilder::onnx_runtimes`), and they are tried in that order
+until one loads. A renderer does not
 run AI Denoise: a frame of an edit with it on renders as if it were off.
 
 A process runs one ONNX Runtime, loaded the first time a model runs: a
-second context that names another library is refused, with both paths, when
-it first runs one.
+second context none of whose libraries is the one loaded is refused, naming
+them and the one loaded, when it first runs one.
 
 ## The GPU
 
@@ -488,10 +497,13 @@ change to the listing comes with a line here.
   refused, keeping the Upright corrections they record, where
   `apply_preset` applies what fits the photo, as Develop does.
 - **AI Denoise**: the `ai-denoise` feature, with `ContextBuilder::local_data_dir`
-  and `onnx_runtime`, `Context::ai_denoise`, `AiDenoise` (`is_installed`,
+  and `onnx_runtimes`, `Context::ai_denoise`, `AiDenoise` (`is_installed`,
   `stop`) and `ExportRequest::ai_denoise`; `Missing::Model`. An export of an
   edit with AI Denoise on runs it with the request's service, where it was
-  refused as `Unsupported`; without the feature it still is.
+  refused as `Unsupported`; without the feature it still is. AI Denoise is
+  switched on with `Recipe::set_ai_denoise` (read with `ai_denoise`), which
+  zeroes Luminance and Color as Lightroom's switch does; a context may be
+  given several runtimes, tried in order.
 - **Finishing** (stages 5 and 6): `Photo::save_recipe` and
   `Context::load_recipe` are `Photo::save_as_preset` and
   `Context::recipe_from_preset`, named for the preset they write and read.

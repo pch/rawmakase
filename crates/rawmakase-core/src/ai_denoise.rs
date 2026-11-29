@@ -2,7 +2,7 @@
 //! makes and an app owns, and the export of an edit that has it on.
 use crate::{Context, Error, ErrorKind, Result};
 use rawmakase_denoise::{Service, pack};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -42,14 +42,14 @@ impl Context {
     /// A new AI Denoise service of this context's: its results are kept in
     /// the context's cache, its model is looked for in the local data
     /// folder's `models` (`ContextBuilder::local_data_dir`), and it runs on
-    /// the ONNX Runtime library the context was given
-    /// (`ContextBuilder::onnx_runtime`). Each is a worker of its own, so an
+    /// the first of the ONNX Runtime libraries the context was given that
+    /// loads (`ContextBuilder::onnx_runtimes`). Each is a worker of its own, so an
     /// app makes one and keeps it; making it starts nothing.
     pub fn ai_denoise(&self) -> AiDenoise {
         let model = self.local_data_dir().map(pack::dir);
         let service = Service::new(
             self.libraries().ai_denoise.clone(),
-            self.onnx_runtime().map(Path::to_path_buf),
+            self.onnx_runtimes().to_vec(),
         );
         AiDenoise {
             owner: Arc::new(Owner {
@@ -86,7 +86,8 @@ impl AiDenoise {
     /// is another context's or its context was given no local data folder or
     /// no ONNX Runtime library, as `Other` once stopped, and as
     /// [`Missing::Model`](crate::Missing::Model) when the model isn't
-    /// installed where the context keeps it.
+    /// installed where the context keeps it. Libraries given none of which
+    /// loads are found out when the model loads, and are `Invalid` as well.
     pub(crate) fn ready(&self, ctx: &Context) -> Result<Service> {
         let owner = &self.owner;
         let refused = |kind, message: &str| Err(Error::new(kind, message));
@@ -103,14 +104,14 @@ impl AiDenoise {
             );
         }
         // The context's to give: `ContextBuilder::local_data_dir` and
-        // `onnx_runtime`.
+        // `onnx_runtimes`.
         if owner.model.is_none() {
             return refused(
                 ErrorKind::Invalid,
                 "AI Denoise needs a local data folder to find its model in, and none was given",
             );
         }
-        if ctx.onnx_runtime().is_none() {
+        if ctx.onnx_runtimes().is_empty() {
             return refused(
                 ErrorKind::Invalid,
                 "AI Denoise needs an ONNX Runtime library, and none was given",

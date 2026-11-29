@@ -236,7 +236,7 @@ pub struct Desktop<'a> {
 /// The library's context for the command line's `render` and `render-batch`:
 /// the folders and caches [`environment::libraries`](crate::environment::libraries)
 /// has, read with no decode added ([`with_desktops_cache`]); AI Denoise's model in this computer's own data
-/// folder and the runtime the environment finds, and, with `gpu`, the GPU the
+/// folder and every runtime the environment finds, tried in order, and, with `gpu`, the GPU the
 /// desktop opens unless `RAWMAKASE_EXPORT_GPU=0` turns it off.
 pub fn context(
     folder: Option<&std::path::Path>,
@@ -252,7 +252,7 @@ pub fn context(
         folder,
         limits,
     );
-    let mut builder = builder
+    let builder = builder
         .local_data_dir(crate::environment::local_data_dir())
         .gpu(if gpu && !off {
             Gpu::Open(library_gpu())
@@ -260,10 +260,10 @@ pub fn context(
             Gpu::Off
         })
         .gpu_exports(gpu && !off);
-    if let Some(runtime) = crate::environment::onnx_runtime() {
-        builder = builder.onnx_runtime(runtime);
-    }
-    Ok(builder.build()?)
+    // Every runtime the desktop finds, tried in order until one loads.
+    Ok(builder
+        .onnx_runtimes(crate::environment::onnx_runtime())
+        .build()?)
 }
 
 /// `builder` with the desktop's cache at `cache`, keyed by `build`, its

@@ -66,7 +66,10 @@ fn same(a: &Coverage, b: &Coverage, what: &str) {
 fn the_remote_worker_returns_what_the_local_session_computed() {
     let dir = std::path::PathBuf::from(std::env::var("RAWMAKASE_TEST_MODEL").unwrap());
     let options = LoadOptions {
-        runtime: std::env::var_os("RAWMAKASE_ORT_LIB").map(std::path::PathBuf::from),
+        runtime: std::env::var_os("RAWMAKASE_ORT_LIB")
+            .map(std::path::PathBuf::from)
+            .into_iter()
+            .collect(),
         threads: None,
         provider: Some(Provider::Cpu),
     };
@@ -113,7 +116,10 @@ fn a_real_photo_selects_the_same_through_the_worker_process() {
 
     let dir = std::path::PathBuf::from(std::env::var("RAWMAKASE_TEST_MODEL").unwrap());
     let options = LoadOptions {
-        runtime: std::env::var_os("RAWMAKASE_ORT_LIB").map(std::path::PathBuf::from),
+        runtime: std::env::var_os("RAWMAKASE_ORT_LIB")
+            .map(std::path::PathBuf::from)
+            .into_iter()
+            .collect(),
         threads: None,
         provider: Some(Provider::Cpu),
     };
