@@ -460,7 +460,7 @@ impl Editor {
             native_menu: false,
             activity: Default::default(),
             presets: PresetBrowser {
-                favorites: crate::presets::load_favorites(),
+                favorites: libraries.presets.load_favorites(),
                 layout: libraries.presets.load_layout(),
                 view: if session.preset_list {
                     crate::app::presets::PresetView::List

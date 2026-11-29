@@ -25,9 +25,10 @@ pub struct UserPresets {
     pub backups: PathBuf,
 }
 
-impl Default for UserPresets {
-    fn default() -> Self {
-        let data = crate::storage::data_dir();
+impl UserPresets {
+    /// The folders in the data folder `data`: its `xmp-presets` library's
+    /// `User Presets` and `Imported`, and `preset-backups` beside it.
+    pub fn in_data_dir(data: &Path) -> Self {
         let library = data.join("xmp-presets");
         Self {
             dir: library.join("User Presets"),
@@ -36,9 +37,6 @@ impl Default for UserPresets {
             backups: data.join("preset-backups"),
         }
     }
-}
-
-impl UserPresets {
     /// Whether `preset` was made in RAWmakase, so it may be changed here.
     /// Only files RAWmakase wrote count: they carry its marker, so a preset copied
     /// into the folder from elsewhere is never updated or deleted here.

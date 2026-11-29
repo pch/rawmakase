@@ -316,9 +316,9 @@ recipes and the installed preset collection; they do not own the renderer.
 | [native.rs](../crates/rawmakase-interop/src/presets/native.rs) | Native JSON recipe preset load/save and shared migration handling. |
 | [photo.rs](../crates/rawmakase-interop/src/presets/photo.rs) | A preset applied to one photo (`apply_to_photo`): lenient application, the profile substitute and the photo's own Upright, shared by Develop's click and a batch on the Library's selection. |
 | [amount.rs](../crates/rawmakase-interop/src/presets/amount.rs) | Lightroom's preset Amount: which presets offer one, and the settings at an Amount from those before the preset and the preset's result. |
-| [curves.rs](../crates/rawmakase-interop/src/presets/curves.rs) | The Point Curve menu's curves: Lightroom's built-in point curves, the curves saved in the data directory's `curves/` folder, and the name the menu shows. |
+| [curves.rs](../crates/rawmakase-interop/src/presets/curves.rs) | The Point Curve menu's curves: Lightroom's built-in point curves, the curves saved in a data folder's `curves/` (`SavedCurves::in_data_dir`), and the name the menu shows. |
 | [builtin.rs](../crates/rawmakase-interop/src/presets/builtin.rs) | Built-in presets embedded from `assets/presets`, their group order and ids. |
-| [library.rs](../crates/rawmakase-interop/src/presets/library.rs) | XMP collection discovery, import without overwriting existing files, display names and favorites. |
+| [library.rs](../crates/rawmakase-interop/src/presets/library.rs) | XMP collection discovery in a set of data folders (`PresetLibrary`), with the layout and favorites kept in the first, import without overwriting existing files, and display names. |
 
 ## Persistence, catalog and export
 
