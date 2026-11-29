@@ -720,7 +720,37 @@ fn a_file_changed_since_it_was_decoded_is_refused() {
         .err()
         .unwrap();
     assert!(error.to_string().contains("changed"), "{error}");
+    assert!(error.is::<Changed>(), "{error:?}");
     assert_eq!(f.behaviour.runs.load(Ordering::SeqCst), 0);
+}
+
+/// An export is handed the run's failure of its kind, not only its text: a
+/// model that isn't installed, a sensor AI Denoise doesn't read, a service
+/// stopped while it waited.
+#[test]
+fn an_exports_failure_keeps_its_kind() {
+    let f = fixture(Provider::Cpu, Behaviour::default());
+    let plain = f.plain();
+    let xtrans = f.photo("x.raw");
+    std::fs::write(&xtrans, b"xtrans").unwrap();
+    let e = export(&f.service, &xtrans, &plain, Cancel::NEVER)
+        .err()
+        .unwrap();
+    assert_eq!(
+        e.downcast_ref::<Unsupported>().map(|u| u.0),
+        Some("not Bayer")
+    );
+    f.service.set_model(None);
+    let e = export(&f.service, &f.photo("a.raw"), &plain, Cancel::NEVER)
+        .err()
+        .unwrap();
+    assert!(e.is::<MissingModel>(), "{e:?}");
+    assert_eq!(e.to_string(), "The AI Denoise model is not installed.");
+    f.service.stop();
+    let e = export(&f.service, &f.photo("b.raw"), &plain, Cancel::NEVER)
+        .err()
+        .unwrap();
+    assert!(e.is::<Cancelled>(), "{e:?}");
 }
 
 /// A queued job whose file was replaced is refused even when the cache holds the

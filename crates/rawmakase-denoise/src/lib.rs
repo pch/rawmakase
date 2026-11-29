@@ -26,12 +26,13 @@ use rawmakase_model::{camera_data, model, storage};
 
 use crate::camera_data::CameraImage;
 use crate::develop::AiSource;
-use anyhow::{Result, anyhow, bail};
-use rawmakase_cancel::Cancel;
+use anyhow::{Result, anyhow};
+use rawmakase_cancel::{Cancel, Cancelled};
 use rawmakase_decode::ai::cache::{AiCache, AiEntry};
 use rawmakase_decode::ai::denoise::{AiBase, ModelOutput, PackedBayer, Unsupported, assemble};
 use rawmakase_inference::denoise::{GainReference, Grid, Output, TileModel, fit_gain, run};
 use rawmakase_inference::{InferenceError, Provider, RAWNIND};
+use rawmakase_model::error::{Changed, MissingModel};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -172,6 +173,74 @@ fn deliver(sink: &Sink, update: Update) {
 pub const CHANGED_SINCE_OPENED: &str =
     "The photo's file changed since it was opened; open it again to use AI Denoise.";
 
+/// A file changed under a job, as its typed cause.
+fn changed(why: &str) -> anyhow::Error {
+    anyhow::Error::new(Changed::new(why))
+}
+
+/// Why a job has no result, kept for every waiter of its key: its message, as
+/// Develop shows it, and its kind, so the error an export is handed is of the
+/// kind the run's was (a file changed, no model, a sensor AI Denoise doesn't
+/// read, a cancelled run) and not only its text.
+#[derive(Clone, Debug)]
+struct Failure {
+    kind: FailureKind,
+    message: String,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FailureKind {
+    Changed,
+    MissingModel,
+    Unsupported(&'static str),
+    Cancelled(&'static str),
+    Other,
+}
+impl Failure {
+    fn other(why: &str) -> Self {
+        Self {
+            kind: FailureKind::Other,
+            message: why.into(),
+        }
+    }
+    /// A run's error: its kind from the first typed cause in its chain, and
+    /// its message as it prints with its causes (an unsupported sensor's
+    /// reason alone).
+    fn of(e: &anyhow::Error) -> Self {
+        let kind = e
+            .chain()
+            .find_map(|c| {
+                if let Some(c) = c.downcast_ref::<Cancelled>() {
+                    Some(FailureKind::Cancelled(c.message()))
+                } else if let Some(u) = c.downcast_ref::<Unsupported>() {
+                    Some(FailureKind::Unsupported(u.0))
+                } else if c.is::<Changed>() {
+                    Some(FailureKind::Changed)
+                } else if c.is::<MissingModel>() {
+                    Some(FailureKind::MissingModel)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(FailureKind::Other);
+        let message = match kind {
+            FailureKind::Unsupported(why) => why.to_string(),
+            _ => format!("{e:#}"),
+        };
+        Self { kind, message }
+    }
+    /// The error a waiter returns: the same kind, saying the same.
+    fn error(&self) -> anyhow::Error {
+        let message = self.message.clone();
+        match self.kind {
+            FailureKind::Changed => anyhow::Error::new(Changed::new(message)),
+            FailureKind::MissingModel => anyhow::Error::new(MissingModel::new(message)),
+            FailureKind::Unsupported(why) => anyhow::Error::new(Unsupported(why)),
+            FailureKind::Cancelled(why) => anyhow::Error::new(Cancelled::new(why)),
+            FailureKind::Other => anyhow::anyhow!("{message}"),
+        }
+    }
+}
+
 /// A request's inputs, captured once when it is made: the file's identity, the provider
 /// and the key they make. The job runs only on that file (checked when it starts and
 /// when it ends) and stores its result under that key.
@@ -197,7 +266,7 @@ struct Job {
 #[derive(Clone)]
 enum Outcome {
     Done(Arc<AiEntry>),
-    Failed(String),
+    Failed(Failure),
     /// Retried under another key, on the provider named (the GPU after the Neural Engine
     /// failed, the CPU after the GPU did).
     Moved(String, Provider),
@@ -505,7 +574,7 @@ impl Service {
             for job in &jobs {
                 queue
                     .outcomes
-                    .insert(job.key.clone(), Outcome::Failed(why.into()));
+                    .insert(job.key.clone(), Outcome::Failed(Failure::other(why)));
             }
             jobs
         };
@@ -535,13 +604,13 @@ impl Service {
                 queue
                     .outcomes
                     .entry(key)
-                    .or_insert_with(|| Outcome::Failed(STOPPED_UNEXPECTEDLY.into()));
+                    .or_insert_with(|| Outcome::Failed(Failure::other(STOPPED_UNEXPECTEDLY)));
             }
             let jobs: Vec<Job> = queue.pending.drain(..).collect();
             for job in &jobs {
                 queue.outcomes.insert(
                     job.key.clone(),
-                    Outcome::Failed(STOPPED_UNEXPECTEDLY.into()),
+                    Outcome::Failed(Failure::other(STOPPED_UNEXPECTEDLY)),
                 );
             }
             queue.working = false;
@@ -723,12 +792,16 @@ impl Service {
     ) -> Result<Outcome> {
         // The file it was asked for, from the cache too.
         if crate::storage::Identity::read(&job.path).ok().as_ref() != Some(&job.identity) {
-            bail!("The photo's file changed since AI Denoise was asked for it.");
+            return Err(changed(
+                "The photo's file changed since AI Denoise was asked for it.",
+            ));
         }
         if let Some(entry) = self.shared.cache.load(&job.key) {
             // Checked again: the file may have been replaced during a slow read.
             if crate::storage::Identity::read(&job.path).ok().as_ref() != Some(&job.identity) {
-                bail!("The photo's file changed since AI Denoise was asked for it.");
+                return Err(changed(
+                    "The photo's file changed since AI Denoise was asked for it.",
+                ));
             }
             return Ok(Outcome::Done(Arc::new(entry)));
         }
@@ -738,7 +811,9 @@ impl Service {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
-            .ok_or_else(|| anyhow!("The AI Denoise model is not installed."))?;
+            .ok_or_else(|| {
+                anyhow::Error::new(MissingModel::new("The AI Denoise model is not installed."))
+            })?;
         self.tell(job, |_| Some(State::Running(0.)));
         let packed = (self.shared.source)(&job.path, cancel)?;
         let layout = packed.layout;
@@ -829,8 +904,12 @@ impl Service {
             },
         )
         .map_err(|e| match e {
-            InferenceError::Cancelled => anyhow!("AI Denoise failed: {e}"),
-            _ if cancel.is_cancelled() => anyhow!("AI Denoise failed: {e}"),
+            InferenceError::Cancelled => {
+                anyhow::Error::new(Cancelled::new("AI Denoise was cancelled"))
+            }
+            _ if cancel.is_cancelled() => {
+                anyhow::Error::new(Cancelled::new("AI Denoise was cancelled"))
+            }
             InferenceError::OutputInvalid(why) if job.provider != Provider::Cpu => {
                 anyhow::Error::new(AcceleratorFailed(why))
             }
@@ -849,7 +928,7 @@ impl Service {
         // Rejected when the file or the model changed during the run.
         let now = crate::storage::Identity::read(&job.path).ok();
         if now.as_ref() != Some(&job.identity) {
-            bail!("The photo's file changed while AI Denoise ran.");
+            return Err(changed("The photo's file changed while AI Denoise ran."));
         }
         if self
             .shared
@@ -860,7 +939,9 @@ impl Service {
             != Some(&model_dir)
             || !model_dir.join(RAWNIND.model.name).is_file()
         {
-            bail!("The AI Denoise model was removed while it ran.");
+            return Err(anyhow::Error::new(MissingModel::new(
+                "The AI Denoise model was removed while it ran.",
+            )));
         }
         let entry = AiEntry {
             layout,
@@ -939,10 +1020,7 @@ impl Service {
                 self.shared.changed.notify_all();
                 return;
             }
-            Err(e) => Outcome::Failed(
-                e.downcast_ref::<Unsupported>()
-                    .map_or_else(|| format!("{e:#}"), |u| u.0.to_string()),
-            ),
+            Err(e) => Outcome::Failed(Failure::of(&e)),
         };
         // The job ends here, in one step: every request accepted for it so far gets its
         // outcome below; a request after this starts a job of its own (a cache hit).
@@ -1005,7 +1083,7 @@ impl Service {
                     Err(e) => State::Failed(format!("{e:#}")),
                 }
             }),
-            Outcome::Failed(why) if !cancelled => tell(&|_| State::Failed(why.clone())),
+            Outcome::Failed(why) if !cancelled => tell(&|_| State::Failed(why.message.clone())),
             _ => {}
         }
     }
@@ -1067,14 +1145,14 @@ impl Service {
     ) -> Result<Arc<AiEntry>> {
         // Read without the queue's lock: a stalled drive must not hold up quitting.
         if crate::storage::Identity::read(path)? != *file {
-            bail!("{CHANGED_SINCE_OPENED}");
+            return Err(changed(CHANGED_SINCE_OPENED));
         }
         let (keyed, queue) = self.keyed(file.clone())?;
         drop(queue);
         // Read without the queue's lock; the file checked again after a slow read.
         if let Some(entry) = self.shared.cache.load(&keyed.key) {
             if crate::storage::Identity::read(path).ok().as_ref() != Some(&keyed.identity) {
-                bail!("{CHANGED_SINCE_OPENED}");
+                return Err(changed(CHANGED_SINCE_OPENED));
             }
             return Ok(Arc::new(entry));
         }
@@ -1128,7 +1206,7 @@ impl Service {
                     waiting.leave(&mut queue);
                     return Ok(entry);
                 }
-                Some(Outcome::Failed(why)) => bail!("{why}"),
+                Some(Outcome::Failed(why)) => return Err(why.error()),
                 Some(Outcome::Moved(next, on)) => {
                     waiting.leave(&mut queue);
                     key = next;
@@ -1146,7 +1224,7 @@ impl Service {
                             if crate::storage::Identity::read(path).ok().as_ref()
                                 != Some(&keyed.identity)
                             {
-                                bail!("{CHANGED_SINCE_OPENED}");
+                                return Err(changed(CHANGED_SINCE_OPENED));
                             }
                             return Ok(Arc::new(entry));
                         }
@@ -1249,7 +1327,7 @@ fn moves_to(outcomes: &HashMap<String, Outcome>, from: &str, key: &str) -> bool 
 
 fn ensure_running(queue: &Queue) -> Result<()> {
     if queue.stopped {
-        bail!("RAWmakase is quitting");
+        return Err(Cancelled::new("RAWmakase is quitting").into());
     }
     Ok(())
 }
