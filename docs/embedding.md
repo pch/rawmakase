@@ -171,7 +171,12 @@ edit with AI Denoise on is `Missing(Model)`; without a service in the request,
 with another context's, or with a context given no local data folder or no
 ONNX Runtime library, it is `Invalid`; with a service that was stopped,
 `Other`; and without the feature, `Unsupported`. Each is refused before the
-photo decodes. A renderer does not
+photo decodes. A library given that doesn't load (no such file, not an ONNX
+Runtime library, or a version this build can't use) is `Invalid` too, as
+giving none is: it is the app's value, and the message names it with why.
+It is found out when the model first loads, after the photo has decoded.
+The library tries no other: looking for one is the app's, which gives the
+context the one it found that loads. A renderer does not
 run AI Denoise: a frame of an edit with it on renders as if it were off.
 
 A process runs one ONNX Runtime, loaded the first time a model runs: a
@@ -320,7 +325,9 @@ the surface is promised (the plan's stage 6).
 - **The rest of the surface the library's own**: `Recipe` is the
   library's, over the model's: its point curve through `curve` and
   `curve_mut`, its profile's name through `profile`, HDR through `hdr`
-  and `set_hdr`, `validate`, and `uses_ai_denoise`; its sliders through
+  and `set_hdr`, AI Denoise's switch through `ai_denoise` and
+  `set_ai_denoise` (which zeroes Luminance and Color as Lightroom's
+  switch does), `validate`, and `uses_ai_denoise`; its sliders through
   `Photo::set`, and its profile, one of `Photo::profiles`, through
   `Photo::set_profile`, which starts it at 100% and has the white balance
   and Black & White follow it, as the desktop's Profile menu does. `Parameter` is the library's list of the model's settings,
@@ -401,4 +408,5 @@ the surface is promised (the plan's stage 6).
   and `onnx_runtime`, `Context::ai_denoise`, `AiDenoise` (`is_installed`,
   `stop`) and `ExportRequest::ai_denoise`; `Missing::Model`. An export of an
   edit with AI Denoise on runs it with the request's service, where it was
-  refused as `Unsupported`; without the feature it still is.
+  refused as `Unsupported`; without the feature it still is. AI Denoise is
+  switched on with `Recipe::set_ai_denoise`.

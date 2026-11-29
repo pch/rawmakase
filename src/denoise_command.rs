@@ -22,7 +22,7 @@ pub struct Command {
     pub model: PathBuf,
     /// The ONNX Runtime library the binary found
     /// ([`crate::environment::onnx_runtime`]).
-    pub runtime: Option<PathBuf>,
+    pub runtime: Vec<PathBuf>,
     pub provider: Provider,
     /// AI Denoise's Amount for `output` (0–1).
     pub amount: f32,

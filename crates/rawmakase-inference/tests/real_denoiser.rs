@@ -16,8 +16,11 @@ fn model() -> PathBuf {
 }
 
 /// The library `RAWMAKASE_ORT_LIB` names.
-fn runtime() -> Option<PathBuf> {
-    std::env::var_os("RAWMAKASE_ORT_LIB").map(PathBuf::from)
+fn runtime() -> Vec<PathBuf> {
+    std::env::var_os("RAWMAKASE_ORT_LIB")
+        .map(PathBuf::from)
+        .into_iter()
+        .collect()
 }
 
 fn read(path: &std::path::Path) -> Vec<f32> {

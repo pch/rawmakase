@@ -3,7 +3,7 @@
 //! The library is never linked: it is opened at run time from the path its
 //! caller gives ([`LoadOptions::runtime`]), so an absent or unusable runtime is
 //! an [`InferenceError::RuntimeUnavailable`] value and nothing else in the app
-//! is affected. Where to look for it is the program's: [`find_runtime`] and
+//! is affected. Where to look for it is the program's: [`runtime_candidates`] and
 //! [`dirs_beside`] take what a program reads from its environment and its
 //! executable's place, and read nothing themselves. The first library opened,
 //! and the one environment `ort` allows per process, are kept for the life of
@@ -28,7 +28,7 @@ use crate::error::InferenceError;
 use crate::manifest::{ModelFile, RAWNIND, denoise_files};
 
 /// The environment variable naming the ONNX Runtime library file RAWmakase's
-/// programs load, read by the programs ([`find_runtime`]), never here.
+/// programs load, read by the programs ([`runtime_candidates`]), never here.
 pub const RUNTIME_ENV: &str = "RAWMAKASE_ORT_LIB";
 
 /// Environment variable in which the app passes a bundled extension's
@@ -67,7 +67,7 @@ pub fn runtime_file_names() -> &'static [&'static str] {
 }
 
 /// The folders beside the executable at `exe` that a package may place the
-/// runtime in, for a program to search ([`find_runtime`]). System search paths
+/// runtime in, for a program to search ([`runtime_candidates`]). System search paths
 /// are deliberately absent: on Windows a bare `onnxruntime.dll` resolves to
 /// the older copy in System32.
 pub fn dirs_beside(exe: &Path) -> Vec<PathBuf> {
@@ -138,11 +138,13 @@ impl Provider {
 /// `load_with`.
 #[derive(Debug, Clone, Default)]
 pub struct LoadOptions {
-    /// The ONNX Runtime library file to load, an absolute path: the program's
-    /// to find ([`find_runtime`]). `None` is
-    /// [`InferenceError::RuntimeUnavailable`]. A process runs one runtime: once
-    /// one has loaded, a load that names another is refused.
-    pub runtime: Option<PathBuf>,
+    /// The ONNX Runtime library files to load, absolute paths, tried in
+    /// order until one opens: the program's to find ([`runtime_candidates`]),
+    /// or the one an app gives. None is
+    /// [`InferenceError::RuntimeUnavailable`]. A process runs one runtime:
+    /// once one has loaded, a load that names it again gets it, and one that
+    /// names only others is refused.
+    pub runtime: Vec<PathBuf>,
     /// Intra-op threads; `None` picks [`default_threads`].
     pub threads: Option<usize>,
     /// Hardware to ask for; `None` is the same as [`Provider::Cpu`].
@@ -415,31 +417,50 @@ fn build_session_with(
     })
 }
 
-/// Opens the ONNX Runtime library at `path` if no runtime is open yet, and
-/// returns the environment sessions are built in. A process loads one
-/// runtime: once one has opened, the same path gives its environment again,
-/// and another is refused as [`InferenceError::RuntimeUnavailable`], naming
-/// both, since it would not be the one that runs.
-pub fn load_runtime(path: &Path) -> Result<Environment, InferenceError> {
+/// Opens the first of `candidates` that loads as an ONNX Runtime library, if
+/// no runtime is open yet, and returns the environment sessions are built in;
+/// a candidate that doesn't load (a library for another architecture, a
+/// damaged copy, a file the variable names that has gone) is passed over for
+/// the next. A process loads one runtime: once one has opened, a load whose
+/// candidates name it gets it again, and one whose candidates don't is
+/// refused as [`InferenceError::RuntimeUnavailable`], naming both, since it
+/// would not be the one that runs. When none loads, every one is named with
+/// why.
+pub fn load_runtime(candidates: &[PathBuf]) -> Result<Environment, InferenceError> {
     let mut loaded = ENVIRONMENT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((from, environment)) = loaded.as_ref() {
-        return the_one_loaded(from, path).map(|()| environment.clone());
+        return the_one_loaded(from, candidates).map(|()| environment.clone());
     }
-    let environment = open_runtime(path)
-        .map_err(|why| InferenceError::RuntimeUnavailable(format!("{}: {why}", path.display())))?;
-    *loaded = Some((path.to_path_buf(), environment.clone()));
+    let (path, environment) = first_that_opens(candidates, open_runtime)?;
+    *loaded = Some((path, environment.clone()));
     Ok(environment)
 }
 
-/// [`load_runtime`] with `options`' library, which must be given.
-pub fn load_runtime_with(options: &LoadOptions) -> Result<Environment, InferenceError> {
-    match &options.runtime {
-        Some(path) => load_runtime(path),
-        None => Err(InferenceError::RuntimeUnavailable(format!(
+/// The first of `candidates` that `open` opens, with it, else every one
+/// named with why it didn't.
+fn first_that_opens<T>(
+    candidates: &[PathBuf],
+    open: impl Fn(&Path) -> Result<T, String>,
+) -> Result<(PathBuf, T), InferenceError> {
+    if candidates.is_empty() {
+        return Err(InferenceError::RuntimeUnavailable(format!(
             "no ONNX Runtime library was given or found ({} or the like)",
             runtime_file_names()[0]
-        ))),
+        )));
     }
+    let mut tried = Vec::new();
+    for path in candidates {
+        match open(path) {
+            Ok(opened) => return Ok((path.clone(), opened)),
+            Err(why) => tried.push(format!("{}: {why}", path.display())),
+        }
+    }
+    Err(InferenceError::RuntimeUnavailable(tried.join("; ")))
+}
+
+/// [`load_runtime`] with `options`' libraries.
+pub fn load_runtime_with(options: &LoadOptions) -> Result<Environment, InferenceError> {
+    load_runtime(&options.runtime)
 }
 
 /// The path the process's ONNX Runtime was loaded from, once one has been.
@@ -448,14 +469,16 @@ pub fn loaded_runtime() -> Option<PathBuf> {
     loaded.as_ref().map(|(path, _)| path.clone())
 }
 
-/// Refuses `path` unless it is the runtime loaded `from`: a process runs one.
-fn the_one_loaded(from: &Path, path: &Path) -> Result<(), InferenceError> {
-    if same_file(from, path) {
+/// Refuses `candidates` unless one of them is the runtime loaded `from`: a
+/// process runs one.
+fn the_one_loaded(from: &Path, candidates: &[PathBuf]) -> Result<(), InferenceError> {
+    if candidates.iter().any(|path| same_file(from, path)) {
         return Ok(());
     }
+    let named: Vec<String> = candidates.iter().map(|p| p.display().to_string()).collect();
     Err(InferenceError::RuntimeUnavailable(format!(
         "{} can't be used: this process runs the ONNX Runtime loaded from {}",
-        path.display(),
+        named.join(", "),
         from.display()
     )))
 }
@@ -469,29 +492,27 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// The ONNX Runtime library a program loads, from what it read of its
-/// environment: `explicit` (a library its own option names), then the file
-/// `variable` names (the value of [`RUNTIME_ENV`]) when there is one there, so
-/// a variable left naming a runtime since removed doesn't hide the one a
-/// package put beside the program, then the
-/// first runtime file in each of `dirs`, in order (such as a folder the app
-/// keeps a downloaded runtime in, the app's folders passed to an extension in
-/// [`HOST_RUNTIME_DIRS`], and [`dirs_beside`] the program). Reads no
-/// environment itself, and opens nothing: [`load_runtime`] opens it.
-pub fn find_runtime(
+/// The ONNX Runtime libraries a program tries, in order, from what it read
+/// of its environment: `explicit` (a library its own option names), then the
+/// file `variable` names (the value of [`RUNTIME_ENV`], unless empty), then
+/// the runtime files there are in each of `dirs`, in order (such as a folder
+/// the app keeps a downloaded runtime in, the app's folders passed to an
+/// extension in [`HOST_RUNTIME_DIRS`], and [`dirs_beside`] the program).
+/// [`load_runtime`] tries them until one loads, so one that doesn't load
+/// never hides the next. Reads no environment itself, and opens nothing.
+pub fn runtime_candidates(
     explicit: Option<&Path>,
     variable: Option<std::ffi::OsString>,
     dirs: &[PathBuf],
-) -> Option<PathBuf> {
-    if let Some(path) = explicit {
-        return Some(path.to_path_buf());
-    }
-    if let Some(path) = variable.map(PathBuf::from).filter(|p| p.is_file()) {
-        return Some(path);
-    }
-    dirs.iter()
-        .flat_map(|dir| runtime_file_names().iter().map(move |name| dir.join(name)))
-        .find(|path| path.is_file())
+) -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = explicit.map(Path::to_path_buf).into_iter().collect();
+    candidates.extend(variable.filter(|v| !v.is_empty()).map(PathBuf::from));
+    candidates.extend(
+        dirs.iter()
+            .flat_map(|dir| runtime_file_names().iter().map(move |name| dir.join(name)))
+            .filter(|path| path.is_file()),
+    );
+    candidates
 }
 
 fn open_runtime(path: &Path) -> Result<Environment, String> {
@@ -534,8 +555,8 @@ mod tests {
 
     #[test]
     fn a_missing_runtime_is_an_error_value() {
-        let missing = Path::new("/nonexistent/rawmakase/libonnxruntime.dylib");
-        let err = load_runtime(missing).unwrap_err();
+        let missing = PathBuf::from("/nonexistent/rawmakase/libonnxruntime.dylib");
+        let err = load_runtime(&[missing]).unwrap_err();
         assert!(
             matches!(err, InferenceError::RuntimeUnavailable(_)),
             "{err:?}"
@@ -549,7 +570,7 @@ mod tests {
 
     #[test]
     fn a_relative_runtime_path_is_refused() {
-        let err = load_runtime(Path::new("libonnxruntime.dylib")).unwrap_err();
+        let err = load_runtime(&[PathBuf::from("libonnxruntime.dylib")]).unwrap_err();
         assert!(matches!(err, InferenceError::RuntimeUnavailable(_)));
     }
 
@@ -558,15 +579,43 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join(runtime_file_names()[0]);
         std::fs::write(&fake, b"not a library").unwrap();
-        let err = load_runtime(&fake).unwrap_err();
+        let err = load_runtime(&[fake]).unwrap_err();
         assert!(
             matches!(err, InferenceError::RuntimeUnavailable(_)),
             "{err:?}"
         );
     }
 
-    /// Once a runtime is loaded, a load from the same file, by any path to it,
-    /// gets it again, and one from another file is refused with both named.
+    /// A candidate that doesn't open (a library for another architecture, a
+    /// damaged copy, a stale variable's file) is passed over for the next,
+    /// as the search always did; when none opens, each is named with why.
+    #[test]
+    fn a_runtime_that_does_not_open_gives_way_to_the_next() {
+        let candidates = [
+            PathBuf::from("/local/runtime/libonnxruntime.dylib"),
+            PathBuf::from("/the/variable/libonnxruntime.dylib"),
+            PathBuf::from("/app/Frameworks/libonnxruntime.dylib"),
+        ];
+        let bundled = |path: &Path| {
+            (path.starts_with("/app"))
+                .then_some("opened")
+                .ok_or_else(|| format!("dlopen failed for {}", path.display()))
+        };
+        let (path, _) = first_that_opens(&candidates, bundled).unwrap();
+        assert_eq!(path, candidates[2]);
+        let none = first_that_opens(&candidates[..2], bundled).unwrap_err();
+        let InferenceError::RuntimeUnavailable(why) = none else {
+            panic!("{none:?}")
+        };
+        for candidate in &candidates[..2] {
+            assert!(why.contains(&*candidate.to_string_lossy()), "{why}");
+        }
+        assert!(why.contains("dlopen failed"), "{why}");
+    }
+
+    /// Once a runtime is loaded, a load whose candidates name its file, by
+    /// any path to it, gets it again, and one whose candidates don't is
+    /// refused with both named.
     #[test]
     fn a_second_runtime_is_refused_with_the_reason() {
         let dir = tempfile::tempdir().unwrap();
@@ -575,15 +624,10 @@ mod tests {
         std::fs::write(&loaded, b"").unwrap();
         let other = dir.path().join(runtime_file_names()[0]);
         std::fs::write(&other, b"").unwrap();
-        assert!(the_one_loaded(&loaded, &loaded).is_ok());
-        assert!(
-            the_one_loaded(
-                &loaded,
-                &dir.path().join("a/../a").join(runtime_file_names()[0])
-            )
-            .is_ok()
-        );
-        let refused = the_one_loaded(&loaded, &other).unwrap_err();
+        assert!(the_one_loaded(&loaded, std::slice::from_ref(&loaded)).is_ok());
+        let around = dir.path().join("a/../a").join(runtime_file_names()[0]);
+        assert!(the_one_loaded(&loaded, &[other.clone(), around]).is_ok());
+        let refused = the_one_loaded(&loaded, std::slice::from_ref(&other)).unwrap_err();
         let InferenceError::RuntimeUnavailable(why) = refused else {
             panic!("{refused:?}")
         };
@@ -591,11 +635,11 @@ mod tests {
         assert!(why.contains(&*loaded.to_string_lossy()), "{why}");
     }
 
-    /// The program's own library, then the variable's when it is there, then
-    /// the first file in its folders, in order: the order a bundled extension's program
-    /// relies on to find the app's runtime before its own.
+    /// The program's own library, then the variable's, then the files in its
+    /// folders, in order: the order a bundled extension's program relies on to
+    /// find the app's runtime before its own, every one tried.
     #[test]
-    fn the_runtime_found_is_the_first_given() {
+    fn the_candidates_keep_their_order() {
         let dir = tempfile::tempdir().unwrap();
         let folder = |name: &str| {
             let path = dir.path().join(name);
@@ -605,22 +649,26 @@ mod tests {
         };
         let (host, own, empty) = (folder("host"), folder("own"), dir.path().join("empty"));
         let explicit = dir.path().join("explicit");
-        let dirs = [empty, host.clone(), own];
-        let found = |explicit: Option<&Path>, variable: Option<&str>| {
-            find_runtime(explicit, variable.map(Into::into), &dirs)
-        };
-        let variable = dir.path().join("variable");
-        std::fs::write(&variable, b"").unwrap();
-        let variable = variable.to_str().unwrap();
-        assert_eq!(found(Some(&explicit), Some(variable)), Some(explicit));
-        assert_eq!(found(None, Some(variable)), Some(PathBuf::from(variable)));
-        // An empty variable names nothing, and one naming a runtime since
-        // removed doesn't hide the one in the folders.
-        let first = host.join(runtime_file_names()[0]);
-        assert_eq!(found(None, Some("")), Some(first.clone()));
-        assert_eq!(found(None, Some("/a/runtime/removed")), Some(first.clone()));
-        assert_eq!(found(None, None), Some(first));
-        assert_eq!(find_runtime(None, None, &[dir.path().join("empty")]), None);
+        let name = runtime_file_names()[0];
+        let found = runtime_candidates(
+            Some(&explicit),
+            Some("/the/variable".into()),
+            &[empty, host.clone(), own.clone()],
+        );
+        assert_eq!(
+            found,
+            [
+                explicit,
+                PathBuf::from("/the/variable"),
+                host.join(name),
+                own.join(name)
+            ]
+        );
+        // An empty variable names nothing.
+        assert_eq!(
+            runtime_candidates(None, Some("".into()), std::slice::from_ref(&own)),
+            [own.join(name)]
+        );
     }
 
     /// Beside a packaged executable: its own folder and `lib`, and each

@@ -9,7 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// The library `RAWMAKASE_ORT_LIB` names.
 fn options() -> rawmakase_inference::LoadOptions {
     rawmakase_inference::LoadOptions {
-        runtime: std::env::var_os("RAWMAKASE_ORT_LIB").map(PathBuf::from),
+        runtime: std::env::var_os("RAWMAKASE_ORT_LIB")
+            .map(PathBuf::from)
+            .into_iter()
+            .collect(),
         ..Default::default()
     }
 }

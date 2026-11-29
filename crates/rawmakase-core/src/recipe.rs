@@ -91,10 +91,26 @@ impl Recipe {
         Ok(recipe)
     }
 
+    /// Whether AI Denoise's switch is on, as the desktop's switch in the
+    /// Detail panel shows it. It renders only with an Amount above 0
+    /// ([`Recipe::uses_ai_denoise`]).
+    pub fn ai_denoise(&self) -> bool {
+        self.0.ai_denoise.enabled
+    }
+
+    /// Switches AI Denoise on or off, as Lightroom's Denoise switch does:
+    /// switched on, Luminance and Color noise reduction go to 0, since the
+    /// denoised photo has no noise left for them; switched off, Color's
+    /// defaults come back if it is still at that 0. Its Amount
+    /// ([`Parameter::AiDenoiseAmount`](crate::Parameter::AiDenoiseAmount),
+    /// 50 by default) is kept either way.
+    pub fn set_ai_denoise(&mut self, on: bool) {
+        self.0.switch_ai_denoise(on);
+    }
+
     /// Whether the edit renders AI Denoise, which an export runs with the
-    /// `ai-denoise` feature and a renderer doesn't run:
-    /// [`Parameter::AiDenoiseAmount`](crate::Parameter::AiDenoiseAmount) at 0
-    /// turns it off.
+    /// `ai-denoise` feature and a renderer doesn't run: switched on
+    /// ([`Recipe::set_ai_denoise`]) with an Amount above 0.
     pub fn uses_ai_denoise(&self) -> bool {
         self.0.as_rendered().ai_denoise.renders()
     }

@@ -96,11 +96,11 @@ fn main() -> ExitCode {
         Err(e) => die(format!("cannot listen on {listen}: {e}")),
     };
     // The runtime is this program's to find: its option, the user's variable,
-    // then beside it.
+    // then beside it, each tried until one loads.
     let beside = std::env::current_exe()
         .map(|exe| rawmakase_inference::runtime::dirs_beside(&exe))
         .unwrap_or_default();
-    let runtime = rawmakase_inference::runtime::find_runtime(
+    let runtime = rawmakase_inference::runtime::runtime_candidates(
         runtime_library.as_deref(),
         std::env::var_os(rawmakase_inference::RUNTIME_ENV),
         &beside,

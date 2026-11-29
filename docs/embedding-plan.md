@@ -1663,13 +1663,31 @@ follows each item.
     - The benchmark became the binary's `denoise_command`, over the
       service's public API (`Service::on`, `entry`, `key`, `open_mosaic`),
       and `stop_within` is the one way to stop the worker with a deadline.
-    - Inference opens the one runtime its caller names
-      (`LoadOptions::runtime`) and records it; a load naming another file
-      is refused with both paths. The search is each program's (the app's
-      `environment`, the AI masks extension, the remote worker) over
-      `find_runtime` and `dirs_beside`, which read nothing. *Corrected:* a
-      library found first that doesn't load is now an error, where the
-      search went on to the next candidate.
+    - Inference opens the first of the runtimes its caller lists
+      (`LoadOptions::runtime`) that loads, and records it; a later load
+      listing none of that file is refused with both paths. The search is
+      each program's (the app's `environment`, the AI masks extension, the
+      remote worker) over `runtime_candidates` and `dirs_beside`, which read
+      nothing and keep every runtime found, in order. *Corrected twice:*
+      the first version kept only the first found, so an old copy in the
+      local data folder's `runtime`, or `RAWMAKASE_ORT_LIB` naming one that
+      won't load, stopped AI Denoise where main went on to the bundled one;
+      each program now tries them all again. When none loads, the error
+      names each one tried and why it didn't load. The library's context
+      still takes one runtime as a value (`ContextBuilder::onnx_runtime`):
+      the command line gives it the first of its own that loads.
+      A runtime given that doesn't load is `Invalid`, as giving none is:
+      it is the app's value, like the local data folder, and not something
+      missing that the library could offer to find or install (no
+      `Missing` names a runtime, and none should: the library looks for
+      none). The denoise service keeps that kind for every waiter, from
+      inference's `RuntimeUnavailable`, which its loader now hands back
+      typed.
+    - *Corrected:* an app could not switch AI Denoise on through the
+      library: `AiDenoiseAmount` is its Amount, and the switch was the
+      model's alone. `Recipe::set_ai_denoise` (and `ai_denoise`) is the
+      switch, beside `set_hdr`, with the model's side effects (Luminance
+      and Color to 0, Color's defaults back when switched off).
     - The cache keys were already the cache's build id; what was left of the
       ambient caches was the desktop's: the cache folder and build id
       lookups moved from decoding to the app's `environment`, and the

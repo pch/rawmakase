@@ -1,7 +1,7 @@
 //! Which ONNX Runtime the models run on: the one the app bundles, found as the
 //! app finds it, so AI masks and AI Denoise share one copy. This program
 //! looks for it, as each of RAWmakase's programs does for itself
-//! ([`rawmakase_inference::runtime::find_runtime`]). In order:
+//! ([`rawmakase_inference::runtime::runtime_candidates`]). In order:
 //!
 //! 1. a library in `<local data>/runtime`, the app's own place for one it
 //!    didn't come with;
@@ -11,7 +11,7 @@
 //!    [`HOST_RUNTIME_DIRS`] when it starts this program;
 //! 4. the folders beside this program.
 use rawmakase_inference::LoadOptions;
-use rawmakase_inference::runtime::{HOST_RUNTIME_DIRS, dirs_beside, find_runtime};
+use rawmakase_inference::runtime::{HOST_RUNTIME_DIRS, dirs_beside, runtime_candidates};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -41,13 +41,15 @@ fn options_from(
     host: Option<OsString>,
     ours: &[PathBuf],
 ) -> LoadOptions {
-    let local = find_runtime(None, None, &[local.to_path_buf()]);
     let mut dirs: Vec<PathBuf> = host
         .map(|dirs| std::env::split_paths(&dirs).collect())
         .unwrap_or_default();
     dirs.extend_from_slice(ours);
+    // Every one, in order: one that doesn't load gives way to the next.
+    let mut runtime = runtime_candidates(None, None, &[local.to_path_buf()]);
+    runtime.extend(runtime_candidates(None, user, &dirs));
     LoadOptions {
-        runtime: find_runtime(local.as_deref(), user, &dirs),
+        runtime,
         threads: None,
         provider: None,
     }
@@ -59,9 +61,10 @@ mod tests {
     use rawmakase_inference::runtime::runtime_file_names;
 
     /// The local runtime, then the user's variable, then the app's folders,
-    /// then this program's own.
+    /// then this program's own: every one kept in that order, so one that
+    /// doesn't load gives way to the next rather than stopping the search.
     #[test]
-    fn the_local_runtime_comes_first_then_the_users_then_the_apps_then_ours() {
+    fn every_runtime_is_kept_local_first_then_the_users_then_the_apps_then_ours() {
         let root = tempfile::tempdir().unwrap();
         let name = runtime_file_names()[0];
         let folder = |path: &str| {
@@ -84,12 +87,19 @@ mod tests {
         let found = |local: &Path, user: Option<&Path>, host: Option<OsString>| {
             options_from(local, user.map(Into::into), host, ours).runtime
         };
-        assert_eq!(found(&local, Some(&user), host()), Some(local.join(name)));
-        assert_eq!(found(&empty, Some(&user), host()), Some(user.clone()));
-        assert_eq!(found(&empty, None, host()), Some(app.join(name)));
-        assert_eq!(found(&empty, None, None), Some(ours[0].join(name)));
+        assert_eq!(
+            found(&local, Some(&user), host()),
+            [
+                local.join(name),
+                user.clone(),
+                app.join(name),
+                app_lib.join(name),
+                ours[0].join(name),
+            ]
+        );
+        assert_eq!(found(&empty, None, None), [ours[0].join(name)]);
         let options = options_from(&empty, None, None, &[]);
-        assert_eq!(options.runtime, None);
+        assert!(options.runtime.is_empty());
         assert_eq!(options.provider, None, "on the CPU");
     }
 }

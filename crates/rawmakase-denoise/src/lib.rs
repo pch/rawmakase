@@ -34,7 +34,7 @@ use rawmakase_decode::ai::cache::{AiCache, AiEntry};
 use rawmakase_decode::ai::denoise::{AiBase, ModelOutput, PackedBayer, Unsupported, assemble};
 use rawmakase_inference::denoise::{GainReference, Grid, Output, TileModel, fit_gain, run};
 use rawmakase_inference::{InferenceError, Provider, RAWNIND};
-use rawmakase_model::error::{Changed, MissingModel};
+use rawmakase_model::error::{Changed, Invalid, MissingModel};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -80,9 +80,11 @@ pub type Sink = Arc<dyn Fn(Update) + Send + Sync>;
 pub type Stored = Arc<dyn Fn(&Path) + Send + Sync>;
 /// Opens a photo's mosaic for the model (the RAW decoders in the app, a stand-in in tests).
 pub type Source = Arc<dyn Fn(&Path, Cancel<'_>) -> Result<PackedBayer> + Send + Sync>;
-/// Loads the model on a provider (ONNX Runtime in the app, a stand-in in tests).
+/// Loads the model on a provider (ONNX Runtime in the app, a stand-in in tests),
+/// or says why it can't: no runtime that loads is the service's configuration
+/// at fault, not the model.
 pub type Loader =
-    Arc<dyn Fn(&Path, Provider) -> Result<Box<dyn TileModel + Send>, String> + Send + Sync>;
+    Arc<dyn Fn(&Path, Provider) -> Result<Box<dyn TileModel + Send>, InferenceError> + Send + Sync>;
 
 /// One Develop request: the photo, its plain image, the 100% region shown (sensor
 /// pixels) and whether Develop still wants it (cleared when the switch goes off or the
@@ -193,6 +195,8 @@ struct Failure {
 enum FailureKind {
     Changed,
     MissingModel,
+    /// No ONNX Runtime it was given loads.
+    Invalid,
     Unsupported(&'static str),
     Cancelled(&'static str),
     Other,
@@ -219,6 +223,8 @@ impl Failure {
                     Some(FailureKind::Changed)
                 } else if c.is::<MissingModel>() {
                     Some(FailureKind::MissingModel)
+                } else if c.is::<Invalid>() {
+                    Some(FailureKind::Invalid)
                 } else {
                     None
                 }
@@ -236,6 +242,7 @@ impl Failure {
         match self.kind {
             FailureKind::Changed => anyhow::Error::new(Changed::new(message)),
             FailureKind::MissingModel => anyhow::Error::new(MissingModel::new(message)),
+            FailureKind::Invalid => anyhow::Error::new(Invalid::new(message)),
             FailureKind::Unsupported(why) => anyhow::Error::new(Unsupported(why)),
             FailureKind::Cancelled(why) => anyhow::Error::new(Cancelled::new(why)),
             FailureKind::Other => anyhow::anyhow!("{message}"),
@@ -401,45 +408,45 @@ fn threads() -> usize {
 }
 
 /// Loads the model in `dir` on `provider`: on the Neural Engine its converted model,
-/// through Core ML; on the others the ONNX model, on the ONNX Runtime library at
-/// `runtime` (without one, the load fails with the reason).
+/// through Core ML; on the others the ONNX model, on the first of the ONNX Runtime
+/// libraries `runtime` that loads (without one, the load fails naming each, with
+/// why).
 fn load_model(
-    runtime: Option<&Path>,
+    runtime: &[PathBuf],
     dir: &Path,
     provider: Provider,
-) -> Result<Box<dyn TileModel + Send>, String> {
+) -> Result<Box<dyn TileModel + Send>, InferenceError> {
     #[cfg(target_vendor = "apple")]
     if provider == Provider::NeuralEngine {
         return rawmakase_inference::neural_engine::NeuralDenoiser::load(dir)
-            .map(|d| Box::new(d) as Box<dyn TileModel + Send>)
-            .map_err(|e| e.to_string());
+            .map(|d| Box::new(d) as Box<dyn TileModel + Send>);
     }
     rawmakase_inference::Denoiser::load_with(
         dir,
         &rawmakase_inference::LoadOptions {
-            runtime: runtime.map(Path::to_path_buf),
+            runtime: runtime.to_vec(),
             threads: Some(threads()),
             provider: Some(provider),
         },
     )
     .map(|d| Box::new(d) as Box<dyn TileModel + Send>)
-    .map_err(|e| e.to_string())
 }
 
-/// [`load_model`] on the runtime at `runtime`.
-fn loader(runtime: Option<PathBuf>) -> Loader {
-    Arc::new(move |dir: &Path, provider: Provider| load_model(runtime.as_deref(), dir, provider))
+/// [`load_model`] on the first of the runtimes `runtime` that loads.
+fn loader(runtime: Vec<PathBuf>) -> Loader {
+    Arc::new(move |dir: &Path, provider: Provider| load_model(&runtime, dir, provider))
 }
 
 impl Service {
-    /// The app's service: the RAW decoders, the ONNX Runtime library at `runtime`
-    /// (which the program found; without one, a job fails saying so) and `cache`.
-    pub fn new(cache: AiCache, runtime: Option<PathBuf>) -> Self {
+    /// The app's service: the RAW decoders, the first of the ONNX Runtime
+    /// libraries `runtime` that loads (which the program found, in the order to
+    /// try them; without one, a job fails saying so) and `cache`.
+    pub fn new(cache: AiCache, runtime: Vec<PathBuf>) -> Self {
         Self::on(cache, preferred_provider(), runtime)
     }
     /// [`Service::new`] on `provider` rather than the [`preferred_provider`]: for
     /// the `rawmakase denoise` development command, which compares them.
-    pub fn on(cache: AiCache, provider: Provider, runtime: Option<PathBuf>) -> Self {
+    pub fn on(cache: AiCache, provider: Provider, runtime: Vec<PathBuf>) -> Self {
         Self::with(cache, provider, Arc::new(open_mosaic), loader(runtime))
     }
     pub fn with(cache: AiCache, provider: Provider, source: Source, loader: Loader) -> Self {
@@ -831,6 +838,10 @@ impl Service {
                         anyhow::Error::new(AcceleratorFailed(format!(
                             "its model could not be loaded: {why}"
                         )))
+                    } else if let InferenceError::RuntimeUnavailable(_) = why {
+                        // The runtimes the service was given, none of which
+                        // loads: its configuration, as giving none is.
+                        anyhow::Error::new(Invalid::new(why.to_string()))
                     } else {
                         anyhow!("The AI Denoise model could not be loaded: {why}")
                     }

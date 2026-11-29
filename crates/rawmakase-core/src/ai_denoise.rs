@@ -49,7 +49,10 @@ impl Context {
         let model = self.local_data_dir().map(pack::dir);
         let service = Service::new(
             self.libraries().ai_denoise.clone(),
-            self.onnx_runtime().map(Path::to_path_buf),
+            self.onnx_runtime()
+                .map(Path::to_path_buf)
+                .into_iter()
+                .collect(),
         );
         AiDenoise {
             owner: Arc::new(Owner {
@@ -86,7 +89,8 @@ impl AiDenoise {
     /// is another context's or its context was given no local data folder or
     /// no ONNX Runtime library, as `Other` once stopped, and as
     /// [`Missing::Model`](crate::Missing::Model) when the model isn't
-    /// installed where the context keeps it.
+    /// installed where the context keeps it. A library given that doesn't
+    /// load is found out when the model loads, and is `Invalid` as well.
     pub(crate) fn ready(&self, ctx: &Context) -> Result<Service> {
         let owner = &self.owner;
         let refused = |kind, message: &str| Err(Error::new(kind, message));

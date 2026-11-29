@@ -974,8 +974,7 @@ mod export {
             .unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Invalid, "ProPhoto in a JPEG: {e:#}");
         let mut denoised = recipe.clone();
-        denoised.0.ai_denoise.enabled = true;
-        denoised.0.ai_denoise.amount = 1.;
+        denoised.set_ai_denoise(true);
         let e = export(&denoised, &dir.path().join("out.jpg"), Cancel::NEVER).unwrap_err();
         if cfg!(feature = "ai-denoise") {
             assert_eq!(e.kind(), ErrorKind::Invalid, "no service: {e:#}");
@@ -989,6 +988,42 @@ mod export {
         assert!(e.is_cancelled(), "{e:#}");
         assert!(!out.exists());
     }
+}
+
+/// AI Denoise is switched on through the recipe, as the Detail panel's
+/// switch does it: Luminance and Color noise reduction go to 0, Amount is
+/// kept, and switching off brings Color's defaults back. Amount alone
+/// doesn't turn it on.
+#[test]
+fn ai_denoise_is_switched_on_through_the_recipe() {
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let mut recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
+    photo
+        .set(&mut recipe, Parameter::AiDenoiseAmount, 0.8)
+        .unwrap();
+    assert!(
+        !recipe.ai_denoise() && !recipe.uses_ai_denoise(),
+        "Amount alone"
+    );
+    let color = photo.value(&recipe, Parameter::ColorNoise);
+    assert!(color > 0., "the starting recipe's Color: {color}");
+    recipe.set_ai_denoise(true);
+    assert!(recipe.ai_denoise() && recipe.uses_ai_denoise());
+    assert_eq!(photo.value(&recipe, Parameter::LuminanceNoise), 0.);
+    assert_eq!(photo.value(&recipe, Parameter::ColorNoise), 0.);
+    assert_eq!(photo.value(&recipe, Parameter::AiDenoiseAmount), 0.8);
+    recipe.set_ai_denoise(false);
+    assert!(!recipe.ai_denoise() && !recipe.uses_ai_denoise());
+    assert!(
+        photo.value(&recipe, Parameter::ColorNoise) > 0.,
+        "Color's defaults"
+    );
+    recipe.set_ai_denoise(true);
+    photo
+        .set(&mut recipe, Parameter::AiDenoiseAmount, 0.)
+        .unwrap();
+    assert!(recipe.ai_denoise() && !recipe.uses_ai_denoise(), "on at 0");
 }
 
 /// A recipe of another camera's photo is one this photo may not take: an
@@ -1051,7 +1086,7 @@ mod ai_denoise {
         photo
             .set(&mut recipe, Parameter::AiDenoiseAmount, 1.)
             .unwrap();
-        recipe.0.ai_denoise.enabled = true;
+        recipe.set_ai_denoise(true);
         assert!(recipe.uses_ai_denoise());
         recipe
     }
@@ -1101,7 +1136,8 @@ mod ai_denoise {
 }
 
 /// What an export refuses an AI Denoise service for, each of a kind an app
-/// shows: another context's, one stopped, and a context with no runtime.
+/// shows: another context's, one stopped, and a context with no runtime
+/// or one that won't load.
 #[cfg(feature = "ai-denoise")]
 #[test]
 fn an_export_refuses_a_service_it_cannot_run() {
@@ -1128,7 +1164,7 @@ fn an_export_refuses_a_service_it_cannot_run() {
     photo
         .set(&mut recipe, Parameter::AiDenoiseAmount, 1.)
         .unwrap();
-    recipe.0.ai_denoise.enabled = true;
+    recipe.set_ai_denoise(true);
     let export = |ai: &AiDenoise| {
         let out = dir.path().join("out.jpg");
         let request = ExportRequest {
@@ -1171,6 +1207,38 @@ fn an_export_refuses_a_service_it_cannot_run() {
     let e = export(&ai);
     assert_eq!(e.kind(), ErrorKind::Invalid, "no runtime: {e:#}");
     assert!(e.to_string().contains("ONNX Runtime"), "{e}");
+    // A runtime given that doesn't load is the context's configuration too,
+    // named with why.
+    let not_a_library = dir.path().join("libonnxruntime.so");
+    std::fs::write(&not_a_library, b"not a library").unwrap();
+    let given = Context::builder()
+        .local_data_dir(&local)
+        .onnx_runtime(&not_a_library)
+        .build()
+        .unwrap();
+    let given_photo = given.open(chart(), Cancel::NEVER).unwrap();
+    let given_ai = given.ai_denoise();
+    let e = given_photo
+        .export(
+            &recipe,
+            &ExportRequest {
+                ai_denoise: Some(given_ai.clone()),
+                ..ExportRequest::new(dir.path().join("given.jpg"))
+            },
+            Cancel::NEVER,
+            |_| {},
+        )
+        .unwrap_err();
+    assert_eq!(
+        e.kind(),
+        ErrorKind::Invalid,
+        "a runtime that won't load: {e:#}"
+    );
+    assert!(
+        format!("{e:#}").contains(&not_a_library.display().to_string()),
+        "{e:#}"
+    );
+    assert!(given_ai.stop(Duration::from_secs(1)));
     assert!(ai.stop(Duration::from_secs(1)));
     let e = export(&ai);
     assert_eq!(e.kind(), ErrorKind::Other, "stopped: {e:#}");
