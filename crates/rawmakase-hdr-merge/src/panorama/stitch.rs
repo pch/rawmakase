@@ -372,11 +372,10 @@ pub fn stitch(
                     let Some(at @ [u, v]) = pose.pixel(view.camera, [sx * cy, sy, cx * cy]) else {
                         continue;
                     };
-                    let edge = (u + 0.5).min(cw - 0.5 - u).min(v + 0.5).min(ch - 0.5 - v);
-                    if edge <= 0. {
+                    let confidence = frame_confidence([u, v], [cw, ch]);
+                    if confidence <= 0. {
                         continue;
                     }
-                    let confidence = (u + 0.5).min(cw - 0.5 - u);
                     blend(
                         &mut row[x],
                         &mut weights[x],
@@ -502,6 +501,13 @@ fn frame_bounds(
     Ok(bounds)
 }
 
+fn frame_confidence([x, y]: [f32; 2], [w, h]: [f32; 2]) -> f32 {
+    let horizontal = (x + 0.5).min(w - 0.5 - x);
+    let vertical = (y + 0.5).min(h - 0.5 - y);
+    // Favor the horizontal centre of the row, but lose confidence at all four edges.
+    horizontal.min(2. * vertical).max(0.)
+}
+
 /// Prefer the frame nearer its horizontal centre and cross-fade only near
 /// the handoff. Blending the whole overlap doubles detail when parallax or
 /// a slightly imperfect fit puts that detail in two places.
@@ -510,7 +516,9 @@ fn blend(pixel: &mut [f32; 3], best: &mut f32, sample: [f32; 3], confidence: f32
         1.
     } else {
         let t = (0.5 + (confidence - *best) / 64.).clamp(0., 1.);
-        t * t * (3. - 2. * t)
+        let t = t * t * (3. - 2. * t);
+        let incoming = t * confidence.min(32.);
+        incoming / (incoming + (1. - t) * best.min(32.))
     };
     for (p, v) in pixel.iter_mut().zip(sample) {
         *p += (v - *p) * alpha;
@@ -556,6 +564,27 @@ mod tests {
         assert_eq!(size, [2, 1]);
         assert_eq!(pixels, [[11. / 3.; 3], [5.; 3]]);
         assert_eq!(coverage, [191, 127]);
+    }
+
+    #[test]
+    fn a_frame_entering_the_overlap_through_its_top_edge_fades_in() {
+        let size = [1000., 600.];
+        let existing = frame_confidence([99.5, 300.], size);
+        let (mut pixel, mut best) = ([0.2; 3], existing);
+        blend(
+            &mut pixel,
+            &mut best,
+            [0.8; 3],
+            frame_confidence([299.5, 0.], size),
+        );
+        assert!(pixel[0] < 0.22, "first row jumps to {}", pixel[0]);
+        blend(
+            &mut pixel,
+            &mut best,
+            [0.8; 3],
+            frame_confidence([299.5, 200.], size),
+        );
+        assert!((pixel[0] - 0.8).abs() < 1e-6);
     }
 
     #[test]
