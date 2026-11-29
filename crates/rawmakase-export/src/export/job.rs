@@ -380,10 +380,15 @@ pub fn prepare_with_backend(
         .is_none()
         .then(|| stand_in(&photo.source, &image.metadata));
     let assembled = assemble(policy, file.as_ref(), libraw, &photo.values);
-    let xmp = assembled
-        .xmp
-        .as_ref()
-        .map(|fields| xmp(photo, &image, settings, fields));
+    let xmp = assembled.xmp.as_ref().map(|fields| {
+        xmp(
+            photo,
+            &image,
+            settings,
+            fields,
+            (rendered.width(), rendered.height()),
+        )
+    });
     Ok(Prepared {
         rendered,
         metadata: image.metadata.clone(),
@@ -478,12 +483,71 @@ fn full_size(
     )?))
 }
 
+/// The face regions `faces` (upright, as fractions of the photo) of the image an export
+/// renders, `to_view` placing a point of the photo in it: faces cut off by the crop (or
+/// all but a sliver of them) are left out, the others cut to it. None when the photo's
+/// frame isn't the shape (`aspect`, width over height) of the preview the faces were
+/// found in.
+fn regions(
+    faces: &[super::assemble::NamedFace],
+    aspect: f32,
+    to_view: impl Fn([f32; 2]) -> [f32; 2],
+) -> Vec<crate::xmp::regions::Region> {
+    faces
+        .iter()
+        .filter(|f| {
+            f.found
+                .is_none_or(|(w, h)| h > 0 && ((w as f32 / h as f32) / aspect - 1.).abs() < 0.02)
+        })
+        .filter_map(|f| {
+            let [x, y, w, h] = f.bbox;
+            let corners = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].map(&to_view);
+            let left = corners
+                .iter()
+                .map(|c| c[0])
+                .fold(f32::MAX, f32::min)
+                .max(0.);
+            let right = corners
+                .iter()
+                .map(|c| c[0])
+                .fold(f32::MIN, f32::max)
+                .min(1.);
+            let top = corners
+                .iter()
+                .map(|c| c[1])
+                .fold(f32::MAX, f32::min)
+                .max(0.);
+            let bottom = corners
+                .iter()
+                .map(|c| c[1])
+                .fold(f32::MIN, f32::max)
+                .min(1.);
+            // At least the packet's last decimal across and down: narrower reads as 0.
+            const LEAST: f32 = 1e-6;
+            (right - left >= LEAST && bottom - top >= LEAST).then(|| crate::xmp::regions::Region {
+                name: f.name.clone(),
+                area: [
+                    (left + right) / 2.,
+                    (top + bottom) / 2.,
+                    right - left,
+                    bottom - top,
+                ],
+            })
+        })
+        .collect()
+}
+
 fn xmp(
     photo: &Photo,
     image: &CameraImage,
     settings: &ExportSettings,
     fields: &super::assemble::XmpFields,
+    size: (u32, u32),
 ) -> String {
+    // Through the geometry the export renders: a switched-off panel moves nothing.
+    let rendered = photo.recipe.as_rendered();
+    let map = crate::develop::ViewMapping::new(image, &rendered);
+    let regions = regions(&fields.faces, map.frame().aspect(), |p| map.to_view(p));
     crate::xmp::write::packet(
         &photo.recipe,
         &image.metadata,
@@ -501,6 +565,8 @@ fn xmp(
             rating: fields.rating,
             label: fields.label.clone(),
             keywords: fields.keywords.clone(),
+            regions,
+            size,
             title: fields.title.clone(),
             caption: fields.caption.clone(),
             rights: fields.rights.clone(),
@@ -519,6 +585,152 @@ fn xmp(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Named faces become regions of the image exported: moved by its crop, cut to
+    /// it, left out where the crop cuts them off or the frame isn't theirs.
+    #[test]
+    fn named_faces_are_regions_of_the_image_exported() {
+        use super::super::assemble::NamedFace;
+        let face = |name: &str, bbox| NamedFace {
+            name: name.into(),
+            bbox,
+            found: Some((1500, 1000)),
+        };
+        let faces = [
+            face("Ann", [0.3, 0.3, 0.1, 0.1]),
+            face("Bo", [0.65, 0.3, 0.2, 0.2]),
+            face("Cy", [0.0, 0.0, 0.1, 0.1]),
+        ];
+        // Cropped to the middle half across and down.
+        let crop = |[x, y]: [f32; 2]| [(x - 0.25) * 2., (y - 0.25) * 2.];
+        let regions = regions(&faces, 1.5, crop);
+        let named: Vec<(&str, [f32; 4])> =
+            regions.iter().map(|r| (r.name.as_str(), r.area)).collect();
+        assert_eq!(named.len(), 2, "{named:?}");
+        assert_eq!(named[0].0, "Ann");
+        for (a, b) in named[0].1.iter().zip([0.2, 0.2, 0.2, 0.2]) {
+            assert!((a - b).abs() < 1e-5, "{named:?}");
+        }
+        // Bo cut at the crop's right edge.
+        assert_eq!(named[1].0, "Bo");
+        for (a, b) in named[1].1.iter().zip([0.9, 0.3, 0.2, 0.4]) {
+            assert!((a - b).abs() < 1e-5, "{named:?}");
+        }
+        // Another frame's shape: none.
+        assert!(regions_in(&faces, 1.0).is_empty());
+    }
+
+    /// A 300 × 200 image, its frame the whole of it, as Develop has it decoded.
+    fn plain_image() -> CameraImage {
+        CameraImage {
+            width: 300,
+            height: 200,
+            pixels: vec![[0.2; 3]; 300 * 200].into(),
+            metadata: crate::camera_data::Metadata {
+                width: 300,
+                height: 200,
+                crop_width: 300,
+                crop_height: 200,
+                wb: [1.; 3],
+                matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                ..Default::default()
+            },
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            recovered: Default::default(),
+        }
+    }
+
+    /// The face regions of an export follow the geometry it renders: with the Transform
+    /// panel switched off, its sliders' values don't move them, as they don't move the
+    /// pixels.
+    #[test]
+    fn face_regions_follow_a_switched_off_transform_as_rendered() {
+        use crate::model::panels::{Panel, PanelState};
+        let image = plain_image();
+        let fields = super::super::assemble::XmpFields {
+            faces: vec![super::super::assemble::NamedFace {
+                name: "Ann".into(),
+                bbox: [0.4, 0.4, 0.1, 0.1],
+                found: Some((1500, 1000)),
+            }],
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let area = |recipe: Recipe| -> String {
+            let mut photo = photo(&dir.path().join("a.dng"), &dir.path().join("cache"));
+            photo.recipe = recipe;
+            let packet = xmp(
+                &photo,
+                &image,
+                &ExportSettings::default(),
+                &fields,
+                (300, 200),
+            );
+            let start = packet.find("<mwg-rs:Area ").expect("a face region");
+            packet[start..][..packet[start..].find("/>").unwrap()].to_string()
+        };
+        let moved = Recipe {
+            transform: crate::model::transform::Transform {
+                offset_x: 0.2,
+                scale: 0.8,
+                ..Default::default()
+            },
+            ..Recipe::default()
+        };
+        let mut off = moved.clone();
+        off.panels.set(Panel::Transform, PanelState::Off);
+        let plain = area(Recipe::default());
+        assert_ne!(area(moved), plain, "the transform moves the region");
+        assert_eq!(area(off), plain);
+    }
+
+    /// Every region an export writes reads back: a face the crop leaves a sliver of,
+    /// narrower than the packet's six decimals, is left out rather than written as an
+    /// area of width 0, which readers refuse.
+    #[test]
+    fn a_face_the_crop_leaves_a_sliver_of_is_left_out() -> Result<()> {
+        let face = |name: &str, bbox| super::super::assemble::NamedFace {
+            name: name.into(),
+            bbox,
+            found: Some((1500, 1000)),
+        };
+        let fields = super::super::assemble::XmpFields {
+            faces: vec![
+                face("Ann", [0.4, 0.4, 0.1, 0.1]),
+                face("Bo", [0.9999998, 0.4, 0.1, 0.1]),
+            ],
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir()?;
+        let photo = photo(&dir.path().join("a.dng"), &dir.path().join("cache"));
+        let packet = xmp(
+            &photo,
+            &plain_image(),
+            &ExportSettings::default(),
+            &fields,
+            (300, 200),
+        );
+        let written = packet.matches("<mwg-rs:Area ").count();
+        let read = crate::xmp::descriptive::read(&packet)?
+            .faces
+            .unwrap_or_default();
+        assert_eq!(read.len(), written, "{packet}");
+        assert_eq!(
+            read.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["Ann"]
+        );
+        Ok(())
+    }
+
+    fn regions_in(
+        faces: &[super::super::assemble::NamedFace],
+        aspect: f32,
+    ) -> Vec<crate::xmp::regions::Region> {
+        regions(faces, aspect, |p| p)
+    }
     use crate::exif::{CameraExif, Field, tag};
     use std::sync::atomic::{AtomicBool, Ordering};
 

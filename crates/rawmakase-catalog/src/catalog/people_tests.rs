@@ -1144,6 +1144,41 @@ fn regions_suggest_names_only_on_photos_not_turned_a_quarter() -> Result<()> {
     Ok(())
 }
 
+/// An export writes a named face's region only while the photo has the person's
+/// keyword and the keyword is included on export: a region never names someone the
+/// exported keywords leave out.
+#[test]
+fn exported_regions_follow_the_persons_keyword() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.4, 0.4)])])?;
+    let (ann, _) = cat.name_faces(&saved.added, "Ann")?;
+    let named = |cat: &Catalog| -> Result<Vec<String>> {
+        Ok(cat
+            .named_faces(ids[0], MODEL)?
+            .faces
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect())
+    };
+    assert_eq!(named(&cat)?, ["Ann"]);
+    let keyword = cat
+        .people(MODEL)?
+        .into_iter()
+        .find(|p| p.id == ann)
+        .context("Ann")?
+        .keyword;
+    cat.db_for_tests().execute(
+        "INSERT INTO keyword_export(keyword, include, parents) VALUES (?1, 0, 1)",
+        [keyword],
+    )?;
+    assert!(named(&cat)?.is_empty(), "not included on export");
+    cat.db_for_tests()
+        .execute("DELETE FROM keyword_export WHERE keyword=?1", [keyword])?;
+    cat.remove_keyword(&[ids[0]], keyword)?;
+    assert!(named(&cat)?.is_empty(), "taken off the photo by hand");
+    Ok(())
+}
+
 /// Read Metadata from Files takes a photo's regions from its file as it is now: a file
 /// that no longer has any (its Regions element gone) leaves none behind.
 #[test]
@@ -1655,6 +1690,69 @@ fn a_keyword_left_by_a_removed_person_is_the_users() -> Result<()> {
     Ok(())
 }
 
+/// Read Metadata from Files takes a file with no XMP at all, its sidecar deleted, as
+/// having no face regions; a file that can't be read (offline) keeps the photo's.
+#[test]
+fn reading_a_file_without_any_xmp_clears_its_regions_but_not_an_offline_ones() -> Result<()> {
+    let (dir, mut cat, ids) = catalog()?;
+    let region = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/"
+ xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#"><mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag><rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="0.5" stArea:y="0.5" stArea:w="0.2" stArea:h="0.2" stArea:unit="normalized"/><mwg-rs:Name>Ann</mwg-rs:Name><mwg-rs:Type>Face</mwg-rs:Type></rdf:li></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    let photos = dir.path().join("photos");
+    for name in ["a", "b"] {
+        std::fs::write(photos.join(format!("{name}.xmp")), region)?;
+    }
+    cat.read_metadata_from_files(&ids[..2])?;
+    let regions = |cat: &Catalog, photo: PhotoId| {
+        count(
+            cat,
+            &format!(
+                "SELECT count(*) FROM faces WHERE model='mwg-rs' AND photo={}",
+                photo.0
+            ),
+        )
+    };
+    assert_eq!((regions(&cat, ids[0])?, regions(&cat, ids[1])?), (1, 1));
+    std::fs::remove_file(photos.join("a.xmp"))?;
+    // b offline: its file and sidecar out of reach.
+    std::fs::remove_file(photos.join("b.xmp"))?;
+    std::fs::remove_file(photos.join("b.arw"))?;
+    cat.read_metadata_from_files(&ids[..2])?;
+    assert_eq!((regions(&cat, ids[0])?, regions(&cat, ids[1])?), (0, 1));
+    Ok(())
+}
+
+/// A name typed for a face once suggested by a region the file no longer has binds
+/// as any name typed: under *People*, not to the photo's top-level keyword.
+#[test]
+fn a_region_removed_no_longer_binds_its_name() -> Result<()> {
+    use crate::xmp::regions::Region;
+    let (_dir, mut cat, ids) = catalog()?;
+    cat.add_keywords(&[ids[0]], &[vec!["Pierre".into()]])?;
+    let region = Region {
+        name: "Pierre".into(),
+        area: [0.5, 0.5, 0.2, 0.2],
+    };
+    cat.db
+        .write(|w| super::people::import_regions(w, ids[0], super::people::MWG, &[region], true))?;
+    let mut s = scan(ids[0], 1, vec![face(0.4, 0.4)]);
+    s.faces[0].bbox = [0.4, 0.4, 0.2, 0.2];
+    let saved = cat.save_face_scans(&[s])?;
+    assert!(
+        cat.faces_named_elsewhere(MODEL)?
+            .contains_key(&saved.added[0])
+    );
+    // Read Metadata from Files found the region gone.
+    cat.db
+        .write(|w| super::people::import_regions(w, ids[0], super::people::MWG, &[], true))?;
+    assert!(cat.faces_named_elsewhere(MODEL)?.is_empty());
+    cat.name_faces(&saved.added, "Pierre")?;
+    let mut names = keywords_of(&cat, ids[0])?;
+    names.sort();
+    assert_eq!(names, ["Pierre", "Pierre < People"]);
+    Ok(())
+}
+
 /// Removing a person leaves their keyword on their photos' virtual copies as the
 /// user's too: once Set Copy as Master moved the faces to a copy, naming someone of
 /// that name there again and unnaming them leaves it. Undo of the removal puts back
@@ -1790,68 +1888,5 @@ fn an_undo_that_takes_someone_over_says_so() -> Result<()> {
     assert!(!cat.restore_people(&named.before)?.took_over);
     assert!(cat.restore_people(&removed.before)?.took_over);
     assert!(!cat.restore_people(&removed.after)?.took_over);
-    Ok(())
-}
-
-/// Read Metadata from Files takes a file with no XMP at all, its sidecar deleted, as
-/// having no face regions; a file that can't be read (offline) keeps the photo's.
-#[test]
-fn reading_a_file_without_any_xmp_clears_its_regions_but_not_an_offline_ones() -> Result<()> {
-    let (dir, mut cat, ids) = catalog()?;
-    let region = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-<rdf:Description rdf:about="" xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/"
- xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#"><mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag><rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="0.5" stArea:y="0.5" stArea:w="0.2" stArea:h="0.2" stArea:unit="normalized"/><mwg-rs:Name>Ann</mwg-rs:Name><mwg-rs:Type>Face</mwg-rs:Type></rdf:li></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions></rdf:Description></rdf:RDF></x:xmpmeta>"#;
-    let photos = dir.path().join("photos");
-    for name in ["a", "b"] {
-        std::fs::write(photos.join(format!("{name}.xmp")), region)?;
-    }
-    cat.read_metadata_from_files(&ids[..2])?;
-    let regions = |cat: &Catalog, photo: PhotoId| {
-        count(
-            cat,
-            &format!(
-                "SELECT count(*) FROM faces WHERE model='mwg-rs' AND photo={}",
-                photo.0
-            ),
-        )
-    };
-    assert_eq!((regions(&cat, ids[0])?, regions(&cat, ids[1])?), (1, 1));
-    std::fs::remove_file(photos.join("a.xmp"))?;
-    // b offline: its file and sidecar out of reach.
-    std::fs::remove_file(photos.join("b.xmp"))?;
-    std::fs::remove_file(photos.join("b.arw"))?;
-    cat.read_metadata_from_files(&ids[..2])?;
-    assert_eq!((regions(&cat, ids[0])?, regions(&cat, ids[1])?), (0, 1));
-    Ok(())
-}
-
-/// A name typed for a face once suggested by a region the file no longer has binds
-/// as any name typed: under *People*, not to the photo's top-level keyword.
-#[test]
-fn a_region_removed_no_longer_binds_its_name() -> Result<()> {
-    use crate::xmp::regions::Region;
-    let (_dir, mut cat, ids) = catalog()?;
-    cat.add_keywords(&[ids[0]], &[vec!["Pierre".into()]])?;
-    let region = Region {
-        name: "Pierre".into(),
-        area: [0.5, 0.5, 0.2, 0.2],
-    };
-    cat.db
-        .write(|w| super::people::import_regions(w, ids[0], super::people::MWG, &[region], true))?;
-    let mut s = scan(ids[0], 1, vec![face(0.4, 0.4)]);
-    s.faces[0].bbox = [0.4, 0.4, 0.2, 0.2];
-    let saved = cat.save_face_scans(&[s])?;
-    assert!(
-        cat.faces_named_elsewhere(MODEL)?
-            .contains_key(&saved.added[0])
-    );
-    // Read Metadata from Files found the region gone.
-    cat.db
-        .write(|w| super::people::import_regions(w, ids[0], super::people::MWG, &[], true))?;
-    assert!(cat.faces_named_elsewhere(MODEL)?.is_empty());
-    cat.name_faces(&saved.added, "Pierre")?;
-    let mut names = keywords_of(&cat, ids[0])?;
-    names.sort();
-    assert_eq!(names, ["Pierre", "Pierre < People"]);
     Ok(())
 }

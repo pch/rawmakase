@@ -4247,3 +4247,28 @@ fn lightroom_masks_past_the_limit_are_skipped() -> Result<()> {
     );
     Ok(())
 }
+
+/// An exported photo's people are written as MWG face regions, read back as written;
+/// a photo without any writes none, nor declares their namespaces.
+#[test]
+fn an_exports_people_are_written_as_face_regions() {
+    let regions = vec![crate::xmp::regions::Region {
+        name: "Ann".into(),
+        area: [0.3, 0.4, 0.1, 0.15],
+    }];
+    let photo = crate::xmp::write::Photo {
+        regions: regions.clone(),
+        size: (3000, 2000),
+        ..Default::default()
+    };
+    let packet = crate::xmp::write::packet(&Recipe::default(), &Metadata::default(), &photo);
+    assert!(packet.contains("stDim:w=\"3000\""), "{packet}");
+    let read = crate::xmp::descriptive::read(&packet).unwrap();
+    assert_eq!(read.faces, Some(regions));
+    let none = crate::xmp::write::packet(
+        &Recipe::default(),
+        &Metadata::default(),
+        &crate::xmp::write::Photo::default(),
+    );
+    assert!(!none.contains("mwg-rs"));
+}

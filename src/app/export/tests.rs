@@ -1754,6 +1754,7 @@ fn a_file_carries_its_photos_uuid_and_catalog_facts_or_neither() {
         "/out/a.jpg"
     });
     let values = Values {
+        faces: Vec::new(),
         descriptive: crate::metadata::Descriptive {
             title: Some(Value::Set(LangAlt::new("Vows"))),
             caption: Some(Value::Cleared),
@@ -2495,5 +2496,61 @@ fn remove_person_info_leaves_a_person_out_of_keywords_under_them() -> anyhow::Re
     assert!(written.contains("Birthday"), "no keywords written");
     assert!(written.contains("Trip"));
     assert!(!written.contains("Quokka"), "the person's name is written");
+    Ok(())
+}
+
+/// With Remove Person Info off, the people named in a photo go with it as face regions;
+/// on, neither they nor their keywords do.
+#[test]
+fn people_named_in_a_photo_go_as_face_regions_unless_removed() -> anyhow::Result<()> {
+    let (_dir, mut e, ids, _ctx) = editor()?;
+    let library = e.library.as_mut().unwrap();
+    let catalog = library.session.catalog_mut_for_tests();
+    catalog.set_finds_people(true)?;
+    let saved = catalog.save_face_scans(&[crate::catalog::FaceScan {
+        photo: ids[0],
+        model: rawmakase_faces::FACES.key(),
+        identity: crate::storage::Identity {
+            size: 1,
+            modified_ns: 1,
+            prefix_hash: "0".into(),
+        },
+        size: (1500, 1000),
+        orientation: Some(1),
+        faces: vec![crate::catalog::FoundFace {
+            bbox: [0.1, 0.2, 0.2, 0.3],
+            score: 1.,
+            pixels: 100.,
+            landmarks: [[0.; 2]; 5],
+            embedding: vec![1., 0.],
+        }],
+    }])?;
+    catalog.name_faces(&saved.added, "Ann")?;
+    library.select(Some(ids[0]));
+    let scope = e.export_scope().expect("the photo");
+    let kept = e.batch_photos(&scope, false, false)?;
+    assert_eq!(
+        kept[0].values.faces,
+        [crate::export::assemble::NamedFace {
+            name: "Ann".into(),
+            bbox: [0.1, 0.2, 0.2, 0.3],
+            found: Some((1500, 1000)),
+        }]
+    );
+    assert!(
+        e.batch_photos(&scope, false, true)?[0]
+            .values
+            .faces
+            .is_empty()
+    );
+    // Faces that can't be read stop the export, rather than leave its regions out.
+    e.library
+        .as_ref()
+        .unwrap()
+        .session
+        .catalog()
+        .db_for_tests()
+        .execute_batch("ALTER TABLE face_scans RENAME TO face_scans_gone")?;
+    assert!(e.batch_photos(&scope, false, false).is_err());
     Ok(())
 }

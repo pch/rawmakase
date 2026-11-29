@@ -975,8 +975,8 @@ impl Editor {
                 ui,
                 "Finds faces in the photos' previews in the background and groups them by \
                  person, on this computer alone; name people in the Library's People view. \
-                 Faces stay in this catalog; people's names are keywords, which exports \
-                 leave out while Remove Person Info is on.",
+                 Faces stay in this catalog; people's names are keywords, and exports carry \
+                 them and the faces named unless Remove Person Info is on.",
             );
         });
         if changed {

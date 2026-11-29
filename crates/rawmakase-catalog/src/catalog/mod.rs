@@ -101,7 +101,7 @@ pub use locations::{Override, Overrides, RootLocations};
 pub use models::{Collection, CollectionKind, Folder, Photo, QUICK_COLLECTION};
 pub use opener::{FileReaders, Opener};
 pub use people::{
-    FaceId, FaceReader, FaceScan, FaceState, FoundFace, GroupingInput, PEOPLE_KEYWORD,
+    FaceId, FaceReader, FaceScan, FaceState, FoundFace, GroupingInput, NamedFaces, PEOPLE_KEYWORD,
     PeopleChange, PeopleRows, Person, PersonId, Restored, SavedScans, StoredFace,
 };
 pub use rule_inputs::{KeywordNode, RuleTexts};

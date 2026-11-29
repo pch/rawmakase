@@ -23,6 +23,8 @@ pub const ACDSEE: &str = "http://ns.acdsee.com/iptc/1.0/";
 pub const MWG_RS: &str = "http://www.metadataworkinggroup.com/schemas/regions/";
 /// The XMP area structure (`stArea:`) a region's area is written with.
 pub const ST_AREA: &str = "http://ns.adobe.com/xmp/sType/Area#";
+/// The XMP dimensions structure (`stDim:`).
+pub const ST_DIM: &str = "http://ns.adobe.com/xap/1.0/sType/Dimensions#";
 /// RAWmakase's own settings (`rawmakase:`), which Camera Raw doesn't read: the
 /// Lensfun lens an edit chose, by its identity only.
 pub const RAWMAKASE: &str = "https://rawmakase.com/ns/xmp/1.0/";
