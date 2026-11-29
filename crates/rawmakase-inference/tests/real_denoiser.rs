@@ -15,6 +15,11 @@ fn model() -> PathBuf {
     )
 }
 
+/// The library `RAWMAKASE_ORT_LIB` names.
+fn runtime() -> Option<PathBuf> {
+    std::env::var_os("RAWMAKASE_ORT_LIB").map(PathBuf::from)
+}
+
 fn read(path: &std::path::Path) -> Vec<f32> {
     std::fs::read(path)
         .unwrap()
@@ -34,6 +39,7 @@ fn check(provider: Provider) {
     let mut denoiser = Denoiser::load_with(
         &model(),
         &LoadOptions {
+            runtime: runtime(),
             provider: Some(provider),
             ..Default::default()
         },
@@ -84,7 +90,14 @@ fn coreml_agrees_with_python_on_the_same_tile() {
 #[test]
 #[ignore = "needs the denoiser and an ONNX Runtime"]
 fn a_raised_cancel_flag_stops_a_running_tile() {
-    let mut denoiser = Denoiser::load_with(&model(), &LoadOptions::default()).unwrap();
+    let mut denoiser = Denoiser::load_with(
+        &model(),
+        &LoadOptions {
+            runtime: runtime(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let cancel = AtomicBool::new(false);
     let input = vec![0.2; 4 * 512 * 512];
     std::thread::scope(|scope| {

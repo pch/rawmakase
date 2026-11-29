@@ -412,7 +412,7 @@ impl Editor {
         let ai_cache = libraries.ai_denoise.clone();
         ai_cache.set_folder(session.decoded_cache_folder.as_deref());
         let ai_denoise =
-            crate::ai_denoise::Service::new(ai_cache, crate::model_install::runtime_dir());
+            crate::ai_denoise::Service::new(ai_cache, crate::environment::onnx_runtime());
         ai_denoise.set_neural_engine(session.ai_denoise_neural_engine);
         let ai_loupe = crate::app::develop::ai_denoise::cached_loader(tx.clone(), ctx.clone());
         let (stored_tx, stored_ctx) = (std::sync::Mutex::new(tx.clone()), ctx.clone());

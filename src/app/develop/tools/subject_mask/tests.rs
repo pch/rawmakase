@@ -1428,7 +1428,7 @@ fn the_program_is_told_the_apps_runtime_folders() {
     answered(e);
     let text = std::fs::read_to_string(&report).unwrap();
     let mut lines = text.lines();
-    let dirs = std::env::join_paths(rawmakase_inference::runtime::runtime_search_dirs()).unwrap();
+    let dirs = std::env::join_paths(crate::environment::onnx_runtime_dirs()).unwrap();
     assert_eq!(lines.next(), Some(format!("{:?}", Some(dirs)).as_str()));
     assert_eq!(
         lines.next(),

@@ -44,7 +44,7 @@ fn no_denoise(dir: &Path) -> impl Fn() -> CommandLine {
         CommandLine::new(
             crate::ai_cache::AiCache::new(dir.join("ai"), 1 << 30, "test"),
             dir.join("model"),
-            dir.join("runtime"),
+            None,
         )
     }
 }

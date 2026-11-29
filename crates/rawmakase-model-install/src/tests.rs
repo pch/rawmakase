@@ -1,4 +1,5 @@
 use super::*;
+use std::path::PathBuf;
 
 const FILE: PinnedFile = PinnedFile {
     name: "x.onnx",

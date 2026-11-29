@@ -38,7 +38,7 @@ rawmakase-remote-worker — run RAWmakase's selection models for another compute
                        the worker with the runtime's own error
     --threads N        intra-op threads (default: the CPU count, capped at 8)
     --runtime-lib FILE the ONNX Runtime library to load, instead of
-                       RAWMAKASE_ORT_LIB or the packaged locations
+                       RAWMAKASE_ORT_LIB or the folders beside this program
     -h, --help         this text
 ";
 
@@ -95,11 +95,20 @@ fn main() -> ExitCode {
         Ok(listener) => listener,
         Err(e) => die(format!("cannot listen on {listen}: {e}")),
     };
+    // The runtime is this program's to find: its option, the user's variable,
+    // then beside it.
+    let beside = std::env::current_exe()
+        .map(|exe| rawmakase_inference::runtime::dirs_beside(&exe))
+        .unwrap_or_default();
+    let runtime = rawmakase_inference::runtime::find_runtime(
+        runtime_library.as_deref(),
+        std::env::var_os(rawmakase_inference::RUNTIME_ENV),
+        &beside,
+    );
     let options = LoadOptions {
-        runtime_library,
+        runtime,
         threads,
         provider: Some(provider),
-        ..Default::default()
     };
     let engine = match Model::load(&model_dir, &options) {
         Ok(engine) => engine,

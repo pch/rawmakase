@@ -33,6 +33,35 @@ pub fn ai_denoise_model() -> std::path::PathBuf {
     crate::ai_denoise::pack::dir(&crate::storage::local_data_dir())
 }
 
+/// The ONNX Runtime library AI Denoise runs on, found once as the desktop
+/// has always looked for it: one downloaded into this computer's own data
+/// folder's `runtime`, then the file `RAWMAKASE_ORT_LIB` names, then the
+/// one the package put beside the executable ([`onnx_runtime_dirs`]). `None`
+/// when there is none: AI Denoise's jobs then fail saying so.
+pub fn onnx_runtime() -> Option<std::path::PathBuf> {
+    use rawmakase_inference::runtime::find_runtime;
+    static RUNTIME: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            let local = crate::storage::local_data_dir().join("runtime");
+            let local = find_runtime(None, None, &[local]);
+            find_runtime(
+                local.as_deref(),
+                std::env::var_os(rawmakase_inference::RUNTIME_ENV),
+                &onnx_runtime_dirs(),
+            )
+        })
+        .clone()
+}
+
+/// The folders beside this executable a package puts ONNX Runtime in, which
+/// the app also tells the bundled AI masks extension, so both run on one copy.
+pub fn onnx_runtime_dirs() -> Vec<std::path::PathBuf> {
+    std::env::current_exe()
+        .map(|exe| rawmakase_inference::runtime::dirs_beside(&exe))
+        .unwrap_or_default()
+}
+
 /// The keyword sets the Library offers: the data folder's `Keyword Sets`
 /// and Lightroom's.
 pub fn keyword_sets() -> crate::keyword_sets::KeywordSets {

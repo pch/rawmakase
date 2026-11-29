@@ -14,7 +14,7 @@
 use rawmakase_model::storage::pinned::{PinnedFile, RECEIPT, has, receipt};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -70,10 +70,6 @@ impl Progress {
     }
 }
 
-/// Where the app looks for an ONNX Runtime library it did not come with.
-pub fn runtime_dir() -> PathBuf {
-    rawmakase_model::storage::local_data_dir().join("runtime")
-}
 /// The file an install holds locked while it runs.
 const LOCK: &str = ".install.lock";
 /// The SHA-256 of the file at `path`, read in chunks.

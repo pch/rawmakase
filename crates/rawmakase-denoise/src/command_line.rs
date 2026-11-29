@@ -20,11 +20,11 @@ pub struct CommandLine {
 }
 impl CommandLine {
     /// With the results' cache `cache`, the model pack installed in `model` and the
-    /// ONNX Runtime bundled in `runtime`. The desktop binary passes the user's: the
-    /// cache where the app keeps it (`rawmakase::app::user_ai_denoise_cache`), and
-    /// the pack's [`crate::pack::dir`] and the runtime's folder in this computer's
-    /// own data folder.
-    pub fn new(cache: AiCache, model: PathBuf, runtime: PathBuf) -> Self {
+    /// ONNX Runtime library at `runtime`. The desktop binary passes the user's: the
+    /// cache where the app keeps it (`rawmakase::app::user_ai_denoise_cache`), the
+    /// pack's [`crate::pack::dir`] in this computer's own data folder, and the
+    /// runtime it finds.
+    pub fn new(cache: AiCache, model: PathBuf, runtime: Option<PathBuf>) -> Self {
         Self::with(Service::new(cache, runtime), model)
     }
     fn with(service: Service, model: PathBuf) -> Self {

@@ -710,7 +710,7 @@ fn main() -> Result<()> {
             rawmakase::denoise_command::run(rawmakase::denoise_command::Command {
                 input,
                 model: model.unwrap_or_else(rawmakase::environment::ai_denoise_model),
-                runtime: rawmakase_model_install::runtime_dir(),
+                runtime: rawmakase::environment::onnx_runtime(),
                 provider,
                 amount,
                 output,
@@ -773,7 +773,7 @@ fn user_ai_denoise(
     rawmakase::ai_denoise::CommandLine::new(
         rawmakase::app::user_ai_denoise_cache(libraries),
         rawmakase::environment::ai_denoise_model(),
-        rawmakase_model_install::runtime_dir(),
+        rawmakase::environment::onnx_runtime(),
     )
 }
 

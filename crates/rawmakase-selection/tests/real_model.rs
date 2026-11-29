@@ -6,6 +6,14 @@ use rawmakase_selection::{Point, Prompt, RgbImage, Subject};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// The library `RAWMAKASE_ORT_LIB` names.
+fn options() -> rawmakase_inference::LoadOptions {
+    rawmakase_inference::LoadOptions {
+        runtime: std::env::var_os("RAWMAKASE_ORT_LIB").map(PathBuf::from),
+        ..Default::default()
+    }
+}
+
 fn model() -> PathBuf {
     PathBuf::from(std::env::var("RAWMAKASE_TEST_MODEL").expect("RAWMAKASE_TEST_MODEL"))
 }
@@ -35,7 +43,7 @@ fn scene() -> RgbImage {
 #[ignore = "needs the model and an ONNX Runtime"]
 fn a_click_selects_the_object_under_it_and_a_click_elsewhere_does_not() {
     let cancel = AtomicBool::new(false);
-    let mut session = Subject::load(&model()).unwrap();
+    let mut session = Subject::load_with(&model(), &options()).unwrap();
     let image = scene();
     let embedding = session.embed(&image, Cancel::new(&cancel)).unwrap();
     let click = |x: f32, y: f32| Prompt {
@@ -80,7 +88,7 @@ fn a_click_selects_the_object_under_it_and_a_click_elsewhere_does_not() {
 #[ignore = "needs the model and an ONNX Runtime"]
 fn automatic_selection_runs_and_a_disc_is_neither_a_person_nor_sky() {
     let cancel = AtomicBool::new(false);
-    let mut session = Subject::load(&model()).unwrap();
+    let mut session = Subject::load_with(&model(), &options()).unwrap();
     let image = scene();
     let analysis = session.analyze(&image, Cancel::new(&cancel)).unwrap();
     // The panoptic model knows people and animals: a red disc is neither.
@@ -148,10 +156,9 @@ fn landscape(w: usize, h: usize) -> RgbImage {
 #[test]
 #[ignore = "needs the sky model and an ONNX Runtime"]
 fn the_sky_model_answers_at_any_shape_and_a_raised_flag_stops_it() {
-    use rawmakase_inference::LoadOptions;
     use rawmakase_selection::Sky;
     let cancel = AtomicBool::new(false);
-    let mut session = Sky::load_with(&sky_model(), &LoadOptions::default()).unwrap();
+    let mut session = Sky::load_with(&sky_model(), &options()).unwrap();
     // `select` reads the class scores the loader made an output and refuses the answer
     // unless they are one image of 150 classes on a grid a quarter of the input's sides,
     // so every answer below also checks the logits' shape.

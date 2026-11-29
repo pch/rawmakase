@@ -20,9 +20,9 @@ pub struct Command {
     pub input: PathBuf,
     /// The model's folder.
     pub model: PathBuf,
-    /// The folder of the bundled ONNX Runtime library; the system's is used when it
-    /// isn't there.
-    pub runtime: PathBuf,
+    /// The ONNX Runtime library the binary found
+    /// ([`crate::environment::onnx_runtime`]).
+    pub runtime: Option<PathBuf>,
     pub provider: Provider,
     /// AI Denoise's Amount for `output` (0–1).
     pub amount: f32,

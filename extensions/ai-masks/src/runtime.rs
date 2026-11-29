@@ -1,5 +1,7 @@
 //! Which ONNX Runtime the models run on: the one the app bundles, found as the
-//! app finds it, so AI masks and AI Denoise share one copy. In order:
+//! app finds it, so AI masks and AI Denoise share one copy. This program
+//! looks for it, as each of RAWmakase's programs does for itself
+//! ([`rawmakase_inference::runtime::find_runtime`]). In order:
 //!
 //! 1. a library in `<local data>/runtime`, the app's own place for one it
 //!    didn't come with;
@@ -9,34 +11,42 @@
 //!    [`HOST_RUNTIME_DIRS`] when it starts this program;
 //! 4. the folders beside this program.
 use rawmakase_inference::LoadOptions;
-use rawmakase_inference::runtime::HOST_RUNTIME_DIRS;
+use rawmakase_inference::runtime::{HOST_RUNTIME_DIRS, dirs_beside, find_runtime};
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The options every model loads with: the runtime above, and this
 /// computer's CPU. The accelerators ONNX Runtime registers are the remote
 /// worker's concern; Sky's own model for Apple Silicon's GPU is run by Core ML
 /// beside them (`rawmakase_selection::Sky::load_on_gpu`).
 pub(crate) fn load_options() -> LoadOptions {
+    let ours = std::env::current_exe()
+        .map(|exe| dirs_beside(&exe))
+        .unwrap_or_default();
     options_from(
-        &rawmakase_model_install::runtime_dir(),
+        &rawmakase_protocol::paths::local_data_dir().join("runtime"),
+        std::env::var_os(rawmakase_inference::RUNTIME_ENV),
         std::env::var_os(HOST_RUNTIME_DIRS),
+        &ours,
     )
 }
 
-/// [`load_options`] with `local` for `<local data>/runtime` and `host` for
-/// the value of [`HOST_RUNTIME_DIRS`]. The runtime loader adds
-/// `RAWMAKASE_ORT_LIB` after the first and this program's own folders after
-/// the second ([`rawmakase_inference::runtime::runtime_candidates`]).
-fn options_from(local: &Path, host: Option<OsString>) -> LoadOptions {
+/// [`load_options`] with `local` for `<local data>/runtime`, `user` for the
+/// value of `RAWMAKASE_ORT_LIB`, `host` for the value of
+/// [`HOST_RUNTIME_DIRS`] and `ours` for the folders beside this program.
+fn options_from(
+    local: &Path,
+    user: Option<OsString>,
+    host: Option<OsString>,
+    ours: &[PathBuf],
+) -> LoadOptions {
+    let local = find_runtime(None, None, &[local.to_path_buf()]);
+    let mut dirs: Vec<PathBuf> = host
+        .map(|dirs| std::env::split_paths(&dirs).collect())
+        .unwrap_or_default();
+    dirs.extend_from_slice(ours);
     LoadOptions {
-        runtime_library: rawmakase_inference::runtime::runtime_file_names()
-            .iter()
-            .map(|name| local.join(name))
-            .find(|path| path.is_file()),
-        runtime_dirs: host
-            .map(|dirs| std::env::split_paths(&dirs).collect())
-            .unwrap_or_default(),
+        runtime: find_runtime(local.as_deref(), user, &dirs),
         threads: None,
         provider: None,
     }
@@ -45,8 +55,7 @@ fn options_from(local: &Path, host: Option<OsString>) -> LoadOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rawmakase_inference::runtime::{runtime_candidates, runtime_file_names};
-    use std::path::PathBuf;
+    use rawmakase_inference::runtime::runtime_file_names;
 
     /// The local runtime, then the user's variable, then the app's folders,
     /// then this program's own.
@@ -66,31 +75,19 @@ mod tests {
             folder("app/lib"),
             folder("ours"),
         );
-        let host = std::env::join_paths([&app, &app_lib]).unwrap();
-        let options = options_from(&local, Some(host));
-        let user = PathBuf::from("/the/user's/libonnxruntime");
-        let order = runtime_candidates(
-            options.runtime_library.as_deref(),
-            Some(user.clone().into()),
-            &options.runtime_dirs,
-            std::slice::from_ref(&ours),
-        );
-        assert_eq!(
-            order,
-            [
-                local.join(name),
-                user,
-                app.join(name),
-                app_lib.join(name),
-                ours.join(name)
-            ]
-        );
-        // Without a local runtime or the app's folders, the user's comes
-        // first, then ours.
         let empty = root.path().join("nothing");
-        let options = options_from(&empty, None);
-        assert_eq!(options.runtime_library, None);
-        assert!(options.runtime_dirs.is_empty());
+        let host = || Some(std::env::join_paths([&app, &app_lib]).unwrap());
+        let user = PathBuf::from("/the/user's/libonnxruntime");
+        let ours = std::slice::from_ref(&ours);
+        let found = |local: &Path, user: Option<&Path>, host: Option<OsString>| {
+            options_from(local, user.map(Into::into), host, ours).runtime
+        };
+        assert_eq!(found(&local, Some(&user), host()), Some(local.join(name)));
+        assert_eq!(found(&empty, Some(&user), host()), Some(user.clone()));
+        assert_eq!(found(&empty, None, host()), Some(app.join(name)));
+        assert_eq!(found(&empty, None, None), Some(ours[0].join(name)));
+        let options = options_from(&empty, None, None, &[]);
+        assert_eq!(options.runtime, None);
         assert_eq!(options.provider, None, "on the CPU");
     }
 }

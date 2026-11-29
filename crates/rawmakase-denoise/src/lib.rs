@@ -330,10 +330,10 @@ fn threads() -> usize {
 }
 
 /// Loads the model in `dir` on `provider`: on the Neural Engine its converted model,
-/// through Core ML; on the others the ONNX model, with the ONNX Runtime library bundled
-/// in `runtime` when it is there (the system's otherwise).
+/// through Core ML; on the others the ONNX model, on the ONNX Runtime library at
+/// `runtime` (without one, the load fails with the reason).
 fn load_model(
-    runtime: &Path,
+    runtime: Option<&Path>,
     dir: &Path,
     provider: Provider,
 ) -> Result<Box<dyn TileModel + Send>, String> {
@@ -343,37 +343,32 @@ fn load_model(
             .map(|d| Box::new(d) as Box<dyn TileModel + Send>)
             .map_err(|e| e.to_string());
     }
-    let runtime_library = rawmakase_inference::runtime::runtime_file_names()
-        .iter()
-        .map(|name| runtime.join(name))
-        .find(|path| path.is_file());
     rawmakase_inference::Denoiser::load_with(
         dir,
         &rawmakase_inference::LoadOptions {
-            runtime_library,
+            runtime: runtime.map(Path::to_path_buf),
             threads: Some(threads()),
             provider: Some(provider),
-            ..Default::default()
         },
     )
     .map(|d| Box::new(d) as Box<dyn TileModel + Send>)
     .map_err(|e| e.to_string())
 }
 
-/// [`load_model`] with the runtime in `runtime`.
-fn loader(runtime: PathBuf) -> Loader {
-    Arc::new(move |dir: &Path, provider: Provider| load_model(&runtime, dir, provider))
+/// [`load_model`] on the runtime at `runtime`.
+fn loader(runtime: Option<PathBuf>) -> Loader {
+    Arc::new(move |dir: &Path, provider: Provider| load_model(runtime.as_deref(), dir, provider))
 }
 
 impl Service {
-    /// The app's service: the RAW decoders, ONNX Runtime (the library bundled in
-    /// `runtime` when it is there) and `cache`.
-    pub fn new(cache: AiCache, runtime: PathBuf) -> Self {
+    /// The app's service: the RAW decoders, the ONNX Runtime library at `runtime`
+    /// (which the program found; without one, a job fails saying so) and `cache`.
+    pub fn new(cache: AiCache, runtime: Option<PathBuf>) -> Self {
         Self::on(cache, preferred_provider(), runtime)
     }
     /// [`Service::new`] on `provider` rather than the [`preferred_provider`]: for
     /// the `rawmakase denoise` development command, which compares them.
-    pub fn on(cache: AiCache, provider: Provider, runtime: PathBuf) -> Self {
+    pub fn on(cache: AiCache, provider: Provider, runtime: Option<PathBuf>) -> Self {
         Self::with(cache, provider, Arc::new(open_mosaic), loader(runtime))
     }
     pub fn with(cache: AiCache, provider: Provider, source: Source, loader: Loader) -> Self {
