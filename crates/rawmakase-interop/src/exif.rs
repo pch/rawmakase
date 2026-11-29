@@ -70,6 +70,8 @@ pub mod tag {
     pub const PIXEL_X_DIMENSION: u16 = 0xa002;
     pub const PIXEL_Y_DIMENSION: u16 = 0xa003;
     pub const INTEROPERABILITY_IFD: u16 = 0xa005;
+    pub const FOCAL_PLANE_X_RESOLUTION: u16 = 0xa20e;
+    pub const FOCAL_PLANE_RESOLUTION_UNIT: u16 = 0xa210;
     pub const BODY_SERIAL_NUMBER: u16 = 0xa431;
     pub const LENS_MODEL: u16 = 0xa434;
 
@@ -397,9 +399,13 @@ pub fn colour_facts(path: &Path) -> Option<ColourFacts> {
 /// The [`ColourFacts`] of the JPEG in `jpeg` (a RAW's embedded preview), from its
 /// own EXIF segment; `None` without one.
 pub fn colour_facts_of_jpeg(jpeg: &[u8]) -> Option<ColourFacts> {
+    colour_facts_in(jpeg_tiff(jpeg)?)
+}
+
+fn jpeg_tiff(jpeg: &[u8]) -> Option<Tiff<std::io::Cursor<&[u8]>>> {
     let mut cursor = std::io::Cursor::new(jpeg);
     let (at, len) = exif_in_jpeg(&mut cursor, 0, jpeg.len())?;
-    colour_facts_in(Tiff::open_within(std::io::Cursor::new(jpeg), at, len)?)
+    Tiff::open_within(cursor, at, len)
 }
 
 fn colour_facts_in<R: Read + Seek>(mut t: Tiff<R>) -> Option<ColourFacts> {
@@ -460,6 +466,12 @@ pub const MAX_VALUE: usize = 4096;
 /// RAWmakase's RAW decoders find for [`read_tiffs`].
 pub fn read(path: &Path) -> Option<CameraExif> {
     directories(path, |tag| MAIN.contains(&tag))
+}
+
+/// Reads the camera EXIF from a JPEG's bounded APP1 segment, for example in
+/// a RAW's embedded camera preview.
+pub fn read_jpeg(jpeg: &[u8]) -> Option<CameraExif> {
+    camera_exif(jpeg_tiff(jpeg)?, |tag| MAIN.contains(&tag))
 }
 
 /// [`read`] of the TIFFs a RAW container keeps its camera's EXIF in, each
@@ -1099,6 +1111,20 @@ mod camera_names_tests {
         jpeg.extend(&other);
         jpeg.extend([0xff, 0xd9]);
         jpeg.resize(jpeg.len().max(108), 0);
+        assert!(super::read_jpeg(&jpeg).is_none());
+        let tiff = tiff("Panasonic", "DMC-G1");
+        let mut preview = vec![0xff, 0xd8, 0xff, 0xe1];
+        preview.extend(((tiff.len() + 8) as u16).to_be_bytes());
+        preview.extend(b"Exif\0\0");
+        preview.extend(&tiff);
+        preview.extend([0xff, 0xd9]);
+        let read = super::read_jpeg(&preview).unwrap();
+        assert_eq!(
+            read.get(super::tag::MODEL)
+                .and_then(super::Field::text)
+                .as_deref(),
+            Some("DMC-G1")
+        );
         let path = dir.path().join("outside.jpg");
         std::fs::write(&path, jpeg).unwrap();
         assert_eq!(camera_names(&path), None);

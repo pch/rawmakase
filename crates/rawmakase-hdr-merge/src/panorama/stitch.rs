@@ -2,7 +2,8 @@
 use super::{AlignError, Camera, Pose, Projection, Proxy, align_row};
 use crate::{Encoded, Error, FrameInput, LinearImage, WHITE, crop, decode, encoded, facts, name};
 use rawmakase_cancel::Cancel;
-use rawmakase_decode::photo;
+use rawmakase_decode::{photo, raw::Raw};
+use rawmakase_interop::exif::{self, tag};
 use rawmakase_model::camera_data::{Decode, Demosaic, Metadata};
 use rawmakase_model::model::image_frame::ImageFrame;
 use rayon::prelude::*;
@@ -83,22 +84,31 @@ impl View {
     }
 }
 
-fn camera_focal(m: &Metadata, path: &Path) -> Option<f32> {
-    let diag = (m.width as f32).hypot(m.height as f32);
-    let focal = if m.focal_35mm > 0. {
-        m.focal_35mm * diag / 36f32.hypot(24.)
+fn camera_focal(raw: &mut Raw, path: &Path) -> Option<f32> {
+    let diag = (raw.metadata.width as f32).hypot(raw.metadata.height as f32);
+    let actual = raw.metadata.focal;
+    let equivalent = raw.metadata.focal_35mm;
+    let positive = |value: f32| value.is_finite() && value > 0.;
+    // Some RW2 files put the equivalent focal length in the preview's EXIF.
+    let equivalent = positive(equivalent).then_some(equivalent).or_else(|| {
+        let preview = raw.thumbnail().ok()?;
+        let meta = exif::read_jpeg(&preview)?;
+        let value = meta.get(tag::FOCAL_LENGTH_IN_35MM)?.number()? as f32;
+        positive(value).then_some(value)
+    });
+    let focal = if let Some(equivalent) = equivalent {
+        equivalent * diag / 36f32.hypot(24.)
     } else {
         let exif = photo::camera_exif(path)?;
-        // EXIF FocalPlaneXResolution and FocalPlaneResolutionUnit.
-        let px_per_unit = exif.get(0xa20e)?.number()? as f32;
-        let mm_per_unit = match exif.get(0xa210)?.number()? as u32 {
+        let px_per_unit = exif.get(tag::FOCAL_PLANE_X_RESOLUTION)?.number()? as f32;
+        let mm_per_unit = match exif.get(tag::FOCAL_PLANE_RESOLUTION_UNIT)?.number()? as u32 {
             2 => 25.4,
             3 => 10.,
             4 => 1.,
             5 => 0.001,
             _ => return None,
         };
-        m.focal * px_per_unit / mm_per_unit
+        actual * px_per_unit / mm_per_unit
     };
     (focal.is_finite() && (0.25..=50.).contains(&(focal / diag))).then_some(focal)
 }
@@ -153,9 +163,9 @@ pub fn stitch(
         {
             return Err(reject(&input.path, "choose each source file once"));
         }
-        let raw = photo::open(&input.path, &photo::LensProfiles::none())
+        let mut raw = photo::open(&input.path, &photo::LensProfiles::none())
             .map_err(|e| reject(&input.path, e.to_string()))?;
-        let focal = camera_focal(&raw.metadata, &input.path).ok_or_else(|| {
+        let focal = camera_focal(&mut raw, &input.path).ok_or_else(|| {
             reject(
                 &input.path,
                 "panorama alignment needs a focal length recorded by the camera",
