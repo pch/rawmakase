@@ -369,7 +369,7 @@ impl Editor {
         self.load_reference();
         if !result.synced.is_empty() {
             let command = crate::app::library::sync::SyncCommand {
-                sequence: crate::edit_session::sequence(),
+                sequence: crate::app::shell::undo::sequence(),
                 change: result.change.clone(),
                 edits: result.synced,
             };

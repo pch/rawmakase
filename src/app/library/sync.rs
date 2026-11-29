@@ -1468,7 +1468,7 @@ impl Editor {
             self.undo_log
                 .push(crate::app::shell::undo::Command::Sync(Box::new(
                     SyncCommand {
-                        sequence: crate::edit_session::sequence(),
+                        sequence: crate::app::shell::undo::sequence(),
                         change: result.change.clone(),
                         edits: result.synced,
                     },

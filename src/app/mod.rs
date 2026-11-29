@@ -493,7 +493,7 @@ impl Editor {
             },
             step_name: Default::default(),
             preview: Default::default(),
-            document: Default::default(),
+            document: develop::state::Document::with_undo_log(),
             context: ctx.clone(),
             session: session_state,
             library: None,

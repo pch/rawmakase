@@ -329,7 +329,7 @@ impl Library {
         let summary = format!("Edit Smart Collection “{}”", name.trim());
         self.messages.note(summary.clone());
         self.smart_done.push(SmartRulesCommand {
-            sequence: crate::edit_session::sequence(),
+            sequence: crate::app::shell::undo::sequence(),
             collection: id,
             before,
             after,

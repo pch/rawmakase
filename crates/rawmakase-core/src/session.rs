@@ -139,6 +139,7 @@ impl EditSession {
     /// result counts. Ordering the writes is the app's: one that may save to
     /// the same place again while a write is under way waits for it before
     /// beginning the next, or the older write may land last.
+    #[must_use = "a save begun is finished with `finish_save`, or the recipe stays to be saved"]
     pub fn begin_save(&mut self) -> Option<Save> {
         let saving = self.session.begin_save()?;
         Some(Save {
@@ -163,10 +164,6 @@ impl EditSession {
     /// Takes what the session did to its settings into the recipe shown.
     fn changed(&mut self) {
         self.recipe.0.clone_from(self.session.recipe());
-        // History keeps each step for an app-wide undo log that RAWmakase's
-        // desktop merges with its catalog commands; a session is its own
-        // Undo, and keeps none of them.
-        drop(self.session.take_recorded());
     }
 }
 

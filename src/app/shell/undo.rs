@@ -17,6 +17,15 @@ use std::collections::VecDeque;
 /// Commands kept, as many as History keeps steps.
 const LIMIT: usize = 100;
 
+/// A number that orders the commands made in the same frame, Develop's
+/// edits and the catalog's commands alike: the clock of Develop's undo log
+/// ([`EditSession::with_undo_log`](crate::edit_session::EditSession::with_undo_log)).
+pub(in crate::app) fn sequence() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) enum Command {
     /// Rating, flag or label of one or more photos. `develop` is the photo

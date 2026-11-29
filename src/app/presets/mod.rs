@@ -637,7 +637,8 @@ impl Editor {
                 .map(|m| m as &dyn crate::xmp::PhotoMeasures),
             &self.libraries.lensfun,
         )?;
-        let before = self.document.edit.replace(recipe);
+        let before = self.document.edit.recipe().clone();
+        self.document.edit.replace_as_step(recipe, None);
         self.ensure_analysis();
         // The settings before it are kept once, and every Amount is computed
         // from them again, so dragging never drifts.
@@ -685,7 +686,7 @@ impl Editor {
         if !self
             .document
             .edit
-            .replace_as_step(session.shown.clone(), step)
+            .replace_as_step(session.shown.clone(), Some(step))
         {
             // The slider named a step; with nothing changed it would name the next edit.
             self.step_name.discard();

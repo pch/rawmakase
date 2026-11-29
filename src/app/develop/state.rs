@@ -721,6 +721,16 @@ impl PresetBrowser {
 }
 
 impl Document {
+    /// No photo open, with the edit keeping its changes for the editor's one
+    /// undo log across Library and Develop.
+    pub(in crate::app) fn with_undo_log() -> Self {
+        Self {
+            edit: crate::edit_session::EditSession::with_undo_log(
+                crate::app::shell::undo::sequence,
+            ),
+            ..Self::default()
+        }
+    }
     /// Follows the open photo's file to `path`, where a synchronization
     /// found it moved and verified, keeping the edit, its History and
     /// whether it still needs saving; a save that failed on the old path is
@@ -800,12 +810,15 @@ impl Document {
     pub(in crate::app) fn finish_load(&mut self, id: u64) {
         self.load.finish(id);
     }
-    /// A fresh document for `photo`, its load kept, so the next one's id follows on.
+    /// A fresh document for `photo`, its load kept, so the next one's id follows on,
+    /// and its edit still keeping the undo log if it kept one.
     fn replace(&mut self, catalog_photo: Option<PhotoId>) {
         let load = std::mem::take(&mut self.load);
+        let edit = self.edit.fresh();
         *self = Self {
             catalog_photo,
             load,
+            edit,
             ..Default::default()
         };
     }
