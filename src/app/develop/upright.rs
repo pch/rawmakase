@@ -121,26 +121,25 @@ impl Editor {
         };
         let metadata = self.document.full().map(|im| im.metadata.clone());
         let mut issue = None;
-        for (i, r) in self
-            .document
-            .edit
-            .states_mut()
-            // A Before copied from the edit before the analysis arrived.
-            .chain(self.document.before.as_mut())
-            .enumerate()
-        {
-            if fits(r) {
-                let solved = crate::develop::upright::store(r, &corrections, metadata.as_ref());
-                // Only the photo as shown speaks in the top bar.
-                if i == 0 {
-                    issue = solved;
-                }
+        let mut store = |r: &mut Recipe, shown: bool| {
+            if !fits(r) {
+                return false;
             }
+            let solved = crate::develop::upright::store(r, &corrections, metadata.as_ref());
+            // Only the photo as shown speaks in the top bar.
+            if shown {
+                issue = solved;
+            }
+            true
+        };
+        self.document.edit.store_analysis(&mut store);
+        // A Before copied from the edit before the analysis arrived.
+        if let Some(before) = &mut self.document.before {
+            store(before, false);
         }
         if let Some(issue) = issue {
             self.messages.warn(issue.message());
         }
-        self.document.edit.save_state_mut().mark_changed();
         self.schedule();
     }
 }

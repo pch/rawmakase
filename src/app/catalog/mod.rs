@@ -835,7 +835,8 @@ impl Editor {
         self.open_raw(p.path, Some(id));
     }
     /// Starts the open photo from its Lightroom settings `text`, converted as every
-    /// photo's Lightroom edit is (`crate::edits`).
+    /// photo's Lightroom edit is (`crate::edits`): the starting point, not an
+    /// unsaved change.
     pub(in crate::app) fn apply_lightroom_edits(&mut self, text: &str) {
         let Some(m) = &self.document.metadata else {
             return;
@@ -848,7 +849,7 @@ impl Editor {
                 warnings,
                 ..
             }) => {
-                self.document.edit.replace(r);
+                self.document.edit.settle_start(r);
                 // Short for the status bar; the full list shows on hover.
                 self.document.lightroom_notice = if warnings.is_empty() {
                     "Lightroom edit applied".into()
@@ -864,7 +865,7 @@ impl Editor {
                 // Lightroom's edit starts from Adobe Default, not the raw defaults.
                 self.document
                     .edit
-                    .replace(crate::model::recipe::Recipe::with_profiles(
+                    .settle_start(crate::model::recipe::Recipe::with_profiles(
                         m,
                         &self.document.profiles,
                     ));

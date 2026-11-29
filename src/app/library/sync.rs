@@ -1431,7 +1431,7 @@ impl Editor {
             && ids.contains(&open)
             && let Some(path) = self.document.path.clone()
         {
-            self.document.edit.save_state_mut().saved();
+            self.document.edit.discard_changes();
             self.load_raw(path, Some(open));
         }
     }

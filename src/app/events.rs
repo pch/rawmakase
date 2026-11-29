@@ -228,8 +228,6 @@ impl Editor {
                     self.refresh_preset_support();
                     if let Some(text) = self.document.pending_lightroom.take() {
                         self.apply_lightroom_edits(&text);
-                        // The Lightroom edit is the starting point, not an unsaved change.
-                        self.document.edit.save_state_mut().saved();
                     }
                     if imported {
                         let current = self.unchanged_current_photo(&before);

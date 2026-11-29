@@ -125,6 +125,36 @@ impl EditSession {
         }
         out
     }
+    /// Settles `recipe` as where the edit starts, when it arrives after the
+    /// photo opened (its Lightroom settings, once its profiles are known): no
+    /// change of the user's, so nothing to save.
+    pub(crate) fn settle_start(&mut self, recipe: Recipe) {
+        self.set_whole(|s| s.recipe = recipe);
+        self.save.saved();
+    }
+    /// Discards the changes not yet saved: the edit is closed or opened again
+    /// without them.
+    pub(crate) fn discard_changes(&mut self) {
+        self.save.saved();
+    }
+    /// Tries a failed save again at once, as after its file was found again.
+    pub(crate) fn retry_save_now(&mut self) {
+        self.save.retry_now();
+    }
+    /// Stores what was analysed from the photo (Upright's corrections, Auto
+    /// Straighten's angle) in the settings and in every state History keeps,
+    /// with `store`, which is told whether the recipe it is given is the one
+    /// shown and returns whether it stored anything there. It is part of the
+    /// photo, not an edit: no History step, but saved.
+    pub(crate) fn store_analysis(&mut self, mut store: impl FnMut(&mut Recipe, bool) -> bool) {
+        let mut stored = store(&mut self.recipe, true);
+        for state in self.history.states_mut() {
+            stored |= store(state, false);
+        }
+        if stored {
+            self.save.mark_changed();
+        }
+    }
     /// The settings, to store what was analysed from the photo (Upright's
     /// corrections, Guided's solution) rather than an edit: no History step.
     pub(crate) fn analysed_mut(&mut self) -> &mut Recipe {
@@ -277,11 +307,14 @@ impl EditSession {
             .map(|e| e.to_string())
     }
     /// Returns the settings to `target`, the state History has at `at`, as the step
-    /// `step` (Undo of a catalog command, say).
+    /// `step` (Undo of a catalog command, say), to be saved when that moved the
+    /// settings or History: a state whose settings equal the ones shown is
+    /// another History, and History's own state may hold what was analysed
+    /// since the log's copy was taken.
     pub(crate) fn restore(&mut self, at: history::Mark, target: &Recipe, step: Step) {
-        let changed = self.recipe != *target;
+        let (before, mark) = (self.recipe.clone(), self.history.mark());
         self.set_whole(|s| s.history.restore(at, target, &mut s.recipe, step));
-        if changed {
+        if self.recipe != before || self.history.mark() != mark {
             self.save.mark_changed();
         }
     }
@@ -292,11 +325,6 @@ impl EditSession {
         if changed {
             self.save.mark_changed();
         }
-    }
-    /// The settings and every state History keeps, to bring all up to date at once
-    /// (Upright's analysis arriving, say).
-    pub(crate) fn states_mut(&mut self) -> impl Iterator<Item = &mut Recipe> {
-        std::iter::once(&mut self.recipe).chain(self.history.states_mut())
     }
     /// The History of how the settings came to be.
     pub(crate) fn history(&self) -> &History {
@@ -325,8 +353,8 @@ impl EditSession {
     pub(crate) fn save_state(&self) -> &SaveState {
         &self.save
     }
-    /// The save state, for autosave and for settings saved with the edit that are
-    /// not History steps (export options).
+    /// The save state, for a test to set up the state it starts from.
+    #[cfg(test)]
     pub(crate) fn save_state_mut(&mut self) -> &mut SaveState {
         &mut self.save
     }
@@ -631,6 +659,57 @@ mod tests {
         // Setting what is already there needs no save.
         session.save_state_mut().saved();
         session.set(&target, Step::new("Undo", ""));
+        assert!(!session.save_state().needs_save());
+    }
+
+    #[test]
+    fn an_undo_to_a_state_with_the_settings_shown_is_saved() {
+        let mut session = EditSession::default();
+        let start = session.history().mark();
+        session.change(None, |r| r.exposure = 1.);
+        session.change(None, |r| r.exposure = 0.);
+        session.save_state_mut().saved();
+        // Back to the first state, whose settings equal the ones shown: History
+        // moved, and what is saved with it.
+        session.restore(start, &Recipe::default(), Step::new("Undo", ""));
+        assert_eq!(session.history().steps().1, 0);
+        assert!(session.save_state().needs_save());
+        // Where History already is: nothing moved, nothing to save.
+        session.save_state_mut().saved();
+        session.restore(start, &Recipe::default(), Step::new("Undo", ""));
+        assert!(!session.save_state().needs_save());
+    }
+
+    #[test]
+    fn what_was_analysed_is_saved_in_every_state_with_no_step() {
+        let mut session = EditSession::default();
+        session.change(None, |r| r.exposure = 1.);
+        session.save_state_mut().saved();
+        let mut shown = Vec::new();
+        session.store_analysis(|r, is_shown| {
+            shown.push(is_shown);
+            r.upright.corrections = vec![[0.; 9]];
+            true
+        });
+        assert_eq!(shown, [true, false]);
+        assert_eq!(session.history().steps().1, 1);
+        assert!(session.save_state().needs_save());
+        assert!(session.jump(0));
+        assert_eq!(session.recipe().upright.corrections.len(), 1);
+        // Nothing stored, nothing to save.
+        session.save_state_mut().saved();
+        session.store_analysis(|_, _| false);
+        assert!(!session.save_state().needs_save());
+    }
+
+    #[test]
+    fn a_start_settled_after_opening_and_discarded_changes_leave_nothing_to_save() {
+        let mut session = EditSession::default();
+        session.settle_start(edited());
+        assert_eq!(*session.recipe(), edited());
+        assert!(!session.save_state().needs_save());
+        session.change(None, |r| r.exposure = 2.);
+        session.discard_changes();
         assert!(!session.save_state().needs_save());
     }
 

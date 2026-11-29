@@ -732,7 +732,7 @@ impl Document {
             .map(|copy| copy.original.clone());
         self.file = crate::storage::Identity::read(&path).ok().or(recorded);
         self.path = Some(path);
-        self.edit.save_state_mut().retry_now();
+        self.edit.retry_save_now();
     }
     /// What the open photo's edit is loaded and saved against: its file at
     /// `path`, and for a photo opened from its editable preview, the identity

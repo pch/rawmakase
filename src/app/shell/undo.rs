@@ -546,7 +546,6 @@ impl Editor {
                     }
                     // Not a change of its own for the log.
                     self.document.edit.take_recorded();
-                    self.document.edit.save_state_mut().mark_changed();
                     self.ensure_analysis();
                     self.schedule();
                     self.messages.note(match synced {
