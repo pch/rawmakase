@@ -18,6 +18,8 @@ const app = {
   photo: null,
   controls: new Map(),
   curve: null,
+  // The edit session's: whether Undo and Redo have a step, and unsaved changes.
+  history: null,
   viewEdge: null,
   // Called with every frame drawn; the probe listens here.
   drawn: [],
@@ -63,15 +65,35 @@ function toValue(control, position) {
   return Math.min(max, Math.max(min, Math.round(value / step) * step))
 }
 
+// Undo, Redo and Save Edit as the edit session says, and whether the edit has
+// changes not yet saved.
+function showHistory(history) {
+  app.history = history
+  $('undo').disabled = !history?.canUndo
+  $('redo').disabled = !history?.canRedo
+  $('save').disabled = !history
+  $('unsaved').hidden = !history?.unsaved
+}
+
 // Shows a control's state as the editor returned it. The thumb is left alone
 // while it is being dragged.
 async function changed(entry, pending, moveThumb) {
   try {
     const control = JSON.parse(await pending)
+    showHistory(control.history)
     entry.control = control
     entry.output.textContent = control.text
     if (moveThumb) entry.range.value = toPosition(control, control.value)
     say('')
+  } catch (error) {
+    say(error)
+  }
+}
+
+// A drag let go: its changes become one History step.
+async function released() {
+  try {
+    showHistory(JSON.parse(await editor.release()))
   } catch (error) {
     say(error)
   }
@@ -103,10 +125,13 @@ function buildControls(controls) {
 
     const entry = { control, range, output }
     app.controls.set(control.id, entry)
+    // Each change while the thumb moves is held; letting it go (or a key's
+    // change) makes them one step.
     range.addEventListener('input', () => {
       const value = toValue(entry.control, Number(range.value))
-      changed(entry, editor.set(control.id, value, nextEdit()), false)
+      changed(entry, editor.set(control.id, value, true, nextEdit()), false)
     })
+    range.addEventListener('change', released)
     label.addEventListener('dblclick', () => {
       changed(entry, editor.reset(control.id, nextEdit()), true)
     })
@@ -216,9 +241,15 @@ function pointAt(event) {
   return index < 0 ? null : index
 }
 
-function setCurve(curve) {
+// The curve as the editor returned it, with the session's history.
+function setCurve(curve, history) {
   app.curve = curve
+  if (history) showHistory(history)
   drawCurve()
+}
+const curveChanged = (json) => {
+  const curve = JSON.parse(json)
+  setCurve(curve, curve.history)
 }
 
 function drawCurve() {
@@ -272,8 +303,8 @@ function sendMove() {
   mine.next = null
   mine.busy = true
   editor
-    .curveMove(mine.index, x, y, nextEdit())
-    .then((json) => setCurve(JSON.parse(json)), say)
+    .curveMove(mine.index, x, y, true, nextEdit())
+    .then(curveChanged, say)
     .finally(() => {
       mine.busy = false
       if (drag === mine) sendMove()
@@ -296,7 +327,7 @@ curveCanvas.addEventListener('pointerdown', async (event) => {
   try {
     const added = JSON.parse(await editor.curveInsert(...curvePosition(event), nextEdit()))
     mine.index = added.index
-    setCurve(added.curve)
+    setCurve(added.curve, added.history)
     sendMove()
   } catch (error) {
     say(error)
@@ -313,9 +344,12 @@ function release() {
   if (!drag) return
   const { index, next } = drag
   drag = null
-  // The last position, if it was still waiting for the move before it.
+  // The last position, if it was still waiting for the move before it, ends
+  // the drag; otherwise letting go does.
   if (index !== null && next) {
-    editor.curveMove(index, ...next, nextEdit()).then((json) => setCurve(JSON.parse(json)), say)
+    editor.curveMove(index, ...next, false, nextEdit()).then(curveChanged, say)
+  } else {
+    released()
   }
   drawCurve()
 }
@@ -324,7 +358,7 @@ curveCanvas.addEventListener('pointercancel', release)
 
 async function removePoint(index) {
   try {
-    setCurve(JSON.parse(await editor.curveRemove(index, nextEdit())))
+    curveChanged(await editor.curveRemove(index, nextEdit()))
   } catch (error) {
     say(error)
   }
@@ -339,7 +373,7 @@ curveCanvas.addEventListener('dblclick', (event) => {
 $('curve-reset').addEventListener('click', async () => {
   // The whole curve, its moved ends too, back to the straight line.
   try {
-    setCurve(JSON.parse(await editor.curveReset(nextEdit())))
+    curveChanged(await editor.curveReset(nextEdit()))
   } catch (error) {
     say(error)
   }
@@ -357,7 +391,7 @@ function opened(state) {
   for (const id of ['basic', 'tone-curve']) $(id).hidden = false
   for (const id of ['empty', 'closed']) $(id).hidden = true
   $('export').disabled = false
-  setCurve(state.curve)
+  setCurve(state.curve, state.history)
   const { name, camera, width, height } = state.photo
   $('photo-info').textContent = [name, camera, `${width} × ${height}`].filter(Boolean).join(' · ')
   say('')
@@ -391,6 +425,49 @@ function open() {
 }
 $('open').addEventListener('click', open)
 $('open-first').addEventListener('click', open)
+
+// Undo and Redo move the whole edit: the controls and the curve are shown again
+// as the editor has them.
+async function step(which) {
+  if (!app.history) return
+  try {
+    const state = JSON.parse(await editor[which](nextEdit()))
+    buildControls(state.controls)
+    setCurve(state.curve, state.history)
+    say('')
+  } catch (error) {
+    say(error)
+  }
+}
+app.step = step
+$('undo').addEventListener('click', () => step('undo'))
+$('redo').addEventListener('click', () => step('redo'))
+
+async function save() {
+  if (!app.history) return
+  try {
+    const history = await editor.saveRecipe()
+    if (history) {
+      showHistory(JSON.parse(history))
+      say('Edit saved')
+    }
+  } catch (error) {
+    say(error)
+  }
+}
+app.save = save
+$('save').addEventListener('click', save)
+
+document.addEventListener('keydown', (event) => {
+  if (!(event.metaKey || event.ctrlKey) || event.altKey) return
+  const key = event.key.toLowerCase()
+  const which =
+    key === 'z' ? (event.shiftKey ? 'redo' : 'undo') : key === 'y' ? 'redo' : key === 's' ? 'save' : null
+  if (!which) return
+  event.preventDefault()
+  if (which === 'save') save()
+  else step(which)
+})
 
 $('export').addEventListener('click', () =>
   busy(async () => {

@@ -86,11 +86,12 @@ fn export(args: &[String]) -> Result<(), Failure> {
         match *name {
             "set" => {
                 let (control, value) = value.split_once('=').ok_or("--set takes name=value")?;
-                editor.set_parameter(control, value.parse()?, next())?;
+                editor.set_parameter(control, value.parse()?, false, next())?;
             }
             "curve" => {
                 let (x, y) = value.split_once(',').ok_or("--curve takes x,y")?;
                 editor.curve_insert(x.parse()?, y.parse()?, next())?;
+                editor.release()?;
             }
             _ => {}
         }
@@ -227,7 +228,7 @@ fn through_editor(
         let exposure = -1. + 2. * (run % 21) as f32 / 20.;
         std::thread::sleep(pause);
         let started = Instant::now();
-        editor.set_parameter("exposure", exposure, edit)?;
+        editor.set_parameter("exposure", exposure, false, edit)?;
         let (_, shown, at) = wait(edit)?;
         times.push((shown - started).as_secs_f64() * 1000.);
         size = at;

@@ -134,9 +134,15 @@ impl Addon {
     }
 
     #[napi]
-    pub fn set_parameter(&self, name: String, value: f64, edit: u32) -> napi::Result<String> {
+    pub fn set_parameter(
+        &self,
+        name: String,
+        value: f64,
+        held: bool,
+        edit: u32,
+    ) -> napi::Result<String> {
         self.editor
-            .set_parameter(&name, value as f32, edit)
+            .set_parameter(&name, value as f32, held, edit)
             .map_err(js_error)
     }
 
@@ -153,9 +159,16 @@ impl Addon {
     }
 
     #[napi]
-    pub fn curve_move(&self, index: u32, x: f64, y: f64, edit: u32) -> napi::Result<String> {
+    pub fn curve_move(
+        &self,
+        index: u32,
+        x: f64,
+        y: f64,
+        held: bool,
+        edit: u32,
+    ) -> napi::Result<String> {
         self.editor
-            .curve_move(index, x as f32, y as f32, edit)
+            .curve_move(index, x as f32, y as f32, held, edit)
             .map_err(js_error)
     }
 
@@ -170,8 +183,32 @@ impl Addon {
     }
 
     #[napi]
+    pub fn release(&self) -> napi::Result<String> {
+        self.editor.release().map_err(js_error)
+    }
+
+    #[napi]
+    pub fn undo(&self, edit: u32) -> napi::Result<String> {
+        self.editor.undo(edit).map_err(js_error)
+    }
+
+    #[napi]
+    pub fn redo(&self, edit: u32) -> napi::Result<String> {
+        self.editor.redo(edit).map_err(js_error)
+    }
+
+    #[napi]
     pub fn describe(&self) -> String {
         self.editor.describe()
+    }
+
+    /// Saves the recipe as a preset; resolves with the session's history.
+    #[napi]
+    pub fn save_recipe(&self, path: String) -> AsyncTask<SaveRecipe> {
+        AsyncTask::new(SaveRecipe {
+            editor: self.editor.clone(),
+            path: path.into(),
+        })
     }
 
     /// Exports the photo; resolves with what the export has to say, if anything.
@@ -218,5 +255,23 @@ impl Task for Export {
 
     fn resolve(&mut self, _env: Env, note: Option<String>) -> napi::Result<Option<String>> {
         Ok(note)
+    }
+}
+
+pub struct SaveRecipe {
+    editor: Editor,
+    path: PathBuf,
+}
+
+impl Task for SaveRecipe {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> napi::Result<String> {
+        self.editor.save_recipe(&self.path).map_err(js_error)
+    }
+
+    fn resolve(&mut self, _env: Env, history: String) -> napi::Result<String> {
+        Ok(history)
     }
 }

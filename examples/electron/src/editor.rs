@@ -1,7 +1,9 @@
-//! The editor behind the window: one photo, its recipe and the render thread,
-//! all on the Rust side. What an interface sends is small (a control's name and
-//! value, a curve point added, moved or removed) and what it gets back is the
-//! controls' state as JSON and frames as RGBA.
+//! The editor behind the window: one photo, its edit session and the render
+//! thread, all on the Rust side. What an interface sends is small (a control's
+//! name and value, a curve point added, moved or removed, Undo and Redo) and
+//! what it gets back is the controls' state as JSON and frames as RGBA. Every
+//! answer to a change carries the session's `history`: whether there is a
+//! step to undo or redo, and whether the edit has changes not yet saved.
 //!
 //! Every edit carries a number the interface chose, and the frame it gives
 //! carries it back, so the interface knows which edit a frame shows. The
@@ -10,9 +12,9 @@
 //! never reaches the interface.
 #![forbid(unsafe_code)]
 use rawmakase_core::{
-    CacheLimits, Cancel, Context, Decode, Defaults, Existing, ExportRequest, Frame, Gpu,
-    GpuOptions, Image, Inserted, Parameter, Photo, RawDefaults, Recipe, RenderJob, RenderLoop,
-    Rendered, Renderer, ToneCurve, View,
+    CacheLimits, Cancel, Context, Decode, Defaults, EditSession, Existing, ExportRequest, Frame,
+    Gesture, Gpu, GpuOptions, Image, Inserted, Parameter, Photo, RawDefaults, Recipe, RenderJob,
+    RenderLoop, Rendered, Renderer, ToneCurve, View,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -152,7 +154,8 @@ pub fn render(
 struct Document {
     photo: Arc<Photo>,
     image: Image,
-    recipe: Recipe,
+    /// The recipe, its History and whether it has changes not yet saved.
+    session: EditSession,
     /// The recipe the photo opened with, which a control resets to.
     start: Recipe,
 }
@@ -288,7 +291,7 @@ impl Editor {
             photo: Arc::new(photo),
             image,
             start: recipe.clone(),
-            recipe,
+            session: EditSession::new(recipe),
         });
         // Edits made while this photo was opening went to the one before it. Its
         // first frame is numbered after them, so it is never taken for an older
@@ -308,7 +311,7 @@ impl Editor {
         self.shared.renders.submit(RenderJob {
             tag: edit.into(),
             image: document.image.clone(),
-            recipe: document.recipe.clone(),
+            recipe: document.session.recipe().clone(),
             view: view_at(max_edge),
             cancel: state.cancel.clone(),
         });
@@ -326,78 +329,130 @@ impl Editor {
         self.submit(&mut state, edit);
     }
 
-    /// Changes the open photo's recipe with `change` and renders it as `edit`.
-    fn edit<T>(&self, edit: u32, change: impl FnOnce(&mut Document) -> Result<T>) -> Result<T> {
+    /// Changes the open photo's recipe with `change`, one History step once
+    /// `held` is false, and renders it as `edit`. Returns what `change` returns,
+    /// with the session's `history`.
+    fn edit(
+        &self,
+        edit: u32,
+        held: bool,
+        change: impl FnOnce(&Photo, &mut Recipe) -> Result<Value>,
+    ) -> Result<String> {
+        let gesture = if held {
+            Gesture::Held
+        } else {
+            Gesture::Released
+        };
         let mut state = self.state();
         let document = state.document.as_mut().ok_or(Error::NoPhoto)?;
-        let out = change(document)?;
+        let photo = document.photo.clone();
+        let mut out = document
+            .session
+            .edit(gesture, |recipe| change(&photo, recipe))?;
+        out["history"] = history(&document.session);
         self.submit(&mut state, edit);
-        Ok(out)
+        Ok(out.to_string())
     }
 
-    /// Sets the control named `name` to `value`, in the recipe's units. Returns
-    /// the control's new state as JSON.
-    pub fn set_parameter(&self, name: &str, value: f32, edit: u32) -> Result<String> {
+    /// Sets the control named `name` to `value`, in the recipe's units, while
+    /// it is `held` or as it is let go. Returns the control's new state as JSON.
+    pub fn set_parameter(&self, name: &str, value: f32, held: bool, edit: u32) -> Result<String> {
         let id = Parameter::named(name).ok_or_else(|| Error::UnknownControl(name.into()))?;
-        self.edit(edit, |document| {
-            document.photo.set(&mut document.recipe, id, value)?;
-            Ok(json!(document.photo.control(&document.recipe, id)).to_string())
+        self.edit(edit, held, |photo, recipe| {
+            photo.set(recipe, id, value)?;
+            Ok(json!(photo.control(recipe, id)))
         })
     }
 
     /// Sets the control named `name` back to what the photo opened with.
     pub fn reset_parameter(&self, name: &str, edit: u32) -> Result<String> {
         let id = Parameter::named(name).ok_or_else(|| Error::UnknownControl(name.into()))?;
-        self.edit(edit, |document| {
-            let value = document.photo.value(&document.start, id);
-            document.photo.set(&mut document.recipe, id, value)?;
-            Ok(json!(document.photo.control(&document.recipe, id)).to_string())
+        let start = self.document_start()?;
+        self.edit(edit, false, |photo, recipe| {
+            photo.set(recipe, id, photo.value(&start, id))?;
+            Ok(json!(photo.control(recipe, id)))
         })
     }
 
-    /// Adds a point to the tone curve at `x`, `y` (0 to 1). Returns the curve,
-    /// the index of the point to drag (the new one, the one already at that
-    /// input, or, when the curve is full, the nearest) and whether it was
-    /// added.
+    /// Adds a point to the tone curve at `x`, `y` (0 to 1), as a drag of it
+    /// begins. Returns the curve, the index of the point to drag (the new one,
+    /// the one already at that input, or, when the curve is full, the nearest)
+    /// and whether it was added.
     pub fn curve_insert(&self, x: f32, y: f32, edit: u32) -> Result<String> {
-        self.edit(edit, |document| {
-            let inserted = document.recipe.curve_mut().insert([x, y]);
+        self.edit(edit, true, |_, recipe| {
+            let inserted = recipe.curve_mut().insert([x, y]);
             Ok(json!({
                 "index": inserted.index(),
                 "added": matches!(inserted, Inserted::Added(_)),
-                "curve": curve(document.recipe.curve()),
-            })
-            .to_string())
+                "curve": curve(recipe.curve()),
+            }))
         })
     }
 
-    /// Moves the curve's point `index` to `x`, `y`, kept between its neighbours.
-    /// Returns the curve.
-    pub fn curve_move(&self, index: u32, x: f32, y: f32, edit: u32) -> Result<String> {
-        self.edit(edit, |document| {
-            let mut points = document.recipe.curve_mut();
+    /// Moves the curve's point `index` to `x`, `y`, kept between its neighbours,
+    /// while the drag is `held`. Returns the curve.
+    pub fn curve_move(&self, index: u32, x: f32, y: f32, held: bool, edit: u32) -> Result<String> {
+        self.edit(edit, held, |_, recipe| {
+            let mut points = recipe.curve_mut();
             if !points.move_point(index as usize, [x, y]) {
                 return Err(Error::NoSuchPoint(index));
             }
-            Ok(curve(&points).to_string())
+            Ok(curve(&points))
         })
     }
 
     /// Removes the curve's point `index`; its ends stay. Returns the curve.
     pub fn curve_remove(&self, index: u32, edit: u32) -> Result<String> {
-        self.edit(edit, |document| {
-            document.recipe.curve_mut().remove(index as usize);
-            Ok(curve(document.recipe.curve()).to_string())
+        self.edit(edit, false, |_, recipe| {
+            recipe.curve_mut().remove(index as usize);
+            Ok(curve(recipe.curve()))
         })
     }
 
     /// Puts the whole curve back to the straight line, its ends too. Returns
     /// the curve.
     pub fn curve_reset(&self, edit: u32) -> Result<String> {
-        self.edit(edit, |document| {
-            *document.recipe.curve_mut() = ToneCurve::default();
-            Ok(curve(document.recipe.curve()).to_string())
+        self.edit(edit, false, |_, recipe| {
+            *recipe.curve_mut() = ToneCurve::default();
+            Ok(curve(recipe.curve()))
         })
+    }
+
+    /// Ends a drag let go without a last change as its History step. Returns
+    /// the session's `history`.
+    pub fn release(&self) -> Result<String> {
+        let mut state = self.state();
+        let document = state.document.as_mut().ok_or(Error::NoPhoto)?;
+        document.session.release();
+        Ok(history(&document.session).to_string())
+    }
+
+    /// Undoes the latest step and renders the recipe as `edit`. Returns the
+    /// editor's state, as [`Editor::describe`].
+    pub fn undo(&self, edit: u32) -> Result<String> {
+        self.step(edit, EditSession::undo)
+    }
+
+    /// Redoes the step undone last and renders the recipe as `edit`. Returns
+    /// the editor's state, as [`Editor::describe`].
+    pub fn redo(&self, edit: u32) -> Result<String> {
+        self.step(edit, EditSession::redo)
+    }
+
+    fn step(&self, edit: u32, step: fn(&mut EditSession) -> bool) -> Result<String> {
+        let mut state = self.state();
+        let document = state.document.as_mut().ok_or(Error::NoPhoto)?;
+        if step(&mut document.session) {
+            self.submit(&mut state, edit);
+        }
+        Ok(describe(&state).to_string())
+    }
+
+    /// The recipe the open photo opened with.
+    fn document_start(&self) -> Result<Recipe> {
+        let state = self.state();
+        let document = state.document.as_ref().ok_or(Error::NoPhoto)?;
+        Ok(document.start.clone())
     }
 
     /// The editor's state as JSON: the photo, its controls, its curve and the
@@ -425,31 +480,50 @@ impl Editor {
     fn document(&self) -> Result<(Arc<Photo>, Recipe)> {
         let state = self.state();
         let document = state.document.as_ref().ok_or(Error::NoPhoto)?;
-        Ok((document.photo.clone(), document.recipe.clone()))
+        Ok((document.photo.clone(), document.session.recipe().clone()))
     }
 
-    /// Saves the recipe as it is now as a RAWmakase preset at `path`.
-    pub fn save_recipe(&self, path: &Path) -> Result<()> {
-        let (photo, recipe) = self.document()?;
-        Ok(photo.save_recipe(&recipe, path)?)
+    /// Saves the recipe as it is now as a RAWmakase preset at `path`, which
+    /// leaves no unsaved changes unless the recipe changes while it is
+    /// written. Takes as long as the write: call it off the interface's thread.
+    /// Returns the session's `history`.
+    pub fn save_recipe(&self, path: &Path) -> Result<String> {
+        let (photo, save, recipe) = {
+            let mut state = self.state();
+            let document = state.document.as_mut().ok_or(Error::NoPhoto)?;
+            let save = document.session.begin_save();
+            // Saved as asked even with nothing unsaved: it is another file.
+            let recipe = save
+                .as_ref()
+                .map_or_else(|| document.session.recipe().clone(), |s| s.recipe().clone());
+            (document.photo.clone(), save, recipe)
+        };
+        let written = photo.save_recipe(&recipe, path);
+        let mut state = self.state();
+        let document = state.document.as_mut().ok_or(Error::NoPhoto)?;
+        // Another photo opened meanwhile has a session of its own.
+        if save.is_some() && Arc::ptr_eq(&document.photo, &photo) {
+            let result = written.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"));
+            document.session.finish_save(result);
+        }
+        written?;
+        Ok(history(&document.session).to_string())
     }
 }
 
 fn describe(state: &State) -> Value {
     let Some(document) = &state.document else {
-        return json!({ "photo": null, "controls": [], "curve": null });
+        return json!({ "photo": null, "controls": [], "curve": null, "history": null });
     };
     let photo = &document.photo;
+    let recipe = document.session.recipe();
     let metadata = photo.metadata();
-    let (width, height) = document
-        .image
-        .output_size(&document.recipe)
-        .unwrap_or_default();
+    let (width, height) = document.image.output_size(recipe).unwrap_or_default();
     let stats = document.image.stats();
     let controls: Vec<Value> = CONTROLS
         .iter()
         .filter_map(|name| Parameter::named(name))
-        .map(|id| json!(photo.control(&document.recipe, id)))
+        .map(|id| json!(photo.control(recipe, id)))
         .collect();
     json!({
         "photo": {
@@ -462,8 +536,19 @@ fn describe(state: &State) -> Value {
             "highestLevel": stats.highest_level,
         },
         "controls": controls,
-        "curve": curve(document.recipe.curve()),
+        "curve": curve(recipe.curve()),
+        "history": history(&document.session),
         "edit": state.last_edit,
+    })
+}
+
+/// What the interface shows of the session: whether Undo and Redo have a step,
+/// and whether the edit has changes not yet saved.
+fn history(session: &EditSession) -> Value {
+    json!({
+        "canUndo": session.can_undo(),
+        "canRedo": session.can_redo(),
+        "unsaved": session.has_unsaved_changes(),
     })
 }
 

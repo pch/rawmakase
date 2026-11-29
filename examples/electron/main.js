@@ -68,9 +68,9 @@ function wire() {
     })
     return canceled ? null : open(filePaths[0], edit)
   })
-  handle('set', (name, value, edit) => {
+  handle('set', (name, value, held, edit) => {
     edited(edit)
-    return editor.setParameter(name, value, edit)
+    return editor.setParameter(name, value, held, edit)
   })
   handle('reset', (name, edit) => {
     edited(edit)
@@ -80,9 +80,9 @@ function wire() {
     edited(edit)
     return editor.curveInsert(x, y, edit)
   })
-  handle('curve-move', (index, x, y, edit) => {
+  handle('curve-move', (index, x, y, held, edit) => {
     edited(edit)
-    return editor.curveMove(index, x, y, edit)
+    return editor.curveMove(index, x, y, held, edit)
   })
   handle('curve-remove', (index, edit) => {
     edited(edit)
@@ -91,6 +91,28 @@ function wire() {
   handle('curve-reset', (edit) => {
     edited(edit)
     return editor.curveReset(edit)
+  })
+  handle('release', () => editor.release())
+  handle('undo', (edit) => {
+    edited(edit)
+    return editor.undo(edit)
+  })
+  handle('redo', (edit) => {
+    edited(edit)
+    return editor.redo(edit)
+  })
+  handle('save-recipe', async () => {
+    let file = probeFolder && path.resolve(probeFolder, 'edit.json')
+    if (!file) {
+      const chosen = await dialog.showSaveDialog(win, {
+        title: 'Save Edit',
+        defaultPath: 'edit.json',
+        filters: [{ name: 'RAWmakase recipe', extensions: ['json'] }],
+      })
+      if (chosen.canceled) return null
+      file = chosen.filePath
+    }
+    return editor.saveRecipe(file)
   })
   handle('export', async () => {
     let file = probeFolder && path.resolve(probeFolder, 'export.jpg')

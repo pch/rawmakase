@@ -140,12 +140,16 @@ fn edits_cross_as_a_name_and_a_value_and_come_back_as_the_controls_state() {
     let (editor, frames) = editor(home.path());
     editor.open(&chart(), 1).unwrap();
     editor.set_view(300, 1);
-    let control = json(&editor.set_parameter("exposure", 0.5, 2).unwrap());
+    let control = json(&editor.set_parameter("exposure", 0.5, false, 2).unwrap());
     assert_eq!(
         (&control["value"], &control["text"]),
         (&0.5.into(), &"+0.50".into())
     );
-    let control = json(&editor.set_parameter("temperature", 4000., 3).unwrap());
+    let control = json(
+        &editor
+            .set_parameter("temperature", 4000., false, 3)
+            .unwrap(),
+    );
     assert_eq!(control["text"], "4000");
     frame_of(&frames, 3);
     let reset = json(&editor.reset_parameter("exposure", 4).unwrap());
@@ -165,7 +169,7 @@ fn edits_cross_as_a_name_and_a_value_and_come_back_as_the_controls_state() {
     );
     assert_eq!(again["curve"], added["curve"]);
     // A point stays between its neighbours however far it is dragged.
-    let moved = json(&editor.curve_move(1, 2., 0.3, 6).unwrap());
+    let moved = json(&editor.curve_move(1, 2., 0.3, false, 6).unwrap());
     let x = moved["points"][1][0].as_f64().unwrap();
     assert!(x > 0.99 && x < 1., "{x}");
     let removed = json(&editor.curve_remove(1, 7).unwrap());
@@ -173,21 +177,70 @@ fn edits_cross_as_a_name_and_a_value_and_come_back_as_the_controls_state() {
     frame_of(&frames, 7);
 
     assert!(matches!(
-        editor.set_parameter("no such control", 0., 8),
+        editor.set_parameter("no such control", 0., false, 8),
         Err(Error::UnknownControl(_))
     ));
-    match editor.set_parameter("exposure", 99., 8) {
+    match editor.set_parameter("exposure", 99., false, 8) {
         Err(Error::Library(e)) => assert_eq!(e.kind(), rawmakase_core::ErrorKind::Invalid),
         other => panic!("{other:?}"),
     }
     assert!(matches!(
-        editor.curve_move(9, 0.5, 0.5, 8),
+        editor.curve_move(9, 0.5, 0.5, false, 8),
         Err(Error::NoSuchPoint(9))
     ));
     // Reset puts a moved end back too.
-    editor.curve_move(0, 0., 0.2, 9).unwrap();
+    editor.curve_move(0, 0., 0.2, false, 9).unwrap();
     let reset = json(&editor.curve_reset(10).unwrap());
     assert_eq!(reset["points"], serde_json::json!([[0.0, 0.0], [1.0, 1.0]]));
+}
+
+/// Undo, Redo and whether there are unsaved changes come from the edit
+/// session: a drag is one step once let go, and saving the recipe leaves none.
+#[test]
+fn history_and_unsaved_changes_cross_from_the_edit_session() {
+    let home = tempfile::tempdir().unwrap();
+    let (editor, frames) = editor(home.path());
+    let state = json(&editor.open(&chart(), 1).unwrap());
+    let history = |canundo: bool, canredo: bool, unsaved: bool| serde_json::json!({ "canUndo": canundo, "canRedo": canredo, "unsaved": unsaved });
+    assert_eq!(state["history"], history(false, false, false));
+    editor.set_view(300, 1);
+    // A slider dragged and let go: one step.
+    editor.set_parameter("exposure", 0.2, true, 2).unwrap();
+    let held = json(&editor.set_parameter("exposure", 0.5, true, 3).unwrap());
+    assert_eq!(held["history"], history(true, false, true));
+    assert_eq!(json(&editor.release().unwrap()), history(true, false, true));
+    // A curve point added and dragged: another.
+    editor.curve_insert(0.5, 0.4, 4).unwrap();
+    let moved = json(&editor.curve_move(1, 0.5, 0.6, false, 5).unwrap());
+    assert_eq!(moved["history"], history(true, false, true));
+
+    let undone = json(&editor.undo(6).unwrap());
+    assert_eq!(undone["curve"]["points"].as_array().unwrap().len(), 2);
+    assert_eq!(undone["controls"][2]["text"], "+0.50");
+    frame_of(&frames, 6);
+    let undone = json(&editor.undo(7).unwrap());
+    assert_eq!(undone["controls"][2]["text"], "0.00");
+    assert_eq!(undone["history"], history(false, true, true));
+    let redone = json(&editor.redo(8).unwrap());
+    assert_eq!(redone["controls"][2]["text"], "+0.50");
+    assert_eq!(redone["history"], history(true, true, true));
+    frame_of(&frames, 8);
+
+    let saved = home.path().join("edit.json");
+    assert_eq!(
+        json(&editor.save_recipe(&saved).unwrap()),
+        history(true, true, false)
+    );
+    assert!(saved.exists());
+    // A new change drops the step undone, and needs saving again.
+    let changed = json(&editor.set_parameter("contrast", 0.1, false, 9).unwrap());
+    assert_eq!(changed["history"], history(true, false, true));
+    // A save that fails (onto a folder) leaves it unsaved.
+    assert!(editor.save_recipe(home.path()).is_err());
+    assert_eq!(
+        json(&editor.describe())["history"],
+        history(true, false, true)
+    );
 }
 
 /// A new view or photo cancels the renders of the old one; whatever of them was
@@ -200,7 +253,7 @@ fn a_change_of_view_or_photo_leaves_only_the_new_ones_frames() {
     for (edge, edit) in [(900, 1), (850, 2), (800, 3), (333, 4)] {
         editor.set_view(edge, edit);
         editor
-            .set_parameter("contrast", edge as f32 / 2000., edit)
+            .set_parameter("contrast", edge as f32 / 2000., false, edit)
             .unwrap();
     }
     assert_eq!(frame_of(&frames, 4).edge, 333);

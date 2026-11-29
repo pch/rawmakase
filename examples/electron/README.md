@@ -2,7 +2,8 @@
 
 A reference app, not a product: one window that opens a photo, edits it with
 the Basic sliders (Temp, Tint, Exposure, Contrast, Highlights, Shadows,
-Whites, Blacks) and a point tone curve, and exports it, built on
+Whites, Blacks) and a point tone curve, with Undo, Redo and a mark for
+unsaved changes, saves the edit and exports it, built on
 [`rawmakase-core`](../../crates/rawmakase-core/src/lib.rs) (its
 [guide](../../docs/embedding.md)) as an app outside RAWmakase would be. It
 is one of the library plan's reference apps
@@ -11,8 +12,9 @@ is one of the library plan's reference apps
 It is a Cargo workspace of its own, with its own `Cargo.lock`, and
 `rawmakase-core` is the only RAWmakase crate it depends on. The photo, its
 recipe and the renderer stay on the Rust side; what crosses into JavaScript
-is a control's name and value, a curve point added, moved or removed, the
-controls' state as JSON and frames as RGBA.
+is a control's name and value, a curve point added, moved or removed, Undo
+and Redo, the controls' state and the edit session's history as JSON, and
+frames as RGBA.
 
 ## Build and run
 
@@ -26,7 +28,11 @@ npm start -- --photo=../../tests/corpus/charts/synthetic-d65.dng
 ```
 
 Open a photo, drag the sliders (double-click a label to reset it), click the
-curve to add a point, drag it, double-click it to remove it, and Export. The
+curve to add a point, drag it, double-click it to remove it, and Export. Each
+drag is one step for Undo and Redo (Ctrl+Z and Ctrl+Shift+Z, ⌘ on a Mac),
+which come from the library's edit session, and the line under the photo says
+"Edited" while the edit has changes not yet saved. Save writes the edit as a
+RAWmakase recipe (`rawmakase render --recipe` reads it). The
 format is the extension you choose: JPEG, 16-bit TIFF or PNG, in sRGB. A file
 already there is replaced, as the save dialog asked.
 
@@ -40,7 +46,7 @@ would ship it, and Windows' FXC compiles without it.
 
 | File | What it is |
 | --- | --- |
-| [`src/editor.rs`](src/editor.rs) | The editor: the photo, its recipe and the render thread, which runs the library's `RenderLoop` (the newest edit replaces the one waiting, the running render finishes and shows, a draft shows first when the library says one is due, and a render is cancelled only when its photo or view is gone), all on the Rust side. An edit arrives as a control's name and a value, or a curve point added, moved or removed; the controls' state goes back as JSON and frames as RGBA. No Node in it. |
+| [`src/editor.rs`](src/editor.rs) | The editor: the photo, its edit session (the recipe, its History and its unsaved changes) and the render thread, which runs the library's `RenderLoop` (the newest edit replaces the one waiting, the running render finishes and shows, a draft shows first when the library says one is due, and a render is cancelled only when its photo or view is gone), all on the Rust side. An edit arrives as a control's name and a value, or a curve point added, moved or removed, held while the control is dragged; the controls' state and the session's history go back as JSON and frames as RGBA. No Node in it. |
 | [`src/binding.rs`](src/binding.rs) | The Node addon (napi-rs) over the editor, built with the `addon` feature. Opening and exporting return promises and run on Node's thread pool; frames come back through a thread-safe function. |
 | [`main.js`](main.js), [`preload.js`](preload.js) | Electron's main process, which loads the addon and passes edits and frames over IPC, and the small API the page gets. Context isolation and the sandbox are on; the page has no Node. |
 | [`renderer/`](renderer/app.js) | The page. Sliders are built from what the library says of each control (range, step, scale, text); nothing about a control is written in JavaScript. |
@@ -65,8 +71,8 @@ cargo run --release --bin headless -- bench --home <dir> <photo> --edge <pixels>
 ```
 
 - **The editor** ([`tests/editor.rs`](tests/editor.rs)): on the color-chart
-  DNG, as the addon drives it: controls by name, the curve, a new view or
-  photo.
+  DNG, as the addon drives it: controls by name, the curve, Undo, Redo and
+  unsaved changes, a new view or photo.
 - **The desktop's pixels** ([`tests/pixels.rs`](tests/pixels.rs)): the
   example's 16-bit TIFF and `rawmakase render --recipe` of the same photo with
   the recipe the example saved decode to equal pixels, each program with an
@@ -84,7 +90,6 @@ same here.
 
 ## What it does not do
 
-No Undo or Redo (the edit session is still in the desktop app), no crop,
-masks or presets, no 100% view, and no raw defaults other than Adobe Default.
+No crop, masks or presets, no prompt for unsaved changes on closing, no 100% view, and no raw defaults other than Adobe Default.
 Frames are pixels sent to a canvas, not textures: a page can't draw a
 texture on the addon's device.
