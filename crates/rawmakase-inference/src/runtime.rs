@@ -431,7 +431,7 @@ pub fn load_runtime_with(options: &LoadOptions) -> Result<Environment, Inference
     match &options.runtime {
         Some(path) => load_runtime(path),
         None => Err(InferenceError::RuntimeUnavailable(format!(
-            "no ONNX Runtime library found; set {RUNTIME_ENV} or place {} next to the application",
+            "no ONNX Runtime library was given or found ({} or the like)",
             runtime_file_names()[0]
         ))),
     }
@@ -466,7 +466,9 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 /// The ONNX Runtime library a program loads, from what it read of its
 /// environment: `explicit` (a library its own option names), then the file
-/// `variable` names (the value of [`RUNTIME_ENV`], unless empty), then the
+/// `variable` names (the value of [`RUNTIME_ENV`]) when there is one there, so
+/// a variable left naming a runtime since removed doesn't hide the one a
+/// package put beside the program, then the
 /// first runtime file in each of `dirs`, in order (such as a folder the app
 /// keeps a downloaded runtime in, the app's folders passed to an extension in
 /// [`HOST_RUNTIME_DIRS`], and [`dirs_beside`] the program). Reads no
@@ -479,8 +481,8 @@ pub fn find_runtime(
     if let Some(path) = explicit {
         return Some(path.to_path_buf());
     }
-    if let Some(path) = variable.filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(path));
+    if let Some(path) = variable.map(PathBuf::from).filter(|p| p.is_file()) {
+        return Some(path);
     }
     dirs.iter()
         .flat_map(|dir| runtime_file_names().iter().map(move |name| dir.join(name)))
@@ -584,8 +586,8 @@ mod tests {
         assert!(why.contains(&*loaded.to_string_lossy()), "{why}");
     }
 
-    /// The program's own library, then the variable's, then the first file
-    /// in its folders, in order: the order a bundled extension's program
+    /// The program's own library, then the variable's when it is there, then
+    /// the first file in its folders, in order: the order a bundled extension's program
     /// relies on to find the app's runtime before its own.
     #[test]
     fn the_runtime_found_is_the_first_given() {
@@ -602,17 +604,16 @@ mod tests {
         let found = |explicit: Option<&Path>, variable: Option<&str>| {
             find_runtime(explicit, variable.map(Into::into), &dirs)
         };
-        assert_eq!(
-            found(Some(&explicit), Some("/the/variable")),
-            Some(explicit)
-        );
-        assert_eq!(
-            found(None, Some("/the/variable")),
-            Some(PathBuf::from("/the/variable"))
-        );
-        // An empty variable names nothing.
+        let variable = dir.path().join("variable");
+        std::fs::write(&variable, b"").unwrap();
+        let variable = variable.to_str().unwrap();
+        assert_eq!(found(Some(&explicit), Some(variable)), Some(explicit));
+        assert_eq!(found(None, Some(variable)), Some(PathBuf::from(variable)));
+        // An empty variable names nothing, and one naming a runtime since
+        // removed doesn't hide the one in the folders.
         let first = host.join(runtime_file_names()[0]);
         assert_eq!(found(None, Some("")), Some(first.clone()));
+        assert_eq!(found(None, Some("/a/runtime/removed")), Some(first.clone()));
         assert_eq!(found(None, None), Some(first));
         assert_eq!(find_runtime(None, None, &[dir.path().join("empty")]), None);
     }

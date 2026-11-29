@@ -772,9 +772,9 @@ fn command_line_context(
     libraries: &rawmakase::libraries::Libraries,
     gpu: bool,
 ) -> Result<rawmakase::library::Context> {
-    let folder = rawmakase::app::user_cache_folder();
+    let (folder, limits) = rawmakase::app::user_caches();
     libraries.ai_denoise.set_folder(folder.as_deref());
-    rawmakase::render_command::context(folder.as_deref(), gpu)
+    rawmakase::render_command::context(folder.as_deref(), limits, gpu)
 }
 
 /// What the desktop keeps that `render` and `render-batch` use, with `ctx`.

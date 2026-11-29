@@ -77,7 +77,8 @@ mod tests {
         );
         let empty = root.path().join("nothing");
         let host = || Some(std::env::join_paths([&app, &app_lib]).unwrap());
-        let user = PathBuf::from("/the/user's/libonnxruntime");
+        let user = root.path().join("user's libonnxruntime");
+        std::fs::write(&user, b"").unwrap();
         let ours = std::slice::from_ref(&ours);
         let found = |local: &Path, user: Option<&Path>, host: Option<OsString>| {
             options_from(local, user.map(Into::into), host, ours).runtime
