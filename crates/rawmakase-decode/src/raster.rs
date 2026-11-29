@@ -375,6 +375,9 @@ struct Decoder {
     kind: Kind,
     /// A JPEG XL whose codestream turns or mirrors it.
     turned: bool,
+    /// The EXIF orientation the decoder turns the image upright by itself, without
+    /// saying it (a JPEG XL's codestream's); 1 for the others, which say it.
+    rendered: u8,
     /// For a HEIC, whether its HDR light decodes exactly
     /// ([`heic::HeicFile::hdr_decodes`]).
     heic_hdr: bool,
@@ -414,6 +417,7 @@ fn open_decoder(path: &Path) -> Result<Decoder> {
         refused,
         kind,
         turned,
+        rendered: 1,
         heic_hdr: false,
         heic_map: Ok(None),
         jxl_hdr: None,
@@ -429,6 +433,7 @@ fn open_decoder(path: &Path) -> Result<Decoder> {
             let (refused, turned, jxl_hdr) = (file.refusal(), file.turned(), file.hdr_decoding());
             Decoder {
                 jxl_hdr,
+                rendered: file.orientation(),
                 ..opened(Box::new(file), refused, turned)
             }
         }
@@ -460,6 +465,7 @@ fn prepare(path: &Path) -> Result<Prepared> {
         heic_hdr,
         heic_map,
         jxl_hdr,
+        ..
     } = open_decoder(path)?;
     // The `image` crate's decoders, whose float samples are linear light (a 32-bit
     // TIFF); JPEG XL, AVIF and HEIC have readers of their own.
@@ -650,6 +656,16 @@ pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
         Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH => (h, w),
         _ => (w, h),
     })
+}
+
+/// The EXIF orientation (1 to 8) [`decode`] turns the image at `path` upright by,
+/// from its header alone; `None` when it can't be read.
+pub fn orientation(path: &Path) -> Option<u8> {
+    let mut opened = open_decoder(path).ok()?;
+    match opened.rendered {
+        1 => opened.decoder.orientation().ok().map(Orientation::to_exif),
+        own => Some(own),
+    }
 }
 
 /// The image at `path` decoded, turned upright and converted from its embedded
@@ -1412,6 +1428,9 @@ mod tests {
             decoded.dimensions(),
             (reference.width(), reference.height())
         );
+        // The orientation it was turned upright by is the codestream's.
+        assert_eq!(super::orientation(&path), Some(6));
+        assert_eq!(super::orientation(&fixture("metadata.jxl")), Some(1));
     }
 
     #[test]

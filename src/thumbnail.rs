@@ -15,18 +15,28 @@ use std::path::Path;
 /// its format allows ([`crate::platform::preview_reads`]); the file is read
 /// whole only when it doesn't.
 pub(crate) fn within(path: &Path, edge: u32) -> Result<RgbImage> {
+    Ok(within_upright(path, edge)?.0)
+}
+
+/// [`within`], with the EXIF orientation (1 to 8) its decoding turned it upright
+/// by: a RAW's preview's own, else the RAW's; another file's, as its header
+/// gives it. `None` when that can't be known.
+pub(crate) fn within_upright(path: &Path, edge: u32) -> Result<(RgbImage, Option<u8>)> {
     if !crate::photo::source(path).is_raw() {
-        return Ok(downscale(&crate::raster::decode(path)?, edge));
+        let image = downscale(&crate::raster::decode(path)?, edge);
+        return Ok((image, crate::raster::orientation(path)));
     }
     if crate::platform::preview_reads::in_pieces()
-        && let Ok(image) = crate::raw::thumbnail_reaching_from_file(path, edge)
-            .or_else(|_| crate::raw::largest_thumbnail_within_from_file(path, edge))
+        && let Ok((image, orientation)) =
+            crate::raw::thumbnail_reaching_upright_from_file(path, edge)
+                .or_else(|_| crate::raw::largest_thumbnail_within_upright_from_file(path, edge))
     {
-        return Ok(image);
+        return Ok((image, Some(orientation)));
     }
     let mut raw = open_whole(path)?;
-    crate::raw::thumbnail_reaching(&mut raw, edge)
-        .or_else(|_| crate::raw::thumbnail_within(&mut raw, edge))
+    let (image, orientation) = crate::raw::thumbnail_reaching_upright(&mut raw, edge)
+        .or_else(|_| crate::raw::thumbnail_within_upright(&mut raw, edge))?;
+    Ok((image, Some(orientation)))
 }
 
 /// The photo file at `path` at the size it holds, upright: a RAW's largest

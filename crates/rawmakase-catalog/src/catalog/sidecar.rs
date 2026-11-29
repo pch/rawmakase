@@ -486,6 +486,17 @@ pub(super) fn apply(w: &mut Write<'_>, id: PhotoId, read: &Read, merge: Merge) -
     if let Some(flag) = read.flag {
         w.execute(sql!("UPDATE photos SET flag=? WHERE id=?"), &[&flag, &id])?;
     }
+    // Read Metadata from Files takes the regions the file has now, none when it has
+    // none: they are hints, not a field the user set.
+    match &read.faces {
+        Some(regions) => {
+            super::people::import_regions(w, id, super::people::MWG, regions, overwrite)?;
+        }
+        None if overwrite => {
+            super::people::import_regions(w, id, super::people::MWG, &[], true)?;
+        }
+        None => {}
+    }
     Ok(())
 }
 
@@ -581,11 +592,15 @@ pub(super) fn copy_lightroom_metadata(lr: &mut LightroomWrite<'_>) -> Result<usi
         let Ok(found) = descriptive::read(&xmp) else {
             continue;
         };
+        // Keywords, ratings, labels and flags come from Lightroom's own tables,
+        // which its XMP only mirrors; its face regions are not brought, as the
+        // faces Lightroom keeps are in tables of its own that no import reads.
         let descriptive_only = Read {
             keywords: None,
             rating: None,
             label: None,
             flag: None,
+            faces: None,
             ..found
         };
         apply(lr.write(), id, &descriptive_only, Merge::FillEmpty)?;

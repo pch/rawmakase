@@ -298,7 +298,7 @@ pub(super) fn tag_photo(w: &mut Write<'_>, photo: PhotoId, keyword: i64) -> Resu
 /// Gives every photo of `ids` `keyword` as the user applied it, and when one
 /// did not have it, makes it the most recently applied keyword, as Lightroom
 /// stamps its keywords' `lastApplied`.
-fn apply(w: &mut Write<'_>, ids: &[PhotoId], keyword: i64) -> Result<()> {
+pub(super) fn apply(w: &mut Write<'_>, ids: &[PhotoId], keyword: i64) -> Result<()> {
     let mut any = false;
     for id in ids {
         any |= tag_photo(w, *id, keyword)?;

@@ -322,6 +322,8 @@ impl Library {
         let mut report = reread.report;
         let written = self.session.apply_file_metadata(&ids, &read, &locations)?;
         report.unreadable.extend(written.unreadable);
+        // The files' face regions may have changed the names suggested for faces.
+        self.people_names_changed();
         self.resort_by_capture_time();
         self.filter();
         let after = self.session.catalog().metadata_snapshot(&ids)?;

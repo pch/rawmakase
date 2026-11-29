@@ -105,6 +105,7 @@ fn catalog_of_faces(
             model: FACES.key(),
             identity: crate::storage::Identity::read(&photos.join(name))?,
             size: (800, 600),
+            orientation: Some(1),
             faces: vec![FoundFace {
                 bbox,
                 score: 0.95,
@@ -615,6 +616,7 @@ fn a_scan_stops_when_another_window_turns_finding_people_off() -> Result<()> {
             model: FACES.key(),
             identity: crate::storage::Identity::read(&path)?,
             size: (800, 600),
+            orientation: Some(1),
             faces: vec![FoundFace {
                 bbox: [0.1, 0.1, 0.2, 0.2],
                 score: 0.9,
@@ -663,6 +665,27 @@ fn a_scan_stops_when_another_window_turns_finding_people_off() -> Result<()> {
             .iter()
             .all(|f| f.cluster.is_none() && f.person.is_none()),
         "grouped with the deleted faces: {faces:?}"
+    );
+    Ok(())
+}
+
+/// Read Metadata from Files may replace the names face regions suggest: what the
+/// Loupe and the People view show is read again after it.
+#[test]
+fn reading_metadata_from_files_reads_the_faces_again() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(1, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.library.as_mut().unwrap();
+    library.people_data();
+    library.read_metadata_from_files(&ids)?;
+    while library.reread.is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.poll_reread_for_tests();
+    }
+    assert!(
+        library.people.data.is_none(),
+        "the faces are not read again"
     );
     Ok(())
 }
@@ -897,6 +920,7 @@ fn a_scan_that_cannot_be_saved_waits_and_says_so_once() -> Result<()> {
         model: FACES.key(),
         identity: crate::storage::Identity::read(&photo).unwrap(),
         size: (800, 600),
+        orientation: Some(1),
         // A box no column takes.
         faces: vec![FoundFace {
             bbox: [f32::NAN, 0.1, 0.2, 0.2],

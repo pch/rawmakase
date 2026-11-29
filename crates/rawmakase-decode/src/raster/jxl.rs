@@ -37,6 +37,11 @@ impl JxlFile {
         self.header.turned
     }
 
+    /// The orientation (1 to 8) its codestream turns it upright by, as rendered.
+    pub(super) fn orientation(&self) -> u8 {
+        self.header.orientation
+    }
+
     /// How its HDR samples decode, by its codestream's own color encoding.
     pub(super) fn hdr_decoding(&self) -> Option<super::HdrDecoding> {
         self.header.decoding
@@ -105,6 +110,8 @@ pub(super) struct Header {
     pub(super) animated: bool,
     /// Its orientation is not the identity.
     pub(super) turned: bool,
+    /// Its codestream's orientation (EXIF's values, 1 to 8), which jxl-oxide renders.
+    pub(super) orientation: u8,
     /// Its size, upright.
     pub(super) width: u32,
     pub(super) height: u32,
@@ -135,6 +142,7 @@ impl Header {
                         decoding: decoding(&metadata.colour_encoding),
                         animated: metadata.animation.is_some(),
                         turned: metadata.orientation != 1,
+                        orientation: u8::try_from(metadata.orientation).unwrap_or(1),
                         width: image.width(),
                         height: image.height(),
                     });

@@ -2144,6 +2144,7 @@ fn remove_person_info_leaves_peoples_keywords_out() -> anyhow::Result<()> {
             prefix_hash: "0".into(),
         },
         size: (800, 600),
+        orientation: Some(1),
         faces: vec![crate::catalog::FoundFace {
             bbox: [0.1, 0.1, 0.2, 0.2],
             score: 1.,
