@@ -102,7 +102,7 @@ fn on_screen([u, v]: [f32; 2], rect: Rect) -> Pos2 {
 }
 
 /// Where `pos` lies on the photo drawn at `rect`, as fractions across and down.
-fn on_photo(pos: Pos2, rect: Rect) -> [f32; 2] {
+pub(in crate::app) fn on_photo(pos: Pos2, rect: Rect) -> [f32; 2] {
     let d = pos - rect.min;
     [d.x / rect.width(), d.y / rect.height()]
 }

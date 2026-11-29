@@ -27,9 +27,9 @@ pub(in crate::app) struct Readout {
     pub(in crate::app) hovering: bool,
     /// The values under the pointer, once the pixels are there.
     pub(in crate::app) values: Option<Values>,
-    /// The SDR rendition's pixel under the pointer (encoded sRGB, 0–1), which the
-    /// vectorscope marks.
-    pub(in crate::app) shown: Option<[f32; 3]>,
+    /// Where the pointer is on the photo as shown, as fractions across and down
+    /// it, which the vectorscope marks ([`Self::marked`]).
+    pub(in crate::app) at: Option<[f32; 2]>,
 }
 /// What the readout read.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,6 +55,15 @@ pub(in crate::app) enum Shade {
     Beyond,
 }
 impl Readout {
+    /// The color the vectorscope marks for the pointer, read from `frame` (the
+    /// frame its trace is of) exactly as a sample point placed there would read
+    /// it ([`crate::app::develop::sample_points::color_at`]): the mean of the
+    /// pixels around it, so grain doesn't make the mark jitter, and the mark
+    /// lands where a click would put the point. The readout's numbers stay
+    /// those of the one pixel under the pointer, as Lightroom's.
+    pub(in crate::app) fn marked(&self, frame: &crate::rendered::Rendered) -> Option<[f32; 3]> {
+        crate::app::develop::sample_points::color_at(frame, self.at?)
+    }
     /// The line shown under the histogram, as Lightroom's.
     #[cfg(test)]
     pub(in crate::app) fn text(&self) -> Option<String> {
@@ -216,14 +225,16 @@ impl Editor {
     ) {
         let hover = hover.filter(|p| rect.contains(*p));
         self.view.readout.hovering = hover.is_some();
-        let shown = hover.and_then(|pos| self.shown_pixel(pos, rect, region));
+        let at = hover.map(|pos| crate::app::develop::sample_points::on_photo(pos, rect));
         let values = hover.and_then(|pos| {
-            self.master_pixel(pos, rect)
-                .or_else(|| shown.map(melissa_percent).map(Values::Sdr))
+            self.master_pixel(pos, rect).or_else(|| {
+                let shown = self.shown_pixel(pos, rect, region)?;
+                Some(Values::Sdr(melissa_percent(shown)))
+            })
         });
-        if values != self.view.readout.values || shown != self.view.readout.shown {
+        if values != self.view.readout.values || at != self.view.readout.at {
             self.view.readout.values = values;
-            self.view.readout.shown = shown;
+            self.view.readout.at = at;
             // The histogram is drawn before the photo: show the new values now.
             self.context.request_repaint();
         }
@@ -260,7 +271,7 @@ mod tests {
                 headroom,
                 peak: 16.,
             }),
-            shown: None,
+            at: None,
         };
         let r = readout([0.18, 2.5, 15.99], 4.);
         assert_eq!(r.text().as_deref(), Some("R 46.1%   G +1.3   B +4.0"));
@@ -345,6 +356,40 @@ mod tests {
         e.update_readout(Some(Pos2::new(250., 50.)), rect, None);
         assert_eq!(e.view.readout, Readout::default());
         assert!(!e.wants_samples());
+    }
+
+    #[test]
+    fn the_scope_marks_the_mean_around_the_pointer_as_a_sample_point_reads_it() {
+        let ctx = eframe::egui::Context::default();
+        let mut e = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(200., 100.));
+        // The scope's frame: one bright pixel in the middle of a dark 3 × 3.
+        let mut pixels = vec![[0.; 3]; 9];
+        pixels[4] = [0.9, 0., 0.];
+        let frame = crate::rendered::Rendered {
+            width: 3,
+            height: 3,
+            pixels,
+        };
+        // Over the middle pixel: its mean with the eight around it, not the
+        // pixel alone, so grain doesn't make the mark jitter.
+        let pos = Pos2::new(100., 50.);
+        e.update_readout(Some(pos), rect, None);
+        let marked = e.view.readout.marked(&frame).unwrap();
+        assert!((marked[0] - 0.1).abs() < 1e-6, "{marked:?}");
+        let at = [0.5, 0.5];
+        assert_eq!(
+            Some(marked),
+            crate::app::develop::sample_points::color_at(&frame, at)
+        );
+        // Off the photo, nothing is marked.
+        e.update_readout(None, rect, None);
+        assert_eq!(e.view.readout.marked(&frame), None);
     }
 
     #[test]

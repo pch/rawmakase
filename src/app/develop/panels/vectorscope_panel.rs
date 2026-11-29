@@ -751,9 +751,11 @@ impl Editor {
         let angle = SKIN_TONE_DEGREES.to_radians();
         let end = centre + Vec2::new(angle.cos(), -angle.sin()) * rim;
         painter.line_segment([centre, end], Stroke::new(1., SKIN_LINE));
-        // Where the pixel under the pointer lands: a ring a dark edge keeps
-        // readable on any trace.
-        if let Some(rgb) = self.view.readout.shown {
+        // Where the pixels under the pointer land, read from the trace's own
+        // frame as a sample point there would read them: a ring a dark edge
+        // keeps readable on any trace.
+        let pointer_rgb = edit.and_then(|(m, _)| self.view.readout.marked(m.pixels()));
+        if let Some(rgb) = pointer_rgb {
             let at = point(chroma(rgb));
             painter.circle_stroke(at, 3., Stroke::new(2., Color32::from_black_alpha(90)));
             painter.circle_stroke(
@@ -1832,8 +1834,7 @@ mod tests {
                     }
                     if name == "vectorscope-pointer" {
                         // The pointer on the skin, a fifth of the way across.
-                        let (x, y) = (out.width / 5, out.height / 2);
-                        e.view.readout.shown = Some(out.pixels[(y * out.width + x) as usize]);
+                        e.view.readout.at = Some([0.2, 0.5]);
                     }
                     // The worker's first scope, before the shot draws.
                     let start = std::time::Instant::now();
