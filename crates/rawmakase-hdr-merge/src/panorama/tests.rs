@@ -107,3 +107,18 @@ fn refuses_unrelated_or_featureless_inputs_and_honours_cancellation() {
         Err(AlignError::Cancelled(_))
     ));
 }
+
+#[test]
+fn incompatible_rotations_with_equal_support_are_refused() {
+    let matches: Vec<_> = [(12f32, -0.25), (28., 0.25)]
+        .into_iter()
+        .flat_map(|(turn, y)| {
+            let r = rotation(turn.to_radians(), 0., 0.);
+            (0..8).map(move |i| {
+                let ray = unit([-0.30 + 0.08 * i as f32, y, 1.]);
+                (r.apply(ray), ray)
+            })
+        })
+        .collect();
+    assert!(align::fit(&matches, 400., Cancel::NEVER).unwrap().is_none());
+}

@@ -168,6 +168,7 @@ pub(super) fn fit(
         })
     };
     let candidates = &matches[..matches.len().min(64)];
+    let mut supported = Vec::new();
     let (mut best, mut count, mut cost) = (Rotation::IDENTITY, 0, f32::INFINITY);
     for (i, &(a, b)) in candidates.iter().enumerate() {
         cancel.check(CANCELLED)?;
@@ -181,6 +182,9 @@ pub(super) fn fit(
                 .transpose()
                 .compose(Rotation([b, bd, cross(b, bd)]));
             let (n, e) = score(r);
+            if n >= MIN_INLIERS {
+                supported.push((r, n));
+            }
             if (n > count) || (n == count && e < cost) {
                 (best, count, cost) = (r, n, e);
             }
@@ -218,6 +222,35 @@ pub(super) fn fit(
             break;
         }
         (best, count, cost) = (refined, n, e);
+    }
+    // Repeating scenery can support an incompatible rotation with different
+    // matches. A perturbation supported by the same features is not a rival.
+    let outliers: Vec<_> = matches
+        .iter()
+        .copied()
+        .filter(|&m| error(best, m) >= threshold)
+        .collect();
+    let different = (8. / focal).powi(2);
+    for (r, n) in supported {
+        cancel.check(CANCELLED)?;
+        if n * 5 >= count * 4
+            && best
+                .0
+                .iter()
+                .flatten()
+                .zip(r.0.iter().flatten())
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f32>()
+                > different
+            && outliers
+                .iter()
+                .copied()
+                .filter(|&m| error(r, m) < threshold)
+                .count()
+                >= (count * 3).div_ceil(4).max(MIN_INLIERS)
+        {
+            return Ok(None);
+        }
     }
     Ok(Some(best))
 }
