@@ -365,6 +365,11 @@ impl Editor {
                 );
                 ui.add_space(space::M);
                 for frame in &dialog.frames {
+                    if panorama {
+                        ui.add(egui::Label::new(egui::RichText::new(&frame.name).size(text::LABEL)).truncate())
+                            .on_hover_text(&frame.name);
+                        continue;
+                    }
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(&frame.name).size(text::LABEL));
                         ui.label(

@@ -682,12 +682,8 @@ fn shots_of_panorama() -> Result<()> {
     let d = tempfile::tempdir()?;
     let photos = d.path().join("photos");
     std::fs::create_dir_all(&photos)?;
-    for name in [
-        "IMG_1.NEF",
-        "IMG_2.NEF",
-        "IMG_3_with_a_long_name_from_a_trip_in_the_mountains.NEF",
-        "notes.jpg",
-    ] {
+    let long = format!("IMG_3_{}.NEF", "W".repeat(220));
+    for name in ["IMG_1.NEF", "IMG_2.NEF", long.as_str(), "notes.jpg"] {
         std::fs::write(photos.join(name), format!("fixture {name}"))?;
     }
     let path = d.path().join("test.rawmakase");
@@ -742,20 +738,12 @@ fn real_panorama_is_published_and_imported() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let photos = dir.path().join("photos");
     std::fs::create_dir(&photos)?;
-    let mut expected = Vec::new();
     for entry in std::fs::read_dir(source)? {
         let entry = entry?;
         if crate::storage::is_raw(&entry.path()) {
             std::fs::copy(entry.path(), photos.join(entry.file_name()))?;
-            expected.push(entry.file_name());
         }
     }
-    expected.sort();
-    assert!(expected.len() >= 2);
-    let file = Path::new(&expected[0])
-        .file_stem()
-        .unwrap()
-        .to_string_lossy();
     let catalog = dir.path().join("panorama-test.rawmakase");
     crate::catalog::Catalog::create(&catalog)?.add_folder(&photos)?;
     let ctx = egui::Context::default();
@@ -771,6 +759,11 @@ fn real_panorama_is_published_and_imported() -> Result<()> {
     e.open_merge_panorama(ids);
     let dialog = e.merge_hdr.dialog.take().unwrap();
     assert_eq!(dialog.problem, None);
+    let first = Path::new(&dialog.frames[0].name)
+        .file_stem()
+        .unwrap()
+        .to_string_lossy();
+    let path = photos.join(format!("{first}-Pano.dng"));
     let started = Instant::now();
     e.start_merge_hdr(dialog);
     while e.merge_hdr.running.is_some() && started.elapsed() < Duration::from_secs(120) {
@@ -778,9 +771,9 @@ fn real_panorama_is_published_and_imported() -> Result<()> {
         e.events(&ctx);
         e.add_merged();
     }
-    let path = photos.join(format!("{file}-Pano.dng"));
     assert!(path.is_file(), "{}", e.messages.line());
-    let photo = listed(&e, path.file_name().unwrap().to_str().unwrap()).expect(e.messages.line());
+    let photo = listed(&e, path.file_name().unwrap().to_str().unwrap())
+        .unwrap_or_else(|| panic!("{}", e.messages.line()));
     let library = e.library.as_ref().unwrap();
     assert_eq!(library.selected(), Some(photo));
     let edit = library.session.catalog().load_edit(photo, &path)?.unwrap();
@@ -800,7 +793,8 @@ fn real_panorama_is_published_and_imported() -> Result<()> {
 #[test]
 fn the_panorama_window_applies_projection_and_crop_controls() -> Result<()> {
     use crate::app::testing::{centre, press_and_release};
-    let (_dir, mut e, ids) = editor_with_catalog(&NAMES)?;
+    let long = format!("IMG_3_{}.NEF", "W".repeat(220));
+    let (_dir, mut e, ids) = editor_with_catalog(&["IMG_1.NEF", "IMG_2.NEF", &long])?;
     let ctx = e.context.clone();
     ctx.enable_accesskit();
     ctx.all_styles_mut(|s| s.animation_time = 0.);
@@ -842,6 +836,10 @@ fn the_panorama_window_applies_projection_and_crop_controls() -> Result<()> {
     let label = node(&shown, "Projection", Some(Role::Label));
     let menu = node(&shown, "Cylindrical", Some(Role::ComboBox));
     assert!((centre(&label).y - centre(&menu).y).abs() < 1.);
+    for action in ["Cancel", "Merge"] {
+        let bounds = node(&shown, action, Some(Role::Button)).bounds().unwrap();
+        assert!(bounds.x0 >= 0. && bounds.x1 <= 800., "{action}: {bounds:?}");
+    }
     for (label, role) in [
         ("Cylindrical", Some(Role::ComboBox)),
         ("Spherical", None),
