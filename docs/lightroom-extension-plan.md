@@ -40,7 +40,7 @@ Status: step 1 built; steps 2 to 4 planned.
   use too.
 - The profile, look, LUT, lens-profile and preset importers, with their rules:
   folder traversal, relative grouping, the skipped `Defaults`, `GPU` and
-  `cr_defaults` folders, the `cr_settings` rule (`bulk_import.rs`), and the
+  `cr_defaults` folders, the `cr_settings` rule (`rawmakase-interop`'s `import.rs`), and the
   difference between chosen and discovered files.
 - The `sources` table: the path a catalog was imported from, its size, and an
   empty `original_catalog` (the schema's `NOT NULL` columns stay).

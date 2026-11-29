@@ -9,7 +9,6 @@ use crate::app::develop::panels::basic_keys;
 use crate::app::develop::profile_download::Offer;
 use crate::app::develop::state::{Tool, ViewState};
 use crate::app::develop::step_name::StepName;
-use crate::app::presets::bulk_import::ImportKind;
 use crate::app::presets::profile_manager::MenuChoices;
 use crate::app::ui::design::{Tone, size, space};
 use crate::app::ui::theme;
@@ -19,6 +18,7 @@ use crate::app::ui::widgets::{
 use crate::app::worker::AutoKind;
 use crate::camera_data::Metadata;
 use crate::camera_profiles::{CameraProfile, Groups};
+use crate::import::ImportKind;
 use crate::model::params::ParameterId;
 use crate::model::recipe::{Recipe, Treatment};
 use crate::model::white_balance::NamedWhiteBalance;

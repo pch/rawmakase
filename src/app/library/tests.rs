@@ -74,7 +74,7 @@ fn a_stale_adobe_profile_shortcut_keeps_no_thumbnail() -> Result<()> {
 }
 
 fn profile_import_keeps_only_the_unchanged_current_thumbnail(import: ProfileImport) -> Result<()> {
-    use crate::app::presets::bulk_import::{ImportKind, Summary};
+    use crate::import::{ImportKind, Summary};
     for (new_defaults, missing_metadata, wrong_path, dirty) in [
         (false, false, false, false),
         (true, false, false, false),

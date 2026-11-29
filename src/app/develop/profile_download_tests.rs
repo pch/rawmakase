@@ -806,7 +806,7 @@ fn reopening_the_offer_rechecks_a_resolved_file_conflict() {
 
 #[test]
 fn manual_imports_during_a_download_wait_or_proceed_and_are_never_dropped_silently() {
-    use crate::app::presets::bulk_import::ImportKind;
+    use crate::import::ImportKind;
     let dir = tempfile::tempdir().unwrap();
     let (reviewed, bytes) = reviewed();
     let mut e = editor();
@@ -849,7 +849,7 @@ fn manual_imports_during_a_download_wait_or_proceed_and_are_never_dropped_silent
 
 #[test]
 fn a_download_asked_for_during_an_import_says_why_it_did_not_start() {
-    use crate::app::presets::bulk_import::ImportKind;
+    use crate::import::ImportKind;
     let dir = tempfile::tempdir().unwrap();
     let mut e = editor();
     open(&mut e, x_t20(), dir.path());

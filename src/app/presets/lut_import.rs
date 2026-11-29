@@ -1,12 +1,12 @@
 //! The Import LUTs window: the color space the LUTs expect, chosen for the
 //! batch before the files, as Camera Raw's Create Profile asks for it. It opens at
 //! sRGB every time, so a space chosen for one pack never applies to the next.
-use crate::app::presets::bulk_import::ImportKind;
 use crate::app::shell::dialogs::FileDialog;
 use crate::app::ui::design::{self, Tone, button, inset, space, text};
 use crate::app::ui::widgets::{self, modal_frame, primary_button};
 use crate::app::{Editor, ui::theme};
 use crate::camera_profiles::LutSpace;
+use crate::import::ImportKind;
 use eframe::egui::{self, Color32};
 
 impl Editor {

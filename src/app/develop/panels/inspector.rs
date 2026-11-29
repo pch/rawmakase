@@ -894,7 +894,12 @@ impl Editor {
                 "Not imported: Manage Profiles is changing the profile library. Import again when it finishes.",
             );
         } else if import_adobe && let Some(m) = self.document.metadata.clone() {
-            let result = crate::camera_profiles::import_readable(adobe);
+            let result = match self.libraries.profiles.destination() {
+                Some(library) => crate::camera_profiles::import_readable(adobe, library),
+                None => Err(anyhow::anyhow!(
+                    "There is no profile library to import into"
+                )),
+            };
             if let Some(key) = adobe_key {
                 // Imported or unreadable, none of them is worth offering again.
                 ui.ctx().data_mut(|d| {

@@ -1269,7 +1269,6 @@ pub use crate::app::preferences::raw_defaults::{user_raw_default_choices, user_r
 pub fn user_cache_folder() -> Option<std::path::PathBuf> {
     crate::app::preferences::session::load_session().decoded_cache_folder
 }
-pub use crate::app::presets::bulk_import::import_profiles;
 #[cfg(test)]
 mod accessibility_audit_tests;
 pub(crate) mod catalog;

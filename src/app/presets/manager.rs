@@ -4,7 +4,7 @@
 //! renamed as a group, or dragged onto another group, as in Lightroom; any preset
 //! or group exported (a group as a .zip); and Import.
 use crate::app::Editor;
-use crate::app::presets::bulk_import::ImportKind;
+use crate::import::ImportKind;
 use crate::app::presets::{PresetGroup, preset_groups};
 use crate::app::shell::dialogs::FileDialog;
 use crate::app::ui::design::{self, Tone, button, inset, radius, space, text};

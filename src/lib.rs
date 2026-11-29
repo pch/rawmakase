@@ -52,7 +52,8 @@ pub(crate) use rawmakase_editing as edit_session;
 // File formats and presets over the model, and which edit a photo develops with
 // (crates/rawmakase-interop).
 pub use rawmakase_interop::{
-    edits, exif, export_settings, jpeg, keyword_sets, lr_develop, presets, raw_defaults, xmp,
+    edits, exif, export_settings, import, jpeg, keyword_sets, lr_develop, presets, raw_defaults,
+    xmp,
 };
 // The values a photo's edit is made of, built on their own (crates/rawmakase-model).
 pub(crate) use rawmakase_model::time;

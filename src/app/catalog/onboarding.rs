@@ -3,7 +3,6 @@
 //! Library's start while it has no photos.
 use crate::app::Editor;
 use crate::app::Module;
-use crate::app::presets::bulk_import::{ImportKind, LIGHTROOM_PRESETS, Summary, find_files};
 use crate::app::shell::dialogs::{CatalogDialog, FileDialog, FolderAction};
 use crate::app::task::Task;
 use crate::app::ui::design::{self, Tone, radius, space, text};
@@ -11,6 +10,7 @@ use crate::app::ui::theme;
 use crate::app::ui::widgets::pretty_path;
 use crate::app::worker::Event;
 use crate::catalog::CatalogLocation;
+use crate::import::{ImportKind, LIGHTROOM_PRESETS, Summary, find_files};
 use eframe::egui::{self, Color32, Sense, Stroke, Vec2};
 use rawmakase_cancel::Cancel;
 use std::collections::BTreeSet;
