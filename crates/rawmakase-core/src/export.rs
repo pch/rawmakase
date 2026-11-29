@@ -285,14 +285,11 @@ impl Photo {
         let ctx = self.context();
         let mut notices = Vec::new();
         let mut recipe = recipe.0.clone();
-        // What the edit has yet to measure of the photo (a preset's Upright or
-        // Straighten Auto, applied without this photo's corrections) is
-        // measured on the full decode, as the desktop's batch export does.
-        if let Some(issue) =
-            rawmakase_engine::develop::upright::complete(&mut recipe, image.camera())
-            && recipe.upright.mode == rawmakase_model::model::transform::UprightMode::Guided
-        {
-            notices.push(Notice::GuidedUpright(issue.message()));
+        // What the edit has yet to measure, as the desktop's batch export
+        // measures it: a recipe measured when its preset was applied has
+        // nothing left.
+        if let Some(issue) = crate::edit::measure(&mut recipe, image.camera()) {
+            notices.push(Notice::GuidedUpright(issue));
         }
         let job = job::Photo {
             image: image.camera().clone(),

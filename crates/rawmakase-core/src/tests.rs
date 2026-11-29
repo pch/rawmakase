@@ -256,6 +256,63 @@ fn a_recipe_reads_back_from_its_saved_form() {
         let e = Recipe::from_json(refused).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Invalid, "{refused:?}: {e:#}");
     }
+    // Saved whole at a path, over what was there, and read back; a file
+    // that isn't there is missing, one that isn't a recipe invalid.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("edit.json");
+    std::fs::write(&file, "an earlier save").unwrap();
+    recipe.save_to(&file).unwrap();
+    assert_eq!(Recipe::load_from(&file).unwrap(), recipe);
+    let missing = Recipe::load_from(dir.path().join("none.json")).unwrap_err();
+    assert_eq!(missing.kind(), ErrorKind::Missing(Missing::File));
+    std::fs::write(&file, "{}").unwrap();
+    assert_eq!(
+        Recipe::load_from(&file).unwrap_err().kind(),
+        ErrorKind::Invalid
+    );
+    // A save that can't be put in place leaves nothing beside it.
+    assert!(recipe.save_to(dir.path()).is_err());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+/// A preset's Upright mode is measured for the photo when it is applied with
+/// the full decode, so a render shows what an export writes; with a
+/// half-size draft, which gives other corrections, or no image, it is left
+/// for the export.
+#[test]
+fn a_presets_upright_is_measured_on_a_full_decode() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
+    let file = dir.path().join("upright.xmp");
+    std::fs::write(
+        &file,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:PresetType="Normal" crs:Version="15.0" crs:PerspectiveUpright="1"><crs:Name><rdf:Alt><rdf:li xml:lang="x-default">Upright</rdf:li></rdf:Alt></crs:Name></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+    )
+    .unwrap();
+    let preset = ctx.load_preset(&file).unwrap();
+    let applied = |image: Option<&Image>| {
+        photo
+            .apply_preset(&recipe, &preset, image)
+            .unwrap()
+            .recipe
+            .0
+            .upright
+    };
+    assert!(applied(None).needs_analysis());
+    let half = photo.decode(Decode::Half, Cancel::NEVER).unwrap();
+    assert!(half.camera().photo_scale() < 1.);
+    assert!(applied(Some(&half)).needs_analysis());
+    let full = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
+    let measured = applied(Some(&full));
+    assert_ne!(
+        measured.mode,
+        rawmakase_model::model::transform::UprightMode::Off
+    );
+    assert!(!measured.needs_analysis());
+    let settings = photo.apply_settings(&recipe, &preset, Some(&full)).unwrap();
+    assert!(!settings.0.upright.needs_analysis());
 }
 
 /// A profile is chosen from the photo's own, as the Profile menu chooses it:

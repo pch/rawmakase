@@ -217,9 +217,12 @@ impl Photo {
     /// fits this photo, the rest reported. Its Auto settings (Auto Tone, Auto
     /// White Balance, an automatic B&W mix) are measured on `image`, this
     /// photo's decode; without it they leave the settings as they are. A
-    /// preset's Upright mode, or its Straighten Auto, is kept without this
-    /// photo's corrections, which a render leaves out and
-    /// [`Photo::export`](crate::Photo::export) measures on its full decode.
+    /// preset's Upright mode, or its Straighten Auto, is measured for this
+    /// photo on `image` when it is a full decode, as Develop measures it once
+    /// the full image is there, so a render shows what an export writes.
+    /// Measured on nothing or on a half-size draft, which gives other
+    /// corrections, it is left without them: a render leaves it out and
+    /// [`Photo::export`](crate::Photo::export) measures it on its full decode.
     ///
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
     /// not this photo's decode.
@@ -242,8 +245,10 @@ impl Photo {
             self.context().lensfun(),
         )
         .map_err(Error::of)?;
+        let mut done = turned_on(&recipe.0, applied.recipe);
+        measured_on(&mut done, image);
         Ok(Applied {
-            recipe: Recipe(turned_on(&recipe.0, applied.recipe)),
+            recipe: Recipe(done),
             skipped: applied.skipped,
             substitute: applied.substitute,
         })
@@ -258,7 +263,9 @@ impl Photo {
     /// says. Its Auto settings are measured on `image`, this photo's decode,
     /// which only a preset that [measures the photo](Preset::measures_photo)
     /// needs; without it they leave the settings as they are, as
-    /// [`Photo::apply_preset`]'s do.
+    /// [`Photo::apply_preset`]'s do. An Upright mode recorded without its
+    /// corrections is measured on a full decode, as `apply_preset` measures
+    /// one.
     ///
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
     /// not this photo's decode; settings that can't be applied whole (a
@@ -284,7 +291,10 @@ impl Photo {
                     .map(|m| m as &dyn rawmakase_interop::xmp::PhotoMeasures),
                 self.context().lensfun(),
             )
-            .map(Recipe)
+            .map(|mut done| {
+                measured_on(&mut done, image);
+                Recipe(done)
+            })
             .map_err(Error::of)
     }
 
@@ -331,6 +341,28 @@ impl Photo {
         develop::auto_white_balance(image.camera(), &recipe.0, cancel)
             .map(|r| Recipe(turned_on(&recipe.0, r)))
             .map_err(Error::of)
+    }
+}
+
+/// Measures what `recipe` has yet to measure of the photo on `image`, its
+/// full decode: a Straighten Auto copied from another photo, and Upright's
+/// corrections, as the desktop measures them once a photo's full image is
+/// there and its batch export measures them. Returns why a Guided Upright's
+/// guides could not be solved, in Develop's words, if they couldn't.
+pub(crate) fn measure(
+    recipe: &mut rawmakase_model::model::recipe::Recipe,
+    image: &rawmakase_model::camera_data::CameraImage,
+) -> Option<&'static str> {
+    let issue = rawmakase_engine::develop::upright::complete(recipe, image)?;
+    (recipe.upright.mode == rawmakase_model::model::transform::UprightMode::Guided)
+        .then(|| issue.message())
+}
+
+/// [`measure`] on `image` when it is a full decode; a half-size draft gives
+/// other corrections than the full image, so it measures nothing.
+fn measured_on(recipe: &mut rawmakase_model::model::recipe::Recipe, image: Option<&Image>) {
+    if let Some(image) = image.filter(|i| i.camera().photo_scale() >= 1.) {
+        measure(recipe, image.camera());
     }
 }
 
