@@ -51,7 +51,7 @@ fn settings(folder: &std::path::Path) -> ExportSettings {
 /// Exports `scope` as the dialog's Export button does, short of saving the
 /// settings as the last export's.
 fn export(e: &mut Editor, scope: Scope, settings: ExportSettings) -> anyhow::Result<()> {
-    let batch = e.batch_photos(&scope, false)?;
+    let batch = e.batch_photos(&scope, false, true)?;
     e.plan_export(
         Pending {
             batch,
@@ -183,7 +183,7 @@ fn an_open_photo_whose_edit_isnt_final_holds_back_only_its_own_export() -> anyho
     e.core.library.as_mut().unwrap().select(Some(ids[0]));
     let scope = e.export_scope().expect("the open photo");
     assert!(scope.photos[0].open);
-    let batch = e.batch_photos(&scope, true)?;
+    let batch = e.batch_photos(&scope, true, true)?;
     assert!(matches!(&batch[0].edit, Edit::Shown { unsaved: true, .. }));
     // Its file gone offline since it was opened: said before the dialog, as it is
     // decoded again from the file.
@@ -526,7 +526,7 @@ fn names_come_from_the_catalog_as_it_was_when_export_was_chosen() -> anyhow::Res
         )
         .0;
     assert_eq!(example, "Harbour Night.tif");
-    let batch = e.batch_photos(&scope, false)?;
+    let batch = e.batch_photos(&scope, false, true)?;
     let plan = batch::plan(&batch, &s, &Default::default(), None).unwrap();
     assert_eq!(
         plan.entries[0].target.file_name().unwrap(),
@@ -1261,6 +1261,44 @@ fn escape_closes_the_presets_question_then_the_editor() -> anyhow::Result<()> {
     assert!(e.exports.name_editor.is_none());
     assert!(e.exports.dialog);
     Ok(())
+}
+
+/// The Metadata section is as tall whichever Include is chosen, so the sections below
+/// it don't move as the choice changes.
+#[test]
+fn the_export_sections_keep_their_height_whatever_metadata_is_included() {
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    let mut height = |include| {
+        e.exports.draft.include = include;
+        let mut height = 0.;
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            egui::Area::new(egui::Id::new("sections"))
+                .fixed_pos(egui::Pos2::ZERO)
+                .show(ui.ctx(), |ui| {
+                    ui.set_width(668.);
+                    let fields = Default::default();
+                    let at = NameContext {
+                        index: 0,
+                        total: 1,
+                        fields: &fields,
+                    };
+                    e.export_sections(ui, std::path::Path::new(""), &at, None);
+                    height = ui.min_rect().height();
+                });
+        });
+        output.textures_delta.clear();
+        height
+    };
+    let custom = height(crate::export_settings::Include::Custom);
+    for include in crate::export_settings::Include::ALL {
+        assert_eq!(height(include), custom, "{include:?}");
+    }
 }
 
 /// Export and the windows it opens, for `RAWMAKASE_UI_SHOTS`
@@ -2348,5 +2386,154 @@ fn no_export_writes_the_note() -> anyhow::Result<()> {
         assert!(!has("7731"), "{format:?}");
         assert!(has("Harbour caption"), "{format:?} writes metadata");
     }
+    Ok(())
+}
+
+/// Remove Person Info leaves people's keywords out of what an export writes, and
+/// keeps the others; off, they go too.
+#[test]
+fn remove_person_info_leaves_peoples_keywords_out() -> anyhow::Result<()> {
+    let (_dir, mut e, ids, _ctx) = editor()?;
+    let library = e.core.library.as_mut().unwrap();
+    let catalog = library.session.catalog_mut_for_tests();
+    catalog.add_keywords(&[ids[0]], &[vec!["Trip".into()]])?;
+    catalog.set_finds_people(true)?;
+    let saved = catalog.save_face_scans(&[crate::catalog::FaceScan {
+        photo: ids[0],
+        model: "m".into(),
+        identity: crate::storage::Identity {
+            size: 1,
+            modified_ns: 1,
+            prefix_hash: "0".into(),
+        },
+        size: (800, 600),
+        faces: vec![crate::catalog::FoundFace {
+            bbox: [0.1, 0.1, 0.2, 0.2],
+            score: 1.,
+            pixels: 100.,
+            landmarks: [[0.; 2]; 5],
+            embedding: vec![1., 0.],
+        }],
+    }])?;
+    catalog.name_faces(&saved.added, "Ann")?;
+    library.select(Some(ids[0]));
+    let scope = e.export_scope().expect("the photo");
+    let names = |batch: &[BatchPhoto]| -> Vec<String> {
+        batch[0]
+            .values
+            .keywords
+            .iter()
+            .map(|k| k.path.join("|"))
+            .collect()
+    };
+    assert_eq!(names(&e.batch_photos(&scope, false, true)?), ["Trip"]);
+    let mut kept = names(&e.batch_photos(&scope, false, false)?);
+    kept.sort();
+    assert_eq!(kept, ["People|Ann", "Trip"]);
+    // Nor in the file's name: a Keywords token leaves Ann out too.
+    let mut named = settings(&_dir.path().join("out"));
+    named.choose_tokens("{{com.adobe.keywords}}");
+    let mut at = |remove_person: bool| {
+        named.remove_person = remove_person;
+        named
+            .file_name_for(
+                &scope.photos[0].source,
+                &crate::export_settings::NameContext {
+                    index: 0,
+                    total: 1,
+                    fields: &scope.photos[0].fields,
+                },
+            )
+            .0
+    };
+    assert_eq!(at(true), "Trip.tif");
+    assert_eq!(at(false), "Ann, Trip.tif");
+    // A person whose keyword has a comma of its own ("Smith, Ann", as a file's
+    // keywords may have it) is left out whole, and a keyword "Smith" is kept.
+    {
+        let catalog = e
+            .core
+            .library
+            .as_mut()
+            .unwrap()
+            .session
+            .catalog_mut_for_tests();
+        catalog.db_for_tests().execute(
+            "UPDATE keywords SET name = 'Smith, Ann' WHERE name = 'Ann'",
+            [],
+        )?;
+        catalog.add_keywords(&[ids[0]], &[vec!["Smith".into()]])?;
+    }
+    let commas = e.export_scope().expect("the photo");
+    named.remove_person = true;
+    let name = named
+        .file_name_for(
+            &commas.photos[0].source,
+            &crate::export_settings::NameContext {
+                index: 0,
+                total: 1,
+                fields: &commas.photos[0].fields,
+            },
+        )
+        .0;
+    assert_eq!(name, "Smith, Trip.tif");
+    // Her keyword stays on the photo once all face data is deleted, and stays out.
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .session
+        .catalog_mut_for_tests()
+        .delete_face_data()?;
+    assert_eq!(
+        names(&e.batch_photos(&scope, false, true)?),
+        ["Smith", "Trip"]
+    );
+    Ok(())
+}
+
+/// Remove Person Info leaves a person's name out of the file written, also where it is a
+/// parent of another of the photo's keywords (People > Zelda Quokka > Birthday): that
+/// keyword is written alone, without the names down to the person's.
+#[test]
+fn remove_person_info_leaves_a_person_out_of_keywords_under_them() -> anyhow::Result<()> {
+    let (dir, mut e, ids, ctx) = editor()?;
+    let library = e.core.library.as_mut().unwrap();
+    let catalog = library.session.catalog_mut_for_tests();
+    catalog.set_finds_people(true)?;
+    let saved = catalog.save_face_scans(&[crate::catalog::FaceScan {
+        photo: ids[2],
+        model: "test".into(),
+        identity: crate::storage::Identity {
+            size: 1,
+            modified_ns: 1,
+            prefix_hash: "0".into(),
+        },
+        size: (8, 8),
+        faces: vec![crate::catalog::FoundFace {
+            bbox: [0.1, 0.1, 0.5, 0.5],
+            score: 1.,
+            pixels: 100.,
+            landmarks: [[0.; 2]; 5],
+            embedding: vec![1., 0.],
+        }],
+    }])?;
+    catalog.name_faces(&saved.added, "Zelda Quokka")?;
+    catalog.add_keywords(
+        &[ids[2]],
+        &[
+            vec!["People".into(), "Zelda Quokka".into(), "Birthday".into()],
+            vec!["Trip".into()],
+        ],
+    )?;
+    library.select(Some(ids[2]));
+    let scope = e.export_scope().expect("the photo");
+    let out = dir.path().join("out");
+    export(&mut e, scope, settings(&out))?;
+    wait(&mut e, &ctx);
+    let written = String::from_utf8_lossy(&std::fs::read(out.join("c.tif"))?).into_owned();
+    assert!(written.contains("Birthday"), "no keywords written");
+    assert!(written.contains("Trip"));
+    assert!(!written.contains("Quokka"), "the person's name is written");
     Ok(())
 }
