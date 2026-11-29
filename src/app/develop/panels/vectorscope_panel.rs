@@ -1,5 +1,5 @@
 //! The vectorscope's card under the histogram: the whole photo's chroma as a
-//! trace in the hues it plots, or in Reference View with Show Reference Trace
+//! trace in the hues it plots, or in Reference View with Show Both Photos
 //! in azure, with the reference photo's in orange beside it
 //! ([`VectorscopeView::reference_trace`]), on a quiet graticule. The
 //! graticule has a plain rim, a short tick of each primary's and secondary's
@@ -58,6 +58,11 @@ pub(in crate::app) fn sample_mark_id(reference: bool) -> egui::Id {
 /// or the edit's, by its id, so a test can find it.
 pub(in crate::app) fn brightness_mark_id(reference: bool) -> egui::Id {
     egui::Id::new(("vectorscope-brightness-mark", reference))
+}
+/// The pointer's brightness dot under the histogram, by its id, so a test can
+/// find it.
+fn pointer_dot_id() -> egui::Id {
+    egui::Id::new("vectorscope-pointer-dot")
 }
 pub(in crate::app) fn mask_label_id() -> egui::Id {
     egui::Id::new("vectorscope-mask")
@@ -231,7 +236,7 @@ const HUE_FULL: f32 = 0.12;
 /// light still shows how many pixels lie there.
 const HUE_SATURATION: f32 = 0.85;
 
-/// The edit's trace beside the reference's, with Show Reference Trace: a light
+/// The edit's trace beside the reference's, with Show Both Photos: a light
 /// azure, near white, and opposite the reference's orange, so the two blend to
 /// white. About as bright as [`REFERENCE_INK`] (a Rec. 709 luminance of 0.77
 /// to its 0.72), so neither photo outshines the other.
@@ -316,7 +321,7 @@ fn busiest(cells: &[f32]) -> f32 {
 /// The edit's trace light `live` as drawn: in its hues ([`hue_image`]), or,
 /// with the `reference`'s light to show beside it, in azure blended with the
 /// reference's orange ([`color_image`]). The hues stay until a reference
-/// shows, so Show Reference Trace changes nothing without one.
+/// shows, so Show Both Photos changes nothing without one.
 fn drawn_image(live: &[f32], reference: Option<&[f32]>, zoomed: bool) -> egui::ColorImage {
     match reference {
         Some(reference) => color_image(live, reference, zoomed),
@@ -601,27 +606,27 @@ impl Comparison {
             toward: hue.map_or("", |(from, d)| hue_toward(from + d / 2., d > 0.)),
         }
     }
-    /// The differences in words, so they need no sign, for the hover's
-    /// Brightness, Hue and Saturation columns: "6.0 % darker", "24° more
-    /// yellow", "Same", and "—" for hue beside a neutral, which has none.
-    fn words(&self) -> [String; 3] {
-        let percent = |d: f32, more: &str, less: &str| {
+    /// The differences for the hover's Brightness, Hue and Saturation
+    /// columns, whose headings name what each is of: signed percentage points
+    /// ("+0.4 %", "−6.0 %"), the hue as degrees toward the primary or
+    /// secondary it lies toward ("24° toward yellow", as the skin tone line's
+    /// row puts it), "Same", and "—" for hue beside a neutral, which has none.
+    fn columns(&self) -> [String; 3] {
+        let percent = |d: f32| {
             if (d * 10.).round() == 0. {
                 "Same".to_owned()
             } else {
-                format!("{:.1} % {}", d.abs(), if d > 0. { more } else { less })
+                // A true minus, as wide as the plus, rather than a hyphen.
+                let sign = if d > 0. { '+' } else { '\u{2212}' };
+                format!("{sign}{:.1} %", d.abs())
             }
         };
         let hue = match self.hue {
             None => "—".to_owned(),
             Some(d) if d.round() == 0. => "Same".to_owned(),
-            Some(d) => format!("{:.0}° more {}", d.abs(), self.toward),
+            Some(d) => format!("{:.0}° toward {}", d.abs(), self.toward),
         };
-        [
-            percent(self.brightness, "brighter", "darker"),
-            hue,
-            percent(self.saturation, "more", "less"),
-        ]
+        [percent(self.brightness), hue, percent(self.saturation)]
     }
 }
 /// The primary or secondary first met going round the scope from hue `from`
@@ -700,7 +705,7 @@ fn sample_reading_ui(
         format!("{:.1} %", reading.saturation),
     ];
     let compared = other.map(|(name, rgb)| {
-        let words = Comparison::of(reading, Reading::of(rgb)).words();
+        let words = Comparison::of(reading, Reading::of(rgb)).columns();
         (format!("Compared with {name}"), words)
     });
     // Each column as wide as its widest line, so a difference sits under the
@@ -840,13 +845,11 @@ const TICK: f32 = 4.;
 /// Drawn as quietly as the scope's rim, a helper rather than a second scope: a
 /// short tick hanging under the well at each point's brightness, white for the
 /// edit's and orange for the reference's as their crosses on the scope, and a
-/// faint dot for the color under the pointer. Nothing is drawn until a point
-/// is placed. Hovering a tick gives the values.
+/// faint dot for the color under the pointer. The ticks show only while the
+/// points do and one is placed; the dot shows whenever the pointer is over the
+/// photo, as it is as quiet as the rim. Hovering a tick gives the values.
 pub(in crate::app) fn brightness_ticks(ui: &egui::Ui, axis: Rect, marks: Marks) {
     let Marks { points, pointer } = marks;
-    if points.iter().all(Option::is_none) {
-        return;
-    }
     let palette = theme::palette(ui.ctx());
     let painter = ui.painter();
     let x = |rgb: [f32; 3]| axis.left() + axis.width() * Reading::of(rgb).brightness / 100.;
@@ -855,7 +858,13 @@ pub(in crate::app) fn brightness_ticks(ui: &egui::Ui, axis: Rect, marks: Marks) 
     let bottom = top + TICK;
     if let Some(rgb) = pointer {
         let dot = palette.tone(Tone::BRIGHT).gamma_multiply(0.5);
-        painter.circle_filled(Pos2::new(x(rgb), (top + bottom) / 2.), 1.5, dot);
+        let at = Pos2::new(x(rgb), (top + bottom) / 2.);
+        painter.circle_filled(at, 1.5, dot);
+        ui.interact(
+            Rect::from_center_size(at, Vec2::splat(3.)),
+            pointer_dot_id(),
+            Sense::hover(),
+        );
     }
     // The reference's first, so the edit's, which moves, draws over it.
     for (reference, rgb) in [(true, points[1]), (false, points[0])] {
@@ -910,11 +919,12 @@ fn brightness_tip_ui(ui: &mut egui::Ui, [edit, reference]: [Option<[f32; 3]>; 2]
             }
         });
     if let (Some(edit), Some(reference)) = (edit, reference) {
-        let [words, ..] = Comparison::of(Reading::of(edit), Reading::of(reference)).words();
-        let text = if words == "Same" {
+        let d = Comparison::of(Reading::of(edit), Reading::of(reference)).brightness;
+        let text = if (d * 10.).round() == 0. {
             "Matched: hue and saturation compare fairly".to_owned()
         } else {
-            format!("Sample is {words}")
+            let way = if d > 0. { "brighter" } else { "darker" };
+            format!("Sample is {:.1} % {way}", d.abs())
         };
         ui.add_space(space::XXS);
         ui.label(small(text, Tone::MUTED));
@@ -1141,9 +1151,9 @@ impl Editor {
         // says so, rather than leaving its reason to a hover.
         let reference_view = self.reference_view();
         let label = if reference_view {
-            "Show Reference Trace"
+            "Show Both Photos"
         } else {
-            "Show Reference Trace (in Reference View)"
+            "Show Both Photos (in Reference View)"
         };
         let view = &mut self.view.vectorscope;
         if menu_item(ui, label, "", reference_view, view.reference_trace) {
@@ -1791,6 +1801,55 @@ mod tests {
         let _ = e.vectorscope.stop();
     }
 
+    /// The dot for the color under the pointer shows under the histogram
+    /// whenever the pointer is over the photo, sample points or not, at that
+    /// color's brightness; it goes when the pointer leaves the photo.
+    #[test]
+    fn the_histogram_dots_the_pointers_brightness_without_sample_points() {
+        let ctx = egui::Context::default();
+        let (mut e, _) =
+            crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+        e.module = crate::app::Module::Develop;
+        e.view.vectorscope.shown = true;
+        assert!(!e.view.sample_points.on());
+        let recipe = e.document.edit.recipe().clone();
+        e.show_rendered(
+            &crate::rendered::Rendered {
+                width: 40,
+                height: 30,
+                pixels: vec![[0.25; 3]; 1200],
+            },
+            recipe,
+        );
+        let dot = |e: &mut Editor| {
+            card_frame(&ctx, e, vec![]);
+            card_frame(&ctx, e, vec![]);
+            ctx.read_response(pointer_dot_id()).map(|r| r.rect)
+        };
+        assert_eq!(dot(&mut e), None, "nothing with the pointer off the photo");
+        e.view.readout.at = Some([0.5, 0.5]);
+        let start = std::time::Instant::now();
+        let at = loop {
+            if let Some(at) = dot(&mut e) {
+                break at;
+            }
+            assert!(start.elapsed().as_secs() < 20, "no pointer dot");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        // A gray of a quarter sits a quarter of the way along the histogram.
+        let card = ctx.read_response(resize_grip_id()).unwrap().rect;
+        let inset = crate::app::ui::design::inset::ADJUSTMENT_CONTENT;
+        let along = (at.center().x - card.left() - inset) / (card.width() - 2. * inset);
+        assert!((along - 0.25).abs() < 0.01, "{along}");
+        assert!(
+            ctx.read_response(brightness_mark_id(false)).is_none(),
+            "no tick"
+        );
+        e.view.readout.at = None;
+        assert_eq!(dot(&mut e), None, "gone when the pointer leaves");
+        let _ = e.vectorscope.stop();
+    }
+
     /// Sample points `on` or not, with the edit's at `edit` and the
     /// reference's at `reference`, as clicks would place them.
     fn placed(
@@ -1836,9 +1895,10 @@ mod tests {
         assert!(Reading::of([0.4, 0.2, 0.2]).saturation < Reading::of([0.8, 0.4, 0.4]).saturation);
     }
 
-    /// Against the other point, a reading says how much brighter, which way
-    /// round the hue it lies and how much more saturated, in words that need no
-    /// sign; beside a neutral, which has no hue, the hue's is a dash.
+    /// Against the other point, a reading says how much brighter and more
+    /// saturated, signed under the column it is of, and toward which primary
+    /// or secondary its hue lies; beside a neutral, which has no hue, the
+    /// hue's is a dash.
     #[test]
     fn a_sample_point_is_compared_with_the_other() {
         let skin = [0.78, 0.58, 0.48];
@@ -1847,32 +1907,42 @@ mod tests {
             compared.brightness < 0. && compared.saturation < 0.,
             "{compared:?}"
         );
-        let [brightness, _, saturation] = compared.words();
-        assert!(brightness.ends_with("% darker"), "{brightness}");
-        assert!(saturation.ends_with("% less"), "{saturation}");
-        // Yellower skin lies toward yellow, redder toward red.
-        let hue = |rgb| Comparison::of(Reading::of(rgb), Reading::of(skin)).words()[1].clone();
+        let [brightness, _, saturation] = compared.columns();
         assert!(
-            hue([0.8, 0.68, 0.42]).ends_with("° more yellow"),
+            brightness.starts_with('\u{2212}') && brightness.ends_with(" %"),
+            "{brightness}"
+        );
+        assert!(
+            saturation.starts_with('\u{2212}') && saturation.ends_with(" %"),
+            "{saturation}"
+        );
+        let [brightness, _, saturation] =
+            Comparison::of(Reading::of(skin), Reading::of([0.7, 0.5, 0.42])).columns();
+        assert!(brightness.starts_with('+'), "{brightness}");
+        assert!(saturation.starts_with('+'), "{saturation}");
+        // Yellower skin lies toward yellow, redder toward red.
+        let hue = |rgb| Comparison::of(Reading::of(rgb), Reading::of(skin)).columns()[1].clone();
+        assert!(
+            hue([0.8, 0.68, 0.42]).ends_with("° toward yellow"),
             "{}",
             hue([0.8, 0.68, 0.42])
         );
         assert!(
-            hue([0.8, 0.45, 0.45]).ends_with("° more red"),
+            hue([0.8, 0.45, 0.45]).ends_with("° toward red"),
             "{}",
             hue([0.8, 0.45, 0.45])
         );
-        // Past red, nearer magenta than red, it reads as more magenta.
+        // Past red, nearer magenta than red, it lies toward magenta.
         assert!(
-            hue([0.8, 0.3, 0.7]).ends_with("° more magenta"),
+            hue([0.8, 0.3, 0.7]).ends_with("° toward magenta"),
             "{}",
             hue([0.8, 0.3, 0.7])
         );
         // The same color is the same in each.
-        let same = Comparison::of(Reading::of(skin), Reading::of(skin)).words();
+        let same = Comparison::of(Reading::of(skin), Reading::of(skin)).columns();
         assert!(same.iter().all(|v| v == "Same"), "{same:?}");
         // Beside a neutral there is no hue to compare.
-        let words = Comparison::of(Reading::of(skin), Reading::of([0.5; 3])).words();
+        let words = Comparison::of(Reading::of(skin), Reading::of([0.5; 3])).columns();
         assert_eq!(words[1], "—");
     }
 
@@ -2205,7 +2275,7 @@ mod tests {
 
     /// The histogram and the vectorscope under it as Develop's right panel draws
     /// them, for `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]): a typical photo,
-    /// zoomed, without the skin wedge, in the narrowest panel, dragged to its
+    /// zoomed, with the skin wedge, in the narrowest panel, dragged to its
     /// smallest and to the panel's width, with no photo yet, and in Reference
     /// View with and without the reference's trace.
     #[test]
@@ -2241,7 +2311,15 @@ mod tests {
                 },
                 true,
             ),
-            ("vectorscope-skin-tip", 330., shown, true),
+            (
+                "vectorscope-skin-tip",
+                330.,
+                VectorscopeView {
+                    skin_wedge: true,
+                    ..shown
+                },
+                true,
+            ),
             ("vectorscope-clipping", 330., shown, true),
             ("vectorscope-reference-hues", 330., shown, true),
             ("vectorscope-reference", 330., traced, true),
@@ -2273,10 +2351,10 @@ mod tests {
                 true,
             ),
             (
-                "vectorscope-no-skin-wedge",
+                "vectorscope-skin-wedge",
                 300.,
                 VectorscopeView {
-                    skin_wedge: false,
+                    skin_wedge: true,
                     ..shown
                 },
                 true,

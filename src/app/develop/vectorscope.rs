@@ -66,13 +66,13 @@ const MAX_SAVED_SIDE: u16 = 1000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) struct VectorscopeView {
     pub(in crate::app) shown: bool,
-    /// The wedge of skin tones around the skin tone line; the line itself
-    /// always shows.
+    /// The wedge of skin tones around the skin tone line, off by default; the
+    /// line itself always shows.
     pub(in crate::app) skin_wedge: bool,
     /// Twice the scale: Cb and Cr from -0.25 to 0.25 fill the scope, for the
     /// low saturations most photos have.
     pub(in crate::app) zoomed: bool,
-    /// Show Reference Trace: in Reference View, the reference's trace in orange
+    /// Show Both Photos: in Reference View, the reference's trace in orange
     /// beside the edit's, which turns azure to tell them apart. Elsewhere, or
     /// off, the trace is in the hues it plots.
     pub(in crate::app) reference_trace: bool,
@@ -86,7 +86,7 @@ impl Default for VectorscopeView {
     fn default() -> Self {
         Self {
             shown: false,
-            skin_wedge: true,
+            skin_wedge: false,
             zoomed: false,
             side: DEFAULT_SIDE,
             reference_trace: false,
@@ -100,7 +100,7 @@ impl VectorscopeView {
     ) -> Self {
         Self {
             shown: s.shown,
-            skin_wedge: !s.no_skin_wedge,
+            skin_wedge: s.skin_wedge,
             zoomed: s.zoomed,
             side: s
                 .side
@@ -113,7 +113,7 @@ impl VectorscopeView {
     pub(in crate::app) fn to_session(self) -> crate::app::preferences::session::VectorscopeLayout {
         crate::app::preferences::session::VectorscopeLayout {
             shown: self.shown,
-            no_skin_wedge: !self.skin_wedge,
+            skin_wedge: self.skin_wedge,
             zoomed: self.zoomed,
             reference_outline: false,
             reference_color: self.reference_trace,
@@ -670,7 +670,7 @@ impl crate::app::Editor {
         .then_some(selected)
     }
     /// The reference photo's scope due while Reference View shows, drawn
-    /// beside the edit's with Show Reference Trace so a look can be matched
+    /// beside the edit's with Show Both Photos so a look can be matched
     /// by making them overlap, and read by its sample point: its key and decoded photo, or `None` without Reference View or
     /// before the reference is developed. It renders without AI Denoise, as the
     /// Reference side shows it.
@@ -725,12 +725,12 @@ mod tests {
         })
     }
 
-    /// Show Reference Trace is kept in the session. A session saved without
-    /// it, or from before the reference could be left out, when color was the
+    /// Show Both Photos (the reference's trace) is kept in the session. A
+    /// session saved without it, or from before the reference could be left out, when color was the
     /// unwritten default, doesn't show it; one that chose the reference in
     /// color or as the outline since removed does.
     #[test]
-    fn show_reference_trace_is_kept_in_the_session() {
+    fn the_scopes_choices_are_kept_in_the_session() {
         use crate::app::preferences::session::VectorscopeLayout;
         let chosen = VectorscopeView {
             reference_trace: true,
@@ -762,6 +762,16 @@ mod tests {
         let saved = serde_json::to_string(&whole.to_session()).unwrap();
         let read: VectorscopeLayout = serde_json::from_str(&saved).unwrap();
         assert_eq!(VectorscopeView::from_session(&read), whole);
+        // The skin wedge is off unless turned on, and kept once it is.
+        assert!(!view.skin_wedge, "off in a session that never chose it");
+        assert!(!VectorscopeView::default().skin_wedge);
+        let wedge = VectorscopeView {
+            skin_wedge: true,
+            ..Default::default()
+        };
+        let saved = serde_json::to_string(&wedge.to_session()).unwrap();
+        let read: VectorscopeLayout = serde_json::from_str(&saved).unwrap();
+        assert_eq!(VectorscopeView::from_session(&read), wedge);
     }
 
     /// The worker renders the edit shown: a photo turned to black and white has
