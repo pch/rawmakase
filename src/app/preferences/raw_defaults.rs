@@ -718,7 +718,7 @@ mod tests {
         let loader = crate::app::worker::Loader::new(
             tx,
             egui::Context::default(),
-            crate::decode_cache::DecodeCache::default(),
+            crate::decode_cache::DecodeCache::none(),
             crate::libraries::Libraries {
                 profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
                 ..Default::default()

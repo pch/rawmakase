@@ -257,7 +257,7 @@ fn a_cancel_seen_after_the_render_still_stores_nothing() {
             ..Default::default()
         },
         demosaic: Demosaic::default(),
-        decode_cache: Default::default(),
+        decode_cache: crate::decode_cache::DecodeCache::none(),
         identity: "a".into(),
         kind: PreviewKind::Standard,
         edge: 2048,
@@ -1031,7 +1031,7 @@ fn a_photo_too_large_for_a_jpeg_fails_with_why() {
             ..Default::default()
         },
         demosaic: Demosaic::default(),
-        decode_cache: Default::default(),
+        decode_cache: crate::decode_cache::DecodeCache::none(),
         identity: "a".into(),
         kind: PreviewKind::OneToOne,
         edge: 0,
@@ -1276,7 +1276,7 @@ fn a_jpeg_preview_renders_from_the_file() -> anyhow::Result<()> {
             ..Default::default()
         },
         demosaic: Demosaic::default(),
-        decode_cache: Default::default(),
+        decode_cache: crate::decode_cache::DecodeCache::none(),
         identity: "a".into(),
         kind: PreviewKind::Standard,
         edge: 2048,

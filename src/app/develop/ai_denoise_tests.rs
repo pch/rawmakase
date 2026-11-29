@@ -327,7 +327,7 @@ fn command_line_renders_use_the_cache_folder_preferences_chose() {
     let default = crate::app::preferences::session::Session::default();
     assert_eq!(
         user_cache(&libraries, &default).dir(),
-        AiCache::default().dir()
+        crate::environment::cache_dir().join("ai-denoise")
     );
 }
 

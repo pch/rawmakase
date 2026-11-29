@@ -12,9 +12,6 @@ crates/rawmakase-catalog/src/catalog/locations.rs command 1
 crates/rawmakase-catalog/src/catalog/locations.rs env 1
 crates/rawmakase-catalog/src/catalog/locations.rs folder 1
 crates/rawmakase-catalog/src/catalog/preview_cache.rs folder 1
-crates/rawmakase-decode/src/ai/cache.rs folder 2
-crates/rawmakase-decode/src/decode_cache.rs env 5
-crates/rawmakase-decode/src/decode_cache.rs folder 2
 crates/rawmakase-engine/src/develop/local_tone_rule.rs env 2
 crates/rawmakase-engine/src/develop/pipeline/tone.rs env 1
 crates/rawmakase-interop/src/export_settings.rs folder 1

@@ -15,7 +15,7 @@
 /// once the session is read), keyed by this executable's build. Made once,
 /// at startup: its clones share what it read.
 pub fn libraries() -> crate::libraries::Libraries {
-    let cache = crate::decode_cache::cache_dir();
+    let cache = cache_dir();
     crate::libraries::Libraries::new(
         &crate::storage::asset_dirs(),
         Some((
@@ -287,11 +287,47 @@ pub fn gpu_options() -> &'static crate::develop::gpu::Options {
     })
 }
 
-/// What the caches' entries made by this build are keyed by: the executable's
-/// size and time, as the decode cache has always keyed them, so entries made
-/// before survive. When the executable can't be read, its version.
-fn build_id() -> String {
-    match crate::decode_cache::build_identity() {
+/// The per-user cache folder: ~/Library/Caches/RAWmakase on macOS,
+/// %LOCALAPPDATA%\RAWmakase\Cache on Windows and $XDG_CACHE_HOME/rawmakase
+/// (by default ~/.cache/rawmakase) elsewhere. RAWMAKASE_CACHE_DIR overrides
+/// all of them. A folder chosen in Preferences overrides it for decoded
+/// images and AI Denoise's results.
+pub fn cache_dir() -> std::path::PathBuf {
+    use std::path::PathBuf;
+    if let Some(dir) = std::env::var_os("RAWMAKASE_CACHE_DIR") {
+        return PathBuf::from(dir);
+    }
+    if cfg!(windows)
+        && let Some(local) = std::env::var_os("LOCALAPPDATA")
+    {
+        return PathBuf::from(local).join("RAWmakase").join("Cache");
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    if cfg!(target_os = "macos") {
+        return home.join("Library/Caches/RAWmakase");
+    }
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(|p| PathBuf::from(p).join("rawmakase"))
+        .unwrap_or_else(|| home.join(".cache/rawmakase"))
+}
+
+/// What the caches' entries made by this build are keyed by: the running
+/// executable's size and modification time, as the decode cache has always
+/// keyed them, so entries made before survive and another build never reads
+/// them. When the executable can't be read, its version.
+pub fn build_id() -> String {
+    let identity = std::env::current_exe()
+        .and_then(std::fs::metadata)
+        .map(|m| {
+            let modified = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            format!("{}-{modified}", m.len())
+        })
+        .unwrap_or_default();
+    match identity {
         id if id.is_empty() => format!("rawmakase {}", env!("CARGO_PKG_VERSION")),
         id => id,
     }
@@ -442,19 +478,16 @@ mod tests {
     #[test]
     fn the_libraries_have_the_platform_s_cache_and_this_build() {
         let libraries = super::libraries();
-        let cache = crate::decode_cache::cache_dir();
+        let cache = super::cache_dir();
         assert_eq!(libraries.cache_dir.as_deref(), Some(cache.as_path()));
-        assert_eq!(
-            libraries.decoded.dir(),
-            crate::decode_cache::DecodeCache::default().dir()
-        );
-        assert_eq!(
-            libraries.ai_denoise.dir(),
-            crate::ai_cache::AiCache::default().dir()
-        );
-        // The desktop keys its caches as it always has, by this executable, so
-        // the entries it made before the library existed are still read.
-        let build = crate::decode_cache::build_identity();
+        // In the folders the desktop has always kept them in.
+        assert_eq!(libraries.decoded.dir(), cache.join("decoded"));
+        assert_eq!(libraries.ai_denoise.dir(), cache.join("ai-denoise"));
+        // The desktop keys its caches as it always has, by this executable's
+        // size and time, so the entries it made before are still read.
+        let build = super::build_id();
+        let exe = std::fs::metadata(std::env::current_exe().unwrap()).unwrap();
+        assert!(build.starts_with(&format!("{}-", exe.len())), "{build}");
         assert_eq!(libraries.decoded.build(), build);
         assert_eq!(libraries.ai_denoise.build(), build);
         // Lens profiles are found in both data folders, as before.
