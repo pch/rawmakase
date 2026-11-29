@@ -34,6 +34,28 @@ pub(crate) enum FrameOutcome {
     Edited,
 }
 
+/// The edit a photo opens with, as [`EditSession::open`] takes it.
+pub(crate) enum Opening {
+    /// No edit is stored: the photo starts from `recipe`, which needs no saving.
+    Start { recipe: Recipe },
+    /// The edit stored for the photo, with the History stored beside it.
+    Stored {
+        recipe: Recipe,
+        history: StoredHistory,
+    },
+    /// An edit is stored but can't be read, for `reason`: `recipe` is shown in
+    /// its place, and saving it would replace the stored edit for good.
+    Unreadable { recipe: Recipe, reason: String },
+}
+
+/// The History stored with an edit.
+pub(crate) enum StoredHistory {
+    None,
+    Saved(crate::model::saved_history::SavedHistory),
+    /// One that can't be read, for this reason: a later release's, or damaged.
+    Unreadable(String),
+}
+
 /// The edit of the photo open in Develop: its settings, the History of how they
 /// came to be, and whether they still need saving.
 #[derive(Default)]
@@ -142,9 +164,55 @@ impl EditSession {
     pub(crate) fn take_recorded(&mut self) -> Vec<history::Recorded> {
         self.history.take_recorded()
     }
-    /// The History read back from `saved`, for the current settings.
-    pub(crate) fn restore_history(&mut self, saved: crate::model::saved_history::SavedHistory) {
-        self.history = History::restored(saved, &self.recipe);
+    /// Starts over with the edit a photo opens with, its History and nothing to
+    /// save. When saving it would lose what is stored, it is protected instead,
+    /// and the reason returned: the edit or its History can't be read, or a
+    /// mask's raster or an AI Remove spot's patch is missing or the wrong size.
+    pub(crate) fn open(&mut self, opening: Opening) -> Option<String> {
+        let stored = matches!(opening, Opening::Stored { .. });
+        let (recipe, history, protect) = match opening {
+            Opening::Start { recipe } => (recipe, None, None),
+            Opening::Stored { recipe, history } => match history {
+                StoredHistory::None => (recipe, None, None),
+                StoredHistory::Saved(saved) => (recipe, Some(saved), None),
+                StoredHistory::Unreadable(why) => {
+                    (recipe, None, Some(format!("{why}; edit protected")))
+                }
+            },
+            Opening::Unreadable { recipe, reason } => (recipe, None, Some(reason)),
+        };
+        self.set_whole(|s| s.recipe = recipe);
+        self.history = match history {
+            Some(saved) => History::restored(saved, &self.recipe),
+            None => History::default(),
+        };
+        self.save = SaveState::Clean;
+        // Read from the catalog now, not decoded: that waits for the first
+        // render, off this thread. A missing or damaged one leaves the edit and
+        // its History as they are, but protected.
+        let missing = stored.then(|| self.rasters_missing()).flatten();
+        let protect = missing.or(protect);
+        if let Some(why) = &protect {
+            self.save.protect(why.clone());
+        }
+        protect
+    }
+    /// Why a mask's raster or an AI Remove spot's patch the settings name can't
+    /// be had as they describe it, if one can't.
+    fn rasters_missing(&self) -> Option<String> {
+        use crate::storage::mask_assets;
+        let r = &self.recipe;
+        mask_assets::ensure_shaped(crate::model::masks::bitmap_refs(&r.masks))
+            .and_then(|()| {
+                mask_assets::ensure_patches(
+                    r.retouch
+                        .iter()
+                        .filter_map(|op| op.patch.as_ref())
+                        .map(|p| (p.id.as_str(), p.width, p.height)),
+                )
+            })
+            .err()
+            .map(|e| e.to_string())
     }
     /// Returns the settings to `target`, the state History has at `at`, as the step
     /// `step` (Undo of a catalog command, say).
@@ -260,6 +328,142 @@ pub(crate) fn sequence() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn edited() -> Recipe {
+        Recipe {
+            exposure: 1.,
+            ..Recipe::default()
+        }
+    }
+
+    #[test]
+    fn a_stored_edit_opens_with_its_history_and_nothing_to_save() {
+        let mut session = EditSession::default();
+        session.change(None, |r| r.contrast = 10.);
+        let saved = crate::model::saved_history::SavedHistory {
+            origin: Recipe::default(),
+            steps: vec![crate::model::saved_history::SavedStep {
+                name: "Exposure".into(),
+                value: "+1.00".into(),
+                recipe: edited(),
+            }],
+            applied: 1,
+        };
+        let protected = session.open(Opening::Stored {
+            recipe: edited(),
+            history: StoredHistory::Saved(saved),
+        });
+        assert_eq!(protected, None);
+        assert_eq!(*session.recipe(), edited());
+        let (steps, applied) = session.history().steps();
+        assert_eq!(
+            (steps.len(), steps[0].name.as_str(), applied),
+            (1, "Exposure", 1)
+        );
+        assert!(!session.save_state().needs_save());
+        assert!(!session.save_state().is_protected());
+    }
+
+    #[test]
+    fn opening_protects_what_saving_would_lose() {
+        let bitmap = |r: &mut Recipe| {
+            r.masks.push(crate::model::masks::MaskGroup {
+                components: vec![crate::model::masks::MaskComponent::new(
+                    crate::model::masks::MaskShape::Bitmap(crate::model::masks::BitmapMask {
+                        id: "never-stored".into(),
+                        width: 4,
+                        height: 4,
+                        sampling: crate::model::masks::BITMAP_SAMPLING,
+                        source: None,
+                    }),
+                )],
+                ..Default::default()
+            })
+        };
+        let patch = |r: &mut Recipe| {
+            r.retouch.push(crate::model::retouch::RetouchOp {
+                mode: crate::model::retouch::RetouchMode::Heal,
+                shape: crate::model::retouch::RetouchShape::Spot {
+                    center: [0.5, 0.5],
+                    radius: 0.01,
+                },
+                feather: 0.5,
+                opacity: 1.,
+                offset: [0.02, 0.],
+                patch: Some(crate::model::retouch::RetouchPatch {
+                    id: "never-stored".into(),
+                    width: 4,
+                    height: 4,
+                    rect: [0., 0., 0.1, 0.1],
+                    generator: "test/remove".into(),
+                    model: "test".into(),
+                    ai_denoise: false,
+                    summary: None,
+                }),
+            });
+        };
+        let with = |f: &dyn Fn(&mut Recipe)| {
+            let mut r = edited();
+            f(&mut r);
+            r
+        };
+        let cases = [
+            (
+                Opening::Unreadable {
+                    recipe: edited(),
+                    reason: "damaged".into(),
+                },
+                "damaged".to_string(),
+            ),
+            (
+                Opening::Stored {
+                    recipe: edited(),
+                    history: StoredHistory::Unreadable("a later release's".into()),
+                },
+                "a later release's; edit protected".to_string(),
+            ),
+            (
+                Opening::Stored {
+                    recipe: with(&bitmap),
+                    history: StoredHistory::None,
+                },
+                String::new(),
+            ),
+            (
+                Opening::Stored {
+                    recipe: with(&patch),
+                    history: StoredHistory::None,
+                },
+                String::new(),
+            ),
+        ];
+        for (opening, reason) in cases {
+            let mut session = EditSession::default();
+            let protected = session.open(opening).expect("protected");
+            if !reason.is_empty() {
+                assert_eq!(protected, reason);
+            }
+            // What was stored is shown, and never saved over.
+            assert_eq!(session.recipe().exposure, 1.);
+            assert!(session.save_state().is_protected());
+            session.change(None, |r| r.exposure = 2.);
+            assert!(!session.save_state().needs_save());
+        }
+    }
+
+    #[test]
+    fn opening_a_photo_with_no_edit_starts_its_history_over() {
+        let mut session = EditSession::default();
+        session.change(None, |r| r.exposure = 2.);
+        assert_eq!(
+            session.open(Opening::Start {
+                recipe: Recipe::default()
+            }),
+            None
+        );
+        assert_eq!(session.history().steps().0.len(), 0);
+        assert!(!session.save_state().needs_save());
+    }
 
     #[test]
     fn setting_the_settings_as_a_whole_counts_only_other_masks() {

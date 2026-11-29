@@ -664,12 +664,10 @@ impl Editor {
         self.document.file = file;
         self.document.from = from;
         self.document.metadata = Some(m);
-        self.document.edit.replace(r);
-        self.document.export = ex;
-        self.document.edit.save_state_mut().saved();
         self.messages.settle(Topic::Save);
         self.messages.note(status);
-        if let (Some(l), Some(photo)) = (&self.library, self.document.catalog_photo) {
+        self.document.export = ex;
+        let opening = if let (Some(l), Some(photo)) = (&self.library, self.document.catalog_photo) {
             self.document.lightroom_history = l
                 .session
                 .catalog()
@@ -693,63 +691,14 @@ impl Editor {
             match start {
                 Ok(crate::edits::Start::Saved(saved)) => {
                     self.document.origin = crate::app::develop::state::EditOrigin::Saved;
-                    self.document.edit.replace(saved.recipe);
                     self.document.export = saved.export;
-                    // A stored History that cannot be read (a newer release's, or one
-                    // holding HDR states this release refuses) leaves the edit as it
-                    // is, but protected: saving would replace that History for good.
-                    let catalog = l.session.catalog();
-                    let unreadable = match catalog.load_history(photo) {
-                        Ok(Some(history)) => {
-                            self.document.edit.restore_history(history);
-                            None
-                        }
-                        Ok(None) => catalog
-                            .has_history(photo)
-                            .unwrap_or(true)
-                            .then(|| "Its History is from a newer RAWmakase".to_string()),
-                        Err(e) => Some(format!("{e:#}")),
-                    };
-                    self.document.edit.save_state_mut().saved();
-                    self.document.lightroom_notice.clear();
-                    if let Some(why) = unreadable {
-                        let why = format!("{why}; edit protected");
-                        self.document.edit.save_state_mut().protect(why.clone());
-                        self.document.lightroom_notice = why;
-                    }
-                    // Masks made from a selection, and AI Remove's patches, are read from
-                    // the catalog now. One that cannot be leaves the edit and its History
-                    // as they are, but protected: saving it would lose it for good.
-                    let refs: Vec<(String, u32, u32)> =
-                        crate::model::masks::bitmap_refs(&self.document.edit.recipe().masks)
-                            .map(|(id, w, h)| (id.to_owned(), w, h))
-                            .collect();
-                    // An AI Remove spot's patch likewise.
-                    let checked = crate::storage::mask_assets::ensure_shaped(
-                        refs.iter().map(|(id, w, h)| (id.as_str(), *w, *h)),
-                    )
-                    .and_then(|()| {
-                        // Read and checked as mask rasters are, not decoded: that
-                        // waits for the first render, off this thread.
-                        crate::storage::mask_assets::ensure_patches(
-                            self.document
-                                .edit
-                                .recipe()
-                                .retouch
-                                .iter()
-                                .filter_map(|op| op.patch.as_ref())
-                                .map(|p| (p.id.as_str(), p.width, p.height)),
-                        )
-                    });
-                    if let Err(e) = checked {
-                        self.document.edit.save_state_mut().protect(e.to_string());
-                        self.document.lightroom_notice = e.to_string();
+                    crate::edit_session::Opening::Stored {
+                        recipe: saved.recipe,
+                        history: stored_history(l.session.catalog(), photo),
                     }
                 }
                 Ok(start) => {
                     self.document.export = ExportOptions::default();
-                    self.document.edit.save_state_mut().saved();
-                    self.document.lightroom_notice.clear();
                     // No RAWmakase edit yet: start from the Lightroom edit, as
                     // Lightroom shows it, once camera profiles are known. Without
                     // one, the raw defaults the photo opened with stay.
@@ -760,15 +709,21 @@ impl Editor {
                     if self.document.pending_lightroom.is_some() {
                         self.document.origin = crate::app::develop::state::EditOrigin::Lightroom;
                     }
+                    crate::edit_session::Opening::Start { recipe: r }
                 }
                 Err(e) => {
                     // Unreadable is not unedited: it must not follow the defaults.
                     self.document.origin = crate::app::develop::state::EditOrigin::Saved;
-                    self.document.edit.save_state_mut().protect(e.to_string());
-                    self.document.lightroom_notice = e.to_string();
+                    crate::edit_session::Opening::Unreadable {
+                        recipe: r,
+                        reason: e.to_string(),
+                    }
                 }
             }
-        }
+        } else {
+            crate::edit_session::Opening::Start { recipe: r }
+        };
+        self.document.lightroom_notice = self.document.edit.open(opening).unwrap_or_default();
         // The Library thumbnail the minimap stands in with was made from this edit.
         self.preview.opened_orientation = Some(crate::app::develop::state::Orientation::of(
             self.document.edit.recipe(),
@@ -776,6 +731,23 @@ impl Editor {
         self.preview.library_thumbnail = Some(self.document.edit.recipe().clone());
         self.document.path = Some(p);
         let _ = self.save_session();
+    }
+}
+/// The History stored with catalog photo `photo`'s edit. One that can't be
+/// read (a newer release's, or one holding HDR states this release refuses)
+/// leaves the edit protected: saving would replace that History for good.
+fn stored_history(
+    catalog: &crate::catalog::Catalog,
+    photo: crate::catalog::PhotoId,
+) -> crate::edit_session::StoredHistory {
+    use crate::edit_session::StoredHistory;
+    match catalog.load_history(photo) {
+        Ok(Some(history)) => StoredHistory::Saved(history),
+        Ok(None) if catalog.has_history(photo).unwrap_or(true) => {
+            StoredHistory::Unreadable("Its History is from a newer RAWmakase".into())
+        }
+        Ok(None) => StoredHistory::None,
+        Err(e) => StoredHistory::Unreadable(format!("{e:#}")),
     }
 }
 impl Editor {
