@@ -102,7 +102,7 @@ impl Thread {
             tag,
             image: self.image.clone(),
             recipe: self.recipe.clone(),
-            view: if drafted { DRAFTED } else { View::Fit(0) },
+            view: if drafted { DRAFTED } else { View::Full },
             cancel: cancel.clone(),
         });
         cancel

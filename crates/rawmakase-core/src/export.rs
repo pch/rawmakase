@@ -1,17 +1,17 @@
 //! Writing a developed photo to a file, as the desktop's Export does: JPEG,
 //! TIFF, PNG, JPEG XL, an HDR master or a gain map, in the color space and
 //! size the settings choose. With the `export` feature.
-use crate::{Context, Error, Photo, Recipe, Result};
+use crate::{Error, Photo, Recipe, Result};
 use rawmakase_cancel::Cancel;
 use rawmakase_export::export::{Replace, job};
 use rawmakase_interop::export_settings::{Format, Include};
 use rawmakase_model::color::OutputSpace;
 use rawmakase_model::color::hdr_output::HdrOutput;
-use std::path::Path;
+use std::path::PathBuf;
 
 /// How a file is encoded: its color space or HDR encoding, quality, size and
 /// metadata, as the desktop's Export dialog chooses them. The format is the
-/// file's: [`Context::export`] writes the one its target's extension names.
+/// file's: [`Photo::export`] writes the one its target's extension names.
 /// What else the dialog chooses (the folder, the file's name, a watermark,
 /// what happens after) is the app's own.
 ///
@@ -128,12 +128,76 @@ impl ExportSettings {
     }
 }
 
-impl Context {
-    /// Develops `photo` with `recipe` at full quality and writes it to
-    /// `target`, encoded beside it first and then put in place, so a failed
-    /// export leaves the destination as it was. Returns what the export has to
-    /// say about the file, if anything (a JPEG larger than its size limit, say),
-    /// and reports progress from 0 to 1.
+/// An export to make: the file to write, how it is encoded, and what to do
+/// when it is already there. [`ExportRequest::new`] is the default settings,
+/// refusing a file that exists.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportRequest {
+    /// The file to write. Its extension names the format: `jpg` or `jpeg`,
+    /// `tif` or `tiff`, `png` or `jxl`.
+    pub target: PathBuf,
+    /// How the file is encoded.
+    pub settings: ExportSettings,
+    /// What happens when `target` is already there.
+    pub existing: Existing,
+}
+
+impl ExportRequest {
+    /// An export to `target` with the default settings, refusing a file that
+    /// is there.
+    pub fn new(target: impl Into<PathBuf>) -> Self {
+        Self {
+            target: target.into(),
+            settings: ExportSettings::default(),
+            existing: Existing::Refuse,
+        }
+    }
+}
+
+/// What an export does with a file already at its target.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Existing {
+    /// Refuses the export, as [`ErrorKind::Exists`](crate::ErrorKind::Exists),
+    /// before anything is decoded.
+    #[default]
+    Refuse,
+    /// Replaces the file once the new one is written. The photo's own file
+    /// and a RAW file are never replaced.
+    Replace,
+}
+
+/// What an export has to say about a file it wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Notice {
+    /// No JPEG quality made the file fit [`ExportSettings::size_limit`]: the
+    /// smallest, at the lowest quality, was written. Both sizes in bytes.
+    OverSizeLimit {
+        /// The limit asked for.
+        limit: u64,
+        /// The size of the file written.
+        written: u64,
+    },
+}
+
+impl std::fmt::Display for Notice {
+    /// The desktop's wording, as its Export reports it.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Notice::OverSizeLimit { limit, written } => {
+                let note = rawmakase_export::export::OverLimit { limit, written };
+                write!(f, "{note}")
+            }
+        }
+    }
+}
+
+impl Photo {
+    /// Develops the photo with `recipe` at full quality and writes it as
+    /// `request` asks, encoded beside its target first and then put in
+    /// place, so a failed export leaves the destination as it was. Returns
+    /// what the export has to say about the file, if anything, and reports
+    /// progress from 0 to 1.
     ///
     /// The photo's full decode is the one an [`Image`](crate::Image) the app
     /// holds of it, else the context's cache's copy, else decoded here and
@@ -141,31 +205,25 @@ impl Context {
     /// is only written by an export that was not cancelled before its render
     /// finished.
     ///
-    /// Errors: [`ErrorKind::Exists`](crate::ErrorKind::Exists) when `target`
-    /// is there and `replace` is false, before anything is decoded; the
-    /// photo's own file and a RAW file are never replaced, and an extension
-    /// that names no export format is [`ErrorKind::Invalid`](crate::ErrorKind::Invalid).
+    /// Errors: [`ErrorKind::Exists`](crate::ErrorKind::Exists) when the
+    /// target is there and the request refuses it, before anything is
+    /// decoded; the photo's own file and a RAW file are never replaced, and
+    /// an extension that names no export format is
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid).
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for a recipe or
     /// settings that do not validate, or a format that can't hold them;
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) for a recipe
     /// with AI Denoise on, which the library doesn't run yet;
     /// [`ErrorKind::Changed`](crate::ErrorKind::Changed) when the photo's file
     /// is no longer the one opened; [`ErrorKind::Cancelled`](crate::ErrorKind::Cancelled).
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "an export's inputs, each its own"
-    )]
     pub fn export(
         &self,
-        photo: &Photo,
         recipe: &Recipe,
-        settings: &ExportSettings,
-        target: impl AsRef<Path>,
-        replace: bool,
+        request: &ExportRequest,
         cancel: Cancel<'_>,
         progress: impl Fn(f32),
-    ) -> Result<Option<String>> {
-        let target = target.as_ref();
+    ) -> Result<Option<Notice>> {
+        let target = request.target.as_path();
         let invalid =
             |message: String| Error::of(rawmakase_model::error::Invalid::new(message).into());
         // What the file is named decides its format, and what can be refused
@@ -176,14 +234,13 @@ impl Context {
                 Format::extensions_listed()
             ))
         })?;
-        settings.check()?;
-        let settings = settings.desktop(format);
-        let replace = if replace {
-            Replace::Overwrite
-        } else {
-            Replace::NoClobber
+        request.settings.check()?;
+        let settings = request.settings.desktop(format);
+        let replace = match request.existing {
+            Existing::Replace => Replace::Overwrite,
+            Existing::Refuse => Replace::NoClobber,
         };
-        rawmakase_export::export::check_destination(target, photo.path(), replace)
+        rawmakase_export::export::check_destination(target, self.path(), replace)
             .map_err(Error::of)?;
         if recipe.uses_ai_denoise() {
             return Err(Error::of(
@@ -194,11 +251,11 @@ impl Context {
             ));
         }
         job::check(&recipe.0, &settings, target).map_err(Error::of)?;
-        let image = photo.decode_in(self, crate::Decode::Full, false, cancel)?;
-        let ctx = self;
+        let image = self.decode_in(crate::Decode::Full, false, cancel)?;
+        let ctx = self.context();
         let job = job::Photo {
             image: image.camera().clone(),
-            source: photo.path().to_path_buf(),
+            source: self.path().to_path_buf(),
             recipe: recipe.0.clone(),
             values: Default::default(),
             watermark: None,
@@ -209,9 +266,16 @@ impl Context {
             ai: rawmakase_decode::ai::denoise::AiService::refusing(
                 "The library doesn't run AI Denoise yet",
             ),
-            file: photo.identity().cloned(),
+            file: self.identity().cloned(),
         };
-        job::run(job, &settings, target, replace, cancel, progress).map_err(Error::of)
+        let noted =
+            job::run(job, &settings, target, replace, cancel, progress).map_err(Error::of)?;
+        // The library draws no watermark, so a JPEG over its size limit is
+        // the one thing its export can note.
+        Ok(noted.over_limit.map(|n| Notice::OverSizeLimit {
+            limit: n.limit,
+            written: n.written,
+        }))
     }
 }
 

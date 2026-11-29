@@ -184,11 +184,14 @@ fn run(library: &Library, trash: &dyn Trash, op: Op) -> (Result<String, String>,
 impl Editor {
     /// Opens Manage Profiles on the user's library.
     pub(in crate::app) fn open_profile_manager(&mut self, ctx: &egui::Context) {
-        self.open_profile_manager_on(
-            crate::environment::profile_manager(&self.core),
-            Arc::new(crate::platform::trash::SystemTrash),
-            ctx,
-        );
+        // The profiles are imported to the first data folder, which the
+        // environment always names.
+        let Some(library) = self.libraries.profiles.manager() else {
+            self.messages
+                .note("Camera profiles can't be managed without a data folder.");
+            return;
+        };
+        self.open_profile_manager_on(library, Arc::new(crate::platform::trash::SystemTrash), ctx);
     }
     /// [`Self::open_profile_manager`] on `library`, moving files to `trash`.
     pub(in crate::app) fn open_profile_manager_on(

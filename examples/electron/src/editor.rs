@@ -10,9 +10,9 @@
 //! never reaches the interface.
 #![forbid(unsafe_code)]
 use rawmakase_core::{
-    CacheLimits, Cancel, Context, Decode, Defaults, ExportSettings, Frame, Gpu, GpuOptions, Image,
-    Inserted, Parameter, Photo, RawDefaults, Recipe, RenderJob, RenderLoop, Rendered, Renderer,
-    ToneCurve, View,
+    CacheLimits, Cancel, Context, Decode, Defaults, Existing, ExportRequest, Frame, Gpu,
+    GpuOptions, Image, Inserted, Parameter, Photo, RawDefaults, Recipe, RenderJob, RenderLoop,
+    Rendered, Renderer, ToneCurve, View,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -309,7 +309,7 @@ impl Editor {
             tag: edit.into(),
             image: document.image.clone(),
             recipe: document.recipe.clone(),
-            view: View::Fit(max_edge),
+            view: view_at(max_edge),
             cancel: state.cancel.clone(),
         });
     }
@@ -409,14 +409,16 @@ impl Editor {
     /// Exports the photo with its recipe as it is now to `out`, in the format
     /// its extension names, replacing a file there: the user chose it in the
     /// save dialog, which asked. Takes as long as a full-size render: call it
-    /// off the interface's thread.
+    /// off the interface's thread. Returns what the export says of the file,
+    /// as text for the interface, if anything.
     pub fn export(&self, out: &Path) -> Result<Option<String>> {
         let (photo, recipe) = self.document()?;
-        let settings = ExportSettings::default();
-        Ok(self
-            .shared
-            .ctx
-            .export(&photo, &recipe, &settings, out, true, Cancel::NEVER, |_| {})?)
+        let request = ExportRequest {
+            existing: Existing::Replace,
+            ..ExportRequest::new(out)
+        };
+        let notice = photo.export(&recipe, &request, Cancel::NEVER, |_| {})?;
+        Ok(notice.map(|n| n.to_string()))
     }
 
     /// The open photo and its recipe as it is now.
@@ -469,4 +471,13 @@ fn describe(state: &State) -> Value {
 /// spaced inputs from 0 to 1, as the library evaluates it.
 fn curve(curve: &ToneCurve) -> Value {
     json!({ "points": curve.points, "samples": curve.sampled(CURVE_SAMPLES) })
+}
+
+/// The library's view of the whole photo within `max_edge` pixels, as the
+/// interface sends it: 0 for its full size.
+pub fn view_at(max_edge: u32) -> View {
+    match max_edge {
+        0 => View::Full,
+        edge => View::Fit(edge),
+    }
 }

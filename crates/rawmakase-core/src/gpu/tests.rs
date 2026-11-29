@@ -108,7 +108,7 @@ fn frames_rendered_on_the_gpu_match_the_cpus() {
     let mut on_cpu = cpu.renderer();
     for view in [
         View::Fit(400),
-        View::Fit(0),
+        View::Full,
         View::Region([100, 50, 200, 120]),
     ] {
         let a = on_gpu.render(&image, &recipe, view, Cancel::NEVER).unwrap();

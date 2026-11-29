@@ -18,7 +18,7 @@ fn main() -> anyhow::Result<()> {
         args.remove(0);
         installed::read_folder(std::path::Path::new(&dir))?
     } else {
-        let lensfun = rawmakase::environment::lensfun(&rawmakase::environment::context()).clone();
+        let lensfun = rawmakase::environment::libraries().lensfun;
         let i = lensfun
             .get()
             .ok_or_else(|| anyhow::anyhow!("Lensfun isn't installed"))?;

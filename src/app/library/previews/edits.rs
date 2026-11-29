@@ -96,7 +96,7 @@ pub(in crate::app) enum Pace {
 /// Renders a 640 px edited preview, giving up once the flag is set.
 type RenderEdited = fn(
     &Path,
-    &crate::environment::Libraries,
+    &crate::libraries::Libraries,
     &EditSource,
     Cancel<'_>,
 ) -> anyhow::Result<image::RgbImage>;
@@ -104,7 +104,7 @@ type RenderEdited = fn(
 /// version the result was made for, and the result.
 type RenderWithAi = fn(
     &Path,
-    &crate::environment::Libraries,
+    &crate::libraries::Libraries,
     &crate::storage::Identity,
     &EditSource,
     &rawmakase_decode::ai::cache::AiEntry,
@@ -134,9 +134,9 @@ struct State {
     /// Where AI Denoise's results are, which an edit with it renders from once
     /// finished; none until the app sets it.
     ai: Option<AiCache>,
-    /// The imported lens profiles photos are opened with: the app's context's,
-    /// set before anything is asked for; none until then.
-    libraries: crate::environment::Libraries,
+    /// What photos are opened with: the editor's libraries, given as the
+    /// Library is made.
+    libraries: crate::libraries::Libraries,
 }
 struct Queued {
     job: EditJob,
@@ -212,7 +212,7 @@ impl EditQueue {
         self.0.lock().ai = Some(cache);
     }
     /// Photos are opened with `libraries` from now on.
-    pub(in crate::app::library) fn set_libraries(&self, libraries: crate::environment::Libraries) {
+    pub(in crate::app::library) fn set_libraries(&self, libraries: crate::libraries::Libraries) {
         self.0.lock().libraries = libraries;
     }
     /// Drops the photos asked ahead and not started, for a list shown no

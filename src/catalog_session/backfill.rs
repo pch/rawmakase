@@ -195,6 +195,11 @@ impl CatalogSession {
     pub(crate) fn set_lens_profiles(&mut self, lenses: crate::photo::LensProfiles) {
         self.lenses = lenses;
     }
+    /// The lens profiles photo info is read with.
+    #[cfg(test)]
+    pub(crate) fn lens_profiles(&self) -> &crate::photo::LensProfiles {
+        &self.lenses
+    }
     pub(crate) fn start_photo_info(&mut self, available: impl Fn(&Path) -> bool) {
         if self.backfill.info.is_some() {
             self.backfill.info_again = true;

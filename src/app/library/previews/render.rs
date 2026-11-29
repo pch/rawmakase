@@ -11,7 +11,7 @@ use std::path::Path;
 /// faster than rendering it whole and reducing the result.
 pub(super) fn render_edited(
     path: &Path,
-    libraries: &crate::environment::Libraries,
+    libraries: &crate::libraries::Libraries,
     source: &EditSource,
     cancel: Cancel<'_>,
 ) -> anyhow::Result<image::RgbImage> {
@@ -21,7 +21,7 @@ pub(super) fn render_edited(
 /// [`develop_with_ai`] at the Library's preview size.
 pub(super) fn render_edited_with_ai(
     path: &Path,
-    libraries: &crate::environment::Libraries,
+    libraries: &crate::libraries::Libraries,
     file: &crate::storage::Identity,
     source: &EditSource,
     entry: &rawmakase_decode::ai::cache::AiEntry,
@@ -79,7 +79,7 @@ fn finished_ai(path: &Path, ai: Option<&AiCache>) -> Option<(crate::storage::Ide
 /// otherwise from the half-size decode, without it, as [`develop_quickly`] does.
 pub(in crate::app::library) fn develop_for_preview(
     path: &Path,
-    libraries: &crate::environment::Libraries,
+    libraries: &crate::libraries::Libraries,
     source: &EditSource,
     edge: u32,
     ai: Option<&AiCache>,
@@ -101,7 +101,7 @@ pub(in crate::app::library) fn develop_for_preview(
 /// file changed meanwhile fails: the result is of the version it was made for.
 fn develop_with_ai(
     path: &Path,
-    libraries: &crate::environment::Libraries,
+    libraries: &crate::libraries::Libraries,
     file: &crate::storage::Identity,
     source: &EditSource,
     entry: &rawmakase_decode::ai::cache::AiEntry,
@@ -136,7 +136,7 @@ fn develop_with_ai(
 /// a RAW from the fast half-size decode, a JPEG, PNG or TIFF from the file.
 pub(in crate::app::library) fn develop_quickly(
     path: &Path,
-    libraries: &crate::environment::Libraries,
+    libraries: &crate::libraries::Libraries,
     edit: Option<&EditSource>,
     edge: u32,
     cancel: Cancel<'_>,
@@ -148,7 +148,7 @@ pub(in crate::app::library) fn develop_quickly(
 /// the fast half-size decode, a JPEG, PNG or TIFF from the file.
 pub(super) fn open_quickly(
     path: &Path,
-    libraries: &crate::environment::Libraries,
+    libraries: &crate::libraries::Libraries,
     edit: Option<&EditSource>,
     cancel: Cancel<'_>,
 ) -> anyhow::Result<(crate::camera_data::CameraImage, Recipe)> {

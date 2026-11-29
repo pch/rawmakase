@@ -18,7 +18,7 @@
 //! RGBA reaching the editor's sink, with no Node. `--device cpu` renders on
 //! the CPU where the GPU would (the default), for the two side by side.
 #![forbid(unsafe_code)]
-use rawmakase_core::{Cancel, Context, Decode, Gpu, Parameter, RawDefaults, View};
+use rawmakase_core::{Cancel, Context, Decode, Gpu, Parameter, RawDefaults};
 use rawmakase_electron::editor::{self, Config, Editor, Update, Work};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -149,7 +149,7 @@ fn bench(args: &[String]) -> Result<(), Failure> {
             let work = Work {
                 image: image.clone(),
                 recipe: recipe.clone(),
-                view: View::Fit(edge),
+                view: editor::view_at(edge),
             };
             std::thread::sleep(pause);
             let started = Instant::now();
@@ -159,7 +159,7 @@ fn bench(args: &[String]) -> Result<(), Failure> {
             }
             size = [pixels.width, pixels.height];
         }
-        let due = renderer.draft_due(&image, &recipe, View::Fit(edge));
+        let due = renderer.draft_due(&image, &recipe, editor::view_at(edge));
         Ok((times, size, due.is_some()))
     };
     let (frame, frame_size, draft_due) = times(false)?;

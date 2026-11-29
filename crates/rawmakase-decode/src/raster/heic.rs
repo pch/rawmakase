@@ -35,8 +35,8 @@
 // sound, and an unsafe function's body is no unsafe block of its own.
 #![deny(unsafe_op_in_unsafe_fn, clippy::undocumented_unsafe_blocks)]
 use super::heif::{self, Nclx};
-use super::{Unsupported, gain_map, hevc};
-use anyhow::{Result, anyhow, bail, ensure};
+use super::{Refused, Unsupported, gain_map, hevc};
+use anyhow::{Result, anyhow, ensure};
 use image::ImageDecoder;
 use image::metadata::Orientation;
 use rawmakase_interop::isobmff::{Heif, Property};
@@ -59,7 +59,7 @@ use libheif::pixels;
 /// No decoder on this system.
 #[cfg(not(any(unix, windows)))]
 fn pixels(_: HeicFile) -> Result<Pixels> {
-    bail!("RAWmakase can't show HEIF images on this system")
+    anyhow::bail!("RAWmakase can't show HEIF images on this system")
 }
 
 /// Whether this system can decode a HEIC's pixels, or what to install:
@@ -329,12 +329,12 @@ impl HeicFile {
             .ok_or_else(|| anyhow!("The HEIF file has no image"))?;
         if let Some(kind) = heif.unread_essential(heif.primary) {
             let kind = String::from_utf8_lossy(&kind);
-            bail!("The HEIF image needs `{kind}`, which RAWmakase can't read");
+            let why = format!("The HEIF image needs `{kind}`, which RAWmakase can't read");
+            return Err(Refused(why).into());
         }
-        ensure!(
-            matches!(&primary.kind, b"hvc1" | b"grid"),
-            "The HEIF image is not HEVC"
-        );
+        if !matches!(&primary.kind, b"hvc1" | b"grid") {
+            return Err(Refused("The HEIF image is not HEVC".into()).into());
+        }
         let layout = layout_of(&heif, &mut file, heif.primary)?;
         let alphas = alpha(&heif, heif.primary)
             .into_iter()
@@ -541,10 +541,13 @@ fn picture(heif: &Heif, id: u32, tile: bool) -> Result<(&[u8], (u32, u32))> {
     let item = heif
         .item(id)
         .ok_or_else(|| anyhow!("The HEIF image is missing a tile"))?;
-    ensure!(&item.kind == b"hvc1", "The HEIF image is not HEVC");
+    if &item.kind != b"hvc1" {
+        return Err(Refused("The HEIF image is not HEVC".into()).into());
+    }
     if let Some(kind) = heif.unread_essential(id) {
         let kind = String::from_utf8_lossy(&kind);
-        bail!("The HEIF image needs `{kind}`, which RAWmakase can't read");
+        let why = format!("The HEIF image needs `{kind}`, which RAWmakase can't read");
+        return Err(Refused(why).into());
     }
     let props = heif.properties(id);
     let transformed = props.iter().any(|p| {
@@ -553,10 +556,10 @@ fn picture(heif: &Heif, id: u32, tile: bool) -> Result<(&[u8], (u32, u32))> {
             Property::CleanAperture(_) | Property::Rotation(_) | Property::Mirror(_)
         )
     });
-    ensure!(
-        !(tile && transformed),
-        "The HEIF image's tiles are cropped or turned, which RAWmakase can't read"
-    );
+    if tile && transformed {
+        let why = "The HEIF image's tiles are cropped or turned, which RAWmakase can't read";
+        return Err(Refused(why.into()).into());
+    }
     let size = props
         .iter()
         .find_map(|p| match p {

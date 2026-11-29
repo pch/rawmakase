@@ -427,10 +427,9 @@ fn main() -> Result<()> {
         rawmakase::photo::camera_exif,
         rawmakase::photo::raw_xmp,
     );
-    // The library's context, as the environment configures it, which the
-    // commands open photos with. Making it reads nothing.
-    let core = rawmakase::environment::context();
-    let libraries = &rawmakase::environment::libraries(&core);
+    // What the commands and the desktop open photos with, as the environment
+    // configures it, made once for the process. Making it reads nothing.
+    let libraries = &rawmakase::environment::libraries();
     let lenses = &libraries.lenses;
     match a.command {
         Some(Command::Mcp { data_dir }) => mcp(data_dir)?,
@@ -570,7 +569,7 @@ fn main() -> Result<()> {
             rawmakase::render_command::render_batch(
                 &options,
                 libraries,
-                &user_ai_denoise,
+                &|| user_ai_denoise(libraries),
                 Cancel::NEVER,
                 &mut rawmakase::render_command::Console {
                     out: &mut std::io::stdout(),
@@ -591,8 +590,8 @@ fn main() -> Result<()> {
             rawmakase::render_command::render(
                 &options,
                 libraries,
-                &rawmakase::app::user_raw_defaults,
-                &user_ai_denoise,
+                &|| rawmakase::app::user_raw_defaults(libraries),
+                &|| user_ai_denoise(libraries),
                 Cancel::NEVER,
                 &mut rawmakase::render_command::Console {
                     out: &mut std::io::stdout(),
@@ -605,7 +604,7 @@ fn main() -> Result<()> {
             let path = rawmakase::merge_command::merge_hdr(
                 &options,
                 libraries,
-                &rawmakase::app::user_raw_defaults,
+                &|| rawmakase::app::user_raw_defaults(libraries),
                 Cancel::new(flag),
                 &mut std::io::stderr(),
             )?;
@@ -718,7 +717,7 @@ fn main() -> Result<()> {
                 plain_output,
                 max_edge,
                 dump,
-                cache: cache.then(rawmakase::app::user_ai_denoise_cache),
+                cache: cache.then(|| rawmakase::app::user_ai_denoise_cache(libraries)),
                 bench_fit,
                 gpu: (bench_fit.is_some() || bench_plain)
                     .then(|| rawmakase::environment::gpu_options().clone()),
@@ -754,7 +753,7 @@ fn main() -> Result<()> {
             );
         }
         None => {
-            let run = rawmakase::app::run(a.path, launch);
+            let run = rawmakase::app::run(a.path, launch, libraries.clone());
             #[cfg(windows)]
             if let Err(e) = &run {
                 show_error(e);
@@ -765,12 +764,14 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// AI Denoise for `render` and `render-batch`, as the app runs it: with the user's
-/// cache where the app keeps it, and the model and the ONNX Runtime installed in this
-/// computer's own data folder.
-fn user_ai_denoise() -> rawmakase::ai_denoise::CommandLine {
+/// AI Denoise for `render` and `render-batch`, as the app runs it: with the AI
+/// Denoise cache of `libraries` where the app keeps it, and the model and the
+/// ONNX Runtime installed in this computer's own data folder.
+fn user_ai_denoise(
+    libraries: &rawmakase::libraries::Libraries,
+) -> rawmakase::ai_denoise::CommandLine {
     rawmakase::ai_denoise::CommandLine::new(
-        rawmakase::app::user_ai_denoise_cache(),
+        rawmakase::app::user_ai_denoise_cache(libraries),
         rawmakase::ai_denoise::model_dir(),
         rawmakase_model_install::runtime_dir(),
     )

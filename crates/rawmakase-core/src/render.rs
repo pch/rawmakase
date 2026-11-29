@@ -16,12 +16,33 @@ use std::time::Instant;
 /// What part of a photo a render shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
-    /// The whole photo, its long edge at most this many pixels; 0 for full
-    /// size.
+    /// The whole photo at its full size ([`Image::output_size`]).
+    Full,
+    /// The whole photo, its long edge at most this many pixels, at least 1:
+    /// a long edge of 0 is [`ErrorKind::Invalid`](crate::ErrorKind::Invalid).
     Fit(u32),
     /// A region at 100%: `[x, y, width, height]` in the pixels of the photo
     /// rendered in full ([`Image::output_size`]).
     Region([u32; 4]),
+}
+
+impl View {
+    /// The long edge the whole photo is rendered within, 0 for its full size
+    /// as the engine takes it, or `None` for a region. A fit within no
+    /// pixels at all is refused.
+    pub(crate) fn whole_edge(self) -> Result<Option<u32>> {
+        match self {
+            View::Full => Ok(Some(0)),
+            View::Fit(0) => Err(Error::of(
+                rawmakase_model::error::Invalid::new(
+                    "A view's long edge must be above 0 pixels; View::Full renders the full size",
+                )
+                .into(),
+            )),
+            View::Fit(edge) => Ok(Some(edge)),
+            View::Region(_) => Ok(None),
+        }
+    }
 }
 
 /// Rendered pixels: encoded sRGB, rows from the top. A frame rendered on the
@@ -176,7 +197,7 @@ impl std::fmt::Debug for Frame {
 /// 8-bit RGBA.
 ///
 /// It doesn't run AI Denoise yet: a recipe with it on renders as if it were
-/// off, where [`Context::export`](crate::Context) refuses it.
+/// off, where an export refuses it.
 pub struct Renderer {
     preview: PreviewRenderer,
     fit: Drafts,
@@ -271,22 +292,21 @@ impl Renderer {
         let editing = self.last.as_ref().is_some_and(|(shown, at)| {
             std::ptr::eq(shown.as_ptr(), Arc::as_ptr(image.camera()))
                 && match (at, view) {
-                    (View::Fit(a), View::Fit(b)) => *a == b,
                     (View::Region(_), View::Region(_)) => true,
-                    _ => false,
+                    (at, view) => *at == view,
                 }
         });
-        match view {
-            View::Fit(edge) => {
+        // An invalid recipe or view has no draft: its render says why.
+        match (view, view.whole_edge().ok()?) {
+            (View::Region([_, _, w, h]), _) => self.region.wanted(editing).then_some((w, h)),
+            (_, edge) => {
                 if !self.fit.wanted(editing) {
                     return None;
                 }
-                // An invalid recipe has no draft: its render says why.
-                let (w, h) = image.size_at(recipe, edge).ok()?;
+                let (w, h) = image.size_at(recipe, edge.unwrap_or(0)).ok()?;
                 let reduced = draft_edge(w, h)?;
                 image.size_at(recipe, reduced).ok()
             }
-            View::Region([_, _, w, h]) => self.region.wanted(editing).then_some((w, h)),
         }
     }
 
@@ -325,7 +345,7 @@ impl Renderer {
     ) -> Result<Frame> {
         recipe.validate()?;
         let started = Instant::now();
-        let (pixels, gpu) = self.pixels(image, recipe, Part::full(view), cancel)?;
+        let (pixels, gpu) = self.pixels(image, recipe, Part::full(view)?, cancel)?;
         self.rendered(image, view, started);
         Ok(Frame::new(pixels, view, false, gpu))
     }
@@ -336,8 +356,8 @@ impl Renderer {
         // A frame read back is finished when it returns; turning it into RGBA
         // is the caller's, and quick.
         let drafts = match view {
-            View::Fit(_) => &mut self.fit,
             View::Region(_) => &mut self.region,
+            View::Full | View::Fit(_) => &mut self.fit,
         };
         drafts.rendered(started.elapsed(), true);
         self.last = Some((Arc::downgrade(image.camera()), view));
@@ -416,24 +436,26 @@ enum Part {
 }
 
 impl Part {
-    fn full(view: View) -> Self {
-        match view {
-            View::Fit(max_edge) => Part::View {
-                max_edge,
-                region: None,
-            },
-            View::Region(region) => Part::View {
+    fn full(view: View) -> Result<Self> {
+        Ok(match (view, view.whole_edge()?) {
+            (View::Region(region), _) => Part::View {
                 max_edge: 0,
                 region: Some(region),
             },
-        }
+            (_, edge) => Part::View {
+                max_edge: edge.unwrap_or(0),
+                region: None,
+            },
+        })
     }
 
     /// The draft of `view`, and whether it is one: a whole photo small enough
     /// to need none is rendered at its size.
     fn draft(image: &Image, recipe: &Recipe, view: View) -> Result<(Self, bool)> {
-        Ok(match view {
-            View::Fit(edge) => {
+        Ok(match (view, view.whole_edge()?) {
+            (View::Region(region), _) => (Part::RegionDraft(region), true),
+            (_, edge) => {
+                let edge = edge.unwrap_or(0);
                 let (w, h) = image.size_at(recipe, edge)?;
                 let reduced = draft_edge(w, h);
                 let part = Part::View {
@@ -442,7 +464,6 @@ impl Part {
                 };
                 (part, reduced.is_some())
             }
-            View::Region(region) => (Part::RegionDraft(region), true),
         })
     }
 }

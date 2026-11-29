@@ -443,7 +443,7 @@ impl Preset {
         } else {
             if let Some(name) = self.requested_profile() {
                 r.profile = Some(self.resolve_profile(name, m, profiles).ok_or_else(|| {
-                    rawmakase_model::error::Missing::new(format!(
+                    rawmakase_model::error::MissingProfile::new(format!(
                         "Missing camera profile ‘{name}’ for {}",
                         m.model
                     ))

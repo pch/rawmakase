@@ -36,8 +36,8 @@ impl Editor {
         let id = self.document.load_id();
         let profile = self.document.edit.recipe().profile.clone();
         let sent = profile.clone();
-        let lenses = self.lens_profiles().clone();
-        let fits = self.libraries().fits;
+        let lenses = self.libraries.lenses.clone();
+        let fits = self.libraries.fits.clone();
         crate::app::task::spawn(
             self.tx.clone(),
             self.context.clone(),

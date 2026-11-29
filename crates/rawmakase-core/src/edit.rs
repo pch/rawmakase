@@ -205,12 +205,16 @@ impl Photo {
     /// fits this photo, the rest reported. Its Auto settings (Auto Tone, Auto
     /// White Balance, an automatic B&W mix) are measured on `image`, this
     /// photo's decode; without it they leave the settings as they are.
+    ///
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
+    /// not this photo's decode.
     pub fn apply_preset(
         &self,
         recipe: &Recipe,
         preset: &Preset,
         image: Option<&Image>,
     ) -> Result<Applied> {
+        image.map(|i| self.decoded_here(i)).transpose()?;
         let measures = image.map(|i| Measures(i.camera()));
         let applied = presets::apply_to_photo(
             &preset.0,
@@ -246,7 +250,11 @@ impl Photo {
     /// `recipe` with Exposure, Contrast, Highlights, Shadows, Whites, Blacks
     /// and Vibrance estimated from `image`, this photo's decode, as the Basic
     /// panel's Auto applies them; white balance and the rest are kept.
+    ///
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
+    /// not this photo's decode.
     pub fn auto_tone(&self, recipe: &Recipe, image: &Image, cancel: Cancel<'_>) -> Result<Recipe> {
+        self.decoded_here(image)?;
         develop::auto_tone(image.camera(), &recipe.0, cancel)
             .map(|r| Recipe(turned_on(&recipe.0, r)))
             .map_err(Error::of)
@@ -254,12 +262,16 @@ impl Photo {
 
     /// `recipe` with the white balance that renders `image`'s near-neutral
     /// areas neutral, as the As Shot menu's Auto.
+    ///
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
+    /// not this photo's decode.
     pub fn auto_white_balance(
         &self,
         recipe: &Recipe,
         image: &Image,
         cancel: Cancel<'_>,
     ) -> Result<Recipe> {
+        self.decoded_here(image)?;
         develop::auto_white_balance(image.camera(), &recipe.0, cancel)
             .map(|r| Recipe(turned_on(&recipe.0, r)))
             .map_err(Error::of)

@@ -241,7 +241,7 @@ impl Loader {
         tx: Sender<Event>,
         ctx: egui::Context,
         cache: DecodeCache,
-        libraries: crate::environment::Libraries,
+        libraries: crate::libraries::Libraries,
     ) -> Self {
         let (ahead, between) = (Ahead::default(), Between::default());
         Self::with_parts(tx, ctx, cache, libraries, ahead, between)
@@ -252,7 +252,7 @@ impl Loader {
         tx: Sender<Event>,
         ctx: egui::Context,
         cache: DecodeCache,
-        libraries: crate::environment::Libraries,
+        libraries: crate::libraries::Libraries,
         ahead: Ahead,
         between: Between,
     ) -> Self {
@@ -302,7 +302,7 @@ fn opener(
     tx: Sender<Event>,
     ctx: egui::Context,
     cache: DecodeCache,
-    libraries: crate::environment::Libraries,
+    libraries: crate::libraries::Libraries,
     ahead: Ahead,
     full: Mailbox<FullJob>,
 ) -> Latest<LoadJob> {
@@ -620,7 +620,7 @@ pub(in crate::app) mod tests {
             tx,
             egui::Context::default(),
             DecodeCache::new(cache.into(), u64::MAX, "test"),
-            crate::environment::Libraries {
+            crate::libraries::Libraries {
                 profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
                 ..Default::default()
             },
@@ -961,7 +961,7 @@ pub(in crate::app) mod tests {
             tx,
             egui::Context::default(),
             cache.clone(),
-            crate::environment::Libraries {
+            crate::libraries::Libraries {
                 profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
                 ..Default::default()
             },

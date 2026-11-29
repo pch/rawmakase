@@ -88,8 +88,12 @@ kind!(
     Invalid
 );
 kind!(
-    /// Something a job needs isn't there: a camera profile, a preset.
-    Missing
+    /// A camera profile a job needs isn't there.
+    MissingProfile
+);
+kind!(
+    /// A saved preset a job names isn't there.
+    MissingPreset
 );
 kind!(
     /// The file is no longer the one the job was made for.
@@ -112,14 +116,14 @@ mod tests {
 
     #[test]
     fn each_prints_what_the_error_it_replaces_printed() {
-        let message = anyhow::Error::new(Missing::new("No preset is called “Warm”"));
+        let message = anyhow::Error::new(MissingPreset::new("No preset is called “Warm”"));
         assert_eq!(
             printed(&message),
             printed(&anyhow!("No preset is called “Warm”"))
         );
 
         let plain: anyhow::Result<()> = Err(anyhow!("not in the library"));
-        let over = anyhow::Error::new(Missing::over(
+        let over = anyhow::Error::new(MissingProfile::over(
             "Missing camera profile ‘X’",
             anyhow!("not in the library"),
         ));

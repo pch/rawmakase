@@ -94,7 +94,7 @@ pub(in crate::app) struct Job {
     options: MergeOptions,
     raw_defaults: Arc<DevelopDefaults>,
     /// The imported lens profiles the photos and the merge are opened with.
-    libraries: crate::environment::Libraries,
+    libraries: crate::libraries::Libraries,
 }
 
 /// A merge under way, from Merge until its DNG is in the catalog.
@@ -396,7 +396,7 @@ impl Editor {
                 software: format!("RAWmakase {}", env!("CARGO_PKG_VERSION")),
             },
             raw_defaults: self.raw_defaults.clone(),
-            libraries: crate::environment::libraries(&self.core),
+            libraries: self.libraries.clone(),
             sources,
         };
         let (generation, cancel) = self.merge_hdr.task.start();

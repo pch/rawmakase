@@ -103,6 +103,8 @@ struct Shared {
     /// The build whose entries the cache reads and writes.
     build: String,
     limit: AtomicU64,
+    /// False for [`DecodeCache::none`], which keeps nothing.
+    kept: bool,
 }
 /// Where one kind of cache entry lives: its subfolder of the default directory and of a
 /// chosen folder, and its file extension. Decoded images and AI Denoise results each
@@ -187,6 +189,22 @@ impl DecodeCache {
             }),
             build: build.into(),
             limit: AtomicU64::new(limit),
+            kept: true,
+        }))
+    }
+    /// No cache: nothing is stored or found, and moving or purging it does
+    /// nothing, but an image a cache would refuse to store is still refused.
+    /// What a library context without a cache folder has.
+    pub fn none() -> Self {
+        Self(Arc::new(Shared {
+            default: PathBuf::new(),
+            dir: RwLock::new(Dir {
+                path: PathBuf::new(),
+                chosen: None,
+            }),
+            build: String::new(),
+            limit: AtomicU64::new(0),
+            kept: false,
         }))
     }
     /// The build whose entries this cache reads and writes.
@@ -209,6 +227,9 @@ impl DecodeCache {
     /// directory for `None`, for this cache and its clones. Entries already in
     /// the previous directory stay there.
     pub fn set_folder(&self, folder: Option<&Path>) {
+        if !self.0.kept {
+            return;
+        }
         *self.0.dir.write().unwrap_or_else(|e| e.into_inner()) =
             Dir::of_in(DECODED, folder, &self.0.default);
     }
@@ -217,6 +238,9 @@ impl DecodeCache {
     /// The new directory is created and written to first: if either fails,
     /// the cache and its entries stay where they are.
     pub fn relocate(&self, folder: Option<&Path>) -> std::io::Result<usize> {
+        if !self.0.kept {
+            return Ok(0);
+        }
         let next = Dir::of_in(DECODED, folder, &self.0.default);
         next.create()?;
         tempfile::tempfile_in(&next.path)?;
@@ -230,6 +254,9 @@ impl DecodeCache {
     /// Removes every entry, and nothing else in the directory. Returns how
     /// many were removed.
     pub fn purge(&self) -> usize {
+        if !self.0.kept {
+            return 0;
+        }
         purge(&self.dir(), DECODED.extension)
     }
     /// The size cap in bytes, shared with clones used by existing workers.
@@ -254,11 +281,14 @@ impl DecodeCache {
         file_in(&self.dir(), key)
     }
     pub fn contains(&self, key: &str) -> bool {
-        self.file(key).is_file()
+        self.0.kept && self.file(key).is_file()
     }
     /// The cached image for `key`, with its recovered image set; `metadata` comes
     /// from opening the RAW, which is cheap. `None` on a miss or an unusable entry.
     pub fn load(&self, key: &str, metadata: &Metadata) -> Option<CameraImage> {
+        if !self.0.kept {
+            return None;
+        }
         let path = self.file(key);
         let image = Self::read(&path, key, metadata).ok()?;
         // Mark as recently used for eviction.
@@ -354,6 +384,10 @@ impl DecodeCache {
             recovered.pixels.len() == image.pixels.len(),
             "Recovered size mismatch"
         );
+        // Refused as a kept one would be, then not kept.
+        if !self.0.kept {
+            return Ok(());
+        }
         let change = |i: usize| Change {
             index: i as u32,
             value: recovered.pixels[i],
@@ -588,6 +622,16 @@ mod tests {
         one.set_folder(None);
         assert_eq!(one.dir(), dir.path().join("decoded"));
         Ok(())
+    }
+    /// No cache keeps nothing, but refuses what a cache refuses.
+    #[test]
+    fn no_cache_refuses_an_image_a_cache_would() {
+        let mut rendered = image(4, 3, 0.2);
+        rendered.metadata.source = rawmakase_model::camera_data::Source::Rendered;
+        let none = DecodeCache::none();
+        assert!(none.store("r", &rendered).is_err(), "RAWs only");
+        none.store("a", &image(4, 3, 0.2)).unwrap();
+        assert!(!none.contains("a") && none.load("a", &image(4, 3, 0.2).metadata).is_none());
     }
     #[test]
     fn changed_limit_reaches_existing_workers_and_controls_eviction() -> Result<()> {

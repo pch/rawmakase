@@ -66,10 +66,30 @@ pub fn pixel_format_for(
     }
 }
 
+/// What an export has to say besides "Exported": a watermark it left out or
+/// drew without its text, and a JPEG larger than its size limit.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Noted {
+    /// About the watermark, such as a Simple Copyright Watermark left out for
+    /// want of a copyright.
+    pub watermark: Option<String>,
+    /// A JPEG no quality made fit its size limit.
+    pub over_limit: Option<super::OverLimit>,
+}
+
+impl Noted {
+    /// Both, as the export reports them: the watermark's first.
+    pub fn text(&self) -> Option<String> {
+        let notes: Vec<String> = (self.watermark.iter().cloned())
+            .chain(self.over_limit.map(|n| n.to_string()))
+            .collect();
+        (!notes.is_empty()).then(|| notes.join("; "))
+    }
+}
+
 /// Exports `photo` to `target` on the CPU reference backend, reporting progress from
 /// 0 to 1. Stops between stages once `cancel` is set. Returns what the export has to
-/// say besides "Exported", such as a Simple Copyright Watermark left out for want of
-/// a copyright, or a JPEG larger than its size limit.
+/// say besides "Exported".
 pub fn run(
     photo: Photo,
     settings: &ExportSettings,
@@ -77,7 +97,7 @@ pub fn run(
     replace: super::Replace,
     cancel: Cancel<'_>,
     progress: impl Fn(f32),
-) -> Result<Option<String>> {
+) -> Result<Noted> {
     run_with_backend(
         photo,
         settings,
@@ -100,7 +120,7 @@ pub fn run_with_backend(
     backend: &crate::develop::ExportBackend,
     cancel: Cancel<'_>,
     progress: impl Fn(f32),
-) -> Result<Option<String>> {
+) -> Result<Noted> {
     check(&photo.recipe, settings, target)?;
     let target_format =
         crate::export_settings::Format::from_path(target).unwrap_or(settings.format);
@@ -116,7 +136,7 @@ pub fn run_with_backend(
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let note = super::export_pixels(
+    let over_limit = super::export_pixels(
         target,
         &photo.source,
         &prepared.rendered,
@@ -126,8 +146,10 @@ pub fn run_with_backend(
         replace,
     )?;
     progress(1.);
-    let notes: Vec<String> = prepared.notice.into_iter().chain(note).collect();
-    Ok((!notes.is_empty()).then(|| notes.join("; ")))
+    Ok(Noted {
+        watermark: prepared.notice,
+        over_limit,
+    })
 }
 
 /// Refuses an export of `recipe` with `settings` to `target` that could not

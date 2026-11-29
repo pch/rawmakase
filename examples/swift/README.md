@@ -87,7 +87,7 @@ The library plan's measures, as this example takes them:
 - **One dependency.** `Cargo.toml` names `rawmakase-core` and UniFFI;
   `scripts/crate-closures.sh` checks its tree from its lock file.
 - **No environment, no `unsafe`.** As above.
-- **Small glue.** 471 lines of Rust (`src/lib.rs` and `src/editor.rs`, lines
+- **Small glue.** 473 lines of Rust (`src/lib.rs` and `src/editor.rs`, lines
   that are neither blank nor comments), and 206 of Swift that talk to the
   binding (`EditorModel.swift`); the views are 185. The Electron example's
   Rust for the same editor is 531, its binding included.

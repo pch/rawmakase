@@ -79,7 +79,7 @@ pub(super) fn jpeg(
     profile: Vec<u8>,
     directories: Directories,
     embed: &Embed,
-) -> Result<Option<String>> {
+) -> Result<Option<super::OverLimit>> {
     let jpeg = Jpeg::new(image, profile, directories, embed.xmp.clone());
     let (bytes, note) = match options.max_bytes {
         Some(limit) => {

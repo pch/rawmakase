@@ -16,8 +16,8 @@ pub enum ErrorKind {
     /// The file or the request is one RAWmakase does not handle, such as a
     /// CMYK JPEG. The message says which.
     Unsupported,
-    /// Something named is not there: a file, a camera profile, a preset.
-    Missing,
+    /// Something named is not there, and which.
+    Missing(Missing),
     /// The file is no longer the one the work was made for.
     Changed,
     /// The destination is already there, and the call was not told to replace
@@ -27,6 +27,21 @@ pub enum ErrorKind {
     Invalid,
     /// Anything else, as its message.
     Other,
+}
+
+/// What an [`ErrorKind::Missing`] failure did not find, for an app that
+/// offers to find or install it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Missing {
+    /// A file: the photo, a preset or recipe file, a folder.
+    File,
+    /// A camera profile an edit names, or a Lensfun calibration or a look's
+    /// settings that a catalog's edit names by content.
+    Profile,
+    /// The pixels a mask or an AI Remove spot of the edit was made from,
+    /// which RAWmakase keeps apart from the edit.
+    Raster,
 }
 
 /// An error of the library: its [`ErrorKind`] and the chain of causes.
@@ -63,9 +78,10 @@ impl Error {
     /// say.
     ///
     /// The crates mark each kind with a type somewhere in the chain
-    /// (`rawmakase_cancel::Cancelled`, `rawmakase_model::error`'s four, a
-    /// missing mask raster or catalog asset, the raster and RAW decoders' and
-    /// AI Denoise's `Unsupported`); a missing file is the system's "not found". Work that
+    /// (`rawmakase_cancel::Cancelled`, `rawmakase_model::error`'s `Invalid`,
+    /// `MissingProfile`, `Changed` and `Exists`, a missing mask raster or
+    /// catalog asset, the raster and RAW decoders' and AI Denoise's
+    /// `Unsupported`, the raster readers' `Refused`); a missing file is the system's "not found". Work that
     /// was cancelled is cancelled whatever else its chain says. Otherwise the
     /// first cause in the chain that has a kind gives it, so a failure is the
     /// kind of what went wrong, not of a cause it was handled from.
@@ -84,17 +100,18 @@ impl Error {
 }
 
 fn kind_of(cause: &(dyn std::error::Error + 'static)) -> Option<ErrorKind> {
-    use rawmakase_model::error::{Changed, Exists, Invalid, Missing};
+    use rawmakase_model::error::{Changed, Exists, Invalid, MissingProfile};
     use rawmakase_model::storage::{mask_assets, recipe_assets};
     if let Some(e) = cause.downcast_ref::<Error>() {
         Some(e.kind)
     } else if cause.is::<rawmakase_decode::raster::Unsupported>()
+        || cause.is::<rawmakase_decode::raster::Refused>()
         || cause.is::<rawmakase_decode::raw::Unsupported>()
         || cause.is::<rawmakase_decode::ai::denoise::Unsupported>()
     {
         Some(ErrorKind::Unsupported)
-    } else if cause.is::<Missing>() {
-        Some(ErrorKind::Missing)
+    } else if cause.is::<MissingProfile>() {
+        Some(ErrorKind::Missing(Missing::Profile))
     } else if cause.is::<Changed>() {
         Some(ErrorKind::Changed)
     } else if cause.is::<Exists>() {
@@ -104,16 +121,19 @@ fn kind_of(cause: &(dyn std::error::Error + 'static)) -> Option<ErrorKind> {
         // not hold for it.
         Some(ErrorKind::Invalid)
     } else if let Some(e) = cause.downcast_ref::<mask_assets::AssetError>() {
-        use mask_assets::AssetError::{Missing, PatchMissing};
-        matches!(e, Missing(_) | PatchMissing(_)).then_some(ErrorKind::Missing)
+        use mask_assets::AssetError::{Missing as Raster, PatchMissing};
+        matches!(e, Raster(_) | PatchMissing(_)).then_some(ErrorKind::Missing(Missing::Raster))
     } else if let Some(e) = cause.downcast_ref::<recipe_assets::AssetError>() {
-        matches!(e, recipe_assets::AssetError::Missing(..)).then_some(ErrorKind::Missing)
+        // A camera profile, a Lensfun calibration or a look's settings a
+        // catalog's edit names by content.
+        matches!(e, recipe_assets::AssetError::Missing(..))
+            .then_some(ErrorKind::Missing(Missing::Profile))
     } else {
         // Only "not found": "already exists" from the system names no
         // destination (a cache folder blocked by a file says it too), so a
         // destination that exists is typed where it is refused.
         let io = cause.downcast_ref::<std::io::Error>()?;
-        (io.kind() == std::io::ErrorKind::NotFound).then_some(ErrorKind::Missing)
+        (io.kind() == std::io::ErrorKind::NotFound).then_some(ErrorKind::Missing(Missing::File))
     }
 }
 
@@ -142,7 +162,7 @@ impl std::error::Error for Error {
 mod tests {
     use super::*;
     use anyhow::Context;
-    use rawmakase_model::error::{Changed, Exists, Invalid, Missing};
+    use rawmakase_model::error::{Changed, Exists, Invalid, MissingProfile};
 
     fn kind(e: anyhow::Error) -> ErrorKind {
         Error::of(e).kind()
@@ -159,7 +179,10 @@ mod tests {
             ErrorKind::Unsupported
         );
         for (e, want) in [
-            (anyhow::Error::new(Missing::new("m")), ErrorKind::Missing),
+            (
+                anyhow::Error::new(MissingProfile::new("m")),
+                ErrorKind::Missing(Missing::Profile),
+            ),
             (anyhow::Error::new(Changed::new("c")), ErrorKind::Changed),
             (anyhow::Error::new(Exists::new("e")), ErrorKind::Exists),
             (anyhow::Error::new(Invalid::new("i")), ErrorKind::Invalid),
@@ -167,7 +190,7 @@ mod tests {
             assert_eq!(kind(under(e)), want);
         }
         let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
-        assert_eq!(kind(under(gone.into())), ErrorKind::Missing);
+        assert_eq!(kind(under(gone.into())), ErrorKind::Missing(Missing::File));
         let taken = rawmakase_model::error::Exists::from_error(
             std::io::Error::from(std::io::ErrorKind::AlreadyExists).into(),
         );
@@ -179,9 +202,10 @@ mod tests {
     fn existing_typed_causes_give_their_kinds() {
         use rawmakase_model::storage::{mask_assets, recipe_assets};
         let raster = mask_assets::AssetError::Missing("abc".into());
-        assert_eq!(kind(anyhow::Error::new(raster)), ErrorKind::Missing);
+        let raster_missing = ErrorKind::Missing(Missing::Raster);
+        assert_eq!(kind(anyhow::Error::new(raster)), raster_missing);
         let patch = mask_assets::AssetError::PatchMissing("abc".into());
-        assert_eq!(kind(anyhow::Error::new(patch)), ErrorKind::Missing);
+        assert_eq!(kind(anyhow::Error::new(patch)), raster_missing);
         let damaged = mask_assets::AssetError::Corrupt("abc".into(), "short".into());
         assert_eq!(kind(anyhow::Error::new(damaged)), ErrorKind::Other);
         let asset = recipe_assets::AssetError::NoSource;

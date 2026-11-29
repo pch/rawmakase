@@ -33,7 +33,7 @@ pub use rawmakase_export::{export, watermark};
 // reached by its crate path: this crate's own `ai_denoise` is the service.
 pub use rawmakase_decode::ai::cache as ai_cache;
 pub use rawmakase_decode::dev::{decode_dump, fingerprint, half_check};
-pub use rawmakase_decode::{camera_look, color_management, decode_cache, photo, raw};
+pub use rawmakase_decode::{camera_look, color_management, decode_cache, libraries, photo, raw};
 pub(crate) use rawmakase_decode::{decode, editable_preview, raster};
 // AI Denoise's service, shared by the app and the command line, and the model pack
 // it runs (crates/rawmakase-denoise).

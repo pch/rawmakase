@@ -226,7 +226,7 @@ pub(in crate::app) struct Decoding {
     pub demosaic: crate::camera_data::Demosaic,
     pub cache: Option<crate::decode_cache::DecodeCache>,
     /// What each photo is opened with and its edit resolved among.
-    pub libraries: crate::environment::Libraries,
+    pub libraries: crate::libraries::Libraries,
 }
 #[cfg(test)]
 impl Default for Decoding {
@@ -235,7 +235,7 @@ impl Default for Decoding {
         Self {
             demosaic: Default::default(),
             cache: None,
-            libraries: crate::environment::Libraries {
+            libraries: crate::libraries::Libraries {
                 profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
                 ..Default::default()
             },
@@ -1019,7 +1019,7 @@ fn photo_settings(
     catalog: &Catalog,
     photo: &SyncTarget,
     defaults: &DevelopDefaults,
-    libraries: &crate::environment::Libraries,
+    libraries: &crate::libraries::Libraries,
 ) -> Result<(Settings, Vec<String>)> {
     let opened = crate::photo::open_source(&photo.path, &libraries.lenses, Cancel::NEVER)
         .with_context(|| format!("{} can't be read", photo.name))?;
@@ -1055,7 +1055,7 @@ pub(in crate::app) fn starting_recipe(
     catalog: &Catalog,
     target: &SyncTarget,
     defaults: &Arc<DevelopDefaults>,
-    libraries: &crate::environment::Libraries,
+    libraries: &crate::libraries::Libraries,
     cancel: Cancel<'_>,
 ) -> Result<Recipe> {
     let record = catalog.edit_record(target.id)?;
@@ -1387,8 +1387,8 @@ impl Editor {
         let defaults = self.raw_defaults.clone();
         let decoding = Decoding {
             demosaic: self.session.demosaic,
-            cache: Some(self.decode_cache().clone()),
-            libraries: crate::environment::libraries(&self.core),
+            cache: Some(self.libraries.decoded.clone()),
+            libraries: self.libraries.clone(),
         };
         let progress = Arc::new(BatchProgress::new(change.name(), targets.len()));
         // Moving to another photo or catalog waits, so neither can see an edit change

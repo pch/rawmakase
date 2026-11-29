@@ -2,7 +2,7 @@
 //! library, starts from its raw defaults, sets Exposure, and exports OUT in
 //! the format its extension names, printing what each step took.
 use rawmakase_core::{
-    CacheLimits, Cancel, Context, Decode, ExportSettings, Parameter, RawDefaults, View,
+    CacheLimits, Cancel, Context, Decode, ExportRequest, Parameter, RawDefaults, View,
 };
 use std::time::Instant;
 
@@ -78,15 +78,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let started = Instant::now();
-    let note = ctx.export(
-        &photo,
-        &recipe,
-        &ExportSettings::default(),
-        &out,
-        false,
-        Cancel::NEVER,
-        |_| {},
-    )?;
+    let note = photo.export(&recipe, &ExportRequest::new(&out), Cancel::NEVER, |_| {})?;
     println!(
         "exported in {:?}{}",
         started.elapsed(),

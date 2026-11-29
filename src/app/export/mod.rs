@@ -437,7 +437,7 @@ impl Editor {
                         path: p.source.clone(),
                         standalone: p.id.is_none(),
                         descriptive: p.fields.lacks_descriptive(),
-                        lenses: self.lens_profiles().clone(),
+                        lenses: self.libraries.lenses.clone(),
                     })
                     .collect();
                 self.exports
@@ -650,8 +650,8 @@ impl Editor {
             watermark: None,
             watermarks: self.watermarks(),
             demosaic: self.session.demosaic,
-            cache: Some(self.decode_cache().clone()),
-            lenses: self.lens_profiles().clone(),
+            cache: Some(self.libraries.decoded.clone()),
+            lenses: self.libraries.lenses.clone(),
             ai: self.ai_service(),
             file: self.document.image_file.clone(),
         })
@@ -825,10 +825,10 @@ impl Editor {
             defaults: self.raw_defaults.clone(),
             watermark: pending.watermark,
             demosaic: self.session.demosaic,
-            cache: self.decode_cache().clone(),
-            lenses: self.lens_profiles().clone(),
-            profiles: self.camera_profiles().clone(),
-            fits: self.libraries().fits,
+            cache: self.libraries.decoded.clone(),
+            lenses: self.libraries.lenses.clone(),
+            profiles: self.libraries.profiles.clone(),
+            fits: self.libraries.fits.clone(),
             watermarks: self.watermarks(),
             ai: self.ai_service(),
         };

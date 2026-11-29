@@ -298,8 +298,8 @@ impl Editor {
         let defaults = self.raw_defaults.clone();
         let decoding = Decoding {
             demosaic: self.session.demosaic,
-            cache: Some(self.decode_cache().clone()),
-            libraries: crate::environment::libraries(&self.core),
+            cache: Some(self.libraries.decoded.clone()),
+            libraries: self.libraries.clone(),
         };
         let change = BatchChange::AutoSync(Box::new(waiting.change));
         let source = SyncSource::Open(Box::new(waiting.source));

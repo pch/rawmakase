@@ -186,7 +186,7 @@ fn a_batch_export_matches_develops_export_pixel_for_pixel() -> anyhow::Result<()
                 watermark: None,
                 watermarks: Default::default(),
                 demosaic: Default::default(),
-                cache: editor.decode_cache().clone(),
+                cache: editor.libraries.decoded.clone(),
                 ai: rawmakase_decode::ai::denoise::AiService::refusing("no AI Denoise in tests"),
             },
             batch::Lanes::for_machine(2, None),

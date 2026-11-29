@@ -12,7 +12,7 @@
 //! first when one is due, and a frame older than the one shown never reaches
 //! Swift.
 use rawmakase_core::{
-    CacheLimits, Cancel, Context, Decode, Defaults, ErrorKind, ExportSettings, Gpu, Image,
+    CacheLimits, Cancel, Context, Decode, Defaults, ErrorKind, Existing, ExportRequest, Gpu, Image,
     Inserted, Parameter, Photo, RawDefaults, Recipe, RenderJob, RenderLoop, Rendered, Scale,
     ToneCurve, View,
 };
@@ -64,7 +64,7 @@ impl From<ErrorKind> for Kind {
         match kind {
             ErrorKind::Cancelled => Self::Cancelled,
             ErrorKind::Unsupported => Self::Unsupported,
-            ErrorKind::Missing => Self::Missing,
+            ErrorKind::Missing(_) => Self::Missing,
             ErrorKind::Changed => Self::Changed,
             ErrorKind::Exists => Self::Exists,
             ErrorKind::Invalid => Self::Invalid,
@@ -492,7 +492,6 @@ impl Editor {
             return Err(EditorError::Superseded);
         }
         Ok(Arc::new(Snapshot {
-            ctx: self.ctx.clone(),
             photo: document.photo.clone(),
             recipe: document.recipe.clone(),
         }))
@@ -509,7 +508,6 @@ impl Editor {
 /// writes, whatever is opened or changed before it runs.
 #[derive(uniffi::Object)]
 pub struct Snapshot {
-    ctx: Context,
     photo: Arc<Photo>,
     recipe: Recipe,
 }
@@ -521,16 +519,14 @@ impl Snapshot {
     /// asked. Returns a warning, if the export had one. Takes as long as a
     /// full-size render: call it off the main thread.
     pub fn export(&self, path: String) -> Result<Option<String>> {
-        let settings = ExportSettings::default();
-        Ok(self.ctx.export(
-            &self.photo,
-            &self.recipe,
-            &settings,
-            &path,
-            true,
-            Cancel::NEVER,
-            |_| {},
-        )?)
+        let request = ExportRequest {
+            existing: Existing::Replace,
+            ..ExportRequest::new(path)
+        };
+        let notice = self
+            .photo
+            .export(&self.recipe, &request, Cancel::NEVER, |_| {})?;
+        Ok(notice.map(|n| n.to_string()))
     }
 }
 
@@ -552,7 +548,7 @@ impl Editor {
             tag: edit.into(),
             image: document.image.clone(),
             recipe: document.recipe.clone(),
-            view: View::Fit(max_edge),
+            view: view_at(max_edge),
             cancel: inner.cancel.clone(),
         });
     }
@@ -609,5 +605,14 @@ fn state(inner: &Inner) -> EditorState {
             .collect(),
         curve: Some(curve(document.recipe.curve())),
         edit: inner.last_edit,
+    }
+}
+
+/// The library's view of the whole photo within `max_edge` pixels, as the
+/// interface sends it: 0 for its full size.
+pub fn view_at(max_edge: u32) -> View {
+    match max_edge {
+        0 => View::Full,
+        edge => View::Fit(edge),
     }
 }

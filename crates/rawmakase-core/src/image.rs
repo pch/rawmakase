@@ -1,6 +1,7 @@
 //! A decoded image: a photo's pixels, ready to render.
 use crate::Recipe;
 use rawmakase_model::camera_data::CameraImage;
+use rawmakase_model::storage::Identity;
 use rayon::prelude::*;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -14,6 +15,8 @@ use std::sync::{Arc, OnceLock};
 pub struct Image {
     image: Arc<CameraImage>,
     source: Arc<Path>,
+    /// The file as the photo that decoded it opened it.
+    identity: Option<Identity>,
     highest: Arc<OnceLock<f32>>,
 }
 
@@ -39,12 +42,31 @@ pub struct DecodeStats {
 }
 
 impl Image {
-    pub(crate) fn new(image: Arc<CameraImage>, source: &Path) -> Self {
+    pub(crate) fn new(image: Arc<CameraImage>, source: &Path, identity: Option<Identity>) -> Self {
         Self {
             image,
             source: source.into(),
+            identity,
             highest: Arc::default(),
         }
+    }
+
+    /// Whether this is a decode of the file at `path` as `identity` names
+    /// it: the same file, however its path is spelled, and the same photo
+    /// when both identities were read, as the catalog judges one only
+    /// touched since. An identity alone is not enough: it is the size and
+    /// the first 64 KB, which two scans with the same border can share.
+    pub(crate) fn is_of(&self, path: &Path, identity: Option<&Identity>) -> bool {
+        let same_file = *self.source == *path
+            || matches!(
+                (std::fs::canonicalize(&self.source), std::fs::canonicalize(path)),
+                (Ok(ours), Ok(theirs)) if ours == theirs
+            );
+        same_file
+            && match (&self.identity, identity) {
+                (Some(ours), Some(theirs)) => ours.same_photo(theirs),
+                _ => true,
+            }
     }
 
     pub(crate) fn camera(&self) -> &Arc<CameraImage> {
@@ -90,9 +112,9 @@ impl Image {
     /// The size in pixels `recipe` renders this image at in `view`: a Fit's
     /// whole photo, its long edge at most the view's, or a region's own size.
     pub fn size_in(&self, recipe: &Recipe, view: crate::View) -> crate::Result<(u32, u32)> {
-        match view {
-            crate::View::Fit(edge) => self.size_at(recipe, edge),
-            crate::View::Region([_, _, w, h]) => Ok((w, h)),
+        match (view, view.whole_edge()?) {
+            (crate::View::Region([_, _, w, h]), _) => Ok((w, h)),
+            (_, edge) => self.size_at(recipe, edge.unwrap_or(0)),
         }
     }
 

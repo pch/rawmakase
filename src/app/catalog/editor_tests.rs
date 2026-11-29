@@ -792,7 +792,8 @@ fn reopening_an_earlier_catalog_reports_its_upgrade() -> anyhow::Result<()> {
     let ctx = egui::Context::default();
     let event = super::folder_locations::reopened(
         &crate::catalog::CatalogLocation::File(earlier.path.clone()),
-        &crate::environment::Libraries::default(),
+        &crate::libraries::Libraries::default(),
+        &Default::default(),
         true,
         Default::default(),
         &tx,
@@ -833,7 +834,8 @@ fn opening_a_catalog_again_keeps_only_the_newest_backup() -> anyhow::Result<()> 
     let open = |chosen: bool| {
         let event = super::folder_locations::reopened(
             &location,
-            &crate::environment::Libraries::default(),
+            &crate::libraries::Libraries::default(),
+            &Default::default(),
             chosen,
             Default::default(),
             &tx,
