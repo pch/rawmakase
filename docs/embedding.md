@@ -212,6 +212,14 @@ done (`AiDenoise::stop`, which waits until the deadline it is given and no
 longer). Its results are kept in the context's cache, so an export of the
 same file again, with any setting changed, reuses the result.
 
+An edit has AI Denoise on through `Recipe::set_ai_denoise(true)`, as the
+Detail panel's switch does it: Luminance and Color noise reduction go to 0,
+since the denoised photo has no noise left for them, and its Amount
+(`Parameter::AiDenoiseAmount`) is kept. That is the edit to make. An edit
+whose saved form has only the switch on keeps its Color noise reduction and
+renders a little differently (on one test photo, by up to 3 of 255 on 8% of
+its pixels).
+
 ```rust
 let ctx = Context::builder()
     .local_data_dir(&app.local_data)       // models/ holds the model pack

@@ -155,7 +155,9 @@ impl Recipe {
     /// defaults come back if it is still at that 0. Its Amount
     /// ([`Parameter::AiDenoiseAmount`](crate::Parameter::AiDenoiseAmount),
     /// 50 by default) is kept either way. A switched-off Detail panel is
-    /// turned back on, as a slider in it turns it on.
+    /// turned back on, as a slider in it turns it on. This is the way to
+    /// switch it on: a saved recipe with only its switch set keeps Color
+    /// noise reduction and renders a little differently.
     pub fn set_ai_denoise(&mut self, on: bool) {
         let before = self.0.clone();
         self.0.switch_ai_denoise(on);
