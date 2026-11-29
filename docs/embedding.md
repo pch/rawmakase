@@ -80,20 +80,55 @@ ones keeps what it started from.
 
 ## A photo, start to finish
 
+A whole program: open a photo, edit it in a session with Undo, save the
+edit, read it back and export it. A context needs nothing to start with: no
+data folder means only RAWmakase's own profiles and presets, and no cache
+means each decode reads the file again. `Cancel::NEVER` is the `Cancel` of
+work nothing will cancel; an app's own is `Cancel::new(&flag)`, over an
+`AtomicBool` it sets.
+
 ```rust
-use rawmakase_core::{Cancel, Decode, ExportRequest, Parameter, RawDefaults, View};
+use rawmakase_core::{
+    Cancel, Context, EditSession, Existing, ExportRequest, Gesture, Parameter, RawDefaults,
+    Recipe, View,
+};
 
-let defaults = ctx.raw_defaults(&RawDefaults::default()); // Adobe Default
-let photo = ctx.open(path, cancel)?;            // metadata and the profiles that fit
-let mut recipe = photo.starting_recipe(&defaults)?.recipe; // and a note when the defaults couldn't be used
-photo.set(&mut recipe, Parameter::Temperature, 5200.)?; // white balance follows
-recipe.curve_mut().insert([0.25, 0.2]);         // the point curve, by its methods
+fn main() -> rawmakase_core::Result<()> {
+    let ctx = Context::builder().build()?;
+    let photo = ctx.open("photo.dng", Cancel::NEVER)?; // metadata and the profiles that fit
+    let defaults = ctx.raw_defaults(&RawDefaults::default()); // Adobe Default
+    let started = photo.starting_recipe(&defaults)?; // and a note if the defaults couldn't be used
+    let mut session = EditSession::new(started.recipe);
 
-let image = photo.decode(Decode::Full, cancel)?; // reads the file again
-let frame = ctx.render(&image, &recipe, View::Fit(2048), cancel)?;
-let rgba = frame.rgba8();
+    // Each change is one History step; `edit` returns what the change returns.
+    let exposure = photo.value(session.recipe(), Parameter::Exposure);
+    session.edit(Gesture::Released, |r| photo.set(r, Parameter::Exposure, exposure + 0.5))?;
+    session.edit(Gesture::Released, |r| photo.set(r, Parameter::Temperature, 5200.))?; // kelvin
+    session.edit(Gesture::Released, |r| r.curve_mut().insert([0.25, 0.2]));
+    session.undo(); // the curve point
+    session.redo();
 
-let exported = photo.export(&recipe, &ExportRequest::new("out.jpg"), cancel, |_| {})?;
+    // Saving is the app's: the recipe to write, then how the write went.
+    if let Some(save) = session.begin_save() {
+        let written = std::fs::write("photo.edit.json", save.recipe().to_json());
+        session.finish_save(save, written.map_err(|e| e.to_string()));
+    }
+    let recipe = Recipe::from_json(&std::fs::read_to_string("photo.edit.json").unwrap())?;
+
+    let image = photo.decode(rawmakase_core::Decode::Full, Cancel::NEVER)?;
+    let frame = ctx.render(&image, &recipe, View::Fit(1024), Cancel::NEVER)?;
+    println!("{}x{} on screen", frame.width(), frame.height());
+
+    let request = ExportRequest {
+        existing: Existing::Replace, // without it, a file already there is `Exists`
+        ..ExportRequest::new("photo.jpg")
+    };
+    let exported = photo.export(&recipe, &request, Cancel::NEVER, |_| {})?;
+    for notice in &exported.notices {
+        eprintln!("photo.jpg: {notice}");
+    }
+    Ok(())
+}
 ```
 
 - **A photo** keeps its metadata and the camera profiles that fit, not a
@@ -102,8 +137,10 @@ let exported = photo.export(&recipe, &ExportRequest::new("out.jpg"), cancel, |_|
   opened (`Changed`).
 - **A recipe** is the library's `Recipe`, changed by the library's rules.
   Change a slider with
-  `Photo::set`, which brings along what depends on it, and draw it from
-  `Photo::control`: its range, step, scale, value and text. A profile is
+  `Photo::set`, which brings along what depends on it, in the units its
+  slider shows (Temperature in kelvin for a RAW, relative for a rendered
+  file), read it with `Photo::value`, and draw it from `Photo::control`: its
+  range, step, scale, value and text. A profile is
   one of `Photo::profiles`, or a file read for the photo
   (`Photo::load_profile`), chosen with `Photo::set_profile`. Each
   `Parameter` has a name (`exposure`, `temperature`) for a binding.
