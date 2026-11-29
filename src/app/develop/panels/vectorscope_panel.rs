@@ -5,14 +5,16 @@
 //! graticule has a plain rim, a short tick of each primary's and secondary's
 //! color on it keying its direction, a soft arc where sRGB's limit lies well
 //! beyond the rim (green's and magenta's, [`limit_corners`]), a mark at the
-//! neutral centre and the skin tone line. While the pointer is over the photo,
+//! neutral centre, and the skin tone line in an outlined wedge of the hues and
+//! saturations skin looks real in, which names itself when hovered
+//! ([`SKIN_TIP`]). While the pointer is over the photo,
 //! a ring marks where the pixel under it lands, and crosshairs mark the sample
 //! points, the edit's in white and the reference's in orange
 //! ([`crate::app::develop::sample_points`]).
 //!
 //! It has no color bar boxes: a photo is never a test signal, and sRGB output
 //! can't break broadcast limits, so they would only be clutter. Its menu shows
-//! the line, zooms to twice the scale, shows the sample points or the
+//! the skin tones, zooms to twice the scale, shows the sample points or the
 //! reference's trace, or hides the scope. Two buttons in its top right corner zoom and
 //! show the sample points, and dragging the card's bottom edge resizes it.
 //!
@@ -94,6 +96,45 @@ const LIMIT_BEYOND: f32 = 0.05;
 const KEY_SATURATION: f32 = 0.55;
 /// The skin tone line's color: a warm, light tone that reads on the trace.
 const SKIN_LINE: Color32 = Color32::from_rgba_premultiplied(150, 114, 90, 160);
+/// The hues of the skin wedge, in degrees counterclockwise from +Cb, the skin
+/// tone line ([`SKIN_TONE_DEGREES`]) inside them: the extremes of NIST's
+/// reference set of human skin reflectance (Cooksey, Allen and Tsai, J. Res.
+/// NIST 122:26, 2017), whose 100 people's inner forearms, lit by D65 and
+/// encoded as sRGB, fall from 116° to 136° through the scope's own
+/// [`chroma`], half of them from 125° to 131°. A hue holds at any exposure
+/// short of clipping. The ColorChecker's skin patches, whose reflectances were
+/// matched to measured skin, lie at 122° and 123°. The set has no one darker
+/// than L* 43, and forearms are a little less red than faces. Each edge has a
+/// degree's margin, as their colors rounded to 8 bits move a fraction of one.
+const SKIN_HUES: (f32, f32) = (115., 137.);
+/// The saturations of the skin wedge, as Cb–Cr distance from neutral, which,
+/// unlike hue, follows exposure. The same 100 people lie from 0.072 to 0.118
+/// exposed so that white is white, from 0.040 two stops under, and up to 0.14
+/// half a stop over. Inside the wedge's inner edge, skin is gray: very dark
+/// skin, or deep shadow, comes nearest it. Past the outer edge it looks
+/// painted.
+const SKIN_CHROMA: (f32, f32) = (0.02, 0.15);
+/// The skin wedge's outline: the skin tone line's warm tone, lighter, so it
+/// reads over a face's own orange trace, on a dark edge
+/// ([`SKIN_OUTLINE_EDGE`]). A glow behind the trace was tried first and
+/// vanished wherever a face was, which is where it is wanted.
+const SKIN_OUTLINE: Color32 = Color32::from_rgb(214, 164, 130);
+/// The skin wedge's outline while the pointer is inside it: the same warm tone a
+/// little lighter, enough to show what the tip is about without outshining
+/// the trace.
+const SKIN_OUTLINE_HOVERED: Color32 = Color32::from_rgb(234, 192, 162);
+/// The dark edge under the skin wedge's outline, keeping it readable on any
+/// trace.
+const SKIN_OUTLINE_EDGE: Stroke = Stroke {
+    width: 3.,
+    color: Color32::from_black_alpha(110),
+};
+/// What the skin wedge is, shown while the pointer is inside it, with where its
+/// hues come from ([`SKIN_HUES`]).
+const SKIN_TIP: &str = "Skin tones: the hues and saturations skin looks natural in, \
+     115° to 137° around the skin tone line at 123°, where NIST's 100 measured \
+     people fall. Redder reads as flushed or sunburnt, yellower as sallow; nearer \
+     the centre, skin turns gray, and past the outer edge it looks painted.";
 /// The share of the scope's side Cb and Cr from -0.5 to 0.5 take, leaving a
 /// margin for the targets at the edge.
 const INSET: f32 = 0.94;
@@ -102,6 +143,13 @@ const INSET: f32 = 0.94;
 /// fills: Cb ±0.5 across nearly all of it ([`INSET`]), or ±0.25 `zoomed`.
 fn scale(plot: Rect, zoomed: bool) -> f32 {
     plot.width() * INSET * if zoomed { 2. } else { 1. }
+}
+
+/// The chroma `[cb, cr]` at `at` on a scope about `centre`, `scale` points to
+/// one unit of Cb or Cr ([`scale`]): Cb rises to the right, Cr upwards.
+fn chroma_at(at: Pos2, centre: Pos2, scale: f32) -> [f32; 2] {
+    let d = (at - centre) / scale;
+    [d.x, -d.y]
 }
 
 /// The trace's light in each of `scope`'s cells, 0 to 1, row by row: how many
@@ -319,6 +367,27 @@ where
     texture
 }
 
+/// Whether a chroma `[cb, cr]` lies inside the skin wedge ([`SKIN_HUES`],
+/// [`SKIN_CHROMA`]).
+fn in_skin_wedge([cb, cr]: [f32; 2]) -> bool {
+    let ((from, to), (inner, outer)) = (SKIN_HUES, SKIN_CHROMA);
+    let degrees = cr.atan2(cb).to_degrees();
+    (from..=to).contains(&degrees) && (inner..=outer).contains(&cb.hypot(cr))
+}
+/// The skin wedge's outline ([`SKIN_HUES`], [`SKIN_CHROMA`]) about `centre`,
+/// `scale` points to one unit of Cb or Cr.
+fn skin_outline(centre: Pos2, scale: f32) -> Vec<Pos2> {
+    const STEPS: usize = 16;
+    let ((from, to), (inner, outer)) = (SKIN_HUES, SKIN_CHROMA);
+    let at = |k: usize, chroma: f32| {
+        let angle = (from + (to - from) * k as f32 / STEPS as f32).to_radians();
+        centre + Vec2::new(angle.cos(), -angle.sin()) * chroma * scale
+    };
+    (0..=STEPS)
+        .map(|k| at(k, outer))
+        .chain((0..=STEPS).rev().map(|k| at(k, inner)))
+        .collect()
+}
 /// The pure hue in the direction `angle` (radians counterclockwise from +Cb), as
 /// encoded sRGB: Rec. 709's inverse of a chroma in that direction, stretched so
 /// its channels span 0 to 1, so blue is `[0, 0, 1]` rather than a pastel.
@@ -668,7 +737,23 @@ impl Editor {
                 Stroke::new(1.5, color(hue, 0.2 + 0.5 * light)),
             ));
         }
+        // The skin wedge's outline over the trace, where a face's cloud would
+        // hide anything drawn under it, with the skin tone line through it.
+        // Hovered, it lightens a little, naming what the tip that shows is
+        // about.
+        let on_skin = view.skin_line
+            && response
+                .hover_pos()
+                .is_some_and(|at| in_skin_wedge(chroma_at(at, centre, scale)));
         if view.skin_line {
+            let outline = skin_outline(centre, scale);
+            let stroke = if on_skin {
+                Stroke::new(1.25, SKIN_OUTLINE_HOVERED)
+            } else {
+                Stroke::new(1., SKIN_OUTLINE)
+            };
+            painter.add(egui::Shape::closed_line(outline.clone(), SKIN_OUTLINE_EDGE));
+            painter.add(egui::Shape::closed_line(outline, stroke));
             let angle = SKIN_TONE_DEGREES.to_radians();
             let end = centre + Vec2::new(angle.cos(), -angle.sin()) * rim;
             painter.line_segment([centre, end], Stroke::new(1., SKIN_LINE));
@@ -692,13 +777,17 @@ impl Editor {
         let hovered = self.sample_marks(ui, &painter, plot, on_scope, [edit_rgb, reference_rgb]);
         let response = if hovered {
             response
+        } else if on_skin {
+            response.on_hover_text(SKIN_TIP)
         } else {
             response.on_hover_text(
                 "Vectorscope of the whole photo, or of what the selected mask selects: \
                  hue around the circle, saturation out from the centre, in Rec. 709. \
                  Ticks of color on the rim key each direction; the rim lights where \
-                 colors clip; the line marks skin tones, a ring the pixel under the \
-                 pointer, and crosshairs the sample points. In Reference View, \
+                 colors clip; the outlined wedge holds the hues and saturations skin \
+                 looks real in, the line through it the classic skin tone line. A \
+                 ring marks the pixel under the pointer, and crosshairs the sample \
+                 points. In Reference View, \
                  Show Reference Trace in this menu shows this photo's colors in \
                  azure and the reference's in orange, white where both match.",
             )
@@ -722,7 +811,7 @@ impl Editor {
         menu_width(ui, 200.);
         ui.spacing_mut().item_spacing.y = 0.;
         let view = &mut self.view.vectorscope;
-        if menu_item(ui, "Skin Tone Line", "", true, view.skin_line) {
+        if menu_item(ui, "Skin Tones", "", true, view.skin_line) {
             view.skin_line = !view.skin_line;
             ui.close();
         }
@@ -1444,6 +1533,60 @@ mod tests {
         })
     }
 
+    /// The skin wedge holds the ColorChecker's skin patches, photographic skin
+    /// from fair to deep and the extremes of NIST's measured skin, and leaves
+    /// out what no longer looks like skin: gray, sallow yellow, magenta, red and
+    /// skin pushed to a painted saturation.
+    #[test]
+    fn the_skin_wedge_holds_skin_and_leaves_out_the_rest() {
+        let srgb = |hex: u32| [16, 8, 0].map(|s| ((hex >> s) & 0xff) as f32 / 255.);
+        let wedge = |rgb: [f32; 3]| in_skin_wedge(chroma(rgb));
+        // The ColorChecker's light and dark skin, photographic swatches from
+        // fair to deep, and NIST's reddest, yellowest and darkest measured
+        // skin ([`SKIN_HUES`]).
+        for hex in [
+            0xc29682, 0x735244, 0xd1a38c, 0xb37a62, 0x8a5a44, 0xe8beac, 0xb58f85, 0xb49377,
+            0xc3a58b,
+        ] {
+            assert!(wedge(srgb(hex)), "{hex:06x}");
+        }
+        for (what, rgb) in [
+            ("gray", [0.5, 0.5, 0.5]),
+            ("sallow", srgb(0xc8b450)),
+            ("magenta", srgb(0xc06090)),
+            ("red", [1., 0., 0.]),
+            ("painted", srgb(0xf07820)),
+        ] {
+            assert!(!wedge(rgb), "{what}");
+        }
+    }
+
+    /// The skin wedge's tip shows where the outline is drawn: on the skin tone
+    /// line inside the wedge, read back from the point the scope draws it at,
+    /// and not beside it, at its centre or past its outer edge.
+    #[test]
+    fn the_skin_tip_shows_inside_the_outlined_wedge() {
+        let (centre, scale) = (Pos2::new(160., 140.), 282.);
+        let draw = |[cb, cr]: [f32; 2]| centre + Vec2::new(cb, -cr) * scale;
+        let at = |degrees: f32, chroma: f32| {
+            let a = degrees.to_radians();
+            in_skin_wedge(chroma_at(
+                draw([chroma * a.cos(), chroma * a.sin()]),
+                centre,
+                scale,
+            ))
+        };
+        assert!(at(SKIN_TONE_DEGREES, 0.1));
+        assert!(at(SKIN_TONE_DEGREES, 0.14));
+        assert!(!at(SKIN_TONE_DEGREES, 0.01), "the centre");
+        assert!(!at(SKIN_TONE_DEGREES, 0.17), "painted");
+        assert!(!at(100., 0.1), "redder");
+        assert!(!at(150., 0.1), "yellower");
+        let outline = skin_outline(centre, scale);
+        let corner = chroma_at(outline[0], centre, scale);
+        assert!(corner[0].hypot(corner[1]) > 0.14 && corner[0] < 0. && corner[1] > 0.);
+    }
+
     /// The histogram and the vectorscope under it as Develop's right panel draws
     /// them, for `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]): a typical photo,
     /// zoomed, without the skin tone line, in the narrowest panel, dragged to its
@@ -1463,6 +1606,7 @@ mod tests {
         for (name, width, view, photo) in [
             ("vectorscope", 330., shown, true),
             ("vectorscope-pointer", 330., shown, true),
+            ("vectorscope-skin-tip", 330., shown, true),
             ("vectorscope-clipping", 330., shown, true),
             ("vectorscope-reference-hues", 330., shown, true),
             ("vectorscope-reference", 330., traced, true),
@@ -1573,9 +1717,12 @@ mod tests {
                 true,
             ),
         ] {
-            crate::app::ui::shots::shot(
+            // The skin tip's shot rests the pointer inside the skin wedge.
+            let pointer = (name == "vectorscope-skin-tip").then_some(egui::pos2(162., 222.));
+            crate::app::ui::shots::shot_hovering(
                 name,
                 Vec2::new(width + 20., 560.),
+                pointer,
                 move |e, _| {
                     e.module = crate::app::Module::Develop;
                     e.view.vectorscope = view;

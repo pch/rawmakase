@@ -1,7 +1,7 @@
 //! Develop's vectorscope: the whole photo's colors by hue and saturation alone,
 //! as a Rec. 709 video vectorscope plots them ([`crate::rendered::Vectorscope`]),
 //! in the histogram's card, under it. It is off until the user shows it, and the
-//! choice, with its skin tone line, zoom, size and whether it compares with a
+//! choice, with its skin tones, zoom, size and whether it compares with a
 //! reference, is kept in the session.
 //!
 //! It is measured on the frames the preview renders, so it moves with a slider
@@ -57,12 +57,13 @@ pub(in crate::app) const MIN_SIDE: u16 = 120;
 /// limits it further as it is drawn.
 const MAX_SAVED_SIDE: u16 = 1000;
 
-/// What the user chose to see: whether the scope shows, with the skin tone line,
+/// What the user chose to see: whether the scope shows, with the skin tones,
 /// at twice the scale, how large and whether it compares with a reference.
 /// Saved in the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) struct VectorscopeView {
     pub(in crate::app) shown: bool,
+    /// The skin tone line and the wedge of skin tones around it.
     pub(in crate::app) skin_line: bool,
     /// Twice the scale: Cb and Cr from -0.25 to 0.25 fill the scope, for the
     /// low saturations most photos have.
