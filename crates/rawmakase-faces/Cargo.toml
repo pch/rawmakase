@@ -3,7 +3,7 @@ name = "rawmakase-faces"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "Finding people in photos for RAWmakase: the face models' pinned contracts and pack, detection, alignment and embedding through ONNX Runtime"
+description = "Finding people in photos for RAWmakase: the face models' pinned contracts and pack, detection, alignment and embedding through ONNX Runtime, and grouping faces by person"
 license.workspace = true
 publish = false
 

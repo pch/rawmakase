@@ -90,8 +90,10 @@ fn faces_are_found_and_the_same_face_mirrored_is_the_same_person() {
         let mirrored = image::imageops::flip_horizontal(&image);
         let flipped = find(&mut finder, &mirrored);
         let mut matched = 0;
-        // Faces of 64 pixels and more: smaller ones are too small to recognise reliably.
-        for face in faces.iter().filter(|f| f.pixels >= 64.0) {
+        for face in faces
+            .iter()
+            .filter(|f| f.pixels >= FACES.grouping.min_group_px)
+        {
             let centre = 1.0 - (face.bbox[0] + face.bbox[2] / 2.0);
             let Some(twin) = flipped.iter().find(|f| {
                 (f.bbox[0] + f.bbox[2] / 2.0 - centre).abs() < face.bbox[2] / 4.0

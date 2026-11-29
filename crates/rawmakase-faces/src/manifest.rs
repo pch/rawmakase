@@ -1,6 +1,6 @@
 //! The pinned contract of the face models, and the files their pack is made of.
 //!
-//! Everything detection, alignment, embedding and the installer need to know
+//! Everything detection, alignment, embedding, grouping and the installer need to know
 //! about the two models lives here; nothing else in the crate hard-codes a size, a
 //! tensor name, a threshold or a file. [`FACES`] is the pair RAWmakase runs: YuNet
 //! (OpenCV Zoo, MIT) finds faces and their five landmarks, SFace (OpenCV Zoo,
@@ -64,6 +64,31 @@ pub struct EmbedderSpec {
     pub attribution: &'static str,
 }
 
+/// How faces are grouped, per embedder: distances are cosine distances (1 − cosine
+/// similarity) between unit vectors, 0 to 2. Tuned for [`FACES`]' embedder; another
+/// embedder brings its own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GroupingParams {
+    /// Two unnamed faces at most this far apart are neighbours.
+    pub link: f32,
+    /// A face with at least this many neighbours (itself included) is a group's core:
+    /// a group starts only where this many faces are close to each other.
+    pub min_group: usize,
+    /// Faces whose shorter side is smaller than this many pixels of the image analysed
+    /// are kept and shown but neither grouped nor suggested: too small to recognise
+    /// reliably.
+    pub min_group_px: f32,
+    /// A face is suggested for a person when its distance to them (the mean of its
+    /// [`GroupingParams::votes`] nearest confirmed faces of theirs) is at most this.
+    pub suggest: f32,
+    /// How many of a person's confirmed faces must each be within
+    /// [`GroupingParams::suggest`] of a face to suggest it (fewer when the person has
+    /// fewer).
+    pub votes: usize,
+    /// The distance to the next nearest person must be greater by at least this.
+    pub margin: f32,
+}
+
 /// The detector and the embedder RAWmakase runs together, with their pack's identity.
 #[derive(Debug, Clone, Copy)]
 pub struct FaceModels {
@@ -74,6 +99,7 @@ pub struct FaceModels {
     pub version: u32,
     pub detector: DetectorSpec,
     pub embedder: EmbedderSpec,
+    pub grouping: GroupingParams,
 }
 
 impl FaceModels {
@@ -183,6 +209,18 @@ pub const FACES: FaceModels = FaceModels {
                       https://github.com/zhongyy/SFace, MobileFaceNet converted to ONNX by \
                       Chengrui Wang, from OpenCV Zoo (https://github.com/opencv/opencv_zoo), \
                       Apache-2.0.",
+    },
+    // SFace's own verification threshold is a cosine similarity of 0.363 (OpenCV
+    // Zoo's `sface.py`): two faces at least that similar are likely one person. Linking
+    // groups is stricter, as a chain of looser links joins strangers; to be tuned on
+    // real libraries.
+    grouping: GroupingParams {
+        link: 0.5,
+        min_group: 3,
+        min_group_px: 64.0,
+        suggest: 0.6,
+        votes: 2,
+        margin: 0.05,
     },
 };
 
