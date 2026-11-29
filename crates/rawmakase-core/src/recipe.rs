@@ -91,6 +91,32 @@ impl Recipe {
         Ok(recipe)
     }
 
+    /// Saves the whole recipe at `path`, as [`Recipe::to_json`] writes it:
+    /// written beside it first, synced, then put in place, so a write that
+    /// fails or is cut short leaves the file there as it was. Replaces a file
+    /// already at `path`.
+    pub fn save_to(&self, path: impl AsRef<std::path::Path>) -> Result<()> {
+        use std::io::Write;
+        rawmakase_model::storage::write_atomic(
+            path.as_ref(),
+            rawmakase_model::storage::Replace::Overwrite,
+            |file| Ok(file.write_all(self.to_json().as_bytes())?),
+        )
+        .map_err(crate::Error::of)
+    }
+
+    /// The recipe [`Recipe::save_to`] saved at `path`, by this release or an
+    /// earlier one, as [`Recipe::from_json`] reads it.
+    ///
+    /// [`ErrorKind::Missing`](crate::ErrorKind::Missing) when there is no
+    /// file; [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for one that
+    /// isn't a saved recipe.
+    pub fn load_from(path: impl AsRef<std::path::Path>) -> Result<Recipe> {
+        let text = std::fs::read_to_string(path.as_ref())
+            .map_err(|e| crate::Error::of(anyhow::Error::from(e)))?;
+        Self::from_json(&text)
+    }
+
     /// Whether the edit renders AI Denoise, which an export runs with the
     /// `ai-denoise` feature and a renderer doesn't run:
     /// [`Parameter::AiDenoiseAmount`](crate::Parameter::AiDenoiseAmount) at 0

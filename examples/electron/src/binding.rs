@@ -26,7 +26,6 @@ fn js_error(error: editor::Error) -> napi::Error {
             }
             _ => Status::GenericFailure,
         },
-        editor::Error::Write(_) => Status::GenericFailure,
         _ => Status::InvalidArg,
     };
     napi::Error::new(status, error.to_string())

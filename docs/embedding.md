@@ -108,12 +108,13 @@ fn main() -> rawmakase_core::Result<()> {
     session.undo(); // the curve point
     session.redo();
 
-    // Saving is the app's: the recipe to write, then how the write went.
+    // Where the edit is kept is the app's: the recipe to write, then how
+    // the write went. A file of it is written whole or not at all.
     if let Some(save) = session.begin_save() {
-        let written = std::fs::write("photo.edit.json", save.recipe().to_json());
-        session.finish_save(save, written.map_err(|e| e.to_string()));
+        let written = save.recipe().save_to("photo.edit.json");
+        session.finish_save(save, written.map_err(|e| format!("{e:#}")));
     }
-    let recipe = Recipe::from_json(&std::fs::read_to_string("photo.edit.json").unwrap())?;
+    let recipe = Recipe::load_from("photo.edit.json")?;
 
     let image = photo.decode(rawmakase_core::Decode::Full, Cancel::NEVER)?;
     let frame = ctx.render(&image, &recipe, View::Fit(1024), Cancel::NEVER)?;
@@ -181,7 +182,9 @@ fn main() -> rawmakase_core::Result<()> {
 - **A recipe's saved form** (`Recipe::to_json`, `Recipe::from_json`) is the
   whole edit, spots, masks and profile with it, in the versioned form
   RAWmakase saves edits in, which later releases read: what an app keeps
-  as a photo's edit. A preset (`Photo::save_as_preset`, read back with
+  as a photo's edit, in a file with `Recipe::save_to` (written beside it
+  and put in place, so a failed save leaves the last one) and
+  `Recipe::load_from`, or wherever else it keeps them. A preset (`Photo::save_as_preset`, read back with
   `Context::recipe_from_preset`, or with `Context::load_preset` to apply
   to another photo) is what is shared between photos, and leaves the
   photo's own parts out.
@@ -485,3 +488,5 @@ change to the listing comes with a line here.
   `Notice::GuidedUpright`: an export measures what the edit has yet to
   measure (a preset's Upright or Straighten Auto) on its full decode,
   where it left it out. `EditSession::begin_save` is `#[must_use]`.
+  `Recipe::save_to` and `Recipe::load_from` keep the whole edit in a file,
+  written whole or not at all.

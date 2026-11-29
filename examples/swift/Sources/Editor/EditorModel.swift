@@ -319,7 +319,6 @@ public final class EditorModel {
         case .NoSuchPoint(let index): return "The curve has no point \(index)"
         case .Superseded: return "Another photo was opened meanwhile"
         case .Thread(let message): return "The render thread could not start: \(message)"
-        case .Write(let message): return "The edit could not be saved: \(message)"
         }
     }
 }

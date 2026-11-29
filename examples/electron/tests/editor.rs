@@ -297,7 +297,7 @@ fn a_save_during_another_leaves_the_file_with_the_newer_recipe() {
                 .save_with(1, &saved, |recipe, path| {
                     started.send(()).unwrap();
                     released.recv().unwrap();
-                    std::fs::write(path, recipe.to_json())
+                    recipe.save_to(path)
                 })
                 .unwrap()
         })
@@ -347,7 +347,7 @@ fn a_save_whose_photo_was_replaced_writes_nothing() {
                 .save_with(1, &held, |recipe, path| {
                     started.send(()).unwrap();
                     released.recv().unwrap();
-                    std::fs::write(path, recipe.to_json())
+                    recipe.save_to(path)
                 })
                 .unwrap()
         })

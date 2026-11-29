@@ -67,8 +67,6 @@ pub enum Error {
     Superseded,
     /// The render thread could not be started.
     Thread(String),
-    /// The edit could not be written where it was to be saved.
-    Write(std::io::Error),
 }
 
 impl std::fmt::Display for Error {
@@ -80,7 +78,6 @@ impl std::fmt::Display for Error {
             Self::NoSuchPoint(index) => write!(f, "The curve has no point {index}"),
             Self::Superseded => f.write_str("Another photo was opened meanwhile"),
             Self::Thread(e) => write!(f, "The render thread could not start: {e}"),
-            Self::Write(e) => write!(f, "The edit could not be saved: {e}"),
         }
     }
 }
@@ -505,7 +502,8 @@ impl Editor {
 
     /// Saves the edit of the photo opened as edit `asked`, as it is when the
     /// write's turn comes, at `path`: the whole recipe in RAWmakase's saved
-    /// form ([`Recipe::to_json`]), which leaves no unsaved changes unless the
+    /// form ([`Recipe::save_to`], written whole or not at all), which leaves
+    /// no unsaved changes unless the
     /// recipe changes while it is written. The
     /// photo is named when Save is pressed, before its dialog: once another
     /// has taken its place, the save is refused as [`Error::Superseded`] and
@@ -513,9 +511,7 @@ impl Editor {
     /// the write: call it off the interface's thread. Returns the session's
     /// `history`.
     pub fn save_edit(&self, asked: u32, path: &Path) -> Result<String> {
-        self.save_with(asked, path, |recipe, path| {
-            std::fs::write(path, recipe.to_json())
-        })
+        self.save_with(asked, path, |recipe, path| recipe.save_to(path))
     }
 
     /// Saves the recipe of the photo opened as edit `asked` as a RAWmakase
@@ -533,7 +529,7 @@ impl Editor {
         &self,
         asked: u32,
         path: &Path,
-        write: impl FnOnce(&Recipe, &Path) -> std::io::Result<()>,
+        write: impl FnOnce(&Recipe, &Path) -> rawmakase_core::Result<()>,
     ) -> Result<String> {
         let _ordered = self.shared.saves.lock().unwrap_or_else(|e| e.into_inner());
         let (save, recipe) = {
@@ -555,10 +551,10 @@ impl Editor {
         // A save of a photo since replaced counts for nothing in the new one's
         // session.
         if let Some(save) = save {
-            let result = written.as_ref().map(|_| ()).map_err(ToString::to_string);
+            let result = written.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"));
             document.session.finish_save(save, result);
         }
-        written.map_err(Error::Write)?;
+        written?;
         Ok(history(&document.session).to_string())
     }
 }
