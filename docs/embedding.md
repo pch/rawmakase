@@ -6,9 +6,9 @@ interface. This guide is for the programmer writing that app. How the library
 is being built, and what comes next, is the [library plan](embedding-plan.md).
 
 **Status: being built.** One photo, start to finish: opening it, decoding,
-editing its settings, presets and Auto, rendering a view on the CPU or the
-GPU and exporting a file. Catalogs, the edit session and AI Denoise come in
-the plan's later steps. Nothing is stable before 1.0: pin a release tag.
+editing its settings, presets and Auto, with Undo, Redo and unsaved changes
+in an edit session, rendering a view on the CPU or the GPU and exporting a
+file. Catalogs and AI Denoise come in the plan's later steps. Nothing is stable before 1.0: pin a release tag.
 
 ## Depending on it
 
@@ -100,6 +100,17 @@ let notice = photo.export(&recipe, &ExportRequest::new("out.jpg"), cancel, |_| {
   Presets apply with `Photo::apply_preset`, measuring their Auto settings
   on a decode, and `Photo::auto_tone` and `auto_white_balance` are the
   Basic panel's Auto.
+- **An edit session** (`EditSession`, the `edit` feature, on by default)
+  holds the recipe while it is edited, with its History and whether it has
+  changes not yet saved. Each change is `EditSession::edit` with the same
+  calls on the recipe it is given (`Photo::set`, the curve's methods), and
+  a `Gesture` saying whether the control is still held: a drag is one
+  History step once it is released (or `release` is called), and a change
+  that changes nothing is none. `undo`, `redo`, `can_undo`, `can_redo` and
+  `has_unsaved_changes` are what an Edit menu shows. Where the recipe is
+  saved is the app's: `begin_save` gives the recipe to write, and
+  `finish_save` says how the write went, so an edit made while it is
+  written, on another thread, still needs saving afterwards.
 - **A renderer** (`Context::renderer`) is kept by the thread that renders
   a view: the whole photo at a size, or a region at 100%. Before an edit's
   frame, `Renderer::draft_due` says whether a reduced draft should be shown
@@ -316,3 +327,5 @@ the surface is promised (the plan's stage 6).
   decode of the photo's file (the same file, and, where both were read, the
   same size and first 64 KB as opened) as `Invalid`, where they measured
   whatever they were given.
+- **An edit session**: the `edit` feature, on by default, with
+  `EditSession`, its `Gesture` and the `Save` a save begins with.

@@ -284,11 +284,9 @@ impl History {
         }
         moved
     }
-    #[cfg(any(test, feature = "test-support"))]
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
-    #[cfg(any(test, feature = "test-support"))]
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }

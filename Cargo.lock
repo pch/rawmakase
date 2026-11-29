@@ -4064,6 +4064,7 @@ dependencies = [
  "image",
  "rawmakase-cancel",
  "rawmakase-decode",
+ "rawmakase-editing",
  "rawmakase-engine",
  "rawmakase-export",
  "rawmakase-interop",

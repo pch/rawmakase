@@ -49,6 +49,10 @@
 //!   so what depends on it follows, and the point curve with
 //!   [`ToneCurve`]'s `insert`, `move_point` and `remove`. A photo's
 //!   [`Metadata`] and the export's `ExportSettings` are plain values.
+//! - **An edit session** (the `edit` feature, on by default): an
+//!   `EditSession` holds a recipe while it is edited, with its History for
+//!   Undo and Redo and whether it has changes not yet saved, over the same
+//!   changes.
 //!
 //! Every RAWmakase type the library's items name is one an app names from
 //! the library, never a type of a crate under it. Third-party types show
@@ -103,6 +107,8 @@ mod photo;
 mod recipe;
 mod render;
 mod render_loop;
+#[cfg(feature = "edit")]
+mod session;
 
 pub use context::{CacheLimits, Context, ContextBuilder};
 pub use defaults::{CameraDefault, DefaultChoice, Defaults, RawDefaults};
@@ -125,6 +131,8 @@ pub use rawmakase_model::color::hdr_output::{HdrGamut, HdrOutput, HdrTransfer};
 pub use recipe::{CurveMut, Recipe};
 pub use render::{Frame, Renderer, View};
 pub use render_loop::{RenderJob, RenderLoop, Rendered};
+#[cfg(feature = "edit")]
+pub use session::{EditSession, Gesture, Save};
 /// wgpu, whose instance flags, power preference and adapter description the
 /// GPU's options and [`Context::gpu_adapter`] name.
 #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]

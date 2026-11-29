@@ -368,10 +368,23 @@ impl EditSession {
     pub fn history_mut(&mut self) -> &mut History {
         &mut self.history
     }
-    /// Undoes the latest History step on the settings.
-    #[cfg(any(test, feature = "test-support"))]
+    /// Undoes the latest History step, to be saved; a gesture still held ends
+    /// as its step first. Returns whether there was one to undo.
     pub fn undo(&mut self) -> bool {
-        self.set_whole(|s| s.history.undo(&mut s.recipe))
+        self.finish_gesture();
+        let moved = self.set_whole(|s| s.history.undo(&mut s.recipe));
+        if moved {
+            self.save.mark_changed();
+        }
+        moved
+    }
+    /// Redoes the step undone last, to be saved. Returns whether there was one.
+    pub fn redo(&mut self) -> bool {
+        let moved = self.set_whole(|s| s.history.redo(&mut s.recipe));
+        if moved {
+            self.save.mark_changed();
+        }
+        moved
     }
     /// Shows History state `applied` (steps applied), as a History click does,
     /// to be saved.
@@ -605,6 +618,26 @@ mod tests {
         // Back to the step that added the first mask.
         assert!(session.jump(1));
         assert_eq!(session.mask_lists(), 3);
+    }
+
+    #[test]
+    fn undo_and_redo_are_saved_and_end_a_held_gesture_first() {
+        let mut session = EditSession::default();
+        session.change(None, |r| r.exposure = 1.);
+        let frame = session.begin();
+        session.recipe_mut().exposure = 2.;
+        session.finish(frame, Gesture::Held);
+        session.save_state_mut().saved();
+        // The drag is a step of its own, and Undo takes it back.
+        assert!(session.undo());
+        assert_eq!(session.recipe().exposure, 1.);
+        assert!(session.save_state().needs_save());
+        assert!(session.history().can_redo());
+        session.save_state_mut().saved();
+        assert!(session.redo());
+        assert_eq!(session.recipe().exposure, 2.);
+        assert!(session.save_state().needs_save());
+        assert!(!session.redo());
     }
 
     #[test]
