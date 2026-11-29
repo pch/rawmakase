@@ -377,6 +377,25 @@ fn a_presets_upright_is_measured_on_a_full_decode() {
         .unwrap()
         .recipe;
     assert!(!applied.0.upright.needs_analysis());
+    // One usable guide beside one too short corrects nothing: left for the
+    // export, which says why.
+    guided.0.upright.guides = vec![
+        guide([0.2, 0.1], [0.2, 0.9]),
+        guide([0.5, 0.5], [0.5, 0.505]),
+    ];
+    let applied = photo
+        .apply_preset(&guided, &brighter, Some(&full))
+        .unwrap()
+        .recipe;
+    assert!(applied.0.upright.needs_analysis());
+    #[cfg(feature = "export")]
+    {
+        let out = dir.path().join("short.tif");
+        let exported = photo
+            .export(&applied, &ExportRequest::new(&out), Cancel::NEVER, |_| {})
+            .unwrap();
+        assert_eq!(exported.notices.len(), 1, "{:?}", exported.notices);
+    }
 }
 
 /// A profile is chosen from the photo's own, as the Profile menu chooses it:

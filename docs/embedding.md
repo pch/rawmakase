@@ -500,4 +500,6 @@ change to the listing comes with a line here.
   `Recipe::save_to` and `Recipe::load_from` keep the whole edit in a file,
   written whole or not at all. `apply_preset` and `apply_settings` measure
   a preset's Upright on a full decode they are given, and
-  `Preset::measures_photo` says so for one that names an Upright mode.
+  `Preset::measures_photo` says so for one that names an Upright mode (a
+  preset changing a lens setting needs the full decode too, which it can't
+  see: pass the full decode whenever the app holds one).

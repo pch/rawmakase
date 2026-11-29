@@ -89,7 +89,10 @@ impl Preset {
     /// Whether applying it measures the photo, so it needs the photo's full
     /// decode: Auto Settings, Auto white balance, an automatic B&W mix, or an
     /// Upright mode, which [`Photo::apply_preset`] measures for this photo on
-    /// a full decode so that a render shows it as an export does.
+    /// a full decode so that a render shows it as an export does. A preset
+    /// that changes a lens setting also drops the photo's own Upright
+    /// corrections, which this can't see from the preset alone: pass the full
+    /// decode whenever the app holds one.
     pub fn measures_photo(&self) -> bool {
         self.0.measures_photo() || self.0.names_upright()
     }
@@ -225,8 +228,8 @@ impl Photo {
     /// Measured on nothing or on a half-size draft, which gives other
     /// corrections, it is left without them: a render leaves it out and
     /// [`Photo::export`](crate::Photo::export) measures it on its full decode.
-    /// So is a Guided Upright whose guides correct nothing (too few, or too
-    /// steep a turn), which the export measures and says why
+    /// So is a Guided Upright whose guides correct nothing, which the export
+    /// measures and says why
     /// ([`Notice::GuidedUpright`](crate::Notice::GuidedUpright)); guides that
     /// correct only as nearly as they allow are measured here, and say
     /// nothing. Pass the full decode whenever the app holds one: a preset that
@@ -367,22 +370,27 @@ pub(crate) fn measure(
 
 /// [`measure`] on `image` when it is a full decode; a half-size draft gives
 /// other corrections than the full image, so it measures nothing. Guides
-/// that correct nothing (too few, or calling for too steep a turn) are left
-/// unmeasured, for the export to measure and say why
+/// that correct nothing, for whatever reason, leave the Upright unmeasured,
+/// for the export to measure and say why
 /// ([`Notice::GuidedUpright`](crate::Notice)); guides that correct as nearly
 /// as they allow are kept, so a render shows what the export writes.
 fn measured_on(recipe: &mut rawmakase_model::model::recipe::Recipe, image: Option<&Image>) {
-    use rawmakase_engine::develop::guided::Issue;
+    use rawmakase_model::model::transform::UprightMode;
+    const IDENTITY: [f32; 9] = [1., 0., 0., 0., 1., 0., 0., 0., 1.];
     let Some(image) = image.filter(|i| i.camera().photo_scale() >= 1.) else {
         return;
     };
     let mut measured = recipe.clone();
-    if !matches!(
-        measure(&mut measured, image.camera()),
-        Some(Issue::TooFew | Issue::TooSteep)
-    ) {
-        *recipe = measured;
+    let issue = measure(&mut measured, image.camera());
+    let corrected_nothing = measured
+        .upright
+        .corrections
+        .get(UprightMode::Guided.code())
+        .is_none_or(|m| m.iter().zip(IDENTITY).all(|(a, b)| (a - b).abs() < 1e-6));
+    if issue.is_some() && corrected_nothing {
+        measured.upright = recipe.upright.clone();
     }
+    *recipe = measured;
 }
 
 /// `after`, an edit of `before`, with a switched-off panel turned back on
