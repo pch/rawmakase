@@ -854,7 +854,7 @@ fn render_says_what_its_export_noted() {
     let out = dir.path().join("guided.tif");
     let options = Render {
         input: photo,
-        output: out.clone(),
+        output: out,
         max_edge: 64,
         ..Default::default()
     };
