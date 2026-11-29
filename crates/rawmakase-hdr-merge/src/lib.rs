@@ -497,7 +497,7 @@ pub fn merge(
         &exif[frames[0].input],
         &kept[0].metadata,
         baseline_exposure,
-        options,
+        &options.software,
     )?;
     let region = facts.default_crop.unwrap_or([0, 0, r.width, r.height]);
     let crop = coverage
@@ -587,7 +587,7 @@ fn facts(
     darkest_exif: &Option<CameraExif>,
     darkest: &Metadata,
     baseline_exposure: f64,
-    options: &MergeOptions,
+    software: &str,
 ) -> Result<DngFacts, Error> {
     let or = |file: &str, named: &str| {
         if file.trim().is_empty() {
@@ -637,7 +637,7 @@ fn facts(
         make: or(&r.exif_make, &r.make),
         model: or(&r.exif_model, &r.model),
         unique_camera_model,
-        software: options.software.clone(),
+        software: software.to_owned(),
         white_level: WHITE,
         baseline_exposure,
         calibrations: vec![Calibration {

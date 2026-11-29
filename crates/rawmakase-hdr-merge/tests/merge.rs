@@ -193,6 +193,7 @@ fn dng(samples: &[u16], shutter: (u32, u32), subseconds: &str) -> Vec<u8> {
         rational(33437, &[(8, 1)]),
         short(34855, &[100]),
         ascii(36867, "2026:11:18 12:00:00"),
+        short(41989, &[28]),
         ascii(37521, subseconds),
     ];
     // Header, the EXIF directory, the main directory, the strip.
@@ -891,4 +892,96 @@ fn names_that_are_taken_are_not_replaced() {
         })
         .count();
     assert_eq!(leftovers, 0);
+}
+
+#[test]
+fn a_panorama_reopens_as_camera_rgb_with_an_optional_crop() {
+    use rawmakase_hdr_merge::panorama::{Projection, StitchOptions, stitch};
+    let dir = tempfile::tempdir().unwrap();
+    let focal = 28. * f64::from(W).hypot(f64::from(H)) / 36f64.hypot(24.);
+    let mut rng = Noise(514);
+    let spots: Vec<_> = (0..120)
+        .map(|_| {
+            (
+                2. * rng.uniform() - 1.,
+                rng.uniform() - 0.5,
+                0.008 + 0.025 * rng.uniform(),
+            )
+        })
+        .collect();
+    let mut inputs = Vec::new();
+    for (i, yaw) in [-0.42, 0., 0.44_f64].into_iter().enumerate() {
+        let mut rgb = Vec::new();
+        for y in 0..H {
+            for x in 0..W {
+                let x = (f64::from(x) - f64::from(W - 1) * 0.5) / focal;
+                let y = (f64::from(y) - f64::from(H - 1) * 0.5) / focal;
+                let u = x.atan() + yaw;
+                let v = y / x.hypot(1.);
+                let light = spots.iter().fold(0.08f64, |light, &(px, py, size)| {
+                    let d = (u - px).powi(2) + (v - py).powi(2);
+                    if d < 9. * size * size {
+                        light + 0.6 * (-d / (2. * size * size)).exp()
+                    } else {
+                        light
+                    }
+                });
+                rgb.push(if v.abs() < 0.05 && u.abs() < 0.06 {
+                    [1.1, 0.77, 0.62]
+                } else {
+                    NEUTRAL.map(|c| c * light)
+                });
+            }
+        }
+        let path = dir.path().join(format!("{i}.dng"));
+        std::fs::write(
+            &path,
+            dng(&mosaic(&rgb, 1., 7 + i as u64), (1, 125), &format!("0{i}")),
+        )
+        .unwrap();
+        inputs.push(FrameInput::read(&path).unwrap());
+    }
+
+    for (projection, auto_crop) in [
+        (Projection::Cylindrical, true),
+        (Projection::Spherical, false),
+    ] {
+        let result = stitch(
+            &inputs,
+            &StitchOptions {
+                projection,
+                auto_crop,
+                demosaic: Demosaic::Rawmakase,
+                software: "RAWmakase test".into(),
+            },
+            &|_, _| {},
+            Cancel::NEVER,
+        )
+        .unwrap();
+        assert_eq!(result.crop.is_some(), auto_crop);
+        let destination = dir.path().join(format!("{projection:?}.dng"));
+        let file = std::fs::File::create(&destination).unwrap();
+        result
+            .dng
+            .with(&Extras::default())
+            .unwrap()
+            .write_to(&mut std::io::BufWriter::new(file))
+            .unwrap();
+        let raw = rawmakase_decode::photo::open(
+            &destination,
+            &rawmakase_decode::photo::LensProfiles::none(),
+        )
+        .unwrap();
+        assert_eq!(raw.metadata.flip, 0);
+        let drawn = raw
+            .develop(Decode::Full(Demosaic::Rawmakase), Cancel::NEVER)
+            .unwrap();
+        assert!(drawn.width > W + W / 4);
+        let mid = (drawn.height / 2 * drawn.width + drawn.width / 2) as usize;
+        let camera_rgb: [f32; 3] =
+            std::array::from_fn(|c| drawn.pixels[mid][c] / drawn.metadata.wb[c]);
+        assert!(camera_rgb[0] > 0.98, "{camera_rgb:?}");
+        assert!((camera_rgb[1] - 0.77).abs() < 0.025, "{camera_rgb:?}");
+        assert!((camera_rgb[2] - 0.62).abs() < 0.025, "{camera_rgb:?}");
+    }
 }

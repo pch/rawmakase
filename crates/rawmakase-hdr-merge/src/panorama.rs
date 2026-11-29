@@ -1,5 +1,8 @@
 //! Geometry for a single row of overlapping RAW exposures.
 mod align;
+mod stitch;
+
+pub use stitch::{MAX_FRAMES, StitchOptions, StitchStage, Stitched, stitch};
 
 use rawmakase_cancel::{Cancel, Cancelled};
 
