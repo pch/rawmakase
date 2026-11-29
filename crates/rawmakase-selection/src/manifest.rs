@@ -237,6 +237,79 @@ pub fn total_bytes() -> u64 {
     all_files().iter().map(|f| f.size_bytes).sum()
 }
 
+/// What a mask's raster records of the model that made it and what its
+/// answers depend on: its id, the digest of its weights, and the versions of
+/// its contract and of this crate's processing. Saved masks are matched by
+/// these texts, so they change only with the model or its processing.
+struct Identity {
+    id: &'static str,
+    weights: &'static str,
+    version: u32,
+    processing: u32,
+}
+
+impl Identity {
+    fn provenance(&self) -> String {
+        format!("{}@{}", self.id, &self.weights[..16])
+    }
+    fn key(&self) -> String {
+        let Self {
+            id,
+            weights,
+            version,
+            processing,
+        } = self;
+        format!("{id}|{weights}|{version}|{processing}")
+    }
+}
+
+impl ModelSpec {
+    /// The model as a mask's raster records it: its id and the start of its
+    /// weights' digest.
+    pub fn provenance(&self) -> String {
+        self.identity().provenance()
+    }
+    /// What an answer depends on besides the pixels: the model, its weights
+    /// and the versions of its contract and processing. The input identity a
+    /// raster records covers the pixels and how they were rendered beside it.
+    pub fn key(&self) -> String {
+        self.identity().key()
+    }
+    /// Its weights are the image encoder's, which every answer runs.
+    fn identity(&self) -> Identity {
+        let weights = self
+            .files
+            .iter()
+            .find(|f| f.name.strip_suffix("_data") == Some(self.encoder_file))
+            .expect("the image encoder's weights are among the model's files");
+        Identity {
+            id: self.id,
+            weights: weights.sha256,
+            version: self.version,
+            processing: self.processing_version,
+        }
+    }
+}
+
+impl SkySpec {
+    /// The model as a mask's raster records it, as [`ModelSpec::provenance`].
+    pub fn provenance(&self) -> String {
+        self.identity().provenance()
+    }
+    /// What an answer depends on besides the pixels, as [`ModelSpec::key`].
+    pub fn key(&self) -> String {
+        self.identity().key()
+    }
+    fn identity(&self) -> Identity {
+        Identity {
+            id: self.id,
+            weights: self.file.sha256,
+            version: self.version,
+            processing: self.processing_version,
+        }
+    }
+}
+
 /// Every file Sky needs, in a folder of its own: having Subject's models does not oblige
 /// anyone to fetch this one, nor the other way round.
 pub fn sky_files() -> Vec<ModelFile> {
@@ -246,6 +319,22 @@ pub fn sky_files() -> Vec<ModelFile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Saved masks are matched by these texts: a change to them makes every
+    /// raster saved before it look made by another model.
+    #[test]
+    fn the_models_identities_are_the_texts_saved_masks_record() {
+        assert_eq!(SUBJECT.provenance(), "sam2.1-hiera-small@260fd1f0a34e72a3");
+        assert_eq!(
+            SUBJECT.key(),
+            "sam2.1-hiera-small|260fd1f0a34e72a3dc79a739e563b4facc0ba75504818b433a1f808e66637456|1|5"
+        );
+        assert_eq!(SKY.provenance(), "upernet-convnext-base@ed75b2ad81ad2099");
+        assert_eq!(
+            SKY.key(),
+            "upernet-convnext-base|ed75b2ad81ad209949c9580071ed486a72a423037822a49faa4e98991a43b891|1|6"
+        );
+    }
 
     #[test]
     fn digests_are_lowercase_sha256_hex_and_urls_are_pinned() {

@@ -227,30 +227,20 @@ impl Action {
     }
 }
 impl ModelId {
-    /// Its name, its weights' digest and the versions of its contract and processing.
-    fn identity(self) -> (&'static str, &'static str, u32, u32) {
-        match self {
-            Self::Subject => (
-                SUBJECT.id,
-                SUBJECT.files[1].sha256,
-                SUBJECT.version,
-                SUBJECT.processing_version,
-            ),
-            Self::Sky => (SKY.id, SKY.file.sha256, SKY.version, SKY.processing_version),
-        }
-    }
     /// What a generated raster records as having made it.
     pub(crate) fn provenance(self) -> String {
-        let (id, digest, ..) = self.identity();
-        format!("{id}@{}", &digest[..16])
+        match self {
+            Self::Subject => SUBJECT.provenance(),
+            Self::Sky => SKY.provenance(),
+        }
     }
-    /// What an answer depends on besides the pixels: the model, its weights
-    /// and the versions of its contract and processing, as the app's input
-    /// identity of the raster records them. The app's image key covers the
-    /// pixels and how they were rendered.
+    /// What an answer depends on besides the pixels, as the app's input
+    /// identity of the raster records it.
     pub(crate) fn key(self) -> String {
-        let (id, digest, version, processing) = self.identity();
-        format!("{id}|{digest}|{version}|{processing}")
+        match self {
+            Self::Subject => SUBJECT.key(),
+            Self::Sky => SKY.key(),
+        }
     }
 }
 
@@ -267,28 +257,6 @@ mod tests {
             height: 1,
             data: vec![1, 2, 3, 4, 5, 6],
         }
-    }
-
-    /// Saved masks are matched by these texts: a change to them makes every
-    /// raster saved before it look made by another model.
-    #[test]
-    fn the_models_identities_are_the_texts_saved_masks_record() {
-        assert_eq!(
-            ModelId::Subject.provenance(),
-            "sam2.1-hiera-small@260fd1f0a34e72a3"
-        );
-        assert_eq!(
-            ModelId::Subject.key(),
-            "sam2.1-hiera-small|260fd1f0a34e72a3dc79a739e563b4facc0ba75504818b433a1f808e66637456|1|5"
-        );
-        assert_eq!(
-            ModelId::Sky.provenance(),
-            "upernet-convnext-base@ed75b2ad81ad2099"
-        );
-        assert_eq!(
-            ModelId::Sky.key(),
-            "upernet-convnext-base|ed75b2ad81ad209949c9580071ed486a72a423037822a49faa4e98991a43b891|1|6"
-        );
     }
 
     #[test]
