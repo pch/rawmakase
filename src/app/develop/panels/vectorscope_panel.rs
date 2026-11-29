@@ -414,15 +414,12 @@ fn color(rgb: [f32; 3], alpha: f32) -> Color32 {
 /// the reference's sits on its own orange trace or an orange stretch of the
 /// edit's.
 fn sample_mark(painter: &egui::Painter, at: Pos2, reference: bool) {
-    let dark = Color32::from_black_alpha(160);
-    let (axes, ink) = if reference {
+    let (ink, dark) = sample_inks(reference);
+    let axes = if reference {
         let d = std::f32::consts::FRAC_1_SQRT_2;
-        (
-            [Vec2::new(d, d), Vec2::new(d, -d)],
-            color(REFERENCE_INK, 1.),
-        )
+        [Vec2::new(d, d), Vec2::new(d, -d)]
     } else {
-        ([Vec2::X, Vec2::Y], Color32::from_white_alpha(245))
+        [Vec2::X, Vec2::Y]
     };
     for (width, ink) in [(3.5, dark), (1.5, ink)] {
         for axis in axes {
@@ -433,8 +430,111 @@ fn sample_mark(painter: &egui::Painter, at: Pos2, reference: bool) {
         }
     }
 }
+/// A sample point's mark's ink and its dark edge: white for the edit's,
+/// orange for the `reference`'s.
+fn sample_inks(reference: bool) -> (Color32, Color32) {
+    let ink = if reference {
+        color(REFERENCE_INK, 1.)
+    } else {
+        Color32::from_white_alpha(245)
+    };
+    (ink, Color32::from_black_alpha(160))
+}
 /// How far a sample point's cross reaches either side of its color, in points.
 const POINT_ARM: f32 = 5.;
+
+/// Where the pointer's color is marked on the scope.
+#[derive(Debug, PartialEq)]
+enum PointerMark {
+    /// On the scope, where the color plots: a ring.
+    At(Pos2),
+    /// Off the scope, which zoomed a vivid color reaches: an arrowhead with
+    /// its tip `at` the scope's edge, pointing `outward` (a unit vector) toward
+    /// where the color lies.
+    Beyond { at: Pos2, outward: Vec2 },
+}
+
+/// Whether a color plotted `at` falls off the scope drawn in `plot`, that is,
+/// within `margin` points of the plot's edge or beyond it. If so, returns
+/// where the line from the centre toward the color crosses that margin, and
+/// the line's direction (a unit vector); `None` if the color shows.
+fn off_scope(plot: Rect, at: Pos2, margin: f32) -> Option<(Pos2, Vec2)> {
+    let shown = plot.shrink(margin);
+    if shown.contains(at) {
+        return None;
+    }
+    let centre = plot.center();
+    let off = at - centre;
+    let half = shown.size() / 2.;
+    // How far along `off` the line leaves the shown square.
+    let reach = (half.x / off.x.abs()).min(half.y / off.y.abs());
+    Some((centre + off * reach, off.normalized()))
+}
+
+/// The [`PointerMark`] for a color plotted `at` on the scope drawn in `plot`:
+/// a ring wherever it can be seen whole, beyond the rim included, else an
+/// arrowhead at the plot's edge on the line from the centre toward it.
+fn pointer_mark(plot: Rect, at: Pos2) -> PointerMark {
+    // Room for the ring, and its dark edge, inside the plot.
+    match off_scope(plot, at, 4.) {
+        None => PointerMark::At(at),
+        Some((at, outward)) => PointerMark::Beyond { at, outward },
+    }
+}
+
+/// Where a sample point's cross goes for a color plotted `at` on the scope
+/// drawn in `plot`, and, off the scope, the direction toward the color, for
+/// an arrowhead between the cross and the plot's edge. Off the scope, the
+/// cross stays whole inside the plot, on the line toward the color.
+fn sample_cross(plot: Rect, at: Pos2) -> (Pos2, Option<Vec2>) {
+    match off_scope(plot, at, 1.) {
+        None => (at, None),
+        Some((edge, outward)) => (
+            edge - outward * (SAMPLE_ARROW + 1. + POINT_ARM),
+            Some(outward),
+        ),
+    }
+}
+
+/// An arrowhead `length` long and as wide, its tip `at`, pointing `outward`
+/// (a unit vector), in `ink` on an `edge`.
+fn arrowhead(
+    painter: &egui::Painter,
+    at: Pos2,
+    outward: Vec2,
+    length: f32,
+    (ink, edge): (Color32, Color32),
+) {
+    let across = outward.rot90() * length / 2.;
+    let base = at - outward * length;
+    let head = vec![at, base + across, base - across];
+    painter.add(egui::Shape::convex_polygon(
+        head,
+        ink,
+        Stroke::new(1., edge),
+    ));
+}
+
+/// The pointer's [`PointerMark`] in `ink`, on a dark edge so it reads on any
+/// trace.
+fn draw_pointer_mark(painter: &egui::Painter, mark: PointerMark, ink: Color32) {
+    let edge = Color32::from_black_alpha(90);
+    match mark {
+        PointerMark::At(at) => {
+            painter.circle_stroke(at, 3., Stroke::new(2., edge));
+            painter.circle_stroke(at, 3., Stroke::new(1., ink));
+        }
+        PointerMark::Beyond { at, outward } => {
+            arrowhead(painter, at, outward, POINTER_ARROW, (ink, edge));
+        }
+    }
+}
+/// The length and width of the pointer's arrowhead at the scope's edge, in
+/// points.
+const POINTER_ARROW: f32 = 10.;
+/// The length and width of the arrowhead beside a sample point's cross when
+/// its color lies off the scope, in points.
+const SAMPLE_ARROW: f32 = 7.;
 
 /// What a sample point's hover reads: its Melissa RGB percentages, as the
 /// readout under the histogram reads the pointer's; its brightness, the scope's
@@ -975,24 +1075,16 @@ impl Editor {
         let end = centre + Vec2::new(angle.cos(), -angle.sin()) * rim;
         painter.line_segment([centre, end], Stroke::new(1., SKIN_LINE));
         // Where the pixels under the pointer land, read from the trace's own
-        // frame as a sample point there would read them: a ring a dark edge
-        // keeps readable on any trace.
+        // frame as a sample point there would read them. Zoomed, a vivid color
+        // can lie off the scope, and is marked at its edge pointing out rather
+        // than lost; the zoom stays, as the pointer may be passing over it.
         let pointer_rgb = edit.and_then(|(m, _)| self.view.readout.marked(m.pixels()));
         if let Some(rgb) = pointer_rgb {
-            let at = point(chroma(rgb));
-            painter.circle_stroke(at, 3., Stroke::new(2., Color32::from_black_alpha(90)));
-            painter.circle_stroke(
-                at,
-                3.,
-                Stroke::new(1., palette.tone(Tone::BRIGHT).gamma_multiply(0.85)),
-            );
+            let mark = pointer_mark(plot, point(chroma(rgb)));
+            let ink = palette.tone(Tone::BRIGHT).gamma_multiply(0.85);
+            draw_pointer_mark(&painter, mark, ink);
         }
-        // A point beyond the rim, zoomed, sits on it in its direction.
-        let on_scope = |cbcr: [f32; 2]| {
-            let at = point(cbcr) - centre;
-            centre + at * (rim / at.length().max(rim))
-        };
-        let hovered = self.sample_marks(ui, &painter, plot, on_scope, [edit_rgb, reference_rgb]);
+        let hovered = self.sample_marks(ui, &painter, plot, point, [edit_rgb, reference_rgb]);
         let response = if hovered {
             response
         } else if on_skin {
@@ -1075,23 +1167,30 @@ impl Editor {
         point: impl Fn([f32; 2]) -> Pos2,
         colors: [Option<[f32; 3]>; 2],
     ) -> bool {
-        if let [Some(edit), Some(reference)] = colors {
-            let line = [point(chroma(edit)), point(chroma(reference))];
+        // Each cross where its color plots, or, off the scope, inside it with
+        // an arrowhead toward the color.
+        let crosses = colors.map(|rgb| rgb.map(|rgb| sample_cross(plot, point(chroma(rgb)))));
+        if let [Some((edit, _)), Some((reference, _))] = crosses {
+            let line = [edit, reference];
             if line[0].distance(line[1]) > 2. * POINT_ARM {
                 let stroke = Stroke::new(1., Color32::from_white_alpha(110));
                 painter.extend(egui::Shape::dashed_line(&line, stroke, 3., 3.));
             }
         }
         let names = ["Sample", "Reference"];
-        let marks = [(false, colors[0], names[0]), (true, colors[1], names[1])];
+        let marks = [(false, 0), (true, 1)];
         let mut hovered = false;
         // The reference's first, so the edit's, which moves, draws over it.
-        for (reference, rgb, name) in marks.into_iter().rev() {
-            let Some(rgb) = rgb else {
+        for (reference, i) in marks.into_iter().rev() {
+            let (Some(rgb), Some((at, outward))) = (colors[i], crosses[i]) else {
                 continue;
             };
-            let at = point(chroma(rgb));
+            let name = names[i];
             sample_mark(painter, at, reference);
+            if let Some(outward) = outward {
+                let tip = at + outward * (POINT_ARM + 1. + SAMPLE_ARROW);
+                arrowhead(painter, tip, outward, SAMPLE_ARROW, sample_inks(reference));
+            }
             let reach = Rect::from_center_size(at, Vec2::splat(2. * POINT_ARM + space::XS));
             let mark = ui.interact(
                 reach.intersect(plot),
@@ -1421,6 +1520,60 @@ mod tests {
         let beside = drawn_image(&live, Some(&reference), false);
         assert!((0..3).all(|c| (at(&beside, red)[c] - LIVE_AZURE[c]).abs() < 0.01));
         assert_eq!(drawn_image(&live, None, true).size, [n / 2; 2]);
+    }
+
+    /// The pointer's color is marked where it plots whenever that is on the
+    /// scope, beyond the rim too, as pure green is unzoomed. Only off the
+    /// scope, which a vivid color zoomed reaches, is it marked at the scope's
+    /// edge in its direction, pointing outward, rather than clipped out of
+    /// sight.
+    #[test]
+    fn a_pointer_off_the_scope_is_marked_at_its_edge_pointing_out() {
+        let plot = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.));
+        let centre = plot.center();
+        let point =
+            |cbcr| centre + Vec2::new(1., -1.) * Vec2::from(chroma(cbcr)) * scale(plot, false);
+        let green = point([0., 1., 0.]);
+        assert!(
+            (green - centre).length() > 0.5 * scale(plot, false),
+            "past the rim"
+        );
+        assert_eq!(pointer_mark(plot, green), PointerMark::At(green));
+        let PointerMark::Beyond { at, outward } = pointer_mark(plot, centre + Vec2::new(0., -300.))
+        else {
+            panic!("a color off the scope is marked as beyond it");
+        };
+        assert!(
+            (at.x - centre.x).abs() < 1e-4 && plot.contains(at),
+            "{at:?}"
+        );
+        assert!(at.y < plot.top() + 10., "at the top edge: {at:?}");
+        assert!(
+            (outward - Vec2::new(0., -1.)).length() < 1e-4,
+            "{outward:?}"
+        );
+    }
+
+    /// A sample point's cross shows where its color plots whenever that is on
+    /// the scope, beyond the rim too. Off the scope, the cross stays whole
+    /// inside it, on the line from the centre toward its color, with an
+    /// arrowhead pointing out, so it isn't read as a color on the edge.
+    #[test]
+    fn a_sample_point_off_the_scope_is_marked_inside_it_pointing_out() {
+        let plot = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.));
+        let centre = plot.center();
+        let point =
+            |rgb| centre + Vec2::new(1., -1.) * Vec2::from(chroma(rgb)) * scale(plot, false);
+        let green = point([0., 1., 0.]);
+        assert_eq!(sample_cross(plot, green), (green, None));
+        let far = centre + Vec2::new(300., 0.);
+        let (cross, outward) = sample_cross(plot, far);
+        assert_eq!(outward, Some(Vec2::X));
+        assert!(plot.shrink(POINT_ARM).contains(cross), "whole: {cross:?}");
+        assert!(
+            (cross.y - centre.y).abs() < 1e-4 && cross.x > centre.x,
+            "{cross:?}"
+        );
     }
 
     /// The scope's card drawn in a panel 330 points wide, with `events`.
@@ -2069,6 +2222,25 @@ mod tests {
         for (name, width, view, photo) in [
             ("vectorscope", 330., shown, true),
             ("vectorscope-pointer", 330., shown, true),
+            ("vectorscope-pointer-green", 330., shown, true),
+            (
+                "vectorscope-sample-point-beyond",
+                330.,
+                VectorscopeView {
+                    zoomed: true,
+                    ..shown
+                },
+                true,
+            ),
+            (
+                "vectorscope-pointer-beyond",
+                330.,
+                VectorscopeView {
+                    zoomed: true,
+                    ..shown
+                },
+                true,
+            ),
             ("vectorscope-skin-tip", 330., shown, true),
             ("vectorscope-clipping", 330., shown, true),
             ("vectorscope-reference-hues", 330., shown, true),
@@ -2256,6 +2428,20 @@ mod tests {
                     if name == "vectorscope-pointer" {
                         // The pointer on the skin, a fifth of the way across.
                         e.view.readout.at = Some([0.2, 0.5]);
+                    }
+                    if name == "vectorscope-sample-point-beyond" {
+                        // On the strip of vivid hues, off the zoomed scope.
+                        use crate::app::develop::sample_points::SamplePoints;
+                        e.view.sample_points = SamplePoints::placed(true, Some([0.1, 0.05]), None);
+                    }
+                    if name == "vectorscope-pointer-green" {
+                        // On the strip's green, past the rim but on the scope.
+                        e.view.readout.at = Some([0.333, 0.05]);
+                    }
+                    if name == "vectorscope-pointer-beyond" {
+                        // On the strip of vivid hues along the top, beyond the
+                        // zoomed rim.
+                        e.view.readout.at = Some([0.1, 0.05]);
                     }
                     // The worker's first scope, before the shot draws.
                     let start = std::time::Instant::now();
