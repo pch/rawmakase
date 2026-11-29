@@ -158,6 +158,8 @@ struct Document {
     session: EditSession,
     /// The recipe the photo opened with, which a control resets to.
     start: Recipe,
+    /// The edit that asked for this photo, which the interface knows it by.
+    asked: u32,
 }
 
 struct State {
@@ -297,6 +299,7 @@ impl Editor {
             image,
             start: recipe.clone(),
             session: EditSession::new(recipe),
+            asked: edit,
         });
         // Edits made while this photo was opening went to the one before it. Its
         // first frame is numbered after them, so it is never taken for an older
@@ -488,13 +491,18 @@ impl Editor {
         Ok((document.photo.clone(), document.session.recipe().clone()))
     }
 
-    /// Saves the recipe as it is now as a RAWmakase preset at `path`, which
-    /// leaves no unsaved changes unless the recipe changes while it is
-    /// written. A save waits for one already writing. Takes as long as the
-    /// write: call it off the interface's thread.
-    /// Returns the session's `history`.
-    pub fn save_recipe(&self, path: &Path) -> Result<String> {
-        self.save_with(path, |photo, recipe, path| photo.save_recipe(recipe, path))
+    /// Saves the recipe of the photo opened as edit `asked`, as it is when the
+    /// write's turn comes, as a RAWmakase preset at `path`, which leaves no
+    /// unsaved changes unless the recipe changes while it is written. The
+    /// photo is named when Save is pressed, before its dialog: once another
+    /// has taken its place, the save is refused as [`Error::Superseded`] and
+    /// writes nothing. A save waits for one already writing. Takes as long as
+    /// the write: call it off the interface's thread. Returns the session's
+    /// `history`.
+    pub fn save_recipe(&self, asked: u32, path: &Path) -> Result<String> {
+        self.save_with(asked, path, |photo, recipe, path| {
+            photo.save_recipe(recipe, path)
+        })
     }
 
     /// [`Editor::save_recipe`], writing with `write`: for a test to hold a
@@ -502,6 +510,7 @@ impl Editor {
     #[doc(hidden)]
     pub fn save_with(
         &self,
+        asked: u32,
         path: &Path,
         write: impl FnOnce(&Photo, &Recipe, &Path) -> rawmakase_core::Result<()>,
     ) -> Result<String> {
@@ -509,6 +518,9 @@ impl Editor {
         let (photo, save, recipe) = {
             let mut state = self.state();
             let document = state.document.as_mut().ok_or(Error::NoPhoto)?;
+            if document.asked != asked {
+                return Err(Error::Superseded);
+            }
             let save = document.session.begin_save();
             // Saved as asked even with nothing unsaved: it is another file.
             let recipe = save
@@ -546,6 +558,7 @@ fn describe(state: &State) -> Value {
         .collect();
     json!({
         "photo": {
+            "asked": document.asked,
             "path": photo.path().to_string_lossy(),
             "name": photo.path().file_name().map(|name| name.to_string_lossy()),
             "camera": format!("{} {}", metadata.make, metadata.model).trim(),

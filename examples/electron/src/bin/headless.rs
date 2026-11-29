@@ -81,7 +81,8 @@ fn export(args: &[String]) -> Result<(), Failure> {
         edit += 1;
         edit
     };
-    editor.open(Path::new(photo), next())?;
+    let asked = next();
+    editor.open(Path::new(photo), asked)?;
     for (name, value) in &flags {
         match *name {
             "set" => {
@@ -97,7 +98,7 @@ fn export(args: &[String]) -> Result<(), Failure> {
         }
     }
     if let Some(recipe) = flag("recipe") {
-        editor.save_recipe(Path::new(recipe))?;
+        editor.save_recipe(asked, Path::new(recipe))?;
     }
     if let Some(note) = editor.export(Path::new(out))? {
         eprintln!("{note}");

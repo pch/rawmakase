@@ -202,12 +202,14 @@ impl Addon {
         self.editor.describe()
     }
 
-    /// Saves the recipe as a preset; resolves with the session's history.
+    /// Saves the recipe of the photo opened as edit `photo` as a preset;
+    /// resolves with the session's history.
     #[napi]
-    pub fn save_recipe(&self, path: String) -> AsyncTask<SaveRecipe> {
+    pub fn save_recipe(&self, path: String, photo: u32) -> AsyncTask<SaveRecipe> {
         AsyncTask::new(SaveRecipe {
             editor: self.editor.clone(),
             path: path.into(),
+            photo,
         })
     }
 
@@ -261,6 +263,7 @@ impl Task for Export {
 pub struct SaveRecipe {
     editor: Editor,
     path: PathBuf,
+    photo: u32,
 }
 
 impl Task for SaveRecipe {
@@ -268,7 +271,9 @@ impl Task for SaveRecipe {
     type JsValue = String;
 
     fn compute(&mut self) -> napi::Result<String> {
-        self.editor.save_recipe(&self.path).map_err(js_error)
+        self.editor
+            .save_recipe(self.photo, &self.path)
+            .map_err(js_error)
     }
 
     fn resolve(&mut self, _env: Env, history: String) -> napi::Result<String> {

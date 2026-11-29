@@ -228,7 +228,7 @@ fn history_and_unsaved_changes_cross_from_the_edit_session() {
 
     let saved = home.path().join("edit.json");
     assert_eq!(
-        json(&editor.save_recipe(&saved).unwrap()),
+        json(&editor.save_recipe(1, &saved).unwrap()),
         history(true, true, false)
     );
     assert!(saved.exists());
@@ -236,7 +236,7 @@ fn history_and_unsaved_changes_cross_from_the_edit_session() {
     let changed = json(&editor.set_parameter("contrast", 0.1, false, 9).unwrap());
     assert_eq!(changed["history"], history(true, false, true));
     // A save that fails (onto a folder) leaves it unsaved.
-    assert!(editor.save_recipe(home.path()).is_err());
+    assert!(editor.save_recipe(1, home.path()).is_err());
     assert_eq!(
         json(&editor.describe())["history"],
         history(true, false, true)
@@ -294,7 +294,7 @@ fn a_save_during_another_leaves_the_file_with_the_newer_recipe() {
         let (editor, saved) = (editor.clone(), saved.clone());
         std::thread::spawn(move || {
             editor
-                .save_with(&saved, |photo, recipe, path| {
+                .save_with(1, &saved, |photo, recipe, path| {
                     started.send(()).unwrap();
                     released.recv().unwrap();
                     photo.save_recipe(recipe, path)
@@ -308,7 +308,7 @@ fn a_save_during_another_leaves_the_file_with_the_newer_recipe() {
     let second = {
         let (editor, saved) = (editor.clone(), saved.clone());
         std::thread::spawn(move || {
-            let history = editor.save_recipe(&saved).unwrap();
+            let history = editor.save_recipe(1, &saved).unwrap();
             done.send(()).unwrap();
             history
         })
@@ -324,5 +324,51 @@ fn a_save_during_another_leaves_the_file_with_the_newer_recipe() {
     assert!(!finished_first, "the second save did not wait");
     let file = json(&std::fs::read_to_string(&saved).unwrap());
     assert_eq!(file["recipe"]["exposure"].as_f64().unwrap() as f32, 1.);
+    assert_eq!(json(&editor.describe())["history"]["unsaved"], false);
+}
+
+/// A save names its photo when it is asked for: one waiting behind another's
+/// write while another photo opens writes nothing and marks nothing, rather
+/// than that photo's recipe to the file chosen for the first.
+#[test]
+fn a_save_whose_photo_was_replaced_writes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let (editor, _frames) = editor(home.path());
+    editor.open(&chart(), 1).unwrap();
+    editor.set_parameter("exposure", 0.5, false, 2).unwrap();
+    let held = home.path().join("held.json");
+    let saved = home.path().join("edit.json");
+    let (started, has_started) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let first = {
+        let (editor, held) = (editor.clone(), held.clone());
+        std::thread::spawn(move || {
+            editor
+                .save_with(1, &held, |photo, recipe, path| {
+                    started.send(()).unwrap();
+                    released.recv().unwrap();
+                    photo.save_recipe(recipe, path)
+                })
+                .unwrap()
+        })
+    };
+    has_started.recv().unwrap();
+    // Another photo opens while the save asked for the first (edit 1) waits.
+    let other = chart().with_file_name("synthetic-d50.dng");
+    editor.open(&other, 3).unwrap();
+    let second = {
+        let (editor, saved) = (editor.clone(), saved.clone());
+        std::thread::spawn(move || editor.save_recipe(1, &saved))
+    };
+    editor.set_parameter("exposure", 1., false, 4).unwrap();
+    release.send(()).unwrap();
+    first.join().unwrap();
+    assert!(matches!(second.join().unwrap(), Err(Error::Superseded)));
+    assert!(!saved.exists());
+    assert_eq!(json(&editor.describe())["history"]["unsaved"], true);
+    // Asked for the photo shown, it saves.
+    let shown = json(&editor.describe())["photo"]["asked"].as_u64().unwrap() as u32;
+    assert_eq!(shown, 3);
+    editor.save_recipe(shown, &saved).unwrap();
     assert_eq!(json(&editor.describe())["history"]["unsaved"], false);
 }

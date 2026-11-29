@@ -204,7 +204,11 @@ fn history_and_unsaved_changes_cross_from_the_edit_session() {
 
     let saved = home.path().join("edit.json");
     assert_eq!(
-        Some(editor.save_recipe(saved.to_string_lossy().into()).unwrap()),
+        Some(
+            editor
+                .save_recipe(saved.to_string_lossy().into(), 1)
+                .unwrap()
+        ),
         history(true, true, false)
     );
     assert!(saved.exists());
@@ -215,7 +219,7 @@ fn history_and_unsaved_changes_cross_from_the_edit_session() {
     // A save that fails (onto a folder) leaves it unsaved.
     assert!(
         editor
-            .save_recipe(home.path().to_string_lossy().into())
+            .save_recipe(home.path().to_string_lossy().into(), 1)
             .is_err()
     );
     assert_eq!(editor.history(), history(true, false, true));
@@ -351,7 +355,7 @@ fn a_save_during_another_leaves_the_file_with_the_newer_recipe() {
         let (editor, saved) = (editor.clone(), saved.clone());
         std::thread::spawn(move || {
             editor
-                .save_with(&saved, |photo, recipe, path| {
+                .save_with(1, &saved, |photo, recipe, path| {
                     started.send(()).unwrap();
                     released.recv().unwrap();
                     photo.save_recipe(recipe, path)
@@ -367,7 +371,7 @@ fn a_save_during_another_leaves_the_file_with_the_newer_recipe() {
     let second = {
         let (editor, saved) = (editor.clone(), saved.to_string_lossy().into_owned());
         std::thread::spawn(move || {
-            let history = editor.save_recipe(saved).unwrap();
+            let history = editor.save_recipe(saved, 1).unwrap();
             done.send(()).unwrap();
             history
         })
@@ -384,5 +388,59 @@ fn a_save_during_another_leaves_the_file_with_the_newer_recipe() {
     let file: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&saved).unwrap()).unwrap();
     assert_eq!(file["recipe"]["exposure"].as_f64().unwrap() as f32, 1.);
+    assert!(!editor.history().unwrap().unsaved);
+}
+
+/// A save names its photo when it is asked for: one waiting behind another's
+/// write while another photo opens writes nothing and marks nothing, rather
+/// than that photo's recipe to the file chosen for the first.
+#[test]
+fn a_save_whose_photo_was_replaced_writes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let (editor, _frames) = editor(home.path());
+    editor.open(chart(), 1).unwrap();
+    editor
+        .set_parameter("exposure".into(), 0.5, false, 2)
+        .unwrap();
+    let held = home.path().join("held.json");
+    let saved = home.path().join("edit.json");
+    let (started, has_started) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let first = {
+        let (editor, held) = (editor.clone(), held.clone());
+        std::thread::spawn(move || {
+            editor
+                .save_with(1, &held, |photo, recipe, path| {
+                    started.send(()).unwrap();
+                    released.recv().unwrap();
+                    photo.save_recipe(recipe, path)
+                })
+                .unwrap()
+        })
+    };
+    has_started.recv().unwrap();
+    // Another photo opens while the save asked for the first (edit 1) waits.
+    editor
+        .open(chart().replace("synthetic-d65", "synthetic-d50"), 3)
+        .unwrap();
+    let second = {
+        let (editor, saved) = (editor.clone(), saved.to_string_lossy().into_owned());
+        std::thread::spawn(move || editor.save_recipe(saved, 1))
+    };
+    editor
+        .set_parameter("exposure".into(), 1., false, 4)
+        .unwrap();
+    release.send(()).unwrap();
+    first.join().unwrap();
+    assert!(matches!(
+        second.join().unwrap(),
+        Err(EditorError::Superseded)
+    ));
+    assert!(!saved.exists());
+    assert!(editor.history().unwrap().unsaved);
+    // Asked for the photo shown, it saves.
+    editor
+        .save_recipe(saved.to_string_lossy().into(), 3)
+        .unwrap();
     assert!(!editor.history().unwrap().unsaved);
 }

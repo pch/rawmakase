@@ -101,7 +101,9 @@ function wire() {
     edited(edit)
     return editor.redo(edit)
   })
-  handle('save-recipe', async () => {
+  // `photo` is the edit that opened the photo Save was pressed for: a photo
+  // that replaced it meanwhile is not saved in its place.
+  handle('save-recipe', async (photo) => {
     let file = probeFolder && path.resolve(probeFolder, 'edit.json')
     if (!file) {
       const chosen = await dialog.showSaveDialog(win, {
@@ -112,7 +114,7 @@ function wire() {
       if (chosen.canceled) return null
       file = chosen.filePath
     }
-    return editor.saveRecipe(file)
+    return editor.saveRecipe(file, photo)
   })
   handle('export', async () => {
     let file = probeFolder && path.resolve(probeFolder, 'export.jpg')

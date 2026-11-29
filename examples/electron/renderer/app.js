@@ -446,7 +446,8 @@ $('redo').addEventListener('click', () => step('redo'))
 async function save() {
   if (!app.history) return
   try {
-    const history = await editor.saveRecipe()
+    // The photo shown as Save is pressed, before its dialog.
+    const history = await editor.saveRecipe(app.photo.asked)
     if (history) {
       showHistory(JSON.parse(history))
       say('Edit saved')

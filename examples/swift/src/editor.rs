@@ -560,12 +560,16 @@ impl Editor {
         }))
     }
 
-    /// Saves the recipe as it is now as a RAWmakase preset at `path`, which
-    /// leaves no unsaved changes unless the recipe changes while it is
-    /// written. A save waits for one already writing. Takes as long as the
-    /// write: call it off the main thread.
-    pub fn save_recipe(&self, path: String) -> Result<History> {
-        self.save_with(Path::new(&path), |photo, recipe, path| {
+    /// Saves the recipe of the photo opened as edit `photo`, as it is when the
+    /// write's turn comes, as a RAWmakase preset at `path`, which leaves no
+    /// unsaved changes unless the recipe changes while it is written. The
+    /// photo is named when Save is pressed, before its panel, as
+    /// [`Editor::snapshot`]'s is: once another has taken its place, the save
+    /// is refused as [`EditorError::Superseded`] and writes nothing. A save
+    /// waits for one already writing. Takes as long as the write: call it off
+    /// the main thread.
+    pub fn save_recipe(&self, path: String, photo: u32) -> Result<History> {
+        self.save_with(photo, Path::new(&path), |photo, recipe, path| {
             photo.save_recipe(recipe, path)
         })
     }
@@ -603,6 +607,7 @@ impl Editor {
     #[doc(hidden)]
     pub fn save_with(
         &self,
+        asked: u32,
         path: &Path,
         write: impl FnOnce(&Photo, &Recipe, &Path) -> rawmakase_core::Result<()>,
     ) -> Result<History> {
@@ -610,6 +615,9 @@ impl Editor {
         let (photo, save, recipe) = {
             let mut inner = self.inner();
             let document = inner.document.as_mut().ok_or(EditorError::NoPhoto)?;
+            if document.asked != asked {
+                return Err(EditorError::Superseded);
+            }
             let save = document.session.begin_save();
             // Saved as asked even with nothing unsaved: it is another file.
             let recipe = save
