@@ -7,9 +7,11 @@
 //! puts in the order the photos were taken (the solve matches each photo
 //! with the ones after it) and checks against the catalog (two photos or
 //! more, each file once, one camera). The window starts solving at once, on
-//! a thread of its own, and draws the solve when it is done: each place's
-//! frame and Auto Crop, the field and the canvas. Projection changes only the
-//! canvas, so it redraws at once; Merge exposures (HDR), offered when the
+//! a thread of its own, and draws the solve when it is done: a picture
+//! stitched from the places' thumbnails on another thread (each place's
+//! frame outlined until then, or where there are none), Auto Crop, the field
+//! and the canvas. Projection changes
+//! only the canvas, so it redraws at once; Merge exposures (HDR), offered when the
 //! solve found places with more than one exposure, solves again, since an
 //! HDR place is solved with the photo its bracket is aligned to. Merge waits
 //! for the solve the window shows.
@@ -36,9 +38,17 @@ use crate::raw_defaults::DevelopDefaults;
 use anyhow::{Context, Result};
 use eframe::egui;
 use rawmakase_cancel::Cancel;
-use rawmakase_pano::{Options, Projection, Solution, Stage, StitchStage};
+use rawmakase_pano::{Options, Picture, Projection, Solution, Stage, StitchStage, Thumbnail};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+/// The long edge of the window's picture of the solve, in pixels: the
+/// drawing's width on a 2× display, about.
+const PICTURE_EDGE: u32 = 1200;
+
+/// The thumbnails the picture is stitched from, within this many pixels:
+/// the Library's own, which its cache keeps.
+const THUMBNAIL_EDGE: u32 = 640;
 
 /// What the close guard calls a stitch.
 pub(in crate::app) const MERGE_PANO: &str = "Merge to Panorama";
@@ -51,23 +61,32 @@ pub(in crate::app) struct MergePano {
     task: task::Task,
     /// The window's solve.
     solving: task::Task,
+    /// The window's picture, stitched from the thumbnails.
+    drawing: task::Task,
     dialog: Option<Dialog>,
     running: Option<Running>,
     /// The stitch's thread and the solves' (a solve replaced is cancelled
     /// and ends on its own), for quitting to wait for.
     thread: Option<std::thread::JoinHandle<()>>,
     solve_threads: Vec<std::thread::JoinHandle<()>>,
+    /// The pictures' threads, as the solves'.
+    draw_threads: Vec<std::thread::JoinHandle<()>>,
     /// Stand in for the solve and the stitch, for a test.
     #[cfg(test)]
     pub(in crate::app) solve_stub: Option<SolveStub>,
     #[cfg(test)]
     pub(in crate::app) stub: Option<Stub>,
+    #[cfg(test)]
+    pub(in crate::app) thumbnail_stub: Option<ThumbnailStub>,
 }
 
 /// A test's solve, given the photos, the options and the cancel.
 #[cfg(test)]
 pub(in crate::app) type SolveStub =
     Arc<dyn Fn(&[PathBuf], &Options, Cancel<'_>) -> Result<Solved> + Send + Sync>;
+/// A test's thumbnail of a photo, standing in for the cache and the file's.
+#[cfg(test)]
+pub(in crate::app) type ThumbnailStub = Arc<dyn Fn(&Path) -> Option<image::RgbImage> + Send + Sync>;
 /// A test's stitch: what it publishes, given the job and its cancel.
 #[cfg(test)]
 pub(in crate::app) type Stub = Arc<dyn Fn(&Job, Cancel<'_>) -> Result<Published> + Send + Sync>;
@@ -108,6 +127,9 @@ enum Solve {
         /// Solved with HDR on.
         hdr: bool,
         solved: Box<Solved>,
+        /// Each place's thumbnail ([`thumbnails`]), which the picture is
+        /// stitched from.
+        frames: Arc<Vec<Option<Thumbnail>>>,
         /// The solve in the window's projection, or why it can't be shown in
         /// it.
         shown: Result<Box<Shown>, String>,
@@ -125,10 +147,17 @@ struct Shown {
     outlines: Vec<Vec<[f64; 2]>>,
     /// Auto Crop as the outlines tell it ([`Solution::crop_estimate`]).
     crop: Option<[f32; 4]>,
+    /// The panorama stitched from the thumbnails ([`Solution::picture`]),
+    /// `None` until it is or when there are no thumbnails, and its texture
+    /// once drawn.
+    picture: Option<Picture>,
+    texture: Option<egui::TextureHandle>,
 }
 
 impl Shown {
-    /// `solution` in `projection`, or why it can't be shown or stitched in it.
+    /// `solution` in `projection`, or why it can't be shown or stitched in
+    /// it. Its picture comes later, from a thread of its own
+    /// ([`Editor::draw_pano`]).
     fn of(solution: &Solution, projection: Option<Projection>) -> Result<Box<Self>, String> {
         let solution = solution
             .reprojected(projection)
@@ -137,8 +166,25 @@ impl Shown {
         Ok(Box::new(Self {
             outlines: solution.outlines(),
             crop: solution.crop_estimate(),
+            picture: None,
+            texture: None,
             solution,
         }))
+    }
+
+    /// The picture's texture, loaded on the first frame that draws it.
+    fn texture(&mut self, ctx: &egui::Context) -> Option<&egui::TextureHandle> {
+        if self.texture.is_none()
+            && let Some(p) = &self.picture
+        {
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [p.width as usize, p.height as usize],
+                p.pixels.as_flattened(),
+            );
+            self.texture =
+                Some(ctx.load_texture("merge-pano-picture", image, egui::TextureOptions::LINEAR));
+        }
+        self.texture.as_ref()
     }
 }
 
@@ -188,11 +234,17 @@ enum Phase {
     Adding(Published),
 }
 
+/// What the window's solve found: the solve, and each place's thumbnail.
+pub(crate) struct Found {
+    solved: Solved,
+    frames: Vec<Option<Thumbnail>>,
+}
+
 /// What the solve's, the stitch's and the import's workers send back.
 pub(crate) enum Done {
     Solved {
         generation: u64,
-        result: Result<Box<Solved>, String>,
+        result: Result<Box<Found>, String>,
     },
     Merged {
         generation: u64,
@@ -203,6 +255,13 @@ pub(crate) enum Done {
         generation: u64,
         /// False when the catalog had the DNG already.
         result: Result<bool, String>,
+    },
+    Drawn {
+        generation: u64,
+        /// The canvas it was stitched for.
+        projection: Projection,
+        canvas: [u64; 2],
+        picture: Option<Box<Picture>>,
     },
 }
 
@@ -232,6 +291,7 @@ impl MergePano {
     pub(in crate::app) fn close_dialog(&mut self) {
         self.dialog = None;
         self.solving.invalidate();
+        self.drawing.invalidate();
     }
     /// Stops the stitch, or forgets a DNG waiting to be added; returns the
     /// DNG left outside the catalog, if one was published. A stitch stopped
@@ -253,6 +313,7 @@ impl MergePano {
         self.cancel();
         std::iter::once(self.thread.take())
             .chain(self.solve_threads.drain(..).map(Some))
+            .chain(self.draw_threads.drain(..).map(Some))
             .map(task::Stopping::new)
             .collect()
     }
@@ -371,6 +432,8 @@ impl Editor {
         };
         #[cfg(test)]
         let stub = self.merge_pano.solve_stub.clone();
+        #[cfg(test)]
+        let thumbnail_stub = self.merge_pano.thumbnail_stub.clone();
         let thread = task::spawn_joinable(
             self.tx.clone(),
             self.context.clone(),
@@ -384,9 +447,32 @@ impl Editor {
                 };
                 #[cfg(not(test))]
                 let result = crate::merge_pano::solve(&sources, &options, &set, cancel_now);
+                let result = result.map(|solved| {
+                    // A test reads its stub's thumbnails, never the cache.
+                    #[cfg(test)]
+                    let frames = thumbnails(
+                        &solved.solution,
+                        &sources,
+                        &mut |_| None,
+                        &|path| thumbnail_stub.as_ref().and_then(|stub| stub(path)),
+                        cancel_now,
+                    );
+                    #[cfg(not(test))]
+                    let frames = {
+                        let cache = crate::environment::previews().open().ok();
+                        thumbnails(
+                            &solved.solution,
+                            &sources,
+                            &mut |path| cache.as_ref()?.load(path).ok().flatten(),
+                            &|path| crate::app::library::thumbnail_of(path, THUMBNAIL_EDGE).ok(),
+                            cancel_now,
+                        )
+                    };
+                    Box::new(Found { solved, frames })
+                });
                 let _ = tx.send(Event::MergePano(Box::new(Done::Solved {
                     generation,
-                    result: result.map(Box::new).map_err(|e| format!("{e:#}")),
+                    result: result.map_err(|e| format!("{e:#}")),
                 })));
             },
             move |tx, why| {
@@ -414,6 +500,12 @@ impl Editor {
         let mut merge = false;
         let mut cancel = false;
         let hdr_before = dialog.hdr;
+        if let Solve::Done {
+            shown: Ok(shown), ..
+        } = &mut dialog.solve
+        {
+            shown.texture(ctx);
+        }
         let response = egui::Modal::new(egui::Id::new("merge-pano"))
             .frame(widgets::modal_frame(&palette).inner_margin(design::margin_same(inset::DIALOG)))
             .show(ctx, |ui| {
@@ -508,7 +600,7 @@ impl Editor {
             self.merge_pano.close_dialog();
             return;
         }
-        reproject(&mut dialog);
+        let redraw = reproject(&mut dialog);
         let resolve = dialog.hdr != hdr_before;
         if merge {
             self.merge_pano.dialog = None;
@@ -521,6 +613,8 @@ impl Editor {
         self.merge_pano.dialog = Some(dialog);
         if resolve {
             self.solve_pano();
+        } else if redraw {
+            self.draw_pano();
         }
     }
 
@@ -707,10 +801,16 @@ impl Editor {
                 cancelled,
             } => self.pano_merged(generation, result, cancelled),
             Done::Added { generation, result } => self.pano_added(generation, result),
+            Done::Drawn {
+                generation,
+                projection,
+                canvas,
+                picture,
+            } => self.pano_drawn(generation, projection, canvas, picture),
         }
     }
 
-    fn pano_solved(&mut self, generation: u64, result: Result<Box<Solved>, String>) {
+    fn pano_solved(&mut self, generation: u64, result: Result<Box<Found>, String>) {
         if !self.merge_pano.solving.counts(generation) {
             return;
         }
@@ -728,18 +828,96 @@ impl Editor {
             return;
         }
         dialog.solve = match result {
-            Ok(solved) => {
+            Ok(found) => {
+                let Found { solved, frames } = *found;
                 let shown = Shown::of(&solved.solution, dialog.projection);
                 dialog.brackets = brackets(&solved.solution);
                 Solve::Done {
                     hdr,
-                    solved,
+                    solved: Box::new(solved),
+                    frames: Arc::new(frames),
                     shown,
                     projection: dialog.projection,
                 }
             }
             Err(why) => Solve::Failed(why),
         };
+        self.draw_pano();
+    }
+
+    /// Stitches the window's picture of the solve it shows, in its
+    /// projection, on a thread of its own: the pixel work stays off the UI
+    /// thread and the pool exports share. A picture asked for before
+    /// replaces it.
+    fn draw_pano(&mut self) {
+        let Some(Dialog {
+            solve:
+                Solve::Done {
+                    frames,
+                    shown: Ok(shown),
+                    ..
+                },
+            ..
+        }) = &self.merge_pano.dialog
+        else {
+            return;
+        };
+        if frames.iter().all(Option::is_none) {
+            return;
+        }
+        let (generation, cancel) = self.merge_pano.drawing.start();
+        let frames = frames.clone();
+        let solution = shown.solution.clone();
+        let (projection, canvas) = (solution.projection, solution.canvas);
+        let thread = task::spawn_joinable(
+            self.tx.clone(),
+            self.context.clone(),
+            move |tx| {
+                let picture = solution.picture(&frames, PICTURE_EDGE, Cancel::new(&cancel));
+                let _ = tx.send(Event::MergePano(Box::new(Done::Drawn {
+                    generation,
+                    projection,
+                    canvas,
+                    picture: picture.map(Box::new),
+                })));
+            },
+            move |tx, _| {
+                let _ = tx.send(Event::MergePano(Box::new(Done::Drawn {
+                    generation,
+                    projection,
+                    canvas,
+                    picture: None,
+                })));
+            },
+        );
+        let threads = &mut self.merge_pano.draw_threads;
+        threads.retain(|t| !t.is_finished());
+        threads.push(thread);
+    }
+
+    fn pano_drawn(
+        &mut self,
+        generation: u64,
+        projection: Projection,
+        canvas: [u64; 2],
+        picture: Option<Box<Picture>>,
+    ) {
+        if !self.merge_pano.drawing.counts(generation) {
+            return;
+        }
+        self.merge_pano.drawing.finish(generation);
+        if let Some(Dialog {
+            solve: Solve::Done {
+                shown: Ok(shown), ..
+            },
+            ..
+        }) = &mut self.merge_pano.dialog
+            && shown.solution.projection == projection
+            && shown.solution.canvas == canvas
+        {
+            shown.picture = picture.map(|p| *p);
+            shown.texture = None;
+        }
     }
 
     fn pano_merged(
@@ -1031,9 +1209,10 @@ fn run(job: Job, progress: &Mutex<Progress>, cancel: Cancel<'_>) -> Result<Publi
     Ok(published)
 }
 
-/// The window's solve redrawn in its projection when that changed; a solve
-/// that can't be shown in it says why.
-fn reproject(dialog: &mut Dialog) {
+/// The window's solve laid out in its projection when that changed, a
+/// solve that can't be shown in it saying why; whether it changed, and so
+/// needs its picture stitched again.
+fn reproject(dialog: &mut Dialog) -> bool {
     let wanted = dialog.projection;
     if let Solve::Done {
         solved,
@@ -1045,11 +1224,57 @@ fn reproject(dialog: &mut Dialog) {
     {
         *shown = Shown::of(&solved.solution, wanted);
         *projection = wanted;
+        return true;
     }
+    false
 }
 
-/// The solve drawn: each place's frame on the canvas, scaled to the window,
-/// and Auto Crop dashed over it; while solving, how far it is; and why the
+/// Each place's thumbnail, upright, as the Library has it: its reference
+/// photo's, `cached` (the preview cache's, read one after another through
+/// one connection), else made by `make` (from the file's embedded preview,
+/// several side by side). `None` for one that can't be read, or whose
+/// reading panicked: a preview the solve never parsed mustn't fail it.
+/// All `None` soon after `cancel` is set.
+fn thumbnails(
+    solution: &Solution,
+    sources: &[PathBuf],
+    cached: &mut dyn FnMut(&Path) -> Option<image::RgbImage>,
+    make: &(dyn Fn(&Path) -> Option<image::RgbImage> + Sync),
+    cancel: Cancel<'_>,
+) -> Vec<Option<Thumbnail>> {
+    use rayon::prelude::*;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let found: Vec<(Option<&PathBuf>, Option<image::RgbImage>)> = solution
+        .positions
+        .iter()
+        .map(|place| {
+            let path = sources
+                .get(place.reference)
+                .filter(|_| !cancel.is_cancelled());
+            let image = path.and_then(|p| catch_unwind(AssertUnwindSafe(|| cached(p))).ok()?);
+            (path, image)
+        })
+        .collect();
+    found
+        .into_par_iter()
+        .map(|(path, image)| {
+            let image = match image {
+                Some(image) => image,
+                None if cancel.is_cancelled() => return None,
+                None => catch_unwind(AssertUnwindSafe(|| make(path?))).ok()??,
+            };
+            Some(Thumbnail {
+                width: image.width(),
+                height: image.height(),
+                pixels: image.pixels().map(|p| p.0).collect(),
+            })
+        })
+        .collect()
+}
+
+/// The solve drawn: its picture, scaled to the window (each place's frame
+/// outlined where there are no thumbnails), and Auto Crop dashed over it,
+/// what it leaves out dimmed; while solving, how far it is; and why the
 /// photos can't be merged, when they can't.
 fn preview(ui: &mut egui::Ui, dialog: &Dialog, palette: &crate::app::ui::theme::Palette) {
     use crate::app::ui::design::{Tone, radius, space, text};
@@ -1100,12 +1325,22 @@ fn preview(ui: &mut egui::Ui, dialog: &Dialog, palette: &crate::app::ui::theme::
             let area = egui::Rect::from_center_size(inner.center(), size);
             let at =
                 |p: [f64; 2]| area.min + egui::Vec2::new(p[0] as f32 * scale, p[1] as f32 * scale);
-            let stroke = egui::Stroke::new(1., palette.tone(Tone::SECONDARY));
-            for outline in &shown.outlines {
-                painter.add(egui::Shape::closed_line(
-                    outline.iter().copied().map(at).collect(),
-                    stroke,
-                ));
+            if let Some(texture) = &shown.texture {
+                painter.image(
+                    texture.id(),
+                    area,
+                    egui::Rect::from_min_max(egui::pos2(0., 0.), egui::pos2(1., 1.)),
+                    egui::Color32::WHITE,
+                );
+            } else {
+                // No thumbnails: the frames' outlines stand in.
+                let stroke = egui::Stroke::new(1., palette.tone(Tone::SECONDARY));
+                for outline in &shown.outlines {
+                    painter.add(egui::Shape::closed_line(
+                        outline.iter().copied().map(at).collect(),
+                        stroke,
+                    ));
+                }
             }
             if dialog.auto_crop
                 && let Some([l, t, r, b]) = shown.crop
@@ -1114,6 +1349,24 @@ fn preview(ui: &mut egui::Ui, dialog: &Dialog, palette: &crate::app::ui::theme::
                     area.min + egui::Vec2::new(l * size.x, t * size.y),
                     area.min + egui::Vec2::new(r * size.x, b * size.y),
                 );
+                if shown.texture.is_some() {
+                    // What Auto Crop leaves out, dimmed.
+                    let shade = egui::Color32::from_black_alpha(140);
+                    for part in [
+                        egui::Rect::from_min_max(area.min, egui::pos2(area.max.x, crop.min.y)),
+                        egui::Rect::from_min_max(egui::pos2(area.min.x, crop.max.y), area.max),
+                        egui::Rect::from_min_max(
+                            egui::pos2(area.min.x, crop.min.y),
+                            egui::pos2(crop.min.x, crop.max.y),
+                        ),
+                        egui::Rect::from_min_max(
+                            egui::pos2(crop.max.x, crop.min.y),
+                            egui::pos2(area.max.x, crop.max.y),
+                        ),
+                    ] {
+                        painter.rect_filled(part, 0., shade);
+                    }
+                }
                 let corners = [
                     crop.left_top(),
                     crop.right_top(),
@@ -1121,9 +1374,16 @@ fn preview(ui: &mut egui::Ui, dialog: &Dialog, palette: &crate::app::ui::theme::
                     crop.left_bottom(),
                     crop.left_top(),
                 ];
+                // Over the picture, a light line shows on sky and ground
+                // alike; over the outlines, the accent.
+                let line = if shown.texture.is_some() {
+                    egui::Color32::from_white_alpha(230)
+                } else {
+                    palette.accent()
+                };
                 painter.extend(egui::Shape::dashed_line(
                     &corners,
-                    egui::Stroke::new(1.5, palette.accent()),
+                    egui::Stroke::new(1.5, line),
                     6.,
                     4.,
                 ));

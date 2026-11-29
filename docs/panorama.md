@@ -305,14 +305,39 @@ fewer than two photos, a file chosen twice (a photo and its virtual copy), or
 more than one camera.
 
 It starts solving at once, on a thread of its own (`merge_pano::solve`, the
-photos' identities read first), and shows how far it is. Then it draws each
-place's frame on the canvas and Auto Crop dashed over them, with a line for
-the photos and places, the field and the canvas. The drawing comes from the
-solve's cameras alone (`Solution::outlines`, `Solution::crop_estimate`):
-frames are the rectangles the canvas is measured by, without the lens's
-distortion, and the crop is the largest rectangle they cover on a grid at
-most 512 cells across, so it can differ from the stitch's, which is measured
-on what the frames cover, by a little at its edges. A solve that fails says
+photos' identities read first), and shows how far it is. Then it draws the
+panorama and Auto Crop dashed over it, what the crop leaves out dimmed, with
+a line for the photos and places, the field and the canvas.
+
+The picture is stitched from each place's thumbnail as the Library has it
+(its preview cache's, else the RAW's embedded preview, within 640 pixels),
+its reference photo's, so an HDR place shows one exposure. The solve's
+thread reads them once it has solved: the cache's through one connection,
+the others side by side, and a preview that can't be read or makes its
+decoder panic is left out rather than failing the solve. The picture is
+stitched with the DNG's geometry (`Solution::picture`: the solve's cameras
+and lens, the seams, the gains over the median place's) into at most 1200
+pixels on the long side, on the CPU, on a thread of its own, again for each
+projection; the outlines show until it is done. So it shows where the
+frames land and how they join, but:
+
+- it looks like the thumbnails, not like the DNG with its starting edit;
+- its seams blend over the same number of pixels as the DNG's, so over a
+  wider part of the panorama;
+- a thumbnail whose shape isn't its frame's (an in-camera crop to another
+  aspect, a letterboxed preview) is left out, and one the camera corrected
+  for its lens is drawn through the solve's distortion all the same, a
+  little out of place at its edges.
+
+Where a place has no thumbnail it has a hole, and where none has one the
+frames' outlines stand in.
+
+The crop is worked out from the solve's cameras alone
+(`Solution::outlines`, `Solution::crop_estimate`): frames are the
+rectangles the canvas is measured by, without the lens's distortion, and the
+crop is the largest rectangle they cover on a grid at most 512 cells
+across, so it can differ from the stitch's, which is measured on what the
+frames cover, by a little at its edges. A solve that fails says
 why, in the drawing's place, and so does a canvas too large for a DNG. A
 frame that crosses the longitude behind the camera (a full 360° panorama) is
 drawn across the whole canvas: the projections don't wrap yet, here or in the
@@ -320,7 +345,7 @@ stitch's canvas.
 
 - **Projection** is Auto (which says what it chose) or one of the three.
   Changing it changes only the canvas (`Solution::reprojected`), so the
-  drawing follows at once; a projection too narrow for the photos says so.
+  picture is stitched again from the same thumbnails at once; a projection too narrow for the photos says so.
 - **Merge exposures (HDR)** is offered when the solve found places with more
   than one exposure, and says how many, and stays while it is on, so a
   failed HDR solve can be turned off again. It solves again: an HDR place is

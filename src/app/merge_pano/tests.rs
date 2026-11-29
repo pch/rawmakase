@@ -198,6 +198,151 @@ fn a_projection_redraws_without_solving_again() -> Result<()> {
     Ok(())
 }
 
+/// A thumbnail stub that gives every photo a grey thumbnail and records which
+/// it was asked for.
+fn grey(asked: Arc<Mutex<Vec<String>>>) -> ThumbnailStub {
+    Arc::new(move |path| {
+        asked.lock().unwrap().push(file_name(path));
+        Some(image::RgbImage::from_pixel(
+            300,
+            200,
+            image::Rgb([120, 120, 120]),
+        ))
+    })
+}
+
+#[test]
+fn the_solve_is_drawn_from_its_places_thumbnails() -> Result<()> {
+    let (_dir, mut e, ids) = editor_with_catalog(&NAMES)?;
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    e.merge_pano.thumbnail_stub = Some(grey(asked.clone()));
+    // The first solve, without HDR, waits to be replaced: only the HDR
+    // solve's thumbnails are read.
+    let seen = Arc::new(AtomicBool::new(false));
+    e.merge_pano.solve_stub = Some(solving(move |options, cancel| {
+        if options.hdr {
+            Ok(())
+        } else {
+            until_cancelled(cancel, &seen)
+        }
+    }));
+    e.open_merge_pano(ids);
+    e.merge_pano.dialog.as_mut().unwrap().hdr = true;
+    let ctx = e.context.clone();
+    e.solve_pano();
+    pump(&mut e, "the HDR solve", solved);
+    // A bracket's place is drawn from its reference photo alone.
+    let mut names = asked.lock().unwrap().clone();
+    names.sort();
+    assert_eq!(names, ["IMG_1.CR3", "IMG_3.CR3"]);
+    // The picture comes from a thread of its own, after the outlines.
+    pump(&mut e, "the picture", |e| picture(e).is_some());
+    let first = picture(&e).unwrap();
+    assert_eq!(first.width.max(first.height), PICTURE_EDGE);
+    assert!(first.pixels.iter().any(|p| p == &[120, 120, 120, 255]));
+    let dialog = e.merge_pano.dialog.as_mut().unwrap();
+    let Solve::Done {
+        shown: Ok(shown), ..
+    } = &mut dialog.solve
+    else {
+        panic!("solved");
+    };
+    assert!(shown.texture(&ctx).is_some());
+    // Another projection is drawn again, from the same thumbnails; until it
+    // is, the outlines show, not the other projection's picture.
+    let other = if shown.solution.projection == Projection::Spherical {
+        Projection::Cylindrical
+    } else {
+        Projection::Spherical
+    };
+    dialog.projection = Some(other);
+    assert!(reproject(dialog));
+    assert!(picture(&e).is_none());
+    e.draw_pano();
+    pump(&mut e, "the picture again", |e| picture(e).is_some());
+    let again = picture(&e).unwrap();
+    assert!(again != first, "drawn again in {other:?}");
+    assert_eq!(asked.lock().unwrap().len(), 2);
+    Ok(())
+}
+
+/// The picture the open window shows, once stitched.
+fn picture(e: &Editor) -> Option<Picture> {
+    match &e.merge_pano.dialog.as_ref()?.solve {
+        Solve::Done {
+            shown: Ok(shown), ..
+        } => shown.picture.clone(),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_picture_for_an_earlier_projection_is_dropped() -> Result<()> {
+    let (_dir, mut e, ids) = editor_with_catalog(&NAMES)?;
+    e.merge_pano.thumbnail_stub = Some(grey(Arc::new(Mutex::new(Vec::new()))));
+    open(&mut e, &ids, solving(|_, _| Ok(())));
+    let ctx = e.context.clone();
+    // The first picture's result is dropped: the projection changed before
+    // it arrived, and its own picture replaced it.
+    let dialog = e.merge_pano.dialog.as_mut().unwrap();
+    dialog.projection = Some(Projection::Perspective);
+    assert!(reproject(dialog));
+    e.draw_pano();
+    pump(&mut e, "the Perspective picture", |e| picture(e).is_some());
+    e.events(&ctx);
+    let dialog = e.merge_pano.dialog.as_ref().unwrap();
+    assert_eq!(
+        dialog.solution().unwrap().projection,
+        Projection::Perspective
+    );
+    let drawn = picture(&e).unwrap();
+    let canvas = dialog.solution().unwrap().canvas;
+    let edge = canvas[0].max(canvas[1]) as f64;
+    let expected = (canvas[0] as f64 * f64::from(PICTURE_EDGE) / edge).round() as u32;
+    assert_eq!(drawn.width, expected);
+    Ok(())
+}
+
+#[test]
+fn a_thumbnail_that_panics_leaves_a_hole_not_a_failed_solve() -> Result<()> {
+    let (_dir, mut e, ids) = editor_with_catalog(&NAMES)?;
+    e.merge_pano.thumbnail_stub = Some(Arc::new(|path| {
+        assert!(file_name(path) != "IMG_2.CR3", "a hostile preview");
+        Some(image::RgbImage::from_pixel(
+            300,
+            200,
+            image::Rgb([90, 90, 90]),
+        ))
+    }));
+    open(&mut e, &ids, solving(|_, _| Ok(())));
+    let dialog = e.merge_pano.dialog.as_ref().unwrap();
+    let Solve::Done { frames, .. } = &dialog.solve else {
+        panic!("solved");
+    };
+    assert_eq!(frames.iter().filter(|f| f.is_none()).count(), 1);
+    assert!(dialog.can_merge());
+    pump(&mut e, "the picture", |e| picture(e).is_some());
+    Ok(())
+}
+
+#[test]
+fn without_thumbnails_the_frames_are_outlined() -> Result<()> {
+    let (_dir, mut e, ids) = editor_with_catalog(&NAMES)?;
+    e.merge_pano.thumbnail_stub = Some(Arc::new(|_| None));
+    open(&mut e, &ids, solving(|_, _| Ok(())));
+    let dialog = e.merge_pano.dialog.as_ref().unwrap();
+    let Solve::Done {
+        shown: Ok(shown), ..
+    } = &dialog.solve
+    else {
+        panic!("solved");
+    };
+    assert!(shown.picture.is_none());
+    assert_eq!(shown.outlines.len(), 4);
+    assert!(dialog.can_merge());
+    Ok(())
+}
+
 #[test]
 fn hdr_solves_again_and_an_older_solve_is_dropped() -> Result<()> {
     let (_dir, mut e, ids) = editor_with_catalog(&NAMES)?;
@@ -476,17 +621,63 @@ fn shot_dialog(count: usize, solve: impl FnOnce(&[String]) -> Solve) -> Dialog {
     }
 }
 
+/// A made-up thumbnail for the shots, the same in every place: a dusk sky
+/// over a dark band of ground, so the picture's seams and edges show.
+fn dusk(width: u32, height: u32) -> Thumbnail {
+    let pixels = (0..height)
+        .flat_map(|y| {
+            let t = y as f32 / height as f32;
+            (0..width).map(move |_| {
+                if t > 0.72 {
+                    [38, 36, 44]
+                } else {
+                    let s = t / 0.72;
+                    let mix = |a: f32, b: f32| (a + (b - a) * s) as u8;
+                    [mix(52., 236.), mix(86., 150.), mix(160., 96.)]
+                }
+            })
+        })
+        .collect();
+    Thumbnail {
+        width,
+        height,
+        pixels,
+    }
+}
+
 fn shot_solved(names: &[String], brackets: bool, hdr: bool) -> Solve {
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let solution = rawmakase_pano::test_support::row(&names, brackets);
+    let frames: Vec<_> = solution
+        .positions
+        .iter()
+        .map(|_| Some(dusk(480, 320)))
+        .collect();
+    let mut shown = Shown::of(&solution, None);
+    if let Ok(shown) = &mut shown {
+        shown.picture = shown.solution.picture(&frames, PICTURE_EDGE, Cancel::NEVER);
+    }
     Solve::Done {
         hdr,
-        shown: Shown::of(&solution, None),
+        shown,
+        frames: Arc::new(frames),
         solved: Box::new(Solved {
             inputs: Vec::new(),
             solution,
         }),
         projection: None,
+    }
+}
+
+/// The shown solve's picture stitched here, as its thread would.
+fn draw_now(d: &mut Dialog) {
+    if let Solve::Done {
+        frames,
+        shown: Ok(shown),
+        ..
+    } = &mut d.solve
+    {
+        shown.picture = shown.solution.picture(frames, PICTURE_EDGE, Cancel::NEVER);
     }
 }
 
@@ -532,6 +723,7 @@ fn shots_of_merge_to_panorama() {
                 let mut d = shot_dialog(5, |n| shot_solved(n, false, false));
                 d.projection = Some(Projection::Perspective);
                 reproject(&mut d);
+                draw_now(&mut d);
                 d
             }),
         ),
@@ -607,6 +799,11 @@ fn real_photos_solve_stitch_and_stack() -> Result<()> {
         .iter()
         .map(|p| p.id)
         .collect();
+    // The photos' own thumbnails, made from their files as the Library
+    // makes them: tests never read the preview cache.
+    e.merge_pano.thumbnail_stub = Some(Arc::new(|path| {
+        crate::app::library::thumbnail_of(path, THUMBNAIL_EDGE).ok()
+    }));
     let started = Instant::now();
     e.open_merge_pano(ids.clone());
     let deadline = Instant::now() + Duration::from_secs(300);
@@ -615,6 +812,7 @@ fn real_photos_solve_stitch_and_stack() -> Result<()> {
         std::thread::sleep(Duration::from_millis(20));
         e.events(&ctx);
     }
+    pump(&mut e, "the picture", |e| picture(e).is_some());
     let dialog = e.merge_pano.dialog.as_ref().expect("the window is open");
     let solution = dialog
         .solution()
@@ -627,6 +825,25 @@ fn real_photos_solve_stitch_and_stack() -> Result<()> {
         dialog.brackets
     );
     assert!(dialog.can_merge());
+    let drawn = picture(&e).expect("drawn from the thumbnails");
+    eprintln!("Its picture {} × {}", drawn.width, drawn.height);
+    // Another projection, stitched again on the picture's thread.
+    let dialog = e.merge_pano.dialog.as_mut().unwrap();
+    let auto = dialog.projection;
+    let other = if dialog.solution().unwrap().projection == Projection::Spherical {
+        Projection::Cylindrical
+    } else {
+        Projection::Spherical
+    };
+    let redraw = Instant::now();
+    dialog.projection = Some(other);
+    assert!(reproject(dialog));
+    e.draw_pano();
+    pump(&mut e, "the picture again", |e| picture(e).is_some());
+    eprintln!("Drawn again in {other:?} in {:.0?}", redraw.elapsed());
+    let dialog = e.merge_pano.dialog.as_mut().unwrap();
+    dialog.projection = auto;
+    reproject(dialog);
     let mut dialog = e.merge_pano.dialog.take().unwrap();
     dialog.stack = true;
     dialog.open = false;
