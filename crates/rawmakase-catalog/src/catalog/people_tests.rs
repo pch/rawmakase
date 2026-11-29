@@ -1144,6 +1144,41 @@ fn regions_suggest_names_only_on_photos_not_turned_a_quarter() -> Result<()> {
     Ok(())
 }
 
+/// An export writes a named face's region only while the photo has the person's
+/// keyword and the keyword is included on export: a region never names someone the
+/// exported keywords leave out.
+#[test]
+fn exported_regions_follow_the_persons_keyword() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.4, 0.4)])])?;
+    let (ann, _) = cat.name_faces(&saved.added, "Ann")?;
+    let named = |cat: &Catalog| -> Result<Vec<String>> {
+        Ok(cat
+            .named_faces(ids[0], MODEL)?
+            .faces
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect())
+    };
+    assert_eq!(named(&cat)?, ["Ann"]);
+    let keyword = cat
+        .people(MODEL)?
+        .into_iter()
+        .find(|p| p.id == ann)
+        .context("Ann")?
+        .keyword;
+    cat.db_for_tests().execute(
+        "INSERT INTO keyword_export(keyword, include, parents) VALUES (?1, 0, 1)",
+        [keyword],
+    )?;
+    assert!(named(&cat)?.is_empty(), "not included on export");
+    cat.db_for_tests()
+        .execute("DELETE FROM keyword_export WHERE keyword=?1", [keyword])?;
+    cat.remove_keyword(&[ids[0]], keyword)?;
+    assert!(named(&cat)?.is_empty(), "taken off the photo by hand");
+    Ok(())
+}
+
 /// Read Metadata from Files takes a photo's regions from its file as it is now: a file
 /// that no longer has any (its Regions element gone) leaves none behind.
 #[test]
