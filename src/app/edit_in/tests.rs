@@ -675,7 +675,8 @@ fn a_raw_is_rendered_without_asking() -> anyhow::Result<()> {
     let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.CR3"])?;
     ask(&mut e, dir.path(), ids);
     assert!(e.edit_in.asking.is_none());
-    assert!(e.exporting());
+    // Queued for Edit In, whether or not its export has run already.
+    assert_eq!(e.rendering_for_editing(), 1);
     Ok(())
 }
 
@@ -742,7 +743,7 @@ fn a_copy_with_adjustments_is_rendered_and_raws_always_are() -> anyhow::Result<(
     assert_eq!(asking.plain.len(), 1);
     // Edit Original for the JPEG: the RAW is still rendered.
     e.edit_in_as(asking);
-    assert!(e.exporting());
+    assert_eq!(e.rendering_for_editing(), 1);
     assert_eq!(e.edit_in.launched.as_ref().unwrap().len(), 1);
 
     let (dir, mut e, ids) = editor_with_catalog(&["IMG_2.JPG"])?;
@@ -750,7 +751,7 @@ fn a_copy_with_adjustments_is_rendered_and_raws_always_are() -> anyhow::Result<(
     let mut asking = e.edit_in.asking.take().expect("asked how");
     asking.how = How::Adjusted;
     e.edit_in_as(asking);
-    assert!(e.exporting());
+    assert_eq!(e.rendering_for_editing(), 1);
     assert_eq!(e.edit_in.launched, Some(Vec::new()));
     Ok(())
 }

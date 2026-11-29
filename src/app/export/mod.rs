@@ -299,6 +299,19 @@ impl Editor {
         self.exports.queue.as_ref().is_some_and(Queue::busy)
     }
 
+    /// How many Edit In batches are queued and not yet taken back by the
+    /// editor, which their finished events are on a frame: what a test that
+    /// runs no frames can count, where [`Editor::exporting`] turns false as
+    /// soon as the export's own thread is done.
+    #[cfg(test)]
+    pub(in crate::app) fn rendering_for_editing(&self) -> usize {
+        self.exports
+            .queued
+            .values()
+            .filter(|q| q.editing.is_some())
+            .count()
+    }
+
     /// The photos Export acts on: the Library's selection, or in Develop the
     /// Filmstrip's when the open photo is part of it, else the open photo. Says why
     /// and returns `None` when there is nothing to export, or the open photo is
