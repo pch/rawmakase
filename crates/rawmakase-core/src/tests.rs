@@ -21,16 +21,12 @@ fn adobe() -> Defaults {
 /// `replace`.
 #[cfg(feature = "export")]
 fn request(target: impl Into<PathBuf>, settings: &ExportSettings, replace: bool) -> ExportRequest {
-    ExportRequest {
-        target: target.into(),
-        settings: settings.clone(),
-        existing: if replace {
-            Existing::Replace
-        } else {
-            Existing::Refuse
-        },
-        ..ExportRequest::new("")
+    let mut request = ExportRequest::new(target);
+    request.settings = settings.clone();
+    if replace {
+        request.existing = Existing::Replace;
     }
+    request
 }
 
 /// The chart copied into `dir`, for a test that changes or replaces it.
