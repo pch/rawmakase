@@ -361,7 +361,11 @@ fn the_loupe_loads_a_finished_result_of_any_provider_without_running_the_model()
     f.service
         .cache()
         .store(
-            &key(f.service.cache(), &path, Provider::Cpu).unwrap(),
+            &key(
+                f.service.cache(),
+                &crate::storage::Identity::read(&path).unwrap(),
+                Provider::Cpu,
+            ),
             &entry,
         )
         .unwrap();

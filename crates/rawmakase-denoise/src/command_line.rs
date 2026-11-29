@@ -1,5 +1,5 @@
 //! AI Denoise for command-line renders.
-use super::{Service, wait_within};
+use super::Service;
 use crate::camera_data::CameraImage;
 use crate::develop::AiSource;
 use anyhow::Result;
@@ -72,7 +72,7 @@ impl CommandLine {
 }
 impl Drop for CommandLine {
     fn drop(&mut self) {
-        wait_within(self.service.stop(), Duration::from_secs(3));
+        self.service.stop_within(Duration::from_secs(3));
     }
 }
 

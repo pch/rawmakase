@@ -500,7 +500,11 @@ fn finish_ai(cache: &AiCache, path: &Path) -> anyhow::Result<()> {
         rgb: vec![0.5; 3 * layout.output_pixels()],
         clipped: vec![false; layout.packed_width * layout.packed_height],
     };
-    let key = crate::ai_denoise::key(cache, path, rawmakase_inference::Provider::Cpu)?;
+    let key = crate::ai_denoise::key(
+        cache,
+        &crate::storage::Identity::read(path)?,
+        rawmakase_inference::Provider::Cpu,
+    );
     cache.store(&key, &entry)
 }
 
@@ -597,7 +601,11 @@ fn a_raw_renders_its_preview_from_a_finished_result() -> anyhow::Result<()> {
         clipped: packed.clipped,
     };
     let ai = AiCache::new(directory.path().join("ai"), u64::MAX, "test");
-    let key = crate::ai_denoise::key(&ai, &path, rawmakase_inference::Provider::Cpu)?;
+    let key = crate::ai_denoise::key(
+        &ai,
+        &crate::storage::Identity::read(&path)?,
+        rawmakase_inference::Provider::Cpu,
+    );
     ai.store(&key, &entry)?;
     let mut recipe = Recipe::default();
     recipe.switch_ai_denoise(true);

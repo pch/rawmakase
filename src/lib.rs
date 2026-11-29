@@ -59,6 +59,7 @@ pub mod app;
 pub mod catalog_command;
 pub(crate) mod catalog_session;
 pub mod comparison;
+pub mod denoise_command;
 pub mod diagnostics;
 pub mod environment;
 pub mod lensfun_install;

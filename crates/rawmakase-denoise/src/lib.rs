@@ -4,7 +4,8 @@
 //! ([`pack`]). The app re-exports it as `rawmakase::ai_denoise`, and knows
 //! nothing of the app: the desktop editor's side (the open photo's result, the
 //! Library's Loupe) is the app's `app/develop/ai_denoise.rs`; the command line's
-//! is [`CommandLine`] and the `rawmakase denoise` development command, [`command`]. Export reaches it as a
+//! is [`CommandLine`]; the `rawmakase denoise` development command is the binary's
+//! (`src/denoise_command.rs`), over [`Service::on`] and [`Service::entry`]. Export reaches it as a
 //! [`rawmakase_decode::ai::denoise::AiBase`]; Develop asks for a photo with
 //! [`Service::request`] and receives its progress, a partial result after the tiles
 //! covering the 100% view, and the final result as [`Update`]s.
@@ -94,19 +95,9 @@ pub struct Request {
     pub sink: Sink,
 }
 
-/// The cache key of `path` with the model run on `provider`: everything the result
-/// depends on, captured once.
-#[cfg(any(test, feature = "test-support"))]
-pub fn key(cache: &AiCache, path: &Path, provider: Provider) -> Result<String> {
-    Ok(key_of(
-        cache,
-        &crate::storage::Identity::read(path)?,
-        provider,
-    ))
-}
-/// The key of a file whose identity is `id`, run on `provider`, in `cache`,
-/// whose build it names.
-fn key_of(cache: &AiCache, id: &crate::storage::Identity, provider: Provider) -> String {
+/// The cache key of the file whose identity is `id`, run on `provider`, in
+/// `cache`, whose build it names: everything the result depends on, captured once.
+pub fn key(cache: &AiCache, id: &crate::storage::Identity, provider: Provider) -> String {
     // The Neural Engine runs a model of its own, converted from RAWNIND: its results are
     // named for it too.
     let converted = match provider {
@@ -149,7 +140,7 @@ pub fn finished(cache: &AiCache, file: &crate::storage::Identity) -> Option<Stri
     };
     providers
         .iter()
-        .map(|provider| key_of(cache, file, *provider))
+        .map(|provider| key(cache, file, *provider))
         .find(|key| cache.contains(key))
 }
 
@@ -318,8 +309,8 @@ fn neural_engine_stalled() -> bool {
     }
 }
 
-/// Opens the RAW at `path` and packs its mosaic.
-fn open_mosaic(path: &Path, cancel: Cancel<'_>) -> Result<PackedBayer> {
+/// Opens the RAW at `path` and packs its mosaic, as the service's jobs read it.
+pub fn open_mosaic(path: &Path, cancel: Cancel<'_>) -> Result<PackedBayer> {
     if !crate::photo::source(path).is_raw() {
         return Err(anyhow::Error::new(Unsupported(
             "AI Denoise works on RAW files only.",
@@ -378,12 +369,12 @@ impl Service {
     /// The app's service: the RAW decoders, ONNX Runtime (the library bundled in
     /// `runtime` when it is there) and `cache`.
     pub fn new(cache: AiCache, runtime: PathBuf) -> Self {
-        Self::with(
-            cache,
-            preferred_provider(),
-            Arc::new(open_mosaic),
-            loader(runtime),
-        )
+        Self::on(cache, preferred_provider(), runtime)
+    }
+    /// [`Service::new`] on `provider` rather than the [`preferred_provider`]: for
+    /// the `rawmakase denoise` development command, which compares them.
+    pub fn on(cache: AiCache, provider: Provider, runtime: PathBuf) -> Self {
+        Self::with(cache, provider, Arc::new(open_mosaic), loader(runtime))
     }
     pub fn with(cache: AiCache, provider: Provider, source: Source, loader: Loader) -> Self {
         Self {
@@ -466,7 +457,7 @@ impl Service {
         let queue = self.queue();
         ensure_running(&queue)?;
         let provider = self.provider(&queue);
-        let key = key_of(self.cache(), &identity, provider);
+        let key = key(self.cache(), &identity, provider);
         Ok((
             Keyed {
                 key,
@@ -917,7 +908,7 @@ impl Service {
                 let joined = std::mem::take(&mut queue.joined);
                 queue.running = None;
                 let next = self.usable(&queue, job.provider);
-                let moved = key_of(self.cache(), &job.identity, next);
+                let moved = key(self.cache(), &job.identity, next);
                 queue
                     .outcomes
                     .insert(job.key.clone(), Outcome::Moved(moved.clone(), next));
@@ -935,7 +926,7 @@ impl Service {
                 for mut job in pending {
                     let next = self.usable(&queue, job.provider);
                     if next != job.provider {
-                        let moved = key_of(self.cache(), &job.identity, next);
+                        let moved = key(self.cache(), &job.identity, next);
                         queue
                             .outcomes
                             .insert(job.key.clone(), Outcome::Moved(moved.clone(), next));
@@ -1071,8 +1062,9 @@ impl Service {
     }
 
     /// The result entry for `path`, computed if need be, for a caller that blocks
-    /// (export): coalesced with a queued or running job of the same key.
-    fn entry(
+    /// (export, and the development command, which measures it): coalesced with a
+    /// queued or running job of the same key.
+    pub fn entry(
         &self,
         path: &Path,
         file: &crate::storage::Identity,
@@ -1099,7 +1091,7 @@ impl Service {
             keyed
         } else {
             Keyed {
-                key: key_of(self.cache(), &keyed.identity, provider),
+                key: key(self.cache(), &keyed.identity, provider),
                 provider,
                 identity: keyed.identity,
             }
@@ -1300,8 +1292,16 @@ impl AiBase for Service {
         .map(Arc::new)
     }
 }
-/// Waits until `thread` has finished, or `deadline` passes, without joining it: a run
-/// stalled on a network share must not hold up the command's exit. Whether it finished.
+impl Service {
+    /// [`Service::stop`], then waits until the worker has finished or `deadline`
+    /// passes, without joining it: a run stalled on a network share must not hold
+    /// up a command's exit. Whether it finished.
+    pub fn stop_within(&self, deadline: Duration) -> bool {
+        wait_within(self.stop(), deadline)
+    }
+}
+
+/// Waits until `thread` has finished, or `deadline` passes, without joining it.
 fn wait_within(thread: Option<std::thread::JoinHandle<()>>, deadline: Duration) -> bool {
     let until = std::time::Instant::now() + deadline;
     let finished = || {
@@ -1315,10 +1315,8 @@ fn wait_within(thread: Option<std::thread::JoinHandle<()>>, deadline: Duration) 
     finished()
 }
 
-mod bench;
 mod command_line;
 pub mod pack;
-pub use bench::{Command, command};
 pub use command_line::CommandLine;
 
 /// The stand-in model and service, for this crate's tests and the app's.

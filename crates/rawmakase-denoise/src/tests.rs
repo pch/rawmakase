@@ -3,6 +3,12 @@ use rawmakase_cancel::Cancel;
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc;
 
+/// The key of the file at `path` as it is now, run on `provider` in `cache`.
+#[cfg(test)]
+fn key_at(cache: &AiCache, path: &Path, provider: Provider) -> Result<String> {
+    Ok(key(cache, &crate::storage::Identity::read(path)?, provider))
+}
+
 #[cfg(test)]
 /// A cache keyed as every cache in these tests is, by the build "test": what
 /// a key is computed in.
@@ -332,12 +338,12 @@ fn a_gpu_failure_after_good_tiles_reruns_on_the_cpu_under_the_cpus_key() {
     assert!(
         f.service
             .cache()
-            .contains(&key(&testing(), &photo, Provider::Cpu).unwrap())
+            .contains(&key_at(&testing(), &photo, Provider::Cpu).unwrap())
     );
     assert!(
         !f.service
             .cache()
-            .contains(&key(&testing(), &photo, Provider::CoreML).unwrap())
+            .contains(&key_at(&testing(), &photo, Provider::CoreML).unwrap())
     );
     let runs = f.behaviour.runs.load(Ordering::SeqCst);
     let (rx, _wanted) = f.request(&photo, &plain, None);
@@ -365,7 +371,7 @@ fn an_export_follows_its_job_to_the_cpu() {
     assert!(
         f.service
             .cache()
-            .contains(&key(&testing(), &photo, Provider::Cpu).unwrap())
+            .contains(&key_at(&testing(), &photo, Provider::Cpu).unwrap())
     );
 }
 
@@ -397,12 +403,12 @@ fn an_export_on_a_queued_job_moved_to_the_cpu_gets_its_result() {
     assert!(
         f.service
             .cache()
-            .contains(&key(&testing(), &b, Provider::Cpu).unwrap())
+            .contains(&key_at(&testing(), &b, Provider::Cpu).unwrap())
     );
     assert!(
         !f.service
             .cache()
-            .contains(&key(&testing(), &b, Provider::CoreML).unwrap())
+            .contains(&key_at(&testing(), &b, Provider::CoreML).unwrap())
     );
 }
 
@@ -638,7 +644,7 @@ fn a_file_replaced_while_its_job_waits_is_refused() {
     let (first, _a) = f.request(&f.photo("a.raw"), &plain, None);
     std::thread::sleep(Duration::from_millis(50));
     let b = f.photo("b.raw");
-    let original_key = key(&testing(), &b, Provider::Cpu).unwrap();
+    let original_key = key_at(&testing(), &b, Provider::Cpu).unwrap();
     let (second, _b) = f.request(&b, &plain, None);
     std::fs::write(&b, b"another photo of other length").unwrap();
     drop(gate);
@@ -762,12 +768,12 @@ fn jobs_queued_when_the_gpu_fails_move_to_the_cpu() {
     assert!(
         f.service
             .cache()
-            .contains(&key(&testing(), &b, Provider::Cpu).unwrap())
+            .contains(&key_at(&testing(), &b, Provider::Cpu).unwrap())
     );
     assert!(
         !f.service
             .cache()
-            .contains(&key(&testing(), &b, Provider::CoreML).unwrap())
+            .contains(&key_at(&testing(), &b, Provider::CoreML).unwrap())
     );
 }
 
@@ -968,7 +974,7 @@ fn queued_jobs_fail_when_the_worker_dies_and_the_next_request_restarts_it() {
         let mut queue = f.service.queue();
         let identity = crate::storage::Identity::read(&b).unwrap();
         queue.pending.push_back(Job {
-            key: key_of(&testing(), &identity, Provider::Cpu),
+            key: key(&testing(), &identity, Provider::Cpu),
             provider: Provider::Cpu,
             identity,
             path: b.clone(),
@@ -1019,7 +1025,7 @@ fn a_request_while_the_dying_worker_reports_its_failures_starts_a_new_worker() {
         let mut queue = f.service.queue();
         let identity = crate::storage::Identity::read(&b).unwrap();
         queue.pending.push_back(Job {
-            key: key_of(&testing(), &identity, Provider::Cpu),
+            key: key(&testing(), &identity, Provider::Cpu),
             provider: Provider::Cpu,
             identity,
             path: b,
@@ -1057,7 +1063,7 @@ fn a_result_key_keeps_its_form() {
         prefix_hash: "ab".into(),
     };
     assert_eq!(
-        key_of(&testing(), &id, Provider::CoreML),
+        key(&testing(), &id, Provider::CoreML),
         format!(
             "ab-12-34-{}-a{}-CoreML-{}",
             RAWNIND.model.sha256, RAWNIND.version, "test"
@@ -1090,7 +1096,7 @@ mod neural_engine {
         assert!(
             f.service
                 .cache()
-                .contains(&key(&testing(), &photo, Provider::CoreML).unwrap())
+                .contains(&key_at(&testing(), &photo, Provider::CoreML).unwrap())
         );
     }
 
@@ -1102,13 +1108,13 @@ mod neural_engine {
         let (rx, _wanted) = f.request(&photo, &f.plain(), None);
         assert!(matches!(until_final(&rx).last(), Some(State::Ready(_))));
         assert_eq!(*f.behaviour.loads.lock().unwrap(), [Provider::NeuralEngine]);
-        let neural = key(&testing(), &photo, Provider::NeuralEngine).unwrap();
+        let neural = key_at(&testing(), &photo, Provider::NeuralEngine).unwrap();
         assert!(f.service.cache().contains(&neural));
         // Half precision's result never stands in for the GPU's.
         assert!(
             !f.service
                 .cache()
-                .contains(&key(&testing(), &photo, Provider::CoreML).unwrap())
+                .contains(&key_at(&testing(), &photo, Provider::CoreML).unwrap())
         );
         let identity = crate::storage::Identity::read(&photo).unwrap();
         assert_eq!(finished(f.service.cache(), &identity), Some(neural));
@@ -1131,7 +1137,7 @@ mod neural_engine {
         assert!(
             f.service
                 .cache()
-                .contains(&key(&testing(), &photo, Provider::CoreML).unwrap())
+                .contains(&key_at(&testing(), &photo, Provider::CoreML).unwrap())
         );
         // Not tried again in this session.
         let (rx, _wanted) = f.request(&f.photo("b.raw"), &plain, None);
@@ -1170,13 +1176,13 @@ mod neural_engine {
         assert!(
             f.service
                 .cache()
-                .contains(&key(&testing(), &photo, Provider::CoreML).unwrap())
+                .contains(&key_at(&testing(), &photo, Provider::CoreML).unwrap())
         );
         for provider in [Provider::NeuralEngine, Provider::Cpu] {
             assert!(
                 !f.service
                     .cache()
-                    .contains(&key(&testing(), &photo, provider).unwrap()),
+                    .contains(&key_at(&testing(), &photo, provider).unwrap()),
                 "{provider:?}"
             );
         }
@@ -1203,7 +1209,7 @@ mod neural_engine {
         assert!(
             f.service
                 .cache()
-                .contains(&key(&testing(), &photo, Provider::CoreML).unwrap())
+                .contains(&key_at(&testing(), &photo, Provider::CoreML).unwrap())
         );
     }
 
@@ -1227,7 +1233,7 @@ mod neural_engine {
         assert!(
             f.service
                 .cache()
-                .contains(&key(&testing(), &photo, Provider::CoreML).unwrap())
+                .contains(&key_at(&testing(), &photo, Provider::CoreML).unwrap())
         );
     }
 
@@ -1235,11 +1241,11 @@ mod neural_engine {
     fn the_neural_engines_key_names_its_converted_model() {
         let f = fixture(Provider::Cpu, Behaviour::default());
         let photo = f.photo("a.raw");
-        let neural = key(&testing(), &photo, Provider::NeuralEngine).unwrap();
+        let neural = key_at(&testing(), &photo, Provider::NeuralEngine).unwrap();
         let tag = rawmakase_inference::neural_engine::tag();
         assert!(neural.contains(tag), "{neural}");
         assert!(
-            !key(&testing(), &photo, Provider::CoreML)
+            !key_at(&testing(), &photo, Provider::CoreML)
                 .unwrap()
                 .contains(tag)
         );
@@ -1341,7 +1347,7 @@ mod neural_engine {
         assert!(
             f.service
                 .cache()
-                .contains(&key(&testing(), &photo, Provider::CoreML).unwrap())
+                .contains(&key_at(&testing(), &photo, Provider::CoreML).unwrap())
         );
         f.service.set_neural_engine(false);
         f.service.set_neural_engine(true);
@@ -1349,7 +1355,7 @@ mod neural_engine {
         assert!(
             f.service
                 .cache()
-                .contains(&key(&testing(), &photo, Provider::NeuralEngine).unwrap())
+                .contains(&key_at(&testing(), &photo, Provider::NeuralEngine).unwrap())
         );
         assert_eq!(
             *f.behaviour.loads.lock().unwrap(),

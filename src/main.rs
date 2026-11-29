@@ -707,7 +707,7 @@ fn main() -> Result<()> {
                 "neural-engine" => anyhow::bail!("The Neural Engine is on Apple Silicon only"),
                 other => anyhow::bail!("Unknown provider {other}"),
             };
-            rawmakase::ai_denoise::command(rawmakase::ai_denoise::Command {
+            rawmakase::denoise_command::run(rawmakase::denoise_command::Command {
                 input,
                 model: model.unwrap_or_else(rawmakase::environment::ai_denoise_model),
                 runtime: rawmakase_model_install::runtime_dir(),

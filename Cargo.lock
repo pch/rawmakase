@@ -4123,13 +4123,11 @@ name = "rawmakase-denoise"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "image",
  "rawmakase-cancel",
  "rawmakase-decode",
  "rawmakase-engine",
  "rawmakase-inference",
  "rawmakase-model",
- "serde_json",
  "tempfile",
 ]
 
