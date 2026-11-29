@@ -9,10 +9,20 @@ as an ordinary raw, as Lightroom's panoramas do. It lives in
   rotation per place and the lens, the straightened horizon, the projection
   and the canvas.
 - Each place's exposure gain.
-- `rawmakase merge-pano`, which prints the geometry.
+- The stitch, a band of the canvas at a time, into a DNG with a transparency
+  mask.
+- `rawmakase merge-pano`, which prints the geometry and writes the DNG
+  (`--solve-only` writes nothing).
+- The stitch on the GPU, with the CPU form as its reference and fallback.
+- Seams: frames blend only in a narrow band along where one hands over to
+  the next.
+- Auto Crop, and the DNG's starting edit, XMP and preview.
+- `--catalog` and `--stack`, as `merge-hdr`'s.
 
-Still to come: the stitch into a DNG, HDR panoramas, and the Photo Merge
-window.
+Still to come: seams that go around what moved or stands near (after a
+patent check; today a seam that crosses such a thing still blends it),
+multiband blending, lens profiles for vignetting, HDR panoramas, and the
+Photo Merge window.
 
 ## The solve
 
@@ -97,6 +107,102 @@ at most (Apple M-series). Its spherical canvas is 21480 × 8328 pixels;
 Lightroom's merge of the same frames is 21432 × 8152. Its median residual is
 5.9 pixels of the full frame (1.2 of the proxy).
 
+## The stitch
+
+`rawmakase_pano::stitch` solves the panorama, then decodes each place's photo
+again at full size into a scratch file in the folder the DNG goes to (on its
+volume, not a system temporary folder that may be held in memory or shared;
+readable by its owner alone; three half-precision samples a pixel, about
+270 MB for 45 MP), removed when the stitch ends however it ends. The canvas is rendered 256 rows at a time: each
+pixel's direction in the projection is turned into every camera that sees
+it (not past where a barrel distortion's polynomial turns back, which would
+fold far directions back into the frame), through the lens's distortion and the frame's orientation, sampled from
+the part of the frame the band needs by Catmull–Rom interpolation, and
+multiplied by the place's gain. Where no frame reaches, the transparency mask
+is 0.
+
+**Seams.** Each spot of the canvas belongs to the frame that sees it nearest
+its centre: the largest feathering weight, the product of its distances from
+the frame's edges over half the frame (the seams Brown & Lowe 2007 place).
+This is decided on a grid 8 times coarser than the canvas, and each frame's
+share is that assignment blurred by two box passes of 5 cells, read back
+bilinearly: frames blend over a band about 64 pixels wide along their seams,
+and elsewhere a pixel is one frame's. A frame's feathering weight times 10⁻³
+is added to its share, so a pixel at the panorama's edge that the grid gives
+no frame still takes those that see it. Feathering over the whole overlap, as
+the stitch did first, ghosted whatever differed between two frames there
+(leaves near the camera, seen from two places); now only a seam that crosses
+such a thing blends it (`what_one_frame_alone_saw_is_not_ghosted`, which
+fails with feathering).
+
+On the GPU (the default; `--cpu` asks for the CPU), each band's regions are
+uploaded and one compute dispatch per camera (`remap.wgsl`) adds its weighted
+samples to the band's running sums, which are read back and divided by their
+weights: the same steps in 32-bit floats, on a device of the stitch's own
+chosen as previews choose theirs (no software adapter, no OpenGL), within the
+1 GB previews keep to. A band the device fails is rendered on the CPU, and so
+is the rest of the stitch; `merge-pano` says which rendered it. On a synthetic
+panorama the two agree within 0.2% wherever both see a pixel, and on coverage
+for all but 0.1% of the pixels (`the_gpu_renders_as_the_cpu_does`, which
+skips without a GPU, as on CI).
+
+Each band goes straight to Merge to HDR's DNG writer
+(`rawmakase_hdr_merge::encoded_bands`), which compresses it before asking for
+the next, so the samples of the whole canvas are never held at once; the
+compressed file is, until it is written. The samples are camera RGB, not
+white balanced, times the gains (the largest 1, so none grows), with
+the sensor's white at WhiteLevel 32768. The place nearest the median gain
+gives the DNG its camera facts and white balance (`camera_facts`, shared with
+Merge to HDR), and BaselineExposure is that camera's plus what its gain took
+away, so the panorama renders at that place's brightness. Readers take a
+BaselineExposure within ±5 (RAWmakase drops one past it), as Merge to HDR
+keeps it: when the median place's would pass it, the place nearest it that
+keeps within it is taken, and when none does, the headroom is cut and the
+brightest light clips, which `merge-pano` says. The canvas is upright and
+uncropped. The region of each frame a band reads is found from a grid over
+the band, widened by how far apart the grid's points land in the frame,
+which is many times their spacing where a wide lens's corners are stretched.
+
+`merge-pano` writes the DNG as Merge to HDR publishes its: staged in the
+folder it goes to, synced, the RAWs checked unchanged since they were first
+read (their identities captured before anything), Ctrl-C checked, then renamed
+into place without replacing a file, as `--output` says or beside the first
+photo as `<name>-Pano.dng` (`-Pano-2` and on, the first free when it is put
+in place). Nothing is published after a cancel, a changed RAW or a failure. Canvases over 1.2 gigapixels
+are refused: their half-precision samples would likely compress past the 4 GiB
+a TIFF's offsets reach.
+
+The handheld panorama above stitches to 21390 × 8170 pixels, an 800 MB DNG,
+in 35 s on an M4 Pro (3.7 GB at most) with the machine otherwise idle:
+decoding the 61 photos at half size for their proxies takes 13 s (29 s with
+the full demosaic), matching and solving 1 s, decoding the 12 kept ones again
+at full size 10 s (now two at a time; not yet measured on an idle machine),
+and rendering and compressing the canvas 9 s on the GPU (10 s on the CPU). Buildings line up across the seams; leaves near
+the camera, seen from two places, ghost where feathering blends them.
+
+## Auto Crop, the starting edit and the preview
+
+While the canvas renders, the seam grid's cells that hold an uncovered pixel
+are marked; Auto Crop is the largest rectangle of any aspect of unmarked
+cells (the largest rectangle under each row's histogram of unmarked cells
+above it), so it never reaches an uncovered pixel and loses at most a cell
+(8 pixels) to rounding. It is the starting edit's crop, not cut from the
+pixels, so it can be undone.
+
+The DNG's starting edit, XMP and preview are made as Merge to HDR's are
+(`merge_hdr`), with three differences. The edit is the DNG's raw defaults
+with the first photo's white balance and profile, but not its lens profile
+corrections: the stitch undid the distortion, and the vignetting a profile
+corrects is a single frame's, not the panorama's. The XMP says
+`aux:IsMergedPanorama` and `aux:DistortionCorrectionAlreadyApplied`, as
+Lightroom's panoramas do; it doesn't claim vignetting or chromatic aberration
+corrected, and leaves out Lightroom's `panorama:` fields (Transformation,
+VirtualFocalLength, VirtualImageXCenter and YCenter), whose units Lightroom's
+files don't make clear. And the edit and the preview are worked out from a
+small DNG of the same photo (the canvas averaged to at most 2048 pixels on its
+long edge while it renders, under the same facts), not from the DNG itself,
+which RAWmakase would decode whole.
+
 ## Where the methods come from
 
 Everything here is written from the published papers and textbooks below, in
@@ -112,6 +218,8 @@ only to compare results.
 | Levenberg–Marquardt, Rodrigues rotations, Jacobi, Cholesky | textbook |
 | Projections | cartography |
 | Exposure gains | Brown & Lowe 2007, §6, in logarithms |
+| Feathering, Catmull–Rom interpolation, box blur | textbook |
+| Seams by nearest frame centre | Brown & Lowe 2007 |
 
 Lightroom's Boundary Warp (warping a panorama to fit a rectangle) is not
 planned: US 9,978,120 B2 covers it. Nor is Fill Edges' content-aware fill.
@@ -119,10 +227,21 @@ planned: US 9,978,120 B2 covers it. Nor is Fill Edges' content-aware fill.
 ## The command line
 
 ```
-rawmakase merge-pano IMG_1.CR3 IMG_2.CR3 … [--projection spherical|cylindrical|perspective]
+rawmakase merge-pano IMG_1.CR3 IMG_2.CR3 … [-o out.dng | --solve-only] [--projection spherical|cylindrical|perspective] [--cpu] [--catalog Photos.rawmakase [--stack]]
 ```
 
 The photos go in the order they were taken. It prints each place (where it
 points, its photos, which one it was solved with and which are kept per
 exposure, and its gain), the lens, the residual and the worst pair, the field
-of view, the projection and the canvas. It writes nothing.
+of view, the projection and the canvas, then stitches the DNG, unless
+`--solve-only`. Ctrl-C stops it without writing anything.
+
+`--catalog` adds the DNG to that catalog, which must have the first RAW, as
+`merge-hdr --catalog` does (the two share `merge_command::add`): the
+panorama starts from the first RAW's edit there (its white balance and
+profile), and its starting edit, Auto Crop with it, is its catalog edit, which
+is where RAWmakase takes a DNG's develop settings from (not from its XMP).
+`--stack` puts it on top of a stack with its RAWs, which must all be in the
+catalog. A test does this with real panorama RAWs, which can't be committed
+(`a_panorama_is_added_and_stacked`, run with `RAWMAKASE_PANORAMA` set to their
+folder and `--ignored`).

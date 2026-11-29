@@ -13,5 +13,9 @@ diagnostics -> platform
 diagnostics -> updates
 merge_command -> catalog_command
 merge_command -> merge_hdr
+pano_command -> catalog_command
+pano_command -> environment
+pano_command -> merge_command
+pano_command -> merge_hdr
 render_command -> catalog_command
 render_command -> environment

@@ -76,13 +76,28 @@ pub fn starting_edit(
     crop: Option<[f32; 4]>,
     lensfun: &crate::lens::lensfun::installed::Handle,
 ) -> (Recipe, Vec<String>) {
+    starting_edit_with(&carried(), defaults, active, m, profiles, crop, lensfun)
+}
+
+/// [`starting_edit`] carrying `groups` of the active photo's settings: a
+/// panorama's leaves its lens profile corrections, which its stitch has
+/// undone the distortion of.
+pub(crate) fn starting_edit_with(
+    groups: &GroupSelection,
+    defaults: &Recipe,
+    active: Active<'_>,
+    m: &Metadata,
+    profiles: &[Arc<CameraProfile>],
+    crop: Option<[f32; 4]>,
+    lensfun: &crate::lens::lensfun::installed::Handle,
+) -> (Recipe, Vec<String>) {
     let transferred = settings_groups::transfer(
         Source {
             recipe: active.recipe,
             metadata: active.metadata,
         },
         defaults,
-        &carried(),
+        groups,
         Target {
             metadata: m,
             profiles,
@@ -205,7 +220,7 @@ pub fn publish(
 /// The merge as `recipe` renders it, within [`PREVIEW_EDGE`], unrotated as
 /// a DNG's previews are kept: a JPEG and its size. `None` when it can't be
 /// rendered, which leaves the DNG without one; a cancel is an error.
-fn preview(
+pub(crate) fn preview(
     raw: crate::raw::Raw,
     recipe: &Recipe,
     cancel: Cancel<'_>,
