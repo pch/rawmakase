@@ -3,9 +3,8 @@
 //! enough to stall the interface mid-edit. Saves before navigation stay
 //! synchronous, after waiting for the one in flight.
 use crate::{
-    catalog::{Catalog, CatalogLocation, PhotoId, SavedHistory},
-    export_settings::ExportOptions,
-    model::recipe::Recipe,
+    catalog::{Catalog, CatalogLocation, PhotoId},
+    edit_session::Saving,
     storage::Identity,
 };
 use eframe::egui;
@@ -18,6 +17,11 @@ use std::{
 
 /// An edit to write, as it was when the save started.
 pub(in crate::app) struct Job {
+    pub to: Target,
+    pub edit: Saving,
+}
+/// Where an edit is written: the catalog photo it belongs to.
+pub(in crate::app) struct Target {
     /// The catalog the edit goes to, and the photo in it.
     pub catalog: CatalogLocation,
     pub photo: PhotoId,
@@ -29,10 +33,6 @@ pub(in crate::app) struct Job {
     /// the catalog recorded for the copy, which stands in for `raw` while
     /// nothing is there ([`crate::edits::Original`]); `None` for every other photo.
     pub recorded: Option<Identity>,
-    pub recipe: Recipe,
-    pub export: ExportOptions,
-    /// Its Develop History, saved in the same transaction.
-    pub history: SavedHistory,
 }
 /// How a background save ended.
 #[derive(Debug)]
@@ -124,7 +124,7 @@ impl Autosave {
                 return Err(Box::new(job));
             }
         };
-        let written = (job.catalog.clone(), job.photo);
+        let written = (job.to.catalog.clone(), job.to.photo);
         if let Err(mpsc::SendError(job)) = worker.jobs.send(job) {
             // The thread is gone: the saver stays stopped.
             return Err(Box::new(job));
@@ -216,7 +216,8 @@ fn run(jobs: Receiver<Job>, completions: Sender<Completion>, ctx: egui::Context,
 
 /// Keeps the catalog open between saves.
 fn save(catalog: &mut Option<Catalog>, job: &Job) -> anyhow::Result<CatalogLocation> {
-    let location = &job.catalog;
+    let (to, edit) = (&job.to, &job.edit);
+    let location = &to.catalog;
     if catalog
         .as_ref()
         .is_none_or(|c: &Catalog| c.location() != location)
@@ -226,16 +227,16 @@ fn save(catalog: &mut Option<Catalog>, job: &Job) -> anyhow::Result<CatalogLocat
     }
     let c = catalog.as_mut().expect("opened above");
     let original = crate::edits::Original {
-        path: &job.raw,
-        recorded: job.recorded.as_ref(),
+        path: &to.raw,
+        recorded: to.recorded.as_ref(),
     };
     c.save_edit(
-        job.photo,
+        to.photo,
         original,
-        &job.source,
-        &job.recipe,
-        &job.export,
-        crate::catalog::HistoryUpdate::of(&job.history),
+        &to.source,
+        &edit.recipe,
+        &edit.export,
+        crate::catalog::HistoryUpdate::of(&edit.history),
     )?;
     Ok(location.clone())
 }
@@ -246,7 +247,7 @@ impl Autosave {
     pub(in crate::app) fn stalled() -> Self {
         fn stall(_: &mut Option<Catalog>, job: &Job) -> anyhow::Result<CatalogLocation> {
             std::thread::sleep(std::time::Duration::from_secs(60));
-            Ok(job.catalog.clone())
+            Ok(job.to.catalog.clone())
         }
         Self {
             write: stall,
@@ -261,30 +262,35 @@ mod tests {
     use std::time::Duration;
 
     fn job(photo: PhotoId) -> Job {
+        use crate::model::recipe::Recipe;
         Job {
-            catalog: CatalogLocation::File("test.rawmakase".into()),
-            photo,
-            raw: PathBuf::from("image.ARW"),
-            source: Identity {
-                size: 0,
-                modified_ns: 0,
-                prefix_hash: String::new(),
+            to: Target {
+                catalog: CatalogLocation::File("test.rawmakase".into()),
+                photo,
+                raw: PathBuf::from("image.ARW"),
+                source: Identity {
+                    size: 0,
+                    modified_ns: 0,
+                    prefix_hash: String::new(),
+                },
+                recorded: None,
             },
-            recorded: None,
-            recipe: Recipe::default(),
-            export: ExportOptions::default(),
-            history: SavedHistory {
-                origin: Recipe::default(),
-                steps: Vec::new(),
-                applied: 0,
+            edit: Saving {
+                recipe: Recipe::default(),
+                export: Default::default(),
+                history: crate::catalog::SavedHistory {
+                    origin: Recipe::default(),
+                    steps: Vec::new(),
+                    applied: 0,
+                },
             },
         }
     }
 
     /// Panics on photo 1 and saves every other photo.
     fn panics_on_photo_one(_: &mut Option<Catalog>, job: &Job) -> anyhow::Result<CatalogLocation> {
-        assert_ne!(job.photo, PhotoId(1), "save panicked");
-        Ok(job.catalog.clone())
+        assert_ne!(job.to.photo, PhotoId(1), "save panicked");
+        Ok(job.to.catalog.clone())
     }
 
     fn finish(autosave: &mut Autosave) -> Completion {

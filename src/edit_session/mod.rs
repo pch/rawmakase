@@ -65,6 +65,14 @@ pub(crate) enum StoredHistory {
     Unreadable(String),
 }
 
+/// The edit as a save found it, to be written in one transaction: from
+/// [`EditSession::begin_save`].
+pub(crate) struct Saving {
+    pub(crate) recipe: Recipe,
+    pub(crate) export: ExportOptions,
+    pub(crate) history: crate::model::saved_history::SavedHistory,
+}
+
 /// The edit of the photo open in Develop: its settings, the History of how they
 /// came to be, and whether they still need saving.
 #[derive(Default)]
@@ -94,10 +102,6 @@ impl EditSession {
             "the settings change in place only inside an editor frame; use change()"
         );
         &mut self.recipe
-    }
-    /// The export options saved with the edit.
-    pub(crate) fn export(&self) -> &ExportOptions {
-        &self.export
     }
     /// The settings, for a test to set up the photo it then edits; records
     /// nothing.
@@ -156,10 +160,44 @@ impl EditSession {
             self.save.mark_changed();
         }
     }
-    /// Ends a gesture still held whose state was just saved (the photo being
-    /// left mid-drag): one History step, with nothing new to save.
-    pub(crate) fn finish_saved_gesture(&mut self) {
-        self.history.finish_gesture(&self.recipe);
+    /// Starts saving the edit, returning what to write: the settings, the export
+    /// options and the History, a gesture still held saved as the step it will
+    /// become. `None` when nothing needs saving; a gesture still held then ends
+    /// as its step. Every save begun is finished with [`Self::finish_save`]; one
+    /// that can't be written finishes as failed.
+    pub(crate) fn begin_save(&mut self) -> Option<Saving> {
+        if self.history.in_gesture() {
+            self.save.mark_changed();
+        }
+        if !self.save.needs_save() {
+            self.history.finish_gesture(&self.recipe);
+            return None;
+        }
+        self.save.saving();
+        Some(Saving {
+            recipe: self.recipe.clone(),
+            export: self.export.clone(),
+            history: self.history.saved(&self.recipe),
+        })
+    }
+    /// Records how the save begun last ended. Saved with nothing changed since it
+    /// began, the edit needs no saving, and a gesture still held (the photo left
+    /// mid-drag) ends as the step it was saved as; a failed save leaves the
+    /// gesture going, to be saved again. Returns false when the result no longer
+    /// applies: the edit was opened again or its changes discarded meanwhile.
+    pub(crate) fn finish_save(&mut self, result: Result<(), String>) -> bool {
+        if !self.save.finished(result) {
+            return false;
+        }
+        if !self.save.needs_save() {
+            self.history.finish_gesture(&self.recipe);
+        }
+        true
+    }
+    /// Whether autosave may write the edit now: it changed, has settled (or a
+    /// failed save's wait is over), and no gesture is still changing it.
+    pub(crate) fn autosave_due(&self) -> bool {
+        self.save.ready() && !self.history.in_gesture()
     }
     /// Ends a gesture still held as the settings were when `frame` began, as one
     /// History step to be saved: what changes later in the frame is a step of
@@ -608,16 +646,89 @@ mod tests {
         assert!(session.save_state().needs_save());
     }
 
+    /// A drag held as the photo is left is saved as the step it will become,
+    /// and is that step once the save succeeds, with nothing new to save.
     #[test]
-    fn a_gesture_whose_state_was_saved_stays_saved_when_it_ends() {
+    fn a_held_gesture_is_saved_as_its_step_and_ends_once_saved() {
         let mut session = EditSession::default();
         let frame = session.begin();
         session.recipe_mut().exposure = 1.;
         session.finish(frame, Gesture::Held);
-        session.save_state_mut().saved();
-        session.finish_saved_gesture();
+        let saving = session.begin_save().expect("a held gesture needs saving");
+        assert_eq!(saving.history.applied, 1);
+        assert_eq!(saving.recipe.exposure, 1.);
+        // A failed save leaves the gesture going, still to be saved.
+        assert!(session.finish_save(Err("Disk full".into())));
+        assert!(session.history().in_gesture());
+        assert!(session.save_state().needs_save());
+        session.begin_save().unwrap();
+        assert!(session.finish_save(Ok(())));
+        assert!(!session.history().in_gesture());
         assert_eq!(session.history().steps().1, 1);
         assert!(!session.save_state().needs_save());
+    }
+
+    #[test]
+    fn an_edit_between_a_saves_two_phases_is_saved_next() {
+        let mut session = EditSession::default();
+        session.change(None, |r| r.exposure = 1.);
+        let saving = session.begin_save().unwrap();
+        session.change(None, |r| r.exposure = 2.);
+        assert!(session.finish_save(Ok(())));
+        assert_eq!(saving.recipe.exposure, 1.);
+        assert!(session.save_state().needs_save());
+        let again = session.begin_save().unwrap();
+        assert_eq!(again.recipe.exposure, 2.);
+        assert!(session.finish_save(Ok(())));
+        assert!(!session.save_state().needs_save());
+    }
+
+    #[test]
+    fn a_save_finished_after_the_edit_opened_again_records_nothing() {
+        let mut session = EditSession::default();
+        session.change(None, |r| r.exposure = 1.);
+        session.begin_save().unwrap();
+        session.open(Opening::Start {
+            recipe: Recipe::default(),
+            export: ExportOptions::default(),
+        });
+        assert!(!session.finish_save(Err("Disk full".into())));
+        assert!(!session.save_state().needs_save());
+        assert_eq!(session.save_state().message(), None);
+    }
+
+    #[test]
+    fn nothing_to_save_ends_a_held_gesture_and_begins_no_save() {
+        let mut session = EditSession::default();
+        assert!(session.begin_save().is_none());
+        session.open(Opening::Unreadable {
+            recipe: Recipe::default(),
+            export: ExportOptions::default(),
+            reason: "damaged".into(),
+        });
+        let frame = session.begin();
+        session.recipe_mut().exposure = 1.;
+        session.finish(frame, Gesture::Held);
+        assert!(session.begin_save().is_none());
+        assert!(!session.history().in_gesture());
+        assert!(session.save_state().is_protected());
+    }
+
+    #[test]
+    fn autosave_waits_for_a_held_gesture() {
+        let mut session = EditSession::default();
+        let frame = session.begin();
+        session.recipe_mut().exposure = 1.;
+        session.finish(frame, Gesture::Held);
+        session.save = save_state::SaveState::Pending(
+            std::time::Instant::now() - std::time::Duration::from_secs(1),
+        );
+        assert!(!session.autosave_due());
+        session.finish_gesture();
+        session.save = save_state::SaveState::Pending(
+            std::time::Instant::now() - std::time::Duration::from_secs(1),
+        );
+        assert!(session.autosave_due());
     }
 
     #[test]
