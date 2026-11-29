@@ -1,6 +1,7 @@
 //! The edit of the photo open in Develop, apart from the window that shows it:
 //! its History and whether it still needs saving.
 #![forbid(unsafe_code)]
+pub mod before_after;
 pub mod history;
 pub mod save_state;
 
