@@ -3989,6 +3989,7 @@ dependencies = [
  "rawmakase-midi",
  "rawmakase-model",
  "rawmakase-model-install",
+ "rawmakase-pano",
  "rawmakase-protocol",
  "rayon",
  "rfd",

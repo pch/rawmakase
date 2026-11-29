@@ -84,6 +84,8 @@ rawmakase-inference = { path = "crates/rawmakase-inference", version = "0.1.0" }
 rawmakase-interop = { path = "crates/rawmakase-interop", version = "0.1.0" }
 rawmakase-model = { path = "crates/rawmakase-model", version = "0.1.0" }
 rawmakase-model-install = { path = "crates/rawmakase-model-install", version = "0.1.0" }
+# Photo Merge › Panorama's geometry, for `rawmakase merge-pano`.
+rawmakase-pano = { path = "crates/rawmakase-pano", version = "0.1.0" }
 rawmakase-protocol = { path = "crates/rawmakase-protocol", version = "0.1.0" }
 rawmakase-ctl = { path = "tools/rawmakase-ctl", version = "0.1.0" }
 # Verifies a downloaded or imported selection model against its pinned digest.

@@ -42,15 +42,17 @@ flowchart TD
     cargoext[cargo-rawmakase]
     midi[rawmakase-midi]
     hdrmerge[rawmakase-hdr-merge]
+    pano[rawmakase-pano]
 
     app --> export & decode & catalog & engine & interop & model & editing
-    app --> ctl & denoise & fs & exthost & hdrmerge
+    app --> ctl & denoise & fs & exthost & hdrmerge & pano
     core --> export & editing
     core --> engine
     core --> decode
     denoise --> decode & inference & modelinstall
     export --> decode & engine & interop
     hdrmerge --> decode & interop & model & cancel
+    pano --> decode & interop & model & cancel
     decode --> engine & raw
     catalog --> interop & fs & cancel
     engine --> model & cancel
@@ -92,6 +94,7 @@ the app, runs them, and `scripts/deps-crates.txt` keeps them out.)
 | `rawmakase-cancel` | `Cancel`, the borrowed request to stop long-running work, which its owner's flag sets: every crate that does such work takes one, and owners keep their flags. Work that stops returns its `Cancelled`, so a caller tells a cancelled job from a failed one by type | Everything |
 | `rawmakase-decode` | Opening and decoding photos: the only crate that reaches `rawmakase-raw`; color management, demosaicing, rendered files (JPEG … HEIF), the full-size decode and its cache, opening editable previews and their record's format, AI Denoise's packing and assembly, Camera Look fitting, and the handles made from the data and cache folders, which the app and the library's `Context` both hold (`libraries`) | C imaging libraries, image encoders, the catalog, export, the GUI |
 | `rawmakase-hdr-merge` | Merge to HDR ([Merge to HDR](hdr-merge.md)): checking a bracket, decoding its frames through `rawmakase-decode` (`Raw::develop_frame`), aligning them to the reference frame (Auto Align), deghosting, measuring their exposure ratios and noise, the noise-weighted merge, and the DNG writer, a linear raw image of half-precision samples with the camera's color, levels, EXIF, maker note, XMP and preview, in a TIFF writer of its own (`rawmakase-tiff` stays the bounded reader); `write_dng` publishes it beside the sources without replacing a file | The catalog, export, the app, the GUI, inference and the extension crates |
+| `rawmakase-pano` | Photo Merge › Panorama's geometry ([Panorama](panorama.md)): each RAW decoded at half size through `rawmakase-decode` (`Raw::develop_frame_half`) to a small upright proxy, scale-invariant features found and matched, each pair checked against one homography by RANSAC, photos taken from one place (a burst, a bracket's exposures) grouped, one rotation per place and the lens (focal length, radial distortion) solved by bundle adjustment, the horizon straightened and the projection and canvas chosen, and each place's exposure gain | The catalog, export, file operations, AI Denoise, inference, the app, the GUI and the extension crates |
 | `rawmakase-export` | Developing and writing exports (through `rawmakase-engine`'s opaque `ExportBackend`), with their watermarks (system default and installed fonts loaded without egui), and writing editable previews | The app, the GUI, a window, or direct `wgpu` types |
 | `rawmakase-inference` | The lazily loaded ONNX Runtime, the provider choice and the session helpers every model shares, `InferenceError`, the `ModelFile` record, and AI Denoise's model: its contract, tiler and gain fit, packed mosaic in, denoised camera RGB out; on Apple platforms its Neural Engine form, run through Core ML by the converted-model loader (`core_ml`) that Sky's GPU form shares | Every workspace crate but `rawmakase-cancel` |
 | `rawmakase-selection` | The selection models (Subject, Background and Sky): their pinned contracts, the image and coverage mappings, automatic selection, edge refinement and their sessions, run through inference's runtime, and on Apple platforms Sky's network converted for Core ML, run through inference's converted-model loader: pixels in, coverage out. The AI masks extension's program runs them; the app never links them | Everything but inference |
@@ -260,6 +263,7 @@ between top-level modules (see [boundaries](#boundaries-to-preserve)).
 | `lensfun_install` | Downloading, checking, publishing and removing Lensfun's lens database on request (never bundled, never fetched unasked); reading it is `lens::lensfun::installed`'s, the panels and the job thread are `app`'s | `lensfun_install.rs` |
 | `render_command` | `rawmakase render` and `render-batch` as library functions: the edit sources `render` layers, its warnings and refusals, `render-batch`'s jobs. The binary passes in the raw defaults, AI Denoise (with its cache, model and runtime folders), the cancel and where to print; it never reaches `app` | `mod.rs` |
 | `merge_command` | `rawmakase merge-hdr` as a library function: the bracket merged by `rawmakase-hdr-merge` and its DNG published by `merge_hdr` beside the first RAW or at `--output`, never over a file, and with `--catalog` added (and stacked). The binary passes in the cancel Ctrl-C sets, the raw defaults and where to print; it never reaches `app` | `merge_command.rs` |
+| `pano_command` | `rawmakase merge-pano` as a library function: the panorama solved by `rawmakase-pano` and its geometry printed; it writes nothing. The binary passes in the cancel Ctrl-C sets and where to print; it never reaches `app` | `pano_command.rs` |
 | `merge_hdr` | Publishing a merge for the command line and the Library: the active photo's edit, the starting edit, XMP and preview, the file put in place and added to a catalog. It never reaches `app` | `merge_hdr.rs` |
 | `catalog_command` | Opening a catalog for a command-line command (`render --catalog` and the binary's catalog commands): an upgrade's progress and backup, and removing an archived Lightroom catalog, reported to the error writer it is given; never reaches `app` | `catalog_command.rs` |
 | `comparison` | Reproducible reference-image comparisons using the same develop APIs | `comparison.rs` |
@@ -606,8 +610,8 @@ Some features span several owners; each module's docs describe its part:
   `SAFETY` note.
 - Keep `eframe`, `egui` and native chooser code in `app`. The CLI must be able to
   use domain operations without creating an editor or UI context. `render` and
-  `render-batch` are `render_command`, and `merge-hdr` is `merge_command` (and
-  `merge_hdr`, which the Library shares), which
+  `render-batch` are `render_command`, `merge-hdr` is `merge_command` (and
+  `merge_hdr`, which the Library shares), and `merge-pano` is `pano_command`, which
   `scripts/deps-closures.txt` keeps from `app`: what the desktop keeps (the session's raw defaults and AI Denoise
   cache) is read by the binary and passed in. The crate still
   links its existing GUI dependencies; this is module separation, not a separate
