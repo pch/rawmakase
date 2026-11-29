@@ -211,13 +211,11 @@ impl EditSession {
         }
         out
     }
-    /// Ends a gesture still held (a drag, a wheel scroll), as one History step
-    /// to be saved.
+    /// Ends a gesture still held (a drag, a wheel scroll), as one History step.
     pub fn finish_gesture(&mut self) {
-        if self.history.in_gesture() {
-            self.history.finish_gesture(&self.recipe);
-            self.save.mark_changed();
-        }
+        // What the gesture changed was marked for saving as it changed: once
+        // saved meanwhile, its step is in what was written.
+        self.history.finish_gesture(&self.recipe);
     }
     /// Starts saving the edit, returning what to write: the settings and the
     /// History, a gesture still held saved as the step it will become, and the
@@ -256,13 +254,9 @@ impl EditSession {
         self.save.ready() && !self.history.in_gesture()
     }
     /// Ends a gesture still held as the settings were when `frame` began, as one
-    /// History step to be saved: what changes later in the frame is a step of
-    /// its own.
+    /// History step: what changes later in the frame is a step of its own.
     pub fn finish_gesture_before(&mut self, frame: &Frame) {
-        if self.history.in_gesture() {
-            self.history.finish_gesture(frame.before());
-            self.save.mark_changed();
-        }
+        self.history.finish_gesture(frame.before());
     }
     /// Names the next History step `step`, for an edit whose own name would say
     /// less (a preset, a menu choice).
@@ -377,6 +371,7 @@ impl EditSession {
     /// Shows History state `applied` (steps applied), as a History click does,
     /// to be saved.
     pub fn jump(&mut self, applied: usize) -> bool {
+        self.finish_gesture();
         let moved = self.set_whole(|s| s.history.jump(applied, &mut s.recipe));
         if moved {
             self.save.mark_changed();
@@ -396,6 +391,8 @@ impl EditSession {
     /// step, named `step` or for what changed, to be saved. Returns whether the
     /// settings changed.
     pub fn commit(&mut self, before: Recipe, step: Option<Step>) -> bool {
+        // A gesture still held is a step of its own, up to where this began.
+        self.history.finish_gesture(&before);
         model::edit::turn_on_edited_panel(&before, &mut self.recipe);
         if let Some(step) = step {
             self.history.label(step);
@@ -774,7 +771,7 @@ mod tests {
     }
 
     #[test]
-    fn a_start_settled_after_opening_and_discarded_changes_leave_nothing_to_save() {
+    fn a_start_settled_after_opening_and_forgotten_changes_leave_nothing_to_save() {
         let mut session = EditSession::default();
         session.settle_start(edited());
         assert_eq!(*session.recipe(), edited());
@@ -790,10 +787,46 @@ mod tests {
         let frame = session.begin();
         session.recipe_mut().exposure = 1.;
         session.finish(frame, Gesture::Held);
-        session.save_state_mut().saved();
         session.finish_gesture();
         assert_eq!(session.history().steps().1, 1);
         assert!(session.save_state().needs_save());
+        // Saved while held, as the step it became: letting go leaves nothing
+        // new to save.
+        let frame = session.begin();
+        session.recipe_mut().exposure = 2.;
+        session.finish(frame, Gesture::Held);
+        let saving = session.begin_save().unwrap();
+        assert!(session.finish_save(saving.ticket, Ok(())));
+        session.finish_gesture();
+        assert_eq!(session.history().steps().1, 2);
+        assert!(!session.save_state().needs_save());
+    }
+
+    /// Every operation that records a step, or moves through History, ends a
+    /// gesture still held as its own step first.
+    #[test]
+    fn a_held_gesture_is_its_own_step_before_any_other() {
+        let held = |session: &mut EditSession, exposure| {
+            let frame = session.begin();
+            session.recipe_mut().exposure = exposure;
+            session.finish(frame, Gesture::Held);
+        };
+        let mut session = EditSession::default();
+        session.change(None, |r| r.exposure = 1.);
+        held(&mut session, 3.);
+        // A result landing mid-drag: the drag, then the change.
+        session.change(None, |r| r.contrast = 10.);
+        assert_eq!(session.history().steps().1, 3);
+        assert!(session.undo());
+        assert_eq!(
+            (session.recipe().exposure, session.recipe().contrast),
+            (3., 0.)
+        );
+        // A History click mid-drag keeps the drag as a step to come back to.
+        held(&mut session, 4.);
+        assert!(session.jump(1));
+        assert!(session.jump(3));
+        assert_eq!(session.recipe().exposure, 4.);
     }
 
     /// A drag held while the edit is saved is saved as the step it will

@@ -107,7 +107,8 @@ impl EditSession {
         moved
     }
 
-    /// Redoes the step undone last. Returns whether there was one.
+    /// Redoes the step undone last; a gesture still held ends as its step
+    /// first, which leaves nothing to redo. Returns whether there was one.
     pub fn redo(&mut self) -> bool {
         let moved = self.session.redo();
         self.changed();

@@ -115,9 +115,10 @@ fn an_autosave_tells_the_session_whether_or_not_the_document_takes_it() -> anyho
 }
 
 /// A save autosave could not hand to its saver never started: it is finished
-/// as failed, and the edit saved here instead, with no save left in flight.
+/// as failed, so autosave tries again even when saving here instead stops
+/// early (a Copy Name that can't be saved), and saves once it can.
 #[test]
-fn autosave_without_a_saver_saves_here() -> anyhow::Result<()> {
+fn autosave_without_a_saver_fails_and_tries_again() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let photos = dir.path().join("photos");
     std::fs::create_dir(&photos)?;
@@ -128,8 +129,14 @@ fn autosave_without_a_saver_saves_here() -> anyhow::Result<()> {
     c.add_folder(&photos)?;
     drop(c);
     let ctx = egui::Context::default();
-    let l = crate::app::library::Library::load(&catalog, ctx.clone())?;
+    let mut l = crate::app::library::Library::load(&catalog, ctx.clone())?;
     let id = l.session.photos()[0].id;
+    // A Copy Name typed for a copy since removed: it can't be saved.
+    let copy = l.create_virtual_copy(id)?.value;
+    l.session
+        .catalog_mut_for_tests()
+        .remove_virtual_copy(copy)?;
+    l.type_copy_name_for_tests(copy, "B&W");
     let mut editor = Editor::with_context(
         &ctx,
         None,
@@ -148,8 +155,20 @@ fn autosave_without_a_saver_saves_here() -> anyhow::Result<()> {
     assert!(!editor.autosave.busy());
     assert!(matches!(
         editor.document.edit.save_state(),
-        save_state::SaveState::Clean
+        save_state::SaveState::Failed { .. }
     ));
+    // Once the Copy Name is let go, the retry saves.
+    editor.library.as_mut().unwrap().discard_drafts();
+    if let save_state::SaveState::Failed { retry_after, .. } = editor.document.edit.save_state_mut()
+    {
+        *retry_after = std::time::Instant::now();
+    }
+    editor.autosave(&ctx);
+    while editor.autosave.busy() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.autosave(&ctx);
+    }
+    assert!(!editor.document.edit.save_state().needs_save());
     let library = editor.library.as_ref().unwrap();
     let saved = library.session.catalog().load_edit(id, &photo)?.unwrap();
     assert_eq!(saved.recipe.exposure, 0.8);
