@@ -3,6 +3,7 @@
 pub(crate) mod history;
 pub(crate) mod save_state;
 
+use crate::export_settings::ExportOptions;
 use crate::model::recipe::Recipe;
 use history::{History, Step};
 use save_state::SaveState;
@@ -37,15 +38,23 @@ pub(crate) enum FrameOutcome {
 /// The edit a photo opens with, as [`EditSession::open`] takes it.
 pub(crate) enum Opening {
     /// No edit is stored: the photo starts from `recipe`, which needs no saving.
-    Start { recipe: Recipe },
+    Start {
+        recipe: Recipe,
+        export: ExportOptions,
+    },
     /// The edit stored for the photo, with the History stored beside it.
     Stored {
         recipe: Recipe,
+        export: ExportOptions,
         history: StoredHistory,
     },
     /// An edit is stored but can't be read, for `reason`: `recipe` is shown in
     /// its place, and saving it would replace the stored edit for good.
-    Unreadable { recipe: Recipe, reason: String },
+    Unreadable {
+        recipe: Recipe,
+        export: ExportOptions,
+        reason: String,
+    },
 }
 
 /// The History stored with an edit.
@@ -62,6 +71,8 @@ pub(crate) enum StoredHistory {
 pub(crate) struct EditSession {
     recipe: Recipe,
     history: History,
+    /// The export options saved with the edit, in the same transaction.
+    export: ExportOptions,
     save: SaveState,
     /// An editor frame is open (see [`EditSession::begin`]): the settings may be
     /// changed in place, and the frame records the change when it finishes.
@@ -83,6 +94,10 @@ impl EditSession {
             "the settings change in place only inside an editor frame; use change()"
         );
         &mut self.recipe
+    }
+    /// The export options saved with the edit.
+    pub(crate) fn export(&self) -> &ExportOptions {
+        &self.export
     }
     /// The settings, for a test to set up the photo it then edits; records
     /// nothing.
@@ -170,18 +185,27 @@ impl EditSession {
     /// mask's raster or an AI Remove spot's patch is missing or the wrong size.
     pub(crate) fn open(&mut self, opening: Opening) -> Option<String> {
         let stored = matches!(opening, Opening::Stored { .. });
-        let (recipe, history, protect) = match opening {
-            Opening::Start { recipe } => (recipe, None, None),
-            Opening::Stored { recipe, history } => match history {
-                StoredHistory::None => (recipe, None, None),
-                StoredHistory::Saved(saved) => (recipe, Some(saved), None),
+        let (recipe, export, history, protect) = match opening {
+            Opening::Start { recipe, export } => (recipe, export, None, None),
+            Opening::Stored {
+                recipe,
+                export,
+                history,
+            } => match history {
+                StoredHistory::None => (recipe, export, None, None),
+                StoredHistory::Saved(saved) => (recipe, export, Some(saved), None),
                 StoredHistory::Unreadable(why) => {
-                    (recipe, None, Some(format!("{why}; edit protected")))
+                    (recipe, export, None, Some(format!("{why}; edit protected")))
                 }
             },
-            Opening::Unreadable { recipe, reason } => (recipe, None, Some(reason)),
+            Opening::Unreadable {
+                recipe,
+                export,
+                reason,
+            } => (recipe, export, None, Some(reason)),
         };
         self.set_whole(|s| s.recipe = recipe);
+        self.export = export;
         self.history = match history {
             Some(saved) => History::restored(saved, &self.recipe),
             None => History::default(),
@@ -351,6 +375,7 @@ mod tests {
         };
         let protected = session.open(Opening::Stored {
             recipe: edited(),
+            export: ExportOptions::default(),
             history: StoredHistory::Saved(saved),
         });
         assert_eq!(protected, None);
@@ -411,6 +436,7 @@ mod tests {
             (
                 Opening::Unreadable {
                     recipe: edited(),
+                    export: ExportOptions::default(),
                     reason: "damaged".into(),
                 },
                 "damaged".to_string(),
@@ -418,6 +444,7 @@ mod tests {
             (
                 Opening::Stored {
                     recipe: edited(),
+                    export: ExportOptions::default(),
                     history: StoredHistory::Unreadable("a later release's".into()),
                 },
                 "a later release's; edit protected".to_string(),
@@ -425,6 +452,7 @@ mod tests {
             (
                 Opening::Stored {
                     recipe: with(&bitmap),
+                    export: ExportOptions::default(),
                     history: StoredHistory::None,
                 },
                 String::new(),
@@ -432,6 +460,7 @@ mod tests {
             (
                 Opening::Stored {
                     recipe: with(&patch),
+                    export: ExportOptions::default(),
                     history: StoredHistory::None,
                 },
                 String::new(),
@@ -457,7 +486,8 @@ mod tests {
         session.change(None, |r| r.exposure = 2.);
         assert_eq!(
             session.open(Opening::Start {
-                recipe: Recipe::default()
+                recipe: Recipe::default(),
+                export: ExportOptions::default(),
             }),
             None
         );

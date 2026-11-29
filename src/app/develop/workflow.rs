@@ -244,7 +244,7 @@ impl Editor {
                         self.document.original(path),
                         source,
                         self.document.edit.recipe(),
-                        &self.document.export,
+                        self.document.edit.export(),
                         crate::catalog::HistoryUpdate::of(&history),
                     )
                 })
@@ -324,7 +324,7 @@ impl Editor {
                 .editable_preview()
                 .map(|copy| copy.original.clone()),
             recipe: self.document.edit.recipe().clone(),
-            export: self.document.export.clone(),
+            export: self.document.edit.export().clone(),
             history: self
                 .document
                 .edit

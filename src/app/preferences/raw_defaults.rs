@@ -531,7 +531,7 @@ mod tests {
     }
 
     #[test]
-    fn export_options_alone_make_a_saved_edit_that_defaults_leave_alone() -> anyhow::Result<()> {
+    fn a_saved_edit_equal_to_the_defaults_is_left_alone_by_them() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let raw = dir.path().join("photo.ARW");
         std::fs::write(&raw, b"identity fixture")?;
@@ -564,7 +564,6 @@ mod tests {
             })))
             .unwrap();
         editor.events(&ctx);
-        editor.document.export.quality = 50;
         editor.document.edit.save_state_mut().mark_changed();
         assert!(editor.flush());
         editor.set_raw_defaults(lighten()).unwrap();

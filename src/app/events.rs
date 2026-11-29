@@ -666,7 +666,6 @@ impl Editor {
         self.document.metadata = Some(m);
         self.messages.settle(Topic::Save);
         self.messages.note(status);
-        self.document.export = ex;
         let opening = if let (Some(l), Some(photo)) = (&self.library, self.document.catalog_photo) {
             self.document.lightroom_history = l
                 .session
@@ -691,14 +690,13 @@ impl Editor {
             match start {
                 Ok(crate::edits::Start::Saved(saved)) => {
                     self.document.origin = crate::app::develop::state::EditOrigin::Saved;
-                    self.document.export = saved.export;
                     crate::edit_session::Opening::Stored {
                         recipe: saved.recipe,
+                        export: saved.export,
                         history: stored_history(l.session.catalog(), photo),
                     }
                 }
                 Ok(start) => {
-                    self.document.export = ExportOptions::default();
                     // No RAWmakase edit yet: start from the Lightroom edit, as
                     // Lightroom shows it, once camera profiles are known. Without
                     // one, the raw defaults the photo opened with stay.
@@ -709,19 +707,26 @@ impl Editor {
                     if self.document.pending_lightroom.is_some() {
                         self.document.origin = crate::app::develop::state::EditOrigin::Lightroom;
                     }
-                    crate::edit_session::Opening::Start { recipe: r }
+                    crate::edit_session::Opening::Start {
+                        recipe: r,
+                        export: ExportOptions::default(),
+                    }
                 }
                 Err(e) => {
                     // Unreadable is not unedited: it must not follow the defaults.
                     self.document.origin = crate::app::develop::state::EditOrigin::Saved;
                     crate::edit_session::Opening::Unreadable {
                         recipe: r,
+                        export: ex,
                         reason: e.to_string(),
                     }
                 }
             }
         } else {
-            crate::edit_session::Opening::Start { recipe: r }
+            crate::edit_session::Opening::Start {
+                recipe: r,
+                export: ex,
+            }
         };
         self.document.lightroom_notice = self.document.edit.open(opening).unwrap_or_default();
         // The Library thumbnail the minimap stands in with was made from this edit.

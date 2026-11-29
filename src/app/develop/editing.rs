@@ -11,7 +11,6 @@ pub(in crate::app) struct EditFrame {
     modes: RenderModes,
     overlay: crate::app::worker::Overlay,
     aspect: f32,
-    export: (u8, u32),
 }
 /// The view modes a render depends on.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -54,7 +53,6 @@ impl Editor {
             modes: self.render_modes(),
             overlay: self.overlay(),
             aspect: self.view.aspect,
-            export: (self.document.export.quality, self.document.export.max_edge),
         };
         // The histogram sets it again while a triangle stays hovered, so the
         // warning goes once the pointer leaves or the histogram is not drawn.
@@ -187,9 +185,6 @@ impl Editor {
             } else {
                 self.schedule();
             }
-        }
-        if frame.export != (self.document.export.quality, self.document.export.max_edge) {
-            self.document.edit.save_state_mut().mark_changed();
         }
     }
 }
