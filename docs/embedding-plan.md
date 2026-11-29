@@ -152,7 +152,7 @@ Checked against `main` at `9d6dc2f7d`; the prototype's corrections against
     options counted as a change (`editing.rs:175`), opening a stored edit
     (`src/app/events.rs:672-749`).
   - `src/lensfun_install.rs` installs Lensfun's database into a folder it is
-    given. `crates/rawmakase-install` installs model packs and needs
+    given. `crates/rawmakase-model-install` installs model packs and needs
     `rawmakase-inference` for one plain record. Each has its own lock, HTTP
     client settings, bounded reads and cancellation. `rawmakase-denoise`
     and the AI masks extension depend on the model installer, and so on its
@@ -628,7 +628,7 @@ that owns its photo and recipe is not added unless an app needs one.
 
 ### One crate for what is downloaded on request
 
-`rawmakase-install` becomes `rawmakase-install`: what RAWmakase
+`rawmakase-model-install` becomes `rawmakase-install`: what RAWmakase
 fetches when the user asks, checked and put in place in a folder its caller
 names. It takes the model's record of a pinned file and depends on the
 model alone. Lensfun's installer moves in beside the model packs' as a
@@ -1748,6 +1748,16 @@ follows each item.
     sort moving to `rawmakase-catalog`.
 14. A photo's info and capture time to `rawmakase-decode`, with whether to
     read in pieces passed in.
+    *Built, corrected:* one change, not a move and then a behavior change:
+    decoding can't reach the desktop's `RAWMAKASE_PREVIEW_READS`, so the
+    move itself had to take whether to read in pieces, and every caller
+    passes what it read before. `rawmakase_decode::file_info` holds the
+    info (`read_info`), the capture time and camera location, whether a
+    kind of file has a date and whether a file can be read now; the
+    backfill keeps its own rule for a date taken as absent (read whole,
+    unchanged), and export's file naming and Auto-Stack's reads call it
+    too. Two of its tests stay with the backfill, as they build their
+    files with the app's and export's fixtures.
 15. Export's rest, as values: a watermark by name; export settings read and
     written at a path and to and from the saved JSON, both through the code
     that keeps what a later release wrote; rename settings and saved
@@ -1758,7 +1768,17 @@ follows each item.
     destinations passed in and progress through a callback;
     `lcp::import_into` becomes public; saved curves, favorites and user
     presets given their folder; the editor keeps the task.
-18. The installer crate, in two changes: `rawmakase-install` becomes
+    *Built:* `rawmakase_interop::import`, with `Destinations` (a data
+    folder's libraries by default) and progress as text to a callback;
+    `rawmakase import-profiles` calls it without the app, and
+    `import-lens-profiles` calls `lcp::import_each` with its folder. The
+    camera profiles' `import_files`, which looked up the data folder, went
+    for `import_into_dir`, and `import_readable` takes its library.
+    *Corrected:* the favorites became the preset library's, kept beside its
+    layout in its first data folder, where the file always was, rather
+    than a free function given a folder; saved curves and user presets are
+    made `in_data_dir`. The ambient list lost six entries.
+18. The installer crate, in two changes: `rawmakase-model-install` becomes
     `rawmakase-install` over the model's file record, since a crate named
     for model packs that installs Lensfun's database is misnamed (the
     rename reaches the root manifest, the AI masks extension,
@@ -1767,6 +1787,13 @@ follows each item.
     gains its rule, which forbids inference); then `lensfun_install` moves
     in, with its test archives left in `tests/lensfun/` where the app's
     tests read them too.
+    *Built:* the rename, and the closure check's rule for the crate, which
+    forbids inference, GPUs, GUIs and native imaging; then `lensfun` moves
+    in beside `models` (the model packs' installer, which was the crate's
+    root), both re-exported by the app under the names it used, so none of
+    its code changed. The two modules' locks, HTTP clients and bounded reads
+    are still each their own: sharing them changes the installers' behavior
+    and is left to the `install` feature, which has no user yet.
 19. Merge to HDR through the library: deferred until an embedder asks.
 
 ### 5. The selection models
