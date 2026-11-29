@@ -54,6 +54,7 @@ mod mask_assets;
 mod models;
 mod naming;
 mod opener;
+mod people;
 mod photo_ids;
 mod photo_uuids;
 mod recipe_assets;
@@ -99,6 +100,10 @@ pub use location::CatalogLocation;
 pub use locations::{Override, Overrides, RootLocations};
 pub use models::{Collection, CollectionKind, Folder, Photo, QUICK_COLLECTION};
 pub use opener::{FileReaders, Opener};
+pub use people::{
+    FaceId, FaceReader, FaceScan, FaceState, FoundFace, GroupingInput, PEOPLE_KEYWORD,
+    PeopleChange, PeopleRows, Person, PersonId, Restored, SavedScans, StoredFace,
+};
 pub use rule_inputs::{KeywordNode, RuleTexts};
 pub use sequences::SavedSequence;
 pub use sidecar::{
@@ -437,6 +442,8 @@ mod locations_tests;
 mod mask_assets_tests;
 #[cfg(test)]
 mod open_tests;
+#[cfg(test)]
+mod people_tests;
 #[cfg(test)]
 mod photo_ids_tests;
 #[cfg(test)]

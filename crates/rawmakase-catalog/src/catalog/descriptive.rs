@@ -324,10 +324,18 @@ impl Catalog {
                         &[&s.captured, &s.photo],
                     )?;
                 }
-                w.execute(
-                    sql!("DELETE FROM photo_keywords WHERE photo=?"),
+                // Only the difference: a keyword the photo keeps is never taken off
+                // and given again, which would forget that naming gave it.
+                let has: Vec<i64> = w.read(
+                    sql!("SELECT keyword FROM photo_keywords WHERE photo=?"),
                     &[&s.photo],
                 )?;
+                for keyword in has.iter().filter(|k| !s.keywords.contains(k)) {
+                    w.execute(
+                        sql!("DELETE FROM photo_keywords WHERE photo=? AND keyword=?"),
+                        &[&s.photo, keyword],
+                    )?;
+                }
                 for keyword in &s.keywords {
                     tag_photo(w, s.photo, *keyword)?;
                 }

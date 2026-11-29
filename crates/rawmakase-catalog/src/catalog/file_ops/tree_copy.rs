@@ -855,6 +855,8 @@ fn commit(w: &mut Write<'_>, cx: &Cx<'_>, item: &Item, copy: &TreeCopy) -> Resul
             super::super::edit_rows::refresh_identity(w, r, was, now)?;
         }
         super::super::checksums::refresh_identity(w, photo, was, now)?;
+        // So were the faces found in it: not found again.
+        super::super::people::follow_file(w, photo, was, now)?;
     }
     for (photo, filename) in &renames {
         w.execute(

@@ -109,6 +109,9 @@ pub struct KeywordRows {
     keywords: Vec<KeywordRow>,
     /// The photos with each, by keyword.
     tagged: Vec<(PhotoId, i64)>,
+    /// Which of `tagged` naming a face gave (`face_keywords`): unnaming takes back
+    /// only those, so a change undone keeps them.
+    given: Vec<(PhotoId, i64)>,
 }
 impl KeywordRows {
     /// The photos that have one of the keywords.
@@ -119,6 +122,7 @@ impl KeywordRows {
     /// be given to another photo.
     pub fn forget_photo(&mut self, id: PhotoId) {
         self.tagged.retain(|(photo, _)| *photo != id);
+        self.given.retain(|(photo, _)| *photo != id);
     }
 }
 
@@ -281,7 +285,7 @@ impl Catalog {
 
 /// Refuses a name Lightroom refuses for a keyword it creates or renames,
 /// with its words.
-fn check_name(name: &str) -> Result<()> {
+pub(super) fn check_name(name: &str) -> Result<()> {
     ensure!(!name.is_empty(), "A name must be provided.");
     for (c, what) in [(',', "commas (,)"), (';', "semicolons (;)")] {
         ensure!(
@@ -490,6 +494,12 @@ fn rows_of(db: &impl Reads, ids: &[i64]) -> Result<KeywordRows> {
         )?;
         rows.tagged
             .extend(tags.into_iter().map(|t| (t.photo, t.keyword)));
+        let given: Vec<Tag> = db.read(
+            sql!("SELECT photo, keyword FROM face_keywords WHERE keyword=? ORDER BY photo"),
+            &[id],
+        )?;
+        rows.given
+            .extend(given.into_iter().map(|t| (t.photo, t.keyword)));
     }
     Ok(rows)
 }
@@ -530,6 +540,16 @@ fn put(w: &mut Write<'_>, rows: &KeywordRows) -> Result<()> {
                 &[&k.id, name],
             )?;
         }
+        // A person named by it is someone again: the group grouping gave their
+        // confirmed faces while the keyword was deleted, and they read as nobody's,
+        // means nothing now (`Catalog::save_face_grouping`).
+        w.execute(
+            sql!(
+                "UPDATE faces SET cluster=NULL WHERE state='confirmed' AND cluster IS NOT NULL
+                 AND person IN (SELECT id FROM people WHERE keyword=?)"
+            ),
+            &[&k.id],
+        )?;
     }
     for (photo, keyword) in &rows.tagged {
         w.execute(
@@ -539,6 +559,26 @@ fn put(w: &mut Write<'_>, rows: &KeywordRows) -> Result<()> {
                  ON CONFLICT DO NOTHING"
             ),
             &[photo, keyword, photo],
+        )?;
+    }
+    // Deleting the photos' keywords above forgot that naming gave them. That is
+    // remembered only while a face in the photo (its master's, for a virtual copy)
+    // is still named by the keyword: once the person was removed, or all face data
+    // deleted, the keyword is the user's. A person whose keyword these rows delete
+    // keeps their faces, so a deletion undone still finds them.
+    for (photo, keyword) in &rows.given {
+        w.execute(
+            sql!(
+                "INSERT INTO face_keywords(photo, keyword)
+                 SELECT ?1, ?2 WHERE EXISTS
+                     (SELECT 1 FROM photo_keywords WHERE photo=?1 AND keyword=?2)
+                 AND EXISTS (SELECT 1 FROM photos ph
+                     JOIN faces f ON f.photo = COALESCE(ph.master_id, ph.id)
+                     JOIN people p ON p.id = f.person
+                     WHERE ph.id=?1 AND p.keyword=?2 AND f.state='confirmed')
+                 ON CONFLICT DO NOTHING"
+            ),
+            &[photo, keyword],
         )?;
     }
     Ok(())

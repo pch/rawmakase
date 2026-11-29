@@ -289,6 +289,10 @@ impl Catalog {
                         sql!("UPDATE photo_checksums SET identity=? WHERE photo=?"),
                         &[&serde_json::to_string(&m.identity)?, &m.photo],
                     )?;
+                    // Faces found in the version checked are this file's too.
+                    if let Some(was) = &was {
+                        crate::catalog::people::follow_file(w, m.photo, was, &m.identity)?;
+                    }
                 } else {
                     // Its edit opens only if the file passes the check every
                     // photo's does; its checksum and sequence are read again.
