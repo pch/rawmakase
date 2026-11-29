@@ -30,6 +30,7 @@ Start with the [code map](code-map.md) to find where a change belongs, the
 
 | Page | Status | What it covers |
 | --- | --- | --- |
+| [Panorama](panorama.md) | Current | Stitch one row of RAWs into an editable linear DNG |
 | [Catalogs](catalogs.md) | Current | The Library, catalogs, Lightroom import, relinking, previews, file management |
 | [XMP presets](xmp-presets.md) | Current | Presets, raw defaults, supported XMP settings and their limits |
 | [Lightroom profiles](lightroom-profiles.md) | Current | RAWmakase's own profiles, imported and community profiles, `.cube` LUTs, Camera Look |
