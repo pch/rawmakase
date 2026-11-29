@@ -1724,7 +1724,10 @@ follows each item.
     - *The developer's outputs*: `--tap`, `--hdr` (a master in linear
       ProPhoto RGB for comparisons with Camera Raw) and `--fast` (a
       half-size export) are RAWmakase's own tools, written on the engine
-      from the library's edit; they decode the photo again.
+      from the library's edit. They read the library's full decode from the
+      cache the two share, else decode the photo again; `--fast` with Auto
+      or an XMP that measures the photo decodes its half-size image twice,
+      once for each, since the library keeps its decode's pixels.
     - *Option checks* stay the command's, in its words, before anything
       renders: the library refuses the same things in its own.
     *Corrected* by review (each a change the comparison didn't cover, now

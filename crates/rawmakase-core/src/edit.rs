@@ -254,7 +254,8 @@ impl Photo {
     /// one) or a preset is the file's to say, and the settings mean what it
     /// says. Its Auto settings are measured on `image`, this photo's decode,
     /// which only a preset that [measures the photo](Preset::measures_photo)
-    /// needs.
+    /// needs; without it they leave the settings as they are, as
+    /// [`Photo::apply_preset`]'s do.
     ///
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
     /// not this photo's decode; settings that can't be applied whole (a

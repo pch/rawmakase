@@ -396,7 +396,8 @@ pub fn render(
     edit.validate()?;
     let decode = if o.fast { Decode::Half } else { Decode::Full };
     // Decoded once it is needed: by an XMP or Auto, which measure it, and by
-    // the export, which uses it. A developer's output decodes on the engine.
+    // the export, which uses it. A developer's output reads a full decode
+    // from the cache the two share, or decodes on the engine.
     let decoded = std::cell::OnceCell::new();
     let image = || -> Result<&crate::library::Image> {
         if decoded.get().is_none() {
@@ -585,8 +586,9 @@ fn stored_edit(
 }
 
 /// `render --tap`, `--hdr` and `--fast`, the developer's outputs: `edit`
-/// rendered on the engine from the photo decoded again (at half size with
-/// `--fast`) and written as the option asks. Not the library's: a stage of the
+/// rendered on the engine from the photo's full decode in the cache the
+/// library shares, else decoded again (always, at half size, with `--fast`),
+/// and written as the option asks. Not the library's: a stage of the
 /// pipeline, an HDR master in linear ProPhoto RGB and a half-size export are
 /// RAWmakase's own tools.
 fn developer_output(
