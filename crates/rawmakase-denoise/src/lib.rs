@@ -1121,8 +1121,9 @@ impl Service {
         }
     }
     /// Stops the worker for good: the stop flag and the running run's cancel flag are
-    /// raised, and its thread is handed back for the caller's deadline (the app's
-    /// shared one, or [`Service::stop_within`]). Never joined here.
+    /// raised, and its thread is handed back for the caller's deadline (the
+    /// app's shared one). Never joined here. A caller that waits here instead
+    /// uses [`Service::stop_within`], which leaves the thread in place.
     pub fn stop(&self) -> Option<std::thread::JoinHandle<()>> {
         self.signal_stop();
         self.thread.lock().unwrap_or_else(|e| e.into_inner()).take()
@@ -1375,7 +1376,8 @@ impl AiBase for Service {
     }
 }
 impl Service {
-    /// [`Service::stop`], then waits until the worker has finished or `deadline`
+    /// Stops the worker as [`Service::stop`] does, then waits, keeping its
+    /// thread where every caller sees it, until it has finished or `deadline`
     /// passes, without joining it: a run stalled on a network share must not hold
     /// up a command's exit. Whether it finished.
     pub fn stop_within(&self, deadline: Duration) -> bool {
