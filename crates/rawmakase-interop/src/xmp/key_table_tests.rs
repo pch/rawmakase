@@ -429,7 +429,7 @@ fn every_camera_raw_key_reads_writes_and_groups_as_before() -> Result<()> {
                 );
                 // A lenient read that agrees with the strict one, with no warning, is
                 // written as such.
-                let same = matches!((&strict, &lenient), (Ok(a), Ok((b, w, _))) if w.is_empty() && fields(a) == fields(b));
+                let same = matches!((&strict, &lenient), (Ok(a), Ok((b, w))) if w.is_empty() && fields(a) == fields(b));
                 let strict = match strict {
                     Ok(r) => format!(
                         "ok{} | writes{}",
@@ -440,7 +440,7 @@ fn every_camera_raw_key_reads_writes_and_groups_as_before() -> Result<()> {
                 };
                 let lenient = match lenient {
                     _ if same => "lenient same".to_string(),
-                    Ok((r, warnings, _)) => format!(
+                    Ok((r, warnings)) => format!(
                         "lenient{} warns {warnings:?}",
                         changes(&before, &fields(&r))
                     ),

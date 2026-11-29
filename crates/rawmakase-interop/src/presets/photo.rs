@@ -16,9 +16,6 @@ pub struct Applied {
     pub skipped: Vec<String>,
     /// The profile used in place of one the preset names but this camera lacks.
     pub substitute: Option<String>,
-    /// Why the preset could not be applied whole, when it couldn't: what a
-    /// caller that takes a preset all or nothing reports.
-    pub refused: Option<String>,
 }
 
 /// `preset` applied at 100% to `current`, a photo's settings, as Lightroom applies
@@ -34,15 +31,13 @@ pub fn apply_to_photo(
     measures: Option<&dyn PhotoMeasures>,
     lensfun: &crate::lens::lensfun::installed::Handle,
 ) -> Result<Applied> {
-    let (mut recipe, skipped, refused) =
-        preset.apply_lenient(current, m, profiles, measures, lensfun)?;
+    let (mut recipe, skipped) = preset.apply_lenient(current, m, profiles, measures, lensfun)?;
     let substitute = preset.profile_substitute(m, profiles).map(|(_, used)| used);
     this_photos_upright(&mut recipe, current);
     Ok(Applied {
         recipe,
         skipped,
         substitute,
-        refused,
     })
 }
 

@@ -105,11 +105,6 @@ pub struct Applied {
     /// The profile used in place of one the preset names that this camera
     /// lacks, by name.
     pub substitute: Option<String>,
-    /// Why the preset could not be applied whole, when it couldn't (a
-    /// profile this camera lacks, a setting RAWmakase doesn't render): for an
-    /// app that takes a preset all or nothing, as `rawmakase render --xmp`
-    /// does, where Develop applies what fits. `None` when it applied whole.
-    pub refused: Option<String>,
 }
 
 impl Photo {
@@ -248,8 +243,41 @@ impl Photo {
             recipe: Recipe(turned_on(&recipe.0, applied.recipe)),
             skipped: applied.skipped,
             substitute: applied.substitute,
-            refused: applied.refused,
         })
+    }
+
+    /// `settings`, an XMP of this photo's own (its sidecar, as Camera Raw
+    /// writes one), applied whole over `recipe`, as Camera Raw opens a photo
+    /// with its sidecar: what it records of this photo is kept, Upright's
+    /// corrections among them, and its panel switches are its own. Its Auto
+    /// settings are measured on `image`, this photo's decode.
+    ///
+    /// All or nothing, where [`Photo::apply_preset`] applies what fits:
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
+    /// not this photo's decode, and an error saying why for settings that
+    /// can't be applied whole (a profile this camera lacks, a setting
+    /// RAWmakase doesn't render).
+    pub fn apply_sidecar(
+        &self,
+        recipe: &Recipe,
+        settings: &Preset,
+        image: Option<&Image>,
+    ) -> Result<Recipe> {
+        image.map(|i| self.decoded_here(i)).transpose()?;
+        let measures = image.map(|i| Measures(i.camera()));
+        settings
+            .0
+            .apply(
+                &recipe.0,
+                self.facts(),
+                self.camera_profiles(),
+                measures
+                    .as_ref()
+                    .map(|m| m as &dyn rawmakase_interop::xmp::PhotoMeasures),
+                self.context().lensfun(),
+            )
+            .map(Recipe)
+            .map_err(Error::of)
     }
 
     /// Saves `recipe`, this photo's edit, as a RAWmakase preset at `path`,
@@ -257,7 +285,8 @@ impl Photo {
     /// `rawmakase render --recipe` read.
     ///
     /// A preset is not the whole edit: spot removal stays with its photo, and
-    /// a mask made from a selection is refused.
+    /// a mask made from a selection is refused. An app that keeps a photo's
+    /// edit keeps [`Recipe::to_json`](crate::Recipe::to_json), the whole of it.
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for a recipe that does
     /// not validate.
     pub fn save_recipe(&self, recipe: &Recipe, path: impl AsRef<std::path::Path>) -> Result<()> {

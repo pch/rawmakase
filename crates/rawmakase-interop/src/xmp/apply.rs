@@ -175,8 +175,8 @@ impl Preset {
     /// Lightroom-style best effort: when `apply` rejects the preset (missing
     /// profile, camera restriction, unsupported settings), apply every stage
     /// that validates, keep the base values for stages that don't, and return
-    /// what was skipped, and why `apply` refused it, when it did. Fails if the
-    /// combined recipe is invalid. A Lensfun lens resolves against `lensfun`.
+    /// what was skipped. Fails if the combined recipe is invalid. A Lensfun lens
+    /// resolves against `lensfun`.
     pub fn apply_lenient(
         &self,
         base: &Recipe,
@@ -184,14 +184,10 @@ impl Preset {
         profiles: &[Arc<CameraProfile>],
         image: Option<&dyn PhotoMeasures>,
         lensfun: &Handle,
-    ) -> Result<(Recipe, Vec<String>, Option<String>)> {
-        let refused = match self.apply(base, m, profiles, image, lensfun) {
-            Ok(recipe) => {
-                let notes = self.ignored_white_balance(m).into_iter().collect();
-                return Ok((recipe, notes, None));
-            }
-            Err(e) => format!("{e:#}"),
-        };
+    ) -> Result<(Recipe, Vec<String>)> {
+        if let Ok(recipe) = self.apply(base, m, profiles, image, lensfun) {
+            return Ok((recipe, self.ignored_white_balance(m).into_iter().collect()));
+        }
         let mut warnings = self.blockers.clone();
         warnings.extend(self.ignored_white_balance(m));
         let mut settings = Settings {
@@ -258,7 +254,7 @@ impl Preset {
         self.keep_upright_fitting(base, &mut recipe);
         recipe.preset_name = self.name.clone();
         recipe.validate()?;
-        Ok((recipe, warnings, Some(refused)))
+        Ok((recipe, warnings))
     }
     /// Upright corrections analysed through other lens settings than the result's no
     /// longer fit the photo: they are dropped for a new analysis, unless these settings

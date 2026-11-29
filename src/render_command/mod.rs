@@ -387,13 +387,9 @@ pub fn render(
     let image = photo.decode(decode, cancel)?;
     if let Some(path) = &o.xmp {
         let preset = ctx.load_preset(path)?;
-        // All or nothing, as the command has always applied one: a preset
-        // that doesn't fit whole is refused, never rendered in part.
-        let applied = photo.apply_preset(&edit, &preset, Some(&image))?;
-        if let Some(why) = applied.refused {
-            anyhow::bail!("{why}");
-        }
-        edit = applied.recipe;
+        // The photo's own settings, as Camera Raw saved them: whole, with
+        // what they record of the photo (Upright's corrections), or refused.
+        edit = photo.apply_sidecar(&edit, &preset, Some(&image))?;
         if let Some(e) = o.exposure {
             photo.set(&mut edit, Parameter::Exposure, e)?;
         }
@@ -500,6 +496,8 @@ pub fn render(
 fn command_line_settings() -> ExportSettings {
     ExportSettings {
         develop: false,
+        // A JPEG XL is lossless unless `render --jxl-quality` asks.
+        jxl_lossy: false,
         ..ExportSettings::default()
     }
 }
@@ -521,11 +519,9 @@ fn stored_edit(
             .map(|sidecar| sidecar.recipe),
         Some(catalog) => {
             let record = catalog_edit(catalog, input, err)?;
-            let start = match (record.saved(input.as_path())?, record.lightroom()) {
-                (Some(saved), _) => crate::edits::Start::Saved(Box::new(saved)),
-                (None, Some(text)) => crate::edits::Start::Lightroom(text.to_owned()),
-                (None, None) => return Ok(None),
-            };
+            if record.saved(input.as_path())?.is_none() && record.lightroom().is_none() {
+                return Ok(None);
+            }
             // A Lightroom edit is resolved against the photo's profiles, with
             // its fitted camera look when it has no color data, as the app
             // opens it.
@@ -538,7 +534,14 @@ fn stored_edit(
                 libraries.profiles.installed(&metadata).0,
                 cancel,
             );
-            let resolved = start.resolve(&metadata, &profiles)?;
+            // The record has an edit, so the raw defaults are never read.
+            let resolved = crate::edits::resolve(
+                &record,
+                input,
+                &metadata,
+                &profiles,
+                &crate::raw_defaults::DevelopDefaults::default(),
+            )?;
             for warning in &resolved.warnings {
                 writeln!(err, "{warning}")?;
             }
@@ -740,11 +743,7 @@ pub fn render_batch(
             };
             check_output(&job.output, space)?;
             let preset = ctx.load_preset(&job.xmp)?;
-            let applied = photo.apply_preset(&base, &preset, Some(&image))?;
-            if let Some(why) = applied.refused {
-                anyhow::bail!("{why}");
-            }
-            let edit = applied.recipe;
+            let edit = photo.apply_sidecar(&base, &preset, Some(&image))?;
             if edit.uses_ai_denoise() && ai.is_none() {
                 ai = Some(ctx.ai_denoise());
             }

@@ -84,7 +84,7 @@ fn lenient_white_balance_failure_preserves_its_basic_edits() -> Result<()> {
         r#"c:WhiteBalance="Unsupported" c:Exposure2012="0.7""#,
     ] {
         let preset = parse(Path::new("broken-wb.xmp"), &xml(attrs, ""))?;
-        let (back, warnings, _) = preset.apply_lenient(
+        let (back, warnings) = preset.apply_lenient(
             &base,
             &m,
             &[],
@@ -1252,7 +1252,7 @@ fn a_looks_own_grayscale_flag_sets_the_treatment() -> Result<()> {
     .apply(&base, &m, &profiles, None, &crate::lens::lensfun::installed::Handle::none())?;
     assert!(!r.effects.monochrome);
     // A look that isn't available leaves the photo's flag, with the rest of the edit.
-    let (r, skipped, _) = parse(
+    let (r, skipped) = parse(
         Path::new("photo.xmp"),
         &xml(
             r#"c:ConvertToGrayscale="True""#,
@@ -1382,7 +1382,7 @@ fn lenient_apply_keeps_supported_settings_and_reports_the_rest() -> Result<()> {
         Path::new("p.xmp"),
         &xml(r#"c:Exposure2012="2" c:CameraProfile="Missing""#, ""),
     )?;
-    let (recipe, skipped, _) = p.apply_lenient(
+    let (recipe, skipped) = p.apply_lenient(
         &base,
         &Metadata::default(),
         &[],
@@ -1473,7 +1473,7 @@ fn lightroom_spots_and_masks_convert_to_image_space() -> Result<()> {
             )
             .is_err()
     );
-    let (r, skipped, _) = preset.apply_lenient(
+    let (r, skipped) = preset.apply_lenient(
         &Recipe::default(),
         &landscape,
         &[],
@@ -1527,7 +1527,7 @@ fn lightroom_spots_and_masks_convert_to_image_space() -> Result<()> {
         flip: 6,
         ..landscape
     };
-    let (r, _, _) = preset.apply_lenient(
+    let (r, _) = preset.apply_lenient(
         &Recipe::default(),
         &portrait,
         &[],
@@ -1610,7 +1610,7 @@ fn upright_imports_lightroom_stored_corrections() -> Result<()> {
             "",
         ),
     )?;
-    let (r, warnings, _) = sidecar.apply_lenient(
+    let (r, warnings) = sidecar.apply_lenient(
         &Recipe::default(),
         &Metadata::default(),
         &[],
@@ -1718,7 +1718,7 @@ fn new_lens_settings_drop_an_upright_analysis_made_through_the_old_ones() -> Res
     assert_eq!(r.upright.corrections.len(), 2);
     let broken =
         r#"c:LensManualDistortionAmount="30" c:PerspectiveUpright="1" c:UprightTransform_1="oops""#;
-    let (r, _, _) = parse(Path::new("d.xmp"), &xml(broken, ""))?.apply_lenient(
+    let (r, _) = parse(Path::new("d.xmp"), &xml(broken, ""))?.apply_lenient(
         &base,
         &Metadata::default(),
         &[],
@@ -2037,7 +2037,7 @@ fn red_eye_corrections_import_from_camera_raw_and_catalogs() -> Result<()> {
         height: 1024,
         ..Default::default()
     };
-    let (r, warnings, _) = preset.apply_lenient(
+    let (r, warnings) = preset.apply_lenient(
         &Recipe::default(),
         &landscape,
         &[],
@@ -2071,7 +2071,7 @@ fn red_eye_corrections_import_from_camera_raw_and_catalogs() -> Result<()> {
         flip: 6,
         ..landscape.clone()
     };
-    let (r, _, _) = preset.apply_lenient(
+    let (r, _) = preset.apply_lenient(
         &Recipe::default(),
         &portrait,
         &[],
@@ -2105,7 +2105,7 @@ fn red_eye_corrections_import_from_camera_raw_and_catalogs() -> Result<()> {
             Path::new("photo.xmp"),
             &xml(r#"c:EnableRedEye="True""#, &body),
         )?;
-        let (r, _, _) = preset.apply_lenient(
+        let (r, _) = preset.apply_lenient(
             &Recipe::default(),
             &landscape,
             &[],
@@ -2119,7 +2119,7 @@ fn red_eye_corrections_import_from_camera_raw_and_catalogs() -> Result<()> {
         Path::new("photo.xmp"),
         &xml(r#"c:EnableRedEye="False""#, &body),
     )?;
-    let (r, _, _) = off.apply_lenient(
+    let (r, _) = off.apply_lenient(
         &Recipe::default(),
         &landscape,
         &[],
@@ -2828,7 +2828,7 @@ fn a_raw_xmp_with_relative_white_balance_is_still_refused() -> Result<()> {
         "{error:#}"
     );
     // Lenient application keeps the RAW's white balance and the rest of the edit.
-    let (r, warnings, _) = preset.apply_lenient(
+    let (r, warnings) = preset.apply_lenient(
         &Recipe::default(),
         &m,
         &[],
@@ -2886,7 +2886,7 @@ fn kelvin_white_balance_is_ignored_on_a_rendered_photo() -> Result<()> {
         (r.temperature, r.tint, r.incremental_temperature, r.wb),
         (base.temperature, base.tint, 12., base.wb)
     );
-    let (r, warnings, _) = preset.apply_lenient(
+    let (r, warnings) = preset.apply_lenient(
         &base,
         &m,
         &[],
@@ -2930,7 +2930,7 @@ fn an_auto_tone_preset_sets_what_auto_settings_sets() -> Result<()> {
     let sharpening = photo.tone_bases.borrow()[0].sharpening;
     assert!((sharpening - 50. / 150.).abs() < 1e-6);
     // Lenient application measures the same way.
-    let (lenient, warnings, _) = preset.apply_lenient(
+    let (lenient, warnings) = preset.apply_lenient(
         &base,
         &m,
         &[],
@@ -3415,7 +3415,7 @@ fn a_fitted_look_round_trips_whole() -> Result<()> {
             )
             .is_err()
     );
-    let (lenient, warnings, refused) = parse(Path::new("p.xmp"), &missing)?.apply_lenient(
+    let (lenient, warnings) = parse(Path::new("p.xmp"), &missing)?.apply_lenient(
         &base,
         &m,
         &[],
@@ -3427,17 +3427,6 @@ fn a_fitted_look_round_trips_whole() -> Result<()> {
         warnings.iter().any(|w| w.contains("fitted")),
         "{warnings:?}"
     );
-    // What the strict application refused is kept, for a caller that takes a
-    // preset whole or not at all.
-    assert!(refused.is_some_and(|why| why.contains("fitted")));
-    let (_, _, whole) = parse(Path::new("p.xmp"), &packet)?.apply_lenient(
-        &base,
-        &m,
-        &[],
-        None,
-        &crate::lens::lensfun::installed::Handle::none(),
-    )?;
-    assert!(whole.is_none(), "{whole:?}");
     Ok(())
 }
 /// Under a fitted matrix base (a camera without color data) Temp and Tint are
@@ -3579,7 +3568,7 @@ fn active_enhance_filter_is_named() -> Result<()> {
             )
             .is_err()
     );
-    let (r, skipped, _) = preset.apply_lenient(
+    let (r, skipped) = preset.apply_lenient(
         &Recipe::default(),
         &m,
         &[],
@@ -3796,7 +3785,7 @@ fn hdr_settings_are_kept_while_off_and_applied_on() {
         )
         .unwrap();
     assert!(strict.hdr.is_active());
-    let (lenient, _, _) = p
+    let (lenient, _) = p
         .apply_lenient(
             &Recipe::default(),
             &m,

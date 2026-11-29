@@ -636,3 +636,52 @@ fn render_and_render_batch_with_gpu_flag_match_cpu_output() {
         .unwrap_or(0);
     assert!(tif_diff <= 6, "batch TIFF max diff {tif_diff}");
 }
+
+/// An XMP is the photo's own settings, as Camera Raw saved them: what it
+/// records of the photo is kept, Upright's corrections among them, which
+/// a preset applied to another photo would leave out (a regression the
+/// library's preset application brought, as it re-analyses Upright).
+#[test]
+fn an_xmp_keeps_the_upright_it_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "chart.dng");
+    let upright = dir.path().join("upright.xmp");
+    std::fs::write(
+        &upright,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Version="17.0" crs:ProcessVersion="15.4" crs:Exposure2012="+0.30" crs:PerspectiveUpright="2" crs:UprightTransformCount="6" crs:UprightTransform_0="1,0,0,0,1,0,0,0,1" crs:UprightTransform_1="0.9962,-0.0872,0,0.0872,0.9962,0,0,0,1" crs:UprightTransform_2="0.9962,-0.0872,0,0.0872,0.9962,0,0,0,1" crs:UprightTransform_3="1,0,0,0,1,0,0,0,1" crs:UprightTransform_4="1,0,0,0,1,0,0,0,1" crs:UprightTransform_5="1,0,0,0,1,0,0,0,1" crs:HasSettings="True"/></rdf:RDF></x:xmpmeta>"#,
+    )
+    .unwrap();
+    let render_to = |name: &str, change: &dyn Fn(&mut Render)| {
+        let mut options = Render {
+            input: photo.clone(),
+            output: dir.path().join(name),
+            max_edge: 128,
+            ..Default::default()
+        };
+        change(&mut options);
+        let run = run(|console| {
+            render(
+                &options,
+                &Desktop {
+                    ctx: &context(),
+                    libraries: &Default::default(),
+                    raw_defaults: &RawDefaults::default,
+                },
+                Cancel::NEVER,
+                console,
+            )
+        });
+        assert!(run.result.is_ok(), "{:?}: {}", run.result, run.err);
+        image::open(dir.path().join(name)).unwrap().to_rgb8()
+    };
+    let with_upright = render_to("upright.tif", &|o| o.xmp = Some(upright.clone()));
+    let without = render_to("plain.tif", &|o| o.exposure = Some(0.3));
+    assert_ne!(with_upright, without, "the XMP's Upright is rendered");
+}
+
+/// The command line writes JPEG XL losslessly unless `render --jxl-quality`
+/// asks, as `render-batch`'s help says.
+#[test]
+fn the_command_lines_jpeg_xl_is_lossless() {
+    assert!(!command_line_settings().jxl_lossy);
+}
