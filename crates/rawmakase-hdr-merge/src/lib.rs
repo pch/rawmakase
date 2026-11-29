@@ -10,6 +10,8 @@
 //! ([`encode`]). [`write_dng`]
 //! publishes it beside the sources, once they are checked unchanged.
 //!
+//! [`panorama`] aligns overlapping RAWs separately from the HDR bracket rules.
+//!
 //! It never depends on the catalog, export, the app, the GUI or inference
 //! (`scripts/deps-crates.txt`).
 #![forbid(unsafe_code)]
@@ -21,6 +23,7 @@ mod dng;
 mod ghost;
 mod merge;
 mod noise;
+pub mod panorama;
 mod ratio;
 mod write;
 
