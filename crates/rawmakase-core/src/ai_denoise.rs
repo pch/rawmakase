@@ -81,24 +81,40 @@ impl AiDenoise {
         self.owner.service.stop_within(deadline)
     }
 
-    /// The service, for an export by `ctx` of an edit with AI Denoise on:
-    /// refused as [`ErrorKind::Invalid`] when it is another context's, as
-    /// `Other` once stopped, as [`Missing::Model`](crate::Missing::Model)
-    /// without the model, and as `Invalid` when the context was given no ONNX
-    /// Runtime library.
+    /// The service, for an export by `ctx` of an edit with AI Denoise on.
+    /// Refused before anything is decoded: as [`ErrorKind::Invalid`] when it
+    /// is another context's or its context was given no local data folder or
+    /// no ONNX Runtime library, as `Other` once stopped, and as
+    /// [`Missing::Model`](crate::Missing::Model) when the model isn't
+    /// installed where the context keeps it.
     pub(crate) fn ready(&self, ctx: &Context) -> Result<Service> {
         let owner = &self.owner;
+        let refused = |kind, message: &str| Err(Error::new(kind, message));
         if !owner.context.is(ctx) {
-            return Err(Error::new(
+            return refused(
                 ErrorKind::Invalid,
                 "This AI Denoise service is another context's: make one with the photo's",
-            ));
+            );
         }
         if owner.service.is_stopped() {
-            return Err(Error::new(
+            return refused(
                 ErrorKind::Other,
                 "This AI Denoise service was stopped: make another to export with",
-            ));
+            );
+        }
+        // The context's to give: `ContextBuilder::local_data_dir` and
+        // `onnx_runtime`.
+        if owner.model.is_none() {
+            return refused(
+                ErrorKind::Invalid,
+                "AI Denoise needs a local data folder to find its model in, and none was given",
+            );
+        }
+        if ctx.onnx_runtime().is_none() {
+            return refused(
+                ErrorKind::Invalid,
+                "AI Denoise needs an ONNX Runtime library, and none was given",
+            );
         }
         if !self.is_installed() {
             return Err(Error::of(
@@ -106,13 +122,6 @@ impl AiDenoise {
                     "AI Denoise is on but its model is not installed",
                 )
                 .into(),
-            ));
-        }
-        if ctx.onnx_runtime().is_none() {
-            // The context's to give (`ContextBuilder::onnx_runtime`).
-            return Err(Error::new(
-                ErrorKind::Invalid,
-                "AI Denoise needs an ONNX Runtime library, and none was given",
             ));
         }
         let service = owner.service.clone();

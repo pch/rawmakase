@@ -236,12 +236,15 @@ impl Photo {
     /// an extension that names no export format is
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid).
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for a recipe or
-    /// settings that do not validate, or a format that can't hold them;
-    /// For a recipe with AI Denoise on: without the `ai-denoise` feature,
+    /// settings that do not validate, or a format that can't hold them.
+    /// For a recipe with AI Denoise on, before anything is decoded: without
+    /// the `ai-denoise` feature,
     /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported); with it,
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for a request without
-    /// a service, [`Missing::Model`](crate::Missing::Model) when its model
-    /// isn't installed, and AI Denoise's own failures, of their kinds;
+    /// a service, with another context's, or from a context given no local
+    /// data folder or ONNX Runtime library, `Other` for a service that was
+    /// stopped, [`Missing::Model`](crate::Missing::Model) when its model isn't
+    /// installed; then AI Denoise's own failures, of their kinds.
     /// [`ErrorKind::Changed`](crate::ErrorKind::Changed) when the photo's file
     /// is no longer the one opened; [`ErrorKind::Cancelled`](crate::ErrorKind::Cancelled).
     pub fn export(

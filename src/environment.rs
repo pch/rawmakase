@@ -317,12 +317,25 @@ fn computer_name() -> String {
         .unwrap_or_else(|| "This computer".into())
 }
 
+/// The value of `RAWMAKASE_EXPORT_GPU`, the switch that turns the GPU off
+/// for exports (`0`), read in one place for the desktop's export backend and
+/// the command line's context.
+pub fn export_gpu_switch() -> Option<String> {
+    std::env::var(crate::develop::EXPORT_GPU_ENV).ok()
+}
+
+/// Whether [`export_gpu_switch`] turns exports' GPU off, as the export
+/// backend reads it.
+pub fn export_gpu_off() -> bool {
+    export_gpu_switch().is_some_and(|v| v.trim() == "0")
+}
+
 /// The export backend the app and the command line render exports with: the
 /// GPU when there is one, opened as [`gpu_options`] say, unless
-/// `RAWMAKASE_EXPORT_GPU=0` turns it off.
+/// [`export_gpu_switch`] turns it off.
 pub fn export_backend() -> crate::develop::ExportBackend {
-    use crate::develop::{EXPORT_GPU_ENV, ExportBackend, ExportBackendPolicy};
-    let switch = std::env::var(EXPORT_GPU_ENV).ok();
+    use crate::develop::{ExportBackend, ExportBackendPolicy};
+    let switch = export_gpu_switch();
     ExportBackend::with_switch(ExportBackendPolicy::Auto, switch.as_deref(), false)
         .with_gpu(|| gpu_options().clone())
 }

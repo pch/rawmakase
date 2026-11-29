@@ -239,7 +239,7 @@ pub fn context(
     gpu: bool,
 ) -> anyhow::Result<crate::library::Context> {
     use crate::library::{Context, Gpu};
-    let off = std::env::var(crate::develop::EXPORT_GPU_ENV).is_ok_and(|v| v == "0");
+    let off = crate::environment::export_gpu_off();
     let mut builder = Context::builder()
         .data_dirs(crate::storage::asset_dirs())
         .cache(
@@ -316,6 +316,17 @@ pub fn library_raw_defaults(desktop: &crate::raw_defaults::RawDefaults) -> RawDe
             })
             .collect(),
     }
+}
+
+/// Refuses AI Denoise without its model in the command's words, before the
+/// library's checks of what the context was given: a missing model is what a
+/// user of the command line can do something about.
+fn ensure_ai_denoise_installed(ai: Option<&AiDenoise>) -> Result<()> {
+    ensure!(
+        ai.is_none_or(AiDenoise::is_installed),
+        "AI Denoise is on but its model is not installed"
+    );
+    Ok(())
 }
 
 /// How long a command waits for AI Denoise's worker to end once its renders
@@ -395,9 +406,14 @@ pub fn render(
     };
     if let Some(path) = &o.xmp {
         let preset = ctx.load_preset(path)?;
-        // The photo's own settings, as Camera Raw saved them: whole, with
-        // what they record of the photo (Upright's corrections), or refused.
-        edit = photo.apply_sidecar(&edit, &preset, Some(image()?))?;
+        // Whole, with what the XMP records (Upright's corrections), or
+        // refused; decoded first only when it measures the photo.
+        let measured = if preset.measures_photo() {
+            Some(image()?)
+        } else {
+            None
+        };
+        edit = photo.apply_settings(&edit, &preset, measured)?;
         if let Some(e) = o.exposure {
             photo.set(&mut edit, Parameter::Exposure, e)?;
         }
@@ -436,6 +452,9 @@ pub fn render(
         photo.save_recipe(&edit, path)?;
     }
     if o.tap.is_some() || o.hdr || o.fast {
+        // Let go of the library's decode first: the engine reads its copy
+        // from the cache they share, or decodes its own.
+        drop(decoded);
         return developer_output(o, desktop, &edit, t, cancel, console);
     }
     // Held while the photo exports, which uses it rather than decode again.
@@ -447,6 +466,7 @@ pub fn render(
         "This edit has HDR off"
     );
     let ai = edit.uses_ai_denoise().then(|| ctx.ai_denoise());
+    ensure_ai_denoise_installed(ai.as_ref())?;
     let request = ExportRequest {
         settings: ExportSettings {
             color_space: o.color_space,
@@ -587,7 +607,23 @@ fn developer_output(
     } else {
         camera_data::Decode::full(Default::default())
     };
-    let im = crate::photo::open(input, &libraries.lenses)?.develop(decode, cancel)?;
+    let raw = crate::photo::open(input, &libraries.lenses)?;
+    // The full decode an XMP or Auto had the library make is in the cache it
+    // shares with `libraries`: read from there rather than decoded again.
+    let cached = (!o.fast)
+        .then(|| {
+            crate::decode::FullSize::of_version(
+                Some(&file),
+                Default::default(),
+                libraries.decoded.clone(),
+            )
+            .cached(&raw.metadata)
+        })
+        .flatten();
+    let im = match cached {
+        Some(im) => im,
+        None => raw.develop(decode, cancel)?,
+    };
     if let Some(tap) = o.tap {
         // A stage tap renders without AI Denoise: refused rather than written as if
         // the recipe had none.
@@ -753,9 +789,12 @@ pub fn render_batch(
             };
             check_output(&job.output, space)?;
             let preset = ctx.load_preset(&job.xmp)?;
-            let edit = photo.apply_sidecar(&base, &preset, Some(&image))?;
+            let edit = photo.apply_settings(&base, &preset, Some(&image))?;
             if edit.uses_ai_denoise() && ai.is_none() {
                 ai = Some(ctx.ai_denoise());
+            }
+            if edit.uses_ai_denoise() {
+                ensure_ai_denoise_installed(ai.as_ref())?;
             }
             let request = ExportRequest {
                 settings: ExportSettings {

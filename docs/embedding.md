@@ -167,8 +167,11 @@ ai.stop(Duration::from_secs(3));
 The library downloads nothing: the model pack is installed in the local
 data folder's `models` by the desktop app (or, once the plan's `install`
 feature joins, by the app through the library). Without it, an export of an
-edit with AI Denoise on is `Missing(Model)`; without a service in the request
-it is `Invalid`, and without the feature `Unsupported`. A renderer does not
+edit with AI Denoise on is `Missing(Model)`; without a service in the request,
+with another context's, or with a context given no local data folder or no
+ONNX Runtime library, it is `Invalid`; with a service that was stopped,
+`Other`; and without the feature, `Unsupported`. Each is refused before the
+photo decodes. A renderer does not
 run AI Denoise: a frame of an edit with it on renders as if it were off.
 
 A process runs one ONNX Runtime, loaded the first time a model runs: a
@@ -388,7 +391,10 @@ the surface is promised (the plan's stage 6).
   `Photo::set_profile` takes one, as it refuses only another camera's;
   `Recipe::to_json` and `Recipe::from_json`, the whole edit as RAWmakase
   saves one; `ContextBuilder::cache_folder`, a folder chosen for the
-  cache's entries.
+  cache's entries, which `build` refuses without a cache; and
+  `Photo::apply_settings`, an XMP's settings applied as they stand, whole or
+  refused, keeping the Upright corrections they record, where
+  `apply_preset` applies what fits the photo, as Develop does.
 - **AI Denoise**: the `ai-denoise` feature, with `ContextBuilder::local_data_dir`
   and `onnx_runtime`, `Context::ai_denoise`, `AiDenoise` (`is_installed`,
   `stop`) and `ExportRequest::ai_denoise`; `Missing::Model`. An export of an

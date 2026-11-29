@@ -766,13 +766,15 @@ fn main() -> Result<()> {
 /// The library's context `render` and `render-batch` run in, as the app
 /// keeps its files: the desktop's folders, its caches in the folder
 /// Preferences chose, AI Denoise's model and runtime, and the GPU with `gpu`.
-/// `libraries`' AI Denoise cache is moved to the chosen folder too, for the
-/// developer's outputs, which run AI Denoise on the crates.
+/// `libraries`' caches are moved to the chosen folder too, for the
+/// developer's outputs, which read the library's decode and run AI Denoise on
+/// the crates.
 fn command_line_context(
     libraries: &rawmakase::libraries::Libraries,
     gpu: bool,
 ) -> Result<rawmakase::library::Context> {
     let (folder, limits) = rawmakase::app::user_caches();
+    libraries.decoded.set_folder(folder.as_deref());
     libraries.ai_denoise.set_folder(folder.as_deref());
     rawmakase::render_command::context(folder.as_deref(), limits, gpu)
 }

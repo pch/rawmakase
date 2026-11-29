@@ -22,8 +22,8 @@ environment never app platform catalog_session edit_session
 # The desktop shares the crates under the library, not the library: it
 # presents frames as textures and keeps its own scheduling
 # (docs/embedding-plan.md, "Its users in the tree"). Only the command line's
-# `render` and `render-batch`, and the context the environment makes for
-# them, are written over it.
+# `render` and `render-batch`, which make their context from the values the
+# environment reads, are written over it.
 app never library
 catalog_session never library
 platform never library

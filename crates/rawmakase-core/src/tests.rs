@@ -1027,6 +1027,7 @@ mod ai_denoise {
         let dir = tempfile::tempdir().unwrap();
         let ctx = Context::builder()
             .local_data_dir(dir.path().join("local"))
+            .onnx_runtime(dir.path().join("libonnxruntime.so"))
             .build()
             .unwrap();
         let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
@@ -1114,6 +1115,21 @@ fn an_export_refuses_a_service_it_cannot_run() {
         ErrorKind::Invalid,
         "another context's"
     );
+    let unplaced = Context::builder().build().unwrap();
+    let theirs_photo = unplaced.open(chart(), Cancel::NEVER).unwrap();
+    let e = theirs_photo
+        .export(
+            &recipe,
+            &ExportRequest {
+                ai_denoise: Some(unplaced.ai_denoise()),
+                ..ExportRequest::new(dir.path().join("unplaced.jpg"))
+            },
+            Cancel::NEVER,
+            |_| {},
+        )
+        .unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Invalid, "no local data folder: {e:#}");
+    assert!(e.to_string().contains("local data folder"), "{e}");
     let ai = ctx.ai_denoise();
     let e = export(&ai);
     assert_eq!(e.kind(), ErrorKind::Invalid, "no runtime: {e:#}");

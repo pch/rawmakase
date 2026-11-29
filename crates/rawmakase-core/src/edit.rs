@@ -246,18 +246,22 @@ impl Photo {
         })
     }
 
-    /// `settings`, an XMP of this photo's own (its sidecar, as Camera Raw
-    /// writes one), applied whole over `recipe`, as Camera Raw opens a photo
-    /// with its sidecar: what it records of this photo is kept, Upright's
-    /// corrections among them, and its panel switches are its own. Its Auto
-    /// settings are measured on `image`, this photo's decode.
+    /// The XMP's settings as they stand, applied over `recipe` whole or not
+    /// at all: what they record is kept, Upright's corrections and the panel
+    /// switches among them, where [`Photo::apply_preset`] applies what fits
+    /// this photo, with its own Upright, as Develop applies a preset. Whether
+    /// the XMP is a photo's own settings (a sidecar, as Camera Raw writes
+    /// one) or a preset is the file's to say, and the settings mean what it
+    /// says. Its Auto settings are measured on `image`, this photo's decode,
+    /// which only a preset that [measures the photo](Preset::measures_photo)
+    /// needs.
     ///
-    /// All or nothing, where [`Photo::apply_preset`] applies what fits:
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
-    /// not this photo's decode, and an error saying why for settings that
-    /// can't be applied whole (a profile this camera lacks, a setting
-    /// RAWmakase doesn't render).
-    pub fn apply_sidecar(
+    /// not this photo's decode; settings that can't be applied whole (a
+    /// profile this camera lacks, a setting RAWmakase doesn't render) are
+    /// refused saying why, as `Missing(Profile)` for a profile and otherwise
+    /// `Other`.
+    pub fn apply_settings(
         &self,
         recipe: &Recipe,
         settings: &Preset,

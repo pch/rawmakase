@@ -1729,12 +1729,17 @@ follows each item.
       renders: the library refuses the same things in its own.
     *Corrected* by review (each a change the comparison didn't cover, now
     fixed or kept on purpose):
-    - An `--xmp`, and each `render-batch` job's, is the photo's own settings
-      (its sidecar), not a preset: applied as a preset it lost the Upright
-      corrections Camera Raw recorded and rendered what fitted, where the
-      command refuses a job it can't apply whole, which the corpus gate reads
-      as not rendered. `Photo::apply_sidecar` applies such settings whole or
-      refuses them with the reason the command has always printed.
+    - An `--xmp`, and each `render-batch` job's, is applied as its settings
+      stand, as the command always applied one, not as Develop applies a
+      preset: that way it lost the Upright corrections an XMP records and
+      rendered what fitted, where the command refuses a job it can't apply
+      whole, which the corpus gate reads as not rendered.
+      `Photo::apply_settings` applies an XMP's settings whole or refuses them
+      with the reason the command has always printed; whether the XMP is a
+      photo's sidecar or a preset stays the file's to say, as the parser
+      reads it. The library decodes for it only when the XMP measures the
+      photo (Auto), and a developer's output reads that decode from the
+      cache it shares, so a `--tap` or `--hdr` run decodes once.
     - `render-batch` writes JPEG XL losslessly, as its help says, and the
       command line stores decodes in the desktop's cache with the limit
       Preferences chose, so it never trims that cache below it.
@@ -1880,6 +1885,28 @@ follows each item.
     from the library.
 
 ## Open
+
+- **An Upright or Straighten still to be measured** (found in stage 4's
+  review, from stage 1): `Photo::apply_preset` keeps a preset's Upright
+  mode with this photo's own corrections, which a fresh photo doesn't have,
+  and the library's export renders such an edit without it, where the
+  desktop measures it in Develop, completes it in a batch and refuses it in
+  Develop's export. The export should complete it on the full decode it
+  holds, or refuse it as `Invalid`.
+- **Explicit, two ways** (stage 4's review): the catalog's inputs, the
+  preview cache and the exports in flight became values made once in the
+  app's `environment`, but the per-user stores (user presets, saved curves,
+  rename settings, templates, metadata defaults, import options, export
+  settings) take a folder that each call site in the app reads again
+  (`storage::data_dir()`), under three naming conventions (`load_in`,
+  `load_from`, `in_data_dir`); `import::Destinations` repeats the libraries'
+  folder layout; and the RAW decoders' file readers reach a catalog both
+  through its opener and through each `NewPhotoDefaults`. One handle per
+  store, made once, would settle them.
+- **A preset and an edit, by name**: `Photo::save_recipe` and
+  `Context::load_recipe` write and read a preset, which leaves the photo's
+  own parts out, where `Recipe::to_json` is the whole edit; their names
+  should say so.
 
 - **Names.** `rawmakase-core` and `Context` are working names. The library
   could take the bare name `rawmakase` if the app's package gave it up,
