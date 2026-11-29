@@ -679,20 +679,16 @@ impl Editor {
             .upright
             .corrections
             .clone_from(&self.document.edit.recipe().upright.corrections);
-        // Named only when it changes the photo: a label left over would name the
-        // next edit.
-        if session.shown == *self.document.edit.recipe() {
+        let step = crate::app::history::Step::new("Preset Amount", format!("{:.0}", amount * 100.));
+        if !self
+            .document
+            .edit
+            .replace_as_step(session.shown.clone(), step)
+        {
             // The slider named a step; with nothing changed it would name the next edit.
             self.step_name.discard();
             return AmountChange::Same;
         }
-        self.document.edit.replace(session.shown.clone());
-        self.document
-            .edit
-            .name_next_step(crate::app::history::Step::new(
-                "Preset Amount",
-                format!("{:.0}", amount * 100.),
-            ));
         AmountChange::Changed
     }
     /// Ends the Amount once anything else has changed the photo, as Lightroom hides it.

@@ -312,9 +312,12 @@ impl Editor {
                 ("Swap Before and After Settings", Some(before))
             }
         };
-        if let Some(edit) = edit.filter(|e| *e != *self.document.edit.recipe()) {
-            self.document.edit.name_next_step(Step::new(step, ""));
-            self.document.edit.replace(edit);
+        if let Some(edit) = edit
+            && self
+                .document
+                .edit
+                .replace_as_step(edit, Step::new(step, ""))
+        {
             self.ensure_analysis();
         }
         self.schedule();
@@ -755,9 +758,7 @@ mod tests {
             contrast: 0.3,
             ..Default::default()
         });
-        let before = e.document.edit.recipe().clone();
         e.transfer(Transfer::BeforeToAfter);
-        e.commit_edit(before, None);
         assert_eq!(e.document.edit.recipe().contrast, 0.3);
         assert_eq!(e.document.edit.recipe().exposure, 0.);
         assert_eq!(e.document.edit.recipe().crop, edited.crop);
@@ -766,19 +767,15 @@ mod tests {
         e.undo();
         assert_eq!(*e.document.edit.recipe(), edited);
         // Swap: each side takes the other's settings, the edit's change as one step.
-        let before = e.document.edit.recipe().clone();
         e.transfer(Transfer::Swap);
-        e.commit_edit(before, None);
         assert_eq!(e.document.edit.recipe().contrast, 0.3);
         assert_eq!(e.document.before.as_ref(), Some(&edited));
         let (steps, _) = e.document.edit.history().steps();
         assert_eq!(steps.last().unwrap().name, "Swap Before and After Settings");
         assert_eq!(e.before_settings().exposure, 1.);
         // Copying settings that are already the edit's records nothing.
-        let before = e.document.edit.recipe().clone();
         e.transfer(Transfer::AfterToBefore);
         e.transfer(Transfer::BeforeToAfter);
-        e.commit_edit(before, None);
         // A preset only hovered lends Before its framing on screen, not to the edit.
         e.presets.preview = Some(Recipe {
             crop: [0.3, 0.3, 0.7, 0.7],

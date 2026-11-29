@@ -166,6 +166,23 @@ impl EditSession {
     pub(crate) fn replace(&mut self, recipe: Recipe) -> Recipe {
         self.set_whole(|s| std::mem::replace(&mut s.recipe, recipe))
     }
+    /// Sets the settings as a whole to `recipe` (a paste, Reset, a snapshot,
+    /// Before's settings) as one History step named `step`, to be saved, with a
+    /// change of masks counted; inside an editor frame, the frame records it as
+    /// it ends, with whatever else it changed. Settings already `recipe` are no
+    /// step, and leave no name for the next one. Returns whether they changed.
+    pub(crate) fn replace_as_step(&mut self, recipe: Recipe, step: Step) -> bool {
+        if recipe == self.recipe {
+            return false;
+        }
+        let before = self.set_whole(|s| std::mem::replace(&mut s.recipe, recipe));
+        if self.frame_open {
+            self.history.label(step);
+        } else {
+            self.commit(before, Some(step));
+        }
+        true
+    }
     /// Counts the times setting the settings as a whole (a photo, preset, snapshot
     /// or History state shown, an Undo) brought other masks. A mask's index may name
     /// another mask once this moves, even one just like it; edits in place, a
@@ -611,6 +628,36 @@ mod tests {
         assert!(session.recipe().lens_file_correction);
         assert!(session.jump(1));
         assert!(!session.recipe().lens_file_correction);
+    }
+
+    #[test]
+    fn the_settings_set_as_a_whole_are_one_step_inside_a_frame_and_outside() {
+        let mut more = edited();
+        more.masks.push(Default::default());
+        // Outside a frame.
+        let mut session = EditSession::default();
+        assert!(session.replace_as_step(more.clone(), Step::new("Paste Settings", "")));
+        assert_eq!(session.mask_lists(), 1);
+        let (steps, applied) = session.history().steps();
+        assert_eq!((steps[0].name.as_str(), applied), ("Paste Settings", 1));
+        assert!(session.save_state().needs_save());
+        assert!(session.undo());
+        assert_eq!(*session.recipe(), Recipe::default());
+        // Inside one: the frame records it.
+        let mut session = EditSession::default();
+        let frame = session.begin();
+        assert!(session.replace_as_step(more.clone(), Step::new("Reset Settings", "")));
+        assert_eq!(session.history().steps().1, 0);
+        session.finish(frame, Gesture::Released);
+        let (steps, applied) = session.history().steps();
+        assert_eq!((steps[0].name.as_str(), applied), ("Reset Settings", 1));
+        assert_eq!(session.mask_lists(), 1);
+        assert!(session.undo());
+        assert_eq!(*session.recipe(), Recipe::default());
+        // The settings already as asked: no step, and no name for the next.
+        assert!(!session.replace_as_step(Recipe::default(), Step::new("Reset Settings", "")));
+        session.change(None, |r| r.exposure = 2.);
+        assert_ne!(session.history().steps().0[0].name, "Reset Settings");
     }
 
     #[test]
