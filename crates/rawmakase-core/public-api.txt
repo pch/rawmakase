@@ -1,0 +1,587 @@
+pub mod rawmakase_core
+pub use rawmakase_core::CacheLimits
+pub use rawmakase_core::Cancel
+pub use rawmakase_core::Cancelled
+pub use rawmakase_core::Control
+pub use rawmakase_core::Gesture
+pub use rawmakase_core::HdrGamut
+pub use rawmakase_core::HdrOutput
+pub use rawmakase_core::HdrTransfer
+pub use rawmakase_core::Include
+pub use rawmakase_core::Inserted
+pub use rawmakase_core::OutputSpace
+pub use rawmakase_core::Scale
+pub use rawmakase_core::ToneCurve
+pub use rawmakase_core::wgpu
+pub enum rawmakase_core::Decode
+pub rawmakase_core::Decode::Full
+pub rawmakase_core::Decode::Half
+impl core::clone::Clone for rawmakase_core::Decode
+pub fn rawmakase_core::Decode::clone(&self) -> Self
+impl core::cmp::Eq for rawmakase_core::Decode
+impl core::cmp::PartialEq for rawmakase_core::Decode
+pub fn rawmakase_core::Decode::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rawmakase_core::Decode
+pub fn rawmakase_core::Decode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rawmakase_core::Decode
+impl core::marker::StructuralPartialEq for rawmakase_core::Decode
+pub enum rawmakase_core::DefaultChoice
+pub rawmakase_core::DefaultChoice::Adobe
+pub rawmakase_core::DefaultChoice::CameraSettings
+pub rawmakase_core::DefaultChoice::Preset
+pub rawmakase_core::DefaultChoice::Preset::id: alloc::string::String
+pub rawmakase_core::DefaultChoice::Preset::name: alloc::string::String
+pub rawmakase_core::DefaultChoice::Rawmakase
+impl rawmakase_core::DefaultChoice
+pub fn rawmakase_core::DefaultChoice::label(&self) -> alloc::string::String
+pub fn rawmakase_core::DefaultChoice::preset(&rawmakase_core::Preset) -> Self
+impl core::clone::Clone for rawmakase_core::DefaultChoice
+pub fn rawmakase_core::DefaultChoice::clone(&self) -> Self
+impl core::cmp::Eq for rawmakase_core::DefaultChoice
+impl core::cmp::PartialEq for rawmakase_core::DefaultChoice
+pub fn rawmakase_core::DefaultChoice::eq(&self, &Self) -> bool
+impl core::default::Default for rawmakase_core::DefaultChoice
+pub fn rawmakase_core::DefaultChoice::default() -> Self
+impl core::fmt::Debug for rawmakase_core::DefaultChoice
+pub fn rawmakase_core::DefaultChoice::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rawmakase_core::DefaultChoice
+#[non_exhaustive] pub enum rawmakase_core::ErrorKind
+pub rawmakase_core::ErrorKind::Cancelled
+pub rawmakase_core::ErrorKind::Changed
+pub rawmakase_core::ErrorKind::Exists
+pub rawmakase_core::ErrorKind::Invalid
+pub rawmakase_core::ErrorKind::Missing(rawmakase_core::Missing)
+pub rawmakase_core::ErrorKind::Other
+pub rawmakase_core::ErrorKind::Unsupported
+impl core::clone::Clone for rawmakase_core::ErrorKind
+pub fn rawmakase_core::ErrorKind::clone(&self) -> Self
+impl core::cmp::Eq for rawmakase_core::ErrorKind
+impl core::cmp::PartialEq for rawmakase_core::ErrorKind
+pub fn rawmakase_core::ErrorKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rawmakase_core::ErrorKind
+pub fn rawmakase_core::ErrorKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rawmakase_core::ErrorKind
+pub fn rawmakase_core::ErrorKind::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rawmakase_core::ErrorKind
+impl core::marker::StructuralPartialEq for rawmakase_core::ErrorKind
+pub enum rawmakase_core::Existing
+pub rawmakase_core::Existing::Refuse
+pub rawmakase_core::Existing::Replace
+impl core::clone::Clone for rawmakase_core::Existing
+pub fn rawmakase_core::Existing::clone(&self) -> Self
+impl core::cmp::Eq for rawmakase_core::Existing
+impl core::cmp::PartialEq for rawmakase_core::Existing
+pub fn rawmakase_core::Existing::eq(&self, &Self) -> bool
+impl core::default::Default for rawmakase_core::Existing
+pub fn rawmakase_core::Existing::default() -> Self
+impl core::fmt::Debug for rawmakase_core::Existing
+pub fn rawmakase_core::Existing::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rawmakase_core::Existing
+impl core::marker::StructuralPartialEq for rawmakase_core::Existing
+pub enum rawmakase_core::Gpu
+pub rawmakase_core::Gpu::Off
+pub rawmakase_core::Gpu::Open(rawmakase_core::GpuOptions)
+impl core::clone::Clone for rawmakase_core::Gpu
+pub fn rawmakase_core::Gpu::clone(&self) -> Self
+impl core::default::Default for rawmakase_core::Gpu
+pub fn rawmakase_core::Gpu::default() -> Self
+impl core::fmt::Debug for rawmakase_core::Gpu
+pub fn rawmakase_core::Gpu::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub enum rawmakase_core::GpuBackend
+pub rawmakase_core::GpuBackend::Vulkan
+impl rawmakase_core::GpuBackend
+pub const rawmakase_core::GpuBackend::ALL: &'static [rawmakase_core::GpuBackend]
+impl core::clone::Clone for rawmakase_core::GpuBackend
+pub fn rawmakase_core::GpuBackend::clone(&self) -> Self
+impl core::cmp::Eq for rawmakase_core::GpuBackend
+impl core::cmp::PartialEq for rawmakase_core::GpuBackend
+pub fn rawmakase_core::GpuBackend::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rawmakase_core::GpuBackend
+pub fn rawmakase_core::GpuBackend::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rawmakase_core::GpuBackend
+pub fn rawmakase_core::GpuBackend::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rawmakase_core::GpuBackend
+impl core::marker::StructuralPartialEq for rawmakase_core::GpuBackend
+#[non_exhaustive] pub enum rawmakase_core::Missing
+pub rawmakase_core::Missing::File
+pub rawmakase_core::Missing::Model
+pub rawmakase_core::Missing::Profile
+pub rawmakase_core::Missing::Raster
+impl core::clone::Clone for rawmakase_core::Missing
+pub fn rawmakase_core::Missing::clone(&self) -> Self
+impl core::cmp::Eq for rawmakase_core::Missing
+impl core::cmp::PartialEq for rawmakase_core::Missing
+pub fn rawmakase_core::Missing::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rawmakase_core::Missing
+pub fn rawmakase_core::Missing::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rawmakase_core::Missing
+pub fn rawmakase_core::Missing::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rawmakase_core::Missing
+impl core::marker::StructuralPartialEq for rawmakase_core::Missing
+#[non_exhaustive] pub enum rawmakase_core::Notice
+pub rawmakase_core::Notice::GuidedUpright(&'static str)
+pub rawmakase_core::Notice::OverSizeLimit
+pub rawmakase_core::Notice::OverSizeLimit::limit: u64
+pub rawmakase_core::Notice::OverSizeLimit::written: u64
+impl core::clone::Clone for rawmakase_core::Notice
+pub fn rawmakase_core::Notice::clone(&self) -> Self
+impl core::cmp::Eq for rawmakase_core::Notice
+impl core::cmp::PartialEq for rawmakase_core::Notice
+pub fn rawmakase_core::Notice::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rawmakase_core::Notice
+pub fn rawmakase_core::Notice::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rawmakase_core::Notice
+pub fn rawmakase_core::Notice::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rawmakase_core::Notice
+impl core::marker::StructuralPartialEq for rawmakase_core::Notice
+#[non_exhaustive] pub enum rawmakase_core::Parameter
+pub rawmakase_core::Parameter::AiDenoiseAmount
+pub rawmakase_core::Parameter::Blacks
+pub rawmakase_core::Parameter::BluePrimaryHue
+pub rawmakase_core::Parameter::BluePrimarySaturation
+pub rawmakase_core::Parameter::Clarity
+pub rawmakase_core::Parameter::ColorNoise
+pub rawmakase_core::Parameter::ColorNoiseDetail
+pub rawmakase_core::Parameter::ColorNoiseSmoothness
+pub rawmakase_core::Parameter::Contrast
+pub rawmakase_core::Parameter::CurveSaturation
+pub rawmakase_core::Parameter::Dehaze
+pub rawmakase_core::Parameter::Exposure
+pub rawmakase_core::Parameter::GradingBalance
+pub rawmakase_core::Parameter::GradingBlending
+pub rawmakase_core::Parameter::GrainAmount
+pub rawmakase_core::Parameter::GrainRoughness
+pub rawmakase_core::Parameter::GrainSize
+pub rawmakase_core::Parameter::GreenPrimaryHue
+pub rawmakase_core::Parameter::GreenPrimarySaturation
+pub rawmakase_core::Parameter::Highlights
+pub rawmakase_core::Parameter::IncrementalTemperature
+pub rawmakase_core::Parameter::IncrementalTint
+pub rawmakase_core::Parameter::LensDistortion
+pub rawmakase_core::Parameter::LensVignetteAmount
+pub rawmakase_core::Parameter::LensVignetteMidpoint
+pub rawmakase_core::Parameter::LensVignetting
+pub rawmakase_core::Parameter::LuminanceContrast
+pub rawmakase_core::Parameter::LuminanceDetail
+pub rawmakase_core::Parameter::LuminanceNoise
+pub rawmakase_core::Parameter::ManualDistortion
+pub rawmakase_core::Parameter::Midtone
+pub rawmakase_core::Parameter::ParametricDarks
+pub rawmakase_core::Parameter::ParametricHighlights
+pub rawmakase_core::Parameter::ParametricLights
+pub rawmakase_core::Parameter::ParametricShadows
+pub rawmakase_core::Parameter::RedPrimaryHue
+pub rawmakase_core::Parameter::RedPrimarySaturation
+pub rawmakase_core::Parameter::Saturation
+pub rawmakase_core::Parameter::ShadowTint
+pub rawmakase_core::Parameter::Shadows
+pub rawmakase_core::Parameter::SharpeningAmount
+pub rawmakase_core::Parameter::SharpeningDetail
+pub rawmakase_core::Parameter::SharpeningMasking
+pub rawmakase_core::Parameter::SharpeningRadius
+pub rawmakase_core::Parameter::Straighten
+pub rawmakase_core::Parameter::Temperature
+pub rawmakase_core::Parameter::Texture
+pub rawmakase_core::Parameter::Tint
+pub rawmakase_core::Parameter::TransformAspect
+pub rawmakase_core::Parameter::TransformHorizontal
+pub rawmakase_core::Parameter::TransformOffsetX
+pub rawmakase_core::Parameter::TransformOffsetY
+pub rawmakase_core::Parameter::TransformRotate
+pub rawmakase_core::Parameter::TransformScale
+pub rawmakase_core::Parameter::TransformVertical
+pub rawmakase_core::Parameter::Vibrance
+pub rawmakase_core::Parameter::VignetteAmount
+pub rawmakase_core::Parameter::VignetteFeather
+pub rawmakase_core::Parameter::VignetteMidpoint
+pub rawmakase_core::Parameter::Whites
+impl rawmakase_core::Parameter
+pub const rawmakase_core::Parameter::ALL: [Self; 60]
+impl rawmakase_core::Parameter
+pub const fn rawmakase_core::Parameter::name(self) -> &'static str
+pub fn rawmakase_core::Parameter::named(&str) -> core::option::Option<Self>
+impl core::clone::Clone for rawmakase_core::Parameter
+pub fn rawmakase_core::Parameter::clone(&self) -> Self
+impl core::cmp::Eq for rawmakase_core::Parameter
+impl core::cmp::PartialEq for rawmakase_core::Parameter
+pub fn rawmakase_core::Parameter::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rawmakase_core::Parameter
+pub fn rawmakase_core::Parameter::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rawmakase_core::Parameter
+pub fn rawmakase_core::Parameter::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rawmakase_core::Parameter
+impl core::marker::StructuralPartialEq for rawmakase_core::Parameter
+pub enum rawmakase_core::Rendered
+pub rawmakase_core::Rendered::Failed
+pub rawmakase_core::Rendered::Failed::error: rawmakase_core::Error
+pub rawmakase_core::Rendered::Failed::tag: u64
+pub rawmakase_core::Rendered::Frame
+pub rawmakase_core::Rendered::Frame::frame: rawmakase_core::Frame
+pub rawmakase_core::Rendered::Frame::tag: u64
+pub rawmakase_core::Rendered::Frame::took: core::time::Duration
+impl core::fmt::Debug for rawmakase_core::Rendered
+pub fn rawmakase_core::Rendered::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub enum rawmakase_core::View
+pub rawmakase_core::View::Fit(u32)
+pub rawmakase_core::View::Full
+pub rawmakase_core::View::Region([u32; 4])
+impl core::clone::Clone for rawmakase_core::View
+pub fn rawmakase_core::View::clone(&self) -> Self
+impl core::cmp::Eq for rawmakase_core::View
+impl core::cmp::PartialEq for rawmakase_core::View
+pub fn rawmakase_core::View::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rawmakase_core::View
+pub fn rawmakase_core::View::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rawmakase_core::View
+impl core::marker::StructuralPartialEq for rawmakase_core::View
+pub struct rawmakase_core::AiDenoise
+impl rawmakase_core::AiDenoise
+pub fn rawmakase_core::AiDenoise::is_installed(&self) -> bool
+pub fn rawmakase_core::AiDenoise::stop(&self, core::time::Duration) -> bool
+impl core::clone::Clone for rawmakase_core::AiDenoise
+pub fn rawmakase_core::AiDenoise::clone(&self) -> Self
+impl core::cmp::PartialEq for rawmakase_core::AiDenoise
+pub fn rawmakase_core::AiDenoise::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rawmakase_core::AiDenoise
+pub fn rawmakase_core::AiDenoise::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub struct rawmakase_core::Applied
+pub rawmakase_core::Applied::recipe: rawmakase_core::Recipe
+pub rawmakase_core::Applied::skipped: alloc::vec::Vec<alloc::string::String>
+pub rawmakase_core::Applied::substitute: core::option::Option<alloc::string::String>
+impl core::clone::Clone for rawmakase_core::Applied
+pub fn rawmakase_core::Applied::clone(&self) -> Self
+impl core::fmt::Debug for rawmakase_core::Applied
+pub fn rawmakase_core::Applied::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct rawmakase_core::CameraDefault
+pub rawmakase_core::CameraDefault::camera: alloc::string::String
+pub rawmakase_core::CameraDefault::choice: rawmakase_core::DefaultChoice
+impl core::clone::Clone for rawmakase_core::CameraDefault
+pub fn rawmakase_core::CameraDefault::clone(&self) -> Self
+impl core::cmp::Eq for rawmakase_core::CameraDefault
+impl core::cmp::PartialEq for rawmakase_core::CameraDefault
+pub fn rawmakase_core::CameraDefault::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rawmakase_core::CameraDefault
+pub fn rawmakase_core::CameraDefault::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rawmakase_core::CameraDefault
+pub struct rawmakase_core::Context
+impl rawmakase_core::Context
+pub fn rawmakase_core::Context::ai_denoise(&self) -> rawmakase_core::AiDenoise
+impl rawmakase_core::Context
+pub fn rawmakase_core::Context::build_id(&self) -> core::option::Option<&str>
+pub fn rawmakase_core::Context::builder() -> rawmakase_core::ContextBuilder
+pub fn rawmakase_core::Context::cache_dir(&self) -> core::option::Option<&std::path::Path>
+pub fn rawmakase_core::Context::data_dirs(&self) -> &[std::path::PathBuf]
+pub fn rawmakase_core::Context::gpu_adapter(&self) -> rawmakase_core::Result<wgpu_types::adapter::AdapterInfo>
+impl rawmakase_core::Context
+pub fn rawmakase_core::Context::load_preset(&self, impl core::convert::AsRef<std::path::Path>) -> rawmakase_core::Result<rawmakase_core::Preset>
+pub fn rawmakase_core::Context::presets(&self) -> (alloc::vec::Vec<rawmakase_core::Preset>, alloc::vec::Vec<alloc::string::String>)
+pub fn rawmakase_core::Context::recipe_from_preset(&self, impl core::convert::AsRef<std::path::Path>) -> rawmakase_core::Result<rawmakase_core::Recipe>
+impl rawmakase_core::Context
+pub fn rawmakase_core::Context::open(&self, impl core::convert::AsRef<std::path::Path>, rawmakase_cancel::Cancel<'_>) -> rawmakase_core::Result<rawmakase_core::Photo>
+impl rawmakase_core::Context
+pub fn rawmakase_core::Context::raw_defaults(&self, &rawmakase_core::RawDefaults) -> rawmakase_core::Defaults
+impl rawmakase_core::Context
+pub fn rawmakase_core::Context::render(&self, &rawmakase_core::Image, &rawmakase_core::Recipe, rawmakase_core::View, rawmakase_cancel::Cancel<'_>) -> rawmakase_core::Result<rawmakase_core::Frame>
+pub fn rawmakase_core::Context::renderer(&self) -> rawmakase_core::Renderer
+impl core::clone::Clone for rawmakase_core::Context
+pub fn rawmakase_core::Context::clone(&self) -> Self
+impl core::fmt::Debug for rawmakase_core::Context
+pub fn rawmakase_core::Context::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct rawmakase_core::ContextBuilder
+impl rawmakase_core::ContextBuilder
+pub fn rawmakase_core::ContextBuilder::build(self) -> rawmakase_core::Result<rawmakase_core::Context>
+pub fn rawmakase_core::ContextBuilder::cache(self, impl core::convert::Into<std::path::PathBuf>, rawmakase_decode::libraries::CacheLimits, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn rawmakase_core::ContextBuilder::cache_folder(self, impl core::convert::Into<std::path::PathBuf>) -> Self
+pub fn rawmakase_core::ContextBuilder::data_dirs<P: core::convert::Into<std::path::PathBuf>>(self, impl core::iter::traits::collect::IntoIterator<Item = P>) -> Self
+pub fn rawmakase_core::ContextBuilder::gpu(self, rawmakase_core::Gpu) -> Self
+pub fn rawmakase_core::ContextBuilder::gpu_exports(self, bool) -> Self
+pub fn rawmakase_core::ContextBuilder::local_data_dir(self, impl core::convert::Into<std::path::PathBuf>) -> Self
+pub fn rawmakase_core::ContextBuilder::onnx_runtime(self, impl core::convert::Into<std::path::PathBuf>) -> Self
+impl core::default::Default for rawmakase_core::ContextBuilder
+pub fn rawmakase_core::ContextBuilder::default() -> Self
+impl core::fmt::Debug for rawmakase_core::ContextBuilder
+pub fn rawmakase_core::ContextBuilder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct rawmakase_core::CurveMut<'a>
+impl core::ops::deref::Deref for rawmakase_core::CurveMut<'_>
+pub type rawmakase_core::CurveMut<'_>::Target = rawmakase_model::color::curve::ToneCurve
+pub fn rawmakase_core::CurveMut<'_>::deref(&self) -> &rawmakase_model::color::curve::ToneCurve
+impl core::ops::deref::DerefMut for rawmakase_core::CurveMut<'_>
+pub fn rawmakase_core::CurveMut<'_>::deref_mut(&mut self) -> &mut rawmakase_model::color::curve::ToneCurve
+impl core::ops::drop::Drop for rawmakase_core::CurveMut<'_>
+pub fn rawmakase_core::CurveMut<'_>::drop(&mut self)
+pub struct rawmakase_core::DecodeStats
+pub rawmakase_core::DecodeStats::clipped_samples: u32
+pub rawmakase_core::DecodeStats::height: u32
+pub rawmakase_core::DecodeStats::highest_level: f32
+pub rawmakase_core::DecodeStats::reduced: bool
+pub rawmakase_core::DecodeStats::scale: f32
+pub rawmakase_core::DecodeStats::width: u32
+impl core::clone::Clone for rawmakase_core::DecodeStats
+pub fn rawmakase_core::DecodeStats::clone(&self) -> Self
+impl core::cmp::PartialEq for rawmakase_core::DecodeStats
+pub fn rawmakase_core::DecodeStats::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rawmakase_core::DecodeStats
+pub fn rawmakase_core::DecodeStats::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for rawmakase_core::DecodeStats
+impl core::marker::StructuralPartialEq for rawmakase_core::DecodeStats
+pub struct rawmakase_core::Defaults(_)
+impl rawmakase_core::Defaults
+pub fn rawmakase_core::Defaults::choices(&self) -> rawmakase_core::RawDefaults
+impl core::clone::Clone for rawmakase_core::Defaults
+pub fn rawmakase_core::Defaults::clone(&self) -> Self
+impl core::fmt::Debug for rawmakase_core::Defaults
+pub fn rawmakase_core::Defaults::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct rawmakase_core::EditSession
+impl rawmakase_core::EditSession
+pub fn rawmakase_core::EditSession::begin_save(&mut self) -> core::option::Option<rawmakase_core::Save>
+pub fn rawmakase_core::EditSession::can_redo(&self) -> bool
+pub fn rawmakase_core::EditSession::can_undo(&self) -> bool
+pub fn rawmakase_core::EditSession::edit<T>(&mut self, rawmakase_editing::Gesture, impl core::ops::function::FnOnce(&mut rawmakase_core::Recipe) -> T) -> T
+pub fn rawmakase_core::EditSession::finish_save(&mut self, rawmakase_core::Save, core::result::Result<(), alloc::string::String>) -> bool
+pub fn rawmakase_core::EditSession::has_unsaved_changes(&self) -> bool
+pub fn rawmakase_core::EditSession::new(rawmakase_core::Recipe) -> Self
+pub fn rawmakase_core::EditSession::recipe(&self) -> &rawmakase_core::Recipe
+pub fn rawmakase_core::EditSession::redo(&mut self) -> bool
+pub fn rawmakase_core::EditSession::release(&mut self)
+pub fn rawmakase_core::EditSession::save_error(&self) -> core::option::Option<&str>
+pub fn rawmakase_core::EditSession::undo(&mut self) -> bool
+impl core::fmt::Debug for rawmakase_core::EditSession
+pub fn rawmakase_core::EditSession::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct rawmakase_core::Error
+impl rawmakase_core::Error
+pub fn rawmakase_core::Error::is_cancelled(&self) -> bool
+pub fn rawmakase_core::Error::kind(&self) -> rawmakase_core::ErrorKind
+impl core::error::Error for rawmakase_core::Error
+pub fn rawmakase_core::Error::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+impl core::fmt::Debug for rawmakase_core::Error
+pub fn rawmakase_core::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rawmakase_core::Error
+pub fn rawmakase_core::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct rawmakase_core::ExportRequest
+pub rawmakase_core::ExportRequest::ai_denoise: core::option::Option<rawmakase_core::AiDenoise>
+pub rawmakase_core::ExportRequest::existing: rawmakase_core::Existing
+pub rawmakase_core::ExportRequest::settings: rawmakase_core::ExportSettings
+pub rawmakase_core::ExportRequest::target: std::path::PathBuf
+impl rawmakase_core::ExportRequest
+pub fn rawmakase_core::ExportRequest::new(impl core::convert::Into<std::path::PathBuf>) -> Self
+impl core::clone::Clone for rawmakase_core::ExportRequest
+pub fn rawmakase_core::ExportRequest::clone(&self) -> Self
+impl core::cmp::PartialEq for rawmakase_core::ExportRequest
+pub fn rawmakase_core::ExportRequest::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rawmakase_core::ExportRequest
+pub fn rawmakase_core::ExportRequest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rawmakase_core::ExportRequest
+pub struct rawmakase_core::ExportSettings
+pub rawmakase_core::ExportSettings::capture: bool
+pub rawmakase_core::ExportSettings::color_space: rawmakase_model::color::output::OutputSpace
+pub rawmakase_core::ExportSettings::develop: bool
+pub rawmakase_core::ExportSettings::hdr: core::option::Option<rawmakase_model::color::hdr_output::HdrOutput>
+pub rawmakase_core::ExportSettings::include: rawmakase_interop::export_settings::Include
+pub rawmakase_core::ExportSettings::jxl_lossy: bool
+pub rawmakase_core::ExportSettings::location: bool
+pub rawmakase_core::ExportSettings::long_edge: core::option::Option<u32>
+pub rawmakase_core::ExportSettings::ppi: u32
+pub rawmakase_core::ExportSettings::quality: u8
+pub rawmakase_core::ExportSettings::remove_location: bool
+pub rawmakase_core::ExportSettings::size_limit: core::option::Option<u32>
+impl core::clone::Clone for rawmakase_core::ExportSettings
+pub fn rawmakase_core::ExportSettings::clone(&self) -> Self
+impl core::cmp::PartialEq for rawmakase_core::ExportSettings
+pub fn rawmakase_core::ExportSettings::eq(&self, &Self) -> bool
+impl core::default::Default for rawmakase_core::ExportSettings
+pub fn rawmakase_core::ExportSettings::default() -> Self
+impl core::fmt::Debug for rawmakase_core::ExportSettings
+pub fn rawmakase_core::ExportSettings::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rawmakase_core::ExportSettings
+#[non_exhaustive] pub struct rawmakase_core::Exported
+pub rawmakase_core::Exported::hdr_peak: core::option::Option<f32>
+pub rawmakase_core::Exported::height: u32
+pub rawmakase_core::Exported::notices: alloc::vec::Vec<rawmakase_core::Notice>
+pub rawmakase_core::Exported::width: u32
+impl core::clone::Clone for rawmakase_core::Exported
+pub fn rawmakase_core::Exported::clone(&self) -> Self
+impl core::cmp::PartialEq for rawmakase_core::Exported
+pub fn rawmakase_core::Exported::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rawmakase_core::Exported
+pub fn rawmakase_core::Exported::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rawmakase_core::Exported
+pub struct rawmakase_core::Frame
+impl rawmakase_core::Frame
+pub fn rawmakase_core::Frame::height(&self) -> u32
+pub fn rawmakase_core::Frame::into_rgba8(self) -> alloc::vec::Vec<u8>
+pub fn rawmakase_core::Frame::is_draft(&self) -> bool
+pub fn rawmakase_core::Frame::on_gpu(&self) -> bool
+pub fn rawmakase_core::Frame::rgb16(&self) -> alloc::vec::Vec<u16>
+pub fn rawmakase_core::Frame::rgb8(&self) -> alloc::vec::Vec<u8>
+pub fn rawmakase_core::Frame::rgba8(&self) -> alloc::vec::Vec<u8>
+pub fn rawmakase_core::Frame::view(&self) -> rawmakase_core::View
+pub fn rawmakase_core::Frame::width(&self) -> u32
+impl core::fmt::Debug for rawmakase_core::Frame
+pub fn rawmakase_core::Frame::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct rawmakase_core::GpuOptions
+pub rawmakase_core::GpuOptions::backends: alloc::vec::Vec<rawmakase_core::GpuBackend>
+pub rawmakase_core::GpuOptions::dxc_dir: core::option::Option<std::path::PathBuf>
+pub rawmakase_core::GpuOptions::flags: wgpu_types::instance::InstanceFlags
+pub rawmakase_core::GpuOptions::power_preference: wgpu_types::adapter::PowerPreference
+impl core::clone::Clone for rawmakase_core::GpuOptions
+pub fn rawmakase_core::GpuOptions::clone(&self) -> Self
+impl core::default::Default for rawmakase_core::GpuOptions
+pub fn rawmakase_core::GpuOptions::default() -> Self
+impl core::fmt::Debug for rawmakase_core::GpuOptions
+pub fn rawmakase_core::GpuOptions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct rawmakase_core::Image
+impl rawmakase_core::Image
+pub fn rawmakase_core::Image::output_size(&self, &rawmakase_core::Recipe) -> rawmakase_core::Result<(u32, u32)>
+pub fn rawmakase_core::Image::size_in(&self, &rawmakase_core::Recipe, rawmakase_core::View) -> rawmakase_core::Result<(u32, u32)>
+pub fn rawmakase_core::Image::source(&self) -> &std::path::Path
+pub fn rawmakase_core::Image::stats(&self) -> rawmakase_core::DecodeStats
+impl core::clone::Clone for rawmakase_core::Image
+pub fn rawmakase_core::Image::clone(&self) -> Self
+impl core::fmt::Debug for rawmakase_core::Image
+pub fn rawmakase_core::Image::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub struct rawmakase_core::Metadata
+pub rawmakase_core::Metadata::aperture: f32
+pub rawmakase_core::Metadata::focal: f32
+pub rawmakase_core::Metadata::height: u32
+pub rawmakase_core::Metadata::iso: f32
+pub rawmakase_core::Metadata::lens: alloc::string::String
+pub rawmakase_core::Metadata::make: alloc::string::String
+pub rawmakase_core::Metadata::model: alloc::string::String
+pub rawmakase_core::Metadata::monochrome: bool
+pub rawmakase_core::Metadata::rendered: bool
+pub rawmakase_core::Metadata::shutter: f32
+pub rawmakase_core::Metadata::width: u32
+impl core::clone::Clone for rawmakase_core::Metadata
+pub fn rawmakase_core::Metadata::clone(&self) -> Self
+impl core::cmp::PartialEq for rawmakase_core::Metadata
+pub fn rawmakase_core::Metadata::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rawmakase_core::Metadata
+pub fn rawmakase_core::Metadata::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rawmakase_core::Metadata
+pub struct rawmakase_core::Photo
+impl rawmakase_core::Photo
+pub fn rawmakase_core::Photo::apply_preset(&self, &rawmakase_core::Recipe, &rawmakase_core::Preset, core::option::Option<&rawmakase_core::Image>) -> rawmakase_core::Result<rawmakase_core::Applied>
+pub fn rawmakase_core::Photo::apply_settings(&self, &rawmakase_core::Recipe, &rawmakase_core::Preset, core::option::Option<&rawmakase_core::Image>) -> rawmakase_core::Result<rawmakase_core::Recipe>
+pub fn rawmakase_core::Photo::auto_tone(&self, &rawmakase_core::Recipe, &rawmakase_core::Image, rawmakase_cancel::Cancel<'_>) -> rawmakase_core::Result<rawmakase_core::Recipe>
+pub fn rawmakase_core::Photo::auto_white_balance(&self, &rawmakase_core::Recipe, &rawmakase_core::Image, rawmakase_cancel::Cancel<'_>) -> rawmakase_core::Result<rawmakase_core::Recipe>
+pub fn rawmakase_core::Photo::control(&self, &rawmakase_core::Recipe, rawmakase_core::Parameter) -> rawmakase_model::model::params::Control
+pub fn rawmakase_core::Photo::load_profile(&self, impl core::convert::AsRef<std::path::Path>) -> rawmakase_core::Result<rawmakase_core::Profile>
+pub fn rawmakase_core::Photo::save_as_preset(&self, &rawmakase_core::Recipe, impl core::convert::AsRef<std::path::Path>) -> rawmakase_core::Result<()>
+pub fn rawmakase_core::Photo::set(&self, &mut rawmakase_core::Recipe, rawmakase_core::Parameter, f32) -> rawmakase_core::Result<()>
+pub fn rawmakase_core::Photo::set_profile(&self, &mut rawmakase_core::Recipe, &rawmakase_core::Profile) -> rawmakase_core::Result<()>
+pub fn rawmakase_core::Photo::value(&self, &rawmakase_core::Recipe, rawmakase_core::Parameter) -> f32
+impl rawmakase_core::Photo
+pub fn rawmakase_core::Photo::decode(&self, rawmakase_core::Decode, rawmakase_cancel::Cancel<'_>) -> rawmakase_core::Result<rawmakase_core::Image>
+pub fn rawmakase_core::Photo::metadata(&self) -> &rawmakase_core::Metadata
+pub fn rawmakase_core::Photo::path(&self) -> &std::path::Path
+pub fn rawmakase_core::Photo::profile_errors(&self) -> &[alloc::string::String]
+pub fn rawmakase_core::Photo::profiles(&self) -> &[rawmakase_core::Profile]
+pub fn rawmakase_core::Photo::starting_recipe(&self, &rawmakase_core::Defaults) -> rawmakase_core::Result<rawmakase_core::Started>
+impl rawmakase_core::Photo
+pub fn rawmakase_core::Photo::export(&self, &rawmakase_core::Recipe, &rawmakase_core::ExportRequest, rawmakase_cancel::Cancel<'_>, impl core::ops::function::Fn(f32)) -> rawmakase_core::Result<rawmakase_core::Exported>
+impl core::fmt::Debug for rawmakase_core::Photo
+pub fn rawmakase_core::Photo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct rawmakase_core::Preset(_)
+impl rawmakase_core::Preset
+pub fn rawmakase_core::Preset::group(&self) -> &str
+pub fn rawmakase_core::Preset::id(&self) -> &str
+pub fn rawmakase_core::Preset::is_builtin(&self) -> bool
+pub fn rawmakase_core::Preset::measures_photo(&self) -> bool
+pub fn rawmakase_core::Preset::name(&self) -> &str
+impl core::clone::Clone for rawmakase_core::Preset
+pub fn rawmakase_core::Preset::clone(&self) -> Self
+impl core::cmp::PartialEq for rawmakase_core::Preset
+pub fn rawmakase_core::Preset::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rawmakase_core::Preset
+pub fn rawmakase_core::Preset::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rawmakase_core::Preset
+pub struct rawmakase_core::Profile(_)
+impl rawmakase_core::Profile
+pub fn rawmakase_core::Profile::camera(&self) -> &str
+pub fn rawmakase_core::Profile::copyright(&self) -> &str
+pub fn rawmakase_core::Profile::is_hdr(&self) -> bool
+pub fn rawmakase_core::Profile::name(&self) -> &str
+pub fn rawmakase_core::Profile::takes_amount(&self) -> bool
+impl core::clone::Clone for rawmakase_core::Profile
+pub fn rawmakase_core::Profile::clone(&self) -> Self
+impl core::fmt::Debug for rawmakase_core::Profile
+pub fn rawmakase_core::Profile::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct rawmakase_core::RawDefaults
+pub rawmakase_core::RawDefaults::camera_overrides: bool
+pub rawmakase_core::RawDefaults::cameras: alloc::vec::Vec<rawmakase_core::CameraDefault>
+pub rawmakase_core::RawDefaults::master: rawmakase_core::DefaultChoice
+impl core::clone::Clone for rawmakase_core::RawDefaults
+pub fn rawmakase_core::RawDefaults::clone(&self) -> Self
+impl core::cmp::Eq for rawmakase_core::RawDefaults
+impl core::cmp::PartialEq for rawmakase_core::RawDefaults
+pub fn rawmakase_core::RawDefaults::eq(&self, &Self) -> bool
+impl core::default::Default for rawmakase_core::RawDefaults
+pub fn rawmakase_core::RawDefaults::default() -> Self
+impl core::fmt::Debug for rawmakase_core::RawDefaults
+pub fn rawmakase_core::RawDefaults::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rawmakase_core::RawDefaults
+pub struct rawmakase_core::Recipe(_)
+impl rawmakase_core::Recipe
+pub fn rawmakase_core::Recipe::curve(&self) -> &rawmakase_model::color::curve::ToneCurve
+pub fn rawmakase_core::Recipe::curve_mut(&mut self) -> rawmakase_core::CurveMut<'_>
+pub fn rawmakase_core::Recipe::from_json(&str) -> rawmakase_core::Result<rawmakase_core::Recipe>
+pub fn rawmakase_core::Recipe::hdr(&self) -> bool
+pub fn rawmakase_core::Recipe::profile(&self) -> core::option::Option<&str>
+pub fn rawmakase_core::Recipe::set_hdr(&mut self, bool)
+pub fn rawmakase_core::Recipe::to_json(&self) -> alloc::string::String
+pub fn rawmakase_core::Recipe::uses_ai_denoise(&self) -> bool
+pub fn rawmakase_core::Recipe::validate(&self) -> rawmakase_core::Result<()>
+impl core::clone::Clone for rawmakase_core::Recipe
+pub fn rawmakase_core::Recipe::clone(&self) -> Self
+impl core::cmp::PartialEq for rawmakase_core::Recipe
+pub fn rawmakase_core::Recipe::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rawmakase_core::Recipe
+pub fn rawmakase_core::Recipe::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rawmakase_core::Recipe
+pub struct rawmakase_core::RenderJob
+pub rawmakase_core::RenderJob::cancel: alloc::rcs::arc::Arc<core::sync::atomic::AtomicBool>
+pub rawmakase_core::RenderJob::image: rawmakase_core::Image
+pub rawmakase_core::RenderJob::recipe: rawmakase_core::Recipe
+pub rawmakase_core::RenderJob::tag: u64
+pub rawmakase_core::RenderJob::view: rawmakase_core::View
+impl core::clone::Clone for rawmakase_core::RenderJob
+pub fn rawmakase_core::RenderJob::clone(&self) -> Self
+impl core::fmt::Debug for rawmakase_core::RenderJob
+pub fn rawmakase_core::RenderJob::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct rawmakase_core::RenderLoop
+impl rawmakase_core::RenderLoop
+pub const rawmakase_core::RenderLoop::QUIET: core::time::Duration
+pub fn rawmakase_core::RenderLoop::close(&self)
+pub fn rawmakase_core::RenderLoop::new() -> Self
+pub fn rawmakase_core::RenderLoop::quiet(self, core::time::Duration) -> Self
+pub fn rawmakase_core::RenderLoop::run(&self, &rawmakase_core::Context, impl core::ops::function::FnMut(rawmakase_core::Rendered))
+pub fn rawmakase_core::RenderLoop::submit(&self, rawmakase_core::RenderJob)
+impl core::clone::Clone for rawmakase_core::RenderLoop
+pub fn rawmakase_core::RenderLoop::clone(&self) -> Self
+impl core::default::Default for rawmakase_core::RenderLoop
+pub fn rawmakase_core::RenderLoop::default() -> Self
+impl core::fmt::Debug for rawmakase_core::RenderLoop
+pub fn rawmakase_core::RenderLoop::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct rawmakase_core::Renderer
+impl rawmakase_core::Renderer
+pub fn rawmakase_core::Renderer::draft_due(&self, &rawmakase_core::Image, &rawmakase_core::Recipe, rawmakase_core::View) -> core::option::Option<(u32, u32)>
+pub fn rawmakase_core::Renderer::render(&mut self, &rawmakase_core::Image, &rawmakase_core::Recipe, rawmakase_core::View, rawmakase_cancel::Cancel<'_>) -> rawmakase_core::Result<rawmakase_core::Frame>
+pub fn rawmakase_core::Renderer::render_draft(&mut self, &rawmakase_core::Image, &rawmakase_core::Recipe, rawmakase_core::View, rawmakase_cancel::Cancel<'_>) -> rawmakase_core::Result<rawmakase_core::Frame>
+impl core::fmt::Debug for rawmakase_core::Renderer
+pub fn rawmakase_core::Renderer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct rawmakase_core::Save
+impl rawmakase_core::Save
+pub fn rawmakase_core::Save::recipe(&self) -> &rawmakase_core::Recipe
+impl core::fmt::Debug for rawmakase_core::Save
+pub fn rawmakase_core::Save::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub struct rawmakase_core::Started
+pub rawmakase_core::Started::note: core::option::Option<alloc::string::String>
+pub rawmakase_core::Started::recipe: rawmakase_core::Recipe
+impl core::clone::Clone for rawmakase_core::Started
+pub fn rawmakase_core::Started::clone(&self) -> Self
+impl core::cmp::PartialEq for rawmakase_core::Started
+pub fn rawmakase_core::Started::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rawmakase_core::Started
+pub fn rawmakase_core::Started::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rawmakase_core::Started
+pub type rawmakase_core::Result<T, E> = core::result::Result<T, E>

@@ -358,6 +358,30 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings -A rustdoc::private_intra_doc_links
 
+  public-api:
+    name: Library's public items
+    # The library's public items, listed by cargo-public-api, are compared with
+    # crates/rawmakase-core/public-api.txt, and every type an item names must be
+    # one an app can name from the library (scripts/public-api.py). rustdoc's
+    # JSON is a nightly's: the one the script names, which the pinned
+    # cargo-public-api reads.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source-ref || github.sha }}
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup toolchain install "$(sed -n 's/^NIGHTLY = "\(.*\)"$/\1/p' scripts/public-api.py)" --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.source-ref }}
+      - run: cargo install cargo-public-api --version 0.52.0 --locked
+      - run: python3 scripts/public-api.py
+
   dependencies:
     name: Module dependencies
     # scripts/deps-allowed.txt lists the dependencies between top-level modules;
