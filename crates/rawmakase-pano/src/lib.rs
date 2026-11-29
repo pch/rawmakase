@@ -9,6 +9,10 @@
 //! straightened and the panorama's projection and canvas chosen
 //! (`projection`).
 //!
+//! A window shows a solve before it is stitched (`preview`, `picture`): the
+//! frames' outlines, Auto Crop as near as they tell, and a picture stitched
+//! from small copies of the frames.
+//!
 //! It never depends on the catalog, export, the app, the GUI or inference
 //! (`scripts/deps-crates.txt`).
 #![forbid(unsafe_code)]
@@ -17,6 +21,7 @@ mod crop;
 mod gpu;
 mod linalg;
 mod matching;
+mod picture;
 mod preview;
 mod projection;
 mod proxy;
@@ -28,9 +33,10 @@ mod seams;
 mod sift;
 mod solve;
 mod stitch;
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
+pub use picture::{Picture, Thumbnail};
 pub use projection::Projection;
 pub use stitch::{
     SMALL_EDGE, SmallImage, StitchOptions, StitchStage, Stitched, stitch, stitch_solved,
