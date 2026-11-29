@@ -11,7 +11,7 @@
 //! still find it.
 use rawmakase_extension::protocol::message::NeedsSetup;
 use rawmakase_model::storage::pinned::{PinnedFile, is_installed};
-use rawmakase_model_install::{InstallError, Progress};
+use rawmakase_install::{InstallError, Progress};
 use rawmakase_selection::manifest::{all_files, sky_files};
 use rawmakase_selection::{SKY, SUBJECT};
 use std::path::{Path, PathBuf};
@@ -70,9 +70,9 @@ pub type Install =
     Box<dyn Fn(&Path, &[PinnedFile], &Progress) -> Result<(), InstallError> + Send + Sync>;
 
 /// Fetches the files from where the release pins them and checks them
-/// ([`rawmakase_model_install::install`]).
+/// ([`rawmakase_install::install`]).
 pub fn download(dir: &Path, files: &[PinnedFile], progress: &Progress) -> Result<(), InstallError> {
-    rawmakase_model_install::install(dir, files, None, progress)
+    rawmakase_install::install(dir, files, None, progress)
 }
 
 /// Where the packs are: `<local data>/models`.

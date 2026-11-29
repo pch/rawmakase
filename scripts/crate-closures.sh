@@ -103,7 +103,12 @@ check rawmakase-inference "rawmakase|rawmakase-model|rawmakase-catalog|rawmakase
 # export, selection model, installer or HTTP client (whether its pack is
 # installed is the model's to answer), window, GUI or C imaging library. It
 # reaches wgpu only through the renderer, whose decoded-image types it passes on.
-check rawmakase-denoise "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-selection|rawmakase-remote|rawmakase-model-install|ureq|rustls.*|$gui|$c_imaging"
+check rawmakase-denoise "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-selection|rawmakase-remote|rawmakase-install|ureq|rustls.*|$gui|$c_imaging"
+# What RAWmakase downloads on request is checked and put in a folder its
+# caller names: no workspace crate but the model, and no inference, GPU, GUI
+# or native imaging library (an HTTPS client brings ring, built from C, which
+# decoding's trees must not share).
+check rawmakase-install "rawmakase|rawmakase-inference|rawmakase-selection|rawmakase-engine|rawmakase-decode|rawmakase-raw|rawmakase-interop|rawmakase-catalog|wgpu.*|naga|$gui|$native|$inference"
 # The selection models take pixels and return coverage: no workspace crate but
 # inference and the cancellation token, and no edit, catalog, renderer, decoder,
 # extension host, window, GPU or imaging library.

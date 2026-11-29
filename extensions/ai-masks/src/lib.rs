@@ -35,7 +35,7 @@ use models::{Models, Pack};
 use rawmakase_extension::protocol::method::{CommandRun, EmptyMask, MaskGenerated};
 use rawmakase_extension::protocol::viewer::ViewerInput;
 use rawmakase_extension::{Context, ErrorCode, Extension, MaskAsk, MaskGenerator, RemoteError};
-use rawmakase_model_install::{InstallError, Progress};
+use rawmakase_install::{InstallError, Progress};
 use rawmakase_selection::{Point, Prompt as ModelPrompt, RgbImage};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};

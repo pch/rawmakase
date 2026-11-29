@@ -1,7 +1,7 @@
 //! AI Denoise's model pack: which files it holds and the folder it is kept in.
 //! Whether a folder holds it is the model's `storage::pinned`, so asking needs
 //! no installer: installing it is the app's (`app/develop/model_installer.rs`,
-//! through `rawmakase-model-install`), on its own thread and only on the
+//! through `rawmakase-install`), on its own thread and only on the
 //! user's choice. Select Subject's and Sky's packs sit beside it in the same
 //! `models` folder, installed there by the AI masks extension
 //! (`extensions/ai-masks`); nothing here lists or cleans that folder, so

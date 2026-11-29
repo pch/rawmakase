@@ -152,7 +152,7 @@ Checked against `main` at `9d6dc2f7d`; the prototype's corrections against
     options counted as a change (`editing.rs:175`), opening a stored edit
     (`src/app/events.rs:672-749`).
   - `src/lensfun_install.rs` installs Lensfun's database into a folder it is
-    given. `crates/rawmakase-model-install` installs model packs and needs
+    given. `crates/rawmakase-install` installs model packs and needs
     `rawmakase-inference` for one plain record. Each has its own lock, HTTP
     client settings, bounded reads and cancellation. `rawmakase-denoise`
     and the AI masks extension depend on the model installer, and so on its
@@ -628,7 +628,7 @@ that owns its photo and recipe is not added unless an app needs one.
 
 ### One crate for what is downloaded on request
 
-`rawmakase-model-install` becomes `rawmakase-install`: what RAWmakase
+`rawmakase-install` becomes `rawmakase-install`: what RAWmakase
 fetches when the user asks, checked and put in place in a folder its caller
 names. It takes the model's record of a pinned file and depends on the
 model alone. Lensfun's installer moves in beside the model packs' as a
@@ -1758,7 +1758,7 @@ follows each item.
     destinations passed in and progress through a callback;
     `lcp::import_into` becomes public; saved curves, favorites and user
     presets given their folder; the editor keeps the task.
-18. The installer crate, in two changes: `rawmakase-model-install` becomes
+18. The installer crate, in two changes: `rawmakase-install` becomes
     `rawmakase-install` over the model's file record, since a crate named
     for model packs that installs Lensfun's database is misnamed (the
     rename reaches the root manifest, the AI masks extension,

@@ -8,7 +8,7 @@
 //! one, and one install at a time runs across the app's running instances.
 //!
 //! Which packs exist, and which folder each has, is the caller's:
-//! `rawmakase_denoise::model_install` for AI Denoise's model, and an extension
+//! `rawmakase_denoise::pack` for AI Denoise's model, and an extension
 //! for its own.
 #![forbid(unsafe_code)]
 use rawmakase_model::storage::pinned::{PinnedFile, RECEIPT, has, receipt};

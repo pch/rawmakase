@@ -236,9 +236,9 @@ pub fn remote_worker() -> (String, Arc<Mutex<Calls>>) {
 pub fn install(
     dir: &Path,
     files: &[rawmakase_model::storage::pinned::PinnedFile],
-    progress: &rawmakase_model_install::Progress,
-) -> Result<(), rawmakase_model_install::InstallError> {
-    let failed = |e: std::io::Error| rawmakase_model_install::InstallError::Failed(e.to_string());
+    progress: &rawmakase_install::Progress,
+) -> Result<(), rawmakase_install::InstallError> {
+    let failed = |e: std::io::Error| rawmakase_install::InstallError::Failed(e.to_string());
     std::fs::create_dir_all(dir).map_err(failed)?;
     let mut done = 0;
     for file in files {

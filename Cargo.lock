@@ -3986,10 +3986,10 @@ dependencies = [
  "rawmakase-fs",
  "rawmakase-hdr-merge",
  "rawmakase-inference",
+ "rawmakase-install",
  "rawmakase-interop",
  "rawmakase-midi",
  "rawmakase-model",
- "rawmakase-model-install",
  "rawmakase-protocol",
  "rayon",
  "rfd",
@@ -4025,8 +4025,8 @@ dependencies = [
  "rawmakase-cancel",
  "rawmakase-extension",
  "rawmakase-inference",
+ "rawmakase-install",
  "rawmakase-model",
- "rawmakase-model-install",
  "rawmakase-protocol",
  "rawmakase-remote",
  "rawmakase-selection",
@@ -4281,6 +4281,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rawmakase-install"
+version = "0.1.0"
+dependencies = [
+ "rawmakase-model",
+ "sha2",
+ "tempfile",
+ "ureq",
+]
+
+[[package]]
 name = "rawmakase-interop"
 version = "0.1.0"
 dependencies = [
@@ -4341,16 +4351,6 @@ dependencies = [
  "tempfile",
  "toml",
  "unicode-normalization",
-]
-
-[[package]]
-name = "rawmakase-model-install"
-version = "0.1.0"
-dependencies = [
- "rawmakase-model",
- "sha2",
- "tempfile",
- "ureq",
 ]
 
 [[package]]
