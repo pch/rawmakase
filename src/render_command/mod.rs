@@ -227,21 +227,24 @@ pub struct Desktop<'a> {
 }
 
 /// The library's context for the command line's `render` and `render-batch`:
-/// the folders and caches [`environment::libraries`](crate::environment::libraries) has, the caches' entries in `folder`
-/// when Preferences chose one, AI Denoise's model in this computer's own data
+/// the folders and caches [`environment::libraries`](crate::environment::libraries)
+/// has, the caches' entries in `folder` when Preferences chose one, kept to
+/// `limits`, the desktop's, so storing a decode never trims the cache below
+/// what the user chose; AI Denoise's model in this computer's own data
 /// folder and the runtime the environment finds, and, with `gpu`, the GPU the
 /// desktop opens unless `RAWMAKASE_EXPORT_GPU=0` turns it off.
 pub fn context(
     folder: Option<&std::path::Path>,
+    limits: crate::library::CacheLimits,
     gpu: bool,
 ) -> anyhow::Result<crate::library::Context> {
-    use crate::library::{CacheLimits, Context, Gpu};
+    use crate::library::{Context, Gpu};
     let off = std::env::var(crate::develop::EXPORT_GPU_ENV).is_ok_and(|v| v == "0");
     let mut builder = Context::builder()
         .data_dirs(crate::storage::asset_dirs())
         .cache(
             crate::environment::cache_dir(),
-            CacheLimits::default(),
+            limits,
             crate::environment::build_id(),
         )
         .local_data_dir(crate::storage::local_data_dir())
@@ -384,9 +387,11 @@ pub fn render(
     let image = photo.decode(decode, cancel)?;
     if let Some(path) = &o.xmp {
         let preset = ctx.load_preset(path)?;
+        // All or nothing, as the command has always applied one: a preset
+        // that doesn't fit whole is refused, never rendered in part.
         let applied = photo.apply_preset(&edit, &preset, Some(&image))?;
-        for skipped in &applied.skipped {
-            writeln!(console.err, "{}: {skipped}", path.display())?;
+        if let Some(why) = applied.refused {
+            anyhow::bail!("{why}");
         }
         edit = applied.recipe;
         if let Some(e) = o.exposure {
@@ -735,7 +740,11 @@ pub fn render_batch(
             };
             check_output(&job.output, space)?;
             let preset = ctx.load_preset(&job.xmp)?;
-            let edit = photo.apply_preset(&base, &preset, Some(&image))?.recipe;
+            let applied = photo.apply_preset(&base, &preset, Some(&image))?;
+            if let Some(why) = applied.refused {
+                anyhow::bail!("{why}");
+            }
+            let edit = applied.recipe;
             if edit.uses_ai_denoise() && ai.is_none() {
                 ai = Some(ctx.ai_denoise());
             }

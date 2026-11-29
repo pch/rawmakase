@@ -105,6 +105,11 @@ pub struct Applied {
     /// The profile used in place of one the preset names that this camera
     /// lacks, by name.
     pub substitute: Option<String>,
+    /// Why the preset could not be applied whole, when it couldn't (a
+    /// profile this camera lacks, a setting RAWmakase doesn't render): for an
+    /// app that takes a preset all or nothing, as `rawmakase render --xmp`
+    /// does, where Develop applies what fits. `None` when it applied whole.
+    pub refused: Option<String>,
 }
 
 impl Photo {
@@ -243,6 +248,7 @@ impl Photo {
             recipe: Recipe(turned_on(&recipe.0, applied.recipe)),
             skipped: applied.skipped,
             substitute: applied.substitute,
+            refused: applied.refused,
         })
     }
 

@@ -399,9 +399,18 @@ fn render_batch_skips_existing_outputs_and_reports_failed_jobs() {
     std::fs::write(out("kept.tif"), b"kept").unwrap();
     let broken = dir.path().join("broken.xmp");
     std::fs::write(&broken, "not XMP").unwrap();
+    // A preset naming a profile this camera lacks applies only in part: the
+    // command takes a preset whole or refuses it, as the corpus gate relies on.
+    let partial = dir.path().join("partial.xmp");
+    std::fs::write(
+        &partial,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:PresetType="Normal" crs:Version="15.0" crs:Exposure2012="+1.00" crs:CameraProfile="No Such Profile"/></rdf:RDF></x:xmpmeta>"#,
+    )
+    .unwrap();
     let jobs = serde_json::json!([
         {"xmp": exposure_xmp(dir.path(), "a.xmp", "0"), "output": out("kept.tif")},
         {"xmp": broken, "output": out("broken.tif"), "max_edge": 64},
+        {"xmp": partial, "output": out("partial.tif"), "max_edge": 64},
         {"xmp": exposure_xmp(dir.path(), "b.xmp", "+1.00"), "output": out("new.tif"), "max_edge": 64},
     ]);
     let listing = dir.path().join("jobs.json");
@@ -429,6 +438,11 @@ fn render_batch_skips_existing_outputs_and_reports_failed_jobs() {
     assert!(!batch.err.contains("kept.tif"), "{}", batch.err);
     assert!(batch.err.contains("broken.tif"), "{}", batch.err);
     assert!(!out("broken.tif").exists());
+    assert!(batch.err.contains("partial.tif"), "{}", batch.err);
+    assert!(
+        !out("partial.tif").exists(),
+        "a preset applied in part is not rendered"
+    );
     assert!(out("new.tif").is_file());
 }
 

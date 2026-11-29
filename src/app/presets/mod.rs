@@ -626,6 +626,7 @@ impl Editor {
             recipe,
             skipped,
             substitute,
+            ..
         } = crate::presets::apply_to_photo(
             preset,
             self.document.edit.recipe(),
