@@ -62,7 +62,8 @@ pub enum Error {
     NoPhoto,
     UnknownControl(String),
     NoSuchPoint(u32),
-    /// Another photo was asked for while this one was opening.
+    /// Another photo took the place of the one asked for: while it was
+    /// opening, or before a save or an export of it ran.
     Superseded,
     /// The render thread could not be started.
     Thread(String),

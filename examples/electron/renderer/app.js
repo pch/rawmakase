@@ -390,7 +390,8 @@ function opened(state) {
   buildControls(state.controls)
   for (const id of ['basic', 'tone-curve']) $(id).hidden = false
   for (const id of ['empty', 'closed']) $(id).hidden = true
-  $('export').disabled = false
+  // Not while Open or Export runs: busy turns it on once they are done.
+  $('export').disabled = running > 0
   setCurve(state.curve, state.history)
   const { name, camera, width, height } = state.photo
   $('photo-info').textContent = [name, camera, `${width} × ${height}`].filter(Boolean).join(' · ')
@@ -400,20 +401,25 @@ function opened(state) {
 app.opened = opened
 editor.onOpened((json) => opened(JSON.parse(json)))
 
-// Open and Export take a while and are off while either runs.
+// Open and Export take a while and are off while either runs. They come back
+// on as things stand once the last of them is done, not as each found them:
+// a photo opened at launch meanwhile turns Export on, and two runs restoring
+// what each saw could leave Open off for good.
+let running = 0
 async function busy(work) {
-  const buttons = ['open', 'open-first', 'export'].map($)
-  const off = buttons.map((button) => button.disabled)
-  for (const button of buttons) button.disabled = true
+  running += 1
+  for (const id of ['open', 'open-first', 'export']) $(id).disabled = true
   try {
     await work()
   } catch (error) {
     say(error)
   } finally {
-    buttons.forEach((button, i) => {
-      button.disabled = off[i]
-    })
-    if (app.photo) $('export').disabled = false
+    running -= 1
+    if (running === 0) {
+      $('open').disabled = false
+      $('open-first').disabled = false
+      $('export').disabled = !app.photo
+    }
   }
 }
 
