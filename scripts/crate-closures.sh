@@ -113,6 +113,11 @@ check rawmakase-denoise "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-
 # inference, GPU, GUI or native imaging library (an HTTPS client brings ring,
 # built from C, which decoding's trees must not share).
 check rawmakase-install "rawmakase|rawmakase-inference|rawmakase-selection|rawmakase-engine|rawmakase-decode|rawmakase-raw|rawmakase-interop|rawmakase-catalog|wgpu.*|naga|$gui|$native|$inference"
+# Finding people takes pixels and returns faces: no workspace crate but inference,
+# the pack record and the cancellation token; no edit model, installer or
+# HTTP client (installing its pack is the app's), catalog, renderer, decoder,
+# window, GUI or imaging library.
+check rawmakase-faces "rawmakase|rawmakase-model|rawmakase-catalog|rawmakase-engine|rawmakase-export|rawmakase-interop|rawmakase-decode|rawmakase-selection|rawmakase-remote|rawmakase-install|rawmakase-extension.*|ureq|rustls.*|wgpu.*|naga|$gui|$native"
 # The selection models take pixels and return coverage: no workspace crate but
 # inference, the cancellation token and the pack record, and no edit, catalog,
 # renderer, decoder, extension host, window, GPU or imaging library.

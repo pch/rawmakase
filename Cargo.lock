@@ -4215,6 +4215,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rawmakase-faces"
+version = "0.1.0"
+dependencies = [
+ "rawmakase-inference",
+ "rawmakase-pack",
+]
+
+[[package]]
 name = "rawmakase-fs"
 version = "0.1.0"
 dependencies = [
