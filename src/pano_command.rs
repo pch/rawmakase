@@ -6,6 +6,7 @@
 //! (`scripts/deps-closures.txt`).
 use anyhow::Result;
 use rawmakase_cancel::Cancel;
+use rawmakase_model::camera_data::Demosaic;
 use rawmakase_pano::{Options, Projection, Solution, Stage};
 use std::io::Write;
 use std::path::PathBuf;
@@ -53,6 +54,7 @@ pub fn merge_pano(
     let solution = rawmakase_pano::solve(
         &options.raws,
         &Options {
+            demosaic: Demosaic::Rawmakase,
             projection: options.projection.map(Projection::from),
         },
         &|stage| {

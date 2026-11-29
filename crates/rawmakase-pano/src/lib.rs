@@ -13,22 +13,29 @@
 //! (`scripts/deps-crates.txt`).
 #![forbid(unsafe_code)]
 
+mod crop;
+mod gpu;
 mod linalg;
 mod matching;
 mod projection;
 mod proxy;
 mod random;
 mod ransac;
+mod render;
+mod scratch;
+mod seams;
 mod sift;
 mod solve;
+mod stitch;
 
 pub use projection::Projection;
+pub use stitch::{SMALL_EDGE, SmallImage, StitchOptions, StitchStage, Stitched, stitch};
 
 use linalg::M3;
 use proxy::Proxy;
 use rawmakase_cancel::Cancel;
 use rawmakase_decode::photo;
-use rawmakase_model::camera_data::Metadata;
+use rawmakase_model::camera_data::{Demosaic, Metadata};
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 
@@ -55,6 +62,7 @@ const MAX_MEDIAN: f64 = 1.5;
 /// How to solve, captured with the inputs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
+    pub demosaic: Demosaic,
     /// The projection asked for; `None` chooses one by the field of view.
     pub projection: Option<Projection>,
 }
@@ -127,6 +135,11 @@ pub struct Solution {
     pub extent: [[f64; 2]; 2],
     /// The canvas at full resolution, in pixels.
     pub canvas: [u64; 2],
+    /// Each place's straightened rotation, the lens and where the canvas's
+    /// top left corner falls in the projection: what the stitch needs.
+    pub(crate) rotations: Vec<M3>,
+    pub(crate) lens: solve::Lens,
+    pub(crate) origin: [f64; 2],
 }
 
 /// Why a solve failed.
@@ -150,6 +163,16 @@ pub enum Error {
     /// The matches don't agree with any one set of cameras turning about a
     /// point.
     Unsolved(String),
+    /// The canvas, in pixels, is larger than a DNG of half-precision samples
+    /// can hold.
+    TooLarge([u64; 2]),
+    /// A file couldn't be written: the DNG, or the scratch store.
+    Write {
+        path: PathBuf,
+        why: String,
+    },
+    /// The stitch's DNG couldn't be made of what it rendered.
+    Encode(String),
 }
 
 impl std::fmt::Display for Error {
@@ -170,6 +193,12 @@ impl std::fmt::Display for Error {
                 }
             ),
             Self::Unsolved(why) => write!(f, "The photos can't be stitched: {why}"),
+            Self::TooLarge([w, h]) => write!(
+                f,
+                "The panorama would be {w} × {h} pixels, more than a DNG can hold"
+            ),
+            Self::Write { path, why } => write!(f, "{} couldn't be written: {why}", path.display()),
+            Self::Encode(why) => write!(f, "The panorama's DNG couldn't be made: {why}"),
         }
     }
 }
@@ -210,7 +239,7 @@ pub fn solve(
             .enumerate()
             .map(|(k, path)| {
                 progress(Stage::Decode(chunk * AT_ONCE + k));
-                read(path, cancel)
+                read(path, options.demosaic, cancel)
             })
             .collect();
         for r in results {
@@ -252,7 +281,10 @@ pub fn solve(
 /// The photo at `path` decoded at half size (all the proxy needs, at a
 /// fraction of the demosaic's cost), reduced to its proxy and its features
 /// found.
-fn read(path: &Path, cancel: Cancel<'_>) -> Result<(Input, Metadata), Error> {
+fn read(path: &Path, demosaic: Demosaic, cancel: Cancel<'_>) -> Result<(Input, Metadata), Error> {
+    // A half-size frame has no demosaic to choose; the stitch decodes the
+    // frames it keeps again with `demosaic`.
+    let Demosaic::Rawmakase = demosaic;
     let name = name(path);
     let frame = photo::open(path, &photo::LensProfiles::none())
         .and_then(|raw| raw.develop_frame_half(cancel));
@@ -622,13 +654,13 @@ fn solve_inputs(
     let extent = projection::extent(&rotations, cameras.lens.focal, &sizes);
     let projection = projection.unwrap_or_else(|| projection::choose(extent));
     let gains = gains(&inputs, &reference, &links, fixed);
-    let (canvas, _) = projection::canvas(projection, &rotations, cameras.lens.focal, &sizes)
+    let (canvas, origin) = projection::canvas(projection, &rotations, cameras.lens.focal, &sizes)
         .ok_or_else(|| {
-            Error::Unsolved(format!(
-                "the photos span too wide a field for the {} projection",
-                projection.name()
-            ))
-        })?;
+        Error::Unsolved(format!(
+            "the photos span too wide a field for the {} projection",
+            projection.name()
+        ))
+    })?;
     let positions = places
         .iter()
         .zip(&reference)
@@ -669,6 +701,9 @@ fn solve_inputs(
         projection,
         extent: extent.map(|r| r.map(f64::to_degrees)),
         canvas,
+        rotations,
+        lens: cameras.lens,
+        origin,
     })
 }
 

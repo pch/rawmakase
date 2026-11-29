@@ -2,7 +2,7 @@
 //! through cameras of known rotation and focal length.
 
 use super::*;
-use crate::linalg::{V3, apply, rotation};
+use crate::linalg::{V3, apply, normalized, rotation};
 use crate::random::Rng;
 
 /// A scene on the sphere: blobs of light on a dim ground, binned by
@@ -38,6 +38,16 @@ impl Scene {
                 .or_default()
                 .push((d, radius, amplitude));
         }
+        Self { cells }
+    }
+
+    /// The scene with one more blob: something only some frames saw.
+    fn with(&self, d: V3, radius: f64, amplitude: f64) -> Self {
+        let mut cells = self.cells.clone();
+        cells
+            .entry(cell_of(d))
+            .or_default()
+            .push((d, radius, amplitude));
         Self { cells }
     }
 
@@ -190,4 +200,426 @@ fn a_photo_that_overlaps_nothing_is_named() {
     ];
     let error = solve_inputs(inputs, None, &no_progress, Cancel::NEVER).unwrap_err();
     assert_eq!(error, Error::NoOverlap(vec!["away".into()]));
+}
+
+#[test]
+fn the_stitch_shows_the_scene_where_the_frames_saw_it() {
+    use crate::render::{Camera, Canvas, InMemory, band};
+    let scene = Scene::new(3, 6000);
+    let f = 420.;
+    let (w, h) = (480usize, 320usize);
+    let truth: Vec<M3> = [-12., 8., 28.].iter().map(|y| camera(*y, 2., 0.)).collect();
+    let frames: Vec<InMemory> = truth
+        .iter()
+        .map(|r| InMemory {
+            width: w as u32,
+            height: h as u32,
+            pixels: scene.frame(r, f, w, h, 1.),
+        })
+        .collect();
+    let inputs = truth
+        .iter()
+        .enumerate()
+        .map(|(i, r)| input(&scene, &format!("{i}"), r, f, 1., 0.))
+        .collect();
+    let solution = solve_inputs(inputs, None, &no_progress, Cancel::NEVER).unwrap();
+    assert_eq!(solution.positions.len(), 3);
+    let cameras: Vec<Camera<'_>> = solution
+        .positions
+        .iter()
+        .zip(&solution.rotations)
+        .map(|(p, r)| Camera {
+            source: &frames[p.reference],
+            turns: 0,
+            rotation: *r,
+            gain: p.gain as f32,
+        })
+        .collect();
+    let canvas = Canvas {
+        projection: solution.projection,
+        size: [solution.canvas[0] as u32, solution.canvas[1] as u32],
+        origin: solution.origin,
+        lens: solution.lens,
+    };
+    let shares = crate::seams::shares(&canvas, &cameras, Cancel::NEVER);
+    let mut checked = 0;
+    let mut covered = 0usize;
+    for y0 in (0..canvas.size[1]).step_by(64) {
+        let rows = 64.min(canvas.size[1] - y0);
+        let (pixels, coverage) = band(&canvas, &cameras, &shares, y0, rows, Cancel::NEVER).unwrap();
+        covered += coverage.iter().filter(|c| **c == 255).count();
+        for dy in (0..rows).step_by(7) {
+            for x in (0..canvas.size[0]).step_by(11) {
+                let i = (dy * canvas.size[0] + x) as usize;
+                if coverage[i] != 255 {
+                    continue;
+                }
+                let p = [
+                    canvas.origin[0] + f64::from(x) + 0.5,
+                    canvas.origin[1] + f64::from(y0 + dy) + 0.5,
+                ];
+                let d = crate::render::inverse(canvas.projection, p, canvas.lens.focal).unwrap();
+                // Where the camera that weighs most sees it, and what the
+                // scene shows there.
+                let (k, u) = cameras
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(k, c)| {
+                        let [x, y, z] = apply(&c.rotation, d);
+                        (z > 0.).then(|| {
+                            let u = canvas
+                                .lens
+                                .distort([canvas.lens.focal * x / z, canvas.lens.focal * y / z]);
+                            (k, u)
+                        })
+                    })
+                    .filter(|(_, u)| {
+                        u[0].abs() < w as f64 / 2. - 20. && u[1].abs() < h as f64 / 2. - 20.
+                    })
+                    .min_by(|a, b| {
+                        (a.1[0].abs() / w as f64)
+                            .max(a.1[1].abs() / h as f64)
+                            .total_cmp(&(b.1[0].abs() / w as f64).max(b.1[1].abs() / h as f64))
+                    })
+                    .unwrap_or((usize::MAX, [0.; 2]));
+                if k == usize::MAX {
+                    continue;
+                }
+                let reference = solution.positions[k].reference;
+                let true_d = normalized(apply(
+                    &crate::linalg::transpose(&truth[reference]),
+                    [u[0] / f, u[1] / f, 1.],
+                ));
+                let expected = scene.light(true_d).min(1.) as f32 * cameras[k].gain;
+                let got = pixels[i][1];
+                assert!(
+                    (got - expected).abs() < 0.02 + 0.05 * expected,
+                    "at ({x}, {}): {got} for {expected}",
+                    y0 + dy
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 500, "{checked}");
+    // Three frames of 480 × 320 overlapping by about half: far more than one
+    // frame, less than three.
+    let one = (w * h) as f64;
+    assert!(
+        covered as f64 > 1.8 * one && (covered as f64) < 2.6 * one,
+        "{covered}"
+    );
+}
+
+#[test]
+fn the_gpu_renders_as_the_cpu_does() {
+    use crate::render::{Camera, Canvas, InMemory, band_cpu, regions};
+    let gpu = match crate::gpu::Gpu::new(&Default::default()) {
+        Ok(gpu) => gpu,
+        Err(e) => {
+            eprintln!("No GPU, so the GPU's stitch isn't checked: {e}");
+            return;
+        }
+    };
+    let scene = Scene::new(5, 6000);
+    let f = 420.;
+    let (w, h) = (480usize, 320usize);
+    // Turned frames too, so the orientation is checked.
+    let truth: Vec<M3> = [-12., 8., 28.].iter().map(|y| camera(*y, 2., 0.)).collect();
+    let frames: Vec<InMemory> = truth
+        .iter()
+        .map(|r| InMemory {
+            width: w as u32,
+            height: h as u32,
+            pixels: scene.frame(r, f, w, h, 1.),
+        })
+        .collect();
+    let inputs = truth
+        .iter()
+        .enumerate()
+        .map(|(i, r)| input(&scene, &format!("{i}"), r, f, 1., 0.))
+        .collect();
+    let solution = solve_inputs(inputs, None, &no_progress, Cancel::NEVER).unwrap();
+    // The same frames stored turned a quarter turn the other way, as a
+    // portrait RAW is, with the cameras told to turn them back.
+    let stored: Vec<InMemory> = frames
+        .iter()
+        .map(|f| {
+            let (fw, fh) = (f.width as usize, f.height as usize);
+            let mut pixels = Vec::with_capacity(fw * fh);
+            for y in 0..fw {
+                for x in 0..fh {
+                    pixels.push(f.pixels[x * fw + (fw - 1 - y)]);
+                }
+            }
+            InMemory {
+                width: fh as u32,
+                height: fw as u32,
+                pixels,
+            }
+        })
+        .collect();
+    for (sources, turns) in [(&frames, 0u8), (&stored, 1u8)] {
+        let cameras: Vec<Camera<'_>> = solution
+            .positions
+            .iter()
+            .zip(&solution.rotations)
+            .map(|(p, r)| Camera {
+                source: &sources[p.reference],
+                turns,
+                rotation: *r,
+                gain: p.gain as f32,
+            })
+            .collect();
+        let canvas = Canvas {
+            projection: solution.projection,
+            size: [solution.canvas[0] as u32, solution.canvas[1] as u32],
+            origin: solution.origin,
+            lens: solution.lens,
+        };
+        let (y0, rows) = (canvas.size[1] / 3, 96);
+        let shares = crate::seams::shares(&canvas, &cameras, Cancel::NEVER);
+        let regions = regions(&canvas, &cameras, y0, rows).unwrap();
+        let (cpu, cpu_coverage) = band_cpu(
+            &canvas,
+            &cameras,
+            &shares,
+            &regions,
+            y0,
+            rows,
+            Cancel::NEVER,
+        );
+        let (gpu_pixels, gpu_coverage) = gpu
+            .band(
+                &canvas,
+                &cameras,
+                &shares,
+                &regions,
+                y0,
+                rows,
+                Cancel::NEVER,
+            )
+            .unwrap();
+        let differ = cpu_coverage
+            .iter()
+            .zip(&gpu_coverage)
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(
+            differ * 1000 <= cpu.len(),
+            "{differ} of {} pixels' coverage differs",
+            cpu.len()
+        );
+        let mut worst = 0f32;
+        for ((c, g), (cc, gc)) in cpu
+            .iter()
+            .zip(&gpu_pixels)
+            .zip(cpu_coverage.iter().zip(&gpu_coverage))
+        {
+            if *cc == 255 && *gc == 255 {
+                for k in 0..3 {
+                    worst = worst.max((c[k] - g[k]).abs() / (1. + c[k]));
+                }
+            }
+        }
+        assert!(worst < 2e-3, "turns {turns}: worst difference {worst}");
+        assert!(cpu_coverage.iter().filter(|c| **c == 255).count() > cpu.len() / 2);
+    }
+}
+
+#[test]
+fn what_one_frame_alone_saw_is_not_ghosted() {
+    use crate::render::{Camera, Canvas, InMemory, band};
+    let scene = Scene::new(9, 6000);
+    let f = 420.;
+    let (w, h) = (480usize, 320usize);
+    let truth = [camera(-10., 0., 0.), camera(10., 0., 0.)];
+    // A bright thing 7° from the middle, on the side of the seam the first
+    // frame keeps (`camera(-10.)` turns the world left: it looks 10° right),
+    // that only the first frame saw.
+    let lon = 7f64.to_radians();
+    let object = [lon.sin(), 0., lon.cos()];
+    let seen = scene.with(object, 0.8f64.to_radians(), 0.6);
+    let frames = [
+        InMemory {
+            width: w as u32,
+            height: h as u32,
+            pixels: seen.frame(&truth[0], f, w, h, 1.),
+        },
+        InMemory {
+            width: w as u32,
+            height: h as u32,
+            pixels: scene.frame(&truth[1], f, w, h, 1.),
+        },
+    ];
+    let inputs = vec![
+        input(&seen, "left", &truth[0], f, 1., 0.),
+        input(&scene, "right", &truth[1], f, 1., 0.),
+    ];
+    let solution = solve_inputs(inputs, None, &no_progress, Cancel::NEVER).unwrap();
+    let cameras: Vec<Camera<'_>> = solution
+        .positions
+        .iter()
+        .zip(&solution.rotations)
+        .map(|(p, r)| Camera {
+            source: &frames[p.reference],
+            turns: 0,
+            rotation: *r,
+            gain: p.gain as f32,
+        })
+        .collect();
+    let canvas = Canvas {
+        projection: solution.projection,
+        size: [solution.canvas[0] as u32, solution.canvas[1] as u32],
+        origin: solution.origin,
+        lens: solution.lens,
+    };
+    let shares = crate::seams::shares(&canvas, &cameras, Cancel::NEVER);
+    let (pixels, coverage) =
+        band(&canvas, &cameras, &shares, 0, canvas.size[1], Cancel::NEVER).unwrap();
+    // Where the left camera sees the object's centre.
+    let left = solution
+        .positions
+        .iter()
+        .position(|p| solution.shots[p.reference].name == "left")
+        .unwrap();
+    let true_u = {
+        let [x, y, z] = apply(&truth[0], object);
+        [f * x / z, f * y / z]
+    };
+    let (mut best, mut at) = (f64::INFINITY, 0usize);
+    for y in 0..canvas.size[1] as usize {
+        for x in 0..canvas.size[0] as usize {
+            let p = [
+                canvas.origin[0] + x as f64 + 0.5,
+                canvas.origin[1] + y as f64 + 0.5,
+            ];
+            let d = crate::render::inverse(canvas.projection, p, canvas.lens.focal).unwrap();
+            let [cx, cy, cz] = apply(&cameras[left].rotation, d);
+            if cz <= 0. {
+                continue;
+            }
+            let u = canvas
+                .lens
+                .distort([canvas.lens.focal * cx / cz, canvas.lens.focal * cy / cz]);
+            let e = (u[0] - true_u[0]).hypot(u[1] - true_u[1]);
+            if e < best {
+                (best, at) = (e, y * canvas.size[0] as usize + x);
+            }
+        }
+    }
+    assert!(best < 1., "{best}");
+    assert_eq!(coverage[at], 255);
+    let with = seen.light(object) as f32 * cameras[left].gain;
+    let without = scene.light(object) as f32 * cameras[left].gain;
+    let got = pixels[at][1];
+    // Feathering gave about the mean of the two.
+    assert!(
+        (got - with).abs() < 0.05 * with,
+        "{got}: the object at {with}, without it {without}"
+    );
+}
+
+/// One camera on a canvas wider than it sees, for the renderer alone.
+fn one_camera_canvas<'a>(
+    frame: &'a crate::render::InMemory,
+    f: f64,
+    k: [f64; 2],
+    lon: f64,
+    lat: f64,
+) -> (crate::render::Canvas, Vec<crate::render::Camera<'a>>) {
+    let (w, h) = (f64::from(frame.width), f64::from(frame.height));
+    let canvas = crate::render::Canvas {
+        projection: Projection::Spherical,
+        size: [
+            (2. * lon.to_radians() * f) as u32,
+            (2. * lat.to_radians() * f) as u32,
+        ],
+        origin: [-lon.to_radians() * f, -lat.to_radians() * f],
+        lens: crate::solve::Lens {
+            focal: f,
+            k,
+            radius: (w * w + h * h).sqrt() / 2.,
+        },
+    };
+    let cameras = vec![crate::render::Camera {
+        source: frame,
+        turns: 0,
+        rotation: crate::linalg::IDENTITY,
+        gain: 1.,
+    }];
+    (canvas, cameras)
+}
+
+fn direction_at(canvas: &crate::render::Canvas, x: u32, y: u32) -> V3 {
+    let p = [
+        canvas.origin[0] + f64::from(x) + 0.5,
+        canvas.origin[1] + f64::from(y) + 0.5,
+    ];
+    crate::render::inverse(canvas.projection, p, canvas.lens.focal).unwrap()
+}
+
+/// A lens with barrel distortion bends rays back past a turning point: a
+/// direction well outside the frame must not land in it again and be drawn.
+#[test]
+fn a_barrel_lens_doesnt_fold_back_into_the_frame() {
+    let frame = crate::render::InMemory {
+        width: 480,
+        height: 320,
+        pixels: vec![[0.5; 3]; 480 * 320],
+    };
+    let (canvas, cameras) = one_camera_canvas(&frame, 300., [-0.04, 0.], 100., 60.);
+    let shares = crate::seams::shares(&canvas, &cameras, Cancel::NEVER);
+    let (_, coverage) =
+        crate::render::band(&canvas, &cameras, &shares, 0, canvas.size[1], Cancel::NEVER).unwrap();
+    let mut folded = 0;
+    for y in 0..canvas.size[1] {
+        for x in 0..canvas.size[0] {
+            let d = direction_at(&canvas, x, y);
+            // The frame reaches 39° off its axis; far past it, nothing.
+            if d[2].acos() > 72f64.to_radians()
+                && coverage[(y * canvas.size[0] + x) as usize] == 255
+            {
+                folded += 1;
+            }
+        }
+    }
+    assert_eq!(folded, 0);
+}
+
+/// A wide frame on a spherical canvas is stretched at its edges: every pixel
+/// clearly inside it is drawn, however far its band's grid points land apart.
+#[test]
+fn a_wide_frame_is_drawn_to_its_edges() {
+    let frame = crate::render::InMemory {
+        width: 480,
+        height: 320,
+        pixels: vec![[0.5; 3]; 480 * 320],
+    };
+    // 116° across: its corners are stretched several times on the canvas.
+    let (canvas, cameras) = one_camera_canvas(&frame, 150., [0., 0.], 89., 70.);
+    let shares = crate::seams::shares(&canvas, &cameras, Cancel::NEVER);
+    let mut missed = 0;
+    for y0 in (0..canvas.size[1]).step_by(64) {
+        let rows = 64.min(canvas.size[1] - y0);
+        let (_, coverage) =
+            crate::render::band(&canvas, &cameras, &shares, y0, rows, Cancel::NEVER).unwrap();
+        for dy in 0..rows {
+            for x in 0..canvas.size[0] {
+                let [cx, cy, cz] = direction_at(&canvas, x, y0 + dy);
+                if cz <= 0. {
+                    continue;
+                }
+                let u = [150. * cx / cz, 150. * cy / cz];
+                // Clearly inside: three pixels from the edges.
+                if u[0].abs() < 240. - 3.
+                    && u[1].abs() < 160. - 3.
+                    && coverage[(dy * canvas.size[0] + x) as usize] != 255
+                {
+                    missed += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(missed, 0);
 }

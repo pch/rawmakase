@@ -40,6 +40,33 @@ impl Lens {
         1. + self.k[0] * r2 + self.k[1] * r2 * r2
     }
 
+    /// How far from the centre, in [`Self::radius`], the distortion still
+    /// moves a point outwards as it moves out: past this its polynomial
+    /// turns back (barrel distortion, k₀ < 0), and directions far outside
+    /// the frame would land in it again. Infinite where it never turns.
+    pub(crate) fn reach(&self) -> f64 {
+        // d/dρ [ρ (1 + k₀ρ² + k₁ρ⁴)] = 1 + 3k₀t + 5k₁t² with t = ρ²: its
+        // first positive root.
+        // Called for every pixel a camera locates: no allocation.
+        let (a, b) = (5. * self.k[1], 3. * self.k[0]);
+        let roots = if a.abs() < 1e-12 {
+            [if b < 0. { -1. / b } else { f64::NAN }, f64::NAN]
+        } else {
+            let disc = b * b - 4. * a;
+            if disc < 0. {
+                [f64::NAN; 2]
+            } else {
+                let q = disc.sqrt();
+                [(-b - q) / (2. * a), (-b + q) / (2. * a)]
+            }
+        };
+        roots
+            .into_iter()
+            .filter(|t| *t > 0.)
+            .fold(f64::INFINITY, f64::min)
+            .sqrt()
+    }
+
     pub(crate) fn distort(&self, u: [f64; 2]) -> [f64; 2] {
         let s = self.scale(u);
         [u[0] * s, u[1] * s]
@@ -473,6 +500,24 @@ mod tests {
             "{:?}",
             cameras.lens
         );
+    }
+
+    #[test]
+    fn a_barrel_lens_turns_back_where_its_slope_does() {
+        let lens = |k| Lens {
+            focal: 1000.,
+            k,
+            radius: 1.,
+        };
+        // ρ (1 − 0.04ρ²) stops growing at ρ² = 1 / 0.12.
+        assert!((lens([-0.04, 0.]).reach() - (1f64 / 0.12).sqrt()).abs() < 1e-9);
+        // Pincushion, or none, never turns back.
+        assert_eq!(lens([0.02, 0.01]).reach(), f64::INFINITY);
+        assert_eq!(lens([0., 0.]).reach(), f64::INFINITY);
+        // 1 + 3k₀t + 5k₁t² with k₁ < 0 turns at its positive root.
+        let l = lens([0., -0.01]);
+        let t = l.reach().powi(2);
+        assert!((1. - 0.05 * t * t).abs() < 1e-9);
     }
 
     #[test]

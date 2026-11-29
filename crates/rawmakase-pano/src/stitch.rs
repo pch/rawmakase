@@ -1,0 +1,450 @@
+//! The stitch: the panorama solved ([`crate::solve()`]), each place's photo
+//! decoded again at full size into a [`Scratch`] store, the canvas rendered a
+//! band at a time ([`crate::render`]) straight into Merge to HDR's DNG writer
+//! (`rawmakase_hdr_merge::encoded_bands`), and the DNG written where asked,
+//! never over a file.
+//!
+//! The DNG holds linear camera RGB of half-precision samples, white balance
+//! as the place nearest the median exposure was shot, its camera's color,
+//! and a transparency mask where no frame reaches. Its samples are the
+//! frames' times their places' gains, under [`rawmakase_hdr_merge::WHITE`]
+//! for the sensor's white; BaselineExposure adds back what the median place's
+//! gain took away, so the panorama renders at that place's brightness.
+
+use crate::render::{Camera, Canvas, band_cpu, regions};
+use crate::scratch::{Frame, Scratch};
+use crate::{Error, Options, Solution, Stage, proxy};
+use rawmakase_cancel::Cancel;
+use rawmakase_decode::photo;
+use rawmakase_hdr_merge::{Band, Encoded, MAX_BASELINE, WHITE, camera_facts, encoded_bands};
+use rawmakase_interop::exif::CameraExif;
+use rayon::prelude::*;
+use std::path::PathBuf;
+
+/// The most pixels a stitch writes: past this, half-precision samples would
+/// likely compress past the 4 GiB TIFF's offsets reach.
+const MAX_PIXELS: u64 = 1_200_000_000;
+
+/// Where a stitch is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StitchStage {
+    Solve(Stage),
+    /// Decoding the `n`th place's photo at full size.
+    Decode(usize),
+    /// Rendering and encoding, the fraction done.
+    Render(f32),
+    Write,
+}
+
+/// How to stitch, captured with the inputs.
+#[derive(Clone, Debug)]
+pub struct StitchOptions {
+    pub solve: Options,
+    /// The DNG's Software tag: the application and its version.
+    pub software: String,
+    /// Where the decoded frames are kept while the stitch renders.
+    pub scratch: PathBuf,
+    /// The GPU to render on, opened as these say; without them, or when
+    /// the GPU fails, the stitch renders on the CPU.
+    pub gpu: Option<rawmakase_engine::develop::gpu::Options>,
+}
+
+/// A stitch, encoded but not written: [`Encoded::with`] adds its XMP and
+/// preview, and its caller writes it.
+#[derive(Debug)]
+pub struct Stitched {
+    pub solution: Solution,
+    pub size: [u32; 2],
+    /// What rendered it: the GPU's name, or the CPU and why not the GPU.
+    pub renderer: String,
+    /// What to tell of it besides.
+    pub notes: Vec<String>,
+    /// The DNG but for its XMP and preview.
+    pub dng: Encoded,
+    /// Auto Crop: the largest rectangle the frames cover wholly, as a
+    /// recipe's crop (`[left, top, right, bottom]` in 0–1 of the canvas,
+    /// which is upright and the DNG's whole image); `None` when they cover
+    /// it all.
+    pub crop: Option<[f32; 4]>,
+    /// The photo the DNG takes its camera facts from: the place nearest the
+    /// median gain's reference, which XMP keeps as the preserved file name.
+    pub reference: usize,
+    /// The DNG's facts, and its image reduced to at most [`SMALL_EDGE`]
+    /// pixels on its long edge (box averages of what the frames cover):
+    /// a small DNG of the same photo, to work out its starting edit and
+    /// render its preview from without opening the whole canvas.
+    pub facts: rawmakase_hdr_merge::DngFacts,
+    pub small: SmallImage,
+}
+
+/// The stitch's image reduced, as [`Stitched::small`] holds it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SmallImage {
+    pub width: u32,
+    pub height: u32,
+    /// As the DNG's samples, row by row.
+    pub pixels: Vec<[f32; 3]>,
+}
+
+/// The long edge of [`Stitched::small`], at most.
+pub const SMALL_EDGE: u32 = 2048;
+
+/// Stitches the photos at `paths` into a DNG, encoded but not written. Stops
+/// with [`Error::Cancelled`] soon after `cancel` is set.
+pub fn stitch(
+    paths: &[PathBuf],
+    options: &StitchOptions,
+    progress: &(dyn Fn(StitchStage) + Sync),
+    cancel: Cancel<'_>,
+) -> Result<Stitched, Error> {
+    let solution = crate::solve(
+        paths,
+        &options.solve,
+        &|s| progress(StitchStage::Solve(s)),
+        cancel,
+    )?;
+    let [w, h] = solution.canvas;
+    if w * h > MAX_PIXELS || w > u64::from(u32::MAX) || h > u64::from(u32::MAX) {
+        return Err(Error::TooLarge([w, h]));
+    }
+    let size = [w as u32, h as u32];
+    let scratch_error = |e: std::io::Error| Error::Write {
+        path: options.scratch.clone(),
+        why: e.to_string(),
+    };
+    let mut scratch = Scratch::create(&options.scratch).map_err(scratch_error)?;
+    let mut metadata = Vec::with_capacity(solution.positions.len());
+    let mut turns = Vec::with_capacity(solution.positions.len());
+    // The most light any of a place's pixels can hold, in its photo's
+    // units: the sensor's white.
+    let mut peaks = Vec::with_capacity(solution.positions.len());
+    // Two photos decode at a time, about a gigabyte each while demosaicing.
+    const AT_ONCE: usize = 2;
+    let places: Vec<usize> = (0..solution.positions.len()).collect();
+    for singles in places.chunks(AT_ONCE) {
+        let decoded: Vec<_> = singles
+            .par_iter()
+            .map(|&q| {
+                progress(StitchStage::Decode(q));
+                photo::open(
+                    &paths[solution.positions[q].reference],
+                    &photo::LensProfiles::none(),
+                )
+                .and_then(|raw| raw.develop_frame(options.solve.demosaic, cancel))
+            })
+            .collect();
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        for (&q, frame) in singles.iter().zip(decoded) {
+            let frame = frame.map_err(|e| Error::Unreadable {
+                photo: solution.shots[solution.positions[q].reference].name.clone(),
+                why: e.to_string(),
+            })?;
+            scratch
+                .add(frame.width, frame.height, &frame.pixels)
+                .map_err(scratch_error)?;
+            turns.push(proxy::turns(frame.metadata.flip));
+            metadata.push(frame.metadata);
+            peaks.push(1.);
+        }
+    }
+    // Room for the brightest light any place holds, after its gain: the
+    // samples are scaled down by it, and BaselineExposure raised by as much,
+    // within what readers take.
+    let gains: Vec<f64> = solution.positions.iter().map(|p| p.gain).collect();
+    let baselines: Vec<f64> = metadata
+        .iter()
+        .map(|m| f64::from(rawmakase_model::camera_profiles::reference::baseline_exposure(m)))
+        .collect();
+    let plan = exposure(&baselines, &gains, &peaks);
+    let mut notes = Vec::new();
+    if plan.clipped {
+        notes.push(format!(
+            "The brightest places' highlights clip {:.1} stops below what they hold, to keep BaselineExposure within ±{MAX_BASELINE}",
+            plan.clipped_stops
+        ));
+    }
+    let headroom = plan.headroom;
+    let frames: Vec<Frame<'_>> = (0..solution.positions.len())
+        .map(|index| Frame {
+            scratch: &scratch,
+            index,
+        })
+        .collect();
+    let cameras: Vec<Camera<'_>> = solution
+        .positions
+        .iter()
+        .zip(&solution.rotations)
+        .zip(&frames)
+        .zip(&turns)
+        .map(|(((place, r), frame), &turns)| Camera {
+            source: frame,
+            turns,
+            rotation: *r,
+            gain: (place.gain / headroom) as f32,
+        })
+        .collect();
+    let canvas = Canvas {
+        projection: solution.projection,
+        size,
+        origin: solution.origin,
+        lens: solution.lens,
+    };
+    // The place `exposure` chose gives the DNG its camera facts and white
+    // balance, and its brightness.
+    let median = plan.place;
+    let r = &metadata[median];
+    let exif = photo::camera_exif(&paths[solution.positions[median].reference])
+        .unwrap_or_else(|| CameraExif::from_libraw(r));
+    let baseline = plan.baseline;
+    let mut facts = camera_facts(r, exif, options.software.clone(), baseline)
+        .map_err(|e| dng_error(e, [w, h]))?;
+    // The canvas is upright and has no default crop of its own.
+    facts.orientation = 1;
+    facts.default_crop = None;
+    let shares = crate::seams::shares(&canvas, &cameras, cancel);
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    let white = WHITE as f32;
+    let bands = size[1].div_ceil(rawmakase_hdr_merge::TILE).max(1);
+    let mut done = 0u32;
+    // Auto Crop's grid: the seams' cells, open where any pixel is uncovered.
+    let cell = crate::seams::SCALE as usize;
+    let (gw, gh) = (
+        (size[0] as usize).div_ceil(cell),
+        (size[1] as usize).div_ceil(cell),
+    );
+    let mut open = vec![false; gw * gh];
+    // The small image: the canvas averaged over squares of `reduce` pixels.
+    let reduce = (size[0].max(size[1])).div_ceil(SMALL_EDGE).max(1) as usize;
+    let (sw, sh) = (
+        (size[0] as usize).div_ceil(reduce),
+        (size[1] as usize).div_ceil(reduce),
+    );
+    let mut small = vec![[0f32; 4]; sw * sh];
+    let mut gpu = match &options.gpu {
+        Some(gpu) => crate::gpu::Gpu::new(gpu).map_err(|e| e.to_string()),
+        None => Err("asked for the CPU".to_owned()),
+    };
+    let encoded = encoded_bands(
+        size[0],
+        size[1],
+        true,
+        &facts,
+        &mut |y, rows| {
+            progress(StitchStage::Render(done as f32 / bands as f32));
+            done += 1;
+            let regions = regions(&canvas, &cameras, y, rows).map_err(|e| {
+                rawmakase_hdr_merge::Error::Write {
+                    folder: options.scratch.clone(),
+                    why: format!("the scratch store can't be read: {e}"),
+                }
+            })?;
+            let rendered = match &gpu {
+                Ok(device) => {
+                    match device.band(&canvas, &cameras, &shares, &regions, y, rows, cancel) {
+                        Ok(rendered) => Some(rendered),
+                        Err(e) => {
+                            if cancel.is_cancelled() {
+                                return Err(rawmakase_hdr_merge::Error::Cancelled);
+                            }
+                            // The rest of the stitch goes to the CPU.
+                            gpu = Err(format!("the GPU failed: {e}"));
+                            None
+                        }
+                    }
+                }
+                Err(_) => None,
+            };
+            let (mut pixels, coverage) = rendered
+                .unwrap_or_else(|| band_cpu(&canvas, &cameras, &shares, &regions, y, rows, cancel));
+            if cancel.is_cancelled() {
+                return Err(rawmakase_hdr_merge::Error::Cancelled);
+            }
+            let width = size[0] as usize;
+            for (i, c) in coverage.iter().enumerate() {
+                if *c == 0 {
+                    let (x, row) = (i % width, y as usize + i / width);
+                    open[(row / cell) * gw + x / cell] = true;
+                }
+            }
+            for p in &mut pixels {
+                *p = p.map(|v| v * white);
+            }
+            for (i, (p, c)) in pixels.iter().zip(&coverage).enumerate() {
+                if *c != 0 {
+                    let (x, row) = (i % width, y as usize + i / width);
+                    let s = &mut small[(row / reduce) * sw + x / reduce];
+                    for k in 0..3 {
+                        s[k] += p[k];
+                    }
+                    s[3] += 1.;
+                }
+            }
+            Ok(Band {
+                pixels,
+                coverage: Some(coverage),
+            })
+        },
+        cancel,
+    )
+    .map_err(|e| dng_error(e, [w, h]))?;
+    let renderer = match &gpu {
+        Ok(device) => format!("GPU ({})", device.name),
+        Err(why) => format!("CPU ({why})"),
+    };
+    drop(scratch);
+    progress(StitchStage::Write);
+    let crop = crate::crop::largest(&open, gw, gh)
+        .filter(|_| open.contains(&true))
+        .map(|[x, y, w, h]| {
+            let (cw, ch) = (f64::from(size[0]), f64::from(size[1]));
+            let c = cell as f64;
+            [
+                (x as f64 * c / cw) as f32,
+                (y as f64 * c / ch) as f32,
+                (((x + w) as f64 * c).min(cw) / cw) as f32,
+                (((y + h) as f64 * c).min(ch) / ch) as f32,
+            ]
+        });
+    let reference = solution.positions[median].reference;
+    let small = SmallImage {
+        width: sw as u32,
+        height: sh as u32,
+        pixels: small
+            .iter()
+            .map(|s| {
+                if s[3] > 0. {
+                    [s[0] / s[3], s[1] / s[3], s[2] / s[3]]
+                } else {
+                    [0.; 3]
+                }
+            })
+            .collect(),
+    };
+    Ok(Stitched {
+        solution,
+        size,
+        renderer,
+        notes,
+        dng: encoded,
+        crop,
+        reference,
+        facts,
+        small,
+    })
+}
+
+/// How the stitch's samples are scaled and which place it renders as.
+#[derive(Clone, Debug, PartialEq)]
+struct Exposure {
+    /// The place whose camera facts and brightness the DNG takes.
+    place: usize,
+    /// What every place's samples are divided by, after their gains.
+    headroom: f64,
+    baseline: f64,
+    /// Whether the headroom had to be less than the brightest light, which
+    /// then clips, by `clipped_stops`.
+    clipped: bool,
+    clipped_stops: f64,
+}
+
+/// The stitch's exposure for places of camera BaselineExposure
+/// `baselines`, `gains` and `peaks` (the most light a place holds in its
+/// units): room for the brightest light after its gain, and the
+/// BaselineExposure that renders the place nearest the median gain at its own
+/// brightness. Readers drop a BaselineExposure past ±[`MAX_BASELINE`]
+/// (`rawmakase_model::dng`), as Merge to HDR keeps within it: another place
+/// is taken when the median's would pass it, and when none keeps within it,
+/// the headroom is cut and the brightest light clips.
+fn exposure(baselines: &[f64], gains: &[f64], peaks: &[f64]) -> Exposure {
+    let full = gains
+        .iter()
+        .zip(peaks)
+        .map(|(g, p)| g * p)
+        .fold(1f64, f64::max);
+    let baseline = |p: usize, headroom: f64| baselines[p] - gains[p].log2() + headroom.log2();
+    let mut by_gain: Vec<usize> = (0..gains.len()).collect();
+    by_gain.sort_by(|a, b| gains[*a].total_cmp(&gains[*b]));
+    let median = by_gain[by_gain.len() / 2];
+    // The median, else the place nearest it that keeps within the bound.
+    let mut order = by_gain.clone();
+    order.sort_by_key(|&p| {
+        by_gain
+            .iter()
+            .position(|q| *q == p)
+            .unwrap_or(0)
+            .abs_diff(by_gain.len() / 2)
+    });
+    if let Some(&place) = order
+        .iter()
+        .find(|&&p| baseline(p, full).abs() <= MAX_BASELINE)
+    {
+        return Exposure {
+            place,
+            headroom: full,
+            baseline: baseline(place, full),
+            clipped: false,
+            clipped_stops: 0.,
+        };
+    }
+    // None does: the median's, with the headroom cut to fit.
+    let b = baseline(median, full);
+    let over = b - b.clamp(-MAX_BASELINE, MAX_BASELINE);
+    let headroom = full / over.exp2();
+    Exposure {
+        place: median,
+        headroom,
+        baseline: baseline(median, headroom),
+        clipped: over > 0.,
+        clipped_stops: over.max(0.),
+    }
+}
+
+/// Merge to HDR's writer's errors as the stitch's: a canvas too large for
+/// the DNG (`size`), a file that can't be written, the DNG not made.
+fn dng_error(e: rawmakase_hdr_merge::Error, size: [u64; 2]) -> Error {
+    use rawmakase_hdr_merge::Error as E;
+    match e {
+        E::Cancelled => Error::Cancelled,
+        E::TooLarge => Error::TooLarge(size),
+        E::Write { folder, why } => Error::Write { path: folder, why },
+        other => Error::Encode(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_median_place_renders_within_the_bound() {
+        // Three single photos, the brightest at gain 1.
+        let e = exposure(&[0.5; 3], &[0.25, 0.5, 1.], &[1.; 3]);
+        assert_eq!((e.place, e.headroom), (1, 1.));
+        assert!((e.baseline - 1.5).abs() < 1e-12);
+        assert!(!e.clipped);
+    }
+
+    #[test]
+    fn another_place_keeps_the_baseline_within_the_bound() {
+        // A ±2 EV bracket (16 times the light) at the darkest place: the
+        // median's BaselineExposure would be 1 + 2 + 4 = 7.
+        let e = exposure(&[1.; 3], &[0.125, 0.25, 1.], &[1., 1., 16.]);
+        assert!(e.baseline.abs() <= MAX_BASELINE, "{e:?}");
+        assert_eq!(e.headroom, 16.);
+        assert!(!e.clipped);
+        assert_eq!(e.place, 2);
+    }
+
+    #[test]
+    fn when_no_place_keeps_within_it_the_brightest_light_clips() {
+        // Every place's would be 1 + 2 + log2(0.25 × 64) = 7: the headroom
+        // is cut by 2 stops, and says so.
+        let e = exposure(&[1.; 2], &[0.25, 0.25], &[64., 64.]);
+        assert!((e.baseline - MAX_BASELINE).abs() < 1e-12, "{e:?}");
+        assert!(e.clipped && (e.clipped_stops - 2.).abs() < 1e-12, "{e:?}");
+    }
+}
