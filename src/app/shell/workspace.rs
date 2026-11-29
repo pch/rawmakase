@@ -2183,7 +2183,10 @@ impl Editor {
                         .flatten();
                     self.view.vectorscope.shown.then(|| {
                         if histogram {
-                            ui.add_space(space::S);
+                            // Clear of the histogram's EXIF line so it reads
+                            // as the histogram's caption and balances the gap
+                            // below the card to the first section header.
+                            ui.add_space(space::XL);
                         }
                         ui.add_enabled_ui(enabled, |ui| {
                             let (side, widest, marks) = self.vectorscope_ui(ui);

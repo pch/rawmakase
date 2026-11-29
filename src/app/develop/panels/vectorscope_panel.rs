@@ -72,9 +72,9 @@ pub(in crate::app) fn resize_grip_id() -> egui::Id {
     egui::Id::new("vectorscope-resize")
 }
 /// How far the resize grip reaches above and below the card's bottom edge, in
-/// points: inside its bottom padding, and a little past it, as a panel's edge
-/// takes the pointer a little either side.
-const GRIP_REACH: (f32, f32) = (space::M, space::XXS);
+/// points: into its bottom padding (clear of the scope's bottom ticks) and
+/// past the edge where the pill draws.
+const GRIP_REACH: (f32, f32) = (space::S, space::M);
 /// The primaries and secondaries clockwise from red's eleven o'clock, by their
 /// encoded sRGB: red, magenta, blue, cyan, green and yellow.
 const TARGETS: [[f32; 3]; 6] = [
@@ -1387,7 +1387,7 @@ impl Editor {
                 Tone::OUTLINE_STRONG
             };
             let grip = Rect::from_center_size(
-                egui::pos2(card.center().x, card.bottom() - space::XS),
+                egui::pos2(card.center().x, card.bottom() + space::XS),
                 Vec2::new(space::XXXL, space::XXS),
             );
             ui.painter()
@@ -2902,17 +2902,36 @@ mod tests {
             return;
         };
         std::fs::create_dir_all(&dir).expect("the shots folder");
-        for (name, histogram, vectorscope) in [
-            ("develop-with-vectorscope", true, true),
-            ("develop-vectorscope-alone", false, true),
-            ("develop-histogram-alone", true, false),
-            ("develop-without-scopes", false, false),
+        for (name, histogram, vectorscope, side, hover_grip) in [
+            ("develop-with-vectorscope", true, true, DEFAULT_SIDE, false),
+            ("develop-with-vectorscope-small", true, true, MIN_SIDE, true),
+            (
+                "develop-vectorscope-alone",
+                false,
+                true,
+                DEFAULT_SIDE,
+                false,
+            ),
+            ("develop-histogram-alone", true, false, DEFAULT_SIDE, false),
+            ("develop-without-scopes", false, false, DEFAULT_SIDE, false),
         ] {
-            develop_shot(&dir.join(format!("{name}.png")), histogram, vectorscope);
+            develop_shot(
+                &dir.join(format!("{name}.png")),
+                histogram,
+                vectorscope,
+                side,
+                hover_grip,
+            );
         }
     }
 
-    fn develop_shot(file: &std::path::Path, histogram: bool, vectorscope: bool) {
+    fn develop_shot(
+        file: &std::path::Path,
+        histogram: bool,
+        vectorscope: bool,
+        side: u16,
+        hover_grip: bool,
+    ) {
         let mut editor: Option<Editor> = None;
         let mut harness = egui_kittest::Harness::builder()
             .with_size(Vec2::new(1440., 900.))
@@ -2927,6 +2946,7 @@ mod tests {
                     e.module = crate::app::Module::Develop;
                     e.view.histogram_shown = histogram;
                     e.view.vectorscope.shown = vectorscope;
+                    e.view.vectorscope.side = side;
                     e.document.opened_at("/photos/Portrait.ARW".into());
                     // A real photo when RAWMAKASE_VECTORSCOPE_PHOTOS names one, its
                     // first path; else the synthetic scene.
@@ -2944,7 +2964,14 @@ mod tests {
                         ),
                         None => scene(false),
                     };
-                    e.document.metadata = Some(image.metadata.clone());
+                    let mut metadata = image.metadata.clone();
+                    if metadata.iso == 0. {
+                        metadata.iso = 100.;
+                        metadata.focal = 50.;
+                        metadata.aperture = 2.8;
+                        metadata.shutter = 1. / 250.;
+                    }
+                    e.document.metadata = Some(metadata);
                     e.document.set_image(image.clone());
                     let recipe = e.effective_recipe();
                     let recipe = recipe.checked().unwrap();
@@ -2976,6 +3003,10 @@ mod tests {
                 e.draw(ui);
             });
         harness.run_steps(6);
+        if hover_grip && let Some(grip) = harness.ctx.read_response(resize_grip_id()) {
+            harness.hover_at(grip.rect.center());
+            harness.run_steps(2);
+        }
         let image = harness.render().expect("wgpu could not draw the shot");
         image.save(file).expect("the shot");
     }
