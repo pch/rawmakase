@@ -548,7 +548,7 @@ pub(crate) struct CropGuideLayout {
     pub show: String,
 }
 
-/// Develop's vectorscope: whether it shows, without the skin tone line, at twice
+/// Develop's vectorscope: whether it shows, without the skin wedge, at twice
 /// the scale, showing the Reference View photo's trace (`reference_color`), the
 /// side it was dragged to in points, and whether it shows the whole photo while
 /// a mask is selected rather than what the mask selects. Each is false or unset
@@ -560,7 +560,7 @@ pub(crate) struct CropGuideLayout {
 #[serde(default)]
 pub(crate) struct VectorscopeLayout {
     pub shown: bool,
-    pub no_skin_line: bool,
+    pub no_skin_wedge: bool,
     pub zoomed: bool,
     #[serde(skip_serializing)]
     pub reference_outline: bool,

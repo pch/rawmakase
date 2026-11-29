@@ -14,7 +14,7 @@
 //!
 //! It has no color bar boxes: a photo is never a test signal, and sRGB output
 //! can't break broadcast limits, so they would only be clutter. Its menu shows
-//! the skin tones, zooms to twice the scale, shows the sample points or the
+//! the skin wedge (the line always shows), zooms to twice the scale, shows the sample points or the
 //! reference's trace, or hides the scope. Two buttons in its top right corner zoom and
 //! show the sample points, and dragging the card's bottom edge resizes it.
 //!
@@ -741,11 +741,11 @@ impl Editor {
         // hide anything drawn under it, with the skin tone line through it.
         // Hovered, it lightens a little, naming what the tip that shows is
         // about.
-        let on_skin = view.skin_line
+        let on_skin = view.skin_wedge
             && response
                 .hover_pos()
                 .is_some_and(|at| in_skin_wedge(chroma_at(at, centre, scale)));
-        if view.skin_line {
+        if view.skin_wedge {
             let outline = skin_outline(centre, scale);
             let stroke = if on_skin {
                 Stroke::new(1.25, SKIN_OUTLINE_HOVERED)
@@ -754,10 +754,11 @@ impl Editor {
             };
             painter.add(egui::Shape::closed_line(outline.clone(), SKIN_OUTLINE_EDGE));
             painter.add(egui::Shape::closed_line(outline, stroke));
-            let angle = SKIN_TONE_DEGREES.to_radians();
-            let end = centre + Vec2::new(angle.cos(), -angle.sin()) * rim;
-            painter.line_segment([centre, end], Stroke::new(1., SKIN_LINE));
         }
+        // The skin tone line is quiet enough to stay; only the wedge hides.
+        let angle = SKIN_TONE_DEGREES.to_radians();
+        let end = centre + Vec2::new(angle.cos(), -angle.sin()) * rim;
+        painter.line_segment([centre, end], Stroke::new(1., SKIN_LINE));
         // Where the pixel under the pointer lands: a ring a dark edge keeps
         // readable on any trace.
         if let Some(rgb) = self.view.readout.shown {
@@ -811,8 +812,8 @@ impl Editor {
         menu_width(ui, 200.);
         ui.spacing_mut().item_spacing.y = 0.;
         let view = &mut self.view.vectorscope;
-        if menu_item(ui, "Skin Tones", "", true, view.skin_line) {
-            view.skin_line = !view.skin_line;
+        if menu_item(ui, "Skin Tone Wedge", "", true, view.skin_wedge) {
+            view.skin_wedge = !view.skin_wedge;
             ui.close();
         }
         if menu_item(ui, "Zoom 2×", "", true, view.zoomed) {
@@ -1589,7 +1590,7 @@ mod tests {
 
     /// The histogram and the vectorscope under it as Develop's right panel draws
     /// them, for `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]): a typical photo,
-    /// zoomed, without the skin tone line, in the narrowest panel, dragged to its
+    /// zoomed, without the skin wedge, in the narrowest panel, dragged to its
     /// smallest and to the panel's width, with no photo yet, and in Reference
     /// View with and without the reference's trace.
     #[test]
@@ -1638,10 +1639,10 @@ mod tests {
                 true,
             ),
             (
-                "vectorscope-no-skin-line",
+                "vectorscope-no-skin-wedge",
                 300.,
                 VectorscopeView {
-                    skin_line: false,
+                    skin_wedge: false,
                     ..shown
                 },
                 true,

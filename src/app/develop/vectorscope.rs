@@ -1,7 +1,7 @@
 //! Develop's vectorscope: the whole photo's colors by hue and saturation alone,
 //! as a Rec. 709 video vectorscope plots them ([`crate::rendered::Vectorscope`]),
 //! in the histogram's card, under it. It is off until the user shows it, and the
-//! choice, with its skin tones, zoom, size and whether it compares with a
+//! choice, with its skin wedge, zoom, size and whether it compares with a
 //! reference, is kept in the session.
 //!
 //! It is measured on the frames the preview renders, so it moves with a slider
@@ -57,14 +57,15 @@ pub(in crate::app) const MIN_SIDE: u16 = 120;
 /// limits it further as it is drawn.
 const MAX_SAVED_SIDE: u16 = 1000;
 
-/// What the user chose to see: whether the scope shows, with the skin tones,
+/// What the user chose to see: whether the scope shows, with the skin wedge,
 /// at twice the scale, how large and whether it compares with a reference.
 /// Saved in the session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) struct VectorscopeView {
     pub(in crate::app) shown: bool,
-    /// The skin tone line and the wedge of skin tones around it.
-    pub(in crate::app) skin_line: bool,
+    /// The wedge of skin tones around the skin tone line; the line itself
+    /// always shows.
+    pub(in crate::app) skin_wedge: bool,
     /// Twice the scale: Cb and Cr from -0.25 to 0.25 fill the scope, for the
     /// low saturations most photos have.
     pub(in crate::app) zoomed: bool,
@@ -82,7 +83,7 @@ impl Default for VectorscopeView {
     fn default() -> Self {
         Self {
             shown: false,
-            skin_line: true,
+            skin_wedge: true,
             zoomed: false,
             side: DEFAULT_SIDE,
             reference_trace: false,
@@ -96,7 +97,7 @@ impl VectorscopeView {
     ) -> Self {
         Self {
             shown: s.shown,
-            skin_line: !s.no_skin_line,
+            skin_wedge: !s.no_skin_wedge,
             zoomed: s.zoomed,
             side: s
                 .side
@@ -109,7 +110,7 @@ impl VectorscopeView {
     pub(in crate::app) fn to_session(self) -> crate::app::preferences::session::VectorscopeLayout {
         crate::app::preferences::session::VectorscopeLayout {
             shown: self.shown,
-            no_skin_line: !self.skin_line,
+            no_skin_wedge: !self.skin_wedge,
             zoomed: self.zoomed,
             reference_outline: false,
             reference_color: self.reference_trace,
