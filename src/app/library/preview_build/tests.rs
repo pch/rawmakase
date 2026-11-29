@@ -77,7 +77,10 @@ fn wait_started(path: &Path) {
 fn editor(names: &[&str]) -> (tempfile::TempDir, Editor, Vec<PhotoId>, PathBuf) {
     let (dir, mut e, ids) = editor_with_catalog(names).unwrap();
     let cache = dir.path().join("previews.sqlite3");
-    e.preview_builds = PreviewBuilds::for_tests(cache.clone(), test_render);
+    e.preview_builds = PreviewBuilds::for_tests(
+        crate::catalog::preview_cache::Previews::new(cache.clone()),
+        test_render,
+    );
     (dir, e, ids, cache)
 }
 fn path_of(e: &Editor, id: PhotoId) -> PathBuf {

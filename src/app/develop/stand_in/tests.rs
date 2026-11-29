@@ -8,7 +8,11 @@ use std::time::{Duration, Instant};
 fn editor(names: &[&str]) -> (tempfile::TempDir, Editor, Vec<PhotoId>, PathBuf) {
     let (dir, mut e, ids) = editor_with_catalog(names).unwrap();
     let cache = dir.path().join("previews.sqlite3");
-    e.stand_ins = StandIns::new(e.tx.clone(), e.context.clone(), cache.clone());
+    e.stand_ins = StandIns::new(
+        e.tx.clone(),
+        e.context.clone(),
+        crate::catalog::preview_cache::Previews::new(cache.clone()),
+    );
     (dir, e, ids, cache)
 }
 /// Stores a Standard preview of `photo` for the edit it has now, `color` throughout.

@@ -225,6 +225,19 @@ pub fn user_folders() -> crate::export_settings::UserFolders {
     }
 }
 
+/// The Library's preview cache, `previews.sqlite3` in the data folder, made
+/// once: every connection the app opens comes from it, so the thumbnail
+/// budget Preferences set holds for them all.
+pub fn previews() -> &'static crate::catalog::preview_cache::Previews {
+    static PREVIEWS: std::sync::OnceLock<crate::catalog::preview_cache::Previews> =
+        std::sync::OnceLock::new();
+    PREVIEWS.get_or_init(|| {
+        crate::catalog::preview_cache::Previews::new(
+            crate::storage::data_dir().join("previews.sqlite3"),
+        )
+    })
+}
+
 /// What the app and the command line open catalogs with, made once: this
 /// computer, by the id kept in its own data folder and the name its system
 /// shows; the folders file operations never touch (the data folders and the

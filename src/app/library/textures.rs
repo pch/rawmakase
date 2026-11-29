@@ -104,10 +104,13 @@ pub(super) struct PreviewTextures {
 impl PreviewTextures {
     /// Starts both preview workers on the shared disk cache.
     pub(super) fn new(ctx: &egui::Context) -> Self {
-        Self::with_cache(ctx, crate::catalog::preview_cache::PreviewCache::path())
+        Self::with_cache(ctx, crate::environment::previews().clone())
     }
     /// Starts both preview workers on the disk cache at `cache`.
-    pub(super) fn with_cache(ctx: &egui::Context, cache: PathBuf) -> Self {
+    pub(super) fn with_cache(
+        ctx: &egui::Context,
+        cache: crate::catalog::preview_cache::Previews,
+    ) -> Self {
         let thumb_shown = previews::ShownFiles::default();
         let (thumb_tx, thumb_rx, thumbs) =
             previews::spawn(cache.clone(), ctx.clone(), thumb_shown.clone());
