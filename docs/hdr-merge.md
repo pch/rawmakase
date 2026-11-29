@@ -241,6 +241,15 @@ where it goes, opened as the photo it will be (its camera, its raw defaults,
 the preview's render), then removed. `Encoded::with` adds the XMP, the
 preview's directory and IFD0 after the encoded image, which isn't copied.
 
+## For other merges
+
+A panorama's stitch ([Panorama](panorama.md)) writes its DNG with
+this writer rather than a copy of it. `encoded_bands` asks for the image 256
+rows at a time and compresses each band before asking for the next, so a
+merge as large as a panorama never holds all its samples at once; `encoded`
+goes through it and writes the same file. `camera_facts`, the DNG's facts of a
+camera's RGB, is shared the same way.
+
 ## The command line
 
 ```sh

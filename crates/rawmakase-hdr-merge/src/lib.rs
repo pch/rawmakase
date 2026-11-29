@@ -26,8 +26,8 @@ mod write;
 
 pub use align::{Alignment, MAX_ROTATION, MAX_SHIFT, Matrix};
 pub use dng::{
-    Calibration, Dng, DngFacts, Encoded, Extras, LinearImage, MAX_WHITE, MakerNote, Preview, TILE,
-    encode, encoded,
+    Band, Calibration, Dng, DngFacts, Encoded, Extras, LinearImage, MAX_WHITE, MakerNote, Preview,
+    TILE, encode, encoded, encoded_bands,
 };
 pub use write::{Destination, write_dng};
 
@@ -586,6 +586,26 @@ fn facts(
     baseline_exposure: f64,
     options: &MergeOptions,
 ) -> Result<DngFacts, Error> {
+    camera_facts(
+        r,
+        darkest_exif
+            .clone()
+            .unwrap_or_else(|| CameraExif::from_libraw(darkest)),
+        options.software.clone(),
+        baseline_exposure,
+    )
+}
+
+/// A merged DNG's facts for samples in camera `r`'s RGB: its names, color
+/// matrix and calibration, white balance, orientation and default crop, under
+/// [`WHITE`], with `exif` and `software`. What a merge of another kind
+/// (Photo Merge › Panorama) shares with Merge to HDR.
+pub fn camera_facts(
+    r: &Metadata,
+    exif: CameraExif,
+    software: String,
+    baseline_exposure: f64,
+) -> Result<DngFacts, Error> {
     let or = |file: &str, named: &str| {
         if file.trim().is_empty() {
             named.to_string()
@@ -634,7 +654,7 @@ fn facts(
         make: or(&r.exif_make, &r.make),
         model: or(&r.exif_model, &r.model),
         unique_camera_model,
-        software: options.software.clone(),
+        software,
         white_level: WHITE,
         baseline_exposure,
         calibrations: vec![Calibration {
@@ -649,9 +669,7 @@ fn facts(
         as_shot_neutral: neutral,
         orientation: orientation(r.flip),
         default_crop,
-        exif: darkest_exif
-            .clone()
-            .unwrap_or_else(|| CameraExif::from_libraw(darkest)),
+        exif,
         // Not yet carried over: each container keeps its note its own way.
         maker_note: None,
     })

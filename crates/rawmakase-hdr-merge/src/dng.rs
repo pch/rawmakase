@@ -322,6 +322,47 @@ pub fn encoded(
             "the coverage's size does not match the image's",
         ));
     }
+    encoded_bands(
+        image.width,
+        image.height,
+        image.coverage.is_some(),
+        facts,
+        &mut |y, rows| {
+            let range = y as usize * w..(y + rows) as usize * w;
+            Ok(Band {
+                pixels: image.pixels[range.clone()].to_vec(),
+                coverage: image.coverage.map(|c| c[range].to_vec()),
+            })
+        },
+        cancel,
+    )
+}
+
+/// One band of an image [`encoded_bands`] asks for: [`TILE`] rows (fewer at
+/// the bottom) of the whole width, as [`LinearImage`] holds them.
+pub struct Band {
+    pub pixels: Vec<[f32; 3]>,
+    /// Required when the image has a mask, else ignored.
+    pub coverage: Option<Vec<u8>>,
+}
+
+/// The merged DNG of a `width` × `height` image that `band` makes a band at a
+/// time, from the top (its first row and its row count), all but IFD0 (see
+/// [`Encoded`]). Only one band of samples is held at a time, besides the
+/// compressed tiles. With `masked`, every band brings its coverage, written
+/// as the transparency mask. Stops with [`Error::Cancelled`] soon after
+/// `cancel` is set.
+pub fn encoded_bands(
+    width: u32,
+    height: u32,
+    masked: bool,
+    facts: &DngFacts,
+    band: &mut dyn FnMut(u32, u32) -> Result<Band, Error>,
+    cancel: Cancel<'_>,
+) -> Result<Encoded, Error> {
+    if width == 0 || height == 0 {
+        return Err(Error::Invalid("the image's size does not match its pixels"));
+    }
     if !(1..=MAX_WHITE).contains(&facts.white_level) {
         return Err(Error::Invalid("WhiteLevel out of half-precision range"));
     }
@@ -352,18 +393,45 @@ pub fn encoded(
     if let Some([x, y, cw, ch]) = facts.default_crop
         && (cw == 0
             || ch == 0
-            || u64::from(x) + u64::from(cw) > image.width.into()
-            || u64::from(y) + u64::from(ch) > image.height.into())
+            || u64::from(x) + u64::from(cw) > width.into()
+            || u64::from(y) + u64::from(ch) > height.into())
     {
         return Err(Error::Invalid("the default crop leaves the image"));
     }
+    let w = width as usize;
+    let white = facts.white_level as f32;
     let mut tiff = Tiff::new();
-    let tiles = predicted(tiles(image, facts.white_level as f32, cancel)?, cancel)?;
-    let (offsets, counts) = blocks(&mut tiff, &tiles)?;
+    let mut offsets = Vec::new();
+    let mut counts = Vec::new();
+    let mut mask_tiles: Vec<Vec<u8>> = Vec::new();
+    for y in (0..height).step_by(TILE as usize) {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let rows = TILE.min(height - y);
+        let b = band(y, rows)?;
+        if b.pixels.len() != w * rows as usize {
+            return Err(Error::Invalid("the image's size does not match its pixels"));
+        }
+        let tiles = predicted(band_tiles(&b.pixels, w, white, cancel)?, cancel)?;
+        let (o, c) = blocks(&mut tiff, &tiles)?;
+        offsets.extend(o);
+        counts.extend(c);
+        if masked {
+            let coverage = b
+                .coverage
+                .as_deref()
+                .filter(|c| c.len() == b.pixels.len())
+                .ok_or(Error::Invalid(
+                    "the coverage's size does not match the image's",
+                ))?;
+            mask_tiles.extend(band_mask_tiles(coverage, w, cancel)?);
+        }
+    }
     let mut raw = Ifd::default();
     raw.set(tag::NEW_SUBFILE_TYPE, Value::longs(&[0]));
-    raw.set(tag::IMAGE_WIDTH, Value::longs(&[image.width]));
-    raw.set(tag::IMAGE_LENGTH, Value::longs(&[image.height]));
+    raw.set(tag::IMAGE_WIDTH, Value::longs(&[width]));
+    raw.set(tag::IMAGE_LENGTH, Value::longs(&[height]));
     raw.set(tag::BITS_PER_SAMPLE, Value::shorts(&[16; 3]));
     raw.set(tag::COMPRESSION, Value::shorts(&[DEFLATE]));
     raw.set(tag::PHOTOMETRIC, Value::shorts(&[LINEAR_RAW]));
@@ -378,9 +446,10 @@ pub fn encoded(
         raw.set(tag::DEFAULT_CROP_ORIGIN, Value::longs(&[x, y]));
         raw.set(tag::DEFAULT_CROP_SIZE, Value::longs(&[cw, ch]));
     }
-    let mask = match image.coverage {
-        Some(coverage) => Some(mask(&mut tiff, image, coverage, cancel)?),
-        None => None,
+    let mask = if masked {
+        Some(mask_directory(&mut tiff, width, height, &mask_tiles)?)
+    } else {
+        None
     };
     describe(&mut tiff, &mut raw, facts)?;
     Ok(Encoded {
@@ -508,27 +577,27 @@ fn half_bits(v: f32, white: f32) -> u16 {
     half::f16::from_f32(v).to_bits()
 }
 
-/// The image's tiles of half-precision samples under `white`, row by row
-/// within each tile, the tiles in raster order; the parts past the image's
-/// right and bottom edges are zeros.
-fn tiles(image: &LinearImage, white: f32, cancel: Cancel<'_>) -> Result<Vec<Vec<u16>>, Error> {
-    let (w, h) = (image.width as usize, image.height as usize);
+/// A band's tiles of half-precision samples under `white`, row by row within
+/// each tile, left to right; the parts past the image's right edge and the
+/// band's last row are zeros.
+fn band_tiles(
+    pixels: &[[f32; 3]],
+    w: usize,
+    white: f32,
+    cancel: Cancel<'_>,
+) -> Result<Vec<Vec<u16>>, Error> {
     let tile = TILE as usize;
-    let (across, down) = (w.div_ceil(tile), h.div_ceil(tile));
-    (0..across * down)
+    let rows = pixels.len() / w;
+    (0..w.div_ceil(tile))
         .into_par_iter()
         .map(|i| {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            let (x0, y0) = ((i % across) * tile, (i / across) * tile);
+            let x0 = i * tile;
             let mut out = vec![0u16; tile * tile * 3];
-            for (dy, dst) in out.chunks_exact_mut(tile * 3).enumerate() {
-                let y = y0 + dy;
-                if y >= h {
-                    break;
-                }
-                let src = &image.pixels[y * w + x0..y * w + (x0 + tile).min(w)];
+            for (y, dst) in out.chunks_exact_mut(tile * 3).enumerate().take(rows) {
+                let src = &pixels[y * w + x0..y * w + (x0 + tile).min(w)];
                 for (d, pixel) in dst.as_chunks_mut::<3>().0.iter_mut().zip(src) {
                     *d = pixel.map(|v| half_bits(v, white));
                 }
@@ -593,41 +662,40 @@ fn set_tiles(ifd: &mut Ifd, offsets: Vec<u32>, counts: Vec<u32>) {
     ifd.set(tag::TILE_BYTE_COUNTS, Value::longs(&counts));
 }
 
-/// The transparency mask's directory (8-bit, Deflate tiles), added to
-/// `tiff`; its offset.
-fn mask(
-    tiff: &mut Tiff,
-    image: &LinearImage,
-    coverage: &[u8],
-    cancel: Cancel<'_>,
-) -> Result<u32, Error> {
-    let w = image.width as usize;
+/// A band's tiles of the transparency mask (8-bit, Deflated), left to right.
+fn band_mask_tiles(coverage: &[u8], w: usize, cancel: Cancel<'_>) -> Result<Vec<Vec<u8>>, Error> {
     let tile = TILE as usize;
-    let (across, down) = (w.div_ceil(tile), (image.height as usize).div_ceil(tile));
-    let tiles: Vec<Vec<u8>> = (0..across * down)
+    let rows = coverage.len() / w;
+    (0..w.div_ceil(tile))
         .into_par_iter()
         .map(|i| {
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            let (x0, y0) = ((i % across) * tile, (i / across) * tile);
+            let x0 = i * tile;
             let mut out = vec![0u8; tile * tile];
-            for (dy, dst) in out.chunks_exact_mut(tile).enumerate() {
-                let y = y0 + dy;
-                if y >= image.height as usize {
-                    break;
-                }
+            for (y, dst) in out.chunks_exact_mut(tile).enumerate().take(rows) {
                 let src = &coverage[y * w + x0..y * w + (x0 + tile).min(w)];
                 dst[..src.len()].copy_from_slice(src);
             }
             deflate(&out)
         })
-        .collect::<Result<_, _>>()?;
-    let (offsets, counts) = blocks(tiff, &tiles)?;
+        .collect()
+}
+
+/// The transparency mask's directory, its Deflated tiles added to `tiff`;
+/// its offset.
+fn mask_directory(
+    tiff: &mut Tiff,
+    width: u32,
+    height: u32,
+    tiles: &[Vec<u8>],
+) -> Result<u32, Error> {
+    let (offsets, counts) = blocks(tiff, tiles)?;
     let mut ifd = Ifd::default();
     ifd.set(tag::NEW_SUBFILE_TYPE, Value::longs(&[4]));
-    ifd.set(tag::IMAGE_WIDTH, Value::longs(&[image.width]));
-    ifd.set(tag::IMAGE_LENGTH, Value::longs(&[image.height]));
+    ifd.set(tag::IMAGE_WIDTH, Value::longs(&[width]));
+    ifd.set(tag::IMAGE_LENGTH, Value::longs(&[height]));
     ifd.set(tag::BITS_PER_SAMPLE, Value::shorts(&[8]));
     ifd.set(tag::COMPRESSION, Value::shorts(&[DEFLATE]));
     ifd.set(tag::PHOTOMETRIC, Value::shorts(&[TRANSPARENCY_MASK]));
