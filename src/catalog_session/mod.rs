@@ -14,11 +14,9 @@ use crate::catalog::{
     Catalog, CatalogLocation, Collection, CollectionId, Folder, FolderId, Photo, PhotoId, RootId,
 };
 use anyhow::Result;
-/// A file's photo info as the catalog reads it for photos added from
-/// folders; export names read a photo's without a catalog the same way.
-pub(crate) use backfill::{
-    capture_time as file_capture_time, read_info as file_photo_info, read_sequence as file_sequence,
-};
+/// A file's sequence as the catalog reads it for photos added from folders;
+/// export names read a photo's without a catalog the same way.
+pub(crate) use backfill::read_sequence as file_sequence;
 pub(crate) use import_stacks::{BurstRead, BurstsRead};
 
 /// What photos added from folders get where their files have none: the
@@ -1195,11 +1193,11 @@ mod tests {
         std::fs::write(&cr3, dated_cr3("2024:03:02 10:00:01", "12"))?;
         std::fs::write(&crw, dated_crw(1_083_408_238))?;
         assert_eq!(
-            file_capture_time(&cr3).as_deref(),
+            crate::file_info::capture_time(&cr3).as_deref(),
             Some("2024-03-02T10:00:01.120")
         );
         assert_eq!(
-            file_capture_time(&crw).as_deref(),
+            crate::file_info::capture_time(&crw).as_deref(),
             Some("2004-05-01T10:43:58.000")
         );
         Ok(())
