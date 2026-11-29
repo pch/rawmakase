@@ -148,7 +148,8 @@ pub struct MergedFrame {
     /// measured (the EXIF's when it could not be measured).
     pub nominal_ev: f64,
     pub ev: f64,
-    /// Whether [`Self::ev`] was measured.
+    /// Whether [`Self::ev`] was measured here, or given by the caller
+    /// ([`Given::exposures`]); false when it is the EXIF's.
     pub measured: bool,
     /// How Auto Align moved it onto the reference; `None` for the
     /// reference and without Auto Align.
@@ -220,15 +221,81 @@ impl From<Refusal> for Error {
 /// more, and the frames don't show one scene.
 const MAX_MEASURED_OFF: f64 = 0.5;
 
-/// Merges the bracket `inputs` into a DNG, reporting each [`Stage`] with
-/// its progress (0 to 1) to `progress`. Stops with [`Error::Cancelled`] soon
-/// after `cancel` is set: between frames and within each pass over the pixels.
-pub fn merge(
+/// A bracket merged but not yet encoded: what [`merge()`] makes its DNG of,
+/// for merges of another kind (a panorama's places, whose frames are
+/// stitched).
+pub struct Light {
+    pub width: u32,
+    pub height: u32,
+    /// Camera RGB, black-subtracted and not white balanced, in the darkest
+    /// frame's units (1 its sensor's white level), row by row, in the
+    /// geometry of the bracket's reference frame. Every pixel holds light:
+    /// where Auto Align left a frame short, the frames that cover it.
+    pub pixels: Vec<[f32; 3]>,
+    /// Which pixels every frame covers, when any frame was warped (by Auto
+    /// Align or a given alignment).
+    pub coverage: Option<Vec<bool>>,
+    /// The darkest frame's saturation in those units, its lowest channel's:
+    /// no pixel's light is above it.
+    pub white: f64,
+    /// The frames in merge order, from the darkest.
+    pub frames: Vec<MergedFrame>,
+    /// The bracket's reference frame's place in [`Self::frames`]: the frame
+    /// the others were aligned to.
+    pub reference: usize,
+    kept: Vec<Kept>,
+    exif: Vec<Option<CameraExif>>,
+}
+
+impl Light {
+    /// The `k`th frame's metadata, in merge order.
+    pub fn metadata(&self, k: usize) -> &Metadata {
+        &self.kept[k].metadata
+    }
+}
+
+/// What a caller of [`merge_light`] already knows of a bracket, worked out
+/// by other means where Merge to HDR's own can't be relied on: a panorama's
+/// feature matches over a night scene Auto Align refuses, and an exposure
+/// measured once for every place a bracket was taken at.
+#[derive(Clone, Copy, Debug)]
+pub struct Given<'a> {
+    /// One homography per input from the bracket's reference frame's pixels
+    /// to the input's (as [`Alignment::matrix`]): the frames are warped by
+    /// these instead of being aligned.
+    pub alignments: &'a [Matrix],
+    /// One exposure per input, in stops over any one of them (only their
+    /// differences count), taken as [`MergedFrame::ev`] instead of being
+    /// measured frame against frame. A step more than half a stop from the
+    /// EXIF's is refused, as a measured one is.
+    pub exposures: Option<&'a [f64]>,
+}
+
+/// The bracket `inputs` merged, not encoded ([`Light`]), reporting each
+/// [`Stage`] with its progress (0 to 1) to `progress`. Without `sequence`, the
+/// photos are not held to having been taken one after another: the caller
+/// knows them for a bracket by other means. With `given`, the frames are
+/// aligned and exposed as it says ([`Given`]). Stops with
+/// [`Error::Cancelled`] soon after `cancel` is set.
+pub fn merge_light(
     inputs: &[FrameInput],
     options: &MergeOptions,
+    sequence: bool,
+    given: Option<&Given<'_>>,
     progress: &(dyn Fn(Stage, f32) + Sync),
     cancel: Cancel<'_>,
-) -> Result<Merged, Error> {
+) -> Result<Light, Error> {
+    if given.is_some_and(|g| g.alignments.len() != inputs.len()) {
+        return Err(Error::Invalid("one alignment per photo"));
+    }
+    if given
+        .and_then(|g| g.exposures)
+        .is_some_and(|e| e.len() != inputs.len() || e.iter().any(|v| !v.is_finite()))
+    {
+        return Err(Error::Invalid("one exposure per photo"));
+    }
+    let exposures = given.and_then(|g| g.exposures);
+    let given = given.map(|g| g.alignments);
     let cancelled = || {
         if cancel.is_cancelled() {
             Err(Error::Cancelled)
@@ -259,7 +326,13 @@ pub fn merge(
         .iter()
         .zip(&metadata)
         .zip(&exif)
-        .map(|((input, m), exif)| shot(&input.path, m, exif.as_ref()))
+        .map(|((input, m), exif)| {
+            let mut shot = shot(&input.path, m, exif.as_ref());
+            if !sequence {
+                shot.captured = None;
+            }
+            shot
+        })
         .collect();
     let bracket = bracket::check(&shots)?;
     progress(Stage::Check, 1.);
@@ -294,10 +367,10 @@ pub fn merge(
     let mut reference_frame: Option<Arc<(Frame, noise::Noise)>> = None;
     let mut ghost_reference: Option<Arc<(Frame, noise::Noise)>> = None;
     let mut template: Option<align::Template> = None;
-    if options.align || threshold.is_some() {
+    if (options.align && given.is_none()) || threshold.is_some() {
         let k = bracket.reference;
         let first = Arc::new(decoded(k)?);
-        if options.align {
+        if options.align && given.is_none() {
             progress(Stage::Align(k), 0.);
             template = Some(align::Template::new(align::Pyramid::of_frame(
                 &first.0, first.1,
@@ -343,13 +416,37 @@ pub fn merge(
                 progress(Stage::Align(k), 1.);
                 (this, covered, Some(alignment))
             }
-            _ => (this, None, None),
+            _ => match given {
+                Some(given) if k != bracket.reference && given[input] != align::IDENTITY => {
+                    cancelled()?;
+                    progress(Stage::Align(k), 0.);
+                    let (warped, covered) = align::warp(&this.0, &given[input], cancel)?;
+                    progress(Stage::Align(k), 1.);
+                    (Arc::new((warped, noise)), Some(covered), None)
+                }
+                _ => (this, None, None),
+            },
         };
         let frame = &this.0;
         let nominal_ev = bracket.ev[k];
-        let (ev, measured) = match previous.as_deref() {
-            None => (0., true),
-            Some((dark, dark_noise)) => {
+        let (ev, measured) = match (previous.as_deref(), exposures) {
+            (None, _) => (0., true),
+            (Some(_), Some(e)) => {
+                // Held to the EXIF as a measured one is: a step far from
+                // it isn't the same scene's, or was measured wrong.
+                let given = e[input] - e[bracket.order[k - 1]];
+                let off = given - (nominal_ev - bracket.ev[k - 1]);
+                if off.abs() > MAX_MEASURED_OFF {
+                    return Err(Refusal::AnotherScene(
+                        name(&inputs[bracket.order[k - 1]].path),
+                        name(path),
+                        off.abs(),
+                    )
+                    .into());
+                }
+                (e[input] - e[bracket.order[0]], true)
+            }
+            (Some((dark, dark_noise)), None) => {
                 cancelled()?;
                 progress(Stage::Measure(k), 0.);
                 let last = frames.last().map_or(0., |f: &MergedFrame| f.ev);
@@ -459,14 +556,49 @@ pub fn merge(
     ghost::fill(&mut light, kept[0].width as usize, &left_out);
     drop(left_out);
 
-    // The darkest frame's saturation, in its units, is the DNG's white.
     let white = f64::from(kept[0].saturation.iter().fold(1f32, |a, b| a.min(*b)));
+    let reference = bracket.reference;
+    Ok(Light {
+        width: kept[0].width,
+        height: kept[0].height,
+        pixels: light,
+        coverage,
+        white,
+        frames,
+        reference,
+        kept,
+        exif,
+    })
+}
+
+/// Merges the bracket `inputs` into a DNG, reporting each [`Stage`] with
+/// its progress (0 to 1) to `progress`. Stops with [`Error::Cancelled`] soon
+/// after `cancel` is set: between frames and within each pass over the pixels.
+pub fn merge(
+    inputs: &[FrameInput],
+    options: &MergeOptions,
+    progress: &(dyn Fn(Stage, f32) + Sync),
+    cancel: Cancel<'_>,
+) -> Result<Merged, Error> {
+    // The darkest frame's saturation, in its units, is the DNG's white.
+    let Light {
+        pixels: light,
+        coverage,
+        white,
+        frames,
+        reference,
+        kept,
+        exif,
+        ..
+    } = merge_light(inputs, options, true, None, progress, cancel)?;
+    let n = frames.len();
+    let bracket_reference = reference;
     let baseline = |k: usize| {
         f64::from(rawmakase_model::camera_profiles::reference::baseline_exposure(&kept[k].metadata))
             + frames[k].ev
             + white.log2()
     };
-    let mut reference = bracket.reference;
+    let mut reference = bracket_reference;
     while baseline(reference) > MAX_BASELINE && reference > 0 {
         reference -= 1;
     }
@@ -477,7 +609,7 @@ pub fn merge(
     if baseline_exposure.abs() > MAX_BASELINE {
         return Err(Error::Invalid("BaselineExposure out of range"));
     }
-    let reference_moved = reference != bracket.reference;
+    let reference_moved = reference != bracket_reference;
 
     progress(Stage::Encode, 0.);
     let scale = (f64::from(WHITE) / white) as f32;

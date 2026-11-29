@@ -959,3 +959,151 @@ fn a_half_size_frame_is_the_full_ones_blocks() {
     // The brightest frame clips somewhere, so the marks were compared.
     assert!(half.clipped.contains(&true));
 }
+
+/// A bracket merged with its frames' alignment given, as a panorama gives the
+/// one its feature matches found, comes out as Auto Align merges it.
+#[test]
+fn a_given_alignment_merges_as_auto_align_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let motion = [[6.5, -4.25, 0.5], [0.; 3], [-5.2, 3.1, -0.3]];
+    let paths = handheld(dir.path(), motion);
+    let (cx, cy) = (f64::from(W - 1) / 2., f64::from(H - 1) / 2.);
+    // A reference pixel q to the frame's: the frame turned by `degrees` and
+    // moved by `dx`, `dy` sees the reference's q at Rᵀ (q − c) + c + d.
+    let given: Vec<rawmakase_hdr_merge::Matrix> = motion
+        .iter()
+        .map(|&[dx, dy, degrees]| {
+            let (s, c) = degrees.to_radians().sin_cos();
+            [
+                [c, -s, -c * cx + s * cy + cx + dx],
+                [s, c, -s * cx - c * cy + cy + dy],
+                [0., 0., 1.],
+            ]
+        })
+        .collect();
+    let options = options();
+    let auto = rawmakase_hdr_merge::merge_light(
+        &inputs(&paths),
+        &options,
+        true,
+        None,
+        &|_, _| {},
+        Cancel::NEVER,
+    )
+    .unwrap();
+    let given = rawmakase_hdr_merge::merge_light(
+        &inputs(&paths),
+        &options,
+        true,
+        Some(&rawmakase_hdr_merge::Given {
+            alignments: &given,
+            exposures: None,
+        }),
+        &|_, _| {},
+        Cancel::NEVER,
+    )
+    .unwrap();
+    assert_eq!(given.reference, auto.reference);
+    // Away from the edges the moved frames leave uncovered.
+    let mut differences = Vec::new();
+    for y in 16..H as usize - 16 {
+        for x in 16..W as usize - 16 {
+            let (a, g) = (
+                auto.pixels[y * W as usize + x][1],
+                given.pixels[y * W as usize + x][1],
+            );
+            if a > 0.01 {
+                differences.push(((g - a) / a).abs());
+            }
+        }
+    }
+    differences.sort_by(f32::total_cmp);
+    let median = differences[differences.len() / 2];
+    let p95 = differences[differences.len() * 95 / 100];
+    assert!(
+        median < 0.01 && p95 < 0.05,
+        "median {median}, 95th percentile {p95}"
+    );
+}
+
+/// A bracket merged with its exposures given takes them in place of what it
+/// would measure, and still merges: a panorama gives every place the step it
+/// measured over all of them.
+#[test]
+fn given_exposures_are_taken_as_they_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = handheld(dir.path(), [[0.; 3]; 3]);
+    let options = options();
+    let auto = rawmakase_hdr_merge::merge_light(
+        &inputs(&paths),
+        &options,
+        true,
+        None,
+        &|_, _| {},
+        Cancel::NEVER,
+    )
+    .unwrap();
+    // Each frame's measured exposure, a tenth of a stop off, by input.
+    let mut exposures = vec![0.; paths.len()];
+    for f in &auto.frames {
+        exposures[f.input] = f.ev + 0.1 * f.input as f64 + 5.;
+    }
+    let identity: [rawmakase_hdr_merge::Matrix; 3] =
+        [[[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]; 3];
+    let given = rawmakase_hdr_merge::merge_light(
+        &inputs(&paths),
+        &options,
+        true,
+        Some(&rawmakase_hdr_merge::Given {
+            alignments: &identity,
+            exposures: Some(&exposures),
+        }),
+        &|_, _| {},
+        Cancel::NEVER,
+    )
+    .unwrap();
+    let darkest = given.frames[0].input;
+    for f in &given.frames {
+        assert!(f.measured);
+        assert!(
+            (f.ev - (exposures[f.input] - exposures[darkest])).abs() < 1e-12,
+            "{f:?}"
+        );
+    }
+    let wrong = rawmakase_hdr_merge::merge_light(
+        &inputs(&paths),
+        &options,
+        true,
+        Some(&rawmakase_hdr_merge::Given {
+            alignments: &identity,
+            exposures: Some(&exposures[..2]),
+        }),
+        &|_, _| {},
+        Cancel::NEVER,
+    );
+    assert!(matches!(wrong, Err(rawmakase_hdr_merge::Error::Invalid(_))));
+    // A step given far from the EXIF's is refused, as a measured one is.
+    let mut far = exposures.clone();
+    far[given.frames[1].input] += 0.8;
+    let refused = rawmakase_hdr_merge::merge_light(
+        &inputs(&paths),
+        &options,
+        true,
+        Some(&rawmakase_hdr_merge::Given {
+            alignments: &identity,
+            exposures: Some(&far),
+        }),
+        &|_, _| {},
+        Cancel::NEVER,
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(rawmakase_hdr_merge::Error::Refused(Refusal::AnotherScene(
+                ..
+            )))
+        ),
+        "{:?}",
+        refused.err()
+    );
+}
