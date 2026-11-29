@@ -2311,7 +2311,7 @@ impl Editor {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 if waits_for.is_none() && ui.button("Close without saving").clicked() {
-                    self.document.edit.discard_changes();
+                    self.document.edit.forget_unsaved_changes();
                     if let Some(library) = &mut self.library {
                         library.discard_drafts();
                     }

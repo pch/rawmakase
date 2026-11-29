@@ -1,5 +1,7 @@
-//! The edit of the photo open in Develop, apart from the window that shows it:
-//! its History and whether it still needs saving.
+//! Editing a photo apart from any window: the edit session, which keeps the
+//! settings, the History of how they came to be and whether they still need
+//! saving consistent through its operations. RAWmakase's Develop and the
+//! library's `EditSession` are its front ends.
 #![forbid(unsafe_code)]
 pub mod before_after;
 pub mod history;
@@ -7,9 +9,8 @@ pub mod save_state;
 
 use history::{History, Step};
 use model::recipe::Recipe;
-use rawmakase_interop::export_settings::ExportOptions;
 use rawmakase_model::model;
-use save_state::SaveState;
+use save_state::{SaveState, SaveTicket};
 
 /// Whether a drag, a wheel scroll or a dial turn is still changing the settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,14 +42,13 @@ pub enum FrameOutcome {
 }
 
 /// The edit a photo opens with, as [`EditSession::open`] takes it: its
-/// settings and export options, and what the catalog holds of them.
+/// settings, and what is stored of them.
 pub struct Opening {
     pub recipe: Recipe,
-    pub export: ExportOptions,
     pub stored: Stored,
 }
 
-/// What the catalog holds of a photo's edit.
+/// What is stored of a photo's edit, where its front end keeps edits.
 pub enum Stored {
     /// Nothing: the settings are where the photo starts, which needs no saving.
     Nothing,
@@ -68,14 +68,14 @@ pub enum StoredHistory {
 }
 
 /// The edit as a save found it, to be written in one transaction: from
-/// [`EditSession::begin_save`].
+/// [`EditSession::begin_save`], and finished with its [`Saving::ticket`].
 pub struct Saving {
     pub recipe: Recipe,
-    pub export: ExportOptions,
     pub history: model::saved_history::SavedHistory,
+    pub ticket: SaveTicket,
 }
 
-/// The edit of the photo open in Develop: its settings, the History of how they
+/// A photo's edit while it is edited: its settings, the History of how they
 /// came to be, and whether they still need saving.
 pub struct EditSession {
     /// Tells this edit, as one photo opened it, apart from every other in the
@@ -83,8 +83,6 @@ pub struct EditSession {
     id: u64,
     recipe: Recipe,
     history: History,
-    /// The export options saved with the edit, in the same transaction.
-    export: ExportOptions,
     save: SaveState,
     /// An editor frame is open (see [`EditSession::begin`]): the settings may be
     /// changed in place, and the frame records the change when it finishes.
@@ -98,7 +96,6 @@ impl Default for EditSession {
             id: next_session(),
             recipe: Recipe::default(),
             history: History::default(),
-            export: ExportOptions::default(),
             save: SaveState::default(),
             frame_open: false,
             mask_lists: 0,
@@ -146,15 +143,16 @@ impl EditSession {
     }
     /// Settles `recipe` as where the edit starts, when it arrives after the
     /// photo opened (its Lightroom settings, once its profiles are known): no
-    /// change of the user's, so nothing to save.
+    /// change of the user's, so nothing to save. A protected edit stays so.
     pub fn settle_start(&mut self, recipe: Recipe) {
         self.set_whole(|s| s.recipe = recipe);
-        self.save.saved();
+        self.save.settled();
     }
-    /// Discards the changes not yet saved: the edit is closed or opened again
-    /// without them.
-    pub fn discard_changes(&mut self) {
-        self.save.saved();
+    /// Forgets that the edit has changes not yet saved, as it is closed or
+    /// opened again without them: the settings and History stay as they are.
+    /// A protected edit stays so.
+    pub fn forget_unsaved_changes(&mut self) {
+        self.save.settled();
     }
     /// Tries a failed save again at once, as after its file was found again.
     pub fn retry_save_now(&mut self) {
@@ -173,11 +171,6 @@ impl EditSession {
         if stored {
             self.save.mark_changed();
         }
-    }
-    /// The settings, to store what was analysed from the photo (Upright's
-    /// corrections, Guided's solution) rather than an edit: no History step.
-    pub fn analysed_mut(&mut self) -> &mut Recipe {
-        &mut self.recipe
     }
     /// Starts over with `recipe`, recording nothing: a photo opened, a snapshot or
     /// History state shown, settings read back. History and save state are the
@@ -226,38 +219,35 @@ impl EditSession {
             self.save.mark_changed();
         }
     }
-    /// Starts saving the edit, returning what to write: the settings, the export
-    /// options and the History, a gesture still held saved as the step it will
-    /// become. `None` when nothing needs saving; a gesture still held then ends
-    /// as its step. Every save begun is finished with [`Self::finish_save`]; one
-    /// that can't be written finishes as failed.
+    /// Starts saving the edit, returning what to write: the settings and the
+    /// History, a gesture still held saved as the step it will become, and the
+    /// ticket that finishes it. `None` when nothing needs saving. A save begun
+    /// over one in flight replaces it: only the newer one's result counts.
     pub fn begin_save(&mut self) -> Option<Saving> {
-        if self.history.in_gesture() {
-            self.save.mark_changed();
-        }
         if !self.save.needs_save() {
-            self.history.finish_gesture(&self.recipe);
             return None;
         }
-        self.save.saving();
         Some(Saving {
             recipe: self.recipe.clone(),
-            export: self.export.clone(),
             history: self.history.saved(&self.recipe),
+            ticket: self.save.saving(),
         })
     }
-    /// Records how the save begun last ended. Saved with nothing changed since it
-    /// began, the edit needs no saving, and a gesture still held (the photo left
-    /// mid-drag) ends as the step it was saved as; a failed save leaves the
-    /// gesture going, to be saved again. Returns false when the result no longer
-    /// applies: the edit was opened again or its changes discarded meanwhile.
-    pub fn finish_save(&mut self, result: Result<(), String>) -> bool {
-        if !self.save.finished(result) {
+    /// Records how save `ticket` ended: written with nothing changed since it
+    /// began, the edit needs no saving; failed, it still does, and the error is
+    /// kept. Returns false when the result no longer applies: the edit was
+    /// opened again, its changes forgotten or another save begun meanwhile.
+    pub fn finish_save(&mut self, ticket: SaveTicket, result: Result<(), String>) -> bool {
+        self.save.finished(ticket, result)
+    }
+    /// Fails a save that can't start, as when the photo's file couldn't be
+    /// identified when it opened, with `error`, without taking a snapshot.
+    /// Returns false when there was nothing to save.
+    pub fn fail_save(&mut self, error: String) -> bool {
+        if !self.save.needs_save() {
             return false;
         }
-        if !self.save.needs_save() {
-            self.history.finish_gesture(&self.recipe);
-        }
+        self.save.failed(error);
         true
     }
     /// Whether autosave may write the edit now: it changed, has settled (or a
@@ -288,15 +278,10 @@ impl EditSession {
     /// and the reason returned: the edit or its History can't be read, or a
     /// mask's raster or an AI Remove spot's patch is missing or the wrong size.
     pub fn open(&mut self, opening: Opening) -> Option<String> {
-        let Opening {
-            recipe,
-            export,
-            stored,
-        } = opening;
+        let Opening { recipe, stored } = opening;
         self.id = next_session();
         self.frame_open = false;
         self.set_whole(|s| s.recipe = recipe);
-        self.export = export;
         self.history = History::default();
         self.save = SaveState::Clean;
         let protect = match stored {
@@ -311,7 +296,7 @@ impl EditSession {
                     }
                     StoredHistory::Unreadable(why) => Some(format!("{why}; edit protected")),
                 };
-                // Read from the catalog now, not decoded: that waits for the
+                // Read from where they are stored now, not decoded: that waits for the
                 // first render, off this thread. A missing or damaged one leaves
                 // the edit and its History as they are, but protected.
                 self.rasters_missing().or(unreadable)
@@ -378,8 +363,11 @@ impl EditSession {
         }
         moved
     }
-    /// Redoes the step undone last, to be saved. Returns whether there was one.
+    /// Redoes the step undone last, to be saved; a gesture still held ends as
+    /// its step first, which leaves nothing to redo. Returns whether there was
+    /// one.
     pub fn redo(&mut self) -> bool {
+        self.finish_gesture();
         let moved = self.set_whole(|s| s.history.redo(&mut s.recipe));
         if moved {
             self.save.mark_changed();
@@ -497,7 +485,6 @@ mod tests {
         };
         let protected = session.open(Opening {
             recipe: edited(),
-            export: ExportOptions::default(),
             stored: Stored::Edit(StoredHistory::Saved(Box::new(saved))),
         });
         assert_eq!(protected, None);
@@ -566,13 +553,7 @@ mod tests {
         ];
         for (recipe, stored, reason) in cases {
             let mut session = EditSession::default();
-            let protected = session
-                .open(Opening {
-                    recipe,
-                    export: ExportOptions::default(),
-                    stored,
-                })
-                .expect("protected");
+            let protected = session.open(Opening { recipe, stored }).expect("protected");
             if !reason.is_empty() {
                 assert_eq!(protected, reason);
             }
@@ -591,7 +572,6 @@ mod tests {
         assert_eq!(
             session.open(Opening {
                 recipe: Recipe::default(),
-                export: ExportOptions::default(),
                 stored: Stored::Nothing,
             }),
             None
@@ -638,6 +618,16 @@ mod tests {
         assert_eq!(session.recipe().exposure, 2.);
         assert!(session.save_state().needs_save());
         assert!(!session.redo());
+        // Redo during a drag ends the drag as its step, which leaves nothing to
+        // redo, rather than writing over it.
+        assert!(session.undo());
+        let frame = session.begin();
+        session.recipe_mut().exposure = 0.3;
+        session.finish(frame, Gesture::Held);
+        assert!(!session.redo());
+        assert_eq!(session.recipe().exposure, 0.3);
+        assert!(session.undo());
+        assert_eq!(session.recipe().exposure, 1.);
     }
 
     #[test]
@@ -706,14 +696,6 @@ mod tests {
     fn a_change_that_changes_nothing_records_and_saves_nothing() {
         let mut session = EditSession::default();
         session.change(Some(Step::new("Straighten", "Auto")), |r| r.exposure = 0.);
-        assert_eq!(session.history().steps().1, 0);
-        assert!(!session.save_state().needs_save());
-    }
-
-    #[test]
-    fn what_was_analysed_is_stored_with_no_step() {
-        let mut session = EditSession::default();
-        session.analysed_mut().upright.corrections = vec![[0.; 9]];
         assert_eq!(session.history().steps().1, 0);
         assert!(!session.save_state().needs_save());
     }
@@ -798,7 +780,7 @@ mod tests {
         assert_eq!(*session.recipe(), edited());
         assert!(!session.save_state().needs_save());
         session.change(None, |r| r.exposure = 2.);
-        session.discard_changes();
+        session.forget_unsaved_changes();
         assert!(!session.save_state().needs_save());
     }
 
@@ -814,26 +796,25 @@ mod tests {
         assert!(session.save_state().needs_save());
     }
 
-    /// A drag held as the photo is left is saved as the step it will become,
-    /// and is that step once the save succeeds, with nothing new to save.
+    /// A drag held while the edit is saved is saved as the step it will
+    /// become, and goes on: it is one step once released.
     #[test]
-    fn a_held_gesture_is_saved_as_its_step_and_ends_once_saved() {
+    fn a_held_gesture_is_saved_as_its_step_and_goes_on() {
         let mut session = EditSession::default();
         let frame = session.begin();
-        session.recipe_mut().exposure = 1.;
+        session.recipe_mut().exposure = 0.5;
         session.finish(frame, Gesture::Held);
         let saving = session.begin_save().expect("a held gesture needs saving");
         assert_eq!(saving.history.applied, 1);
-        assert_eq!(saving.recipe.exposure, 1.);
-        // A failed save leaves the gesture going, still to be saved.
-        assert!(session.finish_save(Err("Disk full".into())));
+        assert_eq!(saving.recipe.exposure, 0.5);
+        assert!(session.finish_save(saving.ticket, Ok(())));
         assert!(session.history().in_gesture());
-        assert!(session.save_state().needs_save());
-        session.begin_save().unwrap();
-        assert!(session.finish_save(Ok(())));
-        assert!(!session.history().in_gesture());
+        let frame = session.begin();
+        session.recipe_mut().exposure = 1.;
+        session.finish(frame, Gesture::Released);
         assert_eq!(session.history().steps().1, 1);
-        assert!(!session.save_state().needs_save());
+        assert!(session.undo());
+        assert_eq!(session.recipe().exposure, 0.);
     }
 
     #[test]
@@ -842,45 +823,61 @@ mod tests {
         session.change(None, |r| r.exposure = 1.);
         let saving = session.begin_save().unwrap();
         session.change(None, |r| r.exposure = 2.);
-        assert!(session.finish_save(Ok(())));
+        assert!(session.finish_save(saving.ticket, Ok(())));
         assert_eq!(saving.recipe.exposure, 1.);
         assert!(session.save_state().needs_save());
         let again = session.begin_save().unwrap();
         assert_eq!(again.recipe.exposure, 2.);
-        assert!(session.finish_save(Ok(())));
+        assert!(session.finish_save(again.ticket, Ok(())));
         assert!(!session.save_state().needs_save());
     }
 
+    /// A save's result counts only while it is the save in flight: not after
+    /// the edit opened again, nor once another save began.
     #[test]
-    fn a_save_finished_after_the_edit_opened_again_records_nothing() {
+    fn a_save_finished_after_it_stopped_counting_records_nothing() {
         let mut session = EditSession::default();
         session.change(None, |r| r.exposure = 1.);
-        session.begin_save().unwrap();
+        let old = session.begin_save().unwrap();
         session.open(Opening {
             recipe: Recipe::default(),
-            export: ExportOptions::default(),
             stored: Stored::Nothing,
         });
-        assert!(!session.finish_save(Err("Disk full".into())));
-        assert!(!session.save_state().needs_save());
-        assert_eq!(session.save_state().message(), None);
+        session.change(None, |r| r.exposure = 2.);
+        let new = session.begin_save().unwrap();
+        assert!(!session.finish_save(old.ticket, Ok(())));
+        assert!(session.save_state().needs_save());
+        // Overlapping saves: the first's success says nothing of the second.
+        session.change(None, |r| r.exposure = 3.);
+        let newer = session.begin_save().unwrap();
+        assert!(!session.finish_save(new.ticket, Ok(())));
+        assert!(session.finish_save(newer.ticket, Err("Disk full".into())));
+        assert_eq!(session.save_state().message(), Some("Disk full"));
     }
 
     #[test]
-    fn nothing_to_save_ends_a_held_gesture_and_begins_no_save() {
+    fn a_save_that_cannot_start_fails_without_a_snapshot() {
         let mut session = EditSession::default();
+        assert!(!session.fail_save("unidentified".into()));
         assert!(session.begin_save().is_none());
+        session.change(None, |r| r.exposure = 1.);
+        assert!(session.fail_save("unidentified".into()));
+        assert_eq!(session.save_state().message(), Some("unidentified"));
+        assert!(session.save_state().needs_save());
+    }
+
+    #[test]
+    fn forgetting_or_settling_leaves_a_protected_edit_protected() {
+        let mut session = EditSession::default();
         session.open(Opening {
             recipe: Recipe::default(),
-            export: ExportOptions::default(),
             stored: Stored::Unreadable("damaged".into()),
         });
-        let frame = session.begin();
-        session.recipe_mut().exposure = 1.;
-        session.finish(frame, Gesture::Held);
-        assert!(session.begin_save().is_none());
-        assert!(!session.history().in_gesture());
+        session.forget_unsaved_changes();
+        session.settle_start(edited());
         assert!(session.save_state().is_protected());
+        session.change(None, |r| r.exposure = 2.);
+        assert!(session.begin_save().is_none());
     }
 
     #[test]

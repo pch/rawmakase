@@ -38,8 +38,9 @@ fn autosave_writes_the_catalog_in_the_background() -> anyhow::Result<()> {
     editor.document.edit.save_state_mut().mark_changed();
     // On a slow machine the save can outlast the settle delay; keep the loop
     // below from starting the next save before this one is checked.
-    if let save_state::SaveState::Saving { changed: Some(at) } =
-        editor.document.edit.save_state_mut()
+    if let save_state::SaveState::Saving {
+        changed: Some(at), ..
+    } = editor.document.edit.save_state_mut()
     {
         *at += std::time::Duration::from_secs(3600);
     }

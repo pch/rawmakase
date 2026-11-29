@@ -55,7 +55,8 @@ impl Editor {
                 self.messages.note(note.clone());
             }
             if *self.document.edit.recipe() != resolved.recipe {
-                self.document.edit.replace(resolved.recipe.clone());
+                // The photo's starting point moved: no change of the user's.
+                self.document.edit.settle_start(resolved.recipe.clone());
                 changed = true;
             }
         }

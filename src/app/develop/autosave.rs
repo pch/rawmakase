@@ -4,7 +4,8 @@
 //! synchronous, after waiting for the one in flight.
 use crate::{
     catalog::{Catalog, CatalogLocation, PhotoId},
-    edit_session::Saving,
+    edit_session::{Saving, save_state::SaveTicket},
+    export_settings::ExportOptions,
     storage::Identity,
 };
 use eframe::egui;
@@ -19,6 +20,8 @@ use std::{
 pub(in crate::app) struct Job {
     pub to: Target,
     pub edit: Saving,
+    /// The photo's own export options, written in the same transaction.
+    pub export: ExportOptions,
 }
 /// Where an edit is written: the catalog photo it belongs to.
 pub(in crate::app) struct Target {
@@ -85,6 +88,9 @@ pub(in crate::app) struct Autosave {
     /// The catalog and photo of the last job submitted, until
     /// [`Self::take_written`] takes them.
     written: Option<(CatalogLocation, PhotoId)>,
+    /// The ticket of the save submitted last, until [`Self::take_ticket`]
+    /// takes it with its completion.
+    ticket: Option<SaveTicket>,
     write: Write,
 }
 impl Default for Autosave {
@@ -92,6 +98,7 @@ impl Default for Autosave {
         Self {
             saver: Saver::Stopped,
             written: None,
+            ticket: None,
             write: save,
         }
     }
@@ -125,11 +132,13 @@ impl Autosave {
             }
         };
         let written = (job.to.catalog.clone(), job.to.photo);
+        let ticket = job.edit.ticket;
         if let Err(mpsc::SendError(job)) = worker.jobs.send(job) {
             // The thread is gone: the saver stays stopped.
             return Err(Box::new(job));
         }
         self.written = Some(written);
+        self.ticket = Some(ticket);
         self.saver = Saver::Saving(worker);
         Ok(())
     }
@@ -140,6 +149,11 @@ impl Autosave {
     /// that failed or whose worker was lost may have written it too.
     pub(in crate::app) fn take_written(&mut self) -> Option<(CatalogLocation, PhotoId)> {
         self.written.take()
+    }
+    /// The ticket of the save that finished last, once, for the edit session
+    /// to tell whether its result still counts.
+    pub(in crate::app) fn take_ticket(&mut self) -> Option<SaveTicket> {
+        self.ticket.take()
     }
     /// Drops the saver's channels at exit: it ends once the save in flight, if any,
     /// is written, and is then waited for.
@@ -235,7 +249,7 @@ fn save(catalog: &mut Option<Catalog>, job: &Job) -> anyhow::Result<CatalogLocat
         original,
         &to.source,
         &edit.recipe,
-        &edit.export,
+        &job.export,
         crate::catalog::HistoryUpdate::of(&edit.history),
     )?;
     Ok(location.clone())
@@ -262,7 +276,6 @@ mod tests {
     use std::time::Duration;
 
     fn job(photo: PhotoId) -> Job {
-        use crate::model::recipe::Recipe;
         Job {
             to: Target {
                 catalog: CatalogLocation::File("test.rawmakase".into()),
@@ -275,15 +288,12 @@ mod tests {
                 },
                 recorded: None,
             },
-            edit: Saving {
-                recipe: Recipe::default(),
-                export: Default::default(),
-                history: crate::catalog::SavedHistory {
-                    origin: Recipe::default(),
-                    steps: Vec::new(),
-                    applied: 0,
-                },
+            edit: {
+                let mut session = crate::edit_session::EditSession::default();
+                session.change(None, |r| r.exposure = 1.);
+                session.begin_save().expect("an edit to save")
             },
+            export: Default::default(),
         }
     }
 
@@ -335,6 +345,7 @@ mod tests {
                 thread: None,
             }),
             written: None,
+            ticket: None,
             write: panics_on_photo_one,
         };
         assert!(matches!(autosave.poll(), Some(Completion::WorkerLost)));
@@ -357,6 +368,7 @@ mod tests {
                 thread: None,
             }),
             written: None,
+            ticket: None,
             write: save,
         };
         assert!(matches!(autosave.wait(), Some(Completion::WorkerLost)));

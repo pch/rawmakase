@@ -213,14 +213,11 @@ impl Editor {
             self.background_saved(completion);
         }
         // A slider or histogram drag still held when the photo is left (Left or
-        // Right with the button down) is saved as a step of its own; History
-        // records it once the save succeeds.
+        // Right with the button down) is a step of its own, saved with the rest;
+        // Auto Sync takes it too.
+        self.finish_gesture();
         let job = match self.start_save() {
-            // After the gesture's step, which Auto Sync takes too.
-            None => {
-                self.sync_undo();
-                return self.settle_auto_sync();
-            }
+            None => return self.settle_auto_sync(),
             Some(Err(())) => return false,
             Some(Ok(job)) => job,
         };
@@ -238,13 +235,13 @@ impl Editor {
                 },
                 &to.source,
                 &edit.recipe,
-                &edit.export,
+                &job.export,
                 crate::catalog::HistoryUpdate::of(&edit.history),
             )
             .map(|()| l.session.catalog().location().clone())
             .map_err(|e| e.to_string());
         let result = saved.as_ref().map(|_| ()).map_err(Clone::clone);
-        self.document.edit.finish_save(result);
+        self.document.edit.finish_save(edit.ticket, result);
         match saved {
             Ok(p) => self.saved_to(&p),
             Err(e) => {
@@ -253,8 +250,6 @@ impl Editor {
                 return false;
             }
         }
-        // The held gesture's step, now saved.
-        self.sync_undo();
         self.settle_auto_sync()
     }
     /// Autosave: collects a finished background save and, once the edit
@@ -283,29 +278,33 @@ impl Editor {
     /// Starts saving the edit to the catalog photo it belongs to, as
     /// [`EditSession::begin_save`](crate::edit_session::EditSession::begin_save)
     /// does. `None` when there is nothing to save, or nowhere: a photo that
-    /// belongs to no catalog has nothing to save, which is no failure, and a
-    /// gesture still held ends as its step. A file that could not be identified
-    /// when it opened fails the save at once: the edit can't be checked against
-    /// it.
+    /// belongs to no catalog has nothing to save, which is no failure. A file
+    /// that could not be identified when it opened fails the save at once: the
+    /// edit can't be checked against it.
     fn start_save(&mut self) -> Option<Result<crate::app::develop::autosave::Job, ()>> {
-        let Some(to) = self.save_target() else {
-            self.finish_gesture();
-            return None;
+        let to = match self.save_target()? {
+            Ok(to) => to,
+            Err(error) => {
+                if !self.document.edit.fail_save(error.into()) {
+                    return None;
+                }
+                self.messages
+                    .fail_on(Topic::Save, format!("Edits not saved: {error}"));
+                return Some(Err(()));
+            }
         };
         let edit = self.document.edit.begin_save()?;
-        Some(match to {
-            Ok(to) => Ok(crate::app::develop::autosave::Job { to, edit }),
-            Err(error) => {
-                self.save_failed(error.into());
-                Err(())
-            }
-        })
+        Some(Ok(crate::app::develop::autosave::Job {
+            to,
+            edit,
+            export: self.document.export.clone(),
+        }))
     }
-    /// Finishes the save begun as failed, for `error`, and says so.
-    fn save_failed(&mut self, error: String) {
+    /// Finishes save `ticket` as failed, for `error`, and says so.
+    fn save_failed(&mut self, ticket: crate::edit_session::save_state::SaveTicket, error: String) {
         self.messages
             .fail_on(Topic::Save, format!("Edits not saved: {error}"));
-        self.document.edit.finish_save(Err(error));
+        self.document.edit.finish_save(ticket, Err(error));
     }
     /// The catalog photo the edit belongs to, to save it to; `None` when it
     /// belongs to none. A file that could not be identified when it opened
@@ -342,9 +341,10 @@ impl Editor {
             return Flushed::Failed;
         }
         self.commit_snapshot_rename();
+        // A drag still held as the app closes is a step of its own.
+        self.finish_gesture();
         // An edit closed without saving leaves the save in flight to finish alone.
-        if self.document.edit.save_state().needs_save() || self.document.edit.history().in_gesture()
-        {
+        if self.document.edit.save_state().needs_save() {
             if let Some(completion) = self.autosave.wait_until(until) {
                 self.background_saved(completion);
             }
@@ -356,6 +356,7 @@ impl Editor {
             None => {}
             Some(Err(())) => return Flushed::Failed,
             Some(Ok(job)) => {
+                let ticket = job.edit.ticket;
                 // A saver lost since the last save is started again by a second
                 // submit; saving here instead could stall as long as the catalog does.
                 let submitted = self
@@ -363,7 +364,7 @@ impl Editor {
                     .submit(job, &self.context)
                     .or_else(|job| self.autosave.submit(*job, &self.context));
                 if submitted.is_err() {
-                    self.save_failed("the autosave thread could not start".into());
+                    self.save_failed(ticket, "the autosave thread could not start".into());
                     return Flushed::Failed;
                 }
                 if let Some(completion) = self.autosave.wait_until(until) {
@@ -377,8 +378,6 @@ impl Editor {
                 }
             }
         }
-        // The held gesture's step, now saved.
-        self.sync_undo();
         // Steps Auto Sync still has to write: closing waits for them (see
         // `work::WORK`).
         if self.auto_sync_busy() {
@@ -397,7 +396,10 @@ impl Editor {
         }
         let saved = completion.into_result();
         let result = saved.as_ref().map(|_| ()).map_err(Clone::clone);
-        if !self.document.edit.finish_save(result) {
+        let Some(ticket) = self.autosave.take_ticket() else {
+            return;
+        };
+        if !self.document.edit.finish_save(ticket, result) {
             return;
         }
         match saved {

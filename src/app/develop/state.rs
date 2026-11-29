@@ -2,6 +2,7 @@
 use crate::catalog::PhotoId;
 use crate::{
     camera_data::{CameraImage, Metadata},
+    export_settings::ExportOptions,
     model::recipe::Recipe,
 };
 use eframe::egui::{self, Vec2};
@@ -26,6 +27,9 @@ pub(in crate::app) struct Document {
     /// A conversion to black & white waiting for the photo to decode, for its
     /// Auto mix.
     pub(in crate::app) pending_treatment: Option<PendingTreatment>,
+    /// The photo's own export options, as read with its edit: nothing changes
+    /// them while it is open, and a save writes them back with the edit.
+    pub(in crate::app) export: ExportOptions,
     pub(in crate::app) catalog_photo: Option<PhotoId>,
     /// Why opening the photo failed: no image is coming.
     pub(in crate::app) failed: Option<String>,

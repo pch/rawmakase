@@ -72,11 +72,18 @@ impl Editor {
             return;
         }
         if u.mode == UprightMode::Guided && u.corrections.len() == UprightMode::Guided.code() {
-            if let Some(im) = self.document.full().cloned()
-                && let Some(issue) =
-                    crate::develop::guided::store(self.document.edit.analysed_mut(), &im.metadata)
-            {
-                self.messages.warn(issue.message());
+            // Solved for the photo as shown, which saves it with no step.
+            if let Some(im) = self.document.full().cloned() {
+                let mut issue = None;
+                self.document.edit.store_analysis(|r, shown| {
+                    if shown {
+                        issue = crate::develop::guided::store(r, &im.metadata);
+                    }
+                    shown
+                });
+                if let Some(issue) = issue {
+                    self.messages.warn(issue.message());
+                }
             }
             return;
         }

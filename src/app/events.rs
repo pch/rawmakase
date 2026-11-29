@@ -664,6 +664,7 @@ impl Editor {
         self.document.metadata = Some(m);
         self.messages.settle(Topic::Save);
         self.messages.note(status);
+        self.document.export = ex;
         use crate::edit_session::{Opening, Stored};
         let opening = if let (Some(l), Some(photo)) = (&self.library, self.document.catalog_photo) {
             self.document.lightroom_history = l
@@ -689,9 +690,9 @@ impl Editor {
             match start {
                 Ok(crate::edits::Start::Saved(saved)) => {
                     self.document.origin = crate::app::develop::state::EditOrigin::Saved;
+                    self.document.export = saved.export;
                     Opening {
                         recipe: saved.recipe,
-                        export: saved.export,
                         stored: Stored::Edit(stored_history(l.session.catalog(), photo)),
                     }
                 }
@@ -706,9 +707,9 @@ impl Editor {
                     if self.document.pending_lightroom.is_some() {
                         self.document.origin = crate::app::develop::state::EditOrigin::Lightroom;
                     }
+                    self.document.export = ExportOptions::default();
                     Opening {
                         recipe: r,
-                        export: ExportOptions::default(),
                         stored: Stored::Nothing,
                     }
                 }
@@ -717,7 +718,6 @@ impl Editor {
                     self.document.origin = crate::app::develop::state::EditOrigin::Saved;
                     Opening {
                         recipe: r,
-                        export: ex,
                         stored: Stored::Unreadable(e.to_string()),
                     }
                 }
@@ -725,7 +725,6 @@ impl Editor {
         } else {
             Opening {
                 recipe: r,
-                export: ex,
                 stored: Stored::Nothing,
             }
         };
