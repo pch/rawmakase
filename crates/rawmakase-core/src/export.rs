@@ -162,6 +162,21 @@ impl ExportRequest {
     }
 }
 
+/// What an export wrote, from [`Photo::export`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Exported {
+    /// The image's width in pixels, as written: oriented, cropped and sized.
+    pub width: u32,
+    /// Its height in pixels.
+    pub height: u32,
+    /// An HDR export's highest level, 1 being graphics white: how far above
+    /// SDR white its brightest pixel is. `None` for an SDR export.
+    pub hdr_peak: Option<f32>,
+    /// What the export has to say about the file, if anything.
+    pub notice: Option<Notice>,
+}
+
 /// What an export does with a file already at its target.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Existing {
@@ -204,8 +219,10 @@ impl Photo {
     /// Develops the photo with `recipe` at full quality and writes it as
     /// `request` asks, encoded beside its target first and then put in
     /// place, so a failed export leaves the destination as it was. Returns
-    /// what the export has to say about the file, if anything, and reports
-    /// progress from 0 to 1.
+    /// what was written, with anything the export has to say about the file,
+    /// and reports progress from 0 to 1. With a `gpu-*` feature it renders on
+    /// the context's GPU, unless that is off, as the desktop's export does,
+    /// and on the CPU what the GPU doesn't cover.
     ///
     /// The photo's full decode is the one an [`Image`](crate::Image) the app
     /// holds of it, else the context's cache's copy, else decoded here and
@@ -233,7 +250,7 @@ impl Photo {
         request: &ExportRequest,
         cancel: Cancel<'_>,
         progress: impl Fn(f32),
-    ) -> Result<Option<Notice>> {
+    ) -> Result<Exported> {
         let target = request.target.as_path();
         let invalid =
             |message: String| Error::of(rawmakase_model::error::Invalid::new(message).into());
@@ -270,14 +287,27 @@ impl Photo {
             ai,
             file: self.identity().cloned(),
         };
-        let noted =
-            job::run(job, &settings, target, replace, cancel, progress).map_err(Error::of)?;
-        // The library draws no watermark, so a JPEG over its size limit is
-        // the one thing its export can note.
-        Ok(noted.over_limit.map(|n| Notice::OverSizeLimit {
-            limit: n.limit,
-            written: n.written,
-        }))
+        let noted = job::run_with_backend(
+            job,
+            &settings,
+            target,
+            replace,
+            ctx.export_backend(),
+            cancel,
+            progress,
+        )
+        .map_err(Error::of)?;
+        Ok(Exported {
+            width: noted.size.0,
+            height: noted.size.1,
+            hdr_peak: noted.hdr_peak,
+            // The library draws no watermark, so a JPEG over its size limit
+            // is the one thing its export can note.
+            notice: noted.over_limit.map(|n| Notice::OverSizeLimit {
+                limit: n.limit,
+                written: n.written,
+            }),
+        })
     }
 }
 

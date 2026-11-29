@@ -142,28 +142,25 @@ impl Photo {
         Ok(())
     }
 
-    /// Chooses `profile`, one of [`Photo::profiles`], as the desktop's
-    /// Profile menu does: a newly chosen profile starts at 100%, as in
+    /// Chooses `profile`, one of [`Photo::profiles`] or one read for this
+    /// photo ([`Photo::load_profile`]), as the desktop's Profile menu does: a newly chosen profile starts at 100%, as in
     /// Lightroom, the camera baseline and white balance controls become the
     /// new profile's, and the treatment follows it: a monochrome profile
     /// turns Black & White on, and a colour one after it turns it off.
     /// Choosing the profile the recipe has changes nothing.
     ///
-    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for a profile that
-    /// isn't this photo's.
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for a profile of
+    /// another camera.
     pub fn set_profile(&self, recipe: &mut Recipe, profile: &crate::Profile) -> Result<()> {
-        if !self
+        let listed = self
             .camera_profiles()
             .iter()
-            .any(|p| std::sync::Arc::ptr_eq(p, &profile.0))
-        {
-            return Err(Error::of(
-                rawmakase_model::error::Invalid::new(format!(
-                    "{} is not one of this photo's profiles",
-                    profile.name()
-                ))
-                .into(),
-            ));
+            .any(|p| std::sync::Arc::ptr_eq(p, &profile.0));
+        if !listed {
+            profile
+                .0
+                .ensure_camera(self.facts())
+                .map_err(|e| Error::of(rawmakase_model::error::Invalid::from_error(e).into()))?;
         }
         let before = recipe.0.clone();
         let r = &mut recipe.0;
@@ -179,6 +176,21 @@ impl Photo {
         }
         turn_on_edited_panel(&before, r);
         Ok(())
+    }
+
+    /// Reads the camera profile at `path` for this photo: a DCP made for its
+    /// camera, or an XMP look over a profile installed for it. Chosen with
+    /// [`Photo::set_profile`].
+    ///
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for a profile of
+    /// another camera, [`ErrorKind::Missing`](crate::ErrorKind::Missing) when
+    /// there is no file.
+    pub fn load_profile(&self, path: impl AsRef<std::path::Path>) -> Result<crate::Profile> {
+        self.context()
+            .profiles()
+            .load(path.as_ref(), self.facts())
+            .map(crate::Profile)
+            .map_err(Error::of)
     }
 
     /// `parameter`'s value in `recipe`, in the recipe's units, for the setting

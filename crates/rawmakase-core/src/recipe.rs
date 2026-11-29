@@ -69,6 +69,37 @@ impl Recipe {
         self.0.validate().map_err(invalid)
     }
 
+    /// The whole recipe as RAWmakase saves one: its spots, masks and camera
+    /// profile with it, in the versioned form legacy sidecars and native
+    /// presets are written in, which [`Recipe::from_json`] and later
+    /// releases read. A mask made from a selection names its pixels, which
+    /// are kept apart from the recipe.
+    pub fn to_json(&self) -> String {
+        let schema = rawmakase_model::model::saved_format::schema_for(&self.0);
+        let saved = Saved {
+            schema,
+            pipeline: schema,
+            recipe: &self.0,
+        };
+        serde_json::to_string(&saved).expect("a recipe serializes")
+    }
+
+    /// A recipe saved by [`Recipe::to_json`], by this release or an earlier
+    /// one, brought up to date as a saved edit is.
+    ///
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for text that isn't
+    /// a saved recipe, or one of a later release than this.
+    pub fn from_json(text: &str) -> Result<Recipe> {
+        let read = || -> anyhow::Result<Settings> {
+            let mut value: serde_json::Value = serde_json::from_str(text)?;
+            rawmakase_model::model::saved_format::migrate_recipe(&mut value)?;
+            Ok(serde_json::from_value(value["recipe"].take())?)
+        };
+        let recipe = Recipe(read().map_err(invalid)?);
+        recipe.validate()?;
+        Ok(recipe)
+    }
+
     /// Whether the edit renders AI Denoise, which an export runs with the
     /// `ai-denoise` feature and a renderer doesn't run:
     /// [`Parameter::AiDenoiseAmount`](crate::Parameter::AiDenoiseAmount) at 0
@@ -76,6 +107,15 @@ impl Recipe {
     pub fn uses_ai_denoise(&self) -> bool {
         self.0.as_rendered().ai_denoise.renders()
     }
+}
+
+/// A recipe in its saved envelope.
+#[derive(serde::Serialize)]
+struct Saved<'a> {
+    schema: u32,
+    pipeline: u32,
+    #[serde(serialize_with = "rawmakase_model::model::saved_format::serialize_envelope_recipe")]
+    recipe: &'a Settings,
 }
 
 /// A recipe's point curve while it is changed, from [`Recipe::curve_mut`]:

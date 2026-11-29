@@ -22,7 +22,7 @@
 //! let defaults = ctx.raw_defaults(&RawDefaults::default());
 //!
 //! let photo = ctx.open("photo.dng", Cancel::NEVER)?;
-//! let mut recipe = photo.starting_recipe(&defaults)?;
+//! let mut recipe = photo.starting_recipe(&defaults)?.recipe;
 //! photo.set(&mut recipe, Parameter::Temperature, 5200.)?; // white balance follows
 //! recipe.curve_mut().insert([0.25, 0.2]); // the point curve, by its own methods
 //!
@@ -30,7 +30,8 @@
 //! let frame = ctx.render(&image, &recipe, View::Fit(2048), Cancel::NEVER)?;
 //! let rgba = frame.rgba8();
 //!
-//! if let Some(notice) = photo.export(&recipe, &ExportRequest::new("photo.jpg"), Cancel::NEVER, |_| {})? {
+//! let exported = photo.export(&recipe, &ExportRequest::new("photo.jpg"), Cancel::NEVER, |_| {})?;
+//! if let Some(notice) = exported.notice {
 //!     eprintln!("photo.jpg: {notice}");
 //! }
 //! # let _ = rgba;
@@ -123,12 +124,12 @@ pub use defaults::{CameraDefault, DefaultChoice, Defaults, RawDefaults};
 pub use edit::{Applied, Control, Parameter, Preset, Scale};
 pub use error::{Error, ErrorKind, Missing, Result};
 #[cfg(feature = "export")]
-pub use export::{Existing, ExportRequest, ExportSettings, Notice};
+pub use export::{Existing, ExportRequest, ExportSettings, Exported, Notice};
 #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
 pub use gpu::{Gpu, GpuBackend, GpuOptions};
 pub use image::{DecodeStats, Image};
 pub use info::{Metadata, Profile};
-pub use photo::{Decode, Photo};
+pub use photo::{Decode, Photo, Started};
 /// The values an [`ExportSettings`]'s fields take.
 #[cfg(feature = "export")]
 pub use rawmakase_interop::export_settings::Include;

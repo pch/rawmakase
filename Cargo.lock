@@ -4072,6 +4072,8 @@ dependencies = [
  "rawmakase-interop",
  "rawmakase-model",
  "rayon",
+ "serde",
+ "serde_json",
  "tempfile",
  "wgpu",
 ]

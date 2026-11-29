@@ -41,6 +41,16 @@ pub enum Pixels {
     /// The SDR rendition (sRGB) with a gain map to the HDR master.
     GainMap(GainMapPixels),
 }
+impl Pixels {
+    /// The image's size in pixels: a gain map's is its base's.
+    pub fn size(&self) -> (u32, u32) {
+        match self {
+            Self::Sdr(image) => (image.width(), image.height()),
+            Self::Hdr(hdr) => (hdr.width, hdr.height),
+            Self::GainMap(pair) => (pair.base.width(), pair.base.height()),
+        }
+    }
+}
 /// A gain-map export's renditions: its sRGB base and the map over it.
 #[derive(Clone)]
 pub struct GainMapPixels {

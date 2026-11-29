@@ -147,19 +147,23 @@ impl Photo {
     }
 
     /// The settings this photo starts from when it has no edit: `defaults`,
-    /// with the profiles that fit, as the desktop opens a new photo. A
-    /// rendered file (a JPEG, say) starts from its own look whatever they
-    /// say.
+    /// with the profiles that fit, as the desktop opens a new photo, and why
+    /// the defaults chosen for it could not be used, when they could not (a
+    /// preset that is gone, a profile this camera lacks). A rendered file (a
+    /// JPEG, say) starts from its own look whatever they say.
     ///
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) when they don't make a
     /// valid recipe.
-    pub fn starting_recipe(&self, defaults: &crate::Defaults) -> Result<Recipe> {
+    pub fn starting_recipe(&self, defaults: &crate::Defaults) -> Result<Started> {
         let resolved = edits::Start::Defaults(defaults.0.clone())
             .resolve(&self.metadata, &self.profiles)
             .map_err(Error::of)?;
         let recipe = Recipe(resolved.recipe);
         recipe.validate()?;
-        Ok(recipe)
+        Ok(Started {
+            recipe,
+            note: resolved.warnings.into_iter().next(),
+        })
     }
 
     /// Decodes the photo's pixels. A long operation: seconds for a large RAW
@@ -280,6 +284,17 @@ impl Photo {
             Err(e) => Err(Error::of(e)),
         }
     }
+}
+
+/// Where a photo starts, from [`Photo::starting_recipe`].
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Started {
+    /// The settings.
+    pub recipe: Recipe,
+    /// Why the raw defaults chosen for this photo could not be used, and
+    /// what it started from instead, as the desktop says it.
+    pub note: Option<String>,
 }
 
 impl std::fmt::Debug for Photo {

@@ -43,7 +43,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let photo = ctx.open(&photo, Cancel::NEVER)?;
     // Adobe Default: an app with preferences gives its own raw defaults.
     let defaults = ctx.raw_defaults(&RawDefaults::default());
-    let mut recipe = photo.starting_recipe(&defaults)?;
+    let mut recipe = photo.starting_recipe(&defaults)?.recipe;
     if let Some(exposure) = exposure {
         photo.set(&mut recipe, Parameter::Exposure, exposure)?;
     }
@@ -78,7 +78,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let started = Instant::now();
-    let note = photo.export(&recipe, &ExportRequest::new(&out), Cancel::NEVER, |_| {})?;
+    let note = photo
+        .export(&recipe, &ExportRequest::new(&out), Cancel::NEVER, |_| {})?
+        .notice;
     println!(
         "exported in {:?}{}",
         started.elapsed(),

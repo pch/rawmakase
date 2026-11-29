@@ -80,7 +80,7 @@ use rawmakase_core::{Cancel, Decode, ExportRequest, Parameter, RawDefaults, View
 
 let defaults = ctx.raw_defaults(&RawDefaults::default()); // Adobe Default
 let photo = ctx.open(path, cancel)?;            // metadata and the profiles that fit
-let mut recipe = photo.starting_recipe(&defaults)?;
+let mut recipe = photo.starting_recipe(&defaults)?.recipe; // and a note when the defaults couldn't be used
 photo.set(&mut recipe, Parameter::Temperature, 5200.)?; // white balance follows
 recipe.curve_mut().insert([0.25, 0.2]);         // the point curve, by its methods
 
@@ -88,7 +88,7 @@ let image = photo.decode(Decode::Full, cancel)?; // reads the file again
 let frame = ctx.render(&image, &recipe, View::Fit(2048), cancel)?;
 let rgba = frame.rgba8();
 
-let notice = photo.export(&recipe, &ExportRequest::new("out.jpg"), cancel, |_| {})?;
+let exported = photo.export(&recipe, &ExportRequest::new("out.jpg"), cancel, |_| {})?;
 ```
 
 - **A photo** keeps its metadata and the camera profiles that fit, not a
@@ -98,7 +98,9 @@ let notice = photo.export(&recipe, &ExportRequest::new("out.jpg"), cancel, |_| {
 - **A recipe** is the library's `Recipe`, changed by the library's rules.
   Change a slider with
   `Photo::set`, which brings along what depends on it, and draw it from
-  `Photo::control`: its range, step, scale, value and text. Each
+  `Photo::control`: its range, step, scale, value and text. A profile is
+  one of `Photo::profiles`, or a file read for the photo
+  (`Photo::load_profile`), chosen with `Photo::set_profile`. Each
   `Parameter` has a name (`exposure`, `temperature`) for a binding.
   Presets apply with `Photo::apply_preset`, measuring their Auto settings
   on a decode, and `Photo::auto_tone` and `auto_white_balance` are the
@@ -124,9 +126,15 @@ let notice = photo.export(&recipe, &ExportRequest::new("out.jpg"), cancel, |_| {
   target, in the format the file's extension names, encoded as its
   `ExportSettings` choose (quality, color space, HDR, size, metadata). It
   never replaces a file unless the request says `Existing::Replace`, and
-  never the photo's own. What it has to say of the file comes back as a
-  `Notice` (a JPEG over its size limit), which prints in the desktop's
-  words.
+  never the photo's own. It returns what it wrote (`Exported`: the size,
+  an HDR export's peak) and what it has to say of the file as a `Notice` (a
+  JPEG over its size limit), which prints in the desktop's words. With a
+  `gpu-*` feature it renders on the context's GPU unless that is off.
+- **A recipe's saved form** (`Recipe::to_json`, `Recipe::from_json`) is the
+  whole edit, spots, masks and profile with it, in the versioned form
+  RAWmakase saves edits in, which later releases read. A preset
+  (`Photo::save_recipe`) is what is shared between photos, and leaves the
+  photo's own parts out.
 
 A context is cheap to clone, and a clone is the same context. It is `Send` and
 `Sync`.
@@ -369,6 +377,15 @@ the surface is promised (the plan's stage 6).
   whatever they were given.
 - **An edit session**: the `edit` feature, on by default, with
   `EditSession`, its `Gesture` and the `Save` a save begins with.
+- **What `render` needed** (step 20, the command line written over the
+  library): `Photo::starting_recipe` returns `Started`, the recipe and the
+  note the desktop shows when a photo's raw defaults could not be used;
+  `Photo::export` returns `Exported` (the size written, an HDR export's
+  peak and the `Notice`) and renders on the context's GPU with a `gpu-*`
+  feature; `Photo::load_profile` reads a profile file for the photo, and
+  `Photo::set_profile` takes one, as it refuses only another camera's;
+  `Recipe::to_json` and `Recipe::from_json`, the whole edit as RAWmakase
+  saves one.
 - **AI Denoise**: the `ai-denoise` feature, with `ContextBuilder::local_data_dir`
   and `onnx_runtime`, `Context::ai_denoise`, `AiDenoise` (`is_installed`,
   `stop`) and `ExportRequest::ai_denoise`; `Missing::Model`. An export of an

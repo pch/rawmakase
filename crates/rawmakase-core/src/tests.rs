@@ -68,7 +68,7 @@ fn a_photo_opens_with_its_metadata_and_a_valid_starting_recipe() {
     assert!(m.width > 0 && m.height > 0 && !m.make.is_empty() && !m.rendered);
     // Adobe's profiles fit every camera the chart's could be.
     assert!(photo.profiles().iter().all(|p| !p.name().is_empty()));
-    let recipe = photo.starting_recipe(&adobe()).unwrap();
+    let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
     recipe.validate().unwrap();
     assert_eq!(recipe.0.exposure, 0.);
 }
@@ -150,7 +150,7 @@ fn an_image_s_size_at_a_view_is_its_frame_s() {
     let ctx = context();
     let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
     let image = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
-    let mut recipe = photo.starting_recipe(&adobe()).unwrap();
+    let mut recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
     recipe.0.straighten = 7.3;
     let mut renderer = ctx.renderer();
     for view in [View::Full, View::Fit(101), View::Fit(333), View::Fit(640)] {
@@ -177,7 +177,7 @@ fn an_image_s_size_at_a_view_is_its_frame_s() {
 fn a_photo_starts_from_the_raw_defaults_it_is_given() {
     let ctx = context();
     let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
-    let adobe = photo.starting_recipe(&adobe()).unwrap();
+    let adobe = photo.starting_recipe(&adobe()).unwrap().recipe;
     let (presets, _) = ctx.presets();
     let starts = presets
         .iter()
@@ -189,7 +189,7 @@ fn a_photo_starts_from_the_raw_defaults_it_is_given() {
             };
             let defaults = ctx.raw_defaults(&choices);
             assert_eq!(defaults.choices(), choices);
-            photo.starting_recipe(&defaults).unwrap()
+            photo.starting_recipe(&defaults).unwrap().recipe
         });
     let mut starts = starts.peekable();
     assert!(starts.peek().is_some(), "built-in presets");
@@ -204,7 +204,7 @@ fn a_photo_starts_from_the_raw_defaults_it_is_given() {
 #[test]
 fn setting_a_parameter_follows_the_models_rules() {
     let photo = context().open(chart(), Cancel::NEVER).unwrap();
-    let mut recipe = photo.starting_recipe(&adobe()).unwrap();
+    let mut recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
     let before = recipe.0.wb;
     photo
         .set(&mut recipe, Parameter::Temperature, 3200.)
@@ -228,8 +228,42 @@ fn setting_a_parameter_follows_the_models_rules() {
     );
 }
 
+/// A recipe saved whole reads back as it was, its spots, masks and profile
+/// with it; text that isn't one is invalid.
+#[test]
+fn a_recipe_reads_back_from_its_saved_form() {
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let mut recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
+    photo.set(&mut recipe, Parameter::Exposure, 0.7).unwrap();
+    recipe.0.straighten = 2.5;
+    use rawmakase_model::model::retouch::{RetouchMode, RetouchOp, RetouchShape};
+    recipe.0.add_retouch(RetouchOp {
+        mode: RetouchMode::Clone,
+        shape: RetouchShape::Spot {
+            center: [0.3, 0.3],
+            radius: 0.05,
+        },
+        feather: 0.5,
+        opacity: 1.,
+        offset: [0.2, 0.],
+        patch: None,
+    });
+    assert!(recipe.profile().is_some());
+    let text = recipe.to_json();
+    assert_eq!(Recipe::from_json(&text).unwrap(), recipe);
+    for refused in [
+        "",
+        "{}",
+        r#"{"schema": 999, "pipeline": 999, "recipe": {}}"#,
+    ] {
+        let e = Recipe::from_json(refused).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Invalid, "{refused:?}: {e:#}");
+    }
+}
+
 /// A profile is chosen from the photo's own, as the Profile menu chooses it:
-/// at 100%, with the white balance following. Another photo's is refused.
+/// at 100%, with the white balance following. Another camera's is refused.
 #[test]
 fn a_profile_is_chosen_from_the_photos_own() {
     // A black & white look over any of the chart's profiles, in a data
@@ -245,7 +279,7 @@ fn a_profile_is_chosen_from_the_photos_own() {
     .unwrap();
     let ctx = Context::builder().data_dirs([data.path()]).build().unwrap();
     let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
-    let mut recipe = photo.starting_recipe(&adobe()).unwrap();
+    let mut recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
     let start = recipe.profile().map(str::to_owned);
     assert!(start.is_some(), "a RAW starts with a profile");
     let other = photo
@@ -262,13 +296,22 @@ fn a_profile_is_chosen_from_the_photos_own() {
     recipe.0.profile_amount = 0.5;
     photo.set_profile(&mut recipe, other).unwrap();
     assert_eq!(recipe.0.profile_amount, 0.5);
-    let theirs = context().open(chart(), Cancel::NEVER).unwrap();
+    let canon = chart().with_file_name("canon-eos-r5-mark-ii-d65.dng");
+    let theirs = context().open(canon, Cancel::NEVER).unwrap();
     let kept = recipe.clone();
     let e = photo
         .set_profile(&mut recipe, &theirs.profiles()[0])
         .unwrap_err();
-    assert_eq!(e.kind(), ErrorKind::Invalid, "{e:#}");
+    assert_eq!(e.kind(), ErrorKind::Invalid, "another camera's: {e:#}");
     assert_eq!(recipe, kept);
+    // A profile read from a file for this photo is chosen as a listed one is.
+    let read = photo.load_profile(looks.join("mono.xmp")).unwrap();
+    assert_eq!(read.name(), "Test Monochrome");
+    let mut chosen = kept.clone();
+    photo.set_profile(&mut chosen, &read).unwrap();
+    assert_eq!(chosen.profile(), Some("Test Monochrome"));
+    let e = photo.load_profile(looks.join("gone.dcp")).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Missing(Missing::File), "{e:#}");
     // The treatment follows a monochrome profile, and a colour one after it.
     let mono = photo
         .profiles()
@@ -296,7 +339,7 @@ fn a_rendered_file_has_its_embedded_profile() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = context();
     let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
-    let recipe = photo.starting_recipe(&adobe()).unwrap();
+    let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
     let jpeg = dir.path().join("photo.jpg");
     photo
         .export(
@@ -307,7 +350,7 @@ fn a_rendered_file_has_its_embedded_profile() {
         )
         .unwrap();
     let rendered = ctx.open(&jpeg, Cancel::NEVER).unwrap();
-    let start = rendered.starting_recipe(&adobe()).unwrap();
+    let start = rendered.starting_recipe(&adobe()).unwrap().recipe;
     assert_eq!(start.profile(), Some("Embedded"));
     assert!(rendered.profiles().iter().any(|p| p.name() == "Embedded"));
 }
@@ -318,7 +361,7 @@ fn a_rendered_file_has_its_embedded_profile() {
 fn an_edit_turns_its_switched_off_panel_back_on() {
     use rawmakase_model::model::panels::{Panel, PanelState};
     let photo = context().open(chart(), Cancel::NEVER).unwrap();
-    let mut recipe = photo.starting_recipe(&adobe()).unwrap();
+    let mut recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
     recipe.0.panels.set(Panel::Detail, PanelState::Off);
     recipe.0.panels.set(Panel::ToneCurve, PanelState::Off);
     photo.set(&mut recipe, Parameter::Exposure, 0.5).unwrap();
@@ -337,7 +380,7 @@ fn an_edit_turns_its_switched_off_panel_back_on() {
 #[test]
 fn a_control_describes_its_slider_from_the_model() {
     let photo = context().open(chart(), Cancel::NEVER).unwrap();
-    let mut recipe = photo.starting_recipe(&adobe()).unwrap();
+    let mut recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
     photo.set(&mut recipe, Parameter::Exposure, 0.5).unwrap();
     photo.set(&mut recipe, Parameter::Contrast, -0.35).unwrap();
     let exposure = photo.control(&recipe, Parameter::Exposure);
@@ -382,7 +425,7 @@ fn a_full_decode_is_kept_in_the_contexts_cache() {
     let render = |ctx: &Context| {
         let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
         let image = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
-        let recipe = photo.starting_recipe(&adobe()).unwrap();
+        let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
         ctx.render(&image, &recipe, View::Full, Cancel::NEVER)
             .unwrap()
             .rgb16()
@@ -445,7 +488,7 @@ fn a_renderer_renders_the_whole_photo_at_a_size_and_a_region_at_full_size() {
     let ctx = context();
     let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
     let image = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
-    let recipe = photo.starting_recipe(&adobe()).unwrap();
+    let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
     let (width, height) = image.output_size(&recipe).unwrap();
     let mut renderer = ctx.renderer();
     let fit = renderer
@@ -503,7 +546,7 @@ fn a_draft_is_due_while_a_view_is_edited_unless_its_frames_are_quick() {
     let ctx = context();
     let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
     let image = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
-    let recipe = photo.starting_recipe(&adobe()).unwrap();
+    let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
     let mut renderer = ctx.renderer();
     let region = View::Region([0, 0, 600, 400]);
     assert_eq!(
@@ -539,7 +582,7 @@ fn a_cancelled_render_and_an_invalid_recipe_have_their_kinds() {
     let ctx = context();
     let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
     let image = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
-    let mut recipe = photo.starting_recipe(&adobe()).unwrap();
+    let mut recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
     let mut renderer = ctx.renderer();
     let stop = AtomicBool::new(true);
     let e = renderer
@@ -561,7 +604,7 @@ fn an_edit_and_a_curve_point_change_the_pixels() {
     let ctx = context();
     let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
     let image = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
-    let mut recipe = photo.starting_recipe(&adobe()).unwrap();
+    let mut recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
     let mut renderer = ctx.renderer();
     let mut render = |recipe: &Recipe| {
         renderer
@@ -589,7 +632,7 @@ fn an_edit_and_a_curve_point_change_the_pixels() {
 fn auto_tone_measures_the_photo() {
     let photo = context().open(chart(), Cancel::NEVER).unwrap();
     let image = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
-    let recipe = photo.starting_recipe(&adobe()).unwrap();
+    let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
     let auto = photo.auto_tone(&recipe, &image, Cancel::NEVER).unwrap();
     auto.validate().unwrap();
     assert_eq!(
@@ -610,7 +653,7 @@ fn auto_tone_measures_the_photo() {
 fn auto_refuses_another_photos_decode() {
     let ctx = context();
     let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
-    let recipe = photo.starting_recipe(&adobe()).unwrap();
+    let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
     let other = chart().with_file_name("canon-eos-r100-d65.dng");
     let theirs = ctx.open(&other, Cancel::NEVER).unwrap();
     let image = theirs.decode(Decode::Half, Cancel::NEVER).unwrap();
@@ -651,7 +694,7 @@ mod export {
         let ctx = context();
         let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
         let image = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
-        let mut recipe = photo.starting_recipe(&adobe()).unwrap();
+        let mut recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
         photo.set(&mut recipe, Parameter::Exposure, 0.5).unwrap();
         recipe.curve_mut().insert([0.3, 0.22]);
         let (width, height) = image.output_size(&recipe).unwrap();
@@ -738,7 +781,7 @@ mod export {
         let dir = tempfile::tempdir().unwrap();
         let ctx = context();
         let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
-        let recipe = photo.starting_recipe(&adobe()).unwrap();
+        let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
         let out = dir.path().join("small.jpg");
         let settings = ExportSettings {
             size_limit: Some(1),
@@ -754,7 +797,7 @@ mod export {
             .unwrap();
         let written = std::fs::metadata(&out).unwrap().len();
         assert!(written > 1000);
-        let notice = notice.expect("a notice");
+        let notice = notice.notice.expect("a notice");
         assert_eq!(
             notice,
             Notice::OverSizeLimit {
@@ -777,7 +820,14 @@ mod export {
         let fits = photo
             .export(&recipe, &request(&out, &roomy, true), Cancel::NEVER, |_| {})
             .unwrap();
-        assert_eq!(fits, None);
+        assert_eq!(fits.notice, None);
+        // What was written: the photo's rendered size, in SDR.
+        let image = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
+        assert_eq!(
+            (fits.width, fits.height),
+            image.output_size(&recipe).unwrap()
+        );
+        assert_eq!(fits.hdr_peak, None);
     }
 
     /// An export reads the cache and leaves it as it was, as the desktop's
@@ -790,7 +840,7 @@ mod export {
             .build()
             .unwrap();
         let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
-        let recipe = photo.starting_recipe(&adobe()).unwrap();
+        let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
         let out = dir.path().join("out.jpg");
         photo
             .export(
@@ -812,7 +862,7 @@ mod export {
         let dir = tempfile::tempdir().unwrap();
         let ctx = context();
         let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
-        let mut recipe = photo.starting_recipe(&adobe()).unwrap();
+        let mut recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
         assert!(!recipe.hdr());
         let settings = ExportSettings {
             hdr: Some(HdrOutput::default()),
@@ -831,8 +881,12 @@ mod export {
         assert_eq!(e.kind(), ErrorKind::Invalid, "{e:#}");
         recipe.set_hdr(true);
         assert!(recipe.hdr());
-        export(&recipe).unwrap();
+        let exported = export(&recipe).unwrap();
         assert!(out.exists());
+        assert!(
+            exported.hdr_peak.is_some_and(|peak| peak > 0.),
+            "{exported:?}"
+        );
         recipe.set_hdr(false);
         assert!(!recipe.hdr());
     }
@@ -842,7 +896,7 @@ mod export {
         let dir = tempfile::tempdir().unwrap();
         let ctx = context();
         let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
-        let recipe = photo.starting_recipe(&adobe()).unwrap();
+        let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
         let settings = ExportSettings::default();
         let export = |recipe: &Recipe, out: &Path, cancel| {
             photo.export(recipe, &request(out, &settings, false), cancel, |_| {})
@@ -864,7 +918,7 @@ mod export {
             )
             .unwrap();
         let rendered = ctx.open(&jpeg, Cancel::NEVER).unwrap();
-        let start = rendered.starting_recipe(&adobe()).unwrap();
+        let start = rendered.starting_recipe(&adobe()).unwrap().recipe;
         let e = rendered
             .export(
                 &start,
@@ -918,7 +972,7 @@ fn a_recipe_with_another_cameras_profile_is_invalid() {
     let fuji = ctx
         .open(chart("fujifilm-x100f-d65.dng"), Cancel::NEVER)
         .unwrap();
-    let recipe = canon.starting_recipe(&adobe()).unwrap();
+    let recipe = canon.starting_recipe(&adobe()).unwrap().recipe;
     let image = fuji.decode(Decode::Full, Cancel::NEVER).unwrap();
     let e = ctx
         .render(&image, &recipe, View::Fit(200), Cancel::NEVER)
@@ -935,7 +989,7 @@ fn a_recipe_with_a_selection_mask_is_refused_as_invalid() {
     };
     let ctx = context();
     let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
-    let mut recipe = photo.starting_recipe(&adobe()).unwrap();
+    let mut recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
     recipe.0.masks = vec![MaskGroup {
         components: vec![MaskComponent::new(MaskShape::Bitmap(BitmapMask {
             id: format!("sha256:{}", "ab".repeat(32)),
@@ -960,7 +1014,7 @@ mod ai_denoise {
     use std::time::Duration;
 
     fn denoised(photo: &Photo) -> Recipe {
-        let mut recipe = photo.starting_recipe(&adobe()).unwrap();
+        let mut recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
         photo
             .set(&mut recipe, Parameter::AiDenoiseAmount, 1.)
             .unwrap();
@@ -993,7 +1047,7 @@ mod ai_denoise {
         assert_eq!(e.kind(), ErrorKind::Missing(Missing::Model), "{e:#}");
         assert!(!out.exists());
         // An edit with it off exports with the service given, which runs nothing.
-        let plain = photo.starting_recipe(&adobe()).unwrap();
+        let plain = photo.starting_recipe(&adobe()).unwrap().recipe;
         photo
             .export(&plain, &request, Cancel::NEVER, |_| {})
             .unwrap();

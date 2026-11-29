@@ -43,6 +43,9 @@ struct Inner {
     onnx_runtime: Option<PathBuf>,
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
     gpu: crate::gpu::GpuState,
+    /// What exports render with, made when the first one starts.
+    #[cfg(feature = "export")]
+    export: std::sync::OnceLock<rawmakase_engine::develop::ExportBackend>,
 }
 
 /// Builds a [`Context`]; made by [`Context::builder`].
@@ -140,6 +143,8 @@ impl ContextBuilder {
                 onnx_runtime: self.onnx_runtime,
                 #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
                 gpu: crate::gpu::GpuState::new(self.gpu.unwrap_or_default()),
+                #[cfg(feature = "export")]
+                export: std::sync::OnceLock::new(),
             }),
         })
     }
@@ -205,6 +210,22 @@ impl Context {
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
     pub(crate) fn gpu_device(&self) -> Option<crate::gpu::Device> {
         self.inner.gpu.device()
+    }
+    /// What the context's exports render with: on the CPU without a GPU;
+    /// with one, on the backend the context's device opened on, through a
+    /// headless device of the export's own, falling back to the CPU for what
+    /// it doesn't cover, as the desktop's export does.
+    #[cfg(feature = "export")]
+    pub(crate) fn export_backend(&self) -> &rawmakase_engine::develop::ExportBackend {
+        self.inner.export.get_or_init(|| {
+            #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+            if let Some(options) = self.inner.gpu.export_options() {
+                use rawmakase_engine::develop::{ExportBackend, ExportBackendPolicy};
+                return ExportBackend::with_switch(ExportBackendPolicy::Auto, None, false)
+                    .with_gpu(move || options.clone());
+            }
+            rawmakase_engine::develop::ExportBackend::cpu_only()
+        })
     }
     pub(crate) fn fits(&self) -> FitCache {
         self.inner.libraries.fits.clone()

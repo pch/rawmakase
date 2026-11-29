@@ -68,13 +68,17 @@ pub fn pixel_format_for(
 
 /// What an export has to say besides "Exported": a watermark it left out or
 /// drew without its text, and a JPEG larger than its size limit.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Noted {
     /// About the watermark, such as a Simple Copyright Watermark left out for
     /// want of a copyright.
     pub watermark: Option<String>,
     /// A JPEG no quality made fit its size limit.
     pub over_limit: Option<super::OverLimit>,
+    /// The size of the image written, in pixels.
+    pub size: (u32, u32),
+    /// An HDR export's highest level, 1 being graphics white.
+    pub hdr_peak: Option<f32>,
 }
 
 impl Noted {
@@ -149,6 +153,8 @@ pub fn run_with_backend(
     Ok(Noted {
         watermark: prepared.notice,
         over_limit,
+        size: prepared.rendered.size(),
+        hdr_peak: prepared.hdr_peak,
     })
 }
 
@@ -204,6 +210,8 @@ pub struct Prepared {
     pub embed: Embed,
     /// What the export has to say besides "Exported".
     pub notice: Option<String>,
+    /// An HDR master's highest level, 1 being graphics white.
+    pub hdr_peak: Option<f32>,
 }
 
 /// Renders `photo` for an export with `settings` on the CPU reference backend in
@@ -300,6 +308,7 @@ pub fn prepare_with_backend(
     let ai = ai_source(photo, &image, cancel)?;
     cancelled()?;
     let recipe = photo.recipe.checked()?;
+    let mut hdr_peak = None;
     let rendered = match hdr {
         Some(output) => {
             if output.gain_map {
@@ -313,6 +322,7 @@ pub fn prepare_with_backend(
                     options.max_edge,
                     cancel,
                 )?;
+                hdr_peak = Some(master.peak);
                 if let Some(w) = &watermark {
                     if !w.apply_hdr(&mut master) {
                         notice =
@@ -324,6 +334,7 @@ pub fn prepare_with_backend(
             } else {
                 let mut master =
                     backend.render_hdr(&image, &recipe, ai.as_ref(), options.max_edge, cancel)?;
+                hdr_peak = Some(master.peak);
                 if let Some(w) = &watermark
                     && !w.apply_hdr(&mut master)
                 {
@@ -377,6 +388,7 @@ pub fn prepare_with_backend(
             ppi: settings.ppi,
         },
         notice,
+        hdr_peak,
     })
 }
 

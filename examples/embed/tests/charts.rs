@@ -39,7 +39,7 @@ fn context(dir: &Path) -> Context {
 fn start(ctx: &Context, photo: &rawmakase_core::Photo) -> Recipe {
     photo
         .starting_recipe(&ctx.raw_defaults(&RawDefaults::default()))
-        .unwrap()
+        .unwrap().recipe
 }
 
 /// The edit the tests make: a slider, white balance and a curve point.
@@ -76,10 +76,11 @@ fn every_chart_opens_decodes_renders_and_exports() {
         let full = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
         let size = full.output_size(&recipe).unwrap();
         let out = dir.path().join(format!("{name}.png"));
-        photo
+        let exported = photo
             .export(&recipe, &ExportRequest::new(&out), Cancel::NEVER, |_| {})
             .unwrap();
         assert_eq!(image::image_dimensions(&out).unwrap(), size, "{name}");
+        assert_eq!((exported.width, exported.height), size, "{name}");
     }
 }
 

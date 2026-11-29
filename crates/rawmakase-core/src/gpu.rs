@@ -140,6 +140,22 @@ impl GpuState {
         self.opened().ok().cloned()
     }
 
+    /// How an export's own device is opened: on the backend the context's
+    /// device opened on, as its options say; none when the GPU is off or no
+    /// device opens.
+    #[cfg(feature = "export")]
+    pub(crate) fn export_options(&self) -> Option<engine::Options> {
+        let Gpu::Open(options) = &self.config else {
+            return None;
+        };
+        let backend = self.opened().ok()?.adapter.backend;
+        let backend = GpuBackend::ALL
+            .iter()
+            .copied()
+            .find(|b| b.wgpu() == wgpu::Backends::from(backend))?;
+        Some(options.engine(backend))
+    }
+
     /// The device, or why there is none.
     pub(crate) fn opened(&self) -> std::result::Result<&Device, String> {
         match &self.config {
