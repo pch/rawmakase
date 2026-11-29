@@ -372,7 +372,7 @@ pub fn render(
     let t = Instant::now();
     let photo = ctx.open(input, cancel)?;
     let mut edit = match &o.recipe {
-        Some(path) => ctx.load_recipe(path)?,
+        Some(path) => ctx.recipe_from_preset(path)?,
         None => match stored_edit(o, desktop.libraries, cancel, console.err)? {
             Some(edit) => edit,
             None => {
@@ -450,7 +450,7 @@ pub fn render(
     }
     if let Some(path) = &o.save_recipe {
         ensure!(!path.exists(), "Recipe output already exists");
-        photo.save_recipe(&edit, path)?;
+        photo.save_as_preset(&edit, path)?;
     }
     if o.tap.is_some() || o.hdr || o.fast {
         // Let go of the library's decode first: the engine reads its copy

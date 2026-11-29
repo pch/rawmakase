@@ -8,7 +8,7 @@ use rawmakase_model::model::recipe::Recipe as Settings;
 /// A photo's edit: every develop setting, as Lightroom and Camera Raw mean
 /// them. Made for a photo by [`Photo::starting_recipe`](crate::Photo::starting_recipe),
 /// [`Photo::apply_preset`](crate::Photo::apply_preset) and
-/// [`Context::load_recipe`](crate::Context::load_recipe), and rendered and
+/// [`Context::recipe_from_preset`](crate::Context::recipe_from_preset), and rendered and
 /// exported with that photo.
 ///
 /// Its settings are changed through the library's rules, which keep what

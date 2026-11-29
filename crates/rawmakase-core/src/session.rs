@@ -20,9 +20,8 @@ pub use rawmakase_editing::Gesture;
 /// step once it is released, as in Develop, and a change that changes
 /// nothing is none.
 ///
-/// Saving is the app's: where a recipe is kept (a file
-/// [`Photo::save_recipe`](crate::Photo::save_recipe) writes, a database) is
-/// its choice. A save is two calls around the write, so an edit made while
+/// Saving is the app's: where a recipe is kept (a file of its
+/// [`Recipe::to_json`], a database) is its choice. A save is two calls around the write, so an edit made while
 /// the recipe is written, on another thread, still needs saving afterwards:
 /// [`EditSession::begin_save`] gives the recipe to write, and
 /// [`EditSession::finish_save`] says how the write went.

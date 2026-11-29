@@ -289,7 +289,8 @@ impl Photo {
     }
 
     /// Saves `recipe`, this photo's edit, as a RAWmakase preset at `path`,
-    /// which [`Context::load_recipe`](crate::Context::load_recipe) and
+    /// for other photos to start from: what
+    /// [`Context::recipe_from_preset`](crate::Context::recipe_from_preset) and
     /// `rawmakase render --recipe` read.
     ///
     /// A preset is not the whole edit: spot removal stays with its photo, and
@@ -297,7 +298,7 @@ impl Photo {
     /// edit keeps [`Recipe::to_json`](crate::Recipe::to_json), the whole of it.
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for a recipe that does
     /// not validate.
-    pub fn save_recipe(&self, recipe: &Recipe, path: impl AsRef<std::path::Path>) -> Result<()> {
+    pub fn save_as_preset(&self, recipe: &Recipe, path: impl AsRef<std::path::Path>) -> Result<()> {
         recipe.validate()?;
         presets::save_preset(path.as_ref(), &recipe.0, self.facts()).map_err(Error::of)
     }
@@ -356,12 +357,13 @@ impl crate::Context {
         )
     }
 
-    /// Reads a recipe from the file [`Photo::save_recipe`] writes: a
-    /// RAWmakase preset, as `rawmakase render --recipe` takes.
+    /// The recipe a RAWmakase preset holds, as [`Photo::save_as_preset`]
+    /// writes one and `rawmakase render --recipe` takes, to render as it
+    /// stands; [`Context::load_preset`] reads one to apply to a photo.
     ///
     /// [`ErrorKind::Missing`](crate::ErrorKind::Missing) when there is no
     /// file.
-    pub fn load_recipe(&self, path: impl AsRef<std::path::Path>) -> Result<Recipe> {
+    pub fn recipe_from_preset(&self, path: impl AsRef<std::path::Path>) -> Result<Recipe> {
         presets::load_preset(path.as_ref())
             .map(|preset| Recipe(preset.recipe))
             .map_err(Error::of)
