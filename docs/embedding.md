@@ -481,7 +481,9 @@ change to the listing comes with a line here.
   `Photo::set_profile` takes one, as it refuses only another camera's;
   `Recipe::to_json` and `Recipe::from_json`, the whole edit as RAWmakase
   saves one; `ContextBuilder::cache_folder`, a folder chosen for the
-  cache's entries, which `build` refuses without a cache; and
+  cache's entries, which `build` refuses without a cache;
+  `ContextBuilder::keep_decodes`, for a program that reads the cache but
+  adds no photo's decode to it; and
   `Photo::apply_settings`, an XMP's settings applied as they stand, whole or
   refused, keeping the Upright corrections they record, where
   `apply_preset` applies what fits the photo, as Develop does.

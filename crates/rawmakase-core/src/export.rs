@@ -281,7 +281,7 @@ impl Photo {
             .map_err(Error::of)?;
         let ai = ai_service(self.context(), recipe, request)?;
         job::check(&recipe.0, &settings, target).map_err(Error::of)?;
-        let image = self.decode_in(crate::Decode::Full, false, cancel)?;
+        let image = self.decode_in(crate::Decode::Full, true, cancel)?;
         let ctx = self.context();
         let mut notices = Vec::new();
         let mut recipe = recipe.0.clone();
