@@ -33,6 +33,9 @@
 //! own sliders move its cloud. The weights are of the frame's own edit, so they
 //! always match its pixels. The rest of the photo is left out of the scope
 //! altogether. The menu's Selected Mask Only turns this off ([`VectorscopeView::mask_only`]).
+//! Clicking the mask's name on the scope pins the scope to it: it stays on that
+//! mask with any tool, the whole photo's controls included, until the name is
+//! clicked again ([`Editor::scope_pin`](crate::app::Editor::scope_pin)). The pin is not saved in the session.
 use crate::app::worker::{Latest, ScopeFrame};
 use crate::camera_data::CameraImage;
 use crate::model::masks::MaskShape;
@@ -634,17 +637,23 @@ impl crate::app::Editor {
         let pixels = Arc::new(crate::develop::quality::reduced(out, EDGE));
         self.preview.scope = Some(Frame::new(&image, recipe, pixels));
     }
-    /// The mask whose selection the scope shows: the Mask tool's selected one,
+    /// The mask whose selection the scope shows: the one it is pinned to, with
+    /// any tool ([`Editor::scope_pin`](crate::app::Editor::scope_pin)), or else the Mask tool's selected one,
     /// unless Selected Mask Only is off. Not the one under the pointer, which
     /// would render again for every row and pin it passes. None while Before
     /// shows alone: its settings have masks of their own, which the index
     /// doesn't name.
     pub(in crate::app) fn scope_mask(&self) -> Option<usize> {
         use crate::app::develop::state::Tool;
+        if self.view.compare.renders_before_alone() {
+            return None;
+        }
+        if let Some(pinned) = self.scope_pin() {
+            return Some(pinned);
+        }
         let selected = self.view.masking.selected?;
         (self.view.vectorscope.mask_only
             && self.view.is(Tool::Mask)
-            && !self.view.compare.renders_before_alone()
             && selected < self.document.edit.recipe().masks.len())
         .then_some(selected)
     }
@@ -971,6 +980,46 @@ mod tests {
         let image = e.document.full().unwrap().clone();
         let r = Recipe::default();
         assert!(Key::new(&image, &r, None) != Key::new(&image, &r, None).of_mask(Some(0)));
+    }
+
+    /// A pinned mask's scope stays due with any tool, and with Selected Mask
+    /// Only off, until it is unpinned; Before alone still has masks of its own.
+    #[test]
+    fn a_pinned_masks_scope_stays_with_any_tool() {
+        use crate::app::develop::state::Tool;
+        let ctx = egui::Context::default();
+        let (mut e, _) =
+            crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+        let mut masked = left_half_masked();
+        masked.masks.push(masked.masks[0].clone());
+        e.document.edit.setup_mut().masks = masked.masks.clone();
+        let rendered = crate::rendered::Rendered {
+            width: 1,
+            height: 1,
+            pixels: vec![[0.5; 3]],
+        };
+        e.show_rendered(&rendered, masked);
+        let due_mask = |e: &crate::app::Editor| e.vectorscope_due().unwrap().0.mask;
+        e.view.set_tool(Tool::Mask);
+        e.view.masking.selected = Some(1);
+        e.set_scope_pin(Some(1));
+        e.view.set_tool(Tool::None);
+        assert_eq!(due_mask(&e), Some(1), "the whole photo's controls");
+        e.view.set_tool(Tool::Crop);
+        assert_eq!(due_mask(&e), Some(1), "another tool");
+        e.view.set_tool(Tool::Mask);
+        e.view.masking.selected = Some(0);
+        assert_eq!(due_mask(&e), Some(1), "another mask selected");
+        e.view.vectorscope.mask_only = false;
+        assert_eq!(due_mask(&e), Some(1), "Selected Mask Only off");
+        e.view.compare = crate::app::develop::before_after::Compare::BeforeOnly;
+        assert_eq!(due_mask(&e), None, "Before, alone, has masks of its own");
+        e.view.compare = Default::default();
+        e.view.vectorscope.mask_only = true;
+        e.set_scope_pin(None);
+        assert_eq!(due_mask(&e), Some(0), "the selected mask again");
+        e.view.set_tool(Tool::None);
+        assert_eq!(due_mask(&e), None, "unpinned, another tool");
     }
 
     /// The reference's scope is due only while Reference View shows a developed reference,

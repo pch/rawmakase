@@ -20,7 +20,8 @@
 //!
 //! While a mask is selected, the trace is of what the mask selects alone, and
 //! the mask's name sits in the top left corner, so the scope never changes
-//! without saying why.
+//! without saying why. Clicking the name pins the scope to that mask, so it
+//! stays on it with other tools and the whole photo's controls.
 //!
 //! [`VectorscopeView::reference_trace`]: crate::app::develop::vectorscope::VectorscopeView::reference_trace
 use crate::app::Editor;
@@ -933,11 +934,12 @@ impl Editor {
 
     /// The name of `mask`, whose selection the scope shows, in the top left of
     /// the scope's `row`, across from its buttons and quieter: it says what the
-    /// trace is, and is no control. A long name is cut short with an
-    /// ellipsis, clear of `circle`, the rim and its keys by their centre and
-    /// reach; the hover shows it whole.
+    /// trace is. It is also a toggle: a click pins the scope to the mask, and it
+    /// shows pressed until a second click unpins it ([`Editor::scope_pin`]). A long name is
+    /// cut short with an ellipsis, clear of `circle`, the rim and its keys by
+    /// their centre and reach; the hover shows it whole.
     fn vectorscope_mask_label(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         row: Rect,
         mask: usize,
@@ -947,39 +949,69 @@ impl Editor {
             return;
         };
         let name = crate::app::develop::tools::mask_tool::mask_name(group, mask);
+        let pinned = self.scope_pin() == Some(mask);
         let palette = theme::palette(ui.ctx());
         let pad = Vec2::new(2. * space::XS, space::XXS);
-        let mut job = egui::text::LayoutJob::simple_singleline(
-            name.clone(),
-            egui::FontId::proportional(text::SMALL),
-            palette.tone(Tone::MUTED),
-        );
-        // The widest it can be with its bottom right corner outside the circle.
-        let height = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(text::SMALL)));
+        let font = egui::FontId::proportional(text::SMALL);
+        let height = ui.fonts_mut(|f| f.row_height(&font));
         // Centred on the buttons' row across from it.
         let top = row.top() + ((BUTTON - height - pad.y) / 2.).max(0.);
+        // The widest it can be with its bottom right corner outside the circle.
         let below = centre.y - (top + height + pad.y);
         let beside = (reach * reach - below.max(0.).powi(2)).max(0.).sqrt();
         let widest = (centre.x - beside - space::XXS - row.left()).max(0.) - pad.x;
-        job.wrap = egui::text::TextWrapping::truncate_at_width(widest.max(height * 2.));
-        let galley = ui.painter().layout_job(job);
-        let size = galley.size() + pad;
+        // Laid out twice, as the ink depends on the hover the size decides.
+        let layout = |ui: &egui::Ui, ink: Color32| {
+            let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), font.clone(), ink);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(widest.max(height * 2.));
+            ui.painter().layout_job(job)
+        };
+        let size = layout(ui, Color32::PLACEHOLDER).size() + pad;
         let rect = Rect::from_min_size(egui::pos2(row.left(), top), size);
-        ui.painter()
-            .rect_filled(rect, radius::CONTROL, palette.tone(Tone::CARD));
+        let response = ui.interact(rect, mask_label_id(), Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), pinned, &name)
+        });
+        // Pressed and bright while pinned, as the scope's corner toggles are.
+        let hovered = response.hovered() && ui.is_enabled();
+        let fill = if pinned {
+            palette.tone(Tone::PRESSED)
+        } else if hovered {
+            palette.tone(Tone::OUTLINE)
+        } else {
+            palette.tone(Tone::CARD)
+        };
+        let ink = palette.tone(if pinned || hovered {
+            Tone::STRONG
+        } else {
+            Tone::MUTED
+        });
+        ui.painter().rect_filled(rect, radius::CONTROL, fill);
+        let galley = layout(ui, ink);
         ui.painter().galley(
             rect.center() - galley.size() / 2.,
             galley,
             Color32::PLACEHOLDER,
         );
-        let response = ui.interact(rect, mask_label_id(), Sense::hover());
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &name)
-        });
-        response.on_hover_text(format!(
-            "Only what {name} selects. Turn off Selected Mask Only in the \
-             scope's menu to see the whole photo."
-        ));
+        let tip = if pinned {
+            format!(
+                "Pinned: the scope stays on what {name} selects, whatever tool or \
+                 panel you use, so you can adjust the whole photo while you watch \
+                 it. Click to unpin."
+            )
+        } else {
+            format!(
+                "Only what {name} selects. Click to pin, and the scope stays on it \
+                 while you leave the Mask tool. Turn off Selected Mask Only in the \
+                 scope's menu to see the whole photo."
+            )
+        };
+        let response = response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tip);
+        if response.clicked() {
+            self.set_scope_pin((!pinned).then_some(mask));
+        }
     }
 
     /// The grip along the bottom edge of `card`, the scope's card: dragging it
@@ -1702,6 +1734,8 @@ mod tests {
             ("vectorscope-mask", 330., shown, true),
             ("vectorscope-mask-long-name", 300., shown, true),
             ("vectorscope-mask-empty", 330., shown, true),
+            ("vectorscope-mask-pinned", 330., shown, true),
+            ("vectorscope-mask-pinned-long-name", 300., shown, true),
             (
                 "vectorscope-mask-widest",
                 330.,
@@ -1744,6 +1778,11 @@ mod tests {
                     .unwrap();
                     if name.starts_with("vectorscope-mask") {
                         select_skin_mask(e, name);
+                    }
+                    if name.contains("pinned") {
+                        // Pinned, then back to the whole photo's controls.
+                        e.set_scope_pin(Some(0));
+                        e.view.set_tool(Tool::None);
                     }
                     // As the render's frame, of the edit with its mask.
                     let rendered = e.effective_recipe();
@@ -1899,6 +1938,42 @@ mod tests {
         assert!(label.right() < zoom.left());
         e.view.vectorscope.mask_only = false;
         assert!(!labelled(&mut e));
+        let _ = e.vectorscope.stop();
+    }
+
+    /// A click on the mask's name pins the scope to the mask: the name, and
+    /// the mask's scope, stay once the Mask tool is closed, until a second
+    /// click unpins it.
+    #[test]
+    fn clicking_the_masks_name_pins_the_scope_to_it() {
+        let ctx = egui::Context::default();
+        let (mut e, _) =
+            crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+        e.view.vectorscope.shown = true;
+        let labelled = |e: &mut Editor| {
+            measured(e);
+            card_frame(&ctx, e, vec![]);
+            card_frame(&ctx, e, vec![]);
+            ctx.read_response(mask_label_id()).map(|r| r.rect.center())
+        };
+        select_skin_mask(&mut e, "vectorscope-mask");
+        let at = labelled(&mut e).expect("labelled");
+        let click = |e: &mut Editor| {
+            card_frame(&ctx, e, vec![egui::Event::PointerMoved(at)]);
+            card_frame(&ctx, e, vec![press(at, true)]);
+            card_frame(&ctx, e, vec![press(at, false)]);
+        };
+        click(&mut e);
+        assert_eq!(e.scope_pin(), Some(0));
+        e.view.set_tool(Tool::None);
+        assert!(
+            labelled(&mut e).is_some(),
+            "pinned, with the Mask tool closed"
+        );
+        assert_eq!(e.scope_mask(), Some(0));
+        click(&mut e);
+        assert_eq!(e.scope_pin(), None);
+        assert!(labelled(&mut e).is_none(), "unpinned: the whole photo");
         let _ = e.vectorscope.stop();
     }
 
