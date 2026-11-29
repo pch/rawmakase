@@ -295,6 +295,7 @@ pub fn rawmakase_core::ContextBuilder::cache_folder(self, impl core::convert::In
 pub fn rawmakase_core::ContextBuilder::data_dirs<P: core::convert::Into<std::path::PathBuf>>(self, impl core::iter::traits::collect::IntoIterator<Item = P>) -> Self
 pub fn rawmakase_core::ContextBuilder::gpu(self, rawmakase_core::Gpu) -> Self
 pub fn rawmakase_core::ContextBuilder::gpu_exports(self, bool) -> Self
+pub fn rawmakase_core::ContextBuilder::keep_decodes(self, bool) -> Self
 pub fn rawmakase_core::ContextBuilder::local_data_dir(self, impl core::convert::Into<std::path::PathBuf>) -> Self
 pub fn rawmakase_core::ContextBuilder::onnx_runtime(self, impl core::convert::Into<std::path::PathBuf>) -> Self
 impl core::default::Default for rawmakase_core::ContextBuilder
