@@ -63,8 +63,8 @@ fn runtime_search(
     beside: &[std::path::PathBuf],
 ) -> Vec<std::path::PathBuf> {
     use rawmakase_inference::runtime::runtime_candidates;
-    let mut candidates = runtime_candidates(None, None, &[local.to_path_buf()]);
-    candidates.extend(runtime_candidates(None, variable, beside));
+    let mut candidates = runtime_candidates(None, &[local.to_path_buf()]);
+    candidates.extend(runtime_candidates(variable, beside));
     candidates
 }
 

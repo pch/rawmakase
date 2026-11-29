@@ -231,7 +231,7 @@ pub struct Desktop<'a> {
 /// The library's context for the command line's `render` and `render-batch`:
 /// the folders and caches [`environment::libraries`](crate::environment::libraries)
 /// has, read with no decode added ([`with_desktops_cache`]); AI Denoise's model in this computer's own data
-/// folder and the runtime the environment finds, and, with `gpu`, the GPU the
+/// folder and every runtime the environment finds, tried in order, and, with `gpu`, the GPU the
 /// desktop opens unless `RAWMAKASE_EXPORT_GPU=0` turns it off.
 pub fn context(
     folder: Option<&std::path::Path>,

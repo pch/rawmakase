@@ -8,7 +8,7 @@
 //! executable's place, and read nothing themselves. The first library opened,
 //! and the one environment `ort` allows per process, are kept for the life of
 //! the process (ONNX Runtime cannot be unloaded safely), with the path it came
-//! from: a later load from another path is refused with the reason.
+//! from: a later load listing none of it is refused with the reason.
 
 use rawmakase_cancel::Cancel;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -493,20 +493,18 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 /// The ONNX Runtime libraries a program tries, in order, from what it read
-/// of its environment: `explicit` (a library its own option names), then the
-/// file `variable` names (the value of [`RUNTIME_ENV`], unless empty), then
+/// of its environment: the file `variable` names (the value of [`RUNTIME_ENV`], unless empty), then
 /// the runtime files there are in each of `dirs`, in order (such as a folder
 /// the app keeps a downloaded runtime in, the app's folders passed to an
 /// extension in [`HOST_RUNTIME_DIRS`], and [`dirs_beside`] the program).
 /// [`load_runtime`] tries them until one loads, so one that doesn't load
 /// never hides the next. Reads no environment itself, and opens nothing.
-pub fn runtime_candidates(
-    explicit: Option<&Path>,
-    variable: Option<std::ffi::OsString>,
-    dirs: &[PathBuf],
-) -> Vec<PathBuf> {
-    let mut candidates: Vec<PathBuf> = explicit.map(Path::to_path_buf).into_iter().collect();
-    candidates.extend(variable.filter(|v| !v.is_empty()).map(PathBuf::from));
+pub fn runtime_candidates(variable: Option<std::ffi::OsString>, dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = variable
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .into_iter()
+        .collect();
     candidates.extend(
         dirs.iter()
             .flat_map(|dir| runtime_file_names().iter().map(move |name| dir.join(name)))
@@ -648,17 +646,14 @@ mod tests {
             path
         };
         let (host, own, empty) = (folder("host"), folder("own"), dir.path().join("empty"));
-        let explicit = dir.path().join("explicit");
         let name = runtime_file_names()[0];
         let found = runtime_candidates(
-            Some(&explicit),
             Some("/the/variable".into()),
             &[empty, host.clone(), own.clone()],
         );
         assert_eq!(
             found,
             [
-                explicit,
                 PathBuf::from("/the/variable"),
                 host.join(name),
                 own.join(name)
@@ -666,7 +661,7 @@ mod tests {
         );
         // An empty variable names nothing.
         assert_eq!(
-            runtime_candidates(None, Some("".into()), std::slice::from_ref(&own)),
+            runtime_candidates(Some("".into()), std::slice::from_ref(&own)),
             [own.join(name)]
         );
     }

@@ -46,8 +46,8 @@ fn options_from(
         .unwrap_or_default();
     dirs.extend_from_slice(ours);
     // Every one, in order: one that doesn't load gives way to the next.
-    let mut runtime = runtime_candidates(None, None, &[local.to_path_buf()]);
-    runtime.extend(runtime_candidates(None, user, &dirs));
+    let mut runtime = runtime_candidates(None, &[local.to_path_buf()]);
+    runtime.extend(runtime_candidates(user, &dirs));
     LoadOptions {
         runtime,
         threads: None,
