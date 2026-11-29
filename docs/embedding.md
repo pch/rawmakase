@@ -150,8 +150,8 @@ fn main() -> rawmakase_core::Result<()> {
   `Parameter` has a name (`exposure`, `temperature`) for a binding.
   HDR and AI Denoise are switches on the recipe itself (`set_hdr`,
   `set_ai_denoise`), which need nothing of the photo. Presets apply with
-  `Photo::apply_preset`, measuring their Auto settings and Upright on a
-  decode, and `Photo::auto_tone` and `auto_white_balance` are the Basic
+  `Photo::apply_preset`, measuring their Auto settings on a decode and
+  their Upright on a full one, and `Photo::auto_tone` and `auto_white_balance` are the Basic
   panel's Auto.
 - **An edit session** (`EditSession`, the `edit` feature, on by default)
   holds the recipe while it is edited, with its History and whether it has
