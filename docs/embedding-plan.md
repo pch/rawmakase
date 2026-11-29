@@ -3,9 +3,10 @@
 Status: Plan (2026-11-26, revised 2026-11-28 after an architectural review
 of stages 1 and 2), being built a stage at a time, each stage its own pull
 request. Stage 1, steps 1–5, landed in
-[#1318](https://github.com/pch/rawmakase/pull/1318); stage 2, steps 6–8, is
-being built on `t3/library-stage-2`, and stage 3's foundation on
-`t3/library-foundation`. Every step must improve RAWmakase
+[#1318](https://github.com/pch/rawmakase/pull/1318), stage 2, steps 6–8, in
+[#1359](https://github.com/pch/rawmakase/pull/1359), and stage 3's foundation
+in [#1368](https://github.com/pch/rawmakase/pull/1368); the rest of stage 3,
+steps 10, 9, 11 and 12, is built on `t3/library-stage-3`. Every step must improve RAWmakase
 itself, judged alone: a surface with no user fails that.
 Its API's shape was tried in a prototype (stage 0), and the plan was
 corrected from it. One library that another app links to open, decode,
@@ -1550,15 +1551,65 @@ follows each item.
     taken up by Paste, Reset and Before and After; the frame's load. They
     hold `AGENTS.md`'s rule that session operations keep edits, History and
     dirty state consistent, and need no library.
+    *Built, corrected* (2026-11-29): `EditSession::open` takes an `Opening`
+    (the settings, the export options and what is `Stored`: nothing, an edit
+    with its History, or an edit that can't be read) and protects in the four
+    cases; `begin_save` and `finish_save` are the two phases, which
+    `Editor::start_save` puts in front of the save before navigation,
+    autosave and the save with a deadline; `autosave_due`; `settle_start`,
+    `discard_changes` (Close without saving, and a Sync reopening the photo:
+    two callers), `retry_save_now` and `store_analysis`, which saves only
+    when something was stored; `restore` marks a move of History as well as
+    of the settings, and the editor's unconditional mark after an Undo went;
+    `replace_as_step`; and `owns`, the frame's session. Where the code
+    corrected the plan:
+    - *Nothing changes the export options* while a photo is open: the
+      per-photo options are only read and written back. The session holds
+      them for the save's snapshot, but has no setter, and the edit frame's
+      check of their change, which no control could make, is deleted, as is
+      the plan's test of "export options changed alone".
+    - *A frame belongs to a session, not a load.* Each session has an
+      identity unique in the process, renewed when a photo's edit opens; a
+      load given up while the photo stays (quitting, a file moving) keeps
+      its frame, since the edit is the same.
+    - *The whole-recipe step took more callers*: a Lightroom History step,
+      a snapshot and the preset Amount besides Paste, Reset and Before and
+      After. A preset loaded from a file stays a `replace` and a commit,
+      since its analysis is stored between them. A Reset of settings already
+      at their defaults had left "Reset Settings" to name the next edit;
+      `replace_as_step` leaves no name when nothing changes.
+    - Autosave's readiness went in with the two-phase save, which it gates.
 9. `edit_session` moves to `rawmakase-editing`, with its tests, so the
    crate's boundary holds what step 10 established.
+   *Built:* the crate depends on the model and interop alone, which
+   `scripts/deps-crates.txt` holds; the app re-exports it as `edit_session`,
+   so none of the app's code changed. What only a test may do (set up the
+   settings, History and save state directly) is its `test-support`
+   feature, which the app's tests turn on. `scripts/deps.py` learned a whole
+   crate re-exported under another name, so the rules keeping the command
+   line from the edit session still hold.
 11. Before and After's settings rules to `rawmakase-editing`, as a function
     from Before and After to what each becomes and the step's name, applied
     with the whole-recipe step.
+    *Built:* `before_after::transfer` and `framed_like`, tested at the
+    crate.
 12. The library's `edit` feature, over the same operations as `Photo::set`
     ([one way to change a recipe](#one-way-to-change-a-recipe)), and the
     examples editing through a session: Undo, Redo and unsaved changes in
     the two apps.
+    *Built, corrected:* the feature is on by default, as editing was to be.
+    `EditSession::edit(gesture, change)` runs the library's own operations
+    on the recipe it is given inside one editing frame, so a drag held is
+    one step once released (`release` ends one with no last change), and a
+    change of nothing is none; `undo`, `redo`, `can_undo`, `can_redo`,
+    `has_unsaved_changes`, and `begin_save` and `finish_save` around the
+    app's own write. The editing session's Undo and Redo became operations
+    of their own (saved, and ending a held gesture first) for it; History's
+    log of steps for an app-wide Undo is the desktop's, and the library's
+    session keeps none. Unsaved changes mean nothing without a save, so
+    each example gained Save, which writes the edit as a recipe through the
+    two-phase save, off the interface's thread. The Rust glue grew by 106
+    lines in the Electron example and 73 in the Swift one.
 
 ### 4. The optional parts
 
