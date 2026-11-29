@@ -104,7 +104,7 @@ impl Library {
             self.messages.note(summary.clone());
         }
         self.stack_done.push(StackCommand {
-            sequence: crate::edit_session::sequence(),
+            sequence: crate::app::shell::undo::sequence(),
             before,
             after,
             place_before,

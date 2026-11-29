@@ -175,7 +175,7 @@ impl KeymapFile {
     }
     /// The file in the data folder.
     pub(in crate::app) fn path_in_data_dir() -> PathBuf {
-        crate::storage::data_dir().join("keymap.toml")
+        crate::environment::data_dir().join("keymap.toml")
     }
 
     pub(in crate::app) fn effective(&self) -> Arc<Effective> {

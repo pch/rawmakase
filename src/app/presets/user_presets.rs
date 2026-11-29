@@ -62,7 +62,7 @@ impl Editor {
     /// Saves the open photo's `groups` as a new preset in the user library.
     pub(in crate::app) fn create_preset(&mut self, form: &PresetForm, groups: &GroupSelection) {
         self.create_preset_in(
-            &UserPresets::in_data_dir(&crate::storage::data_dir()),
+            &UserPresets::in_data_dir(&crate::environment::data_dir()),
             form,
             groups,
         );
@@ -108,7 +108,7 @@ impl Editor {
     /// Carries out a preset menu's choice.
     pub(in crate::app) fn preset_action(&mut self, action: PresetAction) {
         let library = self.presets.library.clone();
-        let user = UserPresets::in_data_dir(&crate::storage::data_dir());
+        let user = UserPresets::in_data_dir(&crate::environment::data_dir());
         let result = match action {
             PresetAction::Update(_) if !self.settings_ready() => {
                 self.messages.warn("Preset not updated: no photo is open");
@@ -237,7 +237,7 @@ impl Editor {
         let Some(preset) = library.presets.iter().find(|p| p.path == path) else {
             return;
         };
-        match UserPresets::in_data_dir(&crate::storage::data_dir()).rename(preset, name) {
+        match UserPresets::in_data_dir(&crate::environment::data_dir()).rename(preset, name) {
             Ok(path) => {
                 let old = preset.id.clone();
                 let new = path.to_string_lossy().to_string();

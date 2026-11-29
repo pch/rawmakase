@@ -256,6 +256,161 @@ fn a_recipe_reads_back_from_its_saved_form() {
         let e = Recipe::from_json(refused).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Invalid, "{refused:?}: {e:#}");
     }
+    // Saved whole at a path, over what was there, and read back; a file
+    // that isn't there is missing, one that isn't a recipe invalid.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("edit.json");
+    std::fs::write(&file, "an earlier save").unwrap();
+    recipe.save_to(&file).unwrap();
+    assert_eq!(Recipe::load_from(&file).unwrap(), recipe);
+    let missing = Recipe::load_from(dir.path().join("none.json")).unwrap_err();
+    assert_eq!(missing.kind(), ErrorKind::Missing(Missing::File));
+    std::fs::write(&file, "{}").unwrap();
+    let e = Recipe::load_from(&file).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Invalid);
+    assert!(format!("{e}").contains(&file.display().to_string()), "{e}");
+    std::fs::write(&file, [0xff, 0xfe, 0xfd]).unwrap();
+    assert_eq!(
+        Recipe::load_from(&file).unwrap_err().kind(),
+        ErrorKind::Invalid
+    );
+    // A recipe that doesn't validate is not saved over the last good one.
+    std::fs::write(&file, "the last save").unwrap();
+    let mut broken = recipe.clone();
+    broken.0.exposure = f32::NAN;
+    assert_eq!(
+        broken.save_to(&file).unwrap_err().kind(),
+        ErrorKind::Invalid
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "the last save");
+    // A save that can't be put in place (over a folder) leaves nothing
+    // beside it, and says where it was to go.
+    let folder = dir.path().join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    let e = recipe.save_to(&folder).unwrap_err();
+    assert!(
+        format!("{e:#}").contains(&folder.display().to_string()),
+        "{e:#}"
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+/// A preset's Upright mode is measured for the photo when it is applied with
+/// the full decode, so a render shows what an export writes; with a
+/// half-size draft, which gives other corrections, or no image, it is left
+/// for the export.
+#[test]
+fn a_presets_upright_is_measured_on_a_full_decode() {
+    use rawmakase_model::model::transform::UprightMode;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
+    let file = dir.path().join("upright.xmp");
+    std::fs::write(
+        &file,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:PresetType="Normal" crs:Version="15.0" crs:PerspectiveUpright="1"><crs:Name><rdf:Alt><rdf:li xml:lang="x-default">Upright</rdf:li></rdf:Alt></crs:Name></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+    )
+    .unwrap();
+    let preset = ctx.load_preset(&file).unwrap();
+    let applied = |image: Option<&Image>| {
+        photo
+            .apply_preset(&recipe, &preset, image)
+            .unwrap()
+            .recipe
+            .0
+            .upright
+    };
+    assert!(applied(None).needs_analysis());
+    let half = photo.decode(Decode::Half, Cancel::NEVER).unwrap();
+    assert!(half.camera().photo_scale() < 1.);
+    assert!(applied(Some(&half)).needs_analysis());
+    let full = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
+    let measured = applied(Some(&full));
+    assert_ne!(measured.mode, UprightMode::Off);
+    assert!(!measured.needs_analysis());
+    let settings = photo.apply_settings(&recipe, &preset, Some(&full)).unwrap();
+    assert!(!settings.0.upright.needs_analysis());
+    // A Guided Upright whose guides can't be solved is left for the export,
+    // which says why.
+    let mut guided = recipe.clone();
+    guided.0.upright.mode = UprightMode::Guided;
+    guided.0.upright.guides = vec![rawmakase_model::model::transform::UprightGuide {
+        a: [0.2, 0.1],
+        b: [0.2, 0.9],
+    }];
+    let exposure = dir.path().join("exposure.xmp");
+    std::fs::write(
+        &exposure,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:PresetType="Normal" crs:Version="15.0" crs:Exposure2012="+0.50"><crs:Name><rdf:Alt><rdf:li xml:lang="x-default">Brighter</rdf:li></rdf:Alt></crs:Name></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+    )
+    .unwrap();
+    let brighter = ctx.load_preset(&exposure).unwrap();
+    // Whether to decode before applying says so for an Upright mode too,
+    // with Lightroom's transforms or without: they are another photo's.
+    assert!(preset.measures_photo());
+    assert!(!brighter.measures_photo());
+    let transforms = dir.path().join("transforms.xmp");
+    std::fs::write(
+        &transforms,
+        std::fs::read_to_string(&file).unwrap().replace(
+            r#"crs:PerspectiveUpright="1""#,
+            r#"crs:PerspectiveUpright="1" crs:UprightTransform_0="1,0,0,0,1,0,0,0,1""#,
+        ),
+    )
+    .unwrap();
+    assert!(ctx.load_preset(&transforms).unwrap().measures_photo());
+    let applied = photo
+        .apply_preset(&guided, &brighter, Some(&full))
+        .unwrap()
+        .recipe;
+    assert!(applied.0.upright.needs_analysis());
+    #[cfg(feature = "export")]
+    {
+        let out = dir.path().join("guided.tif");
+        let exported = photo
+            .export(&applied, &ExportRequest::new(&out), Cancel::NEVER, |_| {})
+            .unwrap();
+        assert_eq!(exported.notices.len(), 1);
+    }
+    // Guides that correct as nearly as they allow (one too short to use
+    // beside two that are) are measured here, so a render shows them.
+    let guide = |a, b| rawmakase_model::model::transform::UprightGuide { a, b };
+    guided.0.upright.guides = vec![
+        guide([0.2, 0.1], [0.27, 0.9]),
+        guide([0.8, 0.1], [0.73, 0.9]),
+        guide([0.5, 0.5], [0.5, 0.505]),
+    ];
+    let applied = photo
+        .apply_preset(&guided, &brighter, Some(&full))
+        .unwrap()
+        .recipe;
+    assert!(!applied.0.upright.needs_analysis());
+    // One usable guide beside one too short corrects nothing: left for the
+    // export, which says why. A Straighten Auto still to measure beside it is
+    // measured all the same.
+    guided.0.upright.guides = vec![
+        guide([0.2, 0.1], [0.2, 0.9]),
+        guide([0.5, 0.5], [0.5, 0.505]),
+    ];
+    guided.0.straighten_auto = Some(rawmakase_model::model::transform::AutoStraighten::Pending(
+        0.,
+    ));
+    assert!(guided.0.straighten_pending());
+    let applied = photo
+        .apply_preset(&guided, &brighter, Some(&full))
+        .unwrap()
+        .recipe;
+    assert!(applied.0.upright.needs_analysis());
+    assert!(!applied.0.straighten_pending());
+    #[cfg(feature = "export")]
+    {
+        let out = dir.path().join("short.tif");
+        let exported = photo
+            .export(&applied, &ExportRequest::new(&out), Cancel::NEVER, |_| {})
+            .unwrap();
+        assert_eq!(exported.notices.len(), 1, "{:?}", exported.notices);
+    }
 }
 
 /// A profile is chosen from the photo's own, as the Profile menu chooses it:
@@ -738,8 +893,8 @@ mod export {
         assert_eq!(::image::image_dimensions(&tiff).unwrap(), (width, height));
         // A saved recipe read back exports the same pixels.
         let saved = dir.path().join("recipe.json");
-        photo.save_recipe(&recipe, &saved).unwrap();
-        let loaded = ctx.load_recipe(&saved).unwrap();
+        photo.save_as_preset(&recipe, &saved).unwrap();
+        let loaded = ctx.recipe_from_preset(&saved).unwrap();
         let reread = dir.path().join("reread.tif");
         photo
             .export(
@@ -751,7 +906,9 @@ mod export {
             .unwrap();
         let pixels = |path: &Path| ::image::open(path).unwrap().into_rgb16().into_raw();
         assert_eq!(pixels(&tiff), pixels(&reread));
-        let e = ctx.load_recipe(dir.path().join("none.json")).unwrap_err();
+        let e = ctx
+            .recipe_from_preset(dir.path().join("none.json"))
+            .unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Missing(Missing::File), "{e:#}");
         // The settings' own format doesn't decide the file's: a ProPhoto
         // export, which only a TIFF holds, goes to a .tif from JPEG settings.
@@ -793,7 +950,9 @@ mod export {
             .unwrap();
         let written = std::fs::metadata(&out).unwrap().len();
         assert!(written > 1000);
-        let notice = notice.notice.expect("a notice");
+        let [notice] = notice.notices[..] else {
+            panic!("one notice")
+        };
         assert_eq!(
             notice,
             Notice::OverSizeLimit {
@@ -816,7 +975,7 @@ mod export {
         let fits = photo
             .export(&recipe, &request(&out, &roomy, true), Cancel::NEVER, |_| {})
             .unwrap();
-        assert_eq!(fits.notice, None);
+        assert_eq!(fits.notices, []);
         // What was written: the photo's rendered size, in SDR.
         let image = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
         assert_eq!(
@@ -824,6 +983,45 @@ mod export {
             image.output_size(&recipe).unwrap()
         );
         assert_eq!(fits.hdr_peak, None);
+    }
+
+    /// An Upright or a Straighten Auto the edit has yet to measure (a preset's,
+    /// which a photo applies without its own corrections) is measured on the
+    /// full decode the export holds, as the desktop's batch export does: a
+    /// Guided Upright whose guides can't be solved says why, in Develop's
+    /// words, and the rest is exported as it is.
+    #[test]
+    fn an_export_measures_what_the_edit_has_yet_to_measure() {
+        use rawmakase_model::model::transform::{UprightGuide, UprightMode};
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context();
+        let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+        let mut recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
+        recipe.0.upright.mode = UprightMode::Guided;
+        recipe.0.upright.guides = vec![UprightGuide {
+            a: [0.2, 0.1],
+            b: [0.2, 0.9],
+        }];
+        assert!(recipe.0.upright.needs_analysis());
+        let out = dir.path().join("guided.tif");
+        let exported = photo
+            .export(
+                &recipe,
+                &request(&out, &ExportSettings::default(), false),
+                Cancel::NEVER,
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(
+            exported.notices,
+            [Notice::GuidedUpright(
+                rawmakase_engine::develop::guided::Issue::TooFew.message()
+            )]
+        );
+        assert_eq!(
+            exported.notices[0].to_string(),
+            "Guided Upright: draw two or more guides along verticals or horizontals"
+        );
     }
 
     /// An export reads the cache and leaves it as it was, as the desktop's
@@ -1063,7 +1261,7 @@ fn a_recipe_with_another_cameras_profile_is_invalid() {
 }
 
 /// A preset can't hold a mask made from a selection: refused as invalid, as
-/// `Photo::save_recipe` says.
+/// `Photo::save_as_preset` says.
 #[test]
 fn a_recipe_with_a_selection_mask_is_refused_as_invalid() {
     use rawmakase_model::model::masks::{
@@ -1084,7 +1282,7 @@ fn a_recipe_with_a_selection_mask_is_refused_as_invalid() {
     }];
     let dir = tempfile::tempdir().unwrap();
     let e = photo
-        .save_recipe(&recipe, dir.path().join("preset.json"))
+        .save_as_preset(&recipe, dir.path().join("preset.json"))
         .unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Invalid, "{e:#}");
 }

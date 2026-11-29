@@ -47,12 +47,15 @@ fn relative_paths_child() -> Result<()> {
         Path::new("photo.ARW"),
         &recipe,
         &ExportOptions::default(),
-        &storage::data_dir(),
+        &rawmakase::environment::data_dir(),
     )?;
     assert_eq!(
-        legacy_sidecar::load(Path::new("photo.ARW"), Some(&storage::data_dir()))?
-            .unwrap()
-            .recipe,
+        legacy_sidecar::load(
+            Path::new("photo.ARW"),
+            Some(&rawmakase::environment::data_dir())
+        )?
+        .unwrap()
+        .recipe,
         recipe
     );
     assert_eq!(storage::list_raws(Path::new("photo.ARW"))?.len(), 1);
@@ -87,13 +90,13 @@ fn malformed_legacy_recipes_are_errors_and_original_bytes_survive() -> Result<()
             fs::write(&preset, &bytes)?;
             fs::write(&sidecar, &bytes)?;
             assert!(presets::load_preset(&preset).is_err());
-            assert!(legacy_sidecar::load(&raw, Some(&storage::data_dir())).is_err());
+            assert!(legacy_sidecar::load(&raw, Some(&rawmakase::environment::data_dir())).is_err());
             assert!(
                 legacy_sidecar::save(
                     &raw,
                     &Recipe::default(),
                     &ExportOptions::default(),
-                    &storage::data_dir()
+                    &rawmakase::environment::data_dir()
                 )
                 .is_err()
             );
@@ -113,7 +116,7 @@ fn invalid_export_defaults_never_replace_saved_edits() -> Result<()> {
         &raw,
         &recipe,
         &ExportOptions::default(),
-        &storage::data_dir(),
+        &rawmakase::environment::data_dir(),
     )?;
     let original = fs::read(&sidecar)?;
     let mut catalog = Catalog::create(&dir.path().join("photos.rawmakase"))?;
@@ -144,7 +147,10 @@ fn invalid_export_defaults_never_replace_saved_edits() -> Result<()> {
             ..Default::default()
         },
     ] {
-        assert!(legacy_sidecar::save(&raw, &recipe, &options, &storage::data_dir()).is_err());
+        assert!(
+            legacy_sidecar::save(&raw, &recipe, &options, &rawmakase::environment::data_dir())
+                .is_err()
+        );
         assert_eq!(fs::read(&sidecar)?, original);
         assert!(
             catalog

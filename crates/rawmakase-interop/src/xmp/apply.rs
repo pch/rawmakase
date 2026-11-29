@@ -935,6 +935,15 @@ impl Preset {
             || v.get("WhiteBalance").is_some_and(|wb| wb == "Auto")
     }
 
+    /// Whether these settings name an Upright mode, which a preset applied
+    /// to a photo keeps without the corrections it records, the photo being
+    /// analysed for its own. Settings that can't be read count as naming one.
+    pub fn names_upright(&self) -> bool {
+        number(&self.settings, "PerspectiveUpright")
+            .unwrap_or(Some(1.))
+            .is_some_and(|mode| mode != 0.)
+    }
+
     /// Lightroom's panel switches. A panel is off when any of its keys says so, and
     /// turned back on by a setting that says it is on.
     fn apply_panels(&self, settings: &mut Settings<'_>, r: &mut Recipe) -> Result<()> {

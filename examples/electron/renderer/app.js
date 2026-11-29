@@ -453,7 +453,7 @@ async function save() {
   if (!app.history) return
   try {
     // The photo shown as Save is pressed, before its dialog.
-    const history = await editor.saveRecipe(app.photo.asked)
+    const history = await editor.saveEdit(app.photo.asked)
     if (history) {
       showHistory(JSON.parse(history))
       say('Edit saved')

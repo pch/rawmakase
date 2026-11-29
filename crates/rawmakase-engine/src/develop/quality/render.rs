@@ -19,7 +19,7 @@ fn render_resident(
     finish: &develop::gpu::Finish,
     cancel: Cancel<'_>,
     stages: &mut Stages,
-) -> Result<Option<Output>> {
+) -> Result<Option<Rendering>> {
     let Some(display) = stages.display else {
         return Ok(None);
     };
@@ -139,12 +139,12 @@ fn render_resident(
             .run(cancel, |gpu| {
                 gpu.present_hdr(input, &params, r, finish, display, headroom, cancel)
             })
-            .map(|f| Output::Hdr(Box::new(f))),
+            .map(|f| Rendering::Hdr(Box::new(f))),
         None => backend
             .run(cancel, |gpu| {
                 gpu.present(input, &params, r, finish, display, cancel)
             })
-            .map(|f| Output::Frame(Box::new(f))),
+            .map(|f| Rendering::Sdr(Output::Frame(Box::new(f)))),
     })
 }
 /// Fit and zoomed-out previews from a pyramid level (see `pyramid.rs`). Each output
@@ -164,7 +164,7 @@ pub(crate) fn render_level(
     region: [u32; 4],
     cancel: Cancel<'_>,
     stages: &mut Stages,
-) -> Result<Output> {
+) -> Result<Rendering> {
     check_cancel(cancel)?;
     // The level's pixels per pixel of the photo, which a reduced decode is smaller than.
     let level_scale = level.width.max(level.height) as f32
@@ -266,7 +266,7 @@ pub(crate) fn render_level(
         srgb,
     );
     check_cancel(cancel)?;
-    Ok(Output::Pixels(crop(out, [x - left, y - top, w, h])))
+    Ok(Rendering::pixels(crop(out, [x - left, y - top, w, h])))
 }
 pub(super) fn crop(im: Rendered, [x, y, w, h]: [u32; 4]) -> Rendered {
     if (x, y, w, h) == (0, 0, im.width, im.height) {
@@ -302,7 +302,7 @@ pub fn render(
         cancel,
         None,
     )
-    .map(Output::pixels)
+    .and_then(Rendering::into_pixels)
 }
 /// [`render`](fn@render) of a photo whose AI Denoise source is `ai`.
 pub fn render_with_ai(
@@ -313,7 +313,8 @@ pub fn render_with_ai(
     cancel: Cancel<'_>,
 ) -> Result<Rendered> {
     let srgb = crate::color::OutputSpace::Srgb;
-    render_preview(im, &resolve(im, r), ai, max_edge, None, srgb, cancel, None).map(Output::pixels)
+    render_preview(im, &resolve(im, r), ai, max_edge, None, srgb, cancel, None)
+        .and_then(Rendering::into_pixels)
 }
 /// [`render_with_ai`] for an export in `space`: on the CPU, with no stage cache or GPU.
 /// Point Color's Visualize Range, a preview's view that grays encoded sRGB, is never
@@ -339,7 +340,7 @@ pub fn render_export(
     };
     let out = render_preview(im, &resolve(im, r), ai, max_edge, None, space, cancel, None)?;
     Ok(crate::develop::ExportImage::rendered_in(
-        out.pixels(),
+        out.into_pixels()?,
         space,
     ))
 }
@@ -356,7 +357,7 @@ pub(crate) fn render_preview(
     space: crate::color::OutputSpace,
     cancel: Cancel<'_>,
     mut stages: Option<&mut Stages>,
-) -> Result<Output> {
+) -> Result<Rendering> {
     ensure!(
         space == crate::color::OutputSpace::Srgb || stages.is_none(),
         "Only sRGB renders run on the GPU"
@@ -486,7 +487,7 @@ pub(crate) fn render_preview(
             .and_then(|s| s.backend.finish(&out, r, sigma, edge, cancel))
     {
         if region.is_none() {
-            return Ok(Output::Pixels(finished));
+            return Ok(Rendering::pixels(finished));
         }
         out = finished;
         gpu_sharpened = true;
@@ -506,7 +507,7 @@ pub(crate) fn render_preview(
     );
     cancel.check("Render superseded")?;
     if region.is_some() {
-        Ok(Output::Pixels(crop(out, [x - left, y - top, w, h])))
+        Ok(Rendering::pixels(crop(out, [x - left, y - top, w, h])))
     } else {
         // Spatial effects retain their CPU reference implementation. Resize can
         // still use compute after those effects, without sharpening twice.
@@ -518,10 +519,10 @@ pub(crate) fn render_preview(
                     .finish(&out, &finished_recipe, sigma, max_edge, cancel)
             });
             if let Some(finished) = finished {
-                return Ok(Output::Pixels(finished));
+                return Ok(Rendering::pixels(finished));
             }
             cancel.check("Render superseded")?;
         }
-        Ok(Output::Pixels(resize(out, max_edge)))
+        Ok(Rendering::pixels(resize(out, max_edge)))
     }
 }

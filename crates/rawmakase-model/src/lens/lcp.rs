@@ -443,6 +443,10 @@ impl Profiles {
     pub fn dirs(&self) -> &[PathBuf] {
         &self.0.dirs
     }
+    /// The folder imports write to: the first, if there is one.
+    pub fn destination(&self) -> Option<&Path> {
+        self.0.dirs.first().map(PathBuf::as_path)
+    }
     /// The profiles as the files are now.
     pub fn current(&self) -> Arc<Library> {
         self.0.cache.current(&self.0.dirs)

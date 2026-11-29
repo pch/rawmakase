@@ -249,12 +249,12 @@ impl Editor {
         // interface, now and when it changes. The whole interface zooms rather
         // than only its fonts, so panels sized for their labels grow with them.
         follow_text_scale(&cc.egui_ctx);
-        library::remember_drives_in(crate::storage::data_dir().join("drives.json"));
+        library::remember_drives_in(crate::environment::data_dir().join("drives.json"));
         let mut editor = Self::with_backend(
             &cc.egui_ctx,
             path,
             session,
-            Some(crate::storage::data_dir().join("session.json")),
+            Some(crate::environment::data_dir().join("session.json")),
             worker::RenderBackend::Gpu(cc.wgpu_render_state.clone()),
             libraries,
         );
@@ -493,7 +493,7 @@ impl Editor {
             },
             step_name: Default::default(),
             preview: Default::default(),
-            document: Default::default(),
+            document: develop::state::Document::with_undo_log(),
             context: ctx.clone(),
             session: session_state,
             library: None,

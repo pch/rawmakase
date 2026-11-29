@@ -1191,7 +1191,7 @@ fn to_show(exported: &[PathBuf]) -> Vec<PathBuf> {
 /// Where the Export dialog keeps the last export's choices: `export.json` in
 /// the data folder.
 pub(in crate::app) fn settings_file() -> std::path::PathBuf {
-    crate::storage::data_dir().join("export.json")
+    crate::environment::data_dir().join("export.json")
 }
 
 #[cfg(test)]

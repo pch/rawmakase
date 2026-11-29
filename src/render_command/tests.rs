@@ -142,7 +142,7 @@ fn render_layers_its_edit_sources_in_order() {
         &photo,
         &sidecar,
         &ExportOptions::default(),
-        &crate::storage::data_dir(),
+        &crate::environment::data_dir(),
     )
     .unwrap();
     assert_eq!(exposure_rendered(&photo, &brighter, |_| {}).0, 0.3);
@@ -778,7 +778,105 @@ fn the_context_is_made_as_gpu_asks() {
     }
     assert_eq!(*asked.borrow(), [false, true]);
 }
+/// `--rule-dump` writes the global tone rule's diagnostics beside a stage tap,
+/// for `scripts/corpus/scene-tone-rule.py`; a tap without it writes none.
+#[test]
+fn a_stage_tap_writes_the_tone_rules_diagnostics_only_when_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "chart.dng");
+    let xmp = dir.path().join("shadows.xmp");
+    std::fs::write(
+        &xmp,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Version="15.0" crs:ProcessVersion="11.0" crs:Shadows2012="+100"/></rdf:RDF></x:xmpmeta>"#,
+    )
+    .unwrap();
+    let dump = dir.path().join("rule");
+    let tap = |output: &str, rule_dump: Option<PathBuf>| {
+        let options = Render {
+            input: photo.clone(),
+            output: dir.path().join(output),
+            xmp: Some(xmp.clone()),
+            tap: Some(Tap::SceneInput),
+            rule_dump,
+            ..Default::default()
+        };
+        let run = run(|console| {
+            render(
+                &options,
+                &Desktop {
+                    context: &context_for,
+                    libraries: &Default::default(),
+                    raw_defaults: &RawDefaults::default,
+                },
+                Cancel::NEVER,
+                console,
+            )
+        });
+        assert!(run.result.is_ok(), "{:?}: {}", run.result, run.err);
+    };
+    tap("plain.tif", None);
+    assert!(!dump.with_extension("map").exists());
+    tap("dumped.tif", Some(dump.clone()));
+    for written in [
+        dump.clone(),
+        dump.with_extension("map"),
+        dump.with_extension("white"),
+    ] {
+        assert!(written.is_file(), "{}", written.display());
+    }
+}
 
+/// What an export has to say of its file is said on the error stream, as
+/// the desktop says it: a Guided Upright whose one guide can't be solved.
+#[test]
+fn render_says_what_its_export_noted() {
+    use crate::model::transform::{UprightGuide, UprightMode};
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "chart.dng");
+    let metadata = crate::photo::open(&photo, &crate::photo::LensProfiles::none())
+        .unwrap()
+        .metadata;
+    let mut guided = Recipe::for_metadata(&metadata);
+    guided.upright.mode = UprightMode::Guided;
+    guided.upright.guides = vec![UprightGuide {
+        a: [0.2, 0.1],
+        b: [0.2, 0.9],
+    }];
+    // A preset can't hold Guided's guides: an edit an older release saved
+    // beside the photo can.
+    crate::catalog::legacy_sidecar::save(
+        &photo,
+        &guided,
+        &crate::export_settings::ExportOptions::default(),
+        dir.path(),
+    )
+    .unwrap();
+    let out = dir.path().join("guided.tif");
+    let options = Render {
+        input: photo,
+        output: out,
+        max_edge: 64,
+        ..Default::default()
+    };
+    let run = run(|console| {
+        render(
+            &options,
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(run.result.is_ok(), "{:?}: {}", run.result, run.err);
+    assert!(
+        run.err.contains("Guided Upright: draw two or more guides"),
+        "{}",
+        run.err
+    );
+}
 /// The command line reads the desktop's decode cache and adds no decode to
 /// it: a render keeps nothing of the photo there.
 #[test]

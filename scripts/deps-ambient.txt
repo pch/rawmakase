@@ -2,6 +2,3 @@
 # given, in the production code of the library's crates: `path kind count`.
 # Checked by scripts/ambient.py (and scripts/deps.py check). It only shrinks:
 # docs/embedding-plan.md empties it. Never raise a count to make a change pass.
-crates/rawmakase-engine/src/develop/local_tone_rule.rs env 2
-crates/rawmakase-engine/src/develop/pipeline/tone.rs env 1
-crates/rawmakase-model/src/storage/files.rs folder 5

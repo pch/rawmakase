@@ -228,7 +228,7 @@ fn history_and_unsaved_changes_cross_from_the_edit_session() {
 
     let saved = home.path().join("edit.json");
     assert_eq!(
-        json(&editor.save_recipe(1, &saved).unwrap()),
+        json(&editor.save_edit(1, &saved).unwrap()),
         history(true, true, false)
     );
     assert!(saved.exists());
@@ -236,7 +236,7 @@ fn history_and_unsaved_changes_cross_from_the_edit_session() {
     let changed = json(&editor.set_parameter("contrast", 0.1, false, 9).unwrap());
     assert_eq!(changed["history"], history(true, false, true));
     // A save that fails (onto a folder) leaves it unsaved.
-    assert!(editor.save_recipe(1, home.path()).is_err());
+    assert!(editor.save_edit(1, home.path()).is_err());
     assert_eq!(
         json(&editor.describe())["history"],
         history(true, false, true)
@@ -294,10 +294,10 @@ fn a_save_during_another_leaves_the_file_with_the_newer_recipe() {
         let (editor, saved) = (editor.clone(), saved.clone());
         std::thread::spawn(move || {
             editor
-                .save_with(1, &saved, |photo, recipe, path| {
+                .save_with(1, &saved, |recipe, path| {
                     started.send(()).unwrap();
                     released.recv().unwrap();
-                    photo.save_recipe(recipe, path)
+                    recipe.save_to(path)
                 })
                 .unwrap()
         })
@@ -308,7 +308,7 @@ fn a_save_during_another_leaves_the_file_with_the_newer_recipe() {
     let second = {
         let (editor, saved) = (editor.clone(), saved.clone());
         std::thread::spawn(move || {
-            let history = editor.save_recipe(1, &saved).unwrap();
+            let history = editor.save_edit(1, &saved).unwrap();
             done.send(()).unwrap();
             history
         })
@@ -344,10 +344,10 @@ fn a_save_whose_photo_was_replaced_writes_nothing() {
         let (editor, held) = (editor.clone(), held.clone());
         std::thread::spawn(move || {
             editor
-                .save_with(1, &held, |photo, recipe, path| {
+                .save_with(1, &held, |recipe, path| {
                     started.send(()).unwrap();
                     released.recv().unwrap();
-                    photo.save_recipe(recipe, path)
+                    recipe.save_to(path)
                 })
                 .unwrap()
         })
@@ -358,7 +358,7 @@ fn a_save_whose_photo_was_replaced_writes_nothing() {
     editor.open(&other, 3).unwrap();
     let second = {
         let (editor, saved) = (editor.clone(), saved.clone());
-        std::thread::spawn(move || editor.save_recipe(1, &saved))
+        std::thread::spawn(move || editor.save_edit(1, &saved))
     };
     editor.set_parameter("exposure", 1., false, 4).unwrap();
     release.send(()).unwrap();
@@ -369,7 +369,7 @@ fn a_save_whose_photo_was_replaced_writes_nothing() {
     // Asked for the photo shown, it saves.
     let shown = json(&editor.describe())["photo"]["asked"].as_u64().unwrap() as u32;
     assert_eq!(shown, 3);
-    editor.save_recipe(shown, &saved).unwrap();
+    editor.save_edit(shown, &saved).unwrap();
     assert_eq!(json(&editor.describe())["history"]["unsaved"], false);
 }
 

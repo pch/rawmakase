@@ -92,6 +92,9 @@ pub struct EditSession {
     frame_open: bool,
     /// See [`Self::mask_lists`].
     mask_lists: u64,
+    /// The clock of the program's undo log its History keeps changes for,
+    /// if it keeps one ([`Self::with_undo_log`]).
+    undo_log: Option<fn() -> u64>,
 }
 impl Default for EditSession {
     fn default() -> Self {
@@ -102,6 +105,7 @@ impl Default for EditSession {
             save: SaveState::default(),
             frame_open: false,
             mask_lists: 0,
+            undo_log: None,
         }
     }
 }
@@ -112,6 +116,29 @@ fn next_session() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 impl EditSession {
+    /// A session whose History keeps each change it records for the
+    /// program's own undo log, to be taken with [`Self::take_recorded`] and
+    /// numbered by `clock`, which the program numbers its other commands by
+    /// too. A session made by [`Default`] is its own Undo and keeps no log.
+    pub fn with_undo_log(clock: fn() -> u64) -> Self {
+        Self {
+            history: History::logged(clock),
+            undo_log: Some(clock),
+            ..Self::default()
+        }
+    }
+    /// A new session with nothing in it, keeping its changes for the same
+    /// undo log as this one, if this one keeps one.
+    pub fn fresh(&self) -> Self {
+        match self.undo_log {
+            Some(clock) => Self::with_undo_log(clock),
+            None => Self::default(),
+        }
+    }
+    /// A History with nothing in it, keeping this session's undo log if it has one.
+    fn new_history(&self) -> History {
+        self.undo_log.map_or_else(History::default, History::logged)
+    }
     /// The settings.
     pub fn recipe(&self) -> &Recipe {
         &self.recipe
@@ -136,11 +163,15 @@ impl EditSession {
     /// computed off the UI thread) as one History step, `step` or one named for what
     /// changed, to be saved. Returns what `edit` returns.
     pub fn change<T>(&mut self, step: Option<Step>, edit: impl FnOnce(&mut Recipe) -> T) -> T {
+        debug_assert!(
+            !self.frame_open,
+            "inside an editor frame, change the settings in place; the frame records them"
+        );
         let before = self.recipe.clone();
         let out = edit(&mut self.recipe);
         // A change that changed nothing is no step, and names none.
         if self.recipe != before {
-            self.commit(before, step);
+            self.record_change(before, step);
         }
         out
     }
@@ -175,26 +206,33 @@ impl EditSession {
             self.save.mark_changed();
         }
     }
-    /// Starts over with `recipe`, recording nothing: a photo opened, a snapshot or
-    /// History state shown, settings read back. History and save state are the
-    /// caller's to set alongside, as the case needs.
+    /// Sets the settings to `recipe`, recording nothing, for a test to set up
+    /// the photo it then edits. Returns the settings it replaced.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn replace(&mut self, recipe: Recipe) -> Recipe {
         self.set_whole(|s| std::mem::replace(&mut s.recipe, recipe))
     }
-    /// Sets the settings as a whole to `recipe` (a paste, Reset, a snapshot,
-    /// Before's settings) as one History step named `step`, to be saved, with a
-    /// change of masks counted; inside an editor frame, the frame records it as
-    /// it ends, with whatever else it changed. Settings already `recipe` are no
-    /// step, and leave no name for the next one. Returns whether they changed.
-    pub fn replace_as_step(&mut self, recipe: Recipe, step: Step) -> bool {
+    /// Sets the settings as a whole to `recipe` (a preset, a paste, Reset, a
+    /// snapshot, Before's settings) as one History step, `step` or one named for
+    /// what changed, to be saved, with a change of masks counted; inside an
+    /// editor frame, the frame records it as it ends, with whatever else it
+    /// changed. Settings already `recipe` are no step, and leave no name for the
+    /// next one. Returns whether they changed.
+    ///
+    /// What the photo must be measured for afterwards (Upright's corrections,
+    /// Auto Straighten's angle) is stored with [`Self::store_analysis`] once
+    /// this returns: it is part of the photo, not of the step.
+    pub fn replace_as_step(&mut self, recipe: Recipe, step: Option<Step>) -> bool {
         if recipe == self.recipe {
             return false;
         }
         let before = self.set_whole(|s| std::mem::replace(&mut s.recipe, recipe));
         if self.frame_open {
-            self.history.label(step);
+            if let Some(step) = step {
+                self.history.label(step);
+            }
         } else {
-            self.commit(before, Some(step));
+            self.record_change(before, step);
         }
         true
     }
@@ -224,6 +262,7 @@ impl EditSession {
     /// History, a gesture still held saved as the step it will become, and the
     /// ticket that finishes it. `None` when nothing needs saving. A save begun
     /// over one in flight replaces it: only the newer one's result counts.
+    #[must_use = "a save begun is finished with its ticket, or the edit stays to be saved"]
     pub fn begin_save(&mut self) -> Option<Saving> {
         if !self.save.needs_save() {
             return None;
@@ -266,7 +305,8 @@ impl EditSession {
     pub fn name_next_step(&mut self, step: Step) {
         self.history.label(step);
     }
-    /// The changes History recorded since the last call, for the shared Undo.
+    /// The changes History recorded since the last call, for the program's
+    /// undo log; none when the session keeps none ([`Self::with_undo_log`]).
     pub fn take_recorded(&mut self) -> Vec<history::Recorded> {
         self.history.take_recorded()
     }
@@ -279,7 +319,7 @@ impl EditSession {
         self.id = next_session();
         self.frame_open = false;
         self.set_whole(|s| s.recipe = recipe);
-        self.history = History::default();
+        self.history = self.new_history();
         self.save = SaveState::Clean;
         let protect = match stored {
             Stored::Nothing => None,
@@ -288,7 +328,7 @@ impl EditSession {
                 let unreadable = match history {
                     StoredHistory::None => None,
                     StoredHistory::Saved(saved) => {
-                        self.history = History::restored(*saved, &self.recipe);
+                        self.history = self.new_history().with_saved(*saved, &self.recipe);
                         None
                     }
                     StoredHistory::Unreadable(why) => Some(format!("{why}; edit protected")),
@@ -396,10 +436,17 @@ impl EditSession {
     pub fn save_state_mut(&mut self) -> &mut SaveState {
         &mut self.save
     }
+    /// Records the change from `before` to the current settings, which a test
+    /// set up, as one History step, as [`Self::change`] does.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn commit(&mut self, before: Recipe, step: Option<Step>) -> bool {
+        self.record_change(before, step)
+    }
     /// Records the change from `before` to the current settings as one History
     /// step, named `step` or for what changed, to be saved. Returns whether the
     /// settings changed.
-    pub fn commit(&mut self, before: Recipe, step: Option<Step>) -> bool {
+    fn record_change(&mut self, before: Recipe, step: Option<Step>) -> bool {
+        debug_assert!(!self.frame_open, "an editor frame records its own changes");
         // A gesture still held is a step of its own, up to where this began.
         self.history.finish_gesture(&before);
         model::edit::turn_on_edited_panel(&before, &mut self.recipe);
@@ -457,14 +504,6 @@ impl EditSession {
     }
 }
 
-/// A number that orders the changes made in the same frame, edits and catalog
-/// commands alike.
-pub fn sequence() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,6 +513,34 @@ mod tests {
             exposure: 1.,
             ..Recipe::default()
         }
+    }
+
+    #[test]
+    fn only_a_session_with_an_undo_log_keeps_its_changes_numbered() {
+        let mut own = EditSession::default();
+        own.change(None, |r| r.contrast = 10.);
+        assert!(own.undo());
+        assert!(own.take_recorded().is_empty());
+
+        fn clock() -> u64 {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(100);
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        }
+        let mut logged = EditSession::with_undo_log(clock);
+        logged.change(None, |r| r.contrast = 10.);
+        assert!(logged.jump(0));
+        let recorded = logged.take_recorded();
+        assert_eq!(recorded.len(), 2);
+        assert!(recorded[0].sequence < recorded[1].sequence);
+        assert!(!recorded[0].click && recorded[1].click);
+        // Opened again, the session still keeps its log.
+        logged.open(Opening {
+            recipe: edited(),
+            stored: Stored::Nothing,
+        });
+        logged.change(None, |r| r.contrast = 5.);
+        assert_eq!(logged.take_recorded().len(), 1);
     }
 
     #[test]
@@ -674,7 +741,7 @@ mod tests {
         more.masks.push(Default::default());
         // Outside a frame.
         let mut session = EditSession::default();
-        assert!(session.replace_as_step(more.clone(), Step::new("Paste Settings", "")));
+        assert!(session.replace_as_step(more.clone(), Some(Step::new("Paste Settings", ""))));
         assert_eq!(session.mask_lists(), 1);
         let (steps, applied) = session.history().steps();
         assert_eq!((steps[0].name.as_str(), applied), ("Paste Settings", 1));
@@ -684,7 +751,7 @@ mod tests {
         // Inside one: the frame records it.
         let mut session = EditSession::default();
         let frame = session.begin();
-        assert!(session.replace_as_step(more.clone(), Step::new("Reset Settings", "")));
+        assert!(session.replace_as_step(more.clone(), Some(Step::new("Reset Settings", ""))));
         assert_eq!(session.history().steps().1, 0);
         session.finish(frame, Gesture::Released);
         let (steps, applied) = session.history().steps();
@@ -693,7 +760,7 @@ mod tests {
         assert!(session.undo());
         assert_eq!(*session.recipe(), Recipe::default());
         // The settings already as asked: no step, and no name for the next.
-        assert!(!session.replace_as_step(Recipe::default(), Step::new("Reset Settings", "")));
+        assert!(!session.replace_as_step(Recipe::default(), Some(Step::new("Reset Settings", ""))));
         session.change(None, |r| r.exposure = 2.);
         assert_ne!(session.history().steps().0[0].name, "Reset Settings");
     }

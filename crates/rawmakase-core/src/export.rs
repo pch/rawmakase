@@ -163,7 +163,7 @@ impl ExportRequest {
 }
 
 /// What an export wrote, from [`Photo::export`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Exported {
     /// The image's width in pixels, as written: oriented, cropped and sized.
@@ -173,8 +173,9 @@ pub struct Exported {
     /// An HDR export's highest level, 1 being graphics white: how far above
     /// SDR white its brightest pixel is. `None` for an SDR export.
     pub hdr_peak: Option<f32>,
-    /// What the export has to say about the file, if anything.
-    pub notice: Option<Notice>,
+    /// What the export has to say about the file, in the order it found it:
+    /// most exports have nothing to say.
+    pub notices: Vec<Notice>,
 }
 
 /// What an export does with a file already at its target.
@@ -201,6 +202,10 @@ pub enum Notice {
         /// The size of the file written.
         written: u64,
     },
+    /// The edit's Guided Upright was solved for this photo as it was
+    /// exported, and its guides could not be solved as drawn: why, in
+    /// Develop's words. What it could correct was corrected.
+    GuidedUpright(&'static str),
 }
 
 impl std::fmt::Display for Notice {
@@ -211,6 +216,7 @@ impl std::fmt::Display for Notice {
                 let note = rawmakase_export::export::OverLimit { limit, written };
                 write!(f, "{note}")
             }
+            Notice::GuidedUpright(why) => f.write_str(why),
         }
     }
 }
@@ -244,7 +250,9 @@ impl Photo {
     /// a service, with another context's, or from a context given no local
     /// data folder or ONNX Runtime library, `Other` for a service that was
     /// stopped, [`Missing::Model`](crate::Missing::Model) when its model isn't
-    /// installed; then AI Denoise's own failures, of their kinds.
+    /// installed; then AI Denoise's own failures, of their kinds, among them
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) when none of the
+    /// runtimes the context was given loads.
     /// [`ErrorKind::Changed`](crate::ErrorKind::Changed) when the photo's file
     /// is no longer the one opened; [`ErrorKind::Cancelled`](crate::ErrorKind::Cancelled).
     pub fn export(
@@ -277,10 +285,18 @@ impl Photo {
         job::check(&recipe.0, &settings, target).map_err(Error::of)?;
         let image = self.decode_in(crate::Decode::Full, true, cancel)?;
         let ctx = self.context();
+        let mut notices = Vec::new();
+        let mut recipe = recipe.0.clone();
+        // What the edit has yet to measure, as the desktop's batch export
+        // measures it: a recipe measured when its preset was applied has
+        // nothing left.
+        if let Some(issue) = crate::edit::measure(&mut recipe, image.camera()) {
+            notices.push(Notice::GuidedUpright(issue.message()));
+        }
         let job = job::Photo {
             image: image.camera().clone(),
             source: self.path().to_path_buf(),
-            recipe: recipe.0.clone(),
+            recipe,
             values: Default::default(),
             watermark: None,
             watermarks: Default::default(),
@@ -303,16 +319,17 @@ impl Photo {
             progress,
         )
         .map_err(Error::of)?;
+        // The library draws no watermark, so a JPEG over its size limit is
+        // the one thing the writing can note.
+        notices.extend(noted.over_limit.map(|n| Notice::OverSizeLimit {
+            limit: n.limit,
+            written: n.written,
+        }));
         Ok(Exported {
             width: noted.size.0,
             height: noted.size.1,
             hdr_peak: noted.hdr_peak,
-            // The library draws no watermark, so a JPEG over its size limit
-            // is the one thing its export can note.
-            notice: noted.over_limit.map(|n| Notice::OverSizeLimit {
-                limit: n.limit,
-                written: n.written,
-            }),
+            notices,
         })
     }
 }

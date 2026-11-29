@@ -140,9 +140,9 @@ fn an_export_has_the_desktop_s_pixels() {
     let photo = ctx.open(&chart, Cancel::NEVER).unwrap();
     let recipe = edited(&ctx, &photo);
     let saved = dir.path().join("recipe.json");
-    photo.save_recipe(&recipe, &saved).unwrap();
+    photo.save_as_preset(&recipe, &saved).unwrap();
     let ours = dir.path().join("library.tif");
-    let loaded = ctx.load_recipe(&saved).unwrap();
+    let loaded = ctx.recipe_from_preset(&saved).unwrap();
     photo
         .export(&loaded, &ExportRequest::new(&ours), Cancel::NEVER, |_| {})
         .unwrap();

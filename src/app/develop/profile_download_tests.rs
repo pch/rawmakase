@@ -285,7 +285,7 @@ fn a_profile_file_replaced_after_installation_is_not_applied() {
     let recipe = e.document.edit.recipe().clone();
     let swapped = write(dir.path(), "installed.dcp", &dcp(&reviewed.profile.name, 2));
     assert!(
-        crate::camera_profiles::ProfileLibrary::for_tests()
+        crate::camera_profiles::ProfileLibrary::none()
             .load(&swapped, &x_t20())
             .is_ok()
     );
@@ -783,7 +783,7 @@ fn reopening_the_offer_rechecks_a_resolved_file_conflict() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = editor();
     open(&mut e, x_t20(), dir.path());
-    let library = crate::storage::data_dir().join("camera-profiles");
+    let library = crate::environment::data_dir().join("camera-profiles");
     std::fs::create_dir_all(&library).unwrap();
     let conflict = library.join(&entry().profile.filename);
     std::fs::write(&conflict, b"a different profile already here").unwrap();

@@ -35,11 +35,13 @@ pub struct Mark {
     state: u64,
 }
 
-/// A change to the recipe for the shared undo log: a recorded step or a
-/// click in the History panel, with the History positions around it.
+/// A change to the recipe for a program's undo log ([`History::logged`]): a
+/// recorded step or a click in the History panel, with the History positions
+/// around it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recorded {
-    /// Orders it among Library commands made in the same frame.
+    /// Its number from the log's clock, which orders it among the program's
+    /// other commands.
     pub sequence: u64,
     pub before: Recipe,
     pub after: Recipe,
@@ -57,8 +59,8 @@ pub struct History {
     /// the oldest remaining one starts from.
     dropped: usize,
     origin: u64,
-    /// Changes not yet handed to the shared undo log.
-    recorded: Vec<Recorded>,
+    /// The changes kept for a program's undo log, when it keeps one.
+    log: Option<Log>,
     /// States before each step, oldest first, with the step that left them.
     undo: VecDeque<(Recipe, Step)>,
     /// States after each undone step, the next one last.
@@ -75,7 +77,7 @@ impl Default for History {
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             dropped: 0,
             origin: 0,
-            recorded: Vec::new(),
+            log: None,
             undo: VecDeque::new(),
             redo: Vec::new(),
             gesture: None,
@@ -84,6 +86,15 @@ impl Default for History {
         }
     }
 }
+/// The changes History recorded and not yet taken, for a program that keeps
+/// one undo log across its edits and its other commands (RAWmakase's desktop
+/// merges them with its catalog's), each numbered by the program's `clock`
+/// so the program can put them in order with its own.
+struct Log {
+    clock: fn() -> u64,
+    recorded: Vec<Recorded>,
+}
+
 /// A new state identity for a step.
 fn next_state() -> u64 {
     static STATES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -136,7 +147,23 @@ impl History {
     /// changed since (Undo after moving to another photo, or a sidecar import), that change
     /// becomes the latest step, as Lightroom adds one.
     pub fn restored(saved: SavedHistory, current: &Recipe) -> Self {
-        let mut history = Self::default();
+        Self::default().with_saved(saved, current)
+    }
+    /// History that keeps what it records for a program's undo log (see
+    /// [`Self::take_recorded`]), each change numbered by `clock`.
+    pub fn logged(clock: fn() -> u64) -> Self {
+        Self {
+            log: Some(Log {
+                clock,
+                recorded: Vec::new(),
+            }),
+            ..Self::default()
+        }
+    }
+    /// This History, empty, given the steps of `saved` for an edit now at
+    /// `current`, as [`Self::restored`] describes.
+    pub(crate) fn with_saved(self, saved: SavedHistory, current: &Recipe) -> Self {
+        let mut history = self;
         let SavedHistory {
             origin,
             steps,
@@ -189,9 +216,20 @@ impl History {
             state: self.undo.back().map_or(self.origin, |(_, s)| s.state),
         }
     }
-    /// The changes made since the last call, for the shared undo log.
+    /// The changes made since the last call, for the program's undo log;
+    /// none when this History keeps no log ([`Self::logged`]).
     pub fn take_recorded(&mut self) -> Vec<Recorded> {
-        std::mem::take(&mut self.recorded)
+        self.log
+            .as_mut()
+            .map(|log| std::mem::take(&mut log.recorded))
+            .unwrap_or_default()
+    }
+    /// Keeps `change`, numbered, for the program's undo log, if it keeps one.
+    fn log(&mut self, change: impl FnOnce(u64) -> Recorded) {
+        if let Some(log) = &mut self.log {
+            let sequence = (log.clock)();
+            log.recorded.push(change(sequence));
+        }
     }
     /// A click on a History step: `go_to`, recorded as one change.
     pub fn jump(&mut self, applied: usize, current: &mut Recipe) -> bool {
@@ -199,12 +237,13 @@ impl History {
         if !self.go_to(applied, current) {
             return false;
         }
-        self.recorded.push(Recorded {
-            sequence: crate::sequence(),
+        let at_after = self.mark();
+        self.log(|sequence| Recorded {
+            sequence,
             before,
             after: current.clone(),
             at_before,
-            at_after: self.mark(),
+            at_after,
             click: true,
         });
         true
@@ -315,21 +354,22 @@ impl History {
 
     pub fn record(&mut self, before: Recipe, after: &Recipe) -> bool {
         let at_before = self.mark();
-        let recorded = before.clone();
+        let recorded = self.log.is_some().then(|| before.clone());
         if !self.push(before, after) {
             return false;
         }
-        self.recorded.push(Recorded {
-            sequence: crate::sequence(),
-            before: recorded,
+        let at_after = self.mark();
+        self.log(|sequence| Recorded {
+            sequence,
+            before: recorded.unwrap_or_default(),
             after: after.clone(),
             at_before,
-            at_after: self.mark(),
+            at_after,
             click: false,
         });
         true
     }
-    /// Adds a step without handing it to the shared undo log.
+    /// Adds a step without keeping it for the undo log.
     fn push(&mut self, before: Recipe, after: &Recipe) -> bool {
         let label = self.label.take();
         if before == *after {

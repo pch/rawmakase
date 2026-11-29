@@ -799,7 +799,7 @@ fn editor_with_a_neighbour_waiting(
         ctx.clone(),
         cache.clone(),
         crate::libraries::Libraries {
-            profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
+            profiles: crate::camera_profiles::ProfileLibrary::none(),
             ..Default::default()
         },
     );
