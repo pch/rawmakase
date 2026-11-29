@@ -136,7 +136,11 @@ fn changed_source_refused() -> Result<()> {
         &no_store(),
     )?;
     fs::write(&p, b"two longer")?;
-    assert!(load(&p, None).is_err());
+    let changed = load(&p, None).unwrap_err();
+    assert!(
+        changed.is::<rawmakase_model::error::Changed>(),
+        "{changed:#}"
+    );
     Ok(())
 }
 /// Spots and masks go to the companion file, so the sidecar itself stays a recipe

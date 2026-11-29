@@ -85,10 +85,12 @@ fn parse_sidecar(path: &Path, id: &Identity) -> Result<Sidecar> {
     let mut v: serde_json::Value = serde_json::from_reader(File::open(path)?)?;
     migrate_recipe(&mut v)?;
     let s: Sidecar = serde_json::from_value(v)?;
-    ensure!(
-        &s.source == id,
-        "RAW identity differs from saved edits: sidecar preserved"
-    );
+    if &s.source != id {
+        return Err(rawmakase_model::error::Changed::new(
+            "RAW identity differs from saved edits: sidecar preserved",
+        )
+        .into());
+    }
     s.recipe.validate()?;
     s.export.validate()?;
     Ok(s)

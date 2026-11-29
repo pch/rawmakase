@@ -111,10 +111,12 @@ impl Catalog {
     /// `destination` unless the whole catalog is, and this catalog is not
     /// changed.
     pub fn export_catalog(&self, scope: &ExportScope, destination: &Path) -> Result<CatalogExport> {
-        ensure!(
-            !destination.exists(),
-            "A file already exists there; choose another name"
-        );
+        if destination.exists() {
+            return Err(rawmakase_model::error::Exists::new(
+                "A file already exists there; choose another name",
+            )
+            .into());
+        }
         let parent = crate::storage::parent_dir(destination);
         std::fs::create_dir_all(parent)?;
         let staging = tempfile::tempdir_in(parent)?;

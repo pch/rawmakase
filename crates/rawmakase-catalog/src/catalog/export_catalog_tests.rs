@@ -137,6 +137,25 @@ fn an_exported_folder_keeps_everything_of_its_photos_and_nothing_of_others() -> 
     Ok(())
 }
 
+/// Export as Catalog over a file that is there refuses as the destination
+/// existing, which a caller can tell from a failure, and leaves it as it was.
+#[test]
+fn an_export_over_an_existing_file_is_refused_as_existing() -> Result<()> {
+    let s = shoots()?;
+    let destination = s.dir.join("Taken.rawmakase");
+    std::fs::write(&destination, b"someone else's")?;
+    let refused = s
+        .catalog
+        .export_catalog(&ExportScope::Folders(vec![s.a]), &destination)
+        .unwrap_err();
+    assert!(
+        refused.is::<rawmakase_model::error::Exists>(),
+        "{refused:#}"
+    );
+    assert_eq!(std::fs::read(&destination)?, b"someone else's");
+    Ok(())
+}
+
 #[test]
 fn a_virtual_copy_chosen_takes_its_master_and_siblings() -> Result<()> {
     let mut s = shoots()?;

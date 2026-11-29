@@ -965,7 +965,10 @@ mod scenarios {
         let stopped = scan(&inputs, &|_| true, Cancel::new(&cancel), &|_| {
             cancel.store(true, std::sync::atomic::Ordering::Relaxed)
         });
-        assert!(stopped.is_err());
+        let stopped = stopped.unwrap_err();
+        // A stop the caller asked for, not a failure, and worded as it was.
+        assert!(stopped.is::<rawmakase_cancel::Cancelled>(), "{stopped:#}");
+        assert_eq!(format!("{stopped:#}"), "Synchronization stopped");
         Ok(())
     }
 

@@ -107,10 +107,12 @@ fn copy_collection_content(lr: &mut LightroomWrite<'_>) -> Result<()> {
 /// snapshot it reads is made beside the destination, never in the system's
 /// temporary folder, and goes with the import.
 pub fn import_lightroom(opener: &Opener, source: &Path, destination: &Path) -> Result<PathBuf> {
-    ensure!(
-        !destination.exists(),
-        "Destination exists; choose a new catalog filename"
-    );
+    if destination.exists() {
+        return Err(rawmakase_model::error::Exists::new(
+            "Destination exists; choose a new catalog filename",
+        )
+        .into());
+    }
     ensure_no_live_journal(
         source,
         "Lightroom catalog has a live journal. Close Lightroom and copy/export the catalog with its companion files first",
