@@ -526,7 +526,9 @@ pub fn rawmakase_core::Recipe::curve(&self) -> &rawmakase_model::color::curve::T
 pub fn rawmakase_core::Recipe::curve_mut(&mut self) -> rawmakase_core::CurveMut<'_>
 pub fn rawmakase_core::Recipe::from_json(&str) -> rawmakase_core::Result<rawmakase_core::Recipe>
 pub fn rawmakase_core::Recipe::hdr(&self) -> bool
+pub fn rawmakase_core::Recipe::load_from(impl core::convert::AsRef<std::path::Path>) -> rawmakase_core::Result<rawmakase_core::Recipe>
 pub fn rawmakase_core::Recipe::profile(&self) -> core::option::Option<&str>
+pub fn rawmakase_core::Recipe::save_to(&self, impl core::convert::AsRef<std::path::Path>) -> rawmakase_core::Result<()>
 pub fn rawmakase_core::Recipe::set_hdr(&mut self, bool)
 pub fn rawmakase_core::Recipe::to_json(&self) -> alloc::string::String
 pub fn rawmakase_core::Recipe::uses_ai_denoise(&self) -> bool
