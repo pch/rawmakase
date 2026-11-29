@@ -12,6 +12,8 @@ impl LibraryCore {
             Ok(committed) => {
                 self.filter();
                 self.ui_signals.fields_reload = true;
+                // People are named by their keywords.
+                self.people_names_changed();
                 if committed.value.before != committed.value.after {
                     self.messages.note(summary.to_string());
                     self.changes.keyword.push(KeywordCommand {
@@ -38,6 +40,7 @@ impl LibraryCore {
         self.session.restore_keywords(rows, other)?;
         self.filter();
         self.ui_signals.fields_reload = true;
+        self.people_names_changed();
         Ok(())
     }
     /// The Keyword List changes made since the last call, for the undo log.

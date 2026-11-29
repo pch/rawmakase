@@ -30,6 +30,11 @@ pub enum CoreUndoOutcome {
     AppliedRefreshEdits(Vec<PhotoId>),
     /// Writing to the catalog failed (error reported in `AppCore::messages`).
     Failed,
+    /// The command can never be applied (a People step taken before all face data
+    /// was deleted, in another window say): said in `AppCore::messages`, and let go
+    /// of rather than put back on its stack, where it would stand in front of the
+    /// older steps.
+    Dropped,
     /// Requires frontend orchestration (`Command::Sync`, `Command::Develop`
     /// carrying Auto Sync `synced` edits, or a closed Develop photo).
     NeedsFrontend,
@@ -124,6 +129,12 @@ impl AppCore {
             );
             commands.extend(
                 library
+                    .take_people_done()
+                    .into_iter()
+                    .map(|change| (change.sequence, Command::People(Box::new(change)))),
+            );
+            commands.extend(
+                library
                     .take_descriptive_done()
                     .into_iter()
                     .map(|change| (change.sequence, Command::Descriptive(Box::new(change)))),
@@ -155,6 +166,7 @@ impl AppCore {
                 | Command::SmartRules(_)
                 | Command::Descriptive(_)
                 | Command::Keywords(_)
+                | Command::People(_)
                 | Command::Stack(_)
         )
     }
@@ -251,6 +263,33 @@ impl AppCore {
                 self.apply_library_core(verb, &change.summary, &change.place, None, |library| {
                     library.restore_keywords(rows, other)
                 })
+            }
+            Command::People(change) => {
+                let (rows, other) = if redo {
+                    (&change.change.after, &change.change.before)
+                } else {
+                    (&change.change.before, &change.change.after)
+                };
+                let mut gone = false;
+                let outcome = self.apply_library_core(
+                    verb,
+                    &change.summary,
+                    &change.place,
+                    None,
+                    |library| {
+                        let restored = library.restore_people(rows, other);
+                        gone = restored
+                            .as_ref()
+                            .is_err_and(|e| e.is::<crate::catalog::FaceDataDeleted>());
+                        restored
+                    },
+                );
+                // Refused for good: all face data was deleted since, in another window.
+                if gone {
+                    CoreUndoOutcome::Dropped
+                } else {
+                    outcome
+                }
             }
             Command::Stack(change) => {
                 let (state, place) = if redo {
@@ -352,6 +391,10 @@ impl AppCore {
             }
             CoreUndoOutcome::Failed => (false, UndoStepOutcome::Nothing),
             CoreUndoOutcome::NeedsFrontend => (false, UndoStepOutcome::NeedsFrontend),
+            CoreUndoOutcome::Dropped => {
+                self.sync_command_revision();
+                return UndoStepOutcome::Nothing;
+            }
         };
         match (redo, applied) {
             (false, true) | (true, false) => self.undo_log.push_redo(command),

@@ -216,6 +216,12 @@ mod tests {
             ai_denoise_model: ModelInstaller::new(
                 std::env::temp_dir().join("rawmakase-headless-models"),
             ),
+            faces_model: ModelInstaller::faces(
+                std::env::temp_dir()
+                    .join("rawmakase-headless-models")
+                    .join("faces"),
+            ),
+            onnx_runtime: Default::default(),
             ai_loupe,
             lensfun: crate::app::develop::lensfun::Lensfun::suggesting(
                 false,
@@ -444,6 +450,127 @@ mod tests {
         assert!(!core.can_undo_core());
         assert!(core.can_redo_core());
 
+        let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
+        Ok(())
+    }
+
+    /// A catalog of one JPEG with one face found in it and finding people on, opened
+    /// headlessly in the Library.
+    fn headless_core_with_a_face(
+        dir: &std::path::Path,
+    ) -> anyhow::Result<(
+        AppCore,
+        crate::catalog::PhotoId,
+        Vec<crate::catalog::FaceId>,
+    )> {
+        let photos = dir.join("photos");
+        std::fs::create_dir(&photos)?;
+        image::RgbImage::new(8, 8).save(photos.join("a.jpg"))?;
+        let catalog_path = dir.join("people.rawmakase");
+        let mut catalog = Catalog::create(&catalog_path)?;
+        catalog.add_folder(&photos)?;
+        let photo = catalog.photos()?[0].id;
+        catalog.set_finds_people(true)?;
+        let saved = catalog.save_face_scans(&[crate::catalog::FaceScan {
+            photo,
+            model: rawmakase_faces::FACES.key(),
+            identity: crate::storage::Identity::read(&photos.join("a.jpg"))?,
+            size: (8, 8),
+            faces: vec![crate::catalog::FoundFace {
+                bbox: [0.1, 0.1, 0.5, 0.5],
+                score: 0.9,
+                pixels: 100.,
+                landmarks: [[0.2, 0.2]; 5],
+                embedding: vec![1., 0.],
+            }],
+        }])?;
+        drop(catalog);
+        let (mut core, _) = headless_core(Instant::now());
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let lib = core.install_ready_catalog(crate::app::catalog::types::ReadyCatalog::new(opened));
+        core.replace_library_core(lib);
+        Ok((core, photo, saved.added))
+    }
+
+    /// Delete All Face Data leaves no step of people's to undo or redo, logged or not
+    /// yet logged, and keeps the others.
+    #[test]
+    fn deleting_face_data_forgets_peoples_undo_steps() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut core, photo, faces) = headless_core_with_a_face(dir.path())?;
+        let res = core.execute_core_operation(Command {
+            operation: Operation::Metadata {
+                edit: Edit::Rating(2),
+                advance: false,
+            },
+            target: Target {
+                photo_id: Some(photo),
+                ..Target::default()
+            },
+        });
+        assert!(matches!(res, CoreCommandOutcome::Handled(Ok(_))));
+        let library = core.library.as_mut().unwrap();
+        library.change_people(
+            crate::catalog_session::PeopleEdit::Name(faces.clone(), "Ann".into()),
+            "Name Ann",
+        );
+        core.sync_undo_core();
+        assert_eq!(
+            core.undo_log.len(),
+            (2, 0),
+            "the rating and the name, logged"
+        );
+        // One more, not yet logged.
+        core.library.as_mut().unwrap().change_people(
+            crate::catalog_session::PeopleEdit::Name(faces, "Bo".into()),
+            "Name Bo",
+        );
+        core.delete_face_data()?;
+        assert_eq!(core.undo_log.len(), (1, 0), "only the rating is left");
+        core.sync_undo_core();
+        assert_eq!(
+            core.undo_log.len(),
+            (1, 0),
+            "nothing of people's was waiting"
+        );
+        assert!(!core.library.as_mut().unwrap().finds_people());
+        let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
+        Ok(())
+    }
+
+    /// A rating naming no photo goes nowhere while the People view hides the photos,
+    /// headlessly too; one naming its photo is made.
+    #[test]
+    fn a_metadata_edit_naming_no_photo_leaves_what_the_people_view_hides() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (mut core, photo, _) = headless_core_with_a_face(dir.path())?;
+        core.library.as_mut().unwrap().select(Some(photo));
+        core.library.as_mut().unwrap().view = crate::app::library::core::View::People;
+        let rating = |photo_id| Command {
+            operation: Operation::Metadata {
+                edit: Edit::Rating(3),
+                advance: false,
+            },
+            target: Target {
+                photo_id,
+                ..Target::default()
+            },
+        };
+        let res = core.execute_core_operation(rating(None));
+        assert!(
+            matches!(&res, CoreCommandOutcome::Handled(Err(e)) if e.code == "people_view"),
+            "refused"
+        );
+        assert_eq!(
+            core.library.as_ref().unwrap().photo(photo).unwrap().rating,
+            0
+        );
+        let res = core.execute_core_operation(rating(Some(photo)));
+        assert!(matches!(res, CoreCommandOutcome::Handled(Ok(_))));
+        assert_eq!(
+            core.library.as_ref().unwrap().photo(photo).unwrap().rating,
+            3
+        );
         let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
         Ok(())
     }

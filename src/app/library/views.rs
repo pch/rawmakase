@@ -15,14 +15,19 @@ fn view_icon(view: View) -> Icon {
         View::Loupe => Icon::LoupeView,
         View::Compare => Icon::BeforeAfter,
         View::Survey => Icon::SurveyView,
+        View::People => Icon::People,
     }
 }
 fn view_hover(view: View) -> String {
+    if view == View::People {
+        return "People".into();
+    }
     let (name, key) = match view {
         View::Grid => ("Grid", "G"),
         View::Loupe => ("Loupe", "E"),
         View::Compare => ("Compare", "C"),
         View::Survey => ("Survey", "N"),
+        View::People => unreachable!("said above"),
     };
     format!("{name} ({})", keys_text(key))
 }
@@ -38,13 +43,28 @@ impl<
             View::Loupe => self.open_loupe(),
             View::Compare => self.open_compare(),
             View::Survey => self.open_survey(),
+            View::People => self.open_people(),
         }
     }
     /// G: the grid, from any other view.
     pub(crate) fn show_grid(&mut self) {
+        self.close_people_view();
         self.close_loupe();
         self.close_compare();
         self.close_survey();
+    }
+    /// The People view, from any other; a person's page open before opens again.
+    pub(crate) fn open_people(&mut self) {
+        self.close_loupe();
+        self.close_compare();
+        self.close_survey();
+        self.core.view = View::People;
+    }
+    /// Leaves the People view for the grid, when it shows.
+    pub(crate) fn close_people_view(&mut self) {
+        if self.people_open() {
+            self.core.view = View::Grid;
+        }
     }
     /// A rating, flag or label key, applied as the view shows photos: to
     /// every one selected in the grid, else to the active one. With

@@ -73,6 +73,8 @@ fastframe_icons::icons! {
         PanelLeft => lucide "panel-left",
         Eye => lucide "eye",
         Search => lucide "search",
+        People => lucide "users",
+        Person => lucide "user",
         EyeOff => lucide "eye-off",
         Copy => lucide "copy",
         Paste => "clipboard-paste",

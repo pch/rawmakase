@@ -4085,6 +4085,21 @@ fn the_library_layout_is_kept_and_returned_to() -> Result<()> {
     assert_eq!(restored.ui.cell_style, cell::Style::Compact);
     Ok(())
 }
+/// The People view comes back when the Library opens again though no photo is shown
+/// (the filter matches none): it shows people, not photos.
+#[test]
+fn the_people_view_is_returned_to_without_a_photo_shown() -> Result<()> {
+    let (_directory, mut library) = library_of(&["a.RAF"])?;
+    library.filters.rating = Some(5);
+    library.filter();
+    assert!(library.visible.is_empty());
+    library.open_people();
+    let layout = library.layout();
+    let (_other, mut restored) = library_of(&["a.RAF"])?;
+    restored.apply_layout(&layout);
+    assert!(restored.people_open());
+    Ok(())
+}
 #[test]
 fn typed_keywords_follow_lightroom_s_separators() -> Result<()> {
     use super::descriptive::parse_keywords;

@@ -205,6 +205,8 @@ pub enum Context {
     Loupe,
     Compare,
     Survey,
+    /// The Library's People view.
+    People,
     /// The Library's Loupe and Develop: the zoom keys.
     LoupeZoom,
     Develop,

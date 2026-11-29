@@ -39,10 +39,18 @@ pub enum View {
     Loupe,
     Compare,
     Survey,
+    /// Lightroom Classic's People view: the faces found, by person.
+    People,
 }
 
 impl View {
-    pub const ALL: [Self; 4] = [Self::Grid, Self::Loupe, Self::Compare, Self::Survey];
+    pub const ALL: [Self; 5] = [
+        Self::Grid,
+        Self::Loupe,
+        Self::Compare,
+        Self::Survey,
+        Self::People,
+    ];
 }
 
 /// Signals accumulated by headless [`LibraryCore`] mutations for a frontend UI
@@ -64,6 +72,11 @@ pub struct LibraryUiSignals {
     pub renewed_files: Vec<PathBuf>,
     pub open_auto_stack: bool,
     pub open_save_quick: bool,
+    /// Finding people let go of what it held (turned off, perhaps in another
+    /// window): the face being named over the Loupe and the faces' cut-outs go.
+    pub people_forgotten: bool,
+    /// More photos are online: face cut-outs that couldn't be made are tried again.
+    pub people_crops_retry: bool,
 }
 
 pub struct LibraryCore {
@@ -182,6 +195,8 @@ pub struct LibraryCore {
     pub defaults: PreviewDefaults,
     /// Deferred invalidation signals for frontend UI adapters.
     pub ui_signals: LibraryUiSignals,
+    /// Finding people: the scan and grouping.
+    pub people: super::people::People,
 }
 
 impl LibraryCore {
@@ -258,6 +273,7 @@ impl LibraryCore {
             reread_finished: None,
             sidecar_writer,
             ui_signals: Default::default(),
+            people: Default::default(),
         };
         s.reloaded();
         if let Some(available) = prechecked_availability {
@@ -314,6 +330,10 @@ impl LibraryCore {
     }
     pub fn survey_open(&self) -> bool {
         self.view == View::Survey
+    }
+    /// Whether the People view shows.
+    pub fn people_open(&self) -> bool {
+        self.view == View::People
     }
     /// Whether rating, flag and label keys go to the active photo alone, as
     /// in the Loupe, Compare and Survey, rather than to every photo selected.
@@ -1224,6 +1244,7 @@ impl LibraryCore {
     /// whose bursts are to be stacked: read again after.
     pub fn stop_background_reads(&mut self) {
         self.import_bursts = None;
+        self.stop_people_scan();
         self.session.stop_background_reads();
     }
     /// Background reads go on after a file operation let the catalog go:
@@ -1234,6 +1255,7 @@ impl LibraryCore {
         if self.session.sidecar_settings().auto_write {
             self.sidecar_writer.nudge_auto();
         }
+        self.people_todo_changed();
         self.start_capture_times();
         self.start_photo_info();
         self.start_import_stacks();

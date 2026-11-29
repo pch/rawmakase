@@ -431,3 +431,13 @@ fn leaving_the_window_stops_a_key_cap_waiting() {
         "nothing written"
     );
 }
+
+/// The People view's commands are listed, under a group of their own: a command whose
+/// group the page doesn't draw can't be seen or given other keys.
+#[test]
+fn the_people_views_commands_are_listed_and_can_be_found() {
+    let mut page = Page::new(None);
+    page.query("faces chosen");
+    assert!(page.shows("Confirm the faces chosen, or name the groups chosen"));
+    assert!(page.shows("Say the faces chosen are not this person"));
+}
