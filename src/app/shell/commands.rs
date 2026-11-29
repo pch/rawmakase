@@ -912,6 +912,7 @@ impl Editor {
                         path,
                         max_edge,
                         space,
+                        self.exports.in_flight(),
                         self.document.load_id(),
                         self.automation.revision,
                         ctx.clone(),

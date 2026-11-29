@@ -99,7 +99,7 @@ impl Editor {
         let mut clicked = None;
         let mut hovered = None;
         let mut user_action = None;
-        let user = crate::presets::user::UserPresets::default();
+        let user = crate::presets::user::UserPresets::in_data_dir(&crate::storage::data_dir());
         let mut manage = false;
         let mut view_chosen = None;
         ui.spacing_mut().item_spacing.y = 0.;
@@ -464,8 +464,10 @@ impl Editor {
                                     self.presets.favorites.insert(id);
                                 }
                                 self.presets.revision += 1;
-                                if let Err(e) =
-                                    crate::presets::save_favorites(&self.presets.favorites)
+                                if let Err(e) = self
+                                    .libraries
+                                    .presets
+                                    .save_favorites(&self.presets.favorites)
                                 {
                                     self.messages.fail(e.to_string());
                                 }

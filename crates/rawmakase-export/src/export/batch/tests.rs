@@ -255,11 +255,12 @@ impl Fixture {
             watermark: None,
             watermarks: Default::default(),
             demosaic: Default::default(),
-            cache: Default::default(),
+            cache: rawmakase_decode::decode_cache::DecodeCache::none(),
             lenses: crate::photo::LensProfiles::none(),
             profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
             fits: Default::default(),
             ai: crate::ai_denoise::AiService::refusing("no AI Denoise in tests"),
+            in_flight: Default::default(),
         }
     }
 }
@@ -850,11 +851,12 @@ fn exporting_a_jpeg_never_replaces_it() -> Result<()> {
             watermark: None,
             watermarks: Default::default(),
             demosaic: Default::default(),
-            cache: Default::default(),
+            cache: rawmakase_decode::decode_cache::DecodeCache::none(),
             lenses: crate::photo::LensProfiles::none(),
             profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
             fits: Default::default(),
             ai: crate::ai_denoise::AiService::refusing("no AI Denoise in tests"),
+            in_flight: Default::default(),
         };
         run_all(&batch)
     };
@@ -911,11 +913,12 @@ fn exporting_never_replaces_another_photos_original() -> Result<()> {
         watermark: None,
         watermarks: Default::default(),
         demosaic: Default::default(),
-        cache: Default::default(),
+        cache: rawmakase_decode::decode_cache::DecodeCache::none(),
         lenses: crate::photo::LensProfiles::none(),
         profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
         fits: Default::default(),
         ai: crate::ai_denoise::AiService::refusing("no AI Denoise in tests"),
+        in_flight: Default::default(),
     };
     assert_eq!(batch.plan.entries[0].target, jpeg);
     let outcomes = run_all(&batch);

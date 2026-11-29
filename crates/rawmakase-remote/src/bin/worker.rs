@@ -38,7 +38,7 @@ rawmakase-remote-worker — run RAWmakase's selection models for another compute
                        the worker with the runtime's own error
     --threads N        intra-op threads (default: the CPU count, capped at 8)
     --runtime-lib FILE the ONNX Runtime library to load, instead of
-                       RAWMAKASE_ORT_LIB or the packaged locations
+                       RAWMAKASE_ORT_LIB or the folders beside this program
     -h, --help         this text
 ";
 
@@ -95,11 +95,18 @@ fn main() -> ExitCode {
         Ok(listener) => listener,
         Err(e) => die(format!("cannot listen on {listen}: {e}")),
     };
-    let options = LoadOptions {
+    let beside = std::env::current_exe()
+        .map(|exe| rawmakase_inference::runtime::dirs_beside(&exe))
+        .unwrap_or_default();
+    let runtime = runtime_search(
         runtime_library,
+        std::env::var_os(rawmakase_inference::RUNTIME_ENV),
+        &beside,
+    );
+    let options = LoadOptions {
+        runtime,
         threads,
         provider: Some(provider),
-        ..Default::default()
     };
     let engine = match Model::load(&model_dir, &options) {
         Ok(engine) => engine,
@@ -153,4 +160,43 @@ fn parse_provider(text: &str) -> Option<Provider> {
 fn die(why: String) -> ! {
     eprintln!("rawmakase-remote-worker: {why}");
     std::process::exit(2);
+}
+
+/// The runtimes this program tries, in order: the one its `--runtime-lib`
+/// option names alone, as its usage says, so a CUDA build named is never
+/// replaced by a CPU-only copy found elsewhere; otherwise the file the
+/// user's `variable` names, then those `beside` it, each tried until one
+/// loads.
+fn runtime_search(
+    option: Option<PathBuf>,
+    variable: Option<std::ffi::OsString>,
+    beside: &[PathBuf],
+) -> Vec<PathBuf> {
+    match option {
+        Some(library) => vec![library],
+        None => rawmakase_inference::runtime::runtime_candidates(variable, beside),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The option's library is the only one tried; without it, the
+    /// variable's comes first and those found beside follow
+    /// ([`runtime_candidates`](rawmakase_inference::runtime::runtime_candidates)'s
+    /// order).
+    #[test]
+    fn the_option_alone_is_tried_and_otherwise_every_runtime_found() {
+        let named = PathBuf::from("/opt/ort-cuda/libonnxruntime.so");
+        let variable = || Some("/the/variable".into());
+        assert_eq!(
+            runtime_search(Some(named.clone()), variable(), &[]),
+            [named]
+        );
+        assert_eq!(
+            runtime_search(None, variable(), &[PathBuf::from("/no/such/folder")]),
+            [PathBuf::from("/the/variable")]
+        );
+    }
 }

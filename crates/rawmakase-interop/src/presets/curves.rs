@@ -212,10 +212,11 @@ pub struct SavedCurves {
     pub dir: PathBuf,
 }
 
-impl Default for SavedCurves {
-    fn default() -> Self {
+impl SavedCurves {
+    /// The data folder `data`'s `curves`.
+    pub fn in_data_dir(data: &std::path::Path) -> Self {
         Self {
-            dir: crate::storage::data_dir().join("curves"),
+            dir: data.join("curves"),
         }
     }
 }

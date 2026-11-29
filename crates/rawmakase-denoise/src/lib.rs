@@ -1,15 +1,18 @@
 //! AI Denoise's service: one queue and one worker thread for every caller (Develop,
 //! export and the CLI), the model loaded once, and the results' disk cache
 //! (docs/rendering-quality.md#ai-denoise), with the model pack it runs
-//! ([`model_install`]). The app re-exports it as `rawmakase::ai_denoise`, and knows
+//! ([`pack`]). The app re-exports it as `rawmakase::ai_denoise`, and knows
 //! nothing of the app: the desktop editor's side (the open photo's result, the
 //! Library's Loupe) is the app's `app/develop/ai_denoise.rs`; the command line's
-//! is [`CommandLine`] and the `rawmakase denoise` development command, [`command`]. Export reaches it as a
+//! is the library's `AiDenoise`, one service for a whole command, which an
+//! export asks as an [`AiBase`]; the `rawmakase denoise` development command
+//! is the binary's (`src/denoise_command.rs`), over [`Service::on`] and
+//! [`Service::entry`]. Export reaches it as a
 //! [`rawmakase_decode::ai::denoise::AiBase`]; Develop asks for a photo with
 //! [`Service::request`] and receives its progress, a partial result after the tiles
 //! covering the 100% view, and the final result as [`Update`]s.
 //!
-//! A job's inputs are captured once, as its [`key_of`]: the file's identity, the model's
+//! A job's inputs are captured once, as its [`key`]: the file's identity, the model's
 //! digest, the adapter version, the provider and the build, which name its cache entry
 //! too. A request for a key already queued or running waits for that job. Shutdown
 //! follows docs/shutdown.md: [`Service::stop`] raises the stop flag and the running
@@ -21,16 +24,17 @@
 use rawmakase_decode::ai::cache as ai_cache;
 use rawmakase_decode::photo;
 use rawmakase_engine::develop;
-use rawmakase_model::{camera_data, model, storage};
+use rawmakase_model::{camera_data, storage};
 
 use crate::camera_data::CameraImage;
 use crate::develop::AiSource;
-use anyhow::{Result, anyhow, bail};
-use rawmakase_cancel::Cancel;
+use anyhow::{Result, anyhow};
+use rawmakase_cancel::{Cancel, Cancelled};
 use rawmakase_decode::ai::cache::{AiCache, AiEntry};
 use rawmakase_decode::ai::denoise::{AiBase, ModelOutput, PackedBayer, Unsupported, assemble};
 use rawmakase_inference::denoise::{GainReference, Grid, Output, TileModel, fit_gain, run};
 use rawmakase_inference::{InferenceError, Provider, RAWNIND};
+use rawmakase_model::error::{Changed, Invalid, MissingModel};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -76,9 +80,11 @@ pub type Sink = Arc<dyn Fn(Update) + Send + Sync>;
 pub type Stored = Arc<dyn Fn(&Path) + Send + Sync>;
 /// Opens a photo's mosaic for the model (the RAW decoders in the app, a stand-in in tests).
 pub type Source = Arc<dyn Fn(&Path, Cancel<'_>) -> Result<PackedBayer> + Send + Sync>;
-/// Loads the model on a provider (ONNX Runtime in the app, a stand-in in tests).
+/// Loads the model on a provider (ONNX Runtime in the app, a stand-in in tests),
+/// or says why it can't: no runtime that loads is the service's configuration
+/// at fault, not the model.
 pub type Loader =
-    Arc<dyn Fn(&Path, Provider) -> Result<Box<dyn TileModel + Send>, String> + Send + Sync>;
+    Arc<dyn Fn(&Path, Provider) -> Result<Box<dyn TileModel + Send>, InferenceError> + Send + Sync>;
 
 /// One Develop request: the photo, its plain image, the 100% region shown (sensor
 /// pixels) and whether Develop still wants it (cleared when the switch goes off or the
@@ -94,19 +100,9 @@ pub struct Request {
     pub sink: Sink,
 }
 
-/// The cache key of `path` with the model run on `provider`: everything the result
-/// depends on, captured once.
-#[cfg(any(test, feature = "test-support"))]
-pub fn key(cache: &AiCache, path: &Path, provider: Provider) -> Result<String> {
-    Ok(key_of(
-        cache,
-        &crate::storage::Identity::read(path)?,
-        provider,
-    ))
-}
-/// The key of a file whose identity is `id`, run on `provider`, in `cache`,
-/// whose build it names.
-fn key_of(cache: &AiCache, id: &crate::storage::Identity, provider: Provider) -> String {
+/// The cache key of the file whose identity is `id`, run on `provider`, in
+/// `cache`, whose build it names: everything the result depends on, captured once.
+pub fn key(cache: &AiCache, id: &crate::storage::Identity, provider: Provider) -> String {
     // The Neural Engine runs a model of its own, converted from RAWNIND: its results are
     // named for it too.
     let converted = match provider {
@@ -149,7 +145,7 @@ pub fn finished(cache: &AiCache, file: &crate::storage::Identity) -> Option<Stri
     };
     providers
         .iter()
-        .map(|provider| key_of(cache, file, *provider))
+        .map(|provider| key(cache, file, *provider))
         .find(|key| cache.contains(key))
 }
 
@@ -181,6 +177,79 @@ fn deliver(sink: &Sink, update: Update) {
 pub const CHANGED_SINCE_OPENED: &str =
     "The photo's file changed since it was opened; open it again to use AI Denoise.";
 
+/// A file changed under a job, as its typed cause.
+fn changed(why: &str) -> anyhow::Error {
+    anyhow::Error::new(Changed::new(why))
+}
+
+/// Why a job has no result, kept for every waiter of its key: its message, as
+/// Develop shows it, and its kind, so the error an export is handed is of the
+/// kind the run's was (a file changed, no model, a sensor AI Denoise doesn't
+/// read, a cancelled run) and not only its text.
+#[derive(Clone, Debug)]
+struct Failure {
+    kind: FailureKind,
+    message: String,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FailureKind {
+    Changed,
+    MissingModel,
+    /// No ONNX Runtime it was given loads.
+    Invalid,
+    Unsupported(&'static str),
+    Cancelled(&'static str),
+    Other,
+}
+impl Failure {
+    fn other(why: &str) -> Self {
+        Self {
+            kind: FailureKind::Other,
+            message: why.into(),
+        }
+    }
+    /// A run's error: its kind from the first typed cause in its chain, and
+    /// its message as it prints with its causes (an unsupported sensor's
+    /// reason alone).
+    fn of(e: &anyhow::Error) -> Self {
+        let kind = e
+            .chain()
+            .find_map(|c| {
+                if let Some(c) = c.downcast_ref::<Cancelled>() {
+                    Some(FailureKind::Cancelled(c.message()))
+                } else if let Some(u) = c.downcast_ref::<Unsupported>() {
+                    Some(FailureKind::Unsupported(u.0))
+                } else if c.is::<Changed>() {
+                    Some(FailureKind::Changed)
+                } else if c.is::<MissingModel>() {
+                    Some(FailureKind::MissingModel)
+                } else if c.is::<Invalid>() {
+                    Some(FailureKind::Invalid)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(FailureKind::Other);
+        let message = match kind {
+            FailureKind::Unsupported(why) => why.to_string(),
+            _ => format!("{e:#}"),
+        };
+        Self { kind, message }
+    }
+    /// The error a waiter returns: the same kind, saying the same.
+    fn error(&self) -> anyhow::Error {
+        let message = self.message.clone();
+        match self.kind {
+            FailureKind::Changed => anyhow::Error::new(Changed::new(message)),
+            FailureKind::MissingModel => anyhow::Error::new(MissingModel::new(message)),
+            FailureKind::Invalid => anyhow::Error::new(Invalid::new(message)),
+            FailureKind::Unsupported(why) => anyhow::Error::new(Unsupported(why)),
+            FailureKind::Cancelled(why) => anyhow::Error::new(Cancelled::new(why)),
+            FailureKind::Other => anyhow::anyhow!("{message}"),
+        }
+    }
+}
+
 /// A request's inputs, captured once when it is made: the file's identity, the provider
 /// and the key they make. The job runs only on that file (checked when it starts and
 /// when it ends) and stores its result under that key.
@@ -206,7 +275,7 @@ struct Job {
 #[derive(Clone)]
 enum Outcome {
     Done(Arc<AiEntry>),
-    Failed(String),
+    Failed(Failure),
     /// Retried under another key, on the provider named (the GPU after the Neural Engine
     /// failed, the CPU after the GPU did).
     Moved(String, Provider),
@@ -271,13 +340,6 @@ pub struct Service {
     thread: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
 }
 
-/// Where AI Denoise's model pack is kept in this computer's own data folder, whether
-/// or not it is installed: the folder the desktop app installs it in, and the one its
-/// command line passes [`CommandLine::new`] and the `rawmakase denoise` command.
-pub fn model_dir() -> PathBuf {
-    crate::model_install::dir()
-}
-
 /// The provider AI Denoise asks for: on Apple Silicon (a Mac's, an iPad's or an
 /// iPhone's) the Neural Engine, where the user chose it ([`Service::set_neural_engine`],
 /// docs/rendering-quality.md#ai-denoise-on-the-neural-engine), otherwise CoreML's GPU
@@ -325,8 +387,8 @@ fn neural_engine_stalled() -> bool {
     }
 }
 
-/// Opens the RAW at `path` and packs its mosaic.
-fn open_mosaic(path: &Path, cancel: Cancel<'_>) -> Result<PackedBayer> {
+/// Opens the RAW at `path` and packs its mosaic, as the service's jobs read it.
+pub fn open_mosaic(path: &Path, cancel: Cancel<'_>) -> Result<PackedBayer> {
     if !crate::photo::source(path).is_raw() {
         return Err(anyhow::Error::new(Unsupported(
             "AI Denoise works on RAW files only.",
@@ -346,51 +408,46 @@ fn threads() -> usize {
 }
 
 /// Loads the model in `dir` on `provider`: on the Neural Engine its converted model,
-/// through Core ML; on the others the ONNX model, with the ONNX Runtime library bundled
-/// in `runtime` when it is there (the system's otherwise).
+/// through Core ML; on the others the ONNX model, on the first of the ONNX Runtime
+/// libraries `runtime` that loads (without one, the load fails naming each, with
+/// why).
 fn load_model(
-    runtime: &Path,
+    runtime: &[PathBuf],
     dir: &Path,
     provider: Provider,
-) -> Result<Box<dyn TileModel + Send>, String> {
+) -> Result<Box<dyn TileModel + Send>, InferenceError> {
     #[cfg(target_vendor = "apple")]
     if provider == Provider::NeuralEngine {
         return rawmakase_inference::neural_engine::NeuralDenoiser::load(dir)
-            .map(|d| Box::new(d) as Box<dyn TileModel + Send>)
-            .map_err(|e| e.to_string());
+            .map(|d| Box::new(d) as Box<dyn TileModel + Send>);
     }
-    let runtime_library = rawmakase_inference::runtime::runtime_file_names()
-        .iter()
-        .map(|name| runtime.join(name))
-        .find(|path| path.is_file());
     rawmakase_inference::Denoiser::load_with(
         dir,
         &rawmakase_inference::LoadOptions {
-            runtime_library,
+            runtime: runtime.to_vec(),
             threads: Some(threads()),
             provider: Some(provider),
-            ..Default::default()
         },
     )
     .map(|d| Box::new(d) as Box<dyn TileModel + Send>)
-    .map_err(|e| e.to_string())
 }
 
-/// [`load_model`] with the runtime in `runtime`.
-fn loader(runtime: PathBuf) -> Loader {
+/// [`load_model`] on the first of the runtimes `runtime` that loads.
+fn loader(runtime: Vec<PathBuf>) -> Loader {
     Arc::new(move |dir: &Path, provider: Provider| load_model(&runtime, dir, provider))
 }
 
 impl Service {
-    /// The app's service: the RAW decoders, ONNX Runtime (the library bundled in
-    /// `runtime` when it is there) and `cache`.
-    pub fn new(cache: AiCache, runtime: PathBuf) -> Self {
-        Self::with(
-            cache,
-            preferred_provider(),
-            Arc::new(open_mosaic),
-            loader(runtime),
-        )
+    /// The app's service: the RAW decoders, the first of the ONNX Runtime
+    /// libraries `runtime` that loads (which the program found, in the order to
+    /// try them; without one, a job fails saying so) and `cache`.
+    pub fn new(cache: AiCache, runtime: Vec<PathBuf>) -> Self {
+        Self::on(cache, preferred_provider(), runtime)
+    }
+    /// [`Service::new`] on `provider` rather than the [`preferred_provider`]: for
+    /// the `rawmakase denoise` development command, which compares them.
+    pub fn on(cache: AiCache, provider: Provider, runtime: Vec<PathBuf>) -> Self {
+        Self::with(cache, provider, Arc::new(open_mosaic), loader(runtime))
     }
     pub fn with(cache: AiCache, provider: Provider, source: Source, loader: Loader) -> Self {
         Self {
@@ -473,7 +530,7 @@ impl Service {
         let queue = self.queue();
         ensure_running(&queue)?;
         let provider = self.provider(&queue);
-        let key = key_of(self.cache(), &identity, provider);
+        let key = key(self.cache(), &identity, provider);
         Ok((
             Keyed {
                 key,
@@ -526,7 +583,7 @@ impl Service {
             for job in &jobs {
                 queue
                     .outcomes
-                    .insert(job.key.clone(), Outcome::Failed(why.into()));
+                    .insert(job.key.clone(), Outcome::Failed(Failure::other(why)));
             }
             jobs
         };
@@ -556,13 +613,13 @@ impl Service {
                 queue
                     .outcomes
                     .entry(key)
-                    .or_insert_with(|| Outcome::Failed(STOPPED_UNEXPECTEDLY.into()));
+                    .or_insert_with(|| Outcome::Failed(Failure::other(STOPPED_UNEXPECTEDLY)));
             }
             let jobs: Vec<Job> = queue.pending.drain(..).collect();
             for job in &jobs {
                 queue.outcomes.insert(
                     job.key.clone(),
-                    Outcome::Failed(STOPPED_UNEXPECTEDLY.into()),
+                    Outcome::Failed(Failure::other(STOPPED_UNEXPECTEDLY)),
                 );
             }
             queue.working = false;
@@ -744,12 +801,16 @@ impl Service {
     ) -> Result<Outcome> {
         // The file it was asked for, from the cache too.
         if crate::storage::Identity::read(&job.path).ok().as_ref() != Some(&job.identity) {
-            bail!("The photo's file changed since AI Denoise was asked for it.");
+            return Err(changed(
+                "The photo's file changed since AI Denoise was asked for it.",
+            ));
         }
         if let Some(entry) = self.shared.cache.load(&job.key) {
             // Checked again: the file may have been replaced during a slow read.
             if crate::storage::Identity::read(&job.path).ok().as_ref() != Some(&job.identity) {
-                bail!("The photo's file changed since AI Denoise was asked for it.");
+                return Err(changed(
+                    "The photo's file changed since AI Denoise was asked for it.",
+                ));
             }
             return Ok(Outcome::Done(Arc::new(entry)));
         }
@@ -759,7 +820,9 @@ impl Service {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
-            .ok_or_else(|| anyhow!("The AI Denoise model is not installed."))?;
+            .ok_or_else(|| {
+                anyhow::Error::new(MissingModel::new("The AI Denoise model is not installed."))
+            })?;
         self.tell(job, |_| Some(State::Running(0.)));
         let packed = (self.shared.source)(&job.path, cancel)?;
         let layout = packed.layout;
@@ -775,6 +838,10 @@ impl Service {
                         anyhow::Error::new(AcceleratorFailed(format!(
                             "its model could not be loaded: {why}"
                         )))
+                    } else if let InferenceError::RuntimeUnavailable(_) = why {
+                        // The runtimes the service was given, none of which
+                        // loads: its configuration, as giving none is.
+                        anyhow::Error::new(Invalid::new(why.to_string()))
                     } else {
                         anyhow!("The AI Denoise model could not be loaded: {why}")
                     }
@@ -850,8 +917,12 @@ impl Service {
             },
         )
         .map_err(|e| match e {
-            InferenceError::Cancelled => anyhow!("AI Denoise failed: {e}"),
-            _ if cancel.is_cancelled() => anyhow!("AI Denoise failed: {e}"),
+            InferenceError::Cancelled => {
+                anyhow::Error::new(Cancelled::new("AI Denoise was cancelled"))
+            }
+            _ if cancel.is_cancelled() => {
+                anyhow::Error::new(Cancelled::new("AI Denoise was cancelled"))
+            }
             InferenceError::OutputInvalid(why) if job.provider != Provider::Cpu => {
                 anyhow::Error::new(AcceleratorFailed(why))
             }
@@ -870,7 +941,7 @@ impl Service {
         // Rejected when the file or the model changed during the run.
         let now = crate::storage::Identity::read(&job.path).ok();
         if now.as_ref() != Some(&job.identity) {
-            bail!("The photo's file changed while AI Denoise ran.");
+            return Err(changed("The photo's file changed while AI Denoise ran."));
         }
         if self
             .shared
@@ -881,7 +952,9 @@ impl Service {
             != Some(&model_dir)
             || !model_dir.join(RAWNIND.model.name).is_file()
         {
-            bail!("The AI Denoise model was removed while it ran.");
+            return Err(anyhow::Error::new(MissingModel::new(
+                "The AI Denoise model was removed while it ran.",
+            )));
         }
         let entry = AiEntry {
             layout,
@@ -924,7 +997,7 @@ impl Service {
                 let joined = std::mem::take(&mut queue.joined);
                 queue.running = None;
                 let next = self.usable(&queue, job.provider);
-                let moved = key_of(self.cache(), &job.identity, next);
+                let moved = key(self.cache(), &job.identity, next);
                 queue
                     .outcomes
                     .insert(job.key.clone(), Outcome::Moved(moved.clone(), next));
@@ -942,7 +1015,7 @@ impl Service {
                 for mut job in pending {
                     let next = self.usable(&queue, job.provider);
                     if next != job.provider {
-                        let moved = key_of(self.cache(), &job.identity, next);
+                        let moved = key(self.cache(), &job.identity, next);
                         queue
                             .outcomes
                             .insert(job.key.clone(), Outcome::Moved(moved.clone(), next));
@@ -960,10 +1033,7 @@ impl Service {
                 self.shared.changed.notify_all();
                 return;
             }
-            Err(e) => Outcome::Failed(
-                e.downcast_ref::<Unsupported>()
-                    .map_or_else(|| format!("{e:#}"), |u| u.0.to_string()),
-            ),
+            Err(e) => Outcome::Failed(Failure::of(&e)),
         };
         // The job ends here, in one step: every request accepted for it so far gets its
         // outcome below; a request after this starts a job of its own (a cache hit).
@@ -1026,7 +1096,7 @@ impl Service {
                     Err(e) => State::Failed(format!("{e:#}")),
                 }
             }),
-            Outcome::Failed(why) if !cancelled => tell(&|_| State::Failed(why.clone())),
+            Outcome::Failed(why) if !cancelled => tell(&|_| State::Failed(why.message.clone())),
             _ => {}
         }
     }
@@ -1062,9 +1132,18 @@ impl Service {
         }
     }
     /// Stops the worker for good: the stop flag and the running run's cancel flag are
-    /// raised, and its thread is handed back for the caller's deadline (the app's
-    /// shared one, or [`wait_within`] on the command line). Never joined here.
+    /// raised, and its thread is handed back for the caller's deadline (the
+    /// app's shared one). Never joined here. A caller that waits here instead
+    /// uses [`Service::stop_within`], which leaves the thread in place.
     pub fn stop(&self) -> Option<std::thread::JoinHandle<()>> {
+        self.signal_stop();
+        self.thread.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Raises the stop flag and the running run's cancel flag, and drops the
+    /// queued jobs: what [`Service::stop`] and [`Service::stop_within`] do
+    /// before they hand back or wait.
+    fn signal_stop(&self) {
         {
             let mut queue = self.queue();
             queue.stopped = true;
@@ -1074,12 +1153,12 @@ impl Service {
             queue.pending.clear();
         }
         self.shared.changed.notify_all();
-        self.thread.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     /// The result entry for `path`, computed if need be, for a caller that blocks
-    /// (export): coalesced with a queued or running job of the same key.
-    fn entry(
+    /// (export, and the development command, which measures it): coalesced with a
+    /// queued or running job of the same key.
+    pub fn entry(
         &self,
         path: &Path,
         file: &crate::storage::Identity,
@@ -1087,14 +1166,14 @@ impl Service {
     ) -> Result<Arc<AiEntry>> {
         // Read without the queue's lock: a stalled drive must not hold up quitting.
         if crate::storage::Identity::read(path)? != *file {
-            bail!("{CHANGED_SINCE_OPENED}");
+            return Err(changed(CHANGED_SINCE_OPENED));
         }
         let (keyed, queue) = self.keyed(file.clone())?;
         drop(queue);
         // Read without the queue's lock; the file checked again after a slow read.
         if let Some(entry) = self.shared.cache.load(&keyed.key) {
             if crate::storage::Identity::read(path).ok().as_ref() != Some(&keyed.identity) {
-                bail!("{CHANGED_SINCE_OPENED}");
+                return Err(changed(CHANGED_SINCE_OPENED));
             }
             return Ok(Arc::new(entry));
         }
@@ -1106,7 +1185,7 @@ impl Service {
             keyed
         } else {
             Keyed {
-                key: key_of(self.cache(), &keyed.identity, provider),
+                key: key(self.cache(), &keyed.identity, provider),
                 provider,
                 identity: keyed.identity,
             }
@@ -1148,7 +1227,7 @@ impl Service {
                     waiting.leave(&mut queue);
                     return Ok(entry);
                 }
-                Some(Outcome::Failed(why)) => bail!("{why}"),
+                Some(Outcome::Failed(why)) => return Err(why.error()),
                 Some(Outcome::Moved(next, on)) => {
                     waiting.leave(&mut queue);
                     key = next;
@@ -1166,7 +1245,7 @@ impl Service {
                             if crate::storage::Identity::read(path).ok().as_ref()
                                 != Some(&keyed.identity)
                             {
-                                bail!("{CHANGED_SINCE_OPENED}");
+                                return Err(changed(CHANGED_SINCE_OPENED));
                             }
                             return Ok(Arc::new(entry));
                         }
@@ -1269,7 +1348,7 @@ fn moves_to(outcomes: &HashMap<String, Outcome>, from: &str, key: &str) -> bool 
 
 fn ensure_running(queue: &Queue) -> Result<()> {
     if queue.stopped {
-        bail!("RAWmakase is quitting");
+        return Err(Cancelled::new("AI Denoise was stopped").into());
     }
     Ok(())
 }
@@ -1307,26 +1386,37 @@ impl AiBase for Service {
         .map(Arc::new)
     }
 }
-/// Waits until `thread` has finished, or `deadline` passes, without joining it: a run
-/// stalled on a network share must not hold up the command's exit. Whether it finished.
-fn wait_within(thread: Option<std::thread::JoinHandle<()>>, deadline: Duration) -> bool {
-    let until = std::time::Instant::now() + deadline;
-    let finished = || {
-        thread
-            .as_ref()
-            .is_none_or(std::thread::JoinHandle::is_finished)
-    };
-    while !finished() && std::time::Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(5));
+impl Service {
+    /// Stops the worker as [`Service::stop`] does, then waits, keeping its
+    /// thread where every caller sees it, until it has finished or `deadline`
+    /// passes, without joining it: a run stalled on a network share must not hold
+    /// up a command's exit. Whether it finished.
+    pub fn stop_within(&self, deadline: Duration) -> bool {
+        self.signal_stop();
+        // The handle stays where every caller sees it, so two stopping at
+        // once, or one after another, are each told whether it has ended.
+        let finished = || {
+            self.thread
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_none_or(std::thread::JoinHandle::is_finished)
+        };
+        let until = std::time::Instant::now() + deadline;
+        while !finished() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        finished()
     }
-    finished()
+
+    /// Whether [`Service::stop`] was called: a stopped service runs nothing
+    /// more, and every request to it is refused.
+    pub fn is_stopped(&self) -> bool {
+        self.queue().stopped
+    }
 }
 
-mod bench;
-mod command_line;
-pub mod model_install;
-pub use bench::{Command, command};
-pub use command_line::CommandLine;
+pub mod pack;
 
 /// The stand-in model and service, for this crate's tests and the app's.
 #[cfg(any(test, feature = "test-support"))]

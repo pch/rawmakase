@@ -4,7 +4,6 @@
 //! renamed as a group, or dragged onto another group, as in Lightroom; any preset
 //! or group exported (a group as a .zip); and Import.
 use crate::app::Editor;
-use crate::app::presets::bulk_import::ImportKind;
 use crate::app::presets::{PresetGroup, preset_groups};
 use crate::app::shell::dialogs::FileDialog;
 use crate::app::ui::design::{self, Tone, button, inset, radius, space, text};
@@ -12,6 +11,7 @@ use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{destructive_choice, modal_frame, plural, primary_button};
 use crate::app::worker::Event;
+use crate::import::ImportKind;
 use crate::presets::PresetLayout;
 use crate::presets::user::UserPresets;
 use anyhow::Context as _;
@@ -121,7 +121,7 @@ impl Editor {
         let library = self.presets.library.clone();
         let layout = &self.presets.layout;
         let groups = preset_groups(&library, "", layout, |_, _| true);
-        let user = UserPresets::default();
+        let user = UserPresets::in_data_dir(&crate::storage::data_dir());
         let palette = theme::palette(ctx);
         let mut change = None;
         let response = egui::Modal::new(egui::Id::new("manage-presets"))
@@ -282,7 +282,7 @@ impl Editor {
         ctx: &egui::Context,
     ) {
         let library = self.presets.library.clone();
-        let user = UserPresets::default();
+        let user = UserPresets::in_data_dir(&crate::storage::data_dir());
         let mut layout = self.presets.layout.clone();
         let mut defaults = self.raw_defaults.settings().clone();
         let (mut moved, mut failed) = (0, Vec::new());
@@ -315,7 +315,10 @@ impl Editor {
                 }
             }
         }
-        let _ = crate::presets::save_favorites(&self.presets.favorites);
+        let _ = self
+            .libraries
+            .presets
+            .save_favorites(&self.presets.favorites);
         self.set_preset_layout(layout);
         if let Err(e) = self.set_raw_defaults(defaults) {
             failed.push(format!("raw defaults not saved: {e:#}"));
@@ -380,7 +383,7 @@ impl Editor {
     /// favorites and as hidden.
     fn delete_presets(&mut self, paths: &[PathBuf], ctx: &egui::Context) {
         let library = self.presets.library.clone();
-        let user = UserPresets::default();
+        let user = UserPresets::in_data_dir(&crate::storage::data_dir());
         let mut layout = self.presets.layout.clone();
         let (mut deleted, mut failed) = (0, Vec::new());
         for p in library.presets.iter().filter(|p| paths.contains(&p.path)) {
@@ -393,7 +396,10 @@ impl Editor {
                 Err(e) => failed.push(format!("{}: {e:#}", p.name)),
             }
         }
-        let _ = crate::presets::save_favorites(&self.presets.favorites);
+        let _ = self
+            .libraries
+            .presets
+            .save_favorites(&self.presets.favorites);
         self.set_preset_layout(layout);
         if failed.is_empty() {
             self.messages

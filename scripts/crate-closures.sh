@@ -25,10 +25,16 @@ native="rawmakase-decode|rawmakase-raw|$c_imaging"
 inference='rawmakase-inference|rawmakase-selection|ort.*'
 leaf="rawmakase|wgpu.*|naga|$gui|$native|$inference"
 status=0
+# `check crate forbidden [allowed]` with every feature on; FEATURES, when set,
+# names the features to check with instead.
 check() {
     local crate=$1 forbidden="^($2) "
+    local features=(--all-features)
+    if [ -n "${FEATURES:-}" ]; then
+        features=(--features "$FEATURES")
+    fi
     # Every platform's dependencies, not only this machine's.
-    found=$(cargo tree --locked -p "$crate" --all-features --target all -e normal,build \
+    found=$(cargo tree --locked -p "$crate" "${features[@]}" --target all -e normal,build \
         --prefix none --format '{p}' | sort -u | grep -E "$forbidden" || true)
     if [ -n "${3:-}" ]; then
         found=$(echo "$found" | grep -Ev "^($3) " || true)
@@ -82,9 +88,10 @@ fi
 check rawmakase-export "rawmakase|$gui|$c_imaging|$inference"
 # The library is what an app outside the workspace links: never the app, its
 # GUI (egui's parts emath and ecolor named too), its file chooser or the
-# extension host, and no C imaging library. Inference comes only with the
-# AI Denoise feature, which it doesn't have yet.
-check rawmakase-core "rawmakase|rawmakase-extensions|rfd|emath|ecolor|$gui|$c_imaging|$inference"
+# extension host, and no C imaging library or HTTP client. Inference comes
+# only with the `ai-denoise` feature: every other feature on, it has none.
+check rawmakase-core "rawmakase|rawmakase-extensions|rfd|emath|ecolor|ureq|rustls.*|$gui|$c_imaging"
+FEATURES=edit,export,gpu-metal,gpu-vulkan,gpu-dx12 check rawmakase-core "$inference"
 # Merge to HDR reads RAWs through decoding and writes DNGs: no app, catalog,
 # export, window, GUI, C imaging library or inference.
 check rawmakase-hdr-merge "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-denoise|$gui|$c_imaging|$inference"
@@ -92,10 +99,16 @@ check rawmakase-hdr-merge "rawmakase|rawmakase-catalog|rawmakase-export|rawmakas
 # knows no workspace crate but the cancellation token (not the selection models or
 # the remote worker built on it), and no window, GPU or imaging library.
 check rawmakase-inference "rawmakase|rawmakase-model|rawmakase-catalog|rawmakase-engine|rawmakase-export|rawmakase-interop|rawmakase-decode|rawmakase-protocol|rawmakase-selection|rawmakase-remote|wgpu.*|naga|$gui|$native"
-# AI Denoise's service sits on inference, decoding and the model installer: no
-# app, catalog, export, selection model, window, GUI or C imaging library. It
+# AI Denoise's service sits on inference and decoding: no app, catalog,
+# export, selection model, installer or HTTP client (whether its pack is
+# installed is the model's to answer), window, GUI or C imaging library. It
 # reaches wgpu only through the renderer, whose decoded-image types it passes on.
-check rawmakase-denoise "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-selection|rawmakase-remote|$gui|$c_imaging"
+check rawmakase-denoise "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-selection|rawmakase-remote|rawmakase-install|ureq|rustls.*|$gui|$c_imaging"
+# What RAWmakase downloads on request is checked and put in a folder its
+# caller names: no workspace crate but the model, and no inference, GPU, GUI
+# or native imaging library (an HTTPS client brings ring, built from C, which
+# decoding's trees must not share).
+check rawmakase-install "rawmakase|rawmakase-inference|rawmakase-selection|rawmakase-engine|rawmakase-decode|rawmakase-raw|rawmakase-interop|rawmakase-catalog|wgpu.*|naga|$gui|$native|$inference"
 # The selection models take pixels and return coverage: no workspace crate but
 # inference and the cancellation token, and no edit, catalog, renderer, decoder,
 # extension host, window, GPU or imaging library.

@@ -391,7 +391,8 @@ impl Editor {
             self.tx.clone(),
             self.context.clone(),
             move |tx| {
-                let recovered = crate::catalog::Catalog::open(&catalog)
+                let recovered = crate::environment::catalogs()
+                    .open(&catalog)
                     .map_err(|e| format!("{e:#}"))
                     .and_then(|mut opened| match file_ops::recover(&mut opened, &*trash) {
                         Ok(recovery) => Ok(Some(recovery)),
@@ -635,7 +636,8 @@ impl Editor {
             self.tx.clone(),
             self.context.clone(),
             move |tx| {
-                let resolved = crate::catalog::Catalog::open(&catalog)
+                let resolved = crate::environment::catalogs()
+                    .open(&catalog)
                     .map_err(|e| format!("{e:#}"))
                     .and_then(|mut opened| {
                         file_ops::resolve(&mut opened, operation, resolution, &*trash)

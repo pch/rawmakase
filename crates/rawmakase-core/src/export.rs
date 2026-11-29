@@ -3,6 +3,7 @@
 //! size the settings choose. With the `export` feature.
 use crate::{Error, Photo, Recipe, Result};
 use rawmakase_cancel::Cancel;
+use rawmakase_decode::ai::denoise::AiService;
 use rawmakase_export::export::{Replace, job};
 use rawmakase_interop::export_settings::{Format, Include};
 use rawmakase_model::color::OutputSpace;
@@ -140,6 +141,11 @@ pub struct ExportRequest {
     pub settings: ExportSettings,
     /// What happens when `target` is already there.
     pub existing: Existing,
+    /// The AI Denoise service an edit with AI Denoise on is exported with,
+    /// made by [`Context::ai_denoise`](crate::Context::ai_denoise). With the
+    /// `ai-denoise` feature; without one, such an edit is refused.
+    #[cfg(feature = "ai-denoise")]
+    pub ai_denoise: Option<crate::AiDenoise>,
 }
 
 impl ExportRequest {
@@ -150,8 +156,25 @@ impl ExportRequest {
             target: target.into(),
             settings: ExportSettings::default(),
             existing: Existing::Refuse,
+            #[cfg(feature = "ai-denoise")]
+            ai_denoise: None,
         }
     }
+}
+
+/// What an export wrote, from [`Photo::export`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Exported {
+    /// The image's width in pixels, as written: oriented, cropped and sized.
+    pub width: u32,
+    /// Its height in pixels.
+    pub height: u32,
+    /// An HDR export's highest level, 1 being graphics white: how far above
+    /// SDR white its brightest pixel is. `None` for an SDR export.
+    pub hdr_peak: Option<f32>,
+    /// What the export has to say about the file, if anything.
+    pub notice: Option<Notice>,
 }
 
 /// What an export does with a file already at its target.
@@ -196,8 +219,10 @@ impl Photo {
     /// Develops the photo with `recipe` at full quality and writes it as
     /// `request` asks, encoded beside its target first and then put in
     /// place, so a failed export leaves the destination as it was. Returns
-    /// what the export has to say about the file, if anything, and reports
-    /// progress from 0 to 1.
+    /// what was written, with anything the export has to say about the file,
+    /// and reports progress from 0 to 1. It renders on the CPU, the
+    /// reference, unless the context was asked to export on its GPU
+    /// (`ContextBuilder::gpu_exports`, with a `gpu-*` feature).
     ///
     /// The photo's full decode is the one an [`Image`](crate::Image) the app
     /// holds of it, else the context's cache's copy, else decoded here and
@@ -211,9 +236,15 @@ impl Photo {
     /// an extension that names no export format is
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid).
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for a recipe or
-    /// settings that do not validate, or a format that can't hold them;
-    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) for a recipe
-    /// with AI Denoise on, which the library doesn't run yet;
+    /// settings that do not validate, or a format that can't hold them.
+    /// For a recipe with AI Denoise on, before anything is decoded: without
+    /// the `ai-denoise` feature,
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported); with it,
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for a request without
+    /// a service, with another context's, or from a context given no local
+    /// data folder or ONNX Runtime library, `Other` for a service that was
+    /// stopped, [`Missing::Model`](crate::Missing::Model) when its model isn't
+    /// installed; then AI Denoise's own failures, of their kinds.
     /// [`ErrorKind::Changed`](crate::ErrorKind::Changed) when the photo's file
     /// is no longer the one opened; [`ErrorKind::Cancelled`](crate::ErrorKind::Cancelled).
     pub fn export(
@@ -222,7 +253,7 @@ impl Photo {
         request: &ExportRequest,
         cancel: Cancel<'_>,
         progress: impl Fn(f32),
-    ) -> Result<Option<Notice>> {
+    ) -> Result<Exported> {
         let target = request.target.as_path();
         let invalid =
             |message: String| Error::of(rawmakase_model::error::Invalid::new(message).into());
@@ -242,16 +273,9 @@ impl Photo {
         };
         rawmakase_export::export::check_destination(target, self.path(), replace)
             .map_err(Error::of)?;
-        if recipe.uses_ai_denoise() {
-            return Err(Error::of(
-                rawmakase_decode::ai::denoise::Unsupported(
-                    "The library doesn't run AI Denoise yet; switch it off in the recipe",
-                )
-                .into(),
-            ));
-        }
+        let ai = ai_service(self.context(), recipe, request)?;
         job::check(&recipe.0, &settings, target).map_err(Error::of)?;
-        let image = self.decode_in(crate::Decode::Full, false, cancel)?;
+        let image = self.decode_in(crate::Decode::Full, true, cancel)?;
         let ctx = self.context();
         let job = job::Photo {
             image: image.camera().clone(),
@@ -263,19 +287,64 @@ impl Photo {
             demosaic: Default::default(),
             cache: ctx.decoded().cloned(),
             lenses: ctx.lenses().clone(),
-            ai: rawmakase_decode::ai::denoise::AiService::refusing(
-                "The library doesn't run AI Denoise yet",
-            ),
+            ai,
             file: self.identity().cloned(),
         };
-        let noted =
-            job::run(job, &settings, target, replace, cancel, progress).map_err(Error::of)?;
-        // The library draws no watermark, so a JPEG over its size limit is
-        // the one thing its export can note.
-        Ok(noted.over_limit.map(|n| Notice::OverSizeLimit {
-            limit: n.limit,
-            written: n.written,
-        }))
+        let noted = job::run_with_backend(
+            job,
+            &settings,
+            target,
+            replace,
+            // An export of the library's leaves nothing behind for a
+            // program's cleanup: the app's are its own.
+            None,
+            ctx.export_backend(),
+            cancel,
+            progress,
+        )
+        .map_err(Error::of)?;
+        Ok(Exported {
+            width: noted.size.0,
+            height: noted.size.1,
+            hdr_peak: noted.hdr_peak,
+            // The library draws no watermark, so a JPEG over its size limit
+            // is the one thing its export can note.
+            notice: noted.over_limit.map(|n| Notice::OverSizeLimit {
+                limit: n.limit,
+                written: n.written,
+            }),
+        })
+    }
+}
+
+/// What an export of `recipe` asks for AI Denoise: the request's service
+/// when the edit has it on, and a refusal otherwise, which nothing asks.
+fn ai_service(ctx: &crate::Context, recipe: &Recipe, request: &ExportRequest) -> Result<AiService> {
+    let refusing = AiService::refusing("The edit has AI Denoise off");
+    if !recipe.uses_ai_denoise() {
+        return Ok(refusing);
+    }
+    #[cfg(feature = "ai-denoise")]
+    {
+        let ai = request.ai_denoise.as_ref().ok_or_else(|| {
+            Error::of(
+                rawmakase_model::error::Invalid::new(
+                    "The edit has AI Denoise on: give the export an AI Denoise service",
+                )
+                .into(),
+            )
+        })?;
+        Ok(AiService(std::sync::Arc::new(ai.ready(ctx)?)))
+    }
+    #[cfg(not(feature = "ai-denoise"))]
+    {
+        let _ = (ctx, request, refusing);
+        Err(Error::of(
+            rawmakase_decode::ai::denoise::Unsupported(
+                "This build of the library doesn't run AI Denoise (its `ai-denoise` feature); switch it off in the recipe",
+            )
+            .into(),
+        ))
     }
 }
 

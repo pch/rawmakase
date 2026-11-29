@@ -3,8 +3,9 @@
 //! the older Linux data folder searched too), `RAWMAKASE_CACHE_DIR` and the
 //! build the caches are keyed by, read here and made into the handles the
 //! app's jobs pass down ([`libraries`]); and the desktop's other policies:
-//! keyword sets, watermarks and their fonts, the user's folders and the
-//! GPU's options. The crates under the app read none of it themselves
+//! keyword sets, watermarks and their fonts, the user's folders, what
+//! catalogs are opened with on this computer ([`catalogs`]) and the GPU's
+//! options. The crates under the app read none of it themselves
 //! (`docs/embedding-plan.md`).
 //!
 //! It has no window in it, so the command line reads its libraries here too.
@@ -15,7 +16,7 @@
 /// once the session is read), keyed by this executable's build. Made once,
 /// at startup: its clones share what it read.
 pub fn libraries() -> crate::libraries::Libraries {
-    let cache = crate::decode_cache::cache_dir();
+    let cache = cache_dir();
     crate::libraries::Libraries::new(
         &crate::storage::asset_dirs(),
         Some((
@@ -24,6 +25,55 @@ pub fn libraries() -> crate::libraries::Libraries {
             &build_id(),
         )),
     )
+}
+
+/// Where AI Denoise's model pack is kept, installed or not: in this
+/// computer's own data folder, where the app installs it and its command line
+/// looks for it.
+pub fn ai_denoise_model() -> std::path::PathBuf {
+    crate::ai_denoise::pack::dir(&crate::storage::local_data_dir())
+}
+
+/// The ONNX Runtime libraries AI Denoise runs on, found once as the desktop
+/// has always looked for them, and tried in this order until one loads
+/// ([`runtime_search`]). Empty when there is none: AI Denoise's jobs then fail
+/// saying so.
+pub fn onnx_runtime() -> Vec<std::path::PathBuf> {
+    static RUNTIME: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            runtime_search(
+                &crate::storage::local_data_dir().join(rawmakase_inference::runtime::LOCAL_RUNTIME),
+                std::env::var_os(rawmakase_inference::RUNTIME_ENV),
+                &onnx_runtime_dirs(),
+            )
+        })
+        .clone()
+}
+
+/// The desktop's search for ONNX Runtime: one downloaded into `local` (this
+/// computer's own data folder's `runtime`), then the file `variable`
+/// (`RAWMAKASE_ORT_LIB`) names, then the ones the package put in `beside`,
+/// the folders beside the executable. Every one is kept, so one that doesn't
+/// load (an old or foreign copy in `runtime`, a variable left naming another)
+/// gives way to the next.
+fn runtime_search(
+    local: &std::path::Path,
+    variable: Option<std::ffi::OsString>,
+    beside: &[std::path::PathBuf],
+) -> Vec<std::path::PathBuf> {
+    use rawmakase_inference::runtime::runtime_candidates;
+    let mut candidates = runtime_candidates(None, &[local.to_path_buf()]);
+    candidates.extend(runtime_candidates(variable, beside));
+    candidates
+}
+
+/// The folders beside this executable a package puts ONNX Runtime in, which
+/// the app also tells the bundled AI masks extension, so both run on one copy.
+pub fn onnx_runtime_dirs() -> Vec<std::path::PathBuf> {
+    std::env::current_exe()
+        .map(|exe| rawmakase_inference::runtime::dirs_beside(&exe))
+        .unwrap_or_default()
 }
 
 /// The keyword sets the Library offers: the data folder's `Keyword Sets`
@@ -188,12 +238,116 @@ pub fn user_folders() -> crate::export_settings::UserFolders {
     }
 }
 
+/// The Library's preview cache, `previews.sqlite3` in the data folder, made
+/// once: every connection the app opens comes from it, so the thumbnail
+/// budget Preferences set holds for them all.
+pub fn previews() -> &'static crate::catalog::preview_cache::Previews {
+    static PREVIEWS: std::sync::OnceLock<crate::catalog::preview_cache::Previews> =
+        std::sync::OnceLock::new();
+    PREVIEWS.get_or_init(|| {
+        crate::catalog::preview_cache::Previews::new(
+            crate::storage::data_dir().join("previews.sqlite3"),
+        )
+    })
+}
+
+/// What the app and the command line open catalogs with, made once: this
+/// computer, by the id kept in its own data folder and the name its system
+/// shows; the folders file operations never touch (the data folders and the
+/// freedesktop Trash); the data folder, where older releases kept the edits
+/// they couldn't save beside a photo; and the RAW decoders' readers of a
+/// photo's camera EXIF and a RAW's own XMP, which photos an interrupted
+/// Import Photos run adds when recovery finishes it get, as every photo
+/// added does. A test build opens every catalog as the catalog's tests do,
+/// on a computer named for tests.
+pub fn catalogs() -> &'static crate::catalog::Opener {
+    static OPENER: std::sync::OnceLock<crate::catalog::Opener> = std::sync::OnceLock::new();
+    OPENER.get_or_init(opener)
+}
+
+#[cfg(test)]
+fn opener() -> crate::catalog::Opener {
+    crate::catalog::Opener::for_tests()
+}
+
+#[cfg(not(test))]
+fn opener() -> crate::catalog::Opener {
+    use crate::catalog::locations::Computer;
+    use crate::catalog::{FileReaders, Opener};
+    use std::path::PathBuf;
+    let name = computer_name();
+    let local = crate::storage::local_data_dir();
+    let computer = Computer::load_from(&local, name.clone()).unwrap_or_else(|_| {
+        // Without a writable data folder, the name is the most stable id left.
+        Computer {
+            id: format!("host:{name}"),
+            name,
+        }
+    });
+    let data = crate::storage::data_dir();
+    let trash = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .map(|d| d.join("Trash"));
+    Opener {
+        computer,
+        own: vec![data.clone(), local],
+        trash: trash.into_iter().collect(),
+        legacy_edits: Some(data),
+        readers: Some(FileReaders {
+            camera_exif: crate::photo::camera_exif,
+            raw_xmp: crate::photo::raw_xmp,
+        }),
+    }
+}
+
+/// The computer's name as its system shows it, for labels only.
+#[cfg(not(test))]
+fn computer_name() -> String {
+    let run = |program: &str, args: &[&str]| {
+        std::process::Command::new(program)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .or_else(|| {
+            cfg!(target_os = "macos")
+                .then(|| run("scutil", &["--get", "ComputerName"]))
+                .flatten()
+        })
+        .or_else(|| {
+            std::fs::read_to_string("/etc/hostname")
+                .ok()
+                .map(|s| s.trim().to_string())
+        })
+        .or_else(|| run("hostname", &[]))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "This computer".into())
+}
+
+/// The value of `RAWMAKASE_EXPORT_GPU`, the switch that turns the GPU off
+/// for exports (`0`), read in one place for the desktop's export backend and
+/// the command line's context.
+pub fn export_gpu_switch() -> Option<String> {
+    std::env::var(crate::develop::EXPORT_GPU_ENV).ok()
+}
+
+/// Whether [`export_gpu_switch`] turns exports' GPU off, as the export
+/// backend reads it.
+pub fn export_gpu_off() -> bool {
+    export_gpu_switch().is_some_and(|v| v.trim() == "0")
+}
+
 /// The export backend the app and the command line render exports with: the
 /// GPU when there is one, opened as [`gpu_options`] say, unless
-/// `RAWMAKASE_EXPORT_GPU=0` turns it off.
+/// [`export_gpu_switch`] turns it off.
 pub fn export_backend() -> crate::develop::ExportBackend {
-    use crate::develop::{EXPORT_GPU_ENV, ExportBackend, ExportBackendPolicy};
-    let switch = std::env::var(EXPORT_GPU_ENV).ok();
+    use crate::develop::{ExportBackend, ExportBackendPolicy};
+    let switch = export_gpu_switch();
     ExportBackend::with_switch(ExportBackendPolicy::Auto, switch.as_deref(), false)
         .with_gpu(|| gpu_options().clone())
 }
@@ -251,11 +405,47 @@ pub fn gpu_options() -> &'static crate::develop::gpu::Options {
     })
 }
 
-/// What the caches' entries made by this build are keyed by: the executable's
-/// size and time, as the decode cache has always keyed them, so entries made
-/// before survive. When the executable can't be read, its version.
-fn build_id() -> String {
-    match crate::decode_cache::build_identity() {
+/// The per-user cache folder: ~/Library/Caches/RAWmakase on macOS,
+/// %LOCALAPPDATA%\RAWmakase\Cache on Windows and $XDG_CACHE_HOME/rawmakase
+/// (by default ~/.cache/rawmakase) elsewhere. RAWMAKASE_CACHE_DIR overrides
+/// all of them. A folder chosen in Preferences overrides it for decoded
+/// images and AI Denoise's results.
+pub fn cache_dir() -> std::path::PathBuf {
+    use std::path::PathBuf;
+    if let Some(dir) = std::env::var_os("RAWMAKASE_CACHE_DIR") {
+        return PathBuf::from(dir);
+    }
+    if cfg!(windows)
+        && let Some(local) = std::env::var_os("LOCALAPPDATA")
+    {
+        return PathBuf::from(local).join("RAWmakase").join("Cache");
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    if cfg!(target_os = "macos") {
+        return home.join("Library/Caches/RAWmakase");
+    }
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(|p| PathBuf::from(p).join("rawmakase"))
+        .unwrap_or_else(|| home.join(".cache/rawmakase"))
+}
+
+/// What the caches' entries made by this build are keyed by: the running
+/// executable's size and modification time, as the decode cache has always
+/// keyed them, so entries made before survive and another build never reads
+/// them. When the executable can't be read, its version.
+pub fn build_id() -> String {
+    let identity = std::env::current_exe()
+        .and_then(std::fs::metadata)
+        .map(|m| {
+            let modified = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            format!("{}-{modified}", m.len())
+        })
+        .unwrap_or_default();
+    match identity {
         id if id.is_empty() => format!("rawmakase {}", env!("CARGO_PKG_VERSION")),
         id => id,
     }
@@ -264,6 +454,40 @@ fn build_id() -> String {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+
+    /// A runtime downloaded into the local data folder comes first, then the
+    /// variable's, then the package's beside the executable, and every one
+    /// is kept: an old copy left in `runtime`, or a variable naming one that
+    /// won't load, must give way to the package's rather than stop AI
+    /// Denoise.
+    #[test]
+    fn every_runtime_is_kept_the_local_one_first_then_the_variables_then_the_packages() {
+        let root = tempfile::tempdir().unwrap();
+        let name = rawmakase_inference::runtime::runtime_file_names()[0];
+        let folder = |path: &str| {
+            let dir = root.path().join(path);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), b"").unwrap();
+            dir
+        };
+        let (local, beside) = (folder("local/runtime"), folder("beside"));
+        let variable = root.path().join("variable's libonnxruntime");
+        assert_eq!(
+            super::runtime_search(
+                &local,
+                Some(variable.clone().into()),
+                std::slice::from_ref(&beside)
+            ),
+            [local.join(name), variable, beside.join(name)]
+        );
+        let empty = root.path().join("nothing");
+        assert_eq!(
+            super::runtime_search(&empty, Some("".into()), std::slice::from_ref(&beside)),
+            [beside.join(name)],
+            "an empty variable names nothing"
+        );
+        assert!(super::runtime_search(&empty, None, &[]).is_empty());
+    }
 
     /// The Desktop and Pictures folders, printed for
     /// [`desktop_and_pictures_are_the_xdg_user_folders`], which runs this
@@ -406,19 +630,16 @@ mod tests {
     #[test]
     fn the_libraries_have_the_platform_s_cache_and_this_build() {
         let libraries = super::libraries();
-        let cache = crate::decode_cache::cache_dir();
+        let cache = super::cache_dir();
         assert_eq!(libraries.cache_dir.as_deref(), Some(cache.as_path()));
-        assert_eq!(
-            libraries.decoded.dir(),
-            crate::decode_cache::DecodeCache::default().dir()
-        );
-        assert_eq!(
-            libraries.ai_denoise.dir(),
-            crate::ai_cache::AiCache::default().dir()
-        );
-        // The desktop keys its caches as it always has, by this executable, so
-        // the entries it made before the library existed are still read.
-        let build = crate::decode_cache::build_identity();
+        // In the folders the desktop has always kept them in.
+        assert_eq!(libraries.decoded.dir(), cache.join("decoded"));
+        assert_eq!(libraries.ai_denoise.dir(), cache.join("ai-denoise"));
+        // The desktop keys its caches as it always has, by this executable's
+        // size and time, so the entries it made before are still read.
+        let build = super::build_id();
+        let exe = std::fs::metadata(std::env::current_exe().unwrap()).unwrap();
+        assert!(build.starts_with(&format!("{}-", exe.len())), "{build}");
         assert_eq!(libraries.decoded.build(), build);
         assert_eq!(libraries.ai_denoise.build(), build);
         // Lens profiles are found in both data folders, as before.

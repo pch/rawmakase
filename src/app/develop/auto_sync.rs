@@ -25,7 +25,7 @@ use crate::app::library::sync::{
 };
 use crate::app::worker::AutoKind;
 use crate::app::{Editor, Module};
-use crate::catalog::{Catalog, CatalogLocation, PhotoId};
+use crate::catalog::{CatalogLocation, PhotoId};
 use crate::model::settings_groups::GroupSelection;
 use std::collections::VecDeque;
 use std::sync::mpsc;
@@ -320,7 +320,7 @@ impl Editor {
             let progress = BatchProgress::new(change.name(), targets.len());
             // A panic (in Upright's analysis, say) still finishes the batch.
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                Catalog::open(&catalog).map(|mut c| {
+                crate::environment::catalogs().open(&catalog).map(|mut c| {
                     crate::app::library::sync::synchronize(
                         &mut c,
                         Some(&source),

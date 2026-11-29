@@ -40,6 +40,7 @@ fn export(
         settings,
         &target,
         Replace::NoClobber,
+        None,
         Cancel::NEVER,
         |_| {},
     )?;
@@ -330,6 +331,7 @@ fn an_export_that_cant_hold_its_colour_space_is_refused_before_rendering() -> Re
             s,
             target,
             Replace::NoClobber,
+            None,
             Cancel::NEVER,
             |_| {},
         )
@@ -356,7 +358,7 @@ fn an_export_that_cant_hold_its_colour_space_is_refused_before_rendering() -> Re
     // A space only a later release knows.
     let file = dir.path().join("export.json");
     std::fs::write(&file, r#"{"color_space":"DisplayP3","format":"Tiff"}"#)?;
-    let later = ExportSettings::load_file(&file).unwrap();
+    let later = ExportSettings::load_from(&file).unwrap();
     let error = refused(&later, &dir.path().join("later.tif"));
     assert!(error.contains("later version"), "{error}");
     // A batch with them plans nothing.
@@ -392,6 +394,7 @@ fn a_prophoto_image_is_never_staged_as_jpeg_or_png() -> Result<()> {
             &image.metadata,
             &Default::default(),
             &Default::default(),
+            None,
         );
         assert!(staged.is_err(), "{name}");
     }

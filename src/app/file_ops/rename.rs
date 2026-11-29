@@ -411,7 +411,8 @@ impl Editor {
             self.tx.clone(),
             self.context.clone(),
             move |tx| {
-                let ordered = crate::catalog::Catalog::open(&location)
+                let ordered = crate::environment::catalogs()
+                    .open(&location)
                     .map_err(|e| format!("{e:#}"))
                     .and_then(|catalog| {
                         file_ops::rename_order(&catalog, &photos).map_err(|e| e.to_string())
@@ -533,7 +534,9 @@ impl Editor {
             move |tx| {
                 let catalog = match reader {
                     Some(catalog) => Ok(catalog),
-                    None => crate::catalog::Catalog::open(&location).map_err(|e| format!("{e:#}")),
+                    None => crate::environment::catalogs()
+                        .open(&location)
+                        .map_err(|e| format!("{e:#}")),
                 };
                 let done = match catalog {
                     Ok(catalog) => RenamePlanned {
@@ -602,7 +605,7 @@ impl Editor {
         #[cfg(test)]
         return self.file_ops.rename_settings.clone();
         #[cfg(not(test))]
-        RenameSettings::load()
+        RenameSettings::load_in(&crate::storage::data_dir())
     }
     /// Keeps Rename Photos' choices for the next one: what is named now
     /// does not depend on it, so a failure is only said.
@@ -613,7 +616,9 @@ impl Editor {
             Ok(())
         }
         #[cfg(not(test))]
-        settings.save().map_err(|e| format!("{e:#}"))
+        settings
+            .save_in(&crate::storage::data_dir())
+            .map_err(|e| format!("{e:#}"))
     }
 
     /// The rename dialog's files were read for their names: what they gave

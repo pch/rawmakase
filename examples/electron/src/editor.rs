@@ -289,7 +289,7 @@ impl Editor {
         let ctx = &self.shared.ctx;
         let photo = ctx.open(path, Cancel::NEVER)?;
         let image = photo.decode(Decode::Full, Cancel::NEVER)?;
-        let recipe = photo.starting_recipe(&self.shared.defaults)?;
+        let recipe = photo.starting_recipe(&self.shared.defaults)?.recipe;
         let mut state = self.state();
         if state.opening != opening {
             return Err(Error::Superseded);
@@ -483,8 +483,8 @@ impl Editor {
             existing: Existing::Replace,
             ..ExportRequest::new(out)
         };
-        let notice = photo.export(&recipe, &request, Cancel::NEVER, |_| {})?;
-        Ok(notice.map(|n| n.to_string()))
+        let exported = photo.export(&recipe, &request, Cancel::NEVER, |_| {})?;
+        Ok(exported.notice.map(|n| n.to_string()))
     }
 
     /// The photo opened as edit `asked` and its recipe as it is now; refused

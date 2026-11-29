@@ -64,7 +64,7 @@ serves until stopped. Its options:
 | `--listen ADDR` | loopback address to serve on | `127.0.0.1:8765` |
 | `--provider WHICH` | `cpu` (default), `cuda`, `coreml` | `cpu` |
 | `--threads N` | intra-op threads | CPU count, capped at 8 |
-| `--runtime-lib FILE` | ONNX Runtime library to load | `RAWMAKASE_ORT_LIB`, then the packaged locations |
+| `--runtime-lib FILE` | ONNX Runtime library to load, and no other | `RAWMAKASE_ORT_LIB`, then the packaged locations, each tried until one loads |
 
 A requested accelerator is a requirement, not a preference: if the runtime
 cannot register CUDA or CoreML — the library was built without it, the device

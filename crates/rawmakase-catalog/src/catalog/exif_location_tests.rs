@@ -167,7 +167,11 @@ fn a_photo_from_a_lightroom_catalog_gets_no_camera_gps_in_the_background() -> Re
          UPDATE AgLibraryFile SET originalFilename='image.ARW' WHERE id_local=30;",
     )?;
     let destination = d.path().join("lr.rawmakase");
-    crate::catalog::lightroom::import_lightroom(&source, &destination)?;
+    crate::catalog::lightroom::import_lightroom(
+        &crate::catalog::Opener::for_tests(),
+        &source,
+        &destination,
+    )?;
     let mut cat = Catalog::open(&destination)?;
     let photo = PhotoId(40);
     // Its file is still to be read for its capture time.

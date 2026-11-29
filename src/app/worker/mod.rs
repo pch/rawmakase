@@ -193,8 +193,8 @@ pub(crate) enum Event {
     /// The program chosen with Preferences' Add Editor….
     ExternalEditor(PathBuf),
     /// Files and folders chosen to import profiles or presets from.
-    Import(crate::app::presets::bulk_import::ImportKind, Vec<PathBuf>),
-    Imported(Box<crate::app::presets::bulk_import::Summary>),
+    Import(crate::import::ImportKind, Vec<PathBuf>),
+    Imported(Box<crate::import::Summary>),
     /// A Manage Profiles change, or listing, finished.
     ProfilesManaged(Box<crate::app::presets::profile_manager::Managed>),
     /// A Sync Settings finished.

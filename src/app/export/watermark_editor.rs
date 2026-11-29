@@ -252,11 +252,12 @@ impl Editor {
         name: &str,
         change: impl FnOnce(&mut crate::export_settings::ExportSettings),
     ) {
-        if let Some(mut previous) = crate::export_settings::ExportSettings::load()
+        let file = super::settings_file();
+        if let Some(mut previous) = crate::export_settings::ExportSettings::load_from(&file)
             && previous.watermark_name == name
         {
             change(&mut previous);
-            if let Err(e) = previous.save() {
+            if let Err(e) = previous.save_to(&file) {
                 self.messages
                     .fail(format!("Export settings not saved: {e:#}"));
             }

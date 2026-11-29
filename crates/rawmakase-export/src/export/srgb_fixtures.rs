@@ -342,6 +342,7 @@ pub(super) fn fingerprints(
                 &settings,
                 &target,
                 Replace::NoClobber,
+                None,
                 Cancel::NEVER,
                 |_| {},
             )?;
@@ -370,6 +371,7 @@ pub(super) fn fingerprints(
             &settings,
             &target,
             Replace::NoClobber,
+            None,
             Cancel::NEVER,
             |_| {},
         )?;

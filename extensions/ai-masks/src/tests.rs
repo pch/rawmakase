@@ -11,7 +11,7 @@ use rawmakase_extension::protocol::message::NeedsSetup;
 use rawmakase_extension::protocol::method::{Hello, MaskGenerate};
 use rawmakase_extension::protocol::viewer::{Bounds, Click};
 use rawmakase_inference::InferenceError;
-use rawmakase_model_install::{RECEIPT, receipt};
+use rawmakase_model::storage::pinned::{RECEIPT, receipt};
 use std::path::Path;
 
 const W: u32 = 8;
@@ -317,12 +317,12 @@ fn the_apps_models_are_used_where_they_are() {
 }
 
 /// The program's models are the app's: `Options::default` looks in the
-/// folder the installer has always used.
+/// app's local data folder, whose `models` holds every pack, AI Denoise's too.
 #[test]
 fn the_default_models_folder_is_the_apps() {
     assert_eq!(
-        Options::default().local_data.join("models"),
-        rawmakase_model_install::models_dir()
+        Options::default().local_data,
+        rawmakase_protocol::paths::local_data_dir()
     );
 }
 

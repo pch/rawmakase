@@ -408,7 +408,7 @@ impl Editor {
         let loaded = (|| {
             let photo = self.ctx.open(&path, Cancel::NEVER)?;
             let image = photo.decode(Decode::Full, Cancel::NEVER)?;
-            let recipe = photo.starting_recipe(&self.defaults)?;
+            let recipe = photo.starting_recipe(&self.defaults)?.recipe;
             Ok::<_, rawmakase_core::Error>((photo, image, recipe))
         })();
         let mut inner = self.inner();
@@ -594,10 +594,10 @@ impl Snapshot {
             existing: Existing::Replace,
             ..ExportRequest::new(path)
         };
-        let notice = self
+        let exported = self
             .photo
             .export(&self.recipe, &request, Cancel::NEVER, |_| {})?;
-        Ok(notice.map(|n| n.to_string()))
+        Ok(exported.notice.map(|n| n.to_string()))
     }
 }
 

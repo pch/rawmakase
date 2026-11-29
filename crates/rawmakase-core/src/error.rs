@@ -42,6 +42,9 @@ pub enum Missing {
     /// The pixels a mask or an AI Remove spot of the edit was made from,
     /// which RAWmakase keeps apart from the edit.
     Raster,
+    /// A model pack an operation runs: AI Denoise's, when it isn't installed
+    /// in the context's local data folder.
+    Model,
 }
 
 /// An error of the library: its [`ErrorKind`] and the chain of causes.
@@ -79,9 +82,10 @@ impl Error {
     ///
     /// The crates mark each kind with a type somewhere in the chain
     /// (`rawmakase_cancel::Cancelled`, `rawmakase_model::error`'s `Invalid`,
-    /// `MissingProfile`, `Changed` and `Exists`, a missing mask raster or
-    /// catalog asset, the raster and RAW decoders' and AI Denoise's
-    /// `Unsupported`, the raster readers' `Refused`); a missing file is the system's "not found". Work that
+    /// `MissingProfile`, `MissingModel`, `Changed` and `Exists`, a missing
+    /// mask raster or catalog asset, the raster and RAW decoders' and AI
+    /// Denoise's `Unsupported`, the raster readers' `Refused`, and inside AI
+    /// Denoise's `Failed`, its run's); a missing file is the system's "not found". Work that
     /// was cancelled is cancelled whatever else its chain says. Otherwise the
     /// first cause in the chain that has a kind gives it, so a failure is the
     /// kind of what went wrong, not of a cause it was handled from.
@@ -100,10 +104,14 @@ impl Error {
 }
 
 fn kind_of(cause: &(dyn std::error::Error + 'static)) -> Option<ErrorKind> {
-    use rawmakase_model::error::{Changed, Exists, Invalid, MissingProfile};
+    use rawmakase_model::error::{Changed, Exists, Invalid, MissingModel, MissingProfile};
     use rawmakase_model::storage::{mask_assets, recipe_assets};
     if let Some(e) = cause.downcast_ref::<Error>() {
         Some(e.kind)
+    } else if let Some(e) = cause.downcast_ref::<rawmakase_decode::ai::Failed>() {
+        // AI Denoise's failure is one message over the run's error, whose
+        // causes have the kinds.
+        e.run().chain().find_map(kind_of)
     } else if cause.is::<rawmakase_decode::raster::Unsupported>()
         || cause.is::<rawmakase_decode::raster::Refused>()
         || cause.is::<rawmakase_decode::raw::Unsupported>()
@@ -112,6 +120,8 @@ fn kind_of(cause: &(dyn std::error::Error + 'static)) -> Option<ErrorKind> {
         Some(ErrorKind::Unsupported)
     } else if cause.is::<MissingProfile>() {
         Some(ErrorKind::Missing(Missing::Profile))
+    } else if cause.is::<MissingModel>() {
+        Some(ErrorKind::Missing(Missing::Model))
     } else if cause.is::<Changed>() {
         Some(ErrorKind::Changed)
     } else if cause.is::<Exists>() {
@@ -162,7 +172,7 @@ impl std::error::Error for Error {
 mod tests {
     use super::*;
     use anyhow::Context;
-    use rawmakase_model::error::{Changed, Exists, Invalid, MissingProfile};
+    use rawmakase_model::error::{Changed, Exists, Invalid, MissingModel, MissingProfile};
 
     fn kind(e: anyhow::Error) -> ErrorKind {
         Error::of(e).kind()
@@ -182,6 +192,10 @@ mod tests {
             (
                 anyhow::Error::new(MissingProfile::new("m")),
                 ErrorKind::Missing(Missing::Profile),
+            ),
+            (
+                anyhow::Error::new(MissingModel::new("m")),
+                ErrorKind::Missing(Missing::Model),
             ),
             (anyhow::Error::new(Changed::new("c")), ErrorKind::Changed),
             (anyhow::Error::new(Exists::new("e")), ErrorKind::Exists),
@@ -212,6 +226,13 @@ mod tests {
         assert_eq!(kind(anyhow::Error::new(asset)), ErrorKind::Other);
         let ai = rawmakase_decode::ai::denoise::Unsupported("a mosaic AI Denoise can't read");
         assert_eq!(kind(anyhow::Error::new(ai)), ErrorKind::Unsupported);
+        // AI Denoise's failure, one message over its run's error, is of the
+        // run's kind.
+        let changed = rawmakase_decode::ai::failed(Changed::new("the file changed").into());
+        assert_eq!(changed.to_string(), "AI Denoise: the file changed");
+        assert_eq!(kind(changed), ErrorKind::Changed);
+        let failed = rawmakase_decode::ai::failed(anyhow::anyhow!("the run failed"));
+        assert_eq!(kind(failed), ErrorKind::Other);
         let dir = tempfile::tempdir().unwrap();
         let not_raw = dir.path().join("notes.CR2");
         std::fs::write(&not_raw, b"text").unwrap();

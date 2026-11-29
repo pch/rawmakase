@@ -36,17 +36,19 @@ impl Default for RenameSettings {
     }
 }
 
-fn path() -> PathBuf {
-    crate::storage::data_dir().join("rename.json")
-}
-
 impl RenameSettings {
-    /// The last rename's choices, else the defaults.
-    pub fn load() -> Self {
-        Self::load_from(&path()).unwrap_or_default()
+    /// The last rename's choices saved in `dir` (the data folder), else the
+    /// defaults.
+    pub fn load_in(dir: &Path) -> Self {
+        Self::load_from(&Self::file(dir)).unwrap_or_default()
     }
-    pub fn save(&self) -> anyhow::Result<()> {
-        self.save_to(&path())
+    /// Saves these choices in `dir`, where [`RenameSettings::load_in`] reads
+    /// them.
+    pub fn save_in(&self, dir: &Path) -> anyhow::Result<()> {
+        self.save_to(&Self::file(dir))
+    }
+    fn file(dir: &Path) -> PathBuf {
+        dir.join("rename.json")
     }
     fn load_from(path: &Path) -> Option<Self> {
         serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()

@@ -12,7 +12,7 @@ fn supplied_catalog_is_preserved_and_all_images_import() -> Result<()> {
     let before = Identity::read(&source)?;
     let dir = tempfile::tempdir()?;
     let out = dir.path().join("import.rawmakase");
-    import_lightroom(&source, &out)?;
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &out)?;
     let c = Catalog::open(&out)?;
     let photos = c.photos()?;
     assert_eq!(photos.len(), 8112);

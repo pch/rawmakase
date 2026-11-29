@@ -306,7 +306,8 @@ fn assert_clean(found: Vec<(String, String)>) {
 /// previews arrive, its Library open, all photos selected, and no onboarding.
 fn catalog_editor(count: usize) -> (tempfile::TempDir, Editor, Vec<crate::catalog::PhotoId>) {
     assert!(
-        crate::export_settings::ExportSettings::load().is_none(),
+        crate::export_settings::ExportSettings::load_from(&crate::app::export::settings_file())
+            .is_none(),
         "The accessibility audit needs an empty data folder: run it with \
          RAWMAKASE_DATA_DIR and XDG_DATA_HOME set to an empty temporary folder."
     );

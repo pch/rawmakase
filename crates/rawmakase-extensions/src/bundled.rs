@@ -2,7 +2,7 @@
 //! it (`include_str!` of `extensions/*/rawmakase-extension.toml`, added as each
 //! moves out of the core), and their programs are installed beside its
 //! executable, where [`program_search_dirs`] looks, as ONNX Runtime is found
-//! (`rawmakase_inference::runtime::runtime_search_dirs`).
+//! (`rawmakase_inference::runtime::dirs_beside`).
 //!
 //! A bundled extension without an entry in `extensions.json` is enabled,
 //! unless it is one of [`OFF_BY_DEFAULT`]; it updates with the app and can't

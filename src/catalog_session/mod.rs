@@ -14,11 +14,9 @@ use crate::catalog::{
     Catalog, CatalogLocation, Collection, CollectionId, Folder, FolderId, Photo, PhotoId, RootId,
 };
 use anyhow::Result;
-/// A file's photo info as the catalog reads it for photos added from
-/// folders; export names read a photo's without a catalog the same way.
-pub(crate) use backfill::{
-    capture_time as file_capture_time, read_info as file_photo_info, read_sequence as file_sequence,
-};
+/// A file's sequence as the catalog reads it for photos added from folders;
+/// export names read a photo's without a catalog the same way.
+pub(crate) use backfill::read_sequence as file_sequence;
 pub(crate) use import_stacks::{BurstRead, BurstsRead};
 
 /// What photos added from folders get where their files have none: the
@@ -27,8 +25,12 @@ pub(crate) use import_stacks::{BurstRead, BurstsRead};
 /// own XMP, which they find too; with the Preferences' other choices for
 /// photos added (Stack Camera Bursts), read once, when adding starts.
 pub(crate) fn new_photo_defaults() -> crate::catalog::NewPhotoDefaults {
-    photo_defaults(crate::catalog::MetadataDefaults::load())
-        .with_options(crate::catalog::ImportOptions::load())
+    photo_defaults(crate::catalog::MetadataDefaults::load_in(
+        &crate::storage::data_dir(),
+    ))
+    .with_options(crate::catalog::ImportOptions::load_in(
+        &crate::storage::data_dir(),
+    ))
 }
 fn photo_defaults(metadata: crate::catalog::MetadataDefaults) -> crate::catalog::NewPhotoDefaults {
     crate::catalog::NewPhotoDefaults::new(
@@ -352,11 +354,8 @@ impl CatalogSession {
         progress: &mut dyn FnMut(crate::catalog::OpeningProgress),
     ) -> Result<Opened> {
         crate::platform::network::prepare_filesystem_bridge();
-        let mut catalog = Catalog::open_reporting(
-            location.clone(),
-            &crate::catalog::locations::Computer::this(),
-            progress,
-        )?;
+        let mut catalog =
+            crate::environment::catalogs().open_reporting(location.clone(), progress)?;
         let upgraded = catalog.upgraded().cloned();
         // Masks made from a selection are read back from this catalog wherever they
         // are rendered: Develop, the Library's thumbnails, previews and exports.
@@ -1195,11 +1194,11 @@ mod tests {
         std::fs::write(&cr3, dated_cr3("2024:03:02 10:00:01", "12"))?;
         std::fs::write(&crw, dated_crw(1_083_408_238))?;
         assert_eq!(
-            file_capture_time(&cr3).as_deref(),
+            crate::file_info::capture_time(&cr3).as_deref(),
             Some("2024-03-02T10:00:01.120")
         );
         assert_eq!(
-            file_capture_time(&crw).as_deref(),
+            crate::file_info::capture_time(&crw).as_deref(),
             Some("2004-05-01T10:43:58.000")
         );
         Ok(())

@@ -81,12 +81,14 @@ check: check-python check-tools check-msrv check-embed
 	$(TEST_ENV) cargo test --locked --doc -p rawmakase-cancel -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine
 	cargo clippy --locked --all-targets -p rawmakase-core --no-default-features -- -D warnings
 	$(TEST_ENV) cargo test --locked --lib --tests -p rawmakase-core --no-default-features
-	for part in edit export; do cargo check --locked --all-targets -p rawmakase-core --no-default-features --features $$part || exit 1; done
+	for part in edit export ai-denoise; do cargo check --locked --all-targets -p rawmakase-core --no-default-features --features $$part || exit 1; done
+	cargo clippy --locked --all-targets -p rawmakase-core --features ai-denoise -- -D warnings
+	$(TEST_ENV) cargo test --locked --lib --tests -p rawmakase-core --features ai-denoise
 	for gpu in gpu-metal gpu-vulkan gpu-dx12; do cargo check --locked --all-targets -p rawmakase-core --features $$gpu || exit 1; done
 	cargo clippy --locked --all-targets -p rawmakase-core --features gpu-metal,gpu-vulkan,gpu-dx12 -- -D warnings
 	$(TEST_ENV) cargo test --locked --lib --tests -p rawmakase-core --features gpu-metal,gpu-vulkan,gpu-dx12
-	$(TEST_ENV) cargo test --locked $(TEST_TARGETS) -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-inference -p rawmakase-selection -p rawmakase-model-install -p rawmakase-ai-masks -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi
-	$(TEST_ENV) cargo test --locked --doc -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-inference -p rawmakase-selection -p rawmakase-model-install -p rawmakase-ai-masks -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi
+	$(TEST_ENV) cargo test --locked $(TEST_TARGETS) -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-inference -p rawmakase-selection -p rawmakase-install -p rawmakase-ai-masks -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi
+	$(TEST_ENV) cargo test --locked --doc -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-inference -p rawmakase-selection -p rawmakase-install -p rawmakase-ai-masks -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi
 	RUSTDOCFLAGS="-D warnings -A rustdoc::private_intra_doc_links" cargo doc --workspace --all-features --no-deps --locked --document-private-items
 
 # The reference apps on the library (examples/*/), each a workspace of its own

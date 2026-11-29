@@ -9,7 +9,7 @@ use super::super::folder_sync::Located;
 use super::super::locations::{join, logical_anchored, logical_location};
 use super::super::sidecar::caseless;
 use super::super::value::row;
-use super::super::{Catalog, FolderId, PhotoId, RootId};
+use super::super::{Catalog, FolderId, Opener, PhotoId, RootId};
 use super::companions::{Companions, Listing};
 use super::conflicts::{Destination, Names};
 use super::disk::Disk;
@@ -270,7 +270,7 @@ fn plan_on(
     Ok(Plan {
         batch,
         location: catalog.location.clone(),
-        computer: catalog.computer.id.clone(),
+        computer: catalog.opener.computer.id.clone(),
         kind,
         create: made,
         tree: None,
@@ -388,7 +388,7 @@ fn tree_plan(
     Ok(Plan {
         batch,
         location: catalog.location.clone(),
-        computer: catalog.computer.id.clone(),
+        computer: catalog.opener.computer.id.clone(),
         kind,
         create: None,
         tree: Some(tree),
@@ -478,9 +478,9 @@ fn expand(
     Ok(families)
 }
 
-/// Whether `path` is somewhere no operation touches: in a Trash, or in
-/// RAWmakase's own folders.
-pub(super) fn protected(path: &Path) -> bool {
+/// Whether `path` is somewhere no operation touches: in a Trash, or in the
+/// folders `opener` names as the program's own or the system's Trash.
+pub(super) fn protected(opener: &Opener, path: &Path) -> bool {
     let trash = path.components().any(|c| {
         let name = c.as_os_str().to_string_lossy().to_lowercase();
         name == ".trash"
@@ -488,16 +488,10 @@ pub(super) fn protected(path: &Path) -> bool {
             || name == "$recycle.bin"
             || name.starts_with(".trash-")
     });
-    let own = [crate::storage::data_dir(), crate::storage::local_data_dir()]
-        .into_iter()
+    let listed = (opener.own.iter().chain(&opener.trash))
         .filter_map(|d| std::fs::canonicalize(d).ok())
         .any(|d| path.starts_with(d));
-    let freedesktop = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .and_then(|d| std::fs::canonicalize(d.join("Trash")).ok())
-        .is_some_and(|t| path.starts_with(t));
-    trash || own || freedesktop
+    trash || listed
 }
 
 /// Catalog folders by the directory they resolve to on this computer: one
@@ -1059,7 +1053,7 @@ impl<'a> Files<'a> {
             };
             return self.destination_at(Some(to), &path, &anchor);
         }
-        let computer = &self.catalog.computer.id;
+        let computer = &self.catalog.opener.computer.id;
         let (anchor, path) = logical_anchored(&self.catalog.db, computer, root, logical)?
             .ok_or_else(|| refuse("The folder is offline or missing."))?;
         let mut target = self.destination_at(None, &path, &anchor)?;
@@ -1090,7 +1084,7 @@ impl<'a> Files<'a> {
         if let Some(problem) = folder_name_problem(name) {
             return Err(refuse(problem));
         }
-        let computer = &self.catalog.computer.id;
+        let computer = &self.catalog.opener.computer.id;
         let (anchor, path) = logical_anchored(&self.catalog.db, computer, root, parent)?
             .ok_or_else(|| refuse("The folder is offline or missing."))?;
         // The catalog's own folder there, if it has one.
@@ -1174,7 +1168,7 @@ impl<'a> Files<'a> {
         if found.kind != EntryKind::Directory {
             return Err(refuse("The folder is not a folder on disk."));
         }
-        if protected(&dir) {
+        if protected(&self.catalog.opener, &dir) {
             return Err(refuse(
                 "Files can't be moved into the Trash or RAWmakase's own folders.",
             ));
@@ -1326,7 +1320,7 @@ impl<'a> Files<'a> {
                 .unwrap_or_else(|| dir.join(&filename));
             return Err(refuse(Refusal::Shared(place)));
         }
-        if protected(&file) {
+        if protected(&self.catalog.opener, &file) {
             return Err(refuse(Refusal::Protected));
         }
         if let Some(target) = target

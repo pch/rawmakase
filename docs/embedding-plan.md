@@ -304,9 +304,9 @@ So `rawmakase-selection` is the one other crate an app may depend on, with
 its own documented surface, which re-exports the types of the crates under
 it that its API names (the load options, the provider, its error, a model's
 files, and the same `Cancel` the library re-exports), so an app names no
-third crate. It takes the ONNX Runtime's path as a value, as the library
-does, and an app that uses both gives both the same one, since a process
-loads one runtime. The library's side is what it already is for
+third crate. It takes the ONNX Runtime's paths as values, tried in order,
+as the library does, and an app that uses both gives both the same ones,
+since a process loads one runtime. The library's side is what it already is for
 the AI masks extension: it renders the image a selection is made from, and
 takes coverage back as a mask's raster with what the mask records of its
 source. An app that runs the models links both; an app that gets coverage
@@ -347,7 +347,7 @@ context and owned by the app: a renderer, and AI Denoise's service, whose
 worker the app stops with a deadline (step 17), as it holds the Neural
 Engine choice. An export runs on the caller's thread and leaves nothing
 behind it; the desktop's cleanup at quit of the exports it started
-(`export::remove_unfinished`) stays the desktop's (step 15). A renderer is
+(its `export::InFlight`, step 15) stays the desktop's. A renderer is
 not owned by the context but made by it: it holds the pyramid and, with a `gpu-*` feature,
 the GPU's state for one view, and belongs to the thread that renders, as
 the app's does. It gives a view what the desktop's gives its own: the whole
@@ -415,8 +415,9 @@ GPU variables, the developer switches. They move to one window-free module
 of the app crate (`environment`), which reads them once at startup and
 makes from them what photos are opened with
 (`rawmakase_decode::libraries::Libraries`, the type a context wraps), and
-which the command line shares. The app holds no context: it uses no
-operation of the library (see [its users](#its-users-in-the-tree)).
+which the command line shares. The desktop holds no context: it uses no
+operation of the library (see [its users](#its-users-in-the-tree)); the
+command line's `render` and `render-batch` make one (step 20).
 `rawmakase-protocol`'s `paths` stays what it was written as: where a control
 client finds the running app.
 
@@ -613,8 +614,10 @@ front end cannot get their order wrong:
 ### One way to change a recipe
 
 A recipe is changed through `Photo::set` and the model's rule under it
-(`model::edit::change_setting`), through the curve's methods, and through
-the operations a photo gives (a profile, a preset, Auto). The edit session
+(`model::edit::change_setting`), through the curve's methods, through the
+recipe's switches (`set_hdr`, `set_ai_denoise`, the latter over the model's
+`switch_ai_denoise`), and through the operations a photo gives (a profile,
+a preset, Auto). The edit session
 of stage 3 is the stateful layer over those same operations, keeping
 History and what is to be saved: it is not a second implementation of what
 a change brings with it.
@@ -697,8 +700,10 @@ library share is below them: the crates, and one plain type holding the
 handles both make from the configuration
 (`rawmakase_decode::libraries::Libraries`: the libraries, Lensfun, Camera
 Look's fits, the caches), which the desktop's `environment` module makes
-and its jobs take, and which the context wraps. The app does not depend on
-the library.
+and its jobs take, and which the context wraps. The desktop does not use the
+library. (*Built, corrected* with step 20: the app crate depends on it, for
+its command line's `render` and `render-batch`, and a rule in
+`scripts/deps-closures.txt` keeps the desktop's modules off it.)
 
 ### RAWmakase does this work
 
@@ -1646,10 +1651,140 @@ follows each item.
     failed run as text (`Outcome::Failed(String)`), and a file changed
     under a run is an untyped error, so both become the typed causes of
     step 2 here.
+    *Built, corrected* (2026-11-29), in seven changes:
+    - `storage::pinned` owns `PinnedFile`, the receipt's format and
+      `is_installed`; the installer takes the model's record and no longer
+      depends on inference (`deps-crates.txt` holds that). Inference keeps
+      `ModelFile`, and AI Denoise and the AI masks extension turn their
+      records into the model's, as planned.
+    - `rawmakase-denoise` links neither the installer nor an HTTP client
+      (the closure check holds that): its `model_install` became `pack`,
+      which files the pack holds and its folder under a local data folder
+      given; the app installs it. The ambient `model_dir` and the
+      installer's `models_dir` went.
+    - The benchmark became the binary's `denoise_command`, over the
+      service's public API (`Service::on`, `entry`, `key`, `open_mosaic`),
+      and `stop_within` is the one way to stop the worker with a deadline.
+    - Inference opens the first of the runtimes its caller lists
+      (`LoadOptions::runtime`) that loads, and records it; a later load
+      listing none of that file is refused with both paths. The search is
+      each program's (the app's `environment`, the AI masks extension, the
+      remote worker) over `runtime_candidates` and `dirs_beside`, which read
+      nothing and keep every runtime found, in order. *Corrected twice:*
+      the first version kept only the first found, so an old copy in the
+      local data folder's `runtime`, or `RAWMAKASE_ORT_LIB` naming one that
+      won't load, stopped AI Denoise where main went on to the bundled one;
+      each program now tries them all again. When none loads, the error
+      names each one tried and why it didn't load. The library's context
+      takes them as values too (`ContextBuilder::onnx_runtimes`, tried in
+      order), so the command line gives it all of its own
+      and loads none itself.
+      Runtimes given none of which loads are `Invalid`, as giving none is:
+      they are the app's values, like the local data folder, and not something
+      missing that the library could offer to find or install (no
+      `Missing` names a runtime, and none should: the library looks for
+      none). The denoise service keeps that kind for every waiter, from
+      inference's `RuntimeUnavailable`, which its loader now hands back
+      typed.
+    - *Corrected:* an app could not switch AI Denoise on through the
+      library: `AiDenoiseAmount` is its Amount, and the switch was the
+      model's alone. `Recipe::set_ai_denoise` (and `ai_denoise`) is the
+      switch, beside `set_hdr`, with the model's side effects (Luminance
+      and Color to 0, Color's defaults back when switched off) and a
+      switched-off Detail panel turned back on, as a slider in it does.
+    - The cache keys were already the cache's build id; what was left of the
+      ambient caches was the desktop's: the cache folder and build id
+      lookups moved from decoding to the app's `environment`, and the
+      caches' `Default`s, which only tests used (some wrote to the user's
+      real cache), went.
+    - Failures keep their kinds: a run's failure is kept with its kind for
+      every waiter (`Changed`, the model's new `MissingModel`,
+      `Unsupported`, `Cancelled`), and `ai::failed`'s one message keeps the
+      run's error inside it for the library to read.
+    - The library's `ai-denoise` feature: `ContextBuilder::local_data_dir`
+      and `onnx_runtimes`, `Context::ai_denoise`, `AiDenoise` (owned by the
+      app, `stop(deadline)`, the last handle dropped asks the worker to end
+      and waits for nothing) and `ExportRequest::ai_denoise`.
+      *Corrected:* only exports run it. A renderer would need the service's
+      progressive results, which no app on the library asks for, so a frame
+      of an edit with AI Denoise on renders as if it were off, as before.
+      The Neural Engine choice stays the desktop's: no app asked for it.
+      The command line's `CommandLine` wrapper, which waited in `Drop`,
+      went: `render` and `render-batch` stop the library's service with a
+      deadline.
 20. `render` and `render-batch` over the library, in place, with their
     tests as the library's acceptance tests. A catalog's edit and a legacy
     sidecar's are passed in by the binary, as raw defaults are today; a
     `--tap` run stays on the engine.
+    *Built, corrected* (2026-11-29): `render_command` makes a `Context`
+    from the desktop's folders, the cache folder Preferences chose, AI
+    Denoise's model and runtime and, with `--gpu`, the desktop's GPU, and
+    opens, edits, decodes and exports through it; the app crate depends on
+    the library for this alone (re-exported as `library`, which the
+    desktop's modules may not reach). Compared before and after on the chart
+    DNGs in 37 cases (each format and color space, `--max-edge`,
+    `--quality`, lossy and lossless JPEG XL, `--exposure`, `--xmp`, Auto,
+    `--recipe`, `--save-recipe`, every HDR export, `--hdr`, `--tap`,
+    `--fast`, `--gpu`, the refusals, and `render-batch` on the CPU and the
+    GPU): every SDR file and saved recipe is byte for byte the same, every
+    message the same, and the HDR exports' pixels the same; their files now
+    carry the camera's EXIF as the desktop's do, in place of zeroed
+    exposure fields. Where the command line had to reach around the
+    library, the library changed: `Started` (the raw defaults' note,
+    which it dropped), `Exported` (what was written, and an HDR export's
+    peak), `Photo::load_profile` (with `set_profile` taking any profile of
+    the photo's camera), exports on the context's GPU when it is asked to
+    (`ContextBuilder::gpu_exports`, which `--gpu` turns on),
+    `ContextBuilder::cache_folder`, and `Recipe::to_json` and `from_json`,
+    the whole edit in RAWmakase's saved form. What stays on the crates, and
+    why:
+    - *A catalog's or a legacy sidecar's edit*: reading them needs the
+      catalog (deferred) or the data folder's old sidecars, and a Lightroom
+      edit is resolved against the photo's decoder facts. The command line
+      reads them and hands the recipe across in its saved form, which reads
+      back whole (a test holds that).
+    - *The developer's outputs*: `--tap`, `--hdr` (a master in linear
+      ProPhoto RGB for comparisons with Camera Raw) and `--fast` (a
+      half-size export) are RAWmakase's own tools, written on the engine
+      from the library's edit. They read the desktop's full decode from the
+      cache when it has one, else decode the photo again: with Auto or an
+      XMP that measures the photo, which the library decodes for, that is
+      a second decode (measured at about 4% of a `--fast` run's CPU time on
+      a 61 MP ARW, and a full decode's worth for a full-size `--tap` or
+      `--hdr`), since the library keeps its decode's pixels and the command adds
+      no decode to the cache.
+    - *Option checks* stay the command's, in its words, before anything
+      renders: the library refuses the same things in its own.
+    *Corrected* by review (each a change the comparison didn't cover, now
+    fixed or kept on purpose):
+    - An `--xmp`, and each `render-batch` job's, is applied as its settings
+      stand, as the command always applied one, not as Develop applies a
+      preset: that way it lost the Upright corrections an XMP records and
+      rendered what fitted, where the command refuses a job it can't apply
+      whole, which the corpus gate reads as not rendered.
+      `Photo::apply_settings` applies an XMP's settings whole or refuses them
+      with the reason the command has always printed; whether the XMP is a
+      photo's sidecar or a preset stays the file's to say, as the parser
+      reads it. The library decodes for it only when the XMP measures the
+      photo (Auto), so a `--tap` or `--hdr` run with an XMP that doesn't
+      decodes once.
+    - `render-batch` writes JPEG XL losslessly, as its help says, and the
+      command line's context has the desktop's cache with the limits
+      Preferences chose, which its AI Denoise results are kept to.
+    - Kept, as the desktop does it, and the only changes left: `--profile`
+      follows the Profile menu (a monochrome profile turns Black & White on,
+      and the profile the edit already has stays at its amount); Auto and a
+      profile turn a switched-off panel they change back on; `render-batch`
+      starts a photo without color data from its fitted Camera Look, as
+      `render` always did; the command line's decodes read the desktop's
+      decode cache, where they decoded afresh, and add nothing to it
+      (`ContextBuilder::keep_decodes`: keeping each full decode added 297
+      MB to the user's cache for each render of a 61 MP ARW, and about
+      0.8 s to its median time on a loaded machine); rendered files
+      (JPEG, TIFF…) are developed where the command refused them, except by
+      the developer's outputs; an `--exposure` out of range says its range;
+      and a render's AI Denoise worker lives until its export is written,
+      where it was stopped before the render.
 13. Catalogs, made explicit: the file readers passed at open; the thumbnail
     budget in the preview cache; this computer's id from the local data
     folder and its name given, with no program started; the folders file
@@ -1663,18 +1798,76 @@ follows each item.
     the library's catalog handle (which would register the mask reader for
     the catalog an app shows), its `catalog` feature, and the Library's
     sort moving to `rawmakase-catalog`.
+    *Built, corrected* (2026-11-29): the computer, the folders file
+    operations protect, the legacy sidecar's folder and the file readers are
+    not passed to each operation that reads them but given once, as one
+    value a catalog is opened with and keeps (`catalog::Opener`): file
+    operations, import recovery and the catalogs a catalog makes (Export as
+    Catalog, a Lightroom import) need them long after the open, and an
+    opener is what "this program, on this computer" is to a catalog. Its
+    folders are the program's own (the data folders, never moved into, out
+    of or renamed with a folder holding them) and the system's Trash (the
+    freedesktop one, beside folders named as a Trash, which stay refused by
+    name). The desktop's and the command line's opener is
+    `environment::catalogs`, made once, where the computer's name is still
+    asked of `scutil` or `hostname`: a desktop policy, out of the catalog.
+    `install_file_readers`, `Computer::this` and the ambient
+    `Catalog::open` and `create` went; tests open catalogs on a computer
+    named for tests, as before. The thumbnail budget is a value of the
+    preview cache's handle (`preview_cache::Previews`: its file and the
+    budget its clones share, which every connection opened from it prunes
+    to), and the desktop's handle is `environment::previews`. The new-photo
+    and import defaults are read and saved in a folder given (`load_in`,
+    `save_in`). The failures' kinds are `Cancelled`, `Exists` and
+    `Changed`, each with its wording; a Lightroom import over an existing
+    catalog is `Exists` too. The schema, migrations and stored settings
+    are unchanged, and the catalog's crate reads no folder or variable of its own (it still reads `/etc/machine-id`, which names the computer, not a configuration).
 14. A photo's info and capture time to `rawmakase-decode`, with whether to
     read in pieces passed in.
+    *Built, corrected:* one change, not a move and then a behavior change:
+    decoding can't reach the desktop's `RAWMAKASE_PREVIEW_READS`, so the
+    move itself had to take whether to read in pieces, and every caller
+    passes what it read before. `rawmakase_decode::file_info` holds the
+    info (`read_info`), the capture time and camera location, whether a
+    kind of file has a date and whether a file can be read now; the
+    backfill keeps its own rule for a date taken as absent (read whole,
+    unchanged), and export's file naming and Auto-Stack's reads call it
+    too. Two of its tests stay with the backfill, as they build their
+    files with the app's and export's fixtures.
 15. Export's rest, as values: a watermark by name; export settings read and
     written at a path and to and from the saved JSON, both through the code
     that keeps what a later release wrote; rename settings and saved
     templates given their folder. The context keeps no list of exports in
     flight.
+    *Built, corrected* (2026-11-29): export settings are read and written at
+    a path (`ExportSettings::load_from`, `save_to`), through the code that
+    keeps a later release's choices, which tests of files a later release
+    wrote cover. The JSON form has no user (nothing stores export settings
+    but their file), so it is not offered. Rename Photos' choices and the
+    saved file-name templates take their folder (`load_in`, `save_in`). The
+    watermark an export names is `Watermarks::named` (Simple Copyright, or a
+    saved preset), where the Export dialog had the rule. The export crate's
+    list of temporary files in flight became a value the program owns
+    (`export::InFlight`): the desktop records its batches' files, and its
+    control interface's outputs' (`job::run` takes one), in the
+    editor's, which its quit deletes, and an export staged with none (the
+    library's, the command line's) is recorded nowhere, so no program's
+    cleanup deletes another's export.
 16. Importing profiles and presets from files: the three importers leave
     `src/app/presets/bulk_import.rs` for `rawmakase-interop` with their
     destinations passed in and progress through a callback;
     `lcp::import_into` becomes public; saved curves, favorites and user
     presets given their folder; the editor keeps the task.
+    *Built:* `rawmakase_interop::import`, with `Destinations` (a data
+    folder's libraries by default) and progress as text to a callback;
+    `rawmakase import-profiles` calls it without the app, and
+    `import-lens-profiles` calls `lcp::import_each` with its folder. The
+    camera profiles' `import_files`, which looked up the data folder, went
+    for `import_into_dir`, and `import_readable` takes its library.
+    *Corrected:* the favorites became the preset library's, kept beside its
+    layout in its first data folder, where the file always was, rather
+    than a free function given a folder; saved curves and user presets are
+    made `in_data_dir`. The ambient list lost five entries, seven sites.
 18. The installer crate, in two changes: `rawmakase-model-install` becomes
     `rawmakase-install` over the model's file record, since a crate named
     for model packs that installs Lensfun's database is misnamed (the
@@ -1684,6 +1877,13 @@ follows each item.
     gains its rule, which forbids inference); then `lensfun_install` moves
     in, with its test archives left in `tests/lensfun/` where the app's
     tests read them too.
+    *Built:* the rename, and the closure check's rule for the crate, which
+    forbids inference, GPUs, GUIs and native imaging; then `lensfun` moves
+    in beside `models` (the model packs' installer, which was the crate's
+    root), both re-exported by the app under the names it used, so none of
+    its code changed. The two modules' locks, HTTP clients and bounded reads
+    are still each their own: sharing them changes the installers' behavior
+    and is left to the `install` feature, which has no user yet.
 19. Merge to HDR through the library: deferred until an embedder asks.
 
 ### 5. The selection models
@@ -1716,6 +1916,28 @@ follows each item.
     from the library.
 
 ## Open
+
+- **An Upright or Straighten still to be measured** (found in stage 4's
+  review, from stage 1): `Photo::apply_preset` keeps a preset's Upright
+  mode with this photo's own corrections, which a fresh photo doesn't have,
+  and the library's export renders such an edit without it, where the
+  desktop measures it in Develop, completes it in a batch and refuses it in
+  Develop's export. The export should complete it on the full decode it
+  holds, or refuse it as `Invalid`.
+- **Explicit, two ways** (stage 4's review): the catalog's inputs, the
+  preview cache and the exports in flight became values made once in the
+  app's `environment`, but the per-user stores (user presets, saved curves,
+  rename settings, templates, metadata defaults, import options, export
+  settings) take a folder that each call site in the app reads again
+  (`storage::data_dir()`), under three naming conventions (`load_in`,
+  `load_from`, `in_data_dir`); `import::Destinations` repeats the libraries'
+  folder layout; and the RAW decoders' file readers reach a catalog both
+  through its opener and through each `NewPhotoDefaults`. One handle per
+  store, made once, would settle them.
+- **A preset and an edit, by name**: `Photo::save_recipe` and
+  `Context::load_recipe` write and read a preset, which leaves the photo's
+  own parts out, where `Recipe::to_json` is the whole edit; their names
+  should say so.
 
 - **Names.** `rawmakase-core` and `Context` are working names. The library
   could take the bare name `rawmakase` if the app's package gave it up,

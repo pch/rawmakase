@@ -11,7 +11,7 @@
 use crate::app::Editor;
 use crate::app::worker::{Event, Latest};
 use crate::catalog::PhotoId;
-use crate::catalog::preview_cache::{PreviewCache, PreviewKind};
+use crate::catalog::preview_cache::{PreviewCache, PreviewKind, Previews};
 use eframe::egui;
 use std::{collections::VecDeque, path::PathBuf, sync::mpsc::Sender};
 
@@ -57,11 +57,11 @@ pub(in crate::app) struct StandIns {
 }
 
 /// A reader of stored previews, its cache opened on first use.
-fn reader(tx: Sender<Event>, ctx: egui::Context, cache_path: PathBuf) -> Latest<Job> {
+fn reader(tx: Sender<Event>, ctx: egui::Context, previews: Previews) -> Latest<Job> {
     let mut cache: Option<PreviewCache> = None;
     Latest::new(move |job: Job| {
         if cache.is_none() {
-            cache = PreviewCache::open(&cache_path).ok();
+            cache = previews.open().ok();
         }
         let Some(image) = cache.as_ref().and_then(|c| {
             c.load_sized(
@@ -91,10 +91,10 @@ fn reader(tx: Sender<Event>, ctx: egui::Context, cache_path: PathBuf) -> Latest<
 }
 
 impl StandIns {
-    pub(in crate::app) fn new(tx: Sender<Event>, ctx: egui::Context, cache_path: PathBuf) -> Self {
+    pub(in crate::app) fn new(tx: Sender<Event>, ctx: egui::Context, previews: Previews) -> Self {
         Self {
-            opening: reader(tx.clone(), ctx.clone(), cache_path.clone()),
-            ahead: reader(tx, ctx, cache_path),
+            opening: reader(tx.clone(), ctx.clone(), previews.clone()),
+            ahead: reader(tx, ctx, previews),
             prepared: VecDeque::new(),
             asked: None,
             opened: None,

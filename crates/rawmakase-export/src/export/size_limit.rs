@@ -303,6 +303,7 @@ mod tests {
                 s,
                 &target,
                 super::super::Replace::NoClobber,
+                None,
                 rawmakase_cancel::Cancel::NEVER,
                 |_| {},
             )?;

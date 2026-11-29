@@ -4,10 +4,11 @@
 app -> catalog_session
 app -> diagnostics
 app -> environment
-app -> lensfun_install
 app -> merge_hdr
 app -> platform
 app -> updates
+catalog_command -> environment
+catalog_session -> environment
 catalog_session -> platform
 diagnostics -> platform
 diagnostics -> updates

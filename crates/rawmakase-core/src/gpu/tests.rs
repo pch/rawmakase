@@ -15,7 +15,7 @@ fn opened(ctx: &Context) -> (Image, Recipe) {
     let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
     let image = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
     let defaults = ctx.raw_defaults(&RawDefaults::default());
-    let mut recipe = photo.starting_recipe(&defaults).unwrap();
+    let mut recipe = photo.starting_recipe(&defaults).unwrap().recipe;
     photo.set(&mut recipe, Parameter::Exposure, 0.3).unwrap();
     (image, recipe)
 }

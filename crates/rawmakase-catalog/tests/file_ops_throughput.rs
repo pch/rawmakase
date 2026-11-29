@@ -42,7 +42,13 @@ fn fixture(dir: &Path) -> (Catalog, std::path::PathBuf) {
             std::fs::write(root.join(format!("IMG_{i:04}.xmp")), "<x:xmpmeta/>").unwrap();
         }
     }
-    let mut cat = Catalog::create(&dir.join("Photos.rawmakase")).unwrap();
+    let computer = rawmakase_catalog::catalog::locations::Computer {
+        id: "test".into(),
+        name: "Test".into(),
+    };
+    let mut cat = rawmakase_catalog::catalog::Opener::new(computer)
+        .create(&dir.join("Photos.rawmakase"))
+        .unwrap();
     cat.add_folder_with(&root, &Default::default()).unwrap();
     (cat, root)
 }

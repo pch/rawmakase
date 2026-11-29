@@ -38,46 +38,6 @@ pub const DEFAULT_LIMIT: u64 = 4 << 30;
 /// The subfolder of a chosen folder that holds the entries.
 pub const CHOSEN_SUBFOLDER: &str = "RAWmakase Cache";
 
-/// The per-user cache directory: ~/Library/Caches/RAWmakase on macOS,
-/// %LOCALAPPDATA%\RAWmakase\Cache on Windows and $XDG_CACHE_HOME/rawmakase (default
-/// ~/.cache/rawmakase) elsewhere. RAWMAKASE_CACHE_DIR overrides all of them. A
-/// folder chosen with [`DecodeCache::set_folder`] overrides this for decoded images.
-pub fn cache_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("RAWMAKASE_CACHE_DIR") {
-        return PathBuf::from(dir);
-    }
-    if cfg!(windows)
-        && let Some(local) = std::env::var_os("LOCALAPPDATA")
-    {
-        return PathBuf::from(local).join("RAWmakase").join("Cache");
-    }
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    if cfg!(target_os = "macos") {
-        return home.join("Library/Caches/RAWmakase");
-    }
-    std::env::var_os("XDG_CACHE_HOME")
-        .map(|p| PathBuf::from(p).join("rawmakase"))
-        .unwrap_or_else(|| home.join(".cache/rawmakase"))
-}
-
-/// The running executable's size and modification time: what the desktop app
-/// and the command line key their cache entries by, so another build never
-/// reads them. A cache is given the build it keys by ([`DecodeCache::new`]);
-/// this is the app's choice of one, not the caches'.
-pub fn build_identity() -> String {
-    std::env::current_exe()
-        .and_then(fs::metadata)
-        .map(|m| {
-            let modified = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_nanos());
-            format!("{}-{modified}", m.len())
-        })
-        .unwrap_or_default()
-}
-
 /// The key of a result build `build` made from file version `id`: the file's
 /// identity ([`Identity::key`](crate::storage::Identity::key)), then `own`, what
 /// the cache's result depends on beyond the file (a decode's demosaic, AI
@@ -164,12 +124,6 @@ struct Header {
     scale_clipped: u32,
     /// Pixels changed by highlight recovery, stored after the image.
     recovered: u64,
-}
-impl Default for DecodeCache {
-    /// The desktop's: the platform's cache folder, keyed by this executable.
-    fn default() -> Self {
-        Self::under(&cache_dir(), DEFAULT_LIMIT, &build_identity())
-    }
 }
 impl DecodeCache {
     /// Decoded images in their subfolder of the cache folder `cache`, up to

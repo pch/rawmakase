@@ -11,6 +11,12 @@ use crate::raw_defaults::{
 };
 use crate::xmp::Preset;
 
+/// The raw defaults chosen in Preferences, as choices: what the command line
+/// gives the library.
+pub fn user_raw_default_choices() -> RawDefaults {
+    crate::app::preferences::session::load_session().raw_defaults
+}
+
 /// The raw defaults chosen in Preferences, as the app opens a photo with no edit,
 /// for the command line, resolving Lensfun lenses in its `libraries`.
 pub fn user_raw_defaults(libraries: &crate::libraries::Libraries) -> DevelopDefaults {
@@ -718,7 +724,7 @@ mod tests {
         let loader = crate::app::worker::Loader::new(
             tx,
             egui::Context::default(),
-            crate::decode_cache::DecodeCache::default(),
+            crate::decode_cache::DecodeCache::none(),
             crate::libraries::Libraries {
                 profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
                 ..Default::default()

@@ -17,14 +17,17 @@ pub struct MetadataDefaults {
     pub copyright: String,
 }
 impl MetadataDefaults {
-    fn path() -> PathBuf {
-        crate::storage::data_dir().join("metadata-defaults.json")
+    fn path(dir: &Path) -> PathBuf {
+        dir.join("metadata-defaults.json")
     }
-    pub fn load() -> Self {
-        crate::storage::read_json_or_default(&Self::path())
+    /// The defaults saved in `dir` (the data folder), or none.
+    pub fn load_in(dir: &Path) -> Self {
+        crate::storage::read_json_or_default(&Self::path(dir))
     }
-    pub fn save(&self) -> Result<()> {
-        crate::storage::atomic_json(&Self::path(), self)
+    /// Saves these defaults in `dir`, where [`MetadataDefaults::load_in`]
+    /// reads them.
+    pub fn save_in(&self, dir: &Path) -> Result<()> {
+        crate::storage::atomic_json(&Self::path(dir), self)
     }
     pub fn is_empty(&self) -> bool {
         self.creator.trim().is_empty() && self.copyright.trim().is_empty()
@@ -44,14 +47,18 @@ pub struct ImportOptions {
     pub later_fields: rawmakase_interop::export_settings::LaterFields,
 }
 impl ImportOptions {
-    fn path() -> PathBuf {
-        crate::storage::data_dir().join("import-options.json")
+    fn path(dir: &Path) -> PathBuf {
+        dir.join("import-options.json")
     }
-    pub fn load() -> Self {
-        crate::storage::read_json_or_default(&Self::path())
+    /// The options saved in `dir` (the data folder), or the defaults; the
+    /// choices a later release added are kept to be saved back.
+    pub fn load_in(dir: &Path) -> Self {
+        crate::storage::read_json_or_default(&Self::path(dir))
     }
-    pub fn save(&self) -> Result<()> {
-        crate::storage::atomic_json(&Self::path(), self)
+    /// Saves these options in `dir`, where [`ImportOptions::load_in`]
+    /// reads them.
+    pub fn save_in(&self, dir: &Path) -> Result<()> {
+        crate::storage::atomic_json(&Self::path(dir), self)
     }
 }
 
@@ -104,17 +111,14 @@ impl NewPhotoDefaults {
             ..self.clone()
         }
     }
-    /// The readers [`install_file_readers`] installed, with no metadata
-    /// defaults: what recovery of an import starts from, which journalled
-    /// its Preferences but can't journal the readers.
-    pub(super) fn installed() -> Self {
-        match READERS.get() {
-            Some((camera_exif, raw_xmp)) => Self {
-                camera_exif: Some(*camera_exif),
-                raw_xmp: Some(*raw_xmp),
-                ..Self::default()
-            },
-            None => Self::default(),
+    /// `readers`, the catalog's opener's, with no metadata defaults: what
+    /// recovery of an import starts from, which journalled its Preferences
+    /// but can't journal the readers.
+    pub(super) fn reading(readers: Option<super::FileReaders>) -> Self {
+        Self {
+            camera_exif: readers.map(|r| r.camera_exif),
+            raw_xmp: readers.map(|r| r.raw_xmp),
+            ..Self::default()
         }
     }
     /// Whether the bursts of the photos added are to be stacked.
@@ -149,19 +153,6 @@ impl NewPhotoDefaults {
                 .then(|| Value::Set(LangAlt::new(defaults.copyright.trim()))),
         }
     }
-}
-
-/// The readers the app gives every photo added (see [`NewPhotoDefaults::new`]),
-/// for what is added when no request carries them: an import recovery
-/// finishes after a crash.
-static READERS: std::sync::OnceLock<(CameraExifReader, super::RawXmpReader)> =
-    std::sync::OnceLock::new();
-
-/// Installs the app's readers of a photo's camera EXIF and a RAW's own XMP,
-/// once per process, for imports recovery finishes. Later calls change
-/// nothing.
-pub fn install_file_readers(camera_exif: CameraExifReader, raw_xmp: super::RawXmpReader) {
-    let _ = READERS.set((camera_exif, raw_xmp));
 }
 
 /// The defaults one added photo gets, worked out before it is written.

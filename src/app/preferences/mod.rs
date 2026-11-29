@@ -8,7 +8,7 @@ use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{form_row, modal_frame, plural, pretty_path, primary_button};
 use crate::catalog::CatalogLocation;
-use crate::catalog::preview_cache::{PreviewCache, PreviewKind};
+use crate::catalog::preview_cache::PreviewKind;
 use eframe::egui::{self, Color32, Sense, Stroke, Vec2};
 use std::path::{Path, PathBuf};
 
@@ -181,9 +181,11 @@ impl Editor {
         self.preferences.status_at_open = self.messages.line().to_string();
         // Edits not saved yet are kept, not replaced by the file's.
         if !self.preferences.defaults_dirty {
-            self.preferences.defaults = crate::catalog::MetadataDefaults::load();
+            self.preferences.defaults =
+                crate::catalog::MetadataDefaults::load_in(&crate::storage::data_dir());
         }
-        self.preferences.import = crate::catalog::ImportOptions::load();
+        self.preferences.import =
+            crate::catalog::ImportOptions::load_in(&crate::storage::data_dir());
         self.measure_usage();
         self.measure_raw_defaults();
         if tab == Tab::Extensions {
@@ -197,8 +199,9 @@ impl Editor {
             lens_profiles: files(&lens_profiles_dir(), &["lcp"]).0,
             decode_cache: files(&self.libraries.decoded.dir(), &["decoded"]),
             ai_cache: files(&self.ai_denoise_cache().dir(), &["aidenoise"]),
-            previews: std::fs::metadata(PreviewCache::path()).map_or(0, |m| m.len()),
-            preview_kinds: PreviewCache::open(&PreviewCache::path())
+            previews: std::fs::metadata(crate::environment::previews().path())
+                .map_or(0, |m| m.len()),
+            preview_kinds: (crate::environment::previews().open())
                 .and_then(|cache| cache.usage())
                 .ok(),
             catalog: catalog.and_then(|c| {
@@ -231,7 +234,11 @@ impl Editor {
         if !self.preferences.defaults_dirty || self.preferences.defaults_failed {
             return;
         }
-        match self.preferences.defaults.save() {
+        match self
+            .preferences
+            .defaults
+            .save_in(&crate::storage::data_dir())
+        {
             Ok(()) => self.preferences.defaults_dirty = false,
             Err(e) => {
                 self.preferences.defaults_failed = true;
@@ -801,7 +808,7 @@ impl Editor {
             if ui
                 .checkbox(&mut import.stack_bursts, "Stack camera bursts")
                 .changed()
-                && let Err(e) = import.save()
+                && let Err(e) = import.save_in(&crate::storage::data_dir())
             {
                 self.messages.fail(format!("Preferences not saved: {e:#}"));
             }
@@ -1147,7 +1154,7 @@ impl Editor {
         }
         gap(ui);
         group(ui, "Thumbnail cache");
-        let thumbnail_budget = crate::catalog::preview_cache::thumbnail_budget();
+        let thumbnail_budget = crate::environment::previews().thumbnail_budget();
         let mut budget = thumbnail_budget;
         form_row(ui, "Size limit", |ui| {
             crate::app::ui::widgets::named_menu(
@@ -1180,7 +1187,7 @@ impl Editor {
             );
         });
         if budget != thumbnail_budget {
-            crate::catalog::preview_cache::set_thumbnail_budget(budget);
+            crate::environment::previews().set_thumbnail_budget(budget);
             let _ = self.save_session();
             if budget < thumbnail_budget {
                 // Opening prunes to the budget, and the space freed is given
@@ -1190,9 +1197,7 @@ impl Editor {
                 // prunes. Nothing waits for this thread, and a failure leaves the
                 // file as large as it was.
                 std::thread::spawn(|| {
-                    let path = crate::catalog::preview_cache::PreviewCache::path();
-                    if let Ok(mut cache) = crate::catalog::preview_cache::PreviewCache::open(&path)
-                    {
+                    if let Ok(mut cache) = crate::environment::previews().open() {
                         let _ = cache.release_free_space();
                     }
                 });

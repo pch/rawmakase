@@ -1,5 +1,6 @@
 //! File chooser intent, independent of menu order and numeric UI identifiers.
-use crate::app::{Editor, presets::bulk_import::ImportKind, worker::Event};
+use crate::app::{Editor, worker::Event};
+use crate::import::ImportKind;
 use eframe::egui;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -405,14 +405,13 @@ impl Editor {
         // the session chose.
         let decode_cache = libraries.decoded.clone();
         decode_cache.set_limit(u64::from(session.decoded_cache_size_gib()) << 30);
-        crate::catalog::preview_cache::set_thumbnail_budget(
-            u64::from(session.thumbnail_cache_size_mib()) << 20,
-        );
+        crate::environment::previews()
+            .set_thumbnail_budget(u64::from(session.thumbnail_cache_size_mib()) << 20);
         decode_cache.set_folder(session.decoded_cache_folder.as_deref());
         let ai_cache = libraries.ai_denoise.clone();
         ai_cache.set_folder(session.decoded_cache_folder.as_deref());
         let ai_denoise =
-            crate::ai_denoise::Service::new(ai_cache, crate::model_install::runtime_dir());
+            crate::ai_denoise::Service::new(ai_cache, crate::environment::onnx_runtime());
         ai_denoise.set_neural_engine(session.ai_denoise_neural_engine);
         let ai_loupe = crate::app::develop::ai_denoise::cached_loader(tx.clone(), ctx.clone());
         let (stored_tx, stored_ctx) = (std::sync::Mutex::new(tx.clone()), ctx.clone());
@@ -440,7 +439,7 @@ impl Editor {
         let stand_ins = crate::app::develop::stand_in::StandIns::new(
             tx.clone(),
             ctx.clone(),
-            crate::catalog::preview_cache::PreviewCache::path(),
+            crate::environment::previews().clone(),
         );
         let mut session_state = crate::app::preferences::session::SessionState::new(
             &session,
@@ -460,7 +459,7 @@ impl Editor {
             native_menu: false,
             activity: Default::default(),
             presets: PresetBrowser {
-                favorites: crate::presets::load_favorites(),
+                favorites: libraries.presets.load_favorites(),
                 layout: libraries.presets.load_layout(),
                 view: if session.preset_list {
                     crate::app::presets::PresetView::List
@@ -509,7 +508,7 @@ impl Editor {
             libraries: libraries.clone(),
             ai_denoise,
             ai_denoise_model: crate::app::develop::model_installer::Installer::new(
-                crate::model_install::dir(),
+                crate::environment::ai_denoise_model(),
             ),
             ai_loupe,
             renderer,
@@ -694,7 +693,7 @@ impl Editor {
                 standard_preview_size: Some(self.preview_builds.standard_size),
                 decoded_cache_size_gib: Some((self.libraries.decoded.limit() >> 30) as u32),
                 thumbnail_cache_size_mib: Some(
-                    (crate::catalog::preview_cache::thumbnail_budget() >> 20) as u32,
+                    (crate::environment::previews().thumbnail_budget() >> 20) as u32,
                 ),
                 decoded_cache_folder: self.libraries.decoded.folder(),
                 one_to_one_discard_days: Some(
@@ -1262,8 +1261,20 @@ fn survive_surface_errors(device: &wgpu::Device) {
 }
 
 pub use crate::app::develop::ai_denoise::user_ai_denoise_cache;
-pub use crate::app::preferences::raw_defaults::user_raw_defaults;
-pub use crate::app::presets::bulk_import::import_profiles;
+pub use crate::app::preferences::raw_defaults::{user_raw_default_choices, user_raw_defaults};
+
+/// Where Preferences keep decoded photos and AI Denoise's results, and how
+/// much of them: the folder chosen for them, if one was, and the limits the
+/// desktop's caches run with, so the command line keeps them as the app does
+/// and never trims the desktop's cache below what the user chose.
+pub fn user_caches() -> (Option<std::path::PathBuf>, crate::libraries::CacheLimits) {
+    let session = crate::app::preferences::session::load_session();
+    let limits = crate::libraries::CacheLimits {
+        decoded: u64::from(session.decoded_cache_size_gib()) << 30,
+        ..Default::default()
+    };
+    (session.decoded_cache_folder, limits)
+}
 #[cfg(test)]
 mod accessibility_audit_tests;
 pub(crate) mod catalog;

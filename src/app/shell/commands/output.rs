@@ -133,6 +133,9 @@ impl Outputs {
         path: PathBuf,
         edge: u32,
         space: crate::color::OutputSpace,
+        // The editor's exports in flight, which its quit deletes what is left
+        // of: this output's file is one of them while it is written.
+        in_flight: crate::export::InFlight,
         generation: u64,
         revision: u64,
         ctx: eframe::egui::Context,
@@ -215,6 +218,7 @@ impl Outputs {
                         &settings,
                         &path,
                         Replace::NoClobber,
+                        Some(&in_flight),
                         Cancel::new(&stop),
                         |p| {
                             report

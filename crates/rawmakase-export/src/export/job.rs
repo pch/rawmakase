@@ -68,13 +68,17 @@ pub fn pixel_format_for(
 
 /// What an export has to say besides "Exported": a watermark it left out or
 /// drew without its text, and a JPEG larger than its size limit.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Noted {
     /// About the watermark, such as a Simple Copyright Watermark left out for
     /// want of a copyright.
     pub watermark: Option<String>,
     /// A JPEG no quality made fit its size limit.
     pub over_limit: Option<super::OverLimit>,
+    /// The size of the image written, in pixels.
+    pub size: (u32, u32),
+    /// An HDR export's highest level, 1 being graphics white.
+    pub hdr_peak: Option<f32>,
 }
 
 impl Noted {
@@ -89,12 +93,15 @@ impl Noted {
 
 /// Exports `photo` to `target` on the CPU reference backend, reporting progress from
 /// 0 to 1. Stops between stages once `cancel` is set. Returns what the export has to
-/// say besides "Exported".
+/// say besides "Exported". Its file, while it is written, is known to
+/// `in_flight`, the exports of the program that runs it, for its cleanup
+/// should it end first; none for a caller that has no cleanup.
 pub fn run(
     photo: Photo,
     settings: &ExportSettings,
     target: &Path,
     replace: super::Replace,
+    in_flight: Option<&super::InFlight>,
     cancel: Cancel<'_>,
     progress: impl Fn(f32),
 ) -> Result<Noted> {
@@ -103,6 +110,7 @@ pub fn run(
         settings,
         target,
         replace,
+        in_flight,
         &crate::develop::ExportBackend::cpu_only(),
         cancel,
         progress,
@@ -112,11 +120,13 @@ pub fn run(
 /// [`run`], rendering SDR, HDR, and gain-map outputs through `backend` (GPU with
 /// deterministic CPU fallback when configured) and requesting zero-copy packed pixel
 /// formats matching `target`'s container for unwatermarked SDR exports.
+#[allow(clippy::too_many_arguments)]
 pub fn run_with_backend(
     photo: Photo,
     settings: &ExportSettings,
     target: &Path,
     replace: super::Replace,
+    in_flight: Option<&super::InFlight>,
     backend: &crate::develop::ExportBackend,
     cancel: Cancel<'_>,
     progress: impl Fn(f32),
@@ -144,11 +154,14 @@ pub fn run_with_backend(
         &prepared.options,
         &prepared.embed,
         replace,
+        in_flight,
     )?;
     progress(1.);
     Ok(Noted {
         watermark: prepared.notice,
         over_limit,
+        size: prepared.rendered.size(),
+        hdr_peak: prepared.hdr_peak,
     })
 }
 
@@ -204,6 +217,8 @@ pub struct Prepared {
     pub embed: Embed,
     /// What the export has to say besides "Exported".
     pub notice: Option<String>,
+    /// An HDR master's highest level, 1 being graphics white.
+    pub hdr_peak: Option<f32>,
 }
 
 /// Renders `photo` for an export with `settings` on the CPU reference backend in
@@ -300,6 +315,7 @@ pub fn prepare_with_backend(
     let ai = ai_source(photo, &image, cancel)?;
     cancelled()?;
     let recipe = photo.recipe.checked()?;
+    let mut hdr_peak = None;
     let rendered = match hdr {
         Some(output) => {
             if output.gain_map {
@@ -313,6 +329,7 @@ pub fn prepare_with_backend(
                     options.max_edge,
                     cancel,
                 )?;
+                hdr_peak = Some(master.peak);
                 if let Some(w) = &watermark {
                     if !w.apply_hdr(&mut master) {
                         notice =
@@ -324,6 +341,7 @@ pub fn prepare_with_backend(
             } else {
                 let mut master =
                     backend.render_hdr(&image, &recipe, ai.as_ref(), options.max_edge, cancel)?;
+                hdr_peak = Some(master.peak);
                 if let Some(w) = &watermark
                     && !w.apply_hdr(&mut master)
                 {
@@ -377,6 +395,7 @@ pub fn prepare_with_backend(
             ppi: settings.ppi,
         },
         notice,
+        hdr_peak,
     })
 }
 
@@ -583,6 +602,7 @@ mod tests {
             &ExportSettings::default(),
             &target,
             super::super::Replace::NoClobber,
+            None,
             Cancel::NEVER,
             |_| {},
         )
@@ -621,6 +641,7 @@ mod tests {
                 &settings,
                 &target,
                 super::super::Replace::NoClobber,
+                None,
                 Cancel::NEVER,
                 |_| {},
             )
@@ -635,6 +656,7 @@ mod tests {
             &ExportSettings::default(),
             &target,
             super::super::Replace::NoClobber,
+            None,
             Cancel::NEVER,
             |_| {},
         )
@@ -739,6 +761,7 @@ mod tests {
             &settings,
             &target,
             super::super::Replace::NoClobber,
+            None,
             Cancel::new(&cancel),
             |_| {},
         )?;

@@ -301,8 +301,12 @@ impl Groups {
 pub fn listed_from(dirs: &[PathBuf], m: &Metadata) -> Listed {
     listed_in(dirs, m, &Cameras::default())
 }
-/// [`import_files`] into `destination`, a profile library folder: the user's
-/// (`data_dir()/camera-profiles`) or a test's.
+/// Explicitly import files into the profile library folder `destination` (a
+/// data folder's `camera-profiles`, [`ProfileLibrary::destination`]): DCPs
+/// and look XMPs are copied, and a `.cube` or HaldCLUT `.png` becomes a look
+/// XMP (see `cube_look`) for colors in `space`, one for the whole batch (DCPs
+/// and XMPs have their own). Validate the complete batch before writing;
+/// never follow or discover Adobe application directories.
 pub fn import_into_dir(
     paths: &[PathBuf],
     destination: &Path,
@@ -517,18 +521,7 @@ pub(super) fn collect(dir: &Path, depth: usize, files: &mut Vec<std::path::PathB
     }
 }
 
-/// Explicitly import files into RAWmakase's own library: DCPs and look XMPs are
-/// copied, and a `.cube` or HaldCLUT `.png` becomes a look XMP (see `cube_look`) for colors in `space`,
-/// one for the whole batch (DCPs and XMPs have their own). Validate the complete batch
-/// before writing; never follow or discover Adobe application directories.
-pub fn import_files(paths: &[std::path::PathBuf], space: LutSpace) -> Result<Vec<ImportedProfile>> {
-    import_into(
-        paths,
-        &crate::storage::data_dir().join("camera-profiles"),
-        space,
-    )
-}
-/// One file [`import_files`] took into the library.
+/// One file [`import_into_dir`] took into the library.
 #[derive(Clone, Debug)]
 pub struct ImportedProfile {
     /// The file chosen.
@@ -577,7 +570,7 @@ impl std::fmt::Display for CubeImport {
     }
 }
 /// Whether a LUT file (a `.cube` or a HaldCLUT `.png`, told apart by `path`'s
-/// extension) can be imported, as [`import_files`] would in any space: it tells
+/// extension) can be imported, as [`import_into_dir`] would in any space: it tells
 /// whether the import fails, not how faithfully the look will hold the LUT.
 pub fn read_lut(path: &Path, bytes: &[u8]) -> Result<()> {
     let format = cube_look::Format::of(path).context("not a .cube or HaldCLUT .png LUT")?;
@@ -611,14 +604,11 @@ pub struct Imported {
     /// Files left out, with why RAWmakase can't read them.
     pub skipped: Vec<(std::path::PathBuf, String)>,
 }
-/// [`import_files`] for a set the user didn't pick file by file (a camera's
+/// [`import_into_dir`] for a set the user didn't pick file by file (a camera's
 /// profiles from Camera Raw's folder): DCPs RAWmakase can't read, such as Camera
 /// Raw's HDR profiles, are skipped instead of failing the rest. A `.cube` among
 /// them imports at the sRGB default.
-pub fn import_readable(paths: &[std::path::PathBuf]) -> Result<Imported> {
-    import_readable_into(paths, &crate::storage::data_dir().join("camera-profiles"))
-}
-fn import_readable_into(paths: &[std::path::PathBuf], destination: &Path) -> Result<Imported> {
+pub fn import_readable(paths: &[std::path::PathBuf], destination: &Path) -> Result<Imported> {
     let mut readable = Vec::new();
     let mut skipped = Vec::new();
     for path in paths {
@@ -1183,7 +1173,7 @@ pub(super) mod tests {
         let version = (52551, 7, vec![2, 0, 0, 0, 0, 0, 0, 0]);
         std::fs::write(&future, dcp_with("NIKON Z 8", "Camera Future", [version]))?;
         let dest = temp.path().join("library");
-        let done = import_readable_into(&[standard, marked, hdr, future.clone()], &dest)?;
+        let done = import_readable(&[standard, marked, hdr, future.clone()], &dest)?;
         assert_eq!(
             done.imported,
             [

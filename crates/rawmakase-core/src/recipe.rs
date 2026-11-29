@@ -15,7 +15,8 @@ use rawmakase_model::model::recipe::Recipe as Settings;
 /// depends on them consistent: a slider with [`Photo::set`](crate::Photo::set),
 /// so that the white balance the renderer multiplies by follows Temp and
 /// Tint, the profile with [`Photo::set_profile`](crate::Photo::set_profile),
-/// and the point curve through [`Recipe::curve_mut`]'s methods. The rest
+/// the point curve through [`Recipe::curve_mut`]'s methods, and HDR and AI
+/// Denoise with their switches ([`Recipe::set_hdr`], [`Recipe::set_ai_denoise`]). The rest
 /// of the edit (masks, crop, retouching) joins as the library gives it
 /// rules of its own.
 #[derive(Clone, Debug, PartialEq)]
@@ -69,9 +70,51 @@ impl Recipe {
         self.0.validate().map_err(invalid)
     }
 
-    /// Whether the edit renders AI Denoise, which the library doesn't run
-    /// yet: [`Parameter::AiDenoiseAmount`](crate::Parameter::AiDenoiseAmount)
-    /// at 0 turns it off.
+    /// The whole recipe as RAWmakase saves one: its spots, masks and camera
+    /// profile with it, in the versioned form legacy sidecars and native
+    /// presets are written in, which [`Recipe::from_json`] and later
+    /// releases read. A mask made from a selection names its pixels, which
+    /// are kept apart from the recipe.
+    pub fn to_json(&self) -> String {
+        rawmakase_model::model::saved_format::to_text(&self.0)
+    }
+
+    /// A recipe saved by [`Recipe::to_json`], by this release or an earlier
+    /// one, brought up to date as a saved edit is.
+    ///
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for text that isn't
+    /// a saved recipe, or one of a later release than this.
+    pub fn from_json(text: &str) -> Result<Recipe> {
+        let recipe = rawmakase_model::model::saved_format::from_text(text)
+            .map(Recipe)
+            .map_err(invalid)?;
+        recipe.validate()?;
+        Ok(recipe)
+    }
+
+    /// Whether AI Denoise's switch is on, as the desktop's switch in the
+    /// Detail panel shows it. It renders only with an Amount above 0
+    /// ([`Recipe::uses_ai_denoise`]).
+    pub fn ai_denoise(&self) -> bool {
+        self.0.ai_denoise.enabled
+    }
+
+    /// Switches AI Denoise on or off, as Lightroom's Denoise switch does:
+    /// switched on, Luminance and Color noise reduction go to 0, since the
+    /// denoised photo has no noise left for them; switched off, Color's
+    /// defaults come back if it is still at that 0. Its Amount
+    /// ([`Parameter::AiDenoiseAmount`](crate::Parameter::AiDenoiseAmount),
+    /// 50 by default) is kept either way. A switched-off Detail panel is
+    /// turned back on, as a slider in it turns it on.
+    pub fn set_ai_denoise(&mut self, on: bool) {
+        let before = self.0.clone();
+        self.0.switch_ai_denoise(on);
+        rawmakase_model::model::edit::turn_on_edited_panel(&before, &mut self.0);
+    }
+
+    /// Whether the edit renders AI Denoise, which an export runs with the
+    /// `ai-denoise` feature and a renderer doesn't run: switched on
+    /// ([`Recipe::set_ai_denoise`]) with an Amount above 0.
     pub fn uses_ai_denoise(&self) -> bool {
         self.0.as_rendered().ai_denoise.renders()
     }

@@ -159,6 +159,7 @@ fn a_batch_export_matches_develops_export_pixel_for_pixel() -> anyhow::Result<()
             &settings("develop"),
             &develop,
             Replace::NoClobber,
+            None,
             Cancel::NEVER,
             |_| {},
         )?;
@@ -188,6 +189,7 @@ fn a_batch_export_matches_develops_export_pixel_for_pixel() -> anyhow::Result<()
                 demosaic: Default::default(),
                 cache: editor.libraries.decoded.clone(),
                 ai: rawmakase_decode::ai::denoise::AiService::refusing("no AI Denoise in tests"),
+                in_flight: Default::default(),
             },
             batch::Lanes::for_machine(2, None),
             Cancel::NEVER,

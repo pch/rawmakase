@@ -11,7 +11,7 @@
 //! scale is arbitrary (medians reach 10⁵, beyond half precision's 65,504). Every value is
 //! checked finite when stored and when loaded. Saved edits never need the cache.
 use crate::ai::denoise::Layout;
-use crate::decode_cache::{Dir, Namespace, cache_dir, entry_in, purge, read_at, trim};
+use crate::decode_cache::{Dir, Namespace, entry_in, purge, read_at, trim};
 use anyhow::{Result, ensure};
 use half::f16;
 use rayon::prelude::*;
@@ -86,16 +86,6 @@ struct Shared {
     limit: AtomicU64,
     /// False for [`AiCache::none`], which keeps nothing.
     kept: bool,
-}
-impl Default for AiCache {
-    /// The desktop's: the platform's cache folder, keyed by this executable.
-    fn default() -> Self {
-        Self::under(
-            &cache_dir(),
-            DEFAULT_LIMIT,
-            &crate::decode_cache::build_identity(),
-        )
-    }
 }
 impl AiCache {
     /// AI Denoise's results in their subfolder of the cache folder `cache`, up

@@ -1,7 +1,7 @@
 //! The thumbnail workers: each photo's embedded preview, made by several workers side
 //! by side, with the disk cache.
 use crate::app::preferences::monitor::DisplayProfile;
-use crate::catalog::preview_cache::{PreviewCache, Stamp};
+use crate::catalog::preview_cache::{PreviewCache, Previews, Stamp};
 use eframe::egui;
 use std::{
     collections::HashSet,
@@ -63,11 +63,11 @@ pub(in crate::app::library) type Worker<J, R> = (J, Receiver<R>, JoinHandle<()>)
 /// file or disk doesn't hold up the rest. They run at normal priority, so the
 /// grid fills before edited previews are rendered.
 pub(in crate::app::library) fn spawn(
-    cache_path: PathBuf,
+    previews: Previews,
     ctx: egui::Context,
     shown: ShownFiles,
 ) -> Worker<SyncSender<ThumbJob>, PreviewResult> {
-    spawn_with(cache_path, ctx, super::super::thumbnail, shown)
+    spawn_with(previews, ctx, super::super::thumbnail, shown)
 }
 /// Thumbnails made side by side: enough to keep a disk and a few cores busy,
 /// leaving the rest to the edited previews and Develop.
@@ -75,7 +75,7 @@ fn thumbnail_threads() -> usize {
     std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 4))
 }
 pub(super) fn spawn_with(
-    cache_path: PathBuf,
+    previews: Previews,
     ctx: egui::Context,
     thumbnail: fn(&Path) -> anyhow::Result<image::RgbImage>,
     shown: ShownFiles,
@@ -84,7 +84,7 @@ pub(super) fn spawn_with(
     let (result_tx, result_rx) = mpsc::sync_channel(24);
     let thread = std::thread::spawn(move || {
         let threads = thumbnail_threads();
-        let open = || match PreviewCache::open(&cache_path) {
+        let open = || match previews.open() {
             Ok(cache) => (Some(cache), None),
             Err(error) => (None, Some(error.to_string())),
         };

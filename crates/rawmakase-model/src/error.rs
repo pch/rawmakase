@@ -96,6 +96,10 @@ kind!(
     MissingPreset
 );
 kind!(
+    /// A model pack a job runs isn't installed, or was removed while it ran.
+    MissingModel
+);
+kind!(
     /// The file is no longer the one the job was made for.
     Changed
 );

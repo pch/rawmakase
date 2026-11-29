@@ -33,7 +33,7 @@ fn items_round_trip_and_only_unfinished_ones_are_unresolved() -> Result<()> {
         identity: Identity::read(&path)?,
     };
     let pre = Preconditions::read(&fx.cat.db, a, vec![a])?.unwrap();
-    let computer = fx.cat.computer.id.clone();
+    let computer = fx.cat.opener.computer.id.clone();
     let mut ids = Vec::new();
     fx.cat.db.write(|w| {
         for state in ItemState::ALL {
@@ -113,7 +113,7 @@ fn a_copy_round_trips_and_goes_with_its_item() -> Result<()> {
     };
     let temp = fx.root.join("far/.a.NEF.x-0-0.rawmakase-part");
     let pre = Preconditions::read(&fx.cat.db, a, vec![a])?.unwrap();
-    let computer = fx.cat.computer.id.clone();
+    let computer = fx.cat.opener.computer.id.clone();
     let id = fx.cat.db.write(|w| {
         let id = journal::insert(
             w,

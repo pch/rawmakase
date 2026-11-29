@@ -1,16 +1,28 @@
 //! `rawmakase denoise`, the development command: AI Denoise on one photo, timed and
-//! measured.
-use super::*;
+//! measured, with the process's memory sampled (`ps`) and Develop's renders timed
+//! while Amount moves. A developer's tool of the binary's, not of the service
+//! (`crates/rawmakase-denoise`), which it drives through its public API.
+use crate::ai_cache::AiCache;
+use crate::ai_denoise::Service;
+use crate::camera_data::CameraImage;
+use crate::develop::AiSource;
+use anyhow::{Result, anyhow};
 use rawmakase_cancel::Cancel;
+use rawmakase_decode::ai::denoise::{ModelOutput, assemble};
+use rawmakase_inference::Provider;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// Options of `rawmakase denoise`, the development command.
 pub struct Command {
     pub input: PathBuf,
     /// The model's folder.
     pub model: PathBuf,
-    /// The folder of the bundled ONNX Runtime library; the system's is used when it
-    /// isn't there.
-    pub runtime: PathBuf,
+    /// The ONNX Runtime libraries the binary found, tried in order
+    /// ([`crate::environment::onnx_runtime`]).
+    pub runtime: Vec<PathBuf>,
     pub provider: Provider,
     /// AI Denoise's Amount for `output` (0–1).
     pub amount: f32,
@@ -88,7 +100,7 @@ impl Peak {
 }
 
 /// Runs AI Denoise on one photo and reports times and the fit as JSON.
-pub fn command(c: Command) -> Result<()> {
+pub fn run(c: Command) -> Result<()> {
     use std::time::Instant;
     let started = Instant::now();
     // Read before decoding: the result must be of the same file.
@@ -124,12 +136,7 @@ pub fn command(c: Command) -> Result<()> {
         Some(cache) => cache,
         None => AiCache::new(scratch.path().to_path_buf(), 1 << 40, "bench"),
     };
-    let service = Service::with(
-        cache,
-        c.provider,
-        Arc::new(open_mosaic),
-        loader(c.runtime.clone()),
-    );
+    let service = Service::on(cache, c.provider, c.runtime.clone());
     service.set_model(Some(c.model.clone()));
     service.set_neural_engine(c.provider == Provider::NeuralEngine);
     let t = Instant::now();
@@ -149,12 +156,12 @@ pub fn command(c: Command) -> Result<()> {
     let source = AiSource::recover(image, Cancel::NEVER)?;
     let assembled = t.elapsed();
     // The worker and its ONNX session gone, so what remains is what Develop keeps.
-    wait_within(service.stop(), Duration::from_secs(10));
+    service.stop_within(Duration::from_secs(10));
     let job_peak = job_peak.finish();
     if let Some(dump) = &c.dump {
         let bytes: Vec<u8> = entry.rgb.iter().flat_map(|v| v.to_le_bytes()).collect();
         std::fs::write(dump, bytes)?;
-        let packed = open_mosaic(&c.input, Cancel::NEVER)?;
+        let packed = crate::ai_denoise::open_mosaic(&c.input, Cancel::NEVER)?;
         let planes: Vec<u8> = packed.planes.iter().flat_map(|v| v.to_le_bytes()).collect();
         std::fs::write(dump.with_extension("planes"), planes)?;
         std::fs::write(
@@ -218,7 +225,9 @@ pub fn command(c: Command) -> Result<()> {
         save(path, Some(&source), &recipe)?;
     }
     let ran = ran(c.provider, |p| {
-        service.cache().contains(&key_of(service.cache(), &file, p))
+        service
+            .cache()
+            .contains(&crate::ai_denoise::key(service.cache(), &file, p))
     });
     println!(
         "{}",
