@@ -473,7 +473,8 @@ document.addEventListener('keydown', (event) => {
 $('export').addEventListener('click', () =>
   busy(async () => {
     say('Exporting…')
-    const done = await editor.export()
+    // The photo shown as Export is pressed, before its dialog.
+    const done = await editor.export(app.photo.asked)
     say(done ? [`Exported to ${done.file}`, done.note].filter(Boolean).join(' — ') : '')
   }),
 )

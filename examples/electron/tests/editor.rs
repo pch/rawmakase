@@ -372,3 +372,21 @@ fn a_save_whose_photo_was_replaced_writes_nothing() {
     editor.save_recipe(shown, &saved).unwrap();
     assert_eq!(json(&editor.describe())["history"]["unsaved"], false);
 }
+
+/// An export names its photo when it is asked for, as a save does: once
+/// another photo has opened in its place (as one opening at launch can while
+/// Export's dialog is up), it writes nothing.
+#[test]
+fn an_export_whose_photo_was_replaced_writes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let (editor, _frames) = editor(home.path());
+    editor.open(&chart(), 1).unwrap();
+    let out = home.path().join("out.png");
+    editor
+        .open(&chart().with_file_name("synthetic-d50.dng"), 3)
+        .unwrap();
+    assert!(matches!(editor.export(1, &out), Err(Error::Superseded)));
+    assert!(!out.exists());
+    editor.export(3, &out).unwrap();
+    assert!(out.exists());
+}

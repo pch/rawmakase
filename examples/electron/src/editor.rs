@@ -469,13 +469,15 @@ impl Editor {
         describe(&self.state()).to_string()
     }
 
-    /// Exports the photo with its recipe as it is now to `out`, in the format
-    /// its extension names, replacing a file there: the user chose it in the
-    /// save dialog, which asked. Takes as long as a full-size render: call it
-    /// off the interface's thread. Returns what the export says of the file,
-    /// as text for the interface, if anything.
-    pub fn export(&self, out: &Path) -> Result<Option<String>> {
-        let (photo, recipe) = self.document()?;
+    /// Exports the photo opened as edit `asked`, with its recipe as it is now,
+    /// to `out`, in the format its extension names, replacing a file there:
+    /// the user chose it in the save dialog, which asked. The photo is named
+    /// when Export is pressed, before its dialog: once another has taken its
+    /// place, the export is refused as [`Error::Superseded`]. Takes as long as
+    /// a full-size render: call it off the interface's thread. Returns what
+    /// the export says of the file, as text for the interface, if anything.
+    pub fn export(&self, asked: u32, out: &Path) -> Result<Option<String>> {
+        let (photo, recipe) = self.document(asked)?;
         let request = ExportRequest {
             existing: Existing::Replace,
             ..ExportRequest::new(out)
@@ -484,10 +486,14 @@ impl Editor {
         Ok(notice.map(|n| n.to_string()))
     }
 
-    /// The open photo and its recipe as it is now.
-    fn document(&self) -> Result<(Arc<Photo>, Recipe)> {
+    /// The photo opened as edit `asked` and its recipe as it is now; refused
+    /// once another photo has taken its place.
+    fn document(&self, asked: u32) -> Result<(Arc<Photo>, Recipe)> {
         let state = self.state();
         let document = state.document.as_ref().ok_or(Error::NoPhoto)?;
+        if document.asked != asked {
+            return Err(Error::Superseded);
+        }
         Ok((document.photo.clone(), document.session.recipe().clone()))
     }
 

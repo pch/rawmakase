@@ -116,7 +116,8 @@ function wire() {
     }
     return editor.saveRecipe(file, photo)
   })
-  handle('export', async () => {
+  // `photo`, as for a save: the edit that opened the photo Export was pressed for.
+  handle('export', async (photo) => {
     let file = probeFolder && path.resolve(probeFolder, 'export.jpg')
     if (!file) {
       const chosen = await dialog.showSaveDialog(win, {
@@ -131,7 +132,7 @@ function wire() {
       if (chosen.canceled) return null
       file = chosen.filePath
     }
-    const note = await editor.export(file)
+    const note = await editor.export(file, photo)
     return { file, note }
   })
   ipcMain.on('view', (_event, maxEdge, edit) => editor.setView(maxEdge, edit))
