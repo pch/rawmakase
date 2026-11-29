@@ -331,3 +331,58 @@ fn frames_render_on_the_gpu_where_there_is_one_and_on_the_cpu_when_asked() {
     }
     assert!((means[0] - means[1]).abs() < 0.5, "{means:?}");
 }
+
+/// A save started while another is writing waits for it, so writes land in
+/// the order their recipes were taken: the file ends with the newest recipe,
+/// never an older one whose write finished last, and nothing is left unsaved.
+#[test]
+fn a_save_during_another_leaves_the_file_with_the_newer_recipe() {
+    let home = tempfile::tempdir().unwrap();
+    let (editor, _frames) = editor(home.path());
+    editor.open(chart(), 1).unwrap();
+    let saved = home.path().join("edit.json");
+    editor
+        .set_parameter("exposure".into(), 0.5, false, 2)
+        .unwrap();
+    // The first save's write is held until the test lets it go.
+    let (started, has_started) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let first = {
+        let (editor, saved) = (editor.clone(), saved.clone());
+        std::thread::spawn(move || {
+            editor
+                .save_with(&saved, |photo, recipe, path| {
+                    started.send(()).unwrap();
+                    released.recv().unwrap();
+                    photo.save_recipe(recipe, path)
+                })
+                .unwrap()
+        })
+    };
+    has_started.recv().unwrap();
+    editor
+        .set_parameter("exposure".into(), 1., false, 3)
+        .unwrap();
+    let (done, second_done) = std::sync::mpsc::channel();
+    let second = {
+        let (editor, saved) = (editor.clone(), saved.to_string_lossy().into_owned());
+        std::thread::spawn(move || {
+            let history = editor.save_recipe(saved).unwrap();
+            done.send(()).unwrap();
+            history
+        })
+    };
+    // The second waits for the first: it does not finish while the first
+    // write is held (unordered, it would, and the first would then land last).
+    let finished_first = second_done
+        .recv_timeout(std::time::Duration::from_millis(500))
+        .is_ok();
+    release.send(()).unwrap();
+    first.join().unwrap();
+    second.join().unwrap();
+    assert!(!finished_first, "the second save did not wait");
+    let file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&saved).unwrap()).unwrap();
+    assert_eq!(file["recipe"]["exposure"].as_f64().unwrap() as f32, 1.);
+    assert!(!editor.history().unwrap().unsaved);
+}

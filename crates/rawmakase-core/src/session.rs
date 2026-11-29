@@ -136,7 +136,9 @@ impl EditSession {
     /// Starts saving: the recipe to write, or `None` when there is nothing to
     /// save. A gesture still held goes on, and is written as it stands. A save
     /// begun while another is being written replaces it: only the newer one's
-    /// result counts.
+    /// result counts. Ordering the writes is the app's: one that may save to
+    /// the same place again while a write is under way waits for it before
+    /// beginning the next, or the older write may land last.
     pub fn begin_save(&mut self) -> Option<Save> {
         let saving = self.session.begin_save()?;
         Some(Save {

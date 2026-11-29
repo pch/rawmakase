@@ -1503,6 +1503,7 @@ version = "0.0.0"
 dependencies = [
  "image",
  "rawmakase-core",
+ "serde_json",
  "tempfile",
  "uniffi",
 ]

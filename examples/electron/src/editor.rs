@@ -187,6 +187,10 @@ struct Shared {
     /// What a photo opened without an edit starts from: Adobe Default.
     defaults: Defaults,
     state: Mutex<State>,
+    /// Held through each save, from its snapshot to its result: writes to one
+    /// file land in the order their recipes were taken, so an older one never
+    /// finishes last and leaves the file behind the edit.
+    saves: Mutex<()>,
     /// The render thread's loop, which the library runs.
     renders: RenderLoop,
 }
@@ -258,6 +262,7 @@ impl Editor {
                     cancel: Arc::default(),
                     opening: 0,
                 }),
+                saves: Mutex::default(),
                 renders,
             }),
         })
@@ -485,9 +490,22 @@ impl Editor {
 
     /// Saves the recipe as it is now as a RAWmakase preset at `path`, which
     /// leaves no unsaved changes unless the recipe changes while it is
-    /// written. Takes as long as the write: call it off the interface's thread.
+    /// written. A save waits for one already writing. Takes as long as the
+    /// write: call it off the interface's thread.
     /// Returns the session's `history`.
     pub fn save_recipe(&self, path: &Path) -> Result<String> {
+        self.save_with(path, |photo, recipe, path| photo.save_recipe(recipe, path))
+    }
+
+    /// [`Editor::save_recipe`], writing with `write`: for a test to hold a
+    /// write while another save begins.
+    #[doc(hidden)]
+    pub fn save_with(
+        &self,
+        path: &Path,
+        write: impl FnOnce(&Photo, &Recipe, &Path) -> rawmakase_core::Result<()>,
+    ) -> Result<String> {
+        let _ordered = self.shared.saves.lock().unwrap_or_else(|e| e.into_inner());
         let (photo, save, recipe) = {
             let mut state = self.state();
             let document = state.document.as_mut().ok_or(Error::NoPhoto)?;
@@ -498,7 +516,7 @@ impl Editor {
                 .map_or_else(|| document.session.recipe().clone(), |s| s.recipe().clone());
             (document.photo.clone(), save, recipe)
         };
-        let written = photo.save_recipe(&recipe, path);
+        let written = write(&photo, &recipe, path);
         let mut state = self.state();
         let document = state.document.as_mut().ok_or(Error::NoPhoto)?;
         // A save of a photo since replaced counts for nothing in the new one's

@@ -34,6 +34,8 @@ uniffi = "0.33"
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["tiff", "png"] }
+# Reads a saved recipe back.
+serde_json = "1"
 tempfile = "3"
 
 # The renderer is unusable unoptimized.

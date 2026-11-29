@@ -326,6 +326,10 @@ pub struct Editor {
     /// What a photo opened without an edit starts from: Adobe Default.
     defaults: Defaults,
     inner: Mutex<Inner>,
+    /// Held through each save, from its snapshot to its result: writes to one
+    /// file land in the order their recipes were taken, so an older one never
+    /// finishes last and leaves the file behind the edit.
+    saves: Mutex<()>,
     /// The render thread's loop, which the library runs.
     renders: RenderLoop,
 }
@@ -387,6 +391,7 @@ impl Editor {
                 cancel: Arc::default(),
                 opening: 0,
             }),
+            saves: Mutex::default(),
             renders,
         }))
     }
@@ -557,29 +562,12 @@ impl Editor {
 
     /// Saves the recipe as it is now as a RAWmakase preset at `path`, which
     /// leaves no unsaved changes unless the recipe changes while it is
-    /// written. Takes as long as the write: call it off the main thread.
+    /// written. A save waits for one already writing. Takes as long as the
+    /// write: call it off the main thread.
     pub fn save_recipe(&self, path: String) -> Result<History> {
-        let (photo, save, recipe) = {
-            let mut inner = self.inner();
-            let document = inner.document.as_mut().ok_or(EditorError::NoPhoto)?;
-            let save = document.session.begin_save();
-            // Saved as asked even with nothing unsaved: it is another file.
-            let recipe = save
-                .as_ref()
-                .map_or_else(|| document.session.recipe().clone(), |s| s.recipe().clone());
-            (document.photo.clone(), save, recipe)
-        };
-        let written = photo.save_recipe(&recipe, Path::new(&path));
-        let mut inner = self.inner();
-        let document = inner.document.as_mut().ok_or(EditorError::NoPhoto)?;
-        // A save of a photo since replaced counts for nothing in the new one's
-        // session.
-        if let Some(save) = save {
-            let result = written.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"));
-            document.session.finish_save(save, result);
-        }
-        written?;
-        Ok(History::from(&document.session))
+        self.save_with(Path::new(&path), |photo, recipe, path| {
+            photo.save_recipe(recipe, path)
+        })
     }
 }
 
@@ -610,6 +598,38 @@ impl Snapshot {
 }
 
 impl Editor {
+    /// [`Editor::save_recipe`], writing with `write`: for a test to hold a
+    /// write while another save begins.
+    #[doc(hidden)]
+    pub fn save_with(
+        &self,
+        path: &Path,
+        write: impl FnOnce(&Photo, &Recipe, &Path) -> rawmakase_core::Result<()>,
+    ) -> Result<History> {
+        let _ordered = self.saves.lock().unwrap_or_else(|e| e.into_inner());
+        let (photo, save, recipe) = {
+            let mut inner = self.inner();
+            let document = inner.document.as_mut().ok_or(EditorError::NoPhoto)?;
+            let save = document.session.begin_save();
+            // Saved as asked even with nothing unsaved: it is another file.
+            let recipe = save
+                .as_ref()
+                .map_or_else(|| document.session.recipe().clone(), |s| s.recipe().clone());
+            (document.photo.clone(), save, recipe)
+        };
+        let written = write(&photo, &recipe, path);
+        let mut inner = self.inner();
+        let document = inner.document.as_mut().ok_or(EditorError::NoPhoto)?;
+        // A save of a photo since replaced counts for nothing in the new one's
+        // session.
+        if let Some(save) = save {
+            let result = written.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"));
+            document.session.finish_save(save, result);
+        }
+        written?;
+        Ok(History::from(&document.session))
+    }
+
     fn inner(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
