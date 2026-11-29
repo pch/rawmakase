@@ -101,6 +101,37 @@ fn the_input_identity_covers_the_model_the_generator_and_the_input() {
     };
     assert_ne!(identity, input_identity(&clicked, "v1"));
     assert_eq!(identity, input_identity(&asked, "v1"));
+    // Saved masks are matched by these texts: a change to how they are made
+    // makes every raster saved before it look made from another input.
+    assert_eq!(
+        image_key(2, 1, &[1, 2, 3, 4, 5, 6]),
+        "3baabbb886c3e450a7e92a45f5b07c09"
+    );
+    assert_eq!(identity, "110ee2145f5b7f57");
+    let bounded = MaskGenerate {
+        input: Some(ViewerInput::Prompt {
+            clicks: vec![
+                Click {
+                    x: 0.25,
+                    y: 0.75,
+                    positive: true,
+                },
+                Click {
+                    x: 0.5,
+                    y: 0.125,
+                    positive: false,
+                },
+            ],
+            bounds: Some(rawmakase_extensions::protocol::viewer::Bounds {
+                x0: 0.1,
+                y0: 0.2,
+                x1: 0.3,
+                y1: 0.4,
+            }),
+        }),
+        ..asked.clone()
+    };
+    assert_eq!(input_identity(&bounded, "v1"), "49e4bdcb46b415bb");
 }
 
 #[test]

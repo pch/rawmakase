@@ -269,6 +269,28 @@ mod tests {
         }
     }
 
+    /// Saved masks are matched by these texts: a change to them makes every
+    /// raster saved before it look made by another model.
+    #[test]
+    fn the_models_identities_are_the_texts_saved_masks_record() {
+        assert_eq!(
+            ModelId::Subject.provenance(),
+            "sam2.1-hiera-small@260fd1f0a34e72a3"
+        );
+        assert_eq!(
+            ModelId::Subject.key(),
+            "sam2.1-hiera-small|260fd1f0a34e72a3dc79a739e563b4facc0ba75504818b433a1f808e66637456|1|5"
+        );
+        assert_eq!(
+            ModelId::Sky.provenance(),
+            "upernet-convnext-base@ed75b2ad81ad2099"
+        );
+        assert_eq!(
+            ModelId::Sky.key(),
+            "upernet-convnext-base|ed75b2ad81ad209949c9580071ed486a72a423037822a49faa4e98991a43b891|1|6"
+        );
+    }
+
     #[test]
     fn sky_and_subject_answers_never_share_a_key_or_a_provenance() {
         assert_ne!(ModelId::Sky.key(), ModelId::Subject.key());
