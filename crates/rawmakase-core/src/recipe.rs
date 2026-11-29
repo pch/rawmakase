@@ -74,7 +74,11 @@ impl Recipe {
     /// profile with it, in the versioned form legacy sidecars and native
     /// presets are written in, which [`Recipe::from_json`] and later
     /// releases read. A mask made from a selection names its pixels, which
-    /// are kept apart from the recipe.
+    /// are kept apart from the recipe. It writes the recipe as it is: one
+    /// that does not [validate](Recipe::validate), as a curve changed through
+    /// [`Recipe::curve_mut`] past its rules can be, is refused by
+    /// `from_json`, so an app that keeps the text over its last save checks
+    /// it first, as [`Recipe::save_to`] does.
     pub fn to_json(&self) -> String {
         rawmakase_model::model::saved_format::to_text(&self.0)
     }

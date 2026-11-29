@@ -358,8 +358,9 @@ things once per process, each where sharing can't change a result:
   transform, the parsed profile catalogue and a Camera Look fit being made;
   and the last AI Remove patches decoded, four at most and up to 192 MiB
   together.
-- **The ONNX Runtime library**, which a process loads once: a context that
-  names another is refused, with both paths, when it first runs a model.
+- **The ONNX Runtime library**, which a process loads once: a context none
+  of whose libraries is the one loaded is refused, naming them and the one
+  loaded, when it first runs a model.
 - **The lock that keeps GPU work off a surface being resized.**
 - **Two things a process can only do once.** Where HEIC is decoded by the
   system's libheif (Unix other than Apple's), the library is opened once and

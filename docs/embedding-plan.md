@@ -328,8 +328,8 @@ case is written into the guide:
 - **Pure caches**: a color transform, the parsed profile catalogue, a
   Camera Look fit being made.
 - **The ONNX Runtime library**, which a process loads once. Inference
-  records the path it loaded, and a context that names another is refused
-  with the reason when it first needs a model.
+  records the path it loaded, and a context none of whose libraries is that
+  one is refused with the reason when it first needs a model.
 - **The lock that keeps GPU work off a surface being resized.**
 - **The last AI Remove patches decoded**, four at most and up to 192 MiB
   together, kept by their content.
