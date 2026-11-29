@@ -297,7 +297,7 @@ pub fn rawmakase_core::ContextBuilder::gpu(self, rawmakase_core::Gpu) -> Self
 pub fn rawmakase_core::ContextBuilder::gpu_exports(self, bool) -> Self
 pub fn rawmakase_core::ContextBuilder::keep_decodes(self, bool) -> Self
 pub fn rawmakase_core::ContextBuilder::local_data_dir(self, impl core::convert::Into<std::path::PathBuf>) -> Self
-pub fn rawmakase_core::ContextBuilder::onnx_runtime(self, impl core::convert::Into<std::path::PathBuf>) -> Self
+pub fn rawmakase_core::ContextBuilder::onnx_runtimes<P: core::convert::Into<std::path::PathBuf>>(self, impl core::iter::traits::collect::IntoIterator<Item = P>) -> Self
 impl core::default::Default for rawmakase_core::ContextBuilder
 pub fn rawmakase_core::ContextBuilder::default() -> Self
 impl core::fmt::Debug for rawmakase_core::ContextBuilder
@@ -523,6 +523,7 @@ pub fn rawmakase_core::RawDefaults::fmt(&self, &mut core::fmt::Formatter<'_>) ->
 impl core::marker::StructuralPartialEq for rawmakase_core::RawDefaults
 pub struct rawmakase_core::Recipe(_)
 impl rawmakase_core::Recipe
+pub fn rawmakase_core::Recipe::ai_denoise(&self) -> bool
 pub fn rawmakase_core::Recipe::curve(&self) -> &rawmakase_model::color::curve::ToneCurve
 pub fn rawmakase_core::Recipe::curve_mut(&mut self) -> rawmakase_core::CurveMut<'_>
 pub fn rawmakase_core::Recipe::from_json(&str) -> rawmakase_core::Result<rawmakase_core::Recipe>
@@ -530,6 +531,7 @@ pub fn rawmakase_core::Recipe::hdr(&self) -> bool
 pub fn rawmakase_core::Recipe::load_from(impl core::convert::AsRef<std::path::Path>) -> rawmakase_core::Result<rawmakase_core::Recipe>
 pub fn rawmakase_core::Recipe::profile(&self) -> core::option::Option<&str>
 pub fn rawmakase_core::Recipe::save_to(&self, impl core::convert::AsRef<std::path::Path>) -> rawmakase_core::Result<()>
+pub fn rawmakase_core::Recipe::set_ai_denoise(&mut self, bool)
 pub fn rawmakase_core::Recipe::set_hdr(&mut self, bool)
 pub fn rawmakase_core::Recipe::to_json(&self) -> alloc::string::String
 pub fn rawmakase_core::Recipe::uses_ai_denoise(&self) -> bool
