@@ -1415,3 +1415,31 @@ fn one_services_renders_load_the_model_once() {
     assert!(f.service.stop_within(Duration::from_secs(3)));
     assert!(!f.service.busy());
 }
+
+/// Two callers stopping the service at once, each with its deadline, are
+/// both told the truth: a worker still in its run hasn't ended, whichever
+/// of them got to the stop first.
+#[test]
+fn overlapping_stops_both_see_a_worker_still_running() {
+    let f = fixture(
+        Provider::Cpu,
+        Behaviour {
+            hang: true,
+            ..Default::default()
+        },
+    );
+    let plain = f.plain();
+    let (_rx, _wanted) = f.request(&f.photo("a.raw"), &plain, None);
+    while f.behaviour.runs.load(Ordering::SeqCst) == 0 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (a, b) = (f.service.clone(), f.service);
+    let first = std::thread::spawn(move || a.stop_within(Duration::from_millis(300)));
+    std::thread::sleep(Duration::from_millis(50));
+    let second = std::thread::spawn(move || b.stop_within(Duration::from_millis(100)));
+    assert!(
+        !second.join().unwrap(),
+        "the second stop, during the first's wait"
+    );
+    assert!(!first.join().unwrap(), "the first stop");
+}
