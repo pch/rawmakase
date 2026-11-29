@@ -147,12 +147,13 @@ def top_level_modules():
 
 def crate_modules():
     """Modules src/lib.rs re-exports from the workspace's crates (`pub use
-    rawmakase_engine::develop;`). Cargo builds those crates on their own, so they are
-    no nodes of the allow-listed graph, but closure rules may still forbid them."""
+    rawmakase_engine::develop;`, or a whole crate, `use rawmakase_editing as
+    edit_session;`). Cargo builds those crates on their own, so they are no nodes
+    of the allow-listed graph, but closure rules may still forbid them."""
     code = strip_comments_and_literals((SRC / "lib.rs").read_text(encoding="utf-8"))
     names = []
-    for m in re.finditer(r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+rawmakase_\w+\s*::\s*(\{[^}]*\}|\w+)\s*;", code, re.M):
-        names += re.findall(r"\w+", m.group(1))
+    for m in re.finditer(r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+rawmakase_\w+\s*(?:::\s*(\{[^}]*\}|\w+)|as\s+(\w+))\s*;", code, re.M):
+        names += re.findall(r"\w+", m.group(1) or m.group(2))
     return sorted(set(names) - {"self"})
 
 

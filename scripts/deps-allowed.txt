@@ -3,7 +3,6 @@
 # fits the layering in docs/architecture.md.
 app -> catalog_session
 app -> diagnostics
-app -> edit_session
 app -> environment
 app -> lensfun_install
 app -> merge_hdr

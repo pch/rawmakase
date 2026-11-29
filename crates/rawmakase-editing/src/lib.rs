@@ -1,16 +1,18 @@
 //! The edit of the photo open in Develop, apart from the window that shows it:
 //! its History and whether it still needs saving.
-pub(crate) mod history;
-pub(crate) mod save_state;
+#![forbid(unsafe_code)]
+pub mod history;
+pub mod save_state;
 
-use crate::export_settings::ExportOptions;
-use crate::model::recipe::Recipe;
 use history::{History, Step};
+use model::recipe::Recipe;
+use rawmakase_interop::export_settings::ExportOptions;
+use rawmakase_model::model;
 use save_state::SaveState;
 
 /// Whether a drag, a wheel scroll or a dial turn is still changing the settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Gesture {
+pub enum Gesture {
     /// Still under way: its change becomes one step once it ends.
     Held,
     /// None, or it ended this frame.
@@ -19,19 +21,19 @@ pub(crate) enum Gesture {
 
 /// The settings as a frame of the editor found them, from [`EditSession::begin`]:
 /// a frame of one session, which no other records.
-pub(crate) struct Frame {
+pub struct Frame {
     session: u64,
     before: Recipe,
 }
 impl Frame {
-    pub(crate) fn before(&self) -> &Recipe {
+    pub fn before(&self) -> &Recipe {
         &self.before
     }
 }
 
 /// What a frame did to the settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FrameOutcome {
+pub enum FrameOutcome {
     Unchanged,
     /// Changed, by an edit, Undo or a History click, and marked for saving.
     Edited,
@@ -39,14 +41,14 @@ pub(crate) enum FrameOutcome {
 
 /// The edit a photo opens with, as [`EditSession::open`] takes it: its
 /// settings and export options, and what the catalog holds of them.
-pub(crate) struct Opening {
-    pub(crate) recipe: Recipe,
-    pub(crate) export: ExportOptions,
-    pub(crate) stored: Stored,
+pub struct Opening {
+    pub recipe: Recipe,
+    pub export: ExportOptions,
+    pub stored: Stored,
 }
 
 /// What the catalog holds of a photo's edit.
-pub(crate) enum Stored {
+pub enum Stored {
     /// Nothing: the settings are where the photo starts, which needs no saving.
     Nothing,
     /// The settings are the edit stored, with this History beside them.
@@ -57,24 +59,24 @@ pub(crate) enum Stored {
 }
 
 /// The History stored with an edit.
-pub(crate) enum StoredHistory {
+pub enum StoredHistory {
     None,
-    Saved(Box<crate::model::saved_history::SavedHistory>),
+    Saved(Box<model::saved_history::SavedHistory>),
     /// One that can't be read, for this reason: a later release's, or damaged.
     Unreadable(String),
 }
 
 /// The edit as a save found it, to be written in one transaction: from
 /// [`EditSession::begin_save`].
-pub(crate) struct Saving {
-    pub(crate) recipe: Recipe,
-    pub(crate) export: ExportOptions,
-    pub(crate) history: crate::model::saved_history::SavedHistory,
+pub struct Saving {
+    pub recipe: Recipe,
+    pub export: ExportOptions,
+    pub history: model::saved_history::SavedHistory,
 }
 
 /// The edit of the photo open in Develop: its settings, the History of how they
 /// came to be, and whether they still need saving.
-pub(crate) struct EditSession {
+pub struct EditSession {
     /// Tells this edit, as one photo opened it, apart from every other in the
     /// process: a frame begun on it records nothing in another.
     id: u64,
@@ -110,13 +112,13 @@ fn next_session() -> u64 {
 }
 impl EditSession {
     /// The settings.
-    pub(crate) fn recipe(&self) -> &Recipe {
+    pub fn recipe(&self) -> &Recipe {
         &self.recipe
     }
     /// The settings to change in place, while an editor frame is open: the frame
     /// records the change as a History step, marks it for saving and turns on a
     /// switched-off panel it changed. Outside a frame, [`Self::change`] does that.
-    pub(crate) fn recipe_mut(&mut self) -> &mut Recipe {
+    pub fn recipe_mut(&mut self) -> &mut Recipe {
         debug_assert!(
             self.frame_open,
             "the settings change in place only inside an editor frame; use change()"
@@ -125,18 +127,14 @@ impl EditSession {
     }
     /// The settings, for a test to set up the photo it then edits; records
     /// nothing.
-    #[cfg(test)]
-    pub(crate) fn setup_mut(&mut self) -> &mut Recipe {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn setup_mut(&mut self) -> &mut Recipe {
         &mut self.recipe
     }
     /// Changes the settings outside an editor frame (a command, a preset, a result
     /// computed off the UI thread) as one History step, `step` or one named for what
     /// changed, to be saved. Returns what `edit` returns.
-    pub(crate) fn change<T>(
-        &mut self,
-        step: Option<Step>,
-        edit: impl FnOnce(&mut Recipe) -> T,
-    ) -> T {
+    pub fn change<T>(&mut self, step: Option<Step>, edit: impl FnOnce(&mut Recipe) -> T) -> T {
         let before = self.recipe.clone();
         let out = edit(&mut self.recipe);
         // A change that changed nothing is no step, and names none.
@@ -148,17 +146,17 @@ impl EditSession {
     /// Settles `recipe` as where the edit starts, when it arrives after the
     /// photo opened (its Lightroom settings, once its profiles are known): no
     /// change of the user's, so nothing to save.
-    pub(crate) fn settle_start(&mut self, recipe: Recipe) {
+    pub fn settle_start(&mut self, recipe: Recipe) {
         self.set_whole(|s| s.recipe = recipe);
         self.save.saved();
     }
     /// Discards the changes not yet saved: the edit is closed or opened again
     /// without them.
-    pub(crate) fn discard_changes(&mut self) {
+    pub fn discard_changes(&mut self) {
         self.save.saved();
     }
     /// Tries a failed save again at once, as after its file was found again.
-    pub(crate) fn retry_save_now(&mut self) {
+    pub fn retry_save_now(&mut self) {
         self.save.retry_now();
     }
     /// Stores what was analysed from the photo (Upright's corrections, Auto
@@ -166,7 +164,7 @@ impl EditSession {
     /// with `store`, which is told whether the recipe it is given is the one
     /// shown and returns whether it stored anything there. It is part of the
     /// photo, not an edit: no History step, but saved.
-    pub(crate) fn store_analysis(&mut self, mut store: impl FnMut(&mut Recipe, bool) -> bool) {
+    pub fn store_analysis(&mut self, mut store: impl FnMut(&mut Recipe, bool) -> bool) {
         let mut stored = store(&mut self.recipe, true);
         for state in self.history.states_mut() {
             stored |= store(state, false);
@@ -177,13 +175,13 @@ impl EditSession {
     }
     /// The settings, to store what was analysed from the photo (Upright's
     /// corrections, Guided's solution) rather than an edit: no History step.
-    pub(crate) fn analysed_mut(&mut self) -> &mut Recipe {
+    pub fn analysed_mut(&mut self) -> &mut Recipe {
         &mut self.recipe
     }
     /// Starts over with `recipe`, recording nothing: a photo opened, a snapshot or
     /// History state shown, settings read back. History and save state are the
     /// caller's to set alongside, as the case needs.
-    pub(crate) fn replace(&mut self, recipe: Recipe) -> Recipe {
+    pub fn replace(&mut self, recipe: Recipe) -> Recipe {
         self.set_whole(|s| std::mem::replace(&mut s.recipe, recipe))
     }
     /// Sets the settings as a whole to `recipe` (a paste, Reset, a snapshot,
@@ -191,7 +189,7 @@ impl EditSession {
     /// change of masks counted; inside an editor frame, the frame records it as
     /// it ends, with whatever else it changed. Settings already `recipe` are no
     /// step, and leave no name for the next one. Returns whether they changed.
-    pub(crate) fn replace_as_step(&mut self, recipe: Recipe, step: Step) -> bool {
+    pub fn replace_as_step(&mut self, recipe: Recipe, step: Step) -> bool {
         if recipe == self.recipe {
             return false;
         }
@@ -207,7 +205,7 @@ impl EditSession {
     /// or History state shown, an Undo) brought other masks. A mask's index may name
     /// another mask once this moves, even one just like it; edits in place, a
     /// preset's Amount or settings that keep their masks leave it.
-    pub(crate) fn mask_lists(&self) -> u64 {
+    pub fn mask_lists(&self) -> u64 {
         self.mask_lists
     }
     /// Sets the settings as a whole with `set`, counting a change of masks.
@@ -221,7 +219,7 @@ impl EditSession {
     }
     /// Ends a gesture still held (a drag, a wheel scroll), as one History step
     /// to be saved.
-    pub(crate) fn finish_gesture(&mut self) {
+    pub fn finish_gesture(&mut self) {
         if self.history.in_gesture() {
             self.history.finish_gesture(&self.recipe);
             self.save.mark_changed();
@@ -232,7 +230,7 @@ impl EditSession {
     /// become. `None` when nothing needs saving; a gesture still held then ends
     /// as its step. Every save begun is finished with [`Self::finish_save`]; one
     /// that can't be written finishes as failed.
-    pub(crate) fn begin_save(&mut self) -> Option<Saving> {
+    pub fn begin_save(&mut self) -> Option<Saving> {
         if self.history.in_gesture() {
             self.save.mark_changed();
         }
@@ -252,7 +250,7 @@ impl EditSession {
     /// mid-drag) ends as the step it was saved as; a failed save leaves the
     /// gesture going, to be saved again. Returns false when the result no longer
     /// applies: the edit was opened again or its changes discarded meanwhile.
-    pub(crate) fn finish_save(&mut self, result: Result<(), String>) -> bool {
+    pub fn finish_save(&mut self, result: Result<(), String>) -> bool {
         if !self.save.finished(result) {
             return false;
         }
@@ -263,13 +261,13 @@ impl EditSession {
     }
     /// Whether autosave may write the edit now: it changed, has settled (or a
     /// failed save's wait is over), and no gesture is still changing it.
-    pub(crate) fn autosave_due(&self) -> bool {
+    pub fn autosave_due(&self) -> bool {
         self.save.ready() && !self.history.in_gesture()
     }
     /// Ends a gesture still held as the settings were when `frame` began, as one
     /// History step to be saved: what changes later in the frame is a step of
     /// its own.
-    pub(crate) fn finish_gesture_before(&mut self, frame: &Frame) {
+    pub fn finish_gesture_before(&mut self, frame: &Frame) {
         if self.history.in_gesture() {
             self.history.finish_gesture(frame.before());
             self.save.mark_changed();
@@ -277,18 +275,18 @@ impl EditSession {
     }
     /// Names the next History step `step`, for an edit whose own name would say
     /// less (a preset, a menu choice).
-    pub(crate) fn name_next_step(&mut self, step: Step) {
+    pub fn name_next_step(&mut self, step: Step) {
         self.history.label(step);
     }
     /// The changes History recorded since the last call, for the shared Undo.
-    pub(crate) fn take_recorded(&mut self) -> Vec<history::Recorded> {
+    pub fn take_recorded(&mut self) -> Vec<history::Recorded> {
         self.history.take_recorded()
     }
     /// Starts over with the edit a photo opens with, its History and nothing to
     /// save. When saving it would lose what is stored, it is protected instead,
     /// and the reason returned: the edit or its History can't be read, or a
     /// mask's raster or an AI Remove spot's patch is missing or the wrong size.
-    pub(crate) fn open(&mut self, opening: Opening) -> Option<String> {
+    pub fn open(&mut self, opening: Opening) -> Option<String> {
         let Opening {
             recipe,
             export,
@@ -326,9 +324,9 @@ impl EditSession {
     /// Why a mask's raster or an AI Remove spot's patch the settings name can't
     /// be had as they describe it, if one can't.
     fn rasters_missing(&self) -> Option<String> {
-        use crate::storage::mask_assets;
+        use rawmakase_model::storage::mask_assets;
         let r = &self.recipe;
-        mask_assets::ensure_shaped(crate::model::masks::bitmap_refs(&r.masks))
+        mask_assets::ensure_shaped(model::masks::bitmap_refs(&r.masks))
             .and_then(|()| {
                 mask_assets::ensure_patches(
                     r.retouch
@@ -345,7 +343,7 @@ impl EditSession {
     /// settings or History: a state whose settings equal the ones shown is
     /// another History, and History's own state may hold what was analysed
     /// since the log's copy was taken.
-    pub(crate) fn restore(&mut self, at: history::Mark, target: &Recipe, step: Step) {
+    pub fn restore(&mut self, at: history::Mark, target: &Recipe, step: Step) {
         let (before, mark) = (self.recipe.clone(), self.history.mark());
         self.set_whole(|s| s.history.restore(at, target, &mut s.recipe, step));
         if self.recipe != before || self.history.mark() != mark {
@@ -353,7 +351,7 @@ impl EditSession {
         }
     }
     /// Sets the settings to `target` as History step `step`, to be saved.
-    pub(crate) fn set(&mut self, target: &Recipe, step: Step) {
+    pub fn set(&mut self, target: &Recipe, step: Step) {
         let changed = self.recipe != *target;
         self.set_whole(|s| s.history.set(target, &mut s.recipe, step));
         if changed {
@@ -361,22 +359,22 @@ impl EditSession {
         }
     }
     /// The History of how the settings came to be.
-    pub(crate) fn history(&self) -> &History {
+    pub fn history(&self) -> &History {
         &self.history
     }
     /// The History, for a test to step through it directly.
-    #[cfg(test)]
-    pub(crate) fn history_mut(&mut self) -> &mut History {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn history_mut(&mut self) -> &mut History {
         &mut self.history
     }
     /// Undoes the latest History step on the settings.
-    #[cfg(test)]
-    pub(crate) fn undo(&mut self) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn undo(&mut self) -> bool {
         self.set_whole(|s| s.history.undo(&mut s.recipe))
     }
     /// Shows History state `applied` (steps applied), as a History click does,
     /// to be saved.
-    pub(crate) fn jump(&mut self, applied: usize) -> bool {
+    pub fn jump(&mut self, applied: usize) -> bool {
         let moved = self.set_whole(|s| s.history.jump(applied, &mut s.recipe));
         if moved {
             self.save.mark_changed();
@@ -384,19 +382,19 @@ impl EditSession {
         moved
     }
     /// Whether the settings still need saving, and why not if they can't be.
-    pub(crate) fn save_state(&self) -> &SaveState {
+    pub fn save_state(&self) -> &SaveState {
         &self.save
     }
     /// The save state, for a test to set up the state it starts from.
-    #[cfg(test)]
-    pub(crate) fn save_state_mut(&mut self) -> &mut SaveState {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn save_state_mut(&mut self) -> &mut SaveState {
         &mut self.save
     }
     /// Records the change from `before` to the current settings as one History
     /// step, named `step` or for what changed, to be saved. Returns whether the
     /// settings changed.
-    pub(crate) fn commit(&mut self, before: Recipe, step: Option<Step>) -> bool {
-        crate::model::edit::turn_on_edited_panel(&before, &mut self.recipe);
+    pub fn commit(&mut self, before: Recipe, step: Option<Step>) -> bool {
+        model::edit::turn_on_edited_panel(&before, &mut self.recipe);
         if let Some(step) = step {
             self.history.label(step);
         }
@@ -410,13 +408,13 @@ impl EditSession {
     /// to show how the photo would look, within the open frame. Returns the settings
     /// as it left them, for the preview, or `None` if it changed nothing: the frame
     /// then records no edit.
-    pub(crate) fn take_peek(&mut self, before: Recipe) -> Option<Recipe> {
+    pub fn take_peek(&mut self, before: Recipe) -> Option<Recipe> {
         debug_assert!(self.frame_open, "a peek is part of an editor frame");
         let peeked = std::mem::replace(&mut self.recipe, before);
         (peeked != self.recipe).then_some(peeked)
     }
     /// Starts a frame of the editor, which may edit the settings.
-    pub(crate) fn begin(&mut self) -> Frame {
+    pub fn begin(&mut self) -> Frame {
         self.frame_open = true;
         self.history.begin_frame();
         Frame {
@@ -426,20 +424,20 @@ impl EditSession {
     }
     /// Whether `frame` was begun on this session, as the photo opened now: one
     /// begun before another photo opened (or this one opened again) is not.
-    pub(crate) fn owns(&self, frame: &Frame) -> bool {
+    pub fn owns(&self, frame: &Frame) -> bool {
         frame.session == self.id
     }
     /// Ends `frame`: an edit made while a `gesture` is held is recorded once it is
     /// released, as one step; Undo and History clicks are not recorded again. An
     /// edit that changed only a switched-off panel turns it on. A frame of
     /// another session records nothing.
-    pub(crate) fn finish(&mut self, frame: Frame, gesture: Gesture) -> FrameOutcome {
+    pub fn finish(&mut self, frame: Frame, gesture: Gesture) -> FrameOutcome {
         if !self.owns(&frame) {
             return FrameOutcome::Unchanged;
         }
         self.frame_open = false;
         if !self.history.is_replaying() {
-            crate::model::edit::turn_on_edited_panel(&frame.before, &mut self.recipe);
+            model::edit::turn_on_edited_panel(&frame.before, &mut self.recipe);
         }
         let held = gesture == Gesture::Held;
         if self.history.observe(frame.before, &self.recipe, held) {
@@ -453,7 +451,7 @@ impl EditSession {
 
 /// A number that orders the changes made in the same frame, edits and catalog
 /// commands alike.
-pub(crate) fn sequence() -> u64 {
+pub fn sequence() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     NEXT.fetch_add(1, Ordering::Relaxed)
@@ -474,9 +472,9 @@ mod tests {
     fn a_stored_edit_opens_with_its_history_and_nothing_to_save() {
         let mut session = EditSession::default();
         session.change(None, |r| r.contrast = 10.);
-        let saved = crate::model::saved_history::SavedHistory {
+        let saved = model::saved_history::SavedHistory {
             origin: Recipe::default(),
-            steps: vec![crate::model::saved_history::SavedStep {
+            steps: vec![model::saved_history::SavedStep {
                 name: "Exposure".into(),
                 value: "+1.00".into(),
                 recipe: edited(),
@@ -502,13 +500,13 @@ mod tests {
     #[test]
     fn opening_protects_what_saving_would_lose() {
         let bitmap = |r: &mut Recipe| {
-            r.masks.push(crate::model::masks::MaskGroup {
-                components: vec![crate::model::masks::MaskComponent::new(
-                    crate::model::masks::MaskShape::Bitmap(crate::model::masks::BitmapMask {
+            r.masks.push(model::masks::MaskGroup {
+                components: vec![model::masks::MaskComponent::new(
+                    model::masks::MaskShape::Bitmap(model::masks::BitmapMask {
                         id: "never-stored".into(),
                         width: 4,
                         height: 4,
-                        sampling: crate::model::masks::BITMAP_SAMPLING,
+                        sampling: model::masks::BITMAP_SAMPLING,
                         source: None,
                     }),
                 )],
@@ -516,16 +514,16 @@ mod tests {
             })
         };
         let patch = |r: &mut Recipe| {
-            r.retouch.push(crate::model::retouch::RetouchOp {
-                mode: crate::model::retouch::RetouchMode::Heal,
-                shape: crate::model::retouch::RetouchShape::Spot {
+            r.retouch.push(model::retouch::RetouchOp {
+                mode: model::retouch::RetouchMode::Heal,
+                shape: model::retouch::RetouchShape::Spot {
                     center: [0.5, 0.5],
                     radius: 0.01,
                 },
                 feather: 0.5,
                 opacity: 1.,
                 offset: [0.02, 0.],
-                patch: Some(crate::model::retouch::RetouchPatch {
+                patch: Some(model::retouch::RetouchPatch {
                     id: "never-stored".into(),
                     width: 4,
                     height: 4,

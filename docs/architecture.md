@@ -21,6 +21,7 @@ flowchart TD
     catalog[rawmakase-catalog]
     engine[rawmakase-engine]
     interop[rawmakase-interop]
+    editing[rawmakase-editing]
     model[rawmakase-model]
     raw[rawmakase-raw]
     tiff[rawmakase-tiff]
@@ -42,7 +43,7 @@ flowchart TD
     midi[rawmakase-midi]
     hdrmerge[rawmakase-hdr-merge]
 
-    app --> export & decode & catalog & engine & interop & model
+    app --> export & decode & catalog & engine & interop & model & editing
     app --> ctl & denoise & fs & exthost & hdrmerge
     core --> export
     core --> engine
@@ -54,6 +55,7 @@ flowchart TD
     catalog --> interop & fs & cancel
     engine --> model & cancel
     interop --> model
+    editing --> interop & model
     model --> tiff & protocol
     raw --> tiff & cancel
     ctl --> protocol
@@ -80,6 +82,7 @@ the app, runs them, and `scripts/deps-crates.txt` keeps them out.)
 | --- | --- | --- |
 | `rawmakase-model` | What an edit is, as values: the recipe and its settings, camera and lens profiles, color primitives, DNG hints, output buffers, file identity and storage helpers; whether a photo matches the filter bar or a smart collection's rules, and Lightroom's rule text (`collection_rules`, over a plain `Entry` the catalog session builds) | The RAW decoders, the renderer, wgpu, the GUI |
 | `rawmakase-interop` | The file formats and presets over the model: XMP, Lightroom's Develop settings, presets, raw defaults, EXIF and JPEG, export settings, and which edit a photo develops with (`edits`) | The same |
+| `rawmakase-editing` | Editing a photo apart from any window (re-exported as `edit_session`): the edit session, its bounded History (named steps, one per gesture, saved with the edit), its frames, gestures and save state, and the operations that keep them consistent: opening a stored edit with its protections, the two-phase save, autosave's readiness, the settings set as a whole as a step, and what was analysed stored without one | The RAW decoders, the renderer, the catalog, inference, wgpu, the GUI |
 | `rawmakase-catalog` | The SQLite catalog, Lightroom catalog import, file operations, and the stored edit records `edits` resolves | The same |
 | `rawmakase-engine` | The renderer (`develop`): the CPU pipeline, which is the reference, the GPU preview port, and the headless GPU export core (`ExportBackend`, whose devices and buffers stay inside the crate; a caller gives only how its device is opened, `develop::gpu::Options`) | The RAW decoders, the catalog, the GUI |
 | `rawmakase-raw` | RAWmakase's own RAW decoders ([RAW decoding](raw-decoding.md)) | Everything but `rawmakase-tiff` and `rawmakase-cancel` |
@@ -240,7 +243,6 @@ between top-level modules (see [boundaries](#boundaries-to-preserve)).
 | `export` | JPEG, 16-bit TIFF, PNG and JPEG XL encoding, HDR TIFF and JPEG XL, gain-map JPEGs, selected EXIF with the color space's ColorSpace and interoperability index, ICC embedding of the pixels' color space (taken from the `ExportImage`, never from a second setting), the sRGB conversion of watermark colors, atomic output publication; and writing editable previews' linear DNGs and their record ([docs/editable-previews.md](editable-previews.md)), which `editable_preview` opens | `mod.rs`, `metadata.rs`, `editable_preview/` |
 | `ids` | Typed catalog row ids (`PhotoId`, `FolderId`, `RootId`, `CollectionId`), stored and serialized as their integers, and `PhotoUuid`, a photo's own UUID, stored as text, which only the catalog stores; a leaf, so edit resolution and export use them below the catalog | `ids.rs` |
 | `metadata` | Photo metadata as values: descriptive fields (title, caption, copyright, creator, capture, location), keywords and camera settings; depends on nothing else | `metadata.rs` |
-| `edit_session` | The edit of the photo open in Develop apart from the window: its bounded History (named steps, one per gesture, saved with the edit) and save state; no egui | `history.rs`, `save_state.rs` |
 | `edits` | Which edit a photo develops with (saved, Lightroom or raw defaults), shared by Develop, Library previews, Sync and Export: `resolve` at once, or a `Start` chosen once and resolved later; callers keep their own error and warning policies; and `Original`, the rule for when an editable preview's recorded identity stands in for a photo's file (only while nothing is at its path), which `EditRecord::saved` and `Catalog::check_edit` apply to saves and clears alike. The catalog only reads the stored records. In `rawmakase-interop`, so export resolves edits without the catalog | `edits.rs` |
 | `catalog` | RAWmakase SQLite database, schema, photo/folder/collection models, collections and sets with their photos, positions, sort options, smart collections' rules, the keywords' Lightroom synonyms and the target collection (`collections`, the one owner of those rows, the Quick Collection's reserved name and collection id allocation), edits, relinking, the default Creator and Copyright of photos added from folders (below the camera's own, which the app's reader finds, as the catalog can't reach the RAW decoders), Synchronize Folder's and Find on Disk's engine (`folder_sync`: scan, matching, apply, family digest; named apart from `app/library/sync.rs`, which is Sync Settings) and disposable preview cache | `schema.sql`, `models.rs`, `mod.rs`, `collections.rs`, `folder_sync.rs`, `preview_cache.rs` |
 | `catalog::editable_previews` | Which master photos have an editable preview ([docs/editable-previews.md](editable-previews.md)): the original's identity it was built from, the one place that identity is kept; the file's name in the catalog's copies folder (`<catalog name>.rawmakase-editable-previews` beside it), which recording makes from that identity, so a row and its file can't disagree; its format; and whether it is out of date, which relinks, cleared locations, Synchronize and Find on Disk mark as Develop does. The row is the master's and virtual copies share it; Set Copy as Master moves it, removal drops it through `ON DELETE CASCADE`, and Export as Catalog carries the files of the photos it keeps. A row an older release's promotion left on a virtual copy is not looked for: that family has no copy. It records files and never decodes them; files no row names are listed for whoever deletes them | `editable_previews.rs` |

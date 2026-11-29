@@ -3976,6 +3976,7 @@ dependencies = [
  "rawmakase-ctl",
  "rawmakase-decode",
  "rawmakase-denoise",
+ "rawmakase-editing",
  "rawmakase-engine",
  "rawmakase-example",
  "rawmakase-export",
@@ -4129,6 +4130,14 @@ dependencies = [
  "rawmakase-model-install",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "rawmakase-editing"
+version = "0.1.0"
+dependencies = [
+ "rawmakase-interop",
+ "rawmakase-model",
 ]
 
 [[package]]

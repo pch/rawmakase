@@ -14,8 +14,10 @@
 //! AI Denoise's service, shared by the app and the command line, is [`ai_denoise`]
 //! (crates/rawmakase-denoise), with `model_install`, the model pack it runs.
 //!
+//! `edit_session` (crates/rawmakase-editing) keeps an open photo's edits, history
+//! and saved state together.
+//!
 //! This crate's own modules compose those APIs: [`app`] is the desktop editor,
-//! `edit_session` keeps an open photo's edits, history and saved state together,
 //! `catalog_session` holds the open catalog, [`comparison`] provides
 //! reference-image validation and `platform` isolates OS integration.
 //!
@@ -39,6 +41,8 @@ pub(crate) use rawmakase_decode::{decode, editable_preview, raster};
 // it runs (crates/rawmakase-denoise).
 pub use rawmakase_denoise as ai_denoise;
 pub(crate) use rawmakase_denoise::model_install;
+// The edit session, apart from the window (crates/rawmakase-editing).
+pub(crate) use rawmakase_editing as edit_session;
 // File formats and presets over the model, and which edit a photo develops with
 // (crates/rawmakase-interop).
 pub use rawmakase_interop::{
@@ -55,7 +59,6 @@ pub mod catalog_command;
 pub(crate) mod catalog_session;
 pub mod comparison;
 pub mod diagnostics;
-pub(crate) mod edit_session;
 pub mod environment;
 pub mod lensfun_install;
 pub mod merge_command;
