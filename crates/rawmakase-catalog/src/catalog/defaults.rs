@@ -78,7 +78,10 @@ pub struct NewPhotoDefaults {
     options: ImportOptions,
 }
 impl NewPhotoDefaults {
-    /// `metadata` where a photo and its camera have none.
+    /// `metadata` where a photo and its camera have none. Whether the camera
+    /// has one is read by the catalog's [`FileReaders`](super::FileReaders):
+    /// a catalog opened without them writes no defaults, rather than put the
+    /// Preferences' Creator or Copyright over a camera's own it can't read.
     pub fn new(metadata: MetadataDefaults) -> Self {
         Self {
             metadata,

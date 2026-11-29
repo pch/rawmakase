@@ -95,8 +95,13 @@ impl Recipe {
     /// written beside it first, synced, then put in place, so a write that
     /// fails or is cut short leaves the file there as it was. Replaces a file
     /// already at `path`.
+    ///
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for a recipe that
+    /// does not validate, which [`Recipe::load_from`] would refuse: nothing
+    /// is written.
     pub fn save_to(&self, path: impl AsRef<std::path::Path>) -> Result<()> {
         use std::io::Write;
+        self.validate()?;
         rawmakase_model::storage::write_atomic(
             path.as_ref(),
             rawmakase_model::storage::Replace::Overwrite,

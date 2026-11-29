@@ -274,6 +274,15 @@ fn a_recipe_reads_back_from_its_saved_form() {
         Recipe::load_from(&file).unwrap_err().kind(),
         ErrorKind::Invalid
     );
+    // A recipe that doesn't validate is not saved over the last good one.
+    std::fs::write(&file, "the last save").unwrap();
+    let mut broken = recipe.clone();
+    broken.0.exposure = f32::NAN;
+    assert_eq!(
+        broken.save_to(&file).unwrap_err().kind(),
+        ErrorKind::Invalid
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "the last save");
     // A save that can't be put in place (over a folder) leaves nothing
     // beside it, and says where it was to go.
     let folder = dir.path().join("folder");
