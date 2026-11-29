@@ -384,19 +384,27 @@ pub fn render(
     }
     edit.validate()?;
     let decode = if o.fast { Decode::Half } else { Decode::Full };
-    let image = photo.decode(decode, cancel)?;
+    // Decoded once it is needed: by an XMP or Auto, which measure it, and by
+    // the export, which uses it. A developer's output decodes on the engine.
+    let decoded = std::cell::OnceCell::new();
+    let image = || -> Result<&crate::library::Image> {
+        if decoded.get().is_none() {
+            let _ = decoded.set(photo.decode(decode, cancel)?);
+        }
+        Ok(decoded.get().expect("decoded"))
+    };
     if let Some(path) = &o.xmp {
         let preset = ctx.load_preset(path)?;
         // The photo's own settings, as Camera Raw saved them: whole, with
         // what they record of the photo (Upright's corrections), or refused.
-        edit = photo.apply_sidecar(&edit, &preset, Some(&image))?;
+        edit = photo.apply_sidecar(&edit, &preset, Some(image()?))?;
         if let Some(e) = o.exposure {
             photo.set(&mut edit, Parameter::Exposure, e)?;
         }
     }
     if o.auto_wb {
         let t = Instant::now();
-        edit = photo.auto_white_balance(&edit, &image, cancel)?;
+        edit = photo.auto_white_balance(&edit, image()?, cancel)?;
         writeln!(
             console.err,
             "Auto white balance ({:?}): temperature {:.0} tint {:+.0}",
@@ -407,7 +415,7 @@ pub fn render(
     }
     if o.auto {
         let t = Instant::now();
-        edit = photo.auto_tone(&edit, &image, cancel)?;
+        edit = photo.auto_tone(&edit, image()?, cancel)?;
         let value = |parameter| photo.value(&edit, parameter);
         writeln!(
             console.err,
@@ -430,6 +438,8 @@ pub fn render(
     if o.tap.is_some() || o.hdr || o.fast {
         return developer_output(o, desktop, &edit, t, cancel, console);
     }
+    // Held while the photo exports, which uses it rather than decode again.
+    let image = image()?;
     let developed = t.elapsed();
     // Refused in the engine's words, which the command has always printed.
     ensure!(

@@ -120,8 +120,9 @@ impl ContextBuilder {
     /// A folder chosen for the cache's decoded photos and AI Denoise's
     /// results, in place of the cache folder's own, as the desktop's
     /// Preferences choose one: they are kept in its `RAWmakase Cache` and
-    /// `RAWmakase AI Denoise`. Only
-    /// with a [`cache`](Self::cache), whose limits and build id still hold.
+    /// `RAWmakase AI Denoise`. Only with a [`cache`](Self::cache), whose
+    /// limits and build id still hold, and whose folder keeps Camera Look's
+    /// fits: [`build`](Self::build) refuses it without one.
     pub fn cache_folder(mut self, folder: impl Into<PathBuf>) -> Self {
         self.cache_folder = Some(folder.into());
         self
@@ -149,8 +150,15 @@ impl ContextBuilder {
         self
     }
 
-    /// The context, or [`ErrorKind::Invalid`] for an empty build id.
+    /// The context, or [`ErrorKind::Invalid`] for an empty build id or a
+    /// chosen cache folder without a cache.
     pub fn build(self) -> Result<Context> {
+        if self.cache_folder.is_some() && self.cache.is_none() {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                "A chosen cache folder needs a cache: its limits and build id",
+            ));
+        }
         if let Some((_, _, build_id)) = &self.cache
             && build_id.trim().is_empty()
         {
@@ -162,9 +170,7 @@ impl ContextBuilder {
         let cache =
             (self.cache.as_ref()).map(|(dir, limits, id)| (dir.as_path(), *limits, id.as_str()));
         let libraries = Libraries::new(&self.data_dirs, cache);
-        if let Some(folder) = &self.cache_folder
-            && libraries.cache_dir.is_some()
-        {
+        if let Some(folder) = &self.cache_folder {
             libraries.decoded.set_folder(Some(folder));
             libraries.ai_denoise.set_folder(Some(folder));
         }
@@ -198,7 +204,9 @@ impl Context {
         &self.inner.data_dirs
     }
 
-    /// The cache folder as given.
+    /// The cache folder as given. A chosen cache folder
+    /// ([`ContextBuilder::cache_folder`]) holds the decodes and AI Denoise's
+    /// results in its place; Camera Look's fits stay here.
     pub fn cache_dir(&self) -> Option<&Path> {
         self.inner.libraries.cache_dir.as_deref()
     }
@@ -338,6 +346,11 @@ mod tests {
                 .starts_with("/chosen/RAWmakase AI Denoise")
         );
         assert_eq!(ctx.cache_dir(), Some(root().as_path()));
+        let e = Context::builder()
+            .cache_folder("/chosen")
+            .build()
+            .unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Invalid, "without a cache: {e}");
     }
 
     #[test]
