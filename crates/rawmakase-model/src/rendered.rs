@@ -147,13 +147,26 @@ const REC709_LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
 /// signal, so a color sits where a broadcast scope puts it: pure red at
 /// 103°, yellow at 175°, blue at 355°, and every neutral at the centre.
 pub fn chroma(rgb: [f32; 3]) -> [f32; 2] {
-    let [r, g, b] = rgb.map(|v| if v.is_nan() { 0. } else { v.clamp(0., 1.) });
-    let y = REC709_LUMA[0] * r + REC709_LUMA[1] * g + REC709_LUMA[2] * b;
+    let [r, _, b] = scope_signal(rgb);
+    let y = luma(rgb);
     // The divisors scale B′−Y′ and R′−Y′ to ±0.5: 2(1 − Kb) and 2(1 − Kr).
     [
         (b - y) / (2. * (1. - REC709_LUMA[2])),
         (r - y) / (2. * (1. - REC709_LUMA[0])),
     ]
+}
+
+/// The luma Y′ of an encoded sRGB color (0–1 per channel; beyond is clamped,
+/// NaN is 0), as a Rec. 709 vectorscope weighs it beside [`chroma`]: 0 for
+/// black, 1 for white.
+pub fn luma(rgb: [f32; 3]) -> f32 {
+    let [r, g, b] = scope_signal(rgb);
+    REC709_LUMA[0] * r + REC709_LUMA[1] * g + REC709_LUMA[2] * b
+}
+
+/// The encoded signal a scope reads: each channel clamped to 0–1, NaN as 0.
+fn scope_signal(rgb: [f32; 3]) -> [f32; 3] {
+    rgb.map(|v| if v.is_nan() { 0. } else { v.clamp(0., 1.) })
 }
 
 /// The rendered output's colors by chroma alone, as a Rec. 709 vectorscope shows

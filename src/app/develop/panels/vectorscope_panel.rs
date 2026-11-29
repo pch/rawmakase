@@ -32,7 +32,7 @@ use crate::app::ui::design::{Tone, radius, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{context_menu, menu_item, menu_separator, menu_width};
-use crate::rendered::{CLIP_SECTORS, VECTORSCOPE_CELLS, Vectorscope, chroma};
+use crate::rendered::{CLIP_SECTORS, VECTORSCOPE_CELLS, Vectorscope, chroma, luma};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 
 /// The skin tone line's angle, in degrees counterclockwise from +Cb. It is the
@@ -432,13 +432,21 @@ fn sample_mark(painter: &egui::Painter, at: Pos2, reference: bool) {
 const POINT_ARM: f32 = 5.;
 
 /// What a sample point's hover reads: its Melissa RGB percentages, as the
-/// readout under the histogram reads the pointer's, its hue angle on the scope
-/// (`None` for a neutral), and how far that lies from the skin tone line when
-/// within [`SKIN_NEAR`] of it, in degrees, more toward yellow.
+/// readout under the histogram reads the pointer's; its brightness, the scope's
+/// own luma as a percentage; its hue angle on the scope (`None` for a neutral);
+/// its saturation, how far out it sits as a percentage of the way to the rim;
+/// and how far its hue lies from the skin tone line when within [`SKIN_NEAR`]
+/// of it, in degrees, more toward yellow.
+///
+/// Brightness and saturation are read as the scope places the point, so two
+/// points of one paint at different brightness sit at different distances
+/// out: matching brightness first makes their saturation comparable.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Reading {
     melissa: [f32; 3],
+    brightness: f32,
     hue: Option<f32>,
+    saturation: f32,
     skin: Option<f32>,
 }
 impl Reading {
@@ -447,14 +455,91 @@ impl Reading {
         let hue =
             (cb.hypot(cr) >= NEUTRAL_CHROMA).then(|| cr.atan2(cb).to_degrees().rem_euclid(360.));
         let skin = hue
-            .map(|angle| (angle - SKIN_TONE_DEGREES + 180.).rem_euclid(360.) - 180.)
+            .map(|angle| signed_degrees(angle - SKIN_TONE_DEGREES))
             .filter(|off| off.abs() <= SKIN_NEAR);
         Self {
             melissa: crate::app::develop::readout::melissa_percent(rgb),
+            brightness: luma(rgb) * 100.,
             hue,
+            // The rim is a Cb or Cr of 0.5.
+            saturation: cb.hypot(cr) / 0.5 * 100.,
             skin,
         }
     }
+}
+/// An angle in degrees as the nearer way round: from -180 to 180.
+fn signed_degrees(angle: f32) -> f32 {
+    (angle + 180.).rem_euclid(360.) - 180.
+}
+
+/// How one sample point's [`Reading`] differs from the other's: how much
+/// brighter and more saturated, in percentage points, and how far round its
+/// hue lies, in degrees, counterclockwise above zero (`None` beside a neutral).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Comparison {
+    brightness: f32,
+    hue: Option<f32>,
+    saturation: f32,
+    /// The hue the point lies toward from the other's.
+    toward: &'static str,
+}
+impl Comparison {
+    fn of(this: Reading, other: Reading) -> Self {
+        let hue = this
+            .hue
+            .zip(other.hue)
+            .map(|(a, b)| (b, signed_degrees(a - b)));
+        Self {
+            brightness: this.brightness - other.brightness,
+            hue: hue.map(|(_, d)| d),
+            saturation: this.saturation - other.saturation,
+            toward: hue.map_or("", |(from, d)| hue_toward(from + d / 2., d > 0.)),
+        }
+    }
+    /// The differences in words, so they need no sign, for the hover's
+    /// Brightness, Hue and Saturation columns: "6.0 % darker", "24° more
+    /// yellow", "Same", and "—" for hue beside a neutral, which has none.
+    fn words(&self) -> [String; 3] {
+        let percent = |d: f32, more: &str, less: &str| {
+            if (d * 10.).round() == 0. {
+                "Same".to_owned()
+            } else {
+                format!("{:.1} % {}", d.abs(), if d > 0. { more } else { less })
+            }
+        };
+        let hue = match self.hue {
+            None => "—".to_owned(),
+            Some(d) if d.round() == 0. => "Same".to_owned(),
+            Some(d) => format!("{:.0}° more {}", d.abs(), self.toward),
+        };
+        [
+            percent(self.brightness, "brighter", "darker"),
+            hue,
+            percent(self.saturation, "more", "less"),
+        ]
+    }
+}
+/// The primary or secondary first met going round the scope from hue `from`
+/// (degrees), counterclockwise when `up`: where a hue moving that way is headed.
+fn hue_toward(from: f32, up: bool) -> &'static str {
+    const NAMED: [(&str, [f32; 3]); 6] = [
+        ("red", [1., 0., 0.]),
+        ("yellow", [1., 1., 0.]),
+        ("green", [0., 1., 0.]),
+        ("cyan", [0., 1., 1.]),
+        ("blue", [0., 0., 1.]),
+        ("magenta", [1., 0., 1.]),
+    ];
+    let ahead = |rgb: [f32; 3]| {
+        let [cb, cr] = chroma(rgb);
+        let gap = (cr.atan2(cb).to_degrees() - from).rem_euclid(360.);
+        let gap = if up { gap } else { 360. - gap };
+        gap.rem_euclid(360.)
+    };
+    NAMED
+        .into_iter()
+        .min_by(|a, b| ahead(a.1).total_cmp(&ahead(b.1)))
+        .map_or("", |(name, _)| name)
 }
 /// The chroma below which a sample point is called neutral rather than given
 /// a hue: about a hundredth of the way from the centre to a primary.
@@ -462,12 +547,21 @@ const NEUTRAL_CHROMA: f32 = 0.005;
 /// How near the skin tone line, in degrees, a hue is read against it.
 const SKIN_NEAR: f32 = 45.;
 /// The side of the color swatch in a sample point's hover, in points.
-const SWATCH: f32 = 40.;
+const SWATCH: f32 = 32.;
 
-/// A sample point's hover, `title` over it: a swatch of its color (encoded
-/// sRGB, `rgb`) beside its [`Reading`], label and value in columns, the values
-/// right-aligned so their digits line up.
-fn sample_reading_ui(ui: &mut egui::Ui, title: &str, rgb: [f32; 3]) {
+/// A sample point's hover. A swatch of its color (encoded sRGB, `rgb`) heads
+/// it, beside `title` and its Melissa RGB on one line, as the readout under
+/// the histogram writes them. Its [`Reading`] follows in three columns,
+/// Brightness, Hue and Saturation, in the order they are best matched. With
+/// the `other` point placed (its name and color), how this one differs from
+/// it ([`Comparison`]) sits under each value; alone, a last line says how far
+/// it lies from the skin tone line, when it is near it.
+fn sample_reading_ui(
+    ui: &mut egui::Ui,
+    title: &str,
+    rgb: [f32; 3],
+    other: Option<(&str, [f32; 3])>,
+) {
     let palette = theme::palette(ui.ctx());
     let reading = Reading::of(rgb);
     let small = |t: String, tone| {
@@ -476,9 +570,7 @@ fn sample_reading_ui(ui: &mut egui::Ui, title: &str, rgb: [f32; 3]) {
             .color(palette.tone(tone))
     };
     ui.spacing_mut().item_spacing = Vec2::new(space::M, space::XXS);
-    ui.label(small(title.to_owned(), Tone::MUTED));
-    ui.add_space(space::XXS);
-    ui.horizontal_top(|ui| {
+    ui.horizontal(|ui| {
         let (swatch, _) = ui.allocate_exact_size(Vec2::splat(SWATCH), Sense::hover());
         ui.painter()
             .rect_filled(swatch, radius::CONTROL, color(rgb, 1.));
@@ -488,49 +580,73 @@ fn sample_reading_ui(ui: &mut egui::Ui, title: &str, rgb: [f32; 3]) {
             Stroke::new(1., palette.tone(Tone::OUTLINE)),
             egui::StrokeKind::Inside,
         );
-        let mut rows: Vec<(&str, String)> = ["R", "G", "B"]
-            .into_iter()
-            .zip(reading.melissa)
-            .map(|(name, v)| (name, format!("{v:.1} %")))
-            .collect();
-        rows.push((
-            "Hue",
-            reading.hue.map_or("Neutral".into(), |h| format!("{h:.0}°")),
-        ));
-        if let Some(off) = reading.skin {
-            let value = if off.abs() < 0.5 {
-                "On line".to_owned()
-            } else {
-                let way = if off > 0. { "yellow" } else { "red" };
-                format!("{:.0}° {way}", off.abs())
-            };
-            rows.push(("Skin", value));
-        }
-        // The values' column as wide as its widest value, each right-aligned in it.
-        let font = egui::FontId::proportional(text::SMALL);
-        let widest = rows
-            .iter()
-            .map(|(_, v)| {
-                ui.fonts_mut(|f| f.layout_no_wrap(v.clone(), font.clone(), Color32::WHITE))
-                    .size()
-                    .x
-            })
-            .fold(0., f32::max);
-        let height = ui.fonts_mut(|f| f.row_height(&font));
-        egui::Grid::new("sample-reading")
-            .num_columns(2)
-            .spacing(Vec2::new(space::L, space::XXS))
-            .show(ui, |ui| {
-                for (name, value) in rows {
-                    ui.label(small(name.to_owned(), Tone::MUTED));
-                    let right = egui::Layout::right_to_left(egui::Align::Center);
-                    ui.allocate_ui_with_layout(Vec2::new(widest, height), right, |ui| {
-                        ui.label(small(value, Tone::STRONG));
-                    });
-                    ui.end_row();
-                }
-            });
+        ui.vertical(|ui| {
+            ui.label(small(title.to_owned(), Tone::STRONG));
+            let rgb = crate::app::develop::readout::text(reading.melissa);
+            ui.label(small(rgb, Tone::MUTED));
+        });
     });
+    ui.add_space(space::S);
+
+    let labels = ["Brightness", "Hue", "Saturation"].map(str::to_owned);
+    let values = [
+        format!("{:.1} %", reading.brightness),
+        reading.hue.map_or("Neutral".into(), |h| format!("{h:.0}°")),
+        format!("{:.1} %", reading.saturation),
+    ];
+    let compared = other.map(|(name, rgb)| {
+        let words = Comparison::of(reading, Reading::of(rgb)).words();
+        (format!("Compared with {name}"), words)
+    });
+    // Each column as wide as its widest line, so a difference sits under the
+    // value it is of.
+    let font = egui::FontId::proportional(text::SMALL);
+    let width = |t: &str| {
+        ui.fonts_mut(|f| f.layout_no_wrap(t.to_owned(), font.clone(), Color32::WHITE))
+            .size()
+            .x
+    };
+    let widths: [f32; 3] = std::array::from_fn(|i| {
+        let mut w = width(&labels[i]).max(width(&values[i]));
+        if let Some((_, words)) = &compared {
+            w = w.max(width(&words[i]));
+        }
+        w
+    });
+    let height = ui.fonts_mut(|f| f.row_height(&font));
+    let line = |ui: &mut egui::Ui, texts: &[String; 3], tone| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = space::L;
+            for (t, w) in texts.iter().zip(widths) {
+                let left = egui::Layout::left_to_right(egui::Align::Center);
+                ui.allocate_ui_with_layout(Vec2::new(w, height), left, |ui| {
+                    // The whole column's width, which a label alone would
+                    // shrink to its own text.
+                    ui.set_min_width(w);
+                    ui.label(small(t.clone(), tone));
+                });
+            }
+        });
+    };
+    line(ui, &labels, Tone::MUTED);
+    line(ui, &values, Tone::STRONG);
+    if let Some((heading, words)) = &compared {
+        ui.add_space(space::S);
+        ui.label(small(heading.clone(), Tone::MUTED));
+        line(ui, words, Tone::STRONG);
+    } else if let Some(off) = reading.skin {
+        let value = if off.abs() < 0.5 {
+            "On the line".to_owned()
+        } else {
+            let way = if off > 0. { "yellow" } else { "red" };
+            format!("{:.0}° toward {way}", off.abs())
+        };
+        ui.add_space(space::S);
+        ui.horizontal(|ui| {
+            ui.label(small("Skin tone line".to_owned(), Tone::MUTED));
+            ui.label(small(value, Tone::STRONG));
+        });
+    }
 }
 
 /// The side of the scope's buttons, in points, as the panels' tool buttons.
@@ -855,7 +971,8 @@ impl Editor {
                 painter.extend(egui::Shape::dashed_line(&line, stroke, 3., 3.));
             }
         }
-        let marks = [(false, colors[0], "Sample"), (true, colors[1], "Reference")];
+        let names = ["Sample", "Reference"];
+        let marks = [(false, colors[0], names[0]), (true, colors[1], names[1])];
         let mut hovered = false;
         // The reference's first, so the edit's, which moves, draws over it.
         for (reference, rgb, name) in marks.into_iter().rev() {
@@ -873,7 +990,10 @@ impl Editor {
             mark.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, name));
             if mark.hovered() {
                 hovered = true;
-                mark.on_hover_ui(|ui| sample_reading_ui(ui, name, rgb));
+                // The other point's name and color, to compare this one with.
+                let other = usize::from(!reference);
+                let other = colors[other].map(|rgb| (names[other], rgb));
+                mark.on_hover_ui(|ui| sample_reading_ui(ui, name, rgb, other));
             }
         }
         hovered
@@ -1362,25 +1482,116 @@ mod tests {
         assert_eq!((gray.hue, gray.skin), (None, None));
     }
 
+    /// A reading's brightness is the scope's own luma, and its saturation how
+    /// far out it sits, as a percentage of the way to the rim.
+    #[test]
+    fn a_sample_points_reading_gives_its_brightness_and_saturation() {
+        let white = Reading::of([1.; 3]);
+        assert!((white.brightness - 100.).abs() < 1e-3 && white.saturation < 1e-3);
+        let gray = Reading::of([0.5; 3]);
+        assert!((gray.brightness - 50.).abs() < 1e-3);
+        // Pure red reaches the rim in Cr: Cr is 0.5 there, the rim's reach.
+        let red = Reading::of([1., 0., 0.]);
+        assert!((red.brightness - 21.26).abs() < 1e-2, "{red:?}");
+        let [cb, cr] = chroma([1., 0., 0.]);
+        assert!((red.saturation - cb.hypot(cr) / 0.5 * 100.).abs() < 1e-3);
+        // A darker shade of one color sits nearer the centre: shading moves a
+        // point outward, not only its paint.
+        assert!(Reading::of([0.4, 0.2, 0.2]).saturation < Reading::of([0.8, 0.4, 0.4]).saturation);
+    }
+
+    /// Against the other point, a reading says how much brighter, which way
+    /// round the hue it lies and how much more saturated, in words that need no
+    /// sign; beside a neutral, which has no hue, the hue's is a dash.
+    #[test]
+    fn a_sample_point_is_compared_with_the_other() {
+        let skin = [0.78, 0.58, 0.48];
+        let compared = Comparison::of(Reading::of([0.7, 0.5, 0.42]), Reading::of(skin));
+        assert!(
+            compared.brightness < 0. && compared.saturation < 0.,
+            "{compared:?}"
+        );
+        let [brightness, _, saturation] = compared.words();
+        assert!(brightness.ends_with("% darker"), "{brightness}");
+        assert!(saturation.ends_with("% less"), "{saturation}");
+        // Yellower skin lies toward yellow, redder toward red.
+        let hue = |rgb| Comparison::of(Reading::of(rgb), Reading::of(skin)).words()[1].clone();
+        assert!(
+            hue([0.8, 0.68, 0.42]).ends_with("° more yellow"),
+            "{}",
+            hue([0.8, 0.68, 0.42])
+        );
+        assert!(
+            hue([0.8, 0.45, 0.45]).ends_with("° more red"),
+            "{}",
+            hue([0.8, 0.45, 0.45])
+        );
+        // Past red, nearer magenta than red, it reads as more magenta.
+        assert!(
+            hue([0.8, 0.3, 0.7]).ends_with("° more magenta"),
+            "{}",
+            hue([0.8, 0.3, 0.7])
+        );
+        // The same color is the same in each.
+        let same = Comparison::of(Reading::of(skin), Reading::of(skin)).words();
+        assert!(same.iter().all(|v| v == "Same"), "{same:?}");
+        // Beside a neutral there is no hue to compare.
+        let words = Comparison::of(Reading::of(skin), Reading::of([0.5; 3])).words();
+        assert_eq!(words[1], "—");
+    }
+
     /// A sample point's hover as a tooltip draws it, for `RAWMAKASE_UI_SHOTS`
-    /// ([`crate::app::ui::shots`]): skin near the line, a yellower skin, a
-    /// sky far from it and a neutral gray.
+    /// ([`crate::app::ui::shots`]): alone, skin near the line, a yellower skin,
+    /// a sky far from it and a neutral gray; compared with the other point, a
+    /// darker, redder skin, the reference against it, the same color, and a
+    /// skin beside a neutral.
     #[test]
     fn shots_of_the_sample_reading() {
-        for (name, title, rgb) in [
-            ("sample-reading-skin", "Sample", [0.78, 0.58, 0.48]),
-            ("sample-reading-yellow", "Reference", [0.8, 0.68, 0.42]),
-            ("sample-reading-sky", "Sample", [0.35, 0.55, 0.85]),
-            ("sample-reading-neutral", "Sample", [0.5; 3]),
-        ] {
+        let skin = [0.78, 0.58, 0.48];
+        let shots = [
+            ("sample-reading-skin", "Sample", skin, None),
+            (
+                "sample-reading-yellow",
+                "Reference",
+                [0.8, 0.68, 0.42],
+                None,
+            ),
+            ("sample-reading-sky", "Sample", [0.35, 0.55, 0.85], None),
+            ("sample-reading-neutral", "Sample", [0.5; 3], None),
+            (
+                "sample-reading-compared",
+                "Sample",
+                [0.62, 0.42, 0.38],
+                Some(("Reference", skin)),
+            ),
+            (
+                "sample-reading-compared-reference",
+                "Reference",
+                skin,
+                Some(("Sample", [0.62, 0.42, 0.38])),
+            ),
+            (
+                "sample-reading-compared-same",
+                "Sample",
+                skin,
+                Some(("Reference", skin)),
+            ),
+            (
+                "sample-reading-compared-neutral",
+                "Sample",
+                skin,
+                Some(("Reference", [0.5; 3])),
+            ),
+        ];
+        for (name, title, rgb, other) in shots {
             crate::app::ui::shots::shot(
                 name,
-                Vec2::new(220., 150.),
+                Vec2::new(340., if other.is_some() { 170. } else { 150. }),
                 |_, _| {},
                 move |_, ctx| {
-                    crate::app::ui::shots::panel(ctx, 200., |ui| {
+                    crate::app::ui::shots::panel(ctx, 320., |ui| {
                         egui::Frame::popup(ui.style()).show(ui, |ui| {
-                            sample_reading_ui(ui, title, rgb);
+                            sample_reading_ui(ui, title, rgb, other);
                         });
                     });
                 },
