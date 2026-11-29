@@ -255,6 +255,13 @@ impl Measured {
     pub(in crate::app) fn attempt(&self) -> u64 {
         self.attempt
     }
+    /// The share of [`Self::scope`]'s weight that clips in each hue sector
+    /// ([`Vectorscope::clipped`]): of the photo's pixels, or of what the mask
+    /// selects.
+    pub(in crate::app) fn clipped(&self) -> [f32; crate::rendered::CLIP_SECTORS] {
+        let weight = self.scope.weight().max(1.);
+        self.scope.clipped().map(|n| n / weight)
+    }
 }
 
 struct Job {
@@ -419,18 +426,20 @@ impl Vectorscopes {
     }
     /// Asks for `key`'s scope and returns what shows meanwhile: `key`'s own, or
     /// an earlier edit's of the same photo while it renders; `None` before any of
-    /// this photo, and after a failure. Without a photo (`None`, still opening),
-    /// nothing is asked and nothing shows.
+    /// this photo, and after a failure. Without a photo (`None`: Reference View
+    /// left, or the photo still opening), nothing is asked and nothing shows, and
+    /// the frame counts as asking for no scope ([`Self::sweep`]): what was asked
+    /// for is let go, so the same photo asked for again is measured again.
     pub(in crate::app) fn shown(
         &mut self,
         due: Option<(Key, Arc<CameraImage>)>,
     ) -> Option<&Measured> {
-        self.asked = true;
         self.collect();
         let Some((key, image)) = due else {
             self.measured = None;
             return None;
         };
+        self.asked = true;
         // Another photo's is never shown, so it isn't kept either.
         if self
             .measured
@@ -442,13 +451,15 @@ impl Vectorscopes {
         self.request(key, image);
         self.measured.as_ref()
     }
-    /// What `make` makes of [`Self::shown`]'s scope, made again only for
-    /// another measurement.
+    /// [`Self::shown`]'s scope with what `make` makes of it, made again only for
+    /// another measurement. Both come from the one result taken, so a frame draws
+    /// the trace with the measurement it is of. A frame asks once for each scope:
+    /// a second ask could take a later result than the trace's.
     pub(in crate::app) fn trace(
         &mut self,
         due: Option<(Key, Arc<CameraImage>)>,
         make: impl FnOnce(&Vectorscope) -> Arc<[f32]>,
-    ) -> Option<Arc<[f32]>> {
+    ) -> Option<(&Measured, &Arc<[f32]>)> {
         if self.shown(due).is_none() {
             self.trace = None;
             return None;
@@ -458,15 +469,13 @@ impl Vectorscopes {
         if !(self.trace.as_ref()).is_some_and(|(a, _)| *a == attempt) {
             self.trace = Some((attempt, make(measured.scope())));
         }
-        self.trace.as_ref().map(|(_, t)| t.clone())
+        Some((measured, &self.trace.as_ref()?.1))
     }
-    /// The share of the shown scope's weight that clips in each hue sector
-    /// ([`Vectorscope::clipped`]), once one is measured: of the photo's pixels,
-    /// or of what the mask selects.
-    pub(in crate::app) fn clipped(&self) -> Option<[f32; crate::rendered::CLIP_SECTORS]> {
-        let scope = self.measured.as_ref()?.scope();
-        let weight = scope.weight().max(1.);
-        Some(scope.clipped().map(|n| n / weight))
+    /// The scope the last [`Self::shown`] returned, without taking a later
+    /// result or asking again.
+    #[cfg(test)]
+    pub(in crate::app) fn current(&self) -> Option<&Measured> {
+        self.measured.as_ref()
     }
     /// After each frame: when it asked for no scope (the card hidden, Develop
     /// left), cancels the render under way, has the worker let go of the photo it
@@ -530,7 +539,10 @@ fn render(job: &Job, kept: &mut Option<Kept>) -> anyhow::Result<(Vectorscope, Sc
                 )
             })
         });
-    let unfinished_weighs = ranges && recipe.hdr.sdr != Default::default();
+    // With HDR off the SDR rendition's sliders render nothing (`Recipe::resolved`),
+    // so the frame already is what the mask selects from.
+    let unfinished_weighs =
+        ranges && recipe.hdr.is_active() && recipe.hdr.sdr != Default::default();
     let pixels: ScopeFrame = match job.key.frame.clone().filter(|_| !unfinished_weighs) {
         Some(frame) => frame,
         None => {
@@ -907,6 +919,46 @@ mod tests {
         assert!(Key::of_frame(&frame) == Key::of_frame(&frame.clone()));
     }
 
+    /// A range mask of an edit with HDR off is weighed from the frame too,
+    /// though SDR rendition sliders are left set from when it was on: with HDR
+    /// off they render nothing, so nothing renders again without them.
+    #[test]
+    fn a_range_mask_without_hdr_is_weighed_from_the_frame() {
+        use crate::model::masks::{MaskComponent, MaskGroup};
+        let image = red_and_blue();
+        let mut recipe = Recipe {
+            masks: vec![MaskGroup {
+                components: vec![MaskComponent::new(MaskShape::LuminanceRange {
+                    low: 0.,
+                    high: 0.5,
+                    falloff: [0.1, 0.1],
+                })],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        recipe.hdr.sdr.brightness = 0.5;
+        assert!(!recipe.hdr.is_active());
+        let out = crate::develop::render(
+            &image,
+            &recipe.checked().unwrap(),
+            EDGE,
+            rawmakase_cancel::Cancel::NEVER,
+        )
+        .unwrap();
+        let frame = Frame::new(&image, recipe, Arc::new(out));
+        let job = Job {
+            key: Key::of_frame(&frame).of_mask(Some(0)),
+            attempt: 1,
+            image,
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        let mut kept = None;
+        let (_, measured) = render(&job, &mut kept).unwrap();
+        assert!(Arc::ptr_eq(&measured, &frame.pixels), "the frame itself");
+        assert!(kept.is_none(), "nothing rendered");
+    }
+
     /// The edit's scope is due once a render of the open photo brings a frame,
     /// and is of that frame; another photo's frame is not due for it.
     #[test]
@@ -1184,6 +1236,56 @@ mod tests {
         // Shown again: asked for anew.
         assert!(v.shown(Some((key, image))).is_none());
         assert!(v.requested.is_some() && v.holding);
+    }
+
+    /// A frame that asks without a photo (Reference View left, or the photo still
+    /// opening) lets go as a frame without the card does, so the same photo asked
+    /// for again, as on going back into Reference View, is measured again rather
+    /// than left blank.
+    #[test]
+    fn a_frame_without_a_photo_lets_go_and_the_same_photo_measures_again() {
+        let ctx = egui::Context::default();
+        let image = photo(&ctx);
+        let mut v: Vectorscopes = Vectorscopes::new(ctx);
+        let _ = v.worker.stop();
+        let key = Key::new(&image, &Recipe::default(), None);
+        v.shown(Some((key.clone(), image.clone())));
+        *v.done.lock().unwrap() = Some((1, Ok(measured(&key, 1))));
+        assert!(v.shown(Some((key.clone(), image.clone()))).is_some());
+        v.sweep();
+        let cancel = v.cancel.clone().unwrap();
+        assert!(v.shown(None).is_none());
+        v.sweep();
+        assert!(cancel.load(Ordering::Relaxed), "the render is cancelled");
+        assert!(v.requested.is_none() && !v.holding, "the photo let go");
+        v.shown(Some((key.clone(), image.clone())));
+        assert_eq!(v.attempt, 2, "asked for again");
+        *v.done.lock().unwrap() = Some((2, Ok(measured(&key, 2))));
+        assert!(v.shown(Some((key, image))).is_some(), "shown again");
+    }
+
+    /// The trace [`Vectorscopes::trace`] returns is of the measurement it
+    /// returns beside it, though a later one arrives straight after.
+    #[test]
+    fn the_trace_comes_with_its_own_measurement() {
+        let ctx = egui::Context::default();
+        let image = photo(&ctx);
+        let mut v: Vectorscopes = Vectorscopes::new(ctx);
+        let _ = v.worker.stop();
+        let key = Key::new(&image, &Recipe::default(), None);
+        let due = || Some((key.clone(), image.clone()));
+        v.shown(due());
+        *v.done.lock().unwrap() = Some((1, Ok(measured(&key, 1))));
+        let light = |m: &Vectorscope| Arc::<[f32]>::from(vec![m.weight()]);
+        let (m, first) = v.trace(due(), light).unwrap();
+        assert_eq!(m.attempt(), 1);
+        let first = first.clone();
+        // The worker finishes the next edit before the card draws.
+        *v.done.lock().unwrap() = Some((2, Ok(measured(&key, 2))));
+        assert_eq!(v.current().unwrap().attempt(), 1, "nothing taken meanwhile");
+        let (m, next) = v.trace(due(), light).unwrap();
+        assert_eq!(m.attempt(), 2);
+        assert!(!Arc::ptr_eq(&first, next), "made again for the new one");
     }
 
     /// The worker keeps the reduced photo between edits of it, makes it again for

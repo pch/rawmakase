@@ -57,9 +57,6 @@ impl ClipTriangle {
 }
 
 impl Editor {
-    /// Lightroom-style histogram: filled channels whose overlaps mix to
-    /// cyan, magenta, yellow and gray, with clipping indicators in the corners.
-    /// Dragging in it moves Blacks, Shadows, Exposure, Highlights or Whites.
     /// Show Histogram and Show Vectorscope, as Lightroom's histogram menu ends:
     /// in the histogram's and the vectorscope's menus, so either brings back the
     /// other, and in the strip left while both hide.
@@ -84,6 +81,9 @@ impl Editor {
     pub(in crate::app) fn toggle_histogram(&mut self) {
         self.view.histogram_shown = !self.view.histogram_shown;
     }
+    /// Lightroom-style histogram: filled channels whose overlaps mix to
+    /// cyan, magenta, yellow and gray, with clipping indicators in the corners.
+    /// Dragging in it moves Blacks, Shadows, Exposure, Highlights or Whites.
     pub(in crate::app) fn histogram_ui(&mut self, ui: &mut egui::Ui) {
         let palette = theme::palette(ui.ctx());
         let (rect, _) =

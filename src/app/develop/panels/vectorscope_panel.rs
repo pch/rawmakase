@@ -27,7 +27,7 @@
 use crate::app::Editor;
 use crate::app::develop::sample_points::color_at;
 use crate::app::develop::state::Tool;
-use crate::app::develop::vectorscope::{DEFAULT_SIDE, MIN_SIDE};
+use crate::app::develop::vectorscope::{DEFAULT_SIDE, MIN_SIDE, Measured};
 use crate::app::ui::design::{Tone, radius, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
@@ -320,18 +320,19 @@ fn drawn_image(live: &[f32], reference: Option<&[f32]>, zoomed: bool) -> egui::C
 }
 
 /// The trace drawn ([`drawn_image`]): the edit's trace light `live`, of
-/// measurement `attempt`, beside the `reference`'s light if it shows.
+/// measurement `attempt`, beside the `reference`'s light if it shows, with the
+/// reference's measurement.
 fn trace_texture(
     ctx: &egui::Context,
     attempt: u64,
     live: &[f32],
-    reference: Option<&std::sync::Arc<[f32]>>,
+    reference: Option<(&Measured, &std::sync::Arc<[f32]>)>,
     zoomed: bool,
 ) -> egui::TextureHandle {
-    // The reference's light by its allocation, made once per measurement of it.
-    let made = (attempt, reference.map(|r| r.as_ptr() as usize), zoomed);
+    // Each scope's attempt is its own count, so the reference's is kept apart.
+    let made = (attempt, reference.map(|(m, _)| m.attempt()), zoomed);
     cached_texture(ctx, "vectorscope", made, || {
-        drawn_image(live, reference.map(|r| &r[..]), zoomed)
+        drawn_image(live, reference.map(|(_, r)| &r[..]), zoomed)
     })
 }
 
@@ -663,41 +664,35 @@ impl Editor {
         }
 
         let due = self.vectorscope_due();
-        let ctx = ui.ctx().clone();
-        // The edit's trace light, made once per measurement.
-        let light = self.vectorscope.trace(due.clone(), |scope| {
-            std::sync::Arc::<[f32]>::from(trace_light(scope))
-        });
         let reference = self.reference_scope_due();
-        let reference_light = self.reference_scope.trace(reference.clone(), |scope| {
+        let ctx = ui.ctx().clone();
+        // Each scope asked for once, its trace light made once per measurement:
+        // the trace, the clipping gauge, the mask's state and the sample point
+        // all come from the one measurement taken.
+        let edit = self.vectorscope.trace(due, |scope| {
             std::sync::Arc::<[f32]>::from(trace_light(scope))
         });
-        let clipped = light
-            .is_some()
-            .then(|| self.vectorscope.clipped())
-            .flatten();
-        // The trace, and with a mask: which one, and whether it selects anything.
-        let measured = light.as_ref().and(self.vectorscope.shown(due));
+        let reference = self.reference_scope.trace(reference, |scope| {
+            std::sync::Arc::<[f32]>::from(trace_light(scope))
+        });
+        let clipped = edit.map(|(m, _)| m.clipped());
         // Each sample point's color, from the frame its photo's trace is of. The
         // edit's hides while Crop shows the photo uncropped, where it doesn't sit.
         let points = self.view.sample_points;
         let edit_rgb = (points.edit())
             .filter(|_| !self.view.is(Tool::Crop))
-            .zip(measured)
-            .and_then(|(at, m)| color_at(m.pixels(), at));
-        let trace = measured.zip(light.as_ref()).map(|(m, light)| {
-            let reference = reference_light.as_ref().filter(|_| view.reference_trace);
+            .zip(edit)
+            .and_then(|(at, (m, _))| color_at(m.pixels(), at));
+        let trace = edit.map(|(m, light)| {
+            let reference = reference.filter(|_| view.reference_trace);
             trace_texture(&ctx, m.attempt(), light, reference, view.zoomed)
         });
-        let isolated = measured.and_then(|m| Some((m.mask()?, m.scope().weight() >= 1.)));
+        // With a mask: which one, and whether it selects anything.
+        let isolated = edit.and_then(|(m, _)| Some((m.mask()?, m.scope().weight() >= 1.)));
         let reference_rgb = points
             .reference(self.reference.photo)
-            .zip(
-                reference_light
-                    .as_ref()
-                    .and(self.reference_scope.shown(reference)),
-            )
-            .and_then(|(at, m)| color_at(m.pixels(), at));
+            .zip(reference)
+            .and_then(|(at, (m, _))| color_at(m.pixels(), at));
         // Each image spans Cb ±0.5, or its middle half zoomed: the same size.
         let shown = Rect::from_center_size(centre, Vec2::splat(plot.width() * INSET));
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
@@ -995,7 +990,9 @@ impl Editor {
     /// The grip along the bottom edge of `card`, the scope's card: dragging it
     /// makes the scope taller or shorter, from [`MIN_SIDE`] to `widest`, and a
     /// double-click puts it back to [`DEFAULT_SIDE`]. Like the panel's own edge,
-    /// it shows only under the pointer. `side` is the side drawn this frame.
+    /// it shows only under the pointer. It lies over the card's padding, so a
+    /// right-click on it offers what one elsewhere on the card does, and only
+    /// the primary button resizes. `side` is the side drawn this frame.
     pub(in crate::app) fn vectorscope_resize_grip(
         &mut self,
         ui: &mut egui::Ui,
@@ -1018,10 +1015,11 @@ impl Editor {
         // From the side drawn when the drag began, by how far the pointer has
         // moved since, so no whole-point rounding of each frame's step adds up.
         let start = id.with("start");
-        if response.drag_started() {
+        let primary = egui::PointerButton::Primary;
+        if response.drag_started_by(primary) {
             ui.data_mut(|d| d.insert_temp(start, side));
         }
-        if response.dragged()
+        if response.dragged_by(primary)
             && let Some(from) = ui.data(|d| d.get_temp::<f32>(start))
             && let (Some(origin), Some(at)) =
                 ui.input(|i| (i.pointer.press_origin(), i.pointer.interact_pos()))
@@ -1033,7 +1031,11 @@ impl Editor {
         if response.double_clicked() {
             self.view.vectorscope.side = DEFAULT_SIDE;
         }
-        if response.hovered() || response.dragged() {
+        context_menu(&response, |ui| {
+            menu_width(ui, 200.);
+            self.scope_menu_items(ui);
+        });
+        if response.hovered() || response.dragged_by(primary) {
             let palette = theme::palette(ui.ctx());
             let tone = if response.dragged() {
                 Tone::SOFT
@@ -1436,6 +1438,33 @@ mod tests {
         assert_eq!(e.view.vectorscope.side, DEFAULT_SIDE);
         assert_eq!(e.view.vectorscope.to_session().side, None);
         assert!(!e.view.vectorscope.zoomed, "no click reached the scope");
+    }
+
+    /// The bottom edge lies over the card's padding: a right-button drag there
+    /// leaves the size alone, and a right-click opens the card's menu.
+    #[test]
+    fn the_bottom_edge_resizes_only_by_the_primary_button() {
+        let ctx = egui::Context::default();
+        let mut e = editor_with_the_scope(&ctx);
+        let secondary = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let from = ctx.read_response(resize_grip_id()).unwrap().rect.center();
+        let to = from + Vec2::new(0., -30.);
+        card_frame(&ctx, &mut e, vec![egui::Event::PointerMoved(from)]);
+        card_frame(&ctx, &mut e, vec![secondary(from, true)]);
+        card_frame(&ctx, &mut e, vec![egui::Event::PointerMoved(to)]);
+        card_frame(&ctx, &mut e, vec![secondary(to, false)]);
+        assert_eq!(e.view.vectorscope.side, DEFAULT_SIDE);
+        assert!(!egui::Popup::is_any_open(&ctx), "a drag is no click");
+        card_frame(&ctx, &mut e, vec![egui::Event::PointerMoved(from)]);
+        card_frame(&ctx, &mut e, vec![secondary(from, true)]);
+        card_frame(&ctx, &mut e, vec![secondary(from, false)]);
+        card_frame(&ctx, &mut e, vec![]);
+        assert!(egui::Popup::is_any_open(&ctx), "the card's menu");
     }
 
     /// The rim stays dark below a twentieth of a percent of the photo clipping in

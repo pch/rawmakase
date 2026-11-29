@@ -179,9 +179,13 @@ impl Editor {
     pub(in crate::app) fn toggle_sample_points(&mut self) {
         let points = &mut self.view.sample_points;
         points.on = !points.on;
-        if !points.on {
-            return;
+        if points.on {
+            self.put_tool_away_for_sample_points();
         }
+    }
+
+    /// Closes the open tool, so a click on the photo places a sample point.
+    fn put_tool_away_for_sample_points(&mut self) {
         if self.view.is(Tool::Mask) {
             self.close_masking();
         } else {
@@ -191,11 +195,13 @@ impl Editor {
 
     /// The `vectorscope_sample_points` command: shows the sample points, and
     /// the scope first if it is hidden, as the points mark nothing without it;
-    /// or hides the points.
+    /// or hides the points. Points already on but hidden with the scope show
+    /// again with it, the open tool put away as on turning them on.
     pub(in crate::app) fn sample_points_command(&mut self) {
         if !self.view.vectorscope.shown {
             self.toggle_vectorscope();
             if self.view.sample_points.on {
+                self.put_tool_away_for_sample_points();
                 return;
             }
         }
@@ -376,5 +382,10 @@ mod tests {
         e.toggle_sample_points();
         e.toggle_vectorscope();
         assert!(e.view.sample_points.on() && !e.places_sample_points());
+        // The command shows them again with the scope, putting the tool away.
+        e.view.set_tool(Tool::Remove);
+        e.sample_points_command();
+        assert!(e.view.vectorscope.shown && e.view.sample_points.on());
+        assert!(e.view.is(Tool::None) && e.places_sample_points());
     }
 }
