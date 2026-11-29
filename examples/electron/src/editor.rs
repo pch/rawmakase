@@ -62,7 +62,8 @@ pub enum Error {
     NoPhoto,
     UnknownControl(String),
     NoSuchPoint(u32),
-    /// Another photo was asked for while this one was opening.
+    /// Another photo took the place of the one asked for: while it was
+    /// opening, or before a save or an export of it ran.
     Superseded,
     /// The render thread could not be started.
     Thread(String),
@@ -158,6 +159,8 @@ struct Document {
     session: EditSession,
     /// The recipe the photo opened with, which a control resets to.
     start: Recipe,
+    /// The edit that asked for this photo, which the interface knows it by.
+    asked: u32,
 }
 
 struct State {
@@ -187,6 +190,10 @@ struct Shared {
     /// What a photo opened without an edit starts from: Adobe Default.
     defaults: Defaults,
     state: Mutex<State>,
+    /// Held through each save, from its snapshot to its result: writes to one
+    /// file land in the order their recipes were taken, so an older one never
+    /// finishes last and leaves the file behind the edit.
+    saves: Mutex<()>,
     /// The render thread's loop, which the library runs.
     renders: RenderLoop,
 }
@@ -258,6 +265,7 @@ impl Editor {
                     cancel: Arc::default(),
                     opening: 0,
                 }),
+                saves: Mutex::default(),
                 renders,
             }),
         })
@@ -292,6 +300,7 @@ impl Editor {
             image,
             start: recipe.clone(),
             session: EditSession::new(recipe),
+            asked: edit,
         });
         // Edits made while this photo was opening went to the one before it. Its
         // first frame is numbered after them, so it is never taken for an older
@@ -461,13 +470,15 @@ impl Editor {
         describe(&self.state()).to_string()
     }
 
-    /// Exports the photo with its recipe as it is now to `out`, in the format
-    /// its extension names, replacing a file there: the user chose it in the
-    /// save dialog, which asked. Takes as long as a full-size render: call it
-    /// off the interface's thread. Returns what the export says of the file,
-    /// as text for the interface, if anything.
-    pub fn export(&self, out: &Path) -> Result<Option<String>> {
-        let (photo, recipe) = self.document()?;
+    /// Exports the photo opened as edit `asked`, with its recipe as it is now,
+    /// to `out`, in the format its extension names, replacing a file there:
+    /// the user chose it in the save dialog, which asked. The photo is named
+    /// when Export is pressed, before its dialog: once another has taken its
+    /// place, the export is refused as [`Error::Superseded`]. Takes as long as
+    /// a full-size render: call it off the interface's thread. Returns what
+    /// the export says of the file, as text for the interface, if anything.
+    pub fn export(&self, asked: u32, out: &Path) -> Result<Option<String>> {
+        let (photo, recipe) = self.document(asked)?;
         let request = ExportRequest {
             existing: Existing::Replace,
             ..ExportRequest::new(out)
@@ -476,21 +487,47 @@ impl Editor {
         Ok(exported.notice.map(|n| n.to_string()))
     }
 
-    /// The open photo and its recipe as it is now.
-    fn document(&self) -> Result<(Arc<Photo>, Recipe)> {
+    /// The photo opened as edit `asked` and its recipe as it is now; refused
+    /// once another photo has taken its place.
+    fn document(&self, asked: u32) -> Result<(Arc<Photo>, Recipe)> {
         let state = self.state();
         let document = state.document.as_ref().ok_or(Error::NoPhoto)?;
+        if document.asked != asked {
+            return Err(Error::Superseded);
+        }
         Ok((document.photo.clone(), document.session.recipe().clone()))
     }
 
-    /// Saves the recipe as it is now as a RAWmakase preset at `path`, which
-    /// leaves no unsaved changes unless the recipe changes while it is
-    /// written. Takes as long as the write: call it off the interface's thread.
-    /// Returns the session's `history`.
-    pub fn save_recipe(&self, path: &Path) -> Result<String> {
+    /// Saves the recipe of the photo opened as edit `asked`, as it is when the
+    /// write's turn comes, as a RAWmakase preset at `path`, which leaves no
+    /// unsaved changes unless the recipe changes while it is written. The
+    /// photo is named when Save is pressed, before its dialog: once another
+    /// has taken its place, the save is refused as [`Error::Superseded`] and
+    /// writes nothing. A save waits for one already writing. Takes as long as
+    /// the write: call it off the interface's thread. Returns the session's
+    /// `history`.
+    pub fn save_recipe(&self, asked: u32, path: &Path) -> Result<String> {
+        self.save_with(asked, path, |photo, recipe, path| {
+            photo.save_recipe(recipe, path)
+        })
+    }
+
+    /// [`Editor::save_recipe`], writing with `write`: for a test to hold a
+    /// write while another save begins.
+    #[doc(hidden)]
+    pub fn save_with(
+        &self,
+        asked: u32,
+        path: &Path,
+        write: impl FnOnce(&Photo, &Recipe, &Path) -> rawmakase_core::Result<()>,
+    ) -> Result<String> {
+        let _ordered = self.shared.saves.lock().unwrap_or_else(|e| e.into_inner());
         let (photo, save, recipe) = {
             let mut state = self.state();
             let document = state.document.as_mut().ok_or(Error::NoPhoto)?;
+            if document.asked != asked {
+                return Err(Error::Superseded);
+            }
             let save = document.session.begin_save();
             // Saved as asked even with nothing unsaved: it is another file.
             let recipe = save
@@ -498,7 +535,7 @@ impl Editor {
                 .map_or_else(|| document.session.recipe().clone(), |s| s.recipe().clone());
             (document.photo.clone(), save, recipe)
         };
-        let written = photo.save_recipe(&recipe, path);
+        let written = write(&photo, &recipe, path);
         let mut state = self.state();
         let document = state.document.as_mut().ok_or(Error::NoPhoto)?;
         // A save of a photo since replaced counts for nothing in the new one's
@@ -528,6 +565,7 @@ fn describe(state: &State) -> Value {
         .collect();
     json!({
         "photo": {
+            "asked": document.asked,
             "path": photo.path().to_string_lossy(),
             "name": photo.path().file_name().map(|name| name.to_string_lossy()),
             "camera": format!("{} {}", metadata.make, metadata.model).trim(),

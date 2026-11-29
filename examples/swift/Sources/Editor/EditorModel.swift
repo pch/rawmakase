@@ -15,6 +15,12 @@ public struct Capture: Sendable {
     fileprivate let source: URL?
 }
 
+/// The photo the window showed when Save was pressed: what `save(_:to:)`
+/// saves, refused once another photo has taken its place.
+public struct SaveTarget: Sendable {
+    fileprivate let photo: UInt32
+}
+
 /// A frame as the window shows it.
 public struct Shown: Sendable {
     public let edit: UInt32
@@ -174,12 +180,23 @@ public final class EditorModel {
         }
     }
 
-    /// Saves the edit as a RAWmakase recipe at `url`, off the main thread; the
-    /// edit then has no unsaved changes, unless it changed meanwhile.
-    public func save(to url: URL) async {
+    /// The photo the window shows, for `save(_:to:)`: taken when Save is
+    /// pressed, before the user chooses where, so a photo that finishes
+    /// opening meanwhile is not the one saved. `nil` with no photo open.
+    public func saveTarget() -> SaveTarget? {
+        state.photo == nil ? nil : SaveTarget(photo: asked)
+    }
+
+    /// Saves the edit of the photo `target` names as a RAWmakase recipe at
+    /// `url`, off the main thread; the edit then has no unsaved changes,
+    /// unless it changed meanwhile. A photo that has replaced it is not saved.
+    public func save(_ target: SaveTarget, to url: URL) async {
         let editor = self.editor
+        let photo = target.photo
         do {
-            let history = try await Task.detached { try editor.saveRecipe(path: url.path) }.value
+            let history = try await Task.detached {
+                try editor.saveRecipe(path: url.path, photo: photo)
+            }.value
             // Another photo opened meanwhile has a history of its own.
             state.history = editor.history() ?? history
             message = "Saved \(url.lastPathComponent)"

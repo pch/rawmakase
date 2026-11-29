@@ -19,7 +19,8 @@ contextBridge.exposeInMainWorld('editor', {
   release: call('release'),
   undo: call('undo'),
   redo: call('redo'),
-  // Resolves with the session's history, or null when no file was chosen.
+  // Saves the photo opened as edit `photo`; resolves with the session's
+  // history, or null when no file was chosen.
   saveRecipe: call('save-recipe'),
   export: call('export'),
   setView: (maxEdge, edit) => ipcRenderer.send('view', maxEdge, edit),

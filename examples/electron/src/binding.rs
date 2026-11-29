@@ -202,21 +202,25 @@ impl Addon {
         self.editor.describe()
     }
 
-    /// Saves the recipe as a preset; resolves with the session's history.
+    /// Saves the recipe of the photo opened as edit `photo` as a preset;
+    /// resolves with the session's history.
     #[napi]
-    pub fn save_recipe(&self, path: String) -> AsyncTask<SaveRecipe> {
+    pub fn save_recipe(&self, path: String, photo: u32) -> AsyncTask<SaveRecipe> {
         AsyncTask::new(SaveRecipe {
             editor: self.editor.clone(),
             path: path.into(),
+            photo,
         })
     }
 
-    /// Exports the photo; resolves with what the export has to say, if anything.
+    /// Exports the photo opened as edit `photo`; resolves with what the export
+    /// has to say, if anything.
     #[napi]
-    pub fn export(&self, path: String) -> AsyncTask<Export> {
+    pub fn export(&self, path: String, photo: u32) -> AsyncTask<Export> {
         AsyncTask::new(Export {
             editor: self.editor.clone(),
             path: path.into(),
+            photo,
         })
     }
 }
@@ -243,6 +247,7 @@ impl Task for Open {
 pub struct Export {
     editor: Editor,
     path: PathBuf,
+    photo: u32,
 }
 
 impl Task for Export {
@@ -250,7 +255,7 @@ impl Task for Export {
     type JsValue = Option<String>;
 
     fn compute(&mut self) -> napi::Result<Option<String>> {
-        self.editor.export(&self.path).map_err(js_error)
+        self.editor.export(self.photo, &self.path).map_err(js_error)
     }
 
     fn resolve(&mut self, _env: Env, note: Option<String>) -> napi::Result<Option<String>> {
@@ -261,6 +266,7 @@ impl Task for Export {
 pub struct SaveRecipe {
     editor: Editor,
     path: PathBuf,
+    photo: u32,
 }
 
 impl Task for SaveRecipe {
@@ -268,7 +274,9 @@ impl Task for SaveRecipe {
     type JsValue = String;
 
     fn compute(&mut self) -> napi::Result<String> {
-        self.editor.save_recipe(&self.path).map_err(js_error)
+        self.editor
+            .save_recipe(self.photo, &self.path)
+            .map_err(js_error)
     }
 
     fn resolve(&mut self, _env: Env, history: String) -> napi::Result<String> {

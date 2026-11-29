@@ -117,7 +117,7 @@ public struct EditorView: View {
     }
 
     private func save() async {
-        guard let photo = model.state.photo else { return }
+        guard let photo = model.state.photo, let target = model.saveTarget() else { return }
         let name = (photo.name as NSString).deletingPathExtension + ".json"
         #if os(macOS)
             let panel = NSSavePanel()
@@ -132,7 +132,7 @@ public struct EditorView: View {
             else { return }
             let url = documents.appending(path: name)
         #endif
-        await model.save(to: url)
+        await model.save(target, to: url)
     }
 
     private func export() async {
