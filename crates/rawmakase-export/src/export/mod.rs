@@ -28,7 +28,7 @@ pub use size_limit::OverLimit;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError},
 };
 use tempfile::NamedTempFile;
 
@@ -215,7 +215,7 @@ pub fn export_pixels(
         Pixels::Sdr(image) => write(path, source, image, m, options, embed, replace),
         Pixels::Hdr(_) | Pixels::GainMap(_) => {
             check_destination(path, source, replace)?;
-            let staged = stage_pixels(path, pixels, m, options, embed)?;
+            let staged = stage_pixels(path, pixels, m, options, embed, None)?;
             crate::storage::persist(staged.file, path, replace)?;
             Ok(staged.note)
         }
@@ -254,13 +254,14 @@ fn write(
 ) -> Result<Option<OverLimit>> {
     check_destination(path, source, replace)?;
     options.validate()?;
-    let staged = stage_image(path, image, m, options, embed)?;
+    let staged = stage_image(path, image, m, options, embed, None)?;
     crate::storage::persist(staged.file, path, replace)?;
     Ok(staged.note)
 }
 
 /// An export encoded into a temporary file beside its destination. Should the
-/// process end before it is put in place, [`remove_unfinished`] deletes it.
+/// process end before it is put in place, the [`InFlight`] it was staged
+/// with deletes it.
 pub struct Staged {
     /// [`crate::storage::persist`] puts it in place; dropping it leaves nothing
     /// behind.
@@ -268,32 +269,40 @@ pub struct Staged {
     /// What the export has to say about the file: a JPEG that couldn't be made as
     /// small as its size limit.
     pub note: Option<OverLimit>,
-    /// Known to [`remove_unfinished`] until the export is done with, either way.
-    _unfinished: Unfinished,
+    /// Known to the [`InFlight`] it was staged with until the export is done
+    /// with, either way.
+    _unfinished: Option<Unfinished>,
 }
 
-/// Temporary files being written, which a thread cut off at exit would leave behind:
-/// dropping a [`NamedTempFile`] removes it, ending the process does not.
-struct Writing(Mutex<Vec<PathBuf>>);
-impl Writing {
+/// The temporary files of the exports a program is writing, which a thread
+/// cut off as it ends would leave behind: dropping a [`NamedTempFile`]
+/// removes it, ending the process does not. The program that starts the
+/// exports owns this (the desktop app keeps one for the exports it queues)
+/// and deletes what is left as it ends ([`InFlight::remove_unfinished`]), so
+/// one program's cleanup never deletes another's exports. Clones share the
+/// list.
+#[derive(Clone, Debug, Default)]
+pub struct InFlight(Arc<Mutex<Vec<PathBuf>>>);
+impl InFlight {
     fn paths(&self) -> std::sync::MutexGuard<'_, Vec<PathBuf>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
-    fn track(&'static self, path: &Path) -> Unfinished {
+    fn track(&self, path: &Path) -> Unfinished {
         self.paths().push(path.to_owned());
-        Unfinished(self, path.to_owned())
+        Unfinished(self.clone(), path.to_owned())
     }
-    fn remove_all(&self) {
+    /// Deletes the temporary files of the exports still being written, as
+    /// the program ends without waiting for them. One put in place meanwhile
+    /// is gone from its temporary path already.
+    pub fn remove_unfinished(&self) {
         for path in self.paths().drain(..) {
             let _ = fs::remove_file(path);
         }
     }
 }
-/// The temporary files of exports being written.
-static WRITING: Writing = Writing(Mutex::new(Vec::new()));
 
 /// A temporary file being written, for as long as this lives.
-struct Unfinished(&'static Writing, PathBuf);
+struct Unfinished(InFlight, PathBuf);
 impl Drop for Unfinished {
     fn drop(&mut self) {
         let mut paths = self.0.paths();
@@ -301,13 +310,6 @@ impl Drop for Unfinished {
             paths.swap_remove(at);
         }
     }
-}
-
-/// Deletes the temporary files of exports still being written, as the process
-/// ends without waiting for them. One put in place meanwhile is gone from its
-/// temporary path already.
-pub fn remove_unfinished() {
-    WRITING.remove_all();
 }
 
 /// The export of `image`, encoded sRGB, for `path`, encoded into a synced temporary
@@ -319,7 +321,14 @@ pub fn stage(
     options: &ExportOptions,
     embed: &Embed,
 ) -> Result<Staged> {
-    stage_image(path, &ExportImage::srgb(image.clone()), m, options, embed)
+    stage_image(
+        path,
+        &ExportImage::srgb(image.clone()),
+        m,
+        options,
+        embed,
+        None,
+    )
 }
 
 /// [`stage_image`], or for an HDR master [`stage_hdr`] and for a gain map
@@ -330,11 +339,12 @@ pub fn stage_pixels(
     m: &Metadata,
     options: &ExportOptions,
     embed: &Embed,
+    in_flight: Option<&InFlight>,
 ) -> Result<Staged> {
     match pixels {
-        Pixels::Sdr(image) => stage_image(path, image, m, options, embed),
-        Pixels::Hdr(image) => stage_hdr(path, image, m, options, embed),
-        Pixels::GainMap(image) => stage_gain_map(path, image, m, options, embed),
+        Pixels::Sdr(image) => stage_image(path, image, m, options, embed, in_flight),
+        Pixels::Hdr(image) => stage_hdr(path, image, m, options, embed, in_flight),
+        Pixels::GainMap(image) => stage_gain_map(path, image, m, options, embed, in_flight),
     }
 }
 
@@ -347,6 +357,7 @@ pub fn stage_gain_map(
     m: &Metadata,
     options: &ExportOptions,
     embed: &Embed,
+    in_flight: Option<&InFlight>,
 ) -> Result<Staged> {
     ensure!(!is_raw(path), "An export cannot overwrite a RAW file");
     options.validate()?;
@@ -359,7 +370,7 @@ pub fn stage_gain_map(
         })?;
     let parent = crate::storage::parent_dir(path);
     let mut temp = crate::storage::staging_file(parent)?;
-    let unfinished = WRITING.track(temp.path());
+    let unfinished = in_flight.map(|f| f.track(temp.path()));
     let base = &image.base;
     let directories = metadata::directories(m, embed, base.width(), base.height(), base.space());
     if format == Format::Jxl {
@@ -417,6 +428,7 @@ pub fn stage_hdr(
     m: &Metadata,
     options: &ExportOptions,
     embed: &Embed,
+    in_flight: Option<&InFlight>,
 ) -> Result<Staged> {
     ensure!(!is_raw(path), "An export cannot overwrite a RAW file");
     let format = Format::from_path(path)
@@ -432,7 +444,7 @@ pub fn stage_hdr(
     );
     let parent = crate::storage::parent_dir(path);
     let mut temp = crate::storage::staging_file(parent)?;
-    let unfinished = WRITING.track(temp.path());
+    let unfinished = in_flight.map(|f| f.track(temp.path()));
     let directories = metadata::directories_uncalibrated(m, embed, image.width, image.height);
     match format {
         Format::Jxl => encode::jxl_hdr(&mut temp, image, options, directories, embed)?,
@@ -457,6 +469,7 @@ pub fn stage_image(
     m: &Metadata,
     options: &ExportOptions,
     embed: &Embed,
+    in_flight: Option<&InFlight>,
 ) -> Result<Staged> {
     let space = image.space();
     ensure!(!is_raw(path), "An export cannot overwrite a RAW file");
@@ -470,7 +483,7 @@ pub fn stage_image(
     format.supports(space)?;
     let parent = crate::storage::parent_dir(path);
     let mut temp = crate::storage::staging_file(parent)?;
-    let unfinished = WRITING.track(temp.path());
+    let unfinished = in_flight.map(|f| f.track(temp.path()));
     let profile = crate::color_management::output_profile(space).to_vec();
     let directories = metadata::directories(m, embed, image.width(), image.height(), space);
     let mut note = None;

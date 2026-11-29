@@ -183,7 +183,9 @@ macOS run their panel on the main thread, so they are never joined from it.
       (`Host::kill_remaining`: `killpg` or `TerminateJobObject`, which return
       at once), so helpers a program left die even when the deadline had
       already passed or a stopper was left detached.
-   6. Delete the temporary files of exports still being written, on a thread of
+   6. Delete the temporary files of the exports this editor queued that are
+      still being written (its `export::InFlight`; another editor's, or a
+      library's in the same process, are not its to delete), on a thread of
       its own waited for 0.5 s: they are on the folder an export may have stalled on.
    7. Clear the active marker in `session.lock` and release its advisory lock
       (`SessionState::mark_clean_exit`), so the next launch knows this one exited

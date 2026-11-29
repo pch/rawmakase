@@ -170,9 +170,19 @@ pub(in crate::app) struct Exports {
     saved: crate::app::export::naming::presets::Library,
     /// Tests: an export doesn't save its settings as the last export's.
     unsaved_settings: bool,
+    /// The temporary files of the exports this editor queued that are being
+    /// written, deleted as it quits ([`Exports::remove_unfinished`]).
+    in_flight: crate::export::InFlight,
 }
 
 impl Exports {
+    /// Deletes the temporary files of the exports this editor queued that
+    /// are still being written, as it quits without waiting for them; another
+    /// editor's, or a library's, are left alone.
+    pub(in crate::app) fn remove_unfinished(&self) -> impl FnOnce() + Send + 'static {
+        let in_flight = self.in_flight.clone();
+        move || in_flight.remove_unfinished()
+    }
     /// Send To's options being typed or dragged.
     pub(in crate::app) fn option_form(&mut self) -> &mut crate::app::extensions::SettingForm {
         &mut self.option_form
@@ -194,7 +204,7 @@ impl Editor {
     }
     /// Export with Previous: the last export's choices, without the dialog.
     pub(in crate::app) fn export_with_previous(&mut self) {
-        self.export_previous(ExportSettings::load());
+        self.export_previous(ExportSettings::load_from(&settings_file()));
     }
     /// Export… or Export with Previous from a photo's menu, for the photos it
     /// acts on (`ids`) rather than the photos [`Self::export_scope`] chooses.
@@ -202,7 +212,10 @@ impl Editor {
         let Some(scope) = self.export_scope_of(ids) else {
             return;
         };
-        match previous.then(ExportSettings::load).flatten() {
+        match previous
+            .then(|| ExportSettings::load_from(&settings_file()))
+            .flatten()
+        {
             Some(settings) => self.export_scope_with(scope, settings),
             None => self.show_export_dialog(scope),
         }
@@ -221,7 +234,7 @@ impl Editor {
     fn show_export_dialog(&mut self, scope: Scope) {
         self.exports.read.cancel();
         self.exports.scope = scope;
-        self.exports.draft = ExportSettings::load().unwrap_or_default();
+        self.exports.draft = ExportSettings::load_from(&settings_file()).unwrap_or_default();
         self.exports.watermarks = self.watermarks().presets();
         self.exports.saved = crate::app::export::naming::presets::Library::load();
         self.exports.dialog = true;
@@ -661,7 +674,7 @@ impl Editor {
     /// now, the open one as shown. Asks once about files that already exist.
     fn export(&mut self, settings: ExportSettings) {
         if !self.exports.unsaved_settings
-            && let Err(e) = settings.save()
+            && let Err(e) = settings.save_to(&settings_file())
         {
             self.messages
                 .fail(format!("Export settings not saved: {e:#}"));
@@ -831,6 +844,7 @@ impl Editor {
             fits: self.libraries.fits.clone(),
             watermarks: self.watermarks(),
             ai: self.ai_service(),
+            in_flight: self.exports.in_flight.clone(),
         };
         let ticket = self.export_queue().submit(batch);
         self.exports.queued.insert(
@@ -1153,6 +1167,12 @@ fn to_show(exported: &[PathBuf]) -> Vec<PathBuf> {
         }
     }
     shown
+}
+
+/// Where the Export dialog keeps the last export's choices: `export.json` in
+/// the data folder.
+pub(in crate::app) fn settings_file() -> std::path::PathBuf {
+    crate::storage::data_dir().join("export.json")
 }
 
 #[cfg(test)]

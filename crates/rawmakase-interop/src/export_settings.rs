@@ -820,18 +820,7 @@ where
     })
 }
 
-fn path() -> PathBuf {
-    crate::storage::data_dir().join("export.json")
-}
-
 impl ExportSettings {
-    /// The last export's choices, if there was one.
-    pub fn load() -> Option<Self> {
-        Self::load_from(&path())
-    }
-    pub fn save(&self) -> anyhow::Result<()> {
-        self.save_to(&path())
-    }
     /// The format the user picks, which replaces one from a later release.
     pub fn choose_format(&mut self, format: Format) {
         self.format = format;
@@ -902,12 +891,11 @@ impl ExportSettings {
             .then(|| template.tokens())
             .flatten()
     }
-    /// The settings saved at `path`, read as [`ExportSettings::load`] reads them.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn load_file(path: &Path) -> Option<Self> {
-        Self::load_from(path)
-    }
-    fn load_from(path: &Path) -> Option<Self> {
+    /// The settings saved at `path` (the desktop's last export's choices are
+    /// its data folder's `export.json`), or `None` when there are none to
+    /// read. A choice only a later release knows is kept as it was read, to
+    /// be saved back by [`ExportSettings::save_to`] until one is chosen here.
+    pub fn load_from(path: &Path) -> Option<Self> {
         let saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
         let later_format = saved
@@ -933,7 +921,9 @@ impl ExportSettings {
         settings.later_naming = LaterNaming(later_naming);
         Some(settings)
     }
-    fn save_to(&self, path: &Path) -> anyhow::Result<()> {
+    /// Saves the settings at `path`, with what a later release chose that
+    /// [`ExportSettings::load_from`] kept.
+    pub fn save_to(&self, path: &Path) -> anyhow::Result<()> {
         let mut saved = serde_json::to_value(self)?;
         // Still the stand-ins they were read as: the later release's choices.
         if let LaterFormat(Some(later)) = &self.later_format

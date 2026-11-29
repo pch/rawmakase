@@ -371,7 +371,7 @@ fn export_with_previous_keeps_its_colour_space_or_refuses_it() -> anyhow::Result
     );
     let file = dir.path().join("export.json");
     std::fs::write(&file, r#"{"color_space":"DisplayP3","format":"Tiff"}"#)?;
-    let mut later = ExportSettings::load_file(&file).unwrap();
+    let mut later = ExportSettings::load_from(&file).unwrap();
     (later.destination, later.folder) = (Destination::Folder, Some(out.clone()));
     e.messages.clear_line();
     e.export_previous(Some(later));

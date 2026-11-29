@@ -200,7 +200,8 @@ impl Template {
         // folder: here they must be none, so it opens the dialog rather than
         // writing files wherever they say.
         assert!(
-            crate::export_settings::ExportSettings::load().is_none(),
+            crate::export_settings::ExportSettings::load_from(&crate::app::export::settings_file())
+                .is_none(),
             "The keyboard shortcut pins need an empty data folder: run them with \
              RAWMAKASE_DATA_DIR and XDG_DATA_HOME set to an empty temporary folder."
         );
