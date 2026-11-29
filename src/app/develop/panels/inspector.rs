@@ -81,13 +81,12 @@ impl Editor {
     pub(in crate::app) fn toggle_histogram(&mut self) {
         self.view.histogram_shown = !self.view.histogram_shown;
     }
-    /// Lightroom-style histogram: filled channels whose overlaps mix to
-    /// cyan, magenta, yellow and gray, with clipping indicators in the corners.
+    /// Lightroom-style histogram: filled channels whose overlaps mix to cyan,
+    /// magenta, yellow and gray, with clipping indicators in the corners.
     /// Dragging in it moves Blacks, Shadows, Exposure, Highlights or Whites.
-    /// The histogram. Returns where its bars stand while it shows the SDR
-    /// rendition, whose axis is the encoded 0–100 % the vectorscope's sample
-    /// points are read on, for their brightness ticks; `None` for an HDR
-    /// master's, whose axis is another.
+    /// Returns where its bars stand while showing the SDR rendition (the
+    /// encoded 0–100 % axis the vectorscope's brightness ticks share), or
+    /// `None` for an HDR master, which uses a stop scale.
     pub(in crate::app) fn histogram_ui(&mut self, ui: &mut egui::Ui) -> Option<Rect> {
         let palette = theme::palette(ui.ctx());
         let (rect, _) =

@@ -53,7 +53,6 @@ pub(in crate::app) fn sample_button_id() -> egui::Id {
 pub(in crate::app) fn sample_mark_id(reference: bool) -> egui::Id {
     egui::Id::new(("vectorscope-sample-point", reference))
 }
-/// The mask's name in the scope's corner, by its id, so a test can find it.
 /// A sample point's brightness tick under the histogram, the `reference`'s
 /// or the edit's, by its id, so a test can find it.
 pub(in crate::app) fn brightness_mark_id(reference: bool) -> egui::Id {
@@ -64,6 +63,7 @@ pub(in crate::app) fn brightness_mark_id(reference: bool) -> egui::Id {
 fn pointer_dot_id() -> egui::Id {
     egui::Id::new("vectorscope-pointer-dot")
 }
+/// The mask's name in the scope's corner, by its id, so a test can find it.
 pub(in crate::app) fn mask_label_id() -> egui::Id {
     egui::Id::new("vectorscope-mask")
 }
@@ -2005,7 +2005,7 @@ mod tests {
         }
     }
 
-    /// The brightness bar's hover as a tooltip draws it, for
+    /// The brightness tick's hover as a tooltip draws it, for
     /// `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]): one point, both
     /// apart, and both matched.
     #[test]
