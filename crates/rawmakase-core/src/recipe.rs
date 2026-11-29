@@ -154,7 +154,7 @@ impl Recipe {
     /// denoised photo has no noise left for them; switched off, Color's
     /// defaults come back if it is still at that 0. Its Amount
     /// ([`Parameter::AiDenoiseAmount`](crate::Parameter::AiDenoiseAmount),
-    /// 50 by default) is kept either way. A switched-off Detail panel is
+    /// 0.5 by default, which the slider shows as 50) is kept either way. A switched-off Detail panel is
     /// turned back on, as a slider in it turns it on. This is the way to
     /// switch it on: a saved recipe with only its switch set keeps Color
     /// noise reduction and renders a little differently.

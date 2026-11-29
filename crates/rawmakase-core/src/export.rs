@@ -250,7 +250,9 @@ impl Photo {
     /// a service, with another context's, or from a context given no local
     /// data folder or ONNX Runtime library, `Other` for a service that was
     /// stopped, [`Missing::Model`](crate::Missing::Model) when its model isn't
-    /// installed; then AI Denoise's own failures, of their kinds.
+    /// installed; then AI Denoise's own failures, of their kinds, among them
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) when none of the
+    /// runtimes the context was given loads.
     /// [`ErrorKind::Changed`](crate::ErrorKind::Changed) when the photo's file
     /// is no longer the one opened; [`ErrorKind::Cancelled`](crate::ErrorKind::Cancelled).
     pub fn export(
