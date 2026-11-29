@@ -32,7 +32,7 @@ pub use dng::{
     Calibration, Dng, DngFacts, Encoded, Extras, LinearImage, MAX_WHITE, MakerNote, Preview, TILE,
     encode, encoded,
 };
-pub use write::{Destination, write_dng};
+pub use write::{Destination, write_dng, write_encoded};
 
 use bracket::{Exposure, Refusal, Shot};
 use rawmakase_cancel::Cancel;

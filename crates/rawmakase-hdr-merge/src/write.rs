@@ -2,7 +2,7 @@
 //! sources checked unchanged, then renamed into place without replacing any
 //! file. Nothing is published after a cancel or a failure; the staged file is
 //! removed.
-use crate::{Error, Extras, Merged, name};
+use crate::{Encoded, Error, Extras, FrameInput, Merged, name};
 use rawmakase_cancel::Cancel;
 use rawmakase_model::storage::{self, Identity};
 use std::io::Write;
@@ -11,8 +11,7 @@ use std::path::{Path, PathBuf};
 /// Where [`write_dng`] puts the merged DNG.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Destination {
-    /// In `folder`, named `<stem>-HDR.dng` as Lightroom names its merges, or
-    /// `<stem>-HDR-2.dng`, `-3`… when that name is taken.
+    /// In `folder`, named `<stem>.dng` or `<stem>-2.dng`, `-3`… when taken.
     Beside { folder: PathBuf, stem: String },
     /// Exactly this path, which must not exist.
     Exactly(PathBuf),
@@ -32,7 +31,19 @@ pub fn write_dng(
     destination: &Destination,
     cancel: Cancel<'_>,
 ) -> Result<PathBuf, Error> {
-    let dng = merged.dng.with(extras)?;
+    write_encoded(&merged.dng, &merged.inputs, extras, destination, cancel)
+}
+
+/// Stages a linear DNG, verifies its sources and publishes without overwriting
+/// another file. This is the same publication path used by [`write_dng`].
+pub fn write_encoded(
+    encoded: &Encoded,
+    inputs: &[FrameInput],
+    extras: &Extras<'_>,
+    destination: &Destination,
+    cancel: Cancel<'_>,
+) -> Result<PathBuf, Error> {
+    let dng = encoded.with(extras)?;
     let folder = destination.folder();
     let failed = |e: &dyn std::fmt::Display| Error::Write {
         folder: folder.to_path_buf(),
@@ -45,7 +56,7 @@ pub fn write_dng(
         .map_err(|e| failed(&e))?;
     drop(out);
     staged.as_file().sync_all().map_err(|e| failed(&e))?;
-    for input in &merged.inputs {
+    for input in inputs {
         if Identity::read(&input.path).ok().as_ref() != Some(&input.identity) {
             return Err(Error::SourceChanged(name(&input.path)));
         }
@@ -77,8 +88,8 @@ pub fn write_dng(
 /// The `n`th name (from 1) of a merge of `stem`.
 fn numbered(stem: &str, n: u32) -> String {
     match n {
-        1 => format!("{stem}-HDR.dng"),
-        n => format!("{stem}-HDR-{n}.dng"),
+        1 => format!("{stem}.dng"),
+        n => format!("{stem}-{n}.dng"),
     }
 }
 
@@ -102,13 +113,19 @@ impl Destination {
     /// Beside the photo at `path` (the active photo of the bracket), named
     /// after it.
     pub fn beside(path: &Path) -> Self {
+        Self::beside_with_suffix(path, "HDR")
+    }
+
+    /// Beside the panorama's first source, with a `-Pano` suffix.
+    pub fn panorama_beside(path: &Path) -> Self {
+        Self::beside_with_suffix(path, "Pano")
+    }
+
+    fn beside_with_suffix(path: &Path, suffix: &str) -> Self {
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
         Self::Beside {
             folder: storage::parent_dir(path).to_path_buf(),
-            stem: path
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
+            stem: format!("{stem}-{suffix}"),
         }
     }
 }
@@ -117,7 +134,21 @@ impl Destination {
 mod tests {
     #[test]
     fn names_follow_lightroom() {
-        assert_eq!(super::numbered("IMG_9814", 1), "IMG_9814-HDR.dng");
-        assert_eq!(super::numbered("IMG_9814", 2), "IMG_9814-HDR-2.dng");
+        let source = std::path::Path::new("IMG_9814.NEF");
+        let names = |destination: super::Destination| {
+            destination
+                .paths()
+                .take(2)
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(super::Destination::beside(source)),
+            ["IMG_9814-HDR.dng", "IMG_9814-HDR-2.dng"]
+        );
+        assert_eq!(
+            names(super::Destination::panorama_beside(source)),
+            ["IMG_9814-Pano.dng", "IMG_9814-Pano-2.dng"]
+        );
     }
 }
