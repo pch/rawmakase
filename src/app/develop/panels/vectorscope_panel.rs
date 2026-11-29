@@ -492,7 +492,9 @@ fn pointer_mark(plot: Rect, at: Pos2) -> PointerMark {
 /// an arrowhead between the cross and the plot's edge. Off the scope, the
 /// cross stays whole inside the plot, on the line toward the color.
 fn sample_cross(plot: Rect, at: Pos2) -> (Pos2, Option<Vec2>) {
-    match off_scope(plot, at, 1.) {
+    // Room for the cross's arms, and their dark edge, inside the plot, so a
+    // cross too near the edge to show whole is moved in as one beyond it is.
+    match off_scope(plot, at, POINT_ARM + 2.) {
         None => (at, None),
         Some((edge, outward)) => (
             edge - outward * (SAMPLE_ARROW + 1. + POINT_ARM),
@@ -1584,10 +1586,27 @@ mod tests {
             (cross.y - centre.y).abs() < 1e-4 && cross.x > centre.x,
             "{cross:?}"
         );
+        // A color just inside the edge, too near it for the cross and its
+        // dark edge to show whole, is off the scope as well.
+        let near = Pos2::new(plot.right() - 3., centre.y);
+        let (cross, outward) = sample_cross(plot, near);
+        assert_eq!(outward, Some(Vec2::X));
+        assert!(plot.shrink(POINT_ARM).contains(cross), "whole: {cross:?}");
     }
 
     /// The scope's card drawn in a panel 330 points wide, with `events`.
     fn card_frame(ctx: &egui::Context, e: &mut Editor, events: Vec<egui::Event>) {
+        card_frame_enabled(ctx, e, events, true);
+    }
+
+    /// The scope's card as [`card_frame`] draws it, `enabled` or, as while
+    /// Before shows alone, not.
+    fn card_frame_enabled(
+        ctx: &egui::Context,
+        e: &mut Editor,
+        events: Vec<egui::Event>,
+        enabled: bool,
+    ) {
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400., 800.))),
@@ -1597,7 +1616,7 @@ mod tests {
             |ui| {
                 crate::app::ui::shots::panel(ui.ctx(), 330., |ui| {
                     let frame = e.begin_edit_frame();
-                    e.scope_cards(ui, true);
+                    e.scope_cards(ui, enabled);
                     e.finish_edit_frame(frame, ui.ctx());
                 });
             },
@@ -1791,6 +1810,12 @@ mod tests {
         let card = ctx.read_response(resize_grip_id()).unwrap().rect;
         let well = card.width() - 2. * crate::app::ui::design::inset::ADJUSTMENT_CONTENT;
         assert!((apart - well / 2.).abs() < 1., "{apart} of {well}");
+
+        // Disabled with the rest of the card, as while Before shows alone.
+        card_frame_enabled(&ctx, &mut e, vec![], false);
+        card_frame_enabled(&ctx, &mut e, vec![], false);
+        let disabled = ctx.read_response(brightness_mark_id(false)).unwrap();
+        assert!(!disabled.enabled(), "disabled with the card");
 
         e.view.histogram_shown = false;
         assert_eq!(tick(&mut e), None, "hidden with the histogram");

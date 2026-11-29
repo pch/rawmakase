@@ -2185,18 +2185,20 @@ impl Editor {
                         if histogram {
                             ui.add_space(space::S);
                         }
-                        let (side, widest, marks) = ui
-                            .add_enabled_ui(enabled, |ui| self.vectorscope_ui(ui))
-                            .inner;
-                        // The sample points' brightness under the histogram,
-                        // drawn after the scope so they come from the colors
-                        // it marked in this frame.
-                        if let Some(axis) = axis {
-                            crate::app::develop::panels::vectorscope_panel::brightness_ticks(
-                                ui, axis, marks,
-                            );
-                        }
-                        (side, widest)
+                        ui.add_enabled_ui(enabled, |ui| {
+                            let (side, widest, marks) = self.vectorscope_ui(ui);
+                            // The sample points' brightness under the
+                            // histogram, drawn after the scope so they come
+                            // from the colors it marked in this frame, and
+                            // disabled with it.
+                            if let Some(axis) = axis {
+                                crate::app::develop::panels::vectorscope_panel::brightness_ticks(
+                                    ui, axis, marks,
+                                );
+                            }
+                            (side, widest)
+                        })
+                        .inner
                     })
                 })
         });
