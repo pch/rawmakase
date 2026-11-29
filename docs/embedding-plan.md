@@ -1815,7 +1815,7 @@ follows each item.
     *Corrected:* the favorites became the preset library's, kept beside its
     layout in its first data folder, where the file always was, rather
     than a free function given a folder; saved curves and user presets are
-    made `in_data_dir`. The ambient list lost six entries.
+    made `in_data_dir`. The ambient list lost five entries, seven sites.
 18. The installer crate, in two changes: `rawmakase-model-install` becomes
     `rawmakase-install` over the model's file record, since a crate named
     for model packs that installs Lensfun's database is misnamed (the

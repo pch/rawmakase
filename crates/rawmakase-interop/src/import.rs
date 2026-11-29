@@ -331,7 +331,7 @@ fn check_name(
 }
 
 /// The largest DCP or look XMP the profile library imports
-/// (`camera_profiles::import_files`).
+/// (`camera_profiles::import_into_dir`).
 const PROFILE_LIMIT: u64 = 16_000_000;
 
 /// Where an import puts what it takes: each a library folder RAWmakase
@@ -403,7 +403,7 @@ fn import_camera_profiles(
         }
         if lut {
             // Its look's name is the import's to choose, so it is checked by its
-            // table rather than its file name (`camera_profiles::import_files`).
+            // table rather than its file name (`camera_profiles::import_into_dir`).
             match crate::camera_profiles::read_lut(&file.path, &bytes) {
                 Ok(_) => cubes.push(file.path.clone()),
                 Err(e) => summary.fail(&file.path, format!("{e:#}")),
