@@ -144,6 +144,7 @@ pub fn publish(
     publish_linear(
         LinearMerge {
             dng: &merged.dng,
+            reduced: None,
             inputs: &merged.inputs,
             crop: merged.crop,
             reference: &merged.inputs[merged.frames[merged.reference].input].path,
@@ -160,6 +161,7 @@ pub fn publish(
 
 pub(crate) struct LinearMerge<'a> {
     pub dng: &'a Encoded,
+    pub reduced: Option<&'a Encoded>,
     pub inputs: &'a [FrameInput],
     pub crop: Option<[f32; 4]>,
     pub reference: &'a Path,
@@ -188,7 +190,8 @@ pub(crate) fn publish_linear(
     {
         let mut out = std::io::BufWriter::new(provisional.as_file());
         merged
-            .dng
+            .reduced
+            .unwrap_or(merged.dng)
             .with(&Extras::default())?
             .write_to(&mut out)
             .and_then(|()| out.flush())

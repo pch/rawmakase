@@ -35,6 +35,9 @@ pub enum StitchStage {
 /// An editable linear DNG and the suggested crop in its upright image space.
 pub struct Stitched {
     pub dng: Encoded,
+    /// Same camera facts and framing at preview size, for composing the
+    /// starting edit and embedded JPEG without reopening a large canvas.
+    pub reduced: Option<Encoded>,
     pub crop: Option<[f32; 4]>,
 }
 
@@ -405,6 +408,23 @@ pub fn stitch(
     facts.orientation = 1;
     facts.default_crop = None;
     progress(StitchStage::Encode, 0.9);
+    let reduced = if w.max(h) > 2048 {
+        let step = w.max(h).div_ceil(2048);
+        let (small, coverage, size) = reduced_pixels(&pixels, &mask, [w, h], step);
+        check_cancel(cancel)?;
+        Some(encoded(
+            &LinearImage {
+                width: size[0] as u32,
+                height: size[1] as u32,
+                pixels: &small,
+                coverage: Some(&coverage),
+            },
+            &facts,
+            cancel,
+        )?)
+    } else {
+        None
+    };
     let dng = encoded(
         &LinearImage {
             width: w as u32,
@@ -415,7 +435,38 @@ pub fn stitch(
         &facts,
         cancel,
     )?;
-    Ok(Stitched { dng, crop })
+    Ok(Stitched { dng, reduced, crop })
+}
+
+/// Box average the covered pixels; transparent borders do not darken a box.
+fn reduced_pixels(
+    pixels: &[[f32; 3]],
+    mask: &[u8],
+    [w, h]: [usize; 2],
+    step: usize,
+) -> (Vec<[f32; 3]>, Vec<u8>, [usize; 2]) {
+    let size = [w.div_ceil(step), h.div_ceil(step)];
+    let (reduced, coverage) = (0..size[0] * size[1])
+        .into_par_iter()
+        .map(|i| {
+            let (x, y) = (i % size[0] * step, i / size[0] * step);
+            let (mut sum, mut count) = ([0.; 3], 0);
+            for y in y..(y + step).min(h) {
+                for j in y * w + x..y * w + (x + step).min(w) {
+                    if mask[j] != 0 {
+                        count += 1;
+                        for (value, sample) in sum.iter_mut().zip(pixels[j]) {
+                            *value += sample;
+                        }
+                    }
+                }
+            }
+            let area = (x + step).min(w).saturating_sub(x) * (y + step).min(h).saturating_sub(y);
+            let coverage = (count * 255 / area) as u8;
+            (sum.map(|v| v / count.max(1) as f32), coverage)
+        })
+        .unzip();
+    (reduced, coverage, size)
 }
 
 fn frame_bounds(
@@ -492,6 +543,19 @@ mod tests {
             let last_point = size.map(|d| (d - 1) as f32);
             assert!((view.sample(&pixels, last_point)[0] - last).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn reduced_preview_averages_covered_light_without_darkening_the_edge() {
+        let (pixels, coverage, size) = reduced_pixels(
+            &[[1.; 3], [3.; 3], [5.; 3], [2.; 3], [8.; 3], [0.; 3]],
+            &[255, 0, 255, 255, 255, 0],
+            [3, 2],
+            2,
+        );
+        assert_eq!(size, [2, 1]);
+        assert_eq!(pixels, [[11. / 3.; 3], [5.; 3]]);
+        assert_eq!(coverage, [191, 127]);
     }
 
     #[test]

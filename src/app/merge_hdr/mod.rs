@@ -1010,6 +1010,7 @@ fn run(job: &Job, progress: &Mutex<Progress>, cancel: Cancel<'_>) -> Result<Publ
             crate::merge_hdr::publish_linear(
                 LinearMerge {
                     dng: &stitched.dng,
+                    reduced: stitched.reduced.as_ref(),
                     inputs: &inputs,
                     crop: stitched.crop,
                     reference: active_path,
