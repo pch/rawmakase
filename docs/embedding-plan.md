@@ -304,9 +304,9 @@ So `rawmakase-selection` is the one other crate an app may depend on, with
 its own documented surface, which re-exports the types of the crates under
 it that its API names (the load options, the provider, its error, a model's
 files, and the same `Cancel` the library re-exports), so an app names no
-third crate. It takes the ONNX Runtime's path as a value, as the library
-does, and an app that uses both gives both the same one, since a process
-loads one runtime. The library's side is what it already is for
+third crate. It takes the ONNX Runtime's paths as values, tried in order,
+as the library does, and an app that uses both gives both the same ones,
+since a process loads one runtime. The library's side is what it already is for
 the AI masks extension: it renders the image a selection is made from, and
 takes coverage back as a mask's raster with what the mask records of its
 source. An app that runs the models links both; an app that gets coverage
@@ -614,8 +614,10 @@ front end cannot get their order wrong:
 ### One way to change a recipe
 
 A recipe is changed through `Photo::set` and the model's rule under it
-(`model::edit::change_setting`), through the curve's methods, and through
-the operations a photo gives (a profile, a preset, Auto). The edit session
+(`model::edit::change_setting`), through the curve's methods, through the
+recipe's switches (`set_hdr`, `set_ai_denoise`, the latter over the model's
+`switch_ai_denoise`), and through the operations a photo gives (a profile,
+a preset, Auto). The edit session
 of stage 3 is the stateful layer over those same operations, keeping
 History and what is to be saved: it is not a second implementation of what
 a change brings with it.
@@ -1674,10 +1676,11 @@ follows each item.
       won't load, stopped AI Denoise where main went on to the bundled one;
       each program now tries them all again. When none loads, the error
       names each one tried and why it didn't load. The library's context
-      still takes one runtime as a value (`ContextBuilder::onnx_runtime`):
-      the command line gives it the first of its own that loads.
-      A runtime given that doesn't load is `Invalid`, as giving none is:
-      it is the app's value, like the local data folder, and not something
+      takes them as values too (`ContextBuilder::onnx_runtime`, once for
+      each, tried in order), so the command line gives it all of its own
+      and loads none itself.
+      Runtimes given none of which loads are `Invalid`, as giving none is:
+      they are the app's values, like the local data folder, and not something
       missing that the library could offer to find or install (no
       `Missing` names a runtime, and none should: the library looks for
       none). The denoise service keeps that kind for every waiter, from
@@ -1687,7 +1690,8 @@ follows each item.
       library: `AiDenoiseAmount` is its Amount, and the switch was the
       model's alone. `Recipe::set_ai_denoise` (and `ai_denoise`) is the
       switch, beside `set_hdr`, with the model's side effects (Luminance
-      and Color to 0, Color's defaults back when switched off).
+      and Color to 0, Color's defaults back when switched off) and a
+      switched-off Detail panel turned back on, as a slider in it does.
     - The cache keys were already the cache's build id; what was left of the
       ambient caches was the desktop's: the cache folder and build id
       lookups moved from decoding to the app's `environment`, and the

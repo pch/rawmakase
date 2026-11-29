@@ -68,23 +68,6 @@ fn runtime_search(
     candidates
 }
 
-/// The first of [`onnx_runtime`]'s libraries that loads, loaded once for the
-/// process, for a library context: it takes one, where AI Denoise's own
-/// service tries them all. The error names every one tried, with why it
-/// didn't load, or says none was found.
-pub fn onnx_runtime_that_loads() -> Result<std::path::PathBuf, String> {
-    static LOADED: std::sync::OnceLock<Result<std::path::PathBuf, String>> =
-        std::sync::OnceLock::new();
-    LOADED
-        .get_or_init(|| {
-            rawmakase_inference::runtime::load_runtime(&onnx_runtime())
-                .map_err(|e| e.to_string())?;
-            rawmakase_inference::runtime::loaded_runtime()
-                .ok_or_else(|| "ONNX Runtime loaded from no file".to_owned())
-        })
-        .clone()
-}
-
 /// The folders beside this executable a package puts ONNX Runtime in, which
 /// the app also tells the bundled AI masks extension, so both run on one copy.
 pub fn onnx_runtime_dirs() -> Vec<std::path::PathBuf> {

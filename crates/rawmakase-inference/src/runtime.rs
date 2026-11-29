@@ -1,7 +1,7 @@
 //! Lazy loading of the ONNX Runtime shared library and the model session.
 //!
-//! The library is never linked: it is opened at run time from the path its
-//! caller gives ([`LoadOptions::runtime`]), so an absent or unusable runtime is
+//! The library is never linked: it is opened at run time from the first of the
+//! paths its caller lists that opens ([`LoadOptions::runtime`]), so an absent or unusable runtime is
 //! an [`InferenceError::RuntimeUnavailable`] value and nothing else in the app
 //! is affected. Where to look for it is the program's: [`runtime_candidates`] and
 //! [`dirs_beside`] take what a program reads from its environment and its

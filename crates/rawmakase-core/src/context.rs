@@ -41,7 +41,7 @@ struct Inner {
     #[cfg(feature = "ai-denoise")]
     local_data_dir: Option<PathBuf>,
     #[cfg(feature = "ai-denoise")]
-    onnx_runtime: Option<PathBuf>,
+    onnx_runtime: Vec<PathBuf>,
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
     gpu: crate::gpu::GpuState,
     /// Whether exports render on the GPU too.
@@ -64,7 +64,7 @@ pub struct ContextBuilder {
     #[cfg(feature = "ai-denoise")]
     local_data_dir: Option<PathBuf>,
     #[cfg(feature = "ai-denoise")]
-    onnx_runtime: Option<PathBuf>,
+    onnx_runtime: Vec<PathBuf>,
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
     gpu: Option<crate::Gpu>,
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
@@ -108,15 +108,18 @@ impl ContextBuilder {
         self
     }
 
-    /// The ONNX Runtime library AI Denoise runs on: the library file itself,
-    /// by its absolute path (`onnxruntime.dll`, `libonnxruntime.dylib` or
-    /// `libonnxruntime.so`), which the library never looks for. A process
-    /// runs one ONNX Runtime: once one has loaded, a context that names
-    /// another is refused when it first runs a model. With the `ai-denoise`
-    /// feature.
+    /// An ONNX Runtime library AI Denoise may run on: the library file
+    /// itself, by its absolute path (`onnxruntime.dll`, `libonnxruntime.dylib`
+    /// or `libonnxruntime.so`), which the library never looks for. Given
+    /// again, each is another to try, in the order given, until one loads:
+    /// an app that found several (its own download, then the one it was
+    /// installed with) gives them all, so one that won't load gives way to
+    /// the next. A process runs one ONNX Runtime: once one has loaded, a
+    /// context that names none of it is refused when it first runs a model.
+    /// With the `ai-denoise` feature.
     #[cfg(feature = "ai-denoise")]
     pub fn onnx_runtime(mut self, library: impl Into<PathBuf>) -> Self {
-        self.onnx_runtime = Some(library.into());
+        self.onnx_runtime.push(library.into());
         self
     }
 
@@ -310,8 +313,8 @@ impl Context {
         self.inner.local_data_dir.as_deref()
     }
     #[cfg(feature = "ai-denoise")]
-    pub(crate) fn onnx_runtime(&self) -> Option<&Path> {
-        self.inner.onnx_runtime.as_deref()
+    pub(crate) fn onnx_runtime(&self) -> &[PathBuf] {
+        &self.inner.onnx_runtime
     }
 }
 

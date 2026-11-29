@@ -29,7 +29,7 @@ use crate::library::{
     AiDenoise, Context, Decode, Existing, ExportRequest, ExportSettings, Parameter, RawDefaults,
 };
 use crate::{camera_data, develop};
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Result, anyhow, ensure};
 use rawmakase_cancel::Cancel;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -255,10 +255,8 @@ pub fn context(
             Gpu::Off
         })
         .gpu_exports(gpu && !off);
-    // The context takes one runtime: the first of the desktop's that loads.
-    // Without one, an edit with AI Denoise on is refused with the reason
-    // ([`ensure_ai_denoise_ready`]).
-    if let Ok(runtime) = crate::environment::onnx_runtime_that_loads() {
+    // Every runtime the desktop finds, tried in order until one loads.
+    for runtime in crate::environment::onnx_runtime() {
         builder = builder.onnx_runtime(runtime);
     }
     Ok(builder.build()?)
@@ -338,19 +336,14 @@ pub fn library_raw_defaults(desktop: &crate::raw_defaults::RawDefaults) -> RawDe
     }
 }
 
-/// Refuses AI Denoise without its model or a runtime that loads, in the
-/// command's words, before the library's checks of what the context was
-/// given: a missing model, or the runtimes tried and why each didn't load, is
-/// what a user of the command line can do something about.
-fn ensure_ai_denoise_ready(ai: Option<&AiDenoise>) -> Result<()> {
-    let Some(ai) = ai else { return Ok(()) };
+/// Refuses AI Denoise without its model in the command's words, before the
+/// library's checks of what the context was given: a missing model is what a
+/// user of the command line can do something about.
+fn ensure_ai_denoise_installed(ai: Option<&AiDenoise>) -> Result<()> {
     ensure!(
-        ai.is_installed(),
+        ai.is_none_or(AiDenoise::is_installed),
         "AI Denoise is on but its model is not installed"
     );
-    if let Err(why) = crate::environment::onnx_runtime_that_loads() {
-        bail!("AI Denoise can't run: {why}");
-    }
     Ok(())
 }
 
@@ -492,7 +485,7 @@ pub fn render(
         "This edit has HDR off"
     );
     let ai = edit.uses_ai_denoise().then(|| ctx.ai_denoise());
-    ensure_ai_denoise_ready(ai.as_ref())?;
+    ensure_ai_denoise_installed(ai.as_ref())?;
     let request = ExportRequest {
         settings: ExportSettings {
             color_space: o.color_space,
@@ -858,7 +851,7 @@ pub fn render_batch(
                 ai = Some(ctx.ai_denoise());
             }
             if edit.uses_ai_denoise() {
-                ensure_ai_denoise_ready(ai.as_ref())?;
+                ensure_ai_denoise_installed(ai.as_ref())?;
             }
             let request = ExportRequest {
                 settings: ExportSettings {

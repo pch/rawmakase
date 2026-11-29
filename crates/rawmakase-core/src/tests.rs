@@ -1026,6 +1026,20 @@ fn ai_denoise_is_switched_on_through_the_recipe() {
     assert!(recipe.ai_denoise() && !recipe.uses_ai_denoise(), "on at 0");
 }
 
+/// Switching AI Denoise on in a switched-off Detail panel turns the panel
+/// back on, as a slider in it does, so the export runs it.
+#[test]
+fn switching_ai_denoise_on_turns_a_switched_off_detail_panel_on() {
+    use rawmakase_model::model::panels::{Panel, PanelState};
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let mut recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
+    recipe.0.panels.set(Panel::Detail, PanelState::Off);
+    recipe.set_ai_denoise(true);
+    assert_eq!(recipe.0.panels.state(Panel::Detail), PanelState::On);
+    assert!(recipe.uses_ai_denoise());
+}
+
 /// A recipe of another camera's photo is one this photo may not take: an
 /// invalid edit, not an unknown failure.
 #[test]
@@ -1207,13 +1221,15 @@ fn an_export_refuses_a_service_it_cannot_run() {
     let e = export(&ai);
     assert_eq!(e.kind(), ErrorKind::Invalid, "no runtime: {e:#}");
     assert!(e.to_string().contains("ONNX Runtime"), "{e}");
-    // A runtime given that doesn't load is the context's configuration too,
-    // named with why.
+    // Runtimes given none of which loads are the context's configuration
+    // too, each named with why.
     let not_a_library = dir.path().join("libonnxruntime.so");
     std::fs::write(&not_a_library, b"not a library").unwrap();
+    let not_there = dir.path().join("gone").join("libonnxruntime.so");
     let given = Context::builder()
         .local_data_dir(&local)
         .onnx_runtime(&not_a_library)
+        .onnx_runtime(&not_there)
         .build()
         .unwrap();
     let given_photo = given.open(chart(), Cancel::NEVER).unwrap();
@@ -1234,10 +1250,12 @@ fn an_export_refuses_a_service_it_cannot_run() {
         ErrorKind::Invalid,
         "a runtime that won't load: {e:#}"
     );
-    assert!(
-        format!("{e:#}").contains(&not_a_library.display().to_string()),
-        "{e:#}"
-    );
+    for named in [&not_a_library, &not_there] {
+        assert!(
+            format!("{e:#}").contains(&named.display().to_string()),
+            "{e:#}"
+        );
+    }
     assert!(given_ai.stop(Duration::from_secs(1)));
     assert!(ai.stop(Duration::from_secs(1)));
     let e = export(&ai);

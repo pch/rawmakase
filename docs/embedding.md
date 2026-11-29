@@ -57,7 +57,7 @@ What the context takes today:
 | A folder chosen for the cache's entries (`ContextBuilder::cache_folder`) | Decoded photos and AI Denoise's results are kept in it instead, as the desktop's Preferences choose one | The cache folder's own |
 | The GPU, with a `gpu-*` feature (`ContextBuilder::gpu`) | What renderers render on: a device of the context's own, opened with the backends, flags, power preference and DirectX compiler's folder an app gives (`Gpu::Open`), or none (`Gpu::Off`) | A device of its own, with every backend compiled in |
 | This computer's own data folder, with `ai-denoise` (`ContextBuilder::local_data_dir`) | AI Denoise's model pack is looked for in its `models`, where the desktop installs it | None: no model |
-| The ONNX Runtime library, with `ai-denoise` (`ContextBuilder::onnx_runtime`) | The library file AI Denoise runs on, by its absolute path; never looked for | None: AI Denoise fails saying so |
+| The ONNX Runtime library, with `ai-denoise` (`ContextBuilder::onnx_runtime`, once for each) | The library files AI Denoise may run on, by their absolute paths, tried in order until one loads; never looked for | None: AI Denoise fails saying so |
 
 The build id names the build that made a cache's entries; entries of another
 id are not read. There is no default, since a default would let a newer
@@ -171,17 +171,19 @@ edit with AI Denoise on is `Missing(Model)`; without a service in the request,
 with another context's, or with a context given no local data folder or no
 ONNX Runtime library, it is `Invalid`; with a service that was stopped,
 `Other`; and without the feature, `Unsupported`. Each is refused before the
-photo decodes. A library given that doesn't load (no such file, not an ONNX
-Runtime library, or a version this build can't use) is `Invalid` too, as
-giving none is: it is the app's value, and the message names it with why.
-It is found out when the model first loads, after the photo has decoded.
-The library tries no other: looking for one is the app's, which gives the
-context the one it found that loads. A renderer does not
+photo decodes. Libraries given none of which loads (no such file, not an
+ONNX Runtime library, or a version this build can't use) are `Invalid` too,
+as giving none is: they are the app's values, and the message names each
+with why. That is found out when the model first loads, after the photo has
+decoded. The library looks for none: an app that found several, such as its
+own download and the one it was installed with, gives each
+(`ContextBuilder::onnx_runtime` again), and they are tried in that order
+until one loads. A renderer does not
 run AI Denoise: a frame of an edit with it on renders as if it were off.
 
 A process runs one ONNX Runtime, loaded the first time a model runs: a
-second context that names another library is refused, with both paths, when
-it first runs one.
+second context that names none of the one loaded is refused, with both
+paths, when it first runs one.
 
 ## The GPU
 
@@ -325,9 +327,7 @@ the surface is promised (the plan's stage 6).
 - **The rest of the surface the library's own**: `Recipe` is the
   library's, over the model's: its point curve through `curve` and
   `curve_mut`, its profile's name through `profile`, HDR through `hdr`
-  and `set_hdr`, AI Denoise's switch through `ai_denoise` and
-  `set_ai_denoise` (which zeroes Luminance and Color as Lightroom's
-  switch does), `validate`, and `uses_ai_denoise`; its sliders through
+  and `set_hdr`, `validate`, and `uses_ai_denoise`; its sliders through
   `Photo::set`, and its profile, one of `Photo::profiles`, through
   `Photo::set_profile`, which starts it at 100% and has the white balance
   and Black & White follow it, as the desktop's Profile menu does. `Parameter` is the library's list of the model's settings,
@@ -409,4 +409,6 @@ the surface is promised (the plan's stage 6).
   `stop`) and `ExportRequest::ai_denoise`; `Missing::Model`. An export of an
   edit with AI Denoise on runs it with the request's service, where it was
   refused as `Unsupported`; without the feature it still is. AI Denoise is
-  switched on with `Recipe::set_ai_denoise`.
+  switched on with `Recipe::set_ai_denoise` (read with `ai_denoise`), which
+  zeroes Luminance and Color as Lightroom's switch does; a context may be
+  given several runtimes, tried in order.
