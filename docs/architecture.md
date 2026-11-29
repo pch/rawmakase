@@ -45,7 +45,7 @@ flowchart TD
 
     app --> export & decode & catalog & engine & interop & model & editing
     app --> ctl & denoise & fs & exthost & hdrmerge
-    core --> export
+    core --> export & editing
     core --> engine
     core --> decode
     denoise --> decode & inference & modelinstall

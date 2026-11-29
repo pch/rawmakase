@@ -573,9 +573,12 @@ front end cannot get their order wrong:
   a mask whose raster is missing or the wrong size
   (`mask_assets::ensure_shaped`), and an AI Remove patch that is
   (`ensure_patches`).
-- **A save, in two phases.** Starting one counts a held gesture as changed
-  and takes the snapshot; finishing one records the outcome and, when
-  nothing changed meanwhile, ends the gesture's step. The save before
+- **A save, in two phases.** Starting one takes the snapshot, with a held
+  gesture as the step it will become, and a ticket; finishing one with its
+  ticket records the outcome, and counts only while that save is the one in
+  flight. Neither touches History: leaving the photo ends a held gesture as
+  its step before it saves. (*Corrected* from "counts a held gesture as
+  changed … ends the gesture's step": see step 10's notes.) The save before
   navigation is the two phases around a write on the calling thread;
   autosave and the save with a deadline are the same two around the app's
   thread. A save that can't start is a failed one: a file that couldn't be
@@ -596,10 +599,12 @@ front end cannot get their order wrong:
   frame and outside one, counting a change of masks. Today the caller must
   know which of `name_next_step` with `replace`, or `change`, fits where it
   stands, and the wrong one records two steps or none.
-- **What is saved with the edit is the session's**: the export options are
-  written in the same transaction and move the same save state.
+- **What is saved with the edit is written in one transaction**: the export
+  options with the settings and History. (*Corrected:* nothing changes the
+  export options while a photo is open, so they stay the document's and the
+  save job takes them beside its target, not the session.)
 - **Nothing outside the session sets its save state.** After the above,
-  `save_state_mut` is removed.
+  `save_state_mut` is left to tests (the crate's `test-support` feature).
 - **A frame belongs to one load of one photo**, identified uniquely in the
   process, so a frame finished against the next photo's session records
   nothing.
