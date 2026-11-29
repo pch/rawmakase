@@ -37,32 +37,29 @@ pub(crate) enum FrameOutcome {
     Edited,
 }
 
-/// The edit a photo opens with, as [`EditSession::open`] takes it.
-pub(crate) enum Opening {
-    /// No edit is stored: the photo starts from `recipe`, which needs no saving.
-    Start {
-        recipe: Recipe,
-        export: ExportOptions,
-    },
-    /// The edit stored for the photo, with the History stored beside it.
-    Stored {
-        recipe: Recipe,
-        export: ExportOptions,
-        history: StoredHistory,
-    },
-    /// An edit is stored but can't be read, for `reason`: `recipe` is shown in
-    /// its place, and saving it would replace the stored edit for good.
-    Unreadable {
-        recipe: Recipe,
-        export: ExportOptions,
-        reason: String,
-    },
+/// The edit a photo opens with, as [`EditSession::open`] takes it: its
+/// settings and export options, and what the catalog holds of them.
+pub(crate) struct Opening {
+    pub(crate) recipe: Recipe,
+    pub(crate) export: ExportOptions,
+    pub(crate) stored: Stored,
+}
+
+/// What the catalog holds of a photo's edit.
+pub(crate) enum Stored {
+    /// Nothing: the settings are where the photo starts, which needs no saving.
+    Nothing,
+    /// The settings are the edit stored, with this History beside them.
+    Edit(StoredHistory),
+    /// An edit that can't be read, for this reason: the settings are shown in
+    /// its place, and saving them would replace it for good.
+    Unreadable(String),
 }
 
 /// The History stored with an edit.
 pub(crate) enum StoredHistory {
     None,
-    Saved(crate::model::saved_history::SavedHistory),
+    Saved(Box<crate::model::saved_history::SavedHistory>),
     /// One that can't be read, for this reason: a later release's, or damaged.
     Unreadable(String),
 }
@@ -292,40 +289,35 @@ impl EditSession {
     /// and the reason returned: the edit or its History can't be read, or a
     /// mask's raster or an AI Remove spot's patch is missing or the wrong size.
     pub(crate) fn open(&mut self, opening: Opening) -> Option<String> {
-        let stored = matches!(opening, Opening::Stored { .. });
-        let (recipe, export, history, protect) = match opening {
-            Opening::Start { recipe, export } => (recipe, export, None, None),
-            Opening::Stored {
-                recipe,
-                export,
-                history,
-            } => match history {
-                StoredHistory::None => (recipe, export, None, None),
-                StoredHistory::Saved(saved) => (recipe, export, Some(saved), None),
-                StoredHistory::Unreadable(why) => {
-                    (recipe, export, None, Some(format!("{why}; edit protected")))
-                }
-            },
-            Opening::Unreadable {
-                recipe,
-                export,
-                reason,
-            } => (recipe, export, None, Some(reason)),
-        };
+        let Opening {
+            recipe,
+            export,
+            stored,
+        } = opening;
         self.id = next_session();
         self.frame_open = false;
         self.set_whole(|s| s.recipe = recipe);
         self.export = export;
-        self.history = match history {
-            Some(saved) => History::restored(saved, &self.recipe),
-            None => History::default(),
-        };
+        self.history = History::default();
         self.save = SaveState::Clean;
-        // Read from the catalog now, not decoded: that waits for the first
-        // render, off this thread. A missing or damaged one leaves the edit and
-        // its History as they are, but protected.
-        let missing = stored.then(|| self.rasters_missing()).flatten();
-        let protect = missing.or(protect);
+        let protect = match stored {
+            Stored::Nothing => None,
+            Stored::Unreadable(why) => Some(why),
+            Stored::Edit(history) => {
+                let unreadable = match history {
+                    StoredHistory::None => None,
+                    StoredHistory::Saved(saved) => {
+                        self.history = History::restored(*saved, &self.recipe);
+                        None
+                    }
+                    StoredHistory::Unreadable(why) => Some(format!("{why}; edit protected")),
+                };
+                // Read from the catalog now, not decoded: that waits for the
+                // first render, off this thread. A missing or damaged one leaves
+                // the edit and its History as they are, but protected.
+                self.rasters_missing().or(unreadable)
+            }
+        };
         if let Some(why) = &protect {
             self.save.protect(why.clone());
         }
@@ -491,10 +483,10 @@ mod tests {
             }],
             applied: 1,
         };
-        let protected = session.open(Opening::Stored {
+        let protected = session.open(Opening {
             recipe: edited(),
             export: ExportOptions::default(),
-            history: StoredHistory::Saved(saved),
+            stored: Stored::Edit(StoredHistory::Saved(Box::new(saved))),
         });
         assert_eq!(protected, None);
         assert_eq!(*session.recipe(), edited());
@@ -551,42 +543,24 @@ mod tests {
             r
         };
         let cases = [
+            (edited(), Stored::Unreadable("damaged".into()), "damaged"),
             (
-                Opening::Unreadable {
-                    recipe: edited(),
-                    export: ExportOptions::default(),
-                    reason: "damaged".into(),
-                },
-                "damaged".to_string(),
+                edited(),
+                Stored::Edit(StoredHistory::Unreadable("a later release's".into())),
+                "a later release's; edit protected",
             ),
-            (
-                Opening::Stored {
-                    recipe: edited(),
-                    export: ExportOptions::default(),
-                    history: StoredHistory::Unreadable("a later release's".into()),
-                },
-                "a later release's; edit protected".to_string(),
-            ),
-            (
-                Opening::Stored {
-                    recipe: with(&bitmap),
-                    export: ExportOptions::default(),
-                    history: StoredHistory::None,
-                },
-                String::new(),
-            ),
-            (
-                Opening::Stored {
-                    recipe: with(&patch),
-                    export: ExportOptions::default(),
-                    history: StoredHistory::None,
-                },
-                String::new(),
-            ),
+            (with(&bitmap), Stored::Edit(StoredHistory::None), ""),
+            (with(&patch), Stored::Edit(StoredHistory::None), ""),
         ];
-        for (opening, reason) in cases {
+        for (recipe, stored, reason) in cases {
             let mut session = EditSession::default();
-            let protected = session.open(opening).expect("protected");
+            let protected = session
+                .open(Opening {
+                    recipe,
+                    export: ExportOptions::default(),
+                    stored,
+                })
+                .expect("protected");
             if !reason.is_empty() {
                 assert_eq!(protected, reason);
             }
@@ -603,9 +577,10 @@ mod tests {
         let mut session = EditSession::default();
         session.change(None, |r| r.exposure = 2.);
         assert_eq!(
-            session.open(Opening::Start {
+            session.open(Opening {
                 recipe: Recipe::default(),
                 export: ExportOptions::default(),
+                stored: Stored::Nothing,
             }),
             None
         );
@@ -849,9 +824,10 @@ mod tests {
         let mut session = EditSession::default();
         session.change(None, |r| r.exposure = 1.);
         session.begin_save().unwrap();
-        session.open(Opening::Start {
+        session.open(Opening {
             recipe: Recipe::default(),
             export: ExportOptions::default(),
+            stored: Stored::Nothing,
         });
         assert!(!session.finish_save(Err("Disk full".into())));
         assert!(!session.save_state().needs_save());
@@ -862,10 +838,10 @@ mod tests {
     fn nothing_to_save_ends_a_held_gesture_and_begins_no_save() {
         let mut session = EditSession::default();
         assert!(session.begin_save().is_none());
-        session.open(Opening::Unreadable {
+        session.open(Opening {
             recipe: Recipe::default(),
             export: ExportOptions::default(),
-            reason: "damaged".into(),
+            stored: Stored::Unreadable("damaged".into()),
         });
         let frame = session.begin();
         session.recipe_mut().exposure = 1.;

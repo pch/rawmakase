@@ -664,6 +664,7 @@ impl Editor {
         self.document.metadata = Some(m);
         self.messages.settle(Topic::Save);
         self.messages.note(status);
+        use crate::edit_session::{Opening, Stored};
         let opening = if let (Some(l), Some(photo)) = (&self.library, self.document.catalog_photo) {
             self.document.lightroom_history = l
                 .session
@@ -688,10 +689,10 @@ impl Editor {
             match start {
                 Ok(crate::edits::Start::Saved(saved)) => {
                     self.document.origin = crate::app::develop::state::EditOrigin::Saved;
-                    crate::edit_session::Opening::Stored {
+                    Opening {
                         recipe: saved.recipe,
                         export: saved.export,
-                        history: stored_history(l.session.catalog(), photo),
+                        stored: Stored::Edit(stored_history(l.session.catalog(), photo)),
                     }
                 }
                 Ok(start) => {
@@ -705,25 +706,27 @@ impl Editor {
                     if self.document.pending_lightroom.is_some() {
                         self.document.origin = crate::app::develop::state::EditOrigin::Lightroom;
                     }
-                    crate::edit_session::Opening::Start {
+                    Opening {
                         recipe: r,
                         export: ExportOptions::default(),
+                        stored: Stored::Nothing,
                     }
                 }
                 Err(e) => {
                     // Unreadable is not unedited: it must not follow the defaults.
                     self.document.origin = crate::app::develop::state::EditOrigin::Saved;
-                    crate::edit_session::Opening::Unreadable {
+                    Opening {
                         recipe: r,
                         export: ex,
-                        reason: e.to_string(),
+                        stored: Stored::Unreadable(e.to_string()),
                     }
                 }
             }
         } else {
-            crate::edit_session::Opening::Start {
+            Opening {
                 recipe: r,
                 export: ex,
+                stored: Stored::Nothing,
             }
         };
         self.document.lightroom_notice = self.document.edit.open(opening).unwrap_or_default();
@@ -745,7 +748,7 @@ fn stored_history(
 ) -> crate::edit_session::StoredHistory {
     use crate::edit_session::StoredHistory;
     match catalog.load_history(photo) {
-        Ok(Some(history)) => StoredHistory::Saved(history),
+        Ok(Some(history)) => StoredHistory::Saved(Box::new(history)),
         Ok(None) if catalog.has_history(photo).unwrap_or(true) => {
             StoredHistory::Unreadable("Its History is from a newer RAWmakase".into())
         }
