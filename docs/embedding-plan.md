@@ -1727,13 +1727,28 @@ follows each item.
       from the library's edit; they decode the photo again.
     - *Option checks* stay the command's, in its words, before anything
       renders: the library refuses the same things in its own.
-    *Corrected:* a preset given with `--xmp` is applied as the desktop and
-    the library apply one, leniently, so what doesn't fit is listed on
-    standard error rather than failing the render; `--profile` follows the
-    desktop's Profile menu, so a monochrome profile turns Black & White on;
-    the command line's decodes read and keep the desktop's decode cache,
-    where they decoded afresh; and a render's AI Denoise worker now lives
-    until its export is written, where it was stopped before the render.
+    *Corrected* by review (each a change the comparison didn't cover, now
+    fixed or kept on purpose):
+    - An `--xmp`, and each `render-batch` job's, is the photo's own settings
+      (its sidecar), not a preset: applied as a preset it lost the Upright
+      corrections Camera Raw recorded and rendered what fitted, where the
+      command refuses a job it can't apply whole, which the corpus gate reads
+      as not rendered. `Photo::apply_sidecar` applies such settings whole or
+      refuses them with the reason the command has always printed.
+    - `render-batch` writes JPEG XL losslessly, as its help says, and the
+      command line stores decodes in the desktop's cache with the limit
+      Preferences chose, so it never trims that cache below it.
+    - Kept, as the desktop does it, and the only changes left: `--profile`
+      follows the Profile menu (a monochrome profile turns Black & White on,
+      and the profile the edit already has stays at its amount); Auto and a
+      profile turn a switched-off panel they change back on; `render-batch`
+      starts a photo without color data from its fitted Camera Look, as
+      `render` always did; the command line's decodes read and keep the
+      desktop's decode cache, where they decoded afresh; rendered files
+      (JPEG, TIFF…) are developed where the command refused them, except by
+      the developer's outputs; an `--exposure` out of range says its range;
+      and a render's AI Denoise worker lives until its export is written,
+      where it was stopped before the render.
 13. Catalogs, made explicit: the file readers passed at open; the thumbnail
     budget in the preview cache; this computer's id from the local data
     folder and its name given, with no program started; the folders file
@@ -1770,7 +1785,7 @@ follows each item.
     `save_in`). The failures' kinds are `Cancelled`, `Exists` and
     `Changed`, each with its wording; a Lightroom import over an existing
     catalog is `Exists` too. The schema, migrations and stored settings
-    are unchanged, and the catalog's crate reads nothing ambient.
+    are unchanged, and the catalog's crate reads no folder or variable of its own (it still reads `/etc/machine-id`, which names the computer, not a configuration).
 14. A photo's info and capture time to `rawmakase-decode`, with whether to
     read in pieces passed in.
     *Built, corrected:* one change, not a move and then a behavior change:
@@ -1797,7 +1812,8 @@ follows each item.
     watermark an export names is `Watermarks::named` (Simple Copyright, or a
     saved preset), where the Export dialog had the rule. The export crate's
     list of temporary files in flight became a value the program owns
-    (`export::InFlight`): the desktop records its batches' files in the
+    (`export::InFlight`): the desktop records its batches' files, and its
+    control interface's outputs' (`job::run` takes one), in the
     editor's, which its quit deletes, and an export staged with none (the
     library's, the command line's) is recorded nowhere, so no program's
     cleanup deletes another's export.
