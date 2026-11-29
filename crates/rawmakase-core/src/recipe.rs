@@ -69,9 +69,10 @@ impl Recipe {
         self.0.validate().map_err(invalid)
     }
 
-    /// Whether the edit renders AI Denoise, which the library doesn't run
-    /// yet: [`Parameter::AiDenoiseAmount`](crate::Parameter::AiDenoiseAmount)
-    /// at 0 turns it off.
+    /// Whether the edit renders AI Denoise, which an export runs with the
+    /// `ai-denoise` feature and a renderer doesn't run:
+    /// [`Parameter::AiDenoiseAmount`](crate::Parameter::AiDenoiseAmount) at 0
+    /// turns it off.
     pub fn uses_ai_denoise(&self) -> bool {
         self.0.as_rendered().ai_denoise.renders()
     }

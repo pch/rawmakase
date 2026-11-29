@@ -8,7 +8,8 @@ is being built, and what comes next, is the [library plan](embedding-plan.md).
 **Status: being built.** One photo, start to finish: opening it, decoding,
 editing its settings, presets and Auto, with Undo, Redo and unsaved changes
 in an edit session, rendering a view on the CPU or the GPU and exporting a
-file. Catalogs and AI Denoise come in the plan's later steps. Nothing is stable before 1.0: pin a release tag.
+file, with AI Denoise (the `ai-denoise` feature). Catalogs come when an app
+asks for them. Nothing is stable before 1.0: pin a release tag.
 
 ## Depending on it
 
@@ -54,14 +55,16 @@ What the context takes today:
 | The data folders, in order | Imported lens profiles, camera profiles and XMP presets are looked for in each one's `lens-profiles`, `camera-profiles` and `xmp-presets`; Lensfun's database and the presets' order are kept in the first | None: only RAWmakase's own profiles and presets |
 | The cache folder, its limits and a build id, given together | Decoded photos and AI Denoise's results are kept there, up to the limits (4 GiB and 10 GiB by default), and Camera Look's fits | No cache |
 | The GPU, with a `gpu-*` feature (`ContextBuilder::gpu`) | What renderers render on: a device of the context's own, opened with the backends, flags, power preference and DirectX compiler's folder an app gives (`Gpu::Open`), or none (`Gpu::Off`) | A device of its own, with every backend compiled in |
+| This computer's own data folder, with `ai-denoise` (`ContextBuilder::local_data_dir`) | AI Denoise's model pack is looked for in its `models`, where the desktop installs it | None: no model |
+| The ONNX Runtime library, with `ai-denoise` (`ContextBuilder::onnx_runtime`) | The library file AI Denoise runs on, by its absolute path; never looked for | None: AI Denoise fails saying so |
 
 The build id names the build that made a cache's entries; entries of another
 id are not read. There is no default, since a default would let a newer
 library read an older one's results: give one that changes whenever your app
 or the library changes, such as your app's version and build number.
 
-More values join as the library takes them (fonts, the ONNX Runtime's
-path); a value is offered only once the library reads it from the context.
+More values join as the library takes them (fonts, catalogs' folders); a
+value is offered only once the library reads it from the context.
 
 What a photo without an edit starts from is not the context's, since an
 app's preferences change it while photos are open: `Context::raw_defaults`
@@ -128,6 +131,40 @@ let notice = photo.export(&recipe, &ExportRequest::new("out.jpg"), cancel, |_| {
 A context is cheap to clone, and a clone is the same context. It is `Send` and
 `Sync`.
 
+## AI Denoise
+
+With the `ai-denoise` feature, an export of an edit with AI Denoise on runs
+it, as the desktop's export does. Its service is the app's:
+`Context::ai_denoise` makes one, with one worker thread that loads the model
+once and runs one photo at a time, and the app keeps it, gives it to each
+export that needs it (`ExportRequest::ai_denoise`), and stops it when it is
+done (`AiDenoise::stop`, which waits until the deadline it is given and no
+longer). Its results are kept in the context's cache, so an export of the
+same file again, with any setting changed, reuses the result.
+
+```rust
+let ctx = Context::builder()
+    .local_data_dir(&app.local_data)       // models/ holds the model pack
+    .onnx_runtime(&app.onnx_runtime_library) // the library file itself
+    .cache(&app.cache_dir, CacheLimits::default(), app.build_id())
+    .build()?;
+let ai = ctx.ai_denoise();
+let request = ExportRequest { ai_denoise: Some(ai.clone()), ..ExportRequest::new(out) };
+photo.export(&recipe, &request, cancel, |_| {})?;
+ai.stop(Duration::from_secs(3));
+```
+
+The library downloads nothing: the model pack is installed in the local
+data folder's `models` by the desktop app (or, once the plan's `install`
+feature joins, by the app through the library). Without it, an export of an
+edit with AI Denoise on is `Missing(Model)`; without a service in the request
+it is `Invalid`, and without the feature `Unsupported`. A renderer does not
+run AI Denoise: a frame of an edit with it on renders as if it were off.
+
+A process runs one ONNX Runtime, loaded the first time a model runs: a
+second context that names another library is refused, with both paths, when
+it first runs one.
+
 ## The GPU
 
 Renderers render on the GPU with one of the `gpu-*` features: `gpu-metal`,
@@ -186,7 +223,7 @@ happened, for the kinds an app treats differently:
 | --- | --- | --- |
 | `Cancelled` | The `Cancel` the call was given was set | Nothing: the app asked for it |
 | `Unsupported` | A file or request RAWmakase doesn't handle (a CMYK JPEG) | Says so, with the message |
-| `Missing(what)` | Something named isn't there: a `File`, a `Profile` an edit names, or the `Raster` a mask or AI Remove spot was made from | Offers to find or install it |
+| `Missing(what)` | Something named isn't there: a `File`, a `Profile` an edit names, the `Raster` a mask or AI Remove spot was made from, or the `Model` AI Denoise runs | Offers to find or install it |
 | `Changed` | The file is not the one the work was made for | Opens the photo again |
 | `Exists` | The destination is already there | Asks whether to replace it |
 | `Invalid` | A recipe, setting or value that doesn't validate | Shows the message |
@@ -200,7 +237,9 @@ the `rawmakase` command line prints its errors. `ErrorKind` is
 
 The API is synchronous. Long operations take a `Cancel`; an export reports
 progress through a callback; pixel work runs on rayon's pools. The library
-starts no thread of its own.
+starts one thread of its own: AI Denoise's worker, when its service is first
+asked for a result. It ends when the app stops the service, or when the last
+handle on it is dropped, and nothing waits for it as it ends.
 
 `Context`, `Photo`, `Image` and `Error` are `Send` and `Sync`; a `Renderer`
 is `Send` and belongs to one thread. An editor that renders while its
@@ -330,3 +369,8 @@ the surface is promised (the plan's stage 6).
   whatever they were given.
 - **An edit session**: the `edit` feature, on by default, with
   `EditSession`, its `Gesture` and the `Save` a save begins with.
+- **AI Denoise**: the `ai-denoise` feature, with `ContextBuilder::local_data_dir`
+  and `onnx_runtime`, `Context::ai_denoise`, `AiDenoise` (`is_installed`,
+  `stop`) and `ExportRequest::ai_denoise`; `Missing::Model`. An export of an
+  edit with AI Denoise on runs it with the request's service, where it was
+  refused as `Unsupported`; without the feature it still is.

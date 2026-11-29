@@ -23,9 +23,11 @@ use std::sync::Arc;
 /// build id, from which the decode, AI Denoise and Camera Look caches are
 /// made. What a new photo starts from is not the context's: an app's
 /// preferences change it while photos are open, so each photo is given it
-/// ([`Context::raw_defaults`]). With a `gpu-*` feature, the GPU its renderers use
-/// (`ContextBuilder::gpu`). The ONNX Runtime and the rest join as the crates
-/// under the library take them as values (`docs/embedding-plan.md`).
+/// ([`Context::raw_defaults`]). With a `gpu-*` feature, the GPU its renderers
+/// and exports use (`ContextBuilder::gpu`). With `ai-denoise`, the local data
+/// folder AI Denoise's model is kept in and the ONNX Runtime library it runs on.
+/// The rest join as the crates under the library take them as values
+/// (`docs/embedding-plan.md`).
 #[derive(Clone, Debug)]
 pub struct Context {
     inner: Arc<Inner>,
@@ -35,6 +37,10 @@ pub struct Context {
 struct Inner {
     data_dirs: Vec<PathBuf>,
     libraries: Libraries,
+    #[cfg(feature = "ai-denoise")]
+    local_data_dir: Option<PathBuf>,
+    #[cfg(feature = "ai-denoise")]
+    onnx_runtime: Option<PathBuf>,
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
     gpu: crate::gpu::GpuState,
 }
@@ -45,6 +51,10 @@ struct Inner {
 pub struct ContextBuilder {
     data_dirs: Vec<PathBuf>,
     cache: Option<(PathBuf, CacheLimits, String)>,
+    #[cfg(feature = "ai-denoise")]
+    local_data_dir: Option<PathBuf>,
+    #[cfg(feature = "ai-denoise")]
+    onnx_runtime: Option<PathBuf>,
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
     gpu: Option<crate::Gpu>,
 }
@@ -76,6 +86,28 @@ impl ContextBuilder {
         self
     }
 
+    /// This computer's own data folder, never one synced between computers:
+    /// AI Denoise's model pack is kept in its `models`, where the desktop
+    /// installs it. Without one, AI Denoise has no model. With the
+    /// `ai-denoise` feature.
+    #[cfg(feature = "ai-denoise")]
+    pub fn local_data_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.local_data_dir = Some(dir.into());
+        self
+    }
+
+    /// The ONNX Runtime library AI Denoise runs on: the library file itself,
+    /// by its absolute path (`onnxruntime.dll`, `libonnxruntime.dylib` or
+    /// `libonnxruntime.so`), which the library never looks for. A process
+    /// runs one ONNX Runtime: once one has loaded, a context that names
+    /// another is refused when it first runs a model. With the `ai-denoise`
+    /// feature.
+    #[cfg(feature = "ai-denoise")]
+    pub fn onnx_runtime(mut self, library: impl Into<PathBuf>) -> Self {
+        self.onnx_runtime = Some(library.into());
+        self
+    }
+
     /// The GPU the context's renderers use: a device of its own, opened as
     /// the options say ([`Gpu::Open`](crate::Gpu::Open), the default), or
     /// none ([`Gpu::Off`](crate::Gpu::Off)). Only with a `gpu-*` feature:
@@ -102,6 +134,10 @@ impl ContextBuilder {
             inner: Arc::new(Inner {
                 libraries: Libraries::new(&self.data_dirs, cache),
                 data_dirs: self.data_dirs,
+                #[cfg(feature = "ai-denoise")]
+                local_data_dir: self.local_data_dir,
+                #[cfg(feature = "ai-denoise")]
+                onnx_runtime: self.onnx_runtime,
                 #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
                 gpu: crate::gpu::GpuState::new(self.gpu.unwrap_or_default()),
             }),
@@ -172,6 +208,18 @@ impl Context {
     }
     pub(crate) fn fits(&self) -> FitCache {
         self.inner.libraries.fits.clone()
+    }
+    #[cfg(feature = "ai-denoise")]
+    pub(crate) fn libraries(&self) -> &Libraries {
+        &self.inner.libraries
+    }
+    #[cfg(feature = "ai-denoise")]
+    pub(crate) fn local_data_dir(&self) -> Option<&Path> {
+        self.inner.local_data_dir.as_deref()
+    }
+    #[cfg(feature = "ai-denoise")]
+    pub(crate) fn onnx_runtime(&self) -> Option<&Path> {
+        self.inner.onnx_runtime.as_deref()
     }
 }
 

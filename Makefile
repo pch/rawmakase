@@ -81,7 +81,9 @@ check: check-python check-tools check-msrv check-embed
 	$(TEST_ENV) cargo test --locked --doc -p rawmakase-cancel -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine
 	cargo clippy --locked --all-targets -p rawmakase-core --no-default-features -- -D warnings
 	$(TEST_ENV) cargo test --locked --lib --tests -p rawmakase-core --no-default-features
-	for part in edit export; do cargo check --locked --all-targets -p rawmakase-core --no-default-features --features $$part || exit 1; done
+	for part in edit export ai-denoise; do cargo check --locked --all-targets -p rawmakase-core --no-default-features --features $$part || exit 1; done
+	cargo clippy --locked --all-targets -p rawmakase-core --features ai-denoise -- -D warnings
+	$(TEST_ENV) cargo test --locked --lib --tests -p rawmakase-core --features ai-denoise
 	for gpu in gpu-metal gpu-vulkan gpu-dx12; do cargo check --locked --all-targets -p rawmakase-core --features $$gpu || exit 1; done
 	cargo clippy --locked --all-targets -p rawmakase-core --features gpu-metal,gpu-vulkan,gpu-dx12 -- -D warnings
 	$(TEST_ENV) cargo test --locked --lib --tests -p rawmakase-core --features gpu-metal,gpu-vulkan,gpu-dx12

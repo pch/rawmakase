@@ -13,6 +13,8 @@ rawmakase-decode = { path = "../rawmakase-decode", version = "0.1.0" }
 rawmakase-engine = { path = "../rawmakase-engine", version = "0.1.0" }
 # Editing with History and save state (`edit`, on by default).
 rawmakase-editing = { path = "../rawmakase-editing", version = "0.1.0", optional = true }
+# AI Denoise's service (`ai-denoise`).
+rawmakase-denoise = { path = "../rawmakase-denoise", version = "0.1.0", optional = true }
 # Writing files (`export`, on by default).
 rawmakase-export = { path = "../rawmakase-export", version = "0.1.0", optional = true }
 rawmakase-interop = { path = "../rawmakase-interop", version = "0.1.0" }
@@ -35,6 +37,9 @@ default = ["edit", "export"]
 edit = ["dep:rawmakase-editing"]
 # Writing files: JPEG, TIFF, PNG, JPEG XL, HDR masters and gain maps.
 export = ["dep:rawmakase-export"]
+# AI Denoise: its service, run on the ONNX Runtime library an app gives,
+# for exports of edits that have it on. Brings the ONNX Runtime binding.
+ai-denoise = ["dep:rawmakase-denoise", "export"]
 # Rendering on the GPU, one feature per backend, none by default: a renderer
 # is the CPU's without one. Each is compiled only on its own systems.
 gpu-metal = ["dep:wgpu", "rawmakase-engine/metal"]

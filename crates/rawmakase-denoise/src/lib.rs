@@ -1327,7 +1327,7 @@ fn moves_to(outcomes: &HashMap<String, Outcome>, from: &str, key: &str) -> bool 
 
 fn ensure_running(queue: &Queue) -> Result<()> {
     if queue.stopped {
-        return Err(Cancelled::new("RAWmakase is quitting").into());
+        return Err(Cancelled::new("AI Denoise was stopped").into());
     }
     Ok(())
 }

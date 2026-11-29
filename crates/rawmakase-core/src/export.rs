@@ -3,6 +3,7 @@
 //! size the settings choose. With the `export` feature.
 use crate::{Error, Photo, Recipe, Result};
 use rawmakase_cancel::Cancel;
+use rawmakase_decode::ai::denoise::AiService;
 use rawmakase_export::export::{Replace, job};
 use rawmakase_interop::export_settings::{Format, Include};
 use rawmakase_model::color::OutputSpace;
@@ -140,6 +141,11 @@ pub struct ExportRequest {
     pub settings: ExportSettings,
     /// What happens when `target` is already there.
     pub existing: Existing,
+    /// The AI Denoise service an edit with AI Denoise on is exported with,
+    /// made by [`Context::ai_denoise`](crate::Context::ai_denoise). With the
+    /// `ai-denoise` feature; without one, such an edit is refused.
+    #[cfg(feature = "ai-denoise")]
+    pub ai_denoise: Option<crate::AiDenoise>,
 }
 
 impl ExportRequest {
@@ -150,6 +156,8 @@ impl ExportRequest {
             target: target.into(),
             settings: ExportSettings::default(),
             existing: Existing::Refuse,
+            #[cfg(feature = "ai-denoise")]
+            ai_denoise: None,
         }
     }
 }
@@ -212,8 +220,11 @@ impl Photo {
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid).
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for a recipe or
     /// settings that do not validate, or a format that can't hold them;
-    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported) for a recipe
-    /// with AI Denoise on, which the library doesn't run yet;
+    /// For a recipe with AI Denoise on: without the `ai-denoise` feature,
+    /// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported); with it,
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for a request without
+    /// a service, [`Missing::Model`](crate::Missing::Model) when its model
+    /// isn't installed, and AI Denoise's own failures, of their kinds;
     /// [`ErrorKind::Changed`](crate::ErrorKind::Changed) when the photo's file
     /// is no longer the one opened; [`ErrorKind::Cancelled`](crate::ErrorKind::Cancelled).
     pub fn export(
@@ -242,14 +253,7 @@ impl Photo {
         };
         rawmakase_export::export::check_destination(target, self.path(), replace)
             .map_err(Error::of)?;
-        if recipe.uses_ai_denoise() {
-            return Err(Error::of(
-                rawmakase_decode::ai::denoise::Unsupported(
-                    "The library doesn't run AI Denoise yet; switch it off in the recipe",
-                )
-                .into(),
-            ));
-        }
+        let ai = ai_service(recipe, request)?;
         job::check(&recipe.0, &settings, target).map_err(Error::of)?;
         let image = self.decode_in(crate::Decode::Full, false, cancel)?;
         let ctx = self.context();
@@ -263,9 +267,7 @@ impl Photo {
             demosaic: Default::default(),
             cache: ctx.decoded().cloned(),
             lenses: ctx.lenses().clone(),
-            ai: rawmakase_decode::ai::denoise::AiService::refusing(
-                "The library doesn't run AI Denoise yet",
-            ),
+            ai,
             file: self.identity().cloned(),
         };
         let noted =
@@ -276,6 +278,37 @@ impl Photo {
             limit: n.limit,
             written: n.written,
         }))
+    }
+}
+
+/// What an export of `recipe` asks for AI Denoise: the request's service
+/// when the edit has it on, and a refusal otherwise, which nothing asks.
+fn ai_service(recipe: &Recipe, request: &ExportRequest) -> Result<AiService> {
+    let refusing = AiService::refusing("The edit has AI Denoise off");
+    if !recipe.uses_ai_denoise() {
+        return Ok(refusing);
+    }
+    #[cfg(feature = "ai-denoise")]
+    {
+        let ai = request.ai_denoise.as_ref().ok_or_else(|| {
+            Error::of(
+                rawmakase_model::error::Invalid::new(
+                    "The edit has AI Denoise on: give the export an AI Denoise service",
+                )
+                .into(),
+            )
+        })?;
+        Ok(AiService(std::sync::Arc::new(ai.ready()?)))
+    }
+    #[cfg(not(feature = "ai-denoise"))]
+    {
+        let _ = (request, refusing);
+        Err(Error::of(
+            rawmakase_decode::ai::denoise::Unsupported(
+                "This build of the library doesn't run AI Denoise (its `ai-denoise` feature); switch it off in the recipe",
+            )
+            .into(),
+        ))
     }
 }
 

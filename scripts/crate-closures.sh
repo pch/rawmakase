@@ -25,10 +25,16 @@ native="rawmakase-decode|rawmakase-raw|$c_imaging"
 inference='rawmakase-inference|rawmakase-selection|ort.*'
 leaf="rawmakase|wgpu.*|naga|$gui|$native|$inference"
 status=0
+# `check crate forbidden [allowed]` with every feature on; FEATURES, when set,
+# names the features to check with instead.
 check() {
     local crate=$1 forbidden="^($2) "
+    local features=(--all-features)
+    if [ -n "${FEATURES:-}" ]; then
+        features=(--features "$FEATURES")
+    fi
     # Every platform's dependencies, not only this machine's.
-    found=$(cargo tree --locked -p "$crate" --all-features --target all -e normal,build \
+    found=$(cargo tree --locked -p "$crate" "${features[@]}" --target all -e normal,build \
         --prefix none --format '{p}' | sort -u | grep -E "$forbidden" || true)
     if [ -n "${3:-}" ]; then
         found=$(echo "$found" | grep -Ev "^($3) " || true)
@@ -82,9 +88,10 @@ fi
 check rawmakase-export "rawmakase|$gui|$c_imaging|$inference"
 # The library is what an app outside the workspace links: never the app, its
 # GUI (egui's parts emath and ecolor named too), its file chooser or the
-# extension host, and no C imaging library. Inference comes only with the
-# AI Denoise feature, which it doesn't have yet.
-check rawmakase-core "rawmakase|rawmakase-extensions|rfd|emath|ecolor|$gui|$c_imaging|$inference"
+# extension host, and no C imaging library or HTTP client. Inference comes
+# only with the `ai-denoise` feature: every other feature on, it has none.
+check rawmakase-core "rawmakase|rawmakase-extensions|rfd|emath|ecolor|ureq|rustls.*|$gui|$c_imaging"
+FEATURES=edit,export,gpu-metal,gpu-vulkan,gpu-dx12 check rawmakase-core "$inference"
 # Merge to HDR reads RAWs through decoding and writes DNGs: no app, catalog,
 # export, window, GUI, C imaging library or inference.
 check rawmakase-hdr-merge "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-denoise|$gui|$c_imaging|$inference"

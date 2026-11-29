@@ -29,6 +29,7 @@ fn request(target: impl Into<PathBuf>, settings: &ExportSettings, replace: bool)
         } else {
             Existing::Refuse
         },
+        ..ExportRequest::new("")
     }
 }
 
@@ -889,7 +890,12 @@ mod export {
         denoised.0.ai_denoise.enabled = true;
         denoised.0.ai_denoise.amount = 1.;
         let e = export(&denoised, &dir.path().join("out.jpg"), Cancel::NEVER).unwrap_err();
-        assert_eq!(e.kind(), ErrorKind::Unsupported, "{e:#}");
+        if cfg!(feature = "ai-denoise") {
+            assert_eq!(e.kind(), ErrorKind::Invalid, "no service: {e:#}");
+        } else {
+            assert_eq!(e.kind(), ErrorKind::Unsupported, "{e:#}");
+        }
+        assert!(!dir.path().join("out.jpg").exists());
         let stop = AtomicBool::new(true);
         let out = dir.path().join("cancelled.jpg");
         let e = export(&recipe, &out, Cancel::new(&stop)).unwrap_err();
@@ -945,4 +951,63 @@ fn a_recipe_with_a_selection_mask_is_refused_as_invalid() {
         .save_recipe(&recipe, dir.path().join("preset.json"))
         .unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Invalid, "{e:#}");
+}
+
+/// AI Denoise's service, made by a context and owned by the app.
+#[cfg(feature = "ai-denoise")]
+mod ai_denoise {
+    use super::*;
+    use std::time::Duration;
+
+    fn denoised(photo: &Photo) -> Recipe {
+        let mut recipe = photo.starting_recipe(&adobe()).unwrap();
+        photo
+            .set(&mut recipe, Parameter::AiDenoiseAmount, 1.)
+            .unwrap();
+        recipe.0.ai_denoise.enabled = true;
+        assert!(recipe.uses_ai_denoise());
+        recipe
+    }
+
+    /// Its model is looked for in the local data folder's `models`, where
+    /// the desktop installs it: without it, an export of an edit with AI
+    /// Denoise on says what is missing, and writes nothing.
+    #[test]
+    fn an_export_without_the_model_says_it_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Context::builder()
+            .local_data_dir(dir.path().join("local"))
+            .build()
+            .unwrap();
+        let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+        let ai = ctx.ai_denoise();
+        assert!(!ai.is_installed());
+        let out = dir.path().join("out.jpg");
+        let request = ExportRequest {
+            ai_denoise: Some(ai.clone()),
+            ..ExportRequest::new(&out)
+        };
+        let e = photo
+            .export(&denoised(&photo), &request, Cancel::NEVER, |_| {})
+            .unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Missing(Missing::Model), "{e:#}");
+        assert!(!out.exists());
+        // An edit with it off exports with the service given, which runs nothing.
+        let plain = photo.starting_recipe(&adobe()).unwrap();
+        photo
+            .export(&plain, &request, Cancel::NEVER, |_| {})
+            .unwrap();
+        assert!(out.exists());
+        // Stopping a worker that never started ends at once.
+        assert!(ai.stop(Duration::from_secs(1)));
+    }
+
+    /// Without a local data folder there is no model to find.
+    #[test]
+    fn a_context_without_a_local_data_folder_has_no_model() {
+        let ai = Context::builder().build().unwrap().ai_denoise();
+        assert!(!ai.is_installed());
+        assert_eq!(ai.clone(), ai, "clones share the service");
+        assert_ne!(ai, context().ai_denoise(), "each call makes its own");
+    }
 }

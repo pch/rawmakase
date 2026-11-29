@@ -102,9 +102,11 @@ jobs:
           # builds, and with each of them alone.
           cargo clippy --locked --all-targets -p rawmakase-core --no-default-features -- -D warnings
           cargo test --locked --lib --tests -p rawmakase-core --no-default-features
-          for part in edit export; do
+          for part in edit export ai-denoise; do
             cargo check --locked --all-targets -p rawmakase-core --no-default-features --features "$part"
           done
+          cargo clippy --locked --all-targets -p rawmakase-core --features ai-denoise -- -D warnings
+          cargo test --locked --lib --tests -p rawmakase-core --features ai-denoise
           # The library with each GPU backend alone and with all three. The
           # runner has no GPU: its renderers fall back to the CPU, and the GPU's
           # own tests are ignored.
