@@ -31,6 +31,10 @@ const FIXED: &[(&str, &str, usize)] = &[
     ("library/metadata_fields.rs", "key_pressed(", 1),
     ("library/keyword_sets.rs", "key_pressed(", 1),
     ("library/keyword_list.rs", "key_pressed(", 1),
+    // A name field's Enter and Escape once it lets go: naming a group, naming the
+    // groups chosen, renaming a person, and naming a face over the Loupe.
+    ("library/people/view.rs", "key_pressed(", 4),
+    ("library/people/boxes.rs", "key_pressed(", 1),
     ("extensions/page.rs", "key_pressed(", 1),
     // Preferences' Escape, which an extension's page takes to go back to the
     // list before the window's own Escape closes it.

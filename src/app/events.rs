@@ -199,6 +199,28 @@ impl Editor {
                         self.messages.say(level, said);
                     }
                 }
+                Event::FaceModelInstalled(result) => {
+                    self.faces_model.finished(&result);
+                    match result {
+                        Ok(()) => {
+                            // Turned off while they downloaded, nothing starts.
+                            let on = self.library.as_mut().is_some_and(|l| l.finds_people());
+                            if let Some(library) = self.library.as_mut().filter(|_| on) {
+                                library.resume_finding_people();
+                                self.messages
+                                    .done("Face models installed: finding people starts")
+                            } else {
+                                self.messages.done("Face models installed")
+                            }
+                        }
+                        Err(crate::model_install::InstallError::Cancelled) => {
+                            self.messages.note("Face model download cancelled")
+                        }
+                        Err(e) => self
+                            .messages
+                            .fail(format!("Face models not installed: {e}")),
+                    }
+                }
                 Event::ModelRemoved(result) => {
                     self.ai_denoise_model.removed();
                     match result {

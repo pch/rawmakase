@@ -20,6 +20,10 @@ impl Library {
             self.messages
                 .warn(format!("Checksums could not be saved: {e}"));
         }
+        if polled.saved > 0 {
+            // A file checksummed as changed is scanned for faces again.
+            self.people_todo_changed();
+        }
         if polled.start_again {
             self.start_checksums();
         }

@@ -80,6 +80,8 @@ pub(in crate::app) use descriptive::parse_keywords;
 pub(crate) use filmstrip::{DraggedPhoto, Module, Pick};
 pub(crate) use keyword_list::KeywordCommand;
 pub(crate) use metadata::{Metadata, MetadataCommand};
+pub(in crate::app) use people::FaceModels;
+pub(crate) use people::PeopleCommand;
 pub(in crate::app) use previews::{EditSource, Pace, PreviewAi, PreviewDefaults};
 pub(crate) use quick::CollectionCommand;
 pub(in crate::app) use stacks::StackAction;
@@ -291,6 +293,8 @@ pub(crate) struct Library {
     loupe: loupe::Loupe,
     compare: compare::Compare,
     survey: survey::Survey,
+    /// Finding people: the scan, grouping and the People view.
+    people: people::People,
     /// Photos rendered at the size Compare and Survey show them.
     screen: screen::ScreenPreviews,
     stamps: stage::Stamps,
@@ -449,6 +453,7 @@ impl Library {
             loupe,
             compare: Default::default(),
             survey: Default::default(),
+            people: Default::default(),
             screen,
             defaults: Default::default(),
             stamps: Default::default(),
@@ -1342,12 +1347,14 @@ impl Library {
     /// whose bursts are to be stacked: read again after.
     pub(in crate::app) fn stop_background_reads(&mut self) {
         self.import_bursts = None;
+        self.stop_people_scan();
         self.session.stop_background_reads();
     }
     /// Background reads go on after a file operation let the catalog go:
     /// capture times, photo info and checksums, for what is still missing.
     pub(in crate::app) fn resume_background_reads(&mut self) {
         self.reads_suspended = false;
+        self.people_todo_changed();
         self.start_capture_times();
         self.start_photo_info();
         self.start_import_stacks();
@@ -2081,6 +2088,7 @@ pub(in crate::app) mod smart_editor;
 #[cfg(test)]
 mod smart_tests;
 pub(crate) use sidebar::take_folder_filter_escape;
+pub(in crate::app) mod people;
 mod sort;
 mod stacks;
 mod stage;

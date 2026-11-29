@@ -194,7 +194,11 @@ impl Editor {
         match self.module {
             Module::Library => {
                 live.push(Context::Library);
-                if let Some(library) = &self.library {
+                if self.library.as_ref().is_some_and(|l| l.people_open()) {
+                    live.push(Context::People);
+                }
+                // The People view takes no photo keys: the grid behind it is hidden.
+                if let Some(library) = self.library.as_ref().filter(|l| !l.people_open()) {
                     live.push(if library.survey_open() {
                         Context::Survey
                     } else if library.compare_open() {
@@ -232,7 +236,17 @@ impl Editor {
 
     pub(in crate::app) fn metadata_shortcuts(&mut self, ctx: &egui::Context) {
         self.keys(ctx);
+        // The People view hides the photos a rating, flag or label would go to.
+        let people = self.module == Module::Library
+            && self.library.as_ref().is_some_and(|l| l.people_open());
         if self.activity.is_busy() {
+            return;
+        }
+        // Its own keys instead: choosing faces, confirming and taking them back.
+        if people {
+            if let Some(library) = &mut self.library {
+                library.selection_keys(ctx);
+            }
             return;
         }
         // With a brush tool open, [ and ] size the brush instead of rating the
@@ -372,6 +386,12 @@ impl Editor {
             library.set_map(self.map.source());
             library.publish_shown();
             library.poll_previews(&ctx);
+            let dir = self.faces_model.path();
+            let models = dir.as_deref().map(|dir| crate::app::library::FaceModels {
+                dir,
+                runtime: &self.onnx_runtime,
+            });
+            library.poll_people(models, busy);
             if stack_bursts {
                 library.make_import_stacks();
             }
@@ -729,13 +749,18 @@ impl Editor {
             if self.keys(ctx).take(&bindings::IMPORT_PHOTOS).is_some() && self.library.is_some() {
                 self.request_import();
             }
+            // The People view hides the photos the selection holds: what acts on
+            // them takes the key and does nothing there.
+            let hidden = self.module == Module::Library
+                && self.library.as_ref().is_some_and(|l| l.people_open());
             // Lightroom's Edit in Photoshop: the first external editor, in
             // Library and Develop.
-            if self.keys(ctx).take(&bindings::EDIT_IN).is_some() {
+            if self.keys(ctx).take(&bindings::EDIT_IN).is_some() && !hidden {
                 self.edit_in_chosen(0);
             }
             // Photo › Photo Merge › HDR…, in Library and Develop.
             if self.keys(ctx).take(&bindings::MERGE_HDR).is_some()
+                && !hidden
                 && let Some(ids) = self.library.as_ref().map(|l| l.selected_ids())
                 && ids.len() > 1
             {
@@ -750,7 +775,7 @@ impl Editor {
             }
             // Lightroom's Create Virtual Copy, in Library and Develop.
             // Only the first key-down: a held key must not make copy after copy.
-            if self.keys(ctx).take(&bindings::VIRTUAL_COPY).is_some() {
+            if self.keys(ctx).take(&bindings::VIRTUAL_COPY).is_some() && !hidden {
                 let id = if self.module == Module::Library {
                     self.library.as_ref().and_then(|l| l.selected())
                 } else {
@@ -1165,6 +1190,9 @@ impl Editor {
                     self.preview_build_progress(ui);
                     self.editable_build_progress(ui);
                     self.folder_sync_progress(ui);
+                    if let Some(library) = &mut self.library {
+                        library.people_progress_bar(ui);
+                    }
                     self.file_op_progress(ui);
                     self.merge_hdr_progress(ui);
                     self.merge_pano_progress(ui);
@@ -1274,9 +1302,26 @@ impl Editor {
                 self.viewport_ui(ui)
             })
             .inner;
+        // The faces found, placed through the edit as Develop places its tools'.
+        let shown = self.view.shown_rect.filter(|_| !self.view.zoom.on);
+        let image = self.document.full().cloned();
+        let recipe = self.effective_recipe();
         let Some(library) = &mut self.library else {
             return;
         };
+        if let (Some(rect), Some(image)) = (shown, &image) {
+            let map = crate::develop::ViewMapping::new(image, &recipe);
+            // Develop's image space is the camera's default crop, turned: the faces
+            // show only where the preview they were found in has its shape.
+            let aspect = map.frame().aspect();
+            library.face_boxes(ui, id, area, aspect, |p| {
+                let [u, v] = map.to_view(p);
+                egui::pos2(
+                    rect.left() + u * rect.width(),
+                    rect.top() + v * rect.height(),
+                )
+            });
+        }
         library.loupe_overlay(ui.painter(), area);
         if self.document.opened_from_copy() {
             crate::app::develop::viewport::editable_preview_badge(ui, area);
@@ -1298,7 +1343,10 @@ impl Editor {
         let ctx = ui.ctx().clone();
         // Export… and Export with Previous work in the Library too, on its selection.
         // Behind any dialog they don't; the chord is read from the key press itself.
-        if !self.command_modal() && !self.activity.is_busy() && !ctx.text_edit_focused() {
+        // Nor in the People view, which hides the photos they would act on.
+        let people = self.library.as_ref().is_some_and(|l| l.people_open());
+        if !self.command_modal() && !self.activity.is_busy() && !ctx.text_edit_focused() && !people
+        {
             let keys = self.keys(&ctx);
             let export = keys.take_first(&[
                 &bindings::LIBRARY_EXPORT,

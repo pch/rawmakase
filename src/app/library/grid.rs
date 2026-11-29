@@ -83,6 +83,9 @@ impl Library {
         self.auto_stack_window(ui.ctx());
         self.keyword_set_window(ui.ctx());
         self.keyword_list_window(ui.ctx());
+        if self.people.open {
+            return self.people_view(ui, chrome);
+        }
         if self.compare.open {
             return self.compare(ui, chrome);
         }

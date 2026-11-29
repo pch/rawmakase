@@ -249,7 +249,7 @@ pub(in crate::app) fn level(context: Context) -> u8 {
         Everywhere => 0,
         Library | Develop | LoupeZoom => 1,
         SliderKeys => 2,
-        Grid | Loupe | Compare | Survey | Tool(_) => 3,
+        Grid | Loupe | Compare | Survey | People | Tool(_) => 3,
         ShortcutSheet => 4,
     }
 }
@@ -258,7 +258,7 @@ impl Context {
     /// Whether bindings in `self` and `other` can both be eligible for one press.
     pub(in crate::app) fn overlaps(self, other: Self) -> bool {
         use Context::*;
-        let library_view = |c| matches!(c, Grid | Loupe | Compare | Survey);
+        let library_view = |c| matches!(c, Grid | Loupe | Compare | Survey | People);
         let develop = |c| matches!(c, Develop | SliderKeys | Tool(_));
         let (a, b) = (self, other);
         // The reference card is a modal window: nothing else takes keys then.
