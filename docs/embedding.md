@@ -498,4 +498,6 @@ change to the listing comes with a line here.
   measure (a preset's Upright or Straighten Auto) on its full decode,
   where it left it out. `EditSession::begin_save` is `#[must_use]`.
   `Recipe::save_to` and `Recipe::load_from` keep the whole edit in a file,
-  written whole or not at all.
+  written whole or not at all. `apply_preset` and `apply_settings` measure
+  a preset's Upright on a full decode they are given, and
+  `Preset::measures_photo` says so for one that names an Upright mode.

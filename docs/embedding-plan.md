@@ -1862,6 +1862,16 @@ to be worth it.
   The crates are explicit already, so each is a layer, not a refactor.
 - **The selection crate's documented surface and the library taking
   coverage** (step 21): no app on the library makes a selection.
+- **Presets finished, and measuring after the fact.** A RAWmakase preset
+  is read back only as a recipe to render as it stands
+  (`recipe_from_preset`), not applied over a photo's own edit as Develop
+  applies one, and a recipe that holds an Upright mode without this photo's
+  corrections (one read back that way, or a preset applied with only a
+  draft) has no public call to measure it: its frames leave Upright out
+  until the export measures it. The edit file and the preset file share one
+  envelope, so each reader takes the other's file. Both wait for an app
+  that applies saved presets, with crop, rotate and Upright in the
+  library's own vocabulary.
 - **Tool and panel math** (step 23): it waits for a second front end to need
   a tool, since it is the part most likely to be shaped by one toolkit.
 - **wgpu optional in the engine** (step 24): measured at 3 s of a clean

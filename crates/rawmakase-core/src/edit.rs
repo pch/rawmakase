@@ -86,10 +86,13 @@ impl Preset {
         self.0.builtin
     }
 
-    /// Whether applying it measures the photo (Auto Settings, Auto white
-    /// balance, an automatic B&W mix), so it needs the photo's decode.
+    /// Whether applying it measures the photo, so it needs the photo's full
+    /// decode: Auto Settings, Auto white balance, an automatic B&W mix, or an
+    /// Upright mode it names without this photo's corrections, which
+    /// [`Photo::apply_preset`] measures on a full decode so that a render shows
+    /// it as an export does.
     pub fn measures_photo(&self) -> bool {
-        self.0.measures_photo()
+        self.0.measures_photo() || self.0.names_upright_to_measure()
     }
 }
 
@@ -359,10 +362,16 @@ pub(crate) fn measure(
 }
 
 /// [`measure`] on `image` when it is a full decode; a half-size draft gives
-/// other corrections than the full image, so it measures nothing.
+/// other corrections than the full image, so it measures nothing. A Guided
+/// Upright whose guides can't be solved as drawn is left unmeasured, for the
+/// export to measure and say why ([`Notice::GuidedUpright`](crate::Notice)).
 fn measured_on(recipe: &mut rawmakase_model::model::recipe::Recipe, image: Option<&Image>) {
-    if let Some(image) = image.filter(|i| i.camera().photo_scale() >= 1.) {
-        measure(recipe, image.camera());
+    let Some(image) = image.filter(|i| i.camera().photo_scale() >= 1.) else {
+        return;
+    };
+    let mut measured = recipe.clone();
+    if measure(&mut measured, image.camera()).is_none() {
+        *recipe = measured;
     }
 }
 
@@ -391,7 +400,9 @@ impl crate::Context {
 
     /// The recipe a RAWmakase preset holds, as [`Photo::save_as_preset`]
     /// writes one and `rawmakase render --recipe` takes, to render as it
-    /// stands; [`Context::load_preset`](crate::Context::load_preset) reads one to apply to a photo.
+    /// stands, without the Upright corrections of the photo it was saved
+    /// from. [`Context::load_preset`](crate::Context::load_preset) reads XMP
+    /// presets, not this file.
     ///
     /// [`ErrorKind::Missing`](crate::ErrorKind::Missing) when there is no
     /// file.
@@ -401,8 +412,10 @@ impl crate::Context {
             .map_err(Error::of)
     }
 
-    /// Reads the preset at `path`: an XMP preset, Lightroom's or Camera
-    /// Raw's, or RAWmakase's own.
+    /// Reads the XMP preset at `path`, Lightroom's or Camera Raw's, to apply
+    /// to a photo with [`Photo::apply_preset`]. A preset
+    /// [`Photo::save_as_preset`] wrote is read by
+    /// [`Context::recipe_from_preset`] instead.
     ///
     /// [`ErrorKind::Missing`](crate::ErrorKind::Missing) when there is no
     /// file.

@@ -637,6 +637,16 @@ fn developer_output(
         Some(im) => im,
         None => raw.develop(decode, cancel)?,
     };
+    // What the edit has yet to measure is measured on the full decode, as the
+    // library's export measures it; `--fast`'s half-size image would give
+    // other corrections, so it renders without them.
+    let mut edit = edit;
+    if !o.fast
+        && let Some(issue) = develop::upright::complete(&mut edit, &im)
+        && edit.upright.mode == crate::model::transform::UprightMode::Guided
+    {
+        writeln!(console.err, "{}: {}", output.display(), issue.message())?;
+    }
     if let Some(tap) = o.tap {
         // A stage tap renders without AI Denoise: refused rather than written as if
         // the recipe had none.

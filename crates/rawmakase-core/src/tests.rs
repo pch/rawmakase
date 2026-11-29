@@ -270,9 +270,21 @@ fn a_recipe_reads_back_from_its_saved_form() {
         Recipe::load_from(&file).unwrap_err().kind(),
         ErrorKind::Invalid
     );
-    // A save that can't be put in place leaves nothing beside it.
-    assert!(recipe.save_to(dir.path()).is_err());
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    std::fs::write(&file, [0xff, 0xfe, 0xfd]).unwrap();
+    assert_eq!(
+        Recipe::load_from(&file).unwrap_err().kind(),
+        ErrorKind::Invalid
+    );
+    // A save that can't be put in place (over a folder) leaves nothing
+    // beside it, and says where it was to go.
+    let folder = dir.path().join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    let e = recipe.save_to(&folder).unwrap_err();
+    assert!(
+        format!("{e:#}").contains(&folder.display().to_string()),
+        "{e:#}"
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
 }
 
 /// A preset's Upright mode is measured for the photo when it is applied with
@@ -281,6 +293,7 @@ fn a_recipe_reads_back_from_its_saved_form() {
 /// for the export.
 #[test]
 fn a_presets_upright_is_measured_on_a_full_decode() {
+    use rawmakase_model::model::transform::UprightMode;
     let dir = tempfile::tempdir().unwrap();
     let ctx = context();
     let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
@@ -306,13 +319,41 @@ fn a_presets_upright_is_measured_on_a_full_decode() {
     assert!(applied(Some(&half)).needs_analysis());
     let full = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
     let measured = applied(Some(&full));
-    assert_ne!(
-        measured.mode,
-        rawmakase_model::model::transform::UprightMode::Off
-    );
+    assert_ne!(measured.mode, UprightMode::Off);
     assert!(!measured.needs_analysis());
     let settings = photo.apply_settings(&recipe, &preset, Some(&full)).unwrap();
     assert!(!settings.0.upright.needs_analysis());
+    // A Guided Upright whose guides can't be solved is left for the export,
+    // which says why.
+    let mut guided = recipe.clone();
+    guided.0.upright.mode = UprightMode::Guided;
+    guided.0.upright.guides = vec![rawmakase_model::model::transform::UprightGuide {
+        a: [0.2, 0.1],
+        b: [0.2, 0.9],
+    }];
+    let exposure = dir.path().join("exposure.xmp");
+    std::fs::write(
+        &exposure,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:PresetType="Normal" crs:Version="15.0" crs:Exposure2012="+0.50"><crs:Name><rdf:Alt><rdf:li xml:lang="x-default">Brighter</rdf:li></rdf:Alt></crs:Name></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+    )
+    .unwrap();
+    let brighter = ctx.load_preset(&exposure).unwrap();
+    // Whether to decode before applying says so for an Upright mode too.
+    assert!(preset.measures_photo());
+    assert!(!brighter.measures_photo());
+    let applied = photo
+        .apply_preset(&guided, &brighter, Some(&full))
+        .unwrap()
+        .recipe;
+    assert!(applied.0.upright.needs_analysis());
+    #[cfg(feature = "export")]
+    {
+        let out = dir.path().join("guided.tif");
+        let exported = photo
+            .export(&applied, &ExportRequest::new(&out), Cancel::NEVER, |_| {})
+            .unwrap();
+        assert_eq!(exported.notices.len(), 1);
+    }
 }
 
 /// A profile is chosen from the photo's own, as the Profile menu chooses it:

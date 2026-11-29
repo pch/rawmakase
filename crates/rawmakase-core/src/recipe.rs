@@ -102,7 +102,12 @@ impl Recipe {
             rawmakase_model::storage::Replace::Overwrite,
             |file| Ok(file.write_all(self.to_json().as_bytes())?),
         )
-        .map_err(crate::Error::of)
+        .map_err(|e| {
+            crate::Error::of(e.context(format!(
+                "The edit could not be saved at {}",
+                path.as_ref().display()
+            )))
+        })
     }
 
     /// The recipe [`Recipe::save_to`] saved at `path`, by this release or an
@@ -112,8 +117,16 @@ impl Recipe {
     /// file; [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for one that
     /// isn't a saved recipe.
     pub fn load_from(path: impl AsRef<std::path::Path>) -> Result<Recipe> {
-        let text = std::fs::read_to_string(path.as_ref())
-            .map_err(|e| crate::Error::of(anyhow::Error::from(e)))?;
+        let path = path.as_ref();
+        let read = |e: std::io::Error| {
+            anyhow::Error::from(e).context(format!("The edit at {} can't be read", path.display()))
+        };
+        let bytes = std::fs::read(path).map_err(|e| crate::Error::of(read(e)))?;
+        let text = String::from_utf8(bytes).map_err(|e| {
+            invalid(
+                anyhow::Error::from(e).context(format!("{} is not a saved recipe", path.display())),
+            )
+        })?;
         Self::from_json(&text)
     }
 
