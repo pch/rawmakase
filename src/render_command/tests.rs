@@ -778,3 +778,44 @@ fn the_context_is_made_as_gpu_asks() {
     }
     assert_eq!(*asked.borrow(), [false, true]);
 }
+
+/// The command line reads the desktop's decode cache and adds no decode to
+/// it: a render keeps nothing of the photo there.
+#[test]
+fn a_render_adds_no_decode_to_the_desktops_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "chart.dng");
+    let cache = dir.path().join("cache");
+    let context = |gpu: bool| -> Result<Context> {
+        assert!(!gpu);
+        Ok(with_desktops_cache(
+            Context::builder(),
+            cache.clone(),
+            "test",
+            None,
+            Default::default(),
+        )
+        .build()?)
+    };
+    let options = Render {
+        input: photo,
+        output: dir.path().join("out.tif"),
+        auto: true,
+        ..Default::default()
+    };
+    let run = run(|console| {
+        render(
+            &options,
+            &Desktop {
+                context: &context,
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(run.result.is_ok(), "{:?}: {}", run.result, run.err);
+    let decoded = std::fs::read_dir(cache.join("decoded")).map_or(0, |d| d.count());
+    assert_eq!(decoded, 0, "no decode kept");
+}

@@ -169,7 +169,8 @@ impl Photo {
     /// Decodes the photo's pixels. A long operation: seconds for a large RAW
     /// that is not in the cache.
     ///
-    /// A full decode is kept in the context's cache, when it has one, and comes
+    /// A full decode is kept in the context's cache, when it has one and
+    /// keeps decodes ([`ContextBuilder::keep_decodes`](crate::ContextBuilder::keep_decodes)), and comes
     /// from there next time. While an [`Image`] of the last full decode is
     /// held, a full decode, and an export, use it
     /// and read nothing; otherwise each decode reads the file again. Each

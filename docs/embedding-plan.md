@@ -1727,8 +1727,9 @@ follows each item.
       from the library's edit. They read the desktop's full decode from the
       cache when it has one, else decode the photo again: with Auto or an
       XMP that measures the photo, which the library decodes for, that is
-      a second decode (measured at 3 to 6% of a `--fast` run on a 61 MP
-      ARW), since the library keeps its decode's pixels and the command adds
+      a second decode (measured at about 4% of a `--fast` run's CPU time on
+      a 61 MP ARW, and a full decode's worth for a full-size `--tap` or
+      `--hdr`), since the library keeps its decode's pixels and the command adds
       no decode to the cache.
     - *Option checks* stay the command's, in its words, before anything
       renders: the library refuses the same things in its own.
@@ -1746,8 +1747,8 @@ follows each item.
       photo (Auto), so a `--tap` or `--hdr` run with an XMP that doesn't
       decodes once.
     - `render-batch` writes JPEG XL losslessly, as its help says, and the
-      command line stores decodes in the desktop's cache with the limit
-      Preferences chose, so it never trims that cache below it.
+      command line's context has the desktop's cache with the limits
+      Preferences chose, which its AI Denoise results are kept to.
     - Kept, as the desktop does it, and the only changes left: `--profile`
       follows the Profile menu (a monochrome profile turns Black & White on,
       and the profile the edit already has stays at its amount); Auto and a
@@ -1755,9 +1756,9 @@ follows each item.
       starts a photo without color data from its fitted Camera Look, as
       `render` always did; the command line's decodes read the desktop's
       decode cache, where they decoded afresh, and add nothing to it
-      (`ContextBuilder::keep_decodes`: keeping each full decode cost a 61 MP
-      ARW's render about a quarter of its time and 297 MB of the user's
-      cache); rendered files
+      (`ContextBuilder::keep_decodes`: keeping each full decode added 297
+      MB to the user's cache for each render of a 61 MP ARW, and about
+      0.8 s to its median time on a loaded machine); rendered files
       (JPEG, TIFF…) are developed where the command refused them, except by
       the developer's outputs; an `--exposure` out of range says its range;
       and a render's AI Denoise worker lives until its export is written,

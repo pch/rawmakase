@@ -871,6 +871,22 @@ mod export {
             Arc::ptr_eq(held.camera(), again.camera()),
             "the held decode"
         );
+        let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
+        let out = dir.path().join("out.jpg");
+        let settings = ExportSettings::default();
+        photo
+            .export(
+                &recipe,
+                &request(&out, &settings, false),
+                Cancel::NEVER,
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(
+            kept(&dir.path().join("cache/decoded")),
+            0,
+            "nor by the export"
+        );
     }
 
     /// An HDR export needs the edit in HDR, which the recipe turns on.

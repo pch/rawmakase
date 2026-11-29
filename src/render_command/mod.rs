@@ -230,9 +230,7 @@ pub struct Desktop<'a> {
 
 /// The library's context for the command line's `render` and `render-batch`:
 /// the folders and caches [`environment::libraries`](crate::environment::libraries)
-/// has, the caches' entries in `folder` when Preferences chose one, kept to
-/// `limits`, the desktop's, so storing a decode never trims the cache below
-/// what the user chose; AI Denoise's model in this computer's own data
+/// has, read with no decode added ([`with_desktops_cache`]); AI Denoise's model in this computer's own data
 /// folder and the runtime the environment finds, and, with `gpu`, the GPU the
 /// desktop opens unless `RAWMAKASE_EXPORT_GPU=0` turns it off.
 pub fn context(
@@ -242,17 +240,14 @@ pub fn context(
 ) -> anyhow::Result<crate::library::Context> {
     use crate::library::{Context, Gpu};
     let off = crate::environment::export_gpu_off();
-    let mut builder = Context::builder()
-        .data_dirs(crate::storage::asset_dirs())
-        .cache(
-            crate::environment::cache_dir(),
-            limits,
-            crate::environment::build_id(),
-        )
-        // It reads the desktop's decodes, but adds none: a command renders a
-        // photo once, and a full decode is hundreds of megabytes the desktop's
-        // own entries would be evicted for.
-        .keep_decodes(false)
+    let builder = with_desktops_cache(
+        Context::builder().data_dirs(crate::storage::asset_dirs()),
+        crate::environment::cache_dir(),
+        &crate::environment::build_id(),
+        folder,
+        limits,
+    );
+    let mut builder = builder
         .local_data_dir(crate::storage::local_data_dir())
         .gpu(if gpu && !off {
             Gpu::Open(library_gpu())
@@ -260,13 +255,29 @@ pub fn context(
             Gpu::Off
         })
         .gpu_exports(gpu && !off);
-    if let Some(folder) = folder {
-        builder = builder.cache_folder(folder);
-    }
     if let Some(runtime) = crate::environment::onnx_runtime() {
         builder = builder.onnx_runtime(runtime);
     }
     Ok(builder.build()?)
+}
+
+/// `builder` with the desktop's cache at `cache`, keyed by `build`, its
+/// entries in `folder` when Preferences chose one, and its `limits` (which
+/// AI Denoise's results and Camera Look's fits are kept to): read, with no
+/// decode added. A command renders a photo once, and a full decode is
+/// hundreds of megabytes the desktop's own entries would be evicted for.
+fn with_desktops_cache(
+    builder: crate::library::ContextBuilder,
+    cache: std::path::PathBuf,
+    build: &str,
+    folder: Option<&std::path::Path>,
+    limits: crate::library::CacheLimits,
+) -> crate::library::ContextBuilder {
+    let builder = builder.cache(cache, limits, build).keep_decodes(false);
+    match folder {
+        Some(folder) => builder.cache_folder(folder),
+        None => builder,
+    }
 }
 
 /// The desktop's GPU options as the library takes them: the backends the desktop
@@ -459,8 +470,8 @@ pub fn render(
         photo.save_recipe(&edit, path)?;
     }
     if o.tap.is_some() || o.hdr || o.fast {
-        // Let go of the library's decode first: the engine reads its copy
-        // from the cache they share, or decodes its own.
+        // Let go of the library's decode first, to hold one image at a time:
+        // the engine decodes its own, unless the desktop's cache has it.
         drop(decoded);
         return developer_output(o, desktop, &edit, t, cancel, console);
     }
