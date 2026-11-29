@@ -43,13 +43,13 @@ impl Context {
     /// the context's cache, its model is looked for in the local data
     /// folder's `models` (`ContextBuilder::local_data_dir`), and it runs on
     /// the first of the ONNX Runtime libraries the context was given that
-    /// loads (`ContextBuilder::onnx_runtime`). Each is a worker of its own, so an
+    /// loads (`ContextBuilder::onnx_runtimes`). Each is a worker of its own, so an
     /// app makes one and keeps it; making it starts nothing.
     pub fn ai_denoise(&self) -> AiDenoise {
         let model = self.local_data_dir().map(pack::dir);
         let service = Service::new(
             self.libraries().ai_denoise.clone(),
-            self.onnx_runtime().to_vec(),
+            self.onnx_runtimes().to_vec(),
         );
         AiDenoise {
             owner: Arc::new(Owner {
@@ -104,14 +104,14 @@ impl AiDenoise {
             );
         }
         // The context's to give: `ContextBuilder::local_data_dir` and
-        // `onnx_runtime`.
+        // `onnx_runtimes`.
         if owner.model.is_none() {
             return refused(
                 ErrorKind::Invalid,
                 "AI Denoise needs a local data folder to find its model in, and none was given",
             );
         }
-        if ctx.onnx_runtime().is_empty() {
+        if ctx.onnx_runtimes().is_empty() {
             return refused(
                 ErrorKind::Invalid,
                 "AI Denoise needs an ONNX Runtime library, and none was given",

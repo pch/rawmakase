@@ -1113,7 +1113,7 @@ mod ai_denoise {
         let dir = tempfile::tempdir().unwrap();
         let ctx = Context::builder()
             .local_data_dir(dir.path().join("local"))
-            .onnx_runtime(dir.path().join("libonnxruntime.so"))
+            .onnx_runtimes([dir.path().join("libonnxruntime.so")])
             .build()
             .unwrap();
         let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
@@ -1228,8 +1228,7 @@ fn an_export_refuses_a_service_it_cannot_run() {
     let not_there = dir.path().join("gone").join("libonnxruntime.so");
     let given = Context::builder()
         .local_data_dir(&local)
-        .onnx_runtime(&not_a_library)
-        .onnx_runtime(&not_there)
+        .onnx_runtimes([&not_a_library, &not_there])
         .build()
         .unwrap();
     let given_photo = given.open(chart(), Cancel::NEVER).unwrap();

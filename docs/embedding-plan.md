@@ -1676,8 +1676,8 @@ follows each item.
       won't load, stopped AI Denoise where main went on to the bundled one;
       each program now tries them all again. When none loads, the error
       names each one tried and why it didn't load. The library's context
-      takes them as values too (`ContextBuilder::onnx_runtime`, once for
-      each, tried in order), so the command line gives it all of its own
+      takes them as values too (`ContextBuilder::onnx_runtimes`, tried in
+      order), so the command line gives it all of its own
       and loads none itself.
       Runtimes given none of which loads are `Invalid`, as giving none is:
       they are the app's values, like the local data folder, and not something
@@ -1702,7 +1702,7 @@ follows each item.
       `Unsupported`, `Cancelled`), and `ai::failed`'s one message keeps the
       run's error inside it for the library to read.
     - The library's `ai-denoise` feature: `ContextBuilder::local_data_dir`
-      and `onnx_runtime`, `Context::ai_denoise`, `AiDenoise` (owned by the
+      and `onnx_runtimes`, `Context::ai_denoise`, `AiDenoise` (owned by the
       app, `stop(deadline)`, the last handle dropped asks the worker to end
       and waits for nothing) and `ExportRequest::ai_denoise`.
       *Corrected:* only exports run it. A renderer would need the service's

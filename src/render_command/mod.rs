@@ -247,7 +247,7 @@ pub fn context(
         folder,
         limits,
     );
-    let mut builder = builder
+    let builder = builder
         .local_data_dir(crate::storage::local_data_dir())
         .gpu(if gpu && !off {
             Gpu::Open(library_gpu())
@@ -256,10 +256,9 @@ pub fn context(
         })
         .gpu_exports(gpu && !off);
     // Every runtime the desktop finds, tried in order until one loads.
-    for runtime in crate::environment::onnx_runtime() {
-        builder = builder.onnx_runtime(runtime);
-    }
-    Ok(builder.build()?)
+    Ok(builder
+        .onnx_runtimes(crate::environment::onnx_runtime())
+        .build()?)
 }
 
 /// `builder` with the desktop's cache at `cache`, keyed by `build`, its

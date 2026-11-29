@@ -57,7 +57,7 @@ What the context takes today:
 | A folder chosen for the cache's entries (`ContextBuilder::cache_folder`) | Decoded photos and AI Denoise's results are kept in it instead, as the desktop's Preferences choose one | The cache folder's own |
 | The GPU, with a `gpu-*` feature (`ContextBuilder::gpu`) | What renderers render on: a device of the context's own, opened with the backends, flags, power preference and DirectX compiler's folder an app gives (`Gpu::Open`), or none (`Gpu::Off`) | A device of its own, with every backend compiled in |
 | This computer's own data folder, with `ai-denoise` (`ContextBuilder::local_data_dir`) | AI Denoise's model pack is looked for in its `models`, where the desktop installs it | None: no model |
-| The ONNX Runtime library, with `ai-denoise` (`ContextBuilder::onnx_runtime`, once for each) | The library files AI Denoise may run on, by their absolute paths, tried in order until one loads; never looked for | None: AI Denoise fails saying so |
+| The ONNX Runtime library, with `ai-denoise` (`ContextBuilder::onnx_runtimes`) | The library files AI Denoise may run on, by their absolute paths, tried in order until one loads; never looked for | None: AI Denoise fails saying so |
 
 The build id names the build that made a cache's entries; entries of another
 id are not read. There is no default, since a default would let a newer
@@ -155,7 +155,7 @@ same file again, with any setting changed, reuses the result.
 ```rust
 let ctx = Context::builder()
     .local_data_dir(&app.local_data)       // models/ holds the model pack
-    .onnx_runtime(&app.onnx_runtime_library) // the library file itself
+    .onnx_runtimes([&app.onnx_runtime_library]) // the library files themselves
     .cache(&app.cache_dir, CacheLimits::default(), app.build_id())
     .build()?;
 let ai = ctx.ai_denoise();
@@ -177,13 +177,13 @@ as giving none is: they are the app's values, and the message names each
 with why. That is found out when the model first loads, after the photo has
 decoded. The library looks for none: an app that found several, such as its
 own download and the one it was installed with, gives each
-(`ContextBuilder::onnx_runtime` again), and they are tried in that order
+(`ContextBuilder::onnx_runtimes`), and they are tried in that order
 until one loads. A renderer does not
 run AI Denoise: a frame of an edit with it on renders as if it were off.
 
 A process runs one ONNX Runtime, loaded the first time a model runs: a
-second context that names none of the one loaded is refused, with both
-paths, when it first runs one.
+second context none of whose libraries is the one loaded is refused, naming
+them and the one loaded, when it first runs one.
 
 ## The GPU
 
@@ -405,7 +405,7 @@ the surface is promised (the plan's stage 6).
   refused, keeping the Upright corrections they record, where
   `apply_preset` applies what fits the photo, as Develop does.
 - **AI Denoise**: the `ai-denoise` feature, with `ContextBuilder::local_data_dir`
-  and `onnx_runtime`, `Context::ai_denoise`, `AiDenoise` (`is_installed`,
+  and `onnx_runtimes`, `Context::ai_denoise`, `AiDenoise` (`is_installed`,
   `stop`) and `ExportRequest::ai_denoise`; `Missing::Model`. An export of an
   edit with AI Denoise on runs it with the request's service, where it was
   refused as `Unsupported`; without the feature it still is. AI Denoise is

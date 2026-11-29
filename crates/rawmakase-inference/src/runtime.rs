@@ -633,8 +633,8 @@ mod tests {
         assert!(why.contains(&*loaded.to_string_lossy()), "{why}");
     }
 
-    /// The program's own library, then the variable's, then the files in its
-    /// folders, in order: the order a bundled extension's program relies on to
+    /// The variable's library, then the files in the program's folders, in
+    /// order: the order a bundled extension's program relies on to
     /// find the app's runtime before its own, every one tried.
     #[test]
     fn the_candidates_keep_their_order() {
