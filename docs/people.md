@@ -2,7 +2,9 @@
 
 Status: in progress (issue #1358). Finding people in photos, as Lightroom Classic's
 People view does: faces are found in the background, grouped by person, and named
-once; names are keywords. Opt-in per catalog and off by default.
+once; names are keywords. Opt-in per catalog and off by default. Faces other
+applications named come in through MWG face regions in files, and named faces go out
+as regions of exports.
 
 ## Turning it on
 
@@ -77,12 +79,12 @@ were. A batch that can't be saved is said once, and its photos wait for the next
 of which photos are online rather than be scanned again at once. A photo whose preview
 can't be decoded, or that the models fail on (a runtime error, a panic), is skipped
 until the next check of which photos are online or a later session, never recorded;
-models failing on three photos in a row, or breaking their contract, stop the scan, and
-Preferences says why with **Try Again**. The top bar shows **Finding people · 120 of
-4,800** with Stop, which stops scanning until the catalog opens again or finding people
-is turned on again; a scan waits to start while heavier work reads files. The scan,
-grouping and the People view's face cut-outs are one row of the app's work table
-(`work::Kind::FindPeople`): closing doesn't wait for them, and they stop at exit
+models failing on three photos in a row, or breaking their contract,
+stop the scan, and Preferences says why with **Try Again**. The top bar shows **Finding
+people · 120 of 4,800** with Stop, which stops scanning until the catalog opens again or
+finding people is turned on again; a scan waits to start while heavier work reads files.
+The scan, grouping and the People view's face cut-outs are one row of the app's work
+table (`work::Kind::FindPeople`): closing doesn't wait for them, and they stop at exit
 ([Shutdown](shutdown.md)).
 
 The previews are read and decoded on a background thread of their own, at most three
@@ -212,16 +214,66 @@ edited one is shown as its crop left it.
 
 Export's metadata has **Remove Person Info** (Lightroom's name for the option; on by
 default, and in settings saved before there was a choice, as RAWmakase's choice for
-privacy), which leaves out the keywords people are named by, and those of people
-removed, merged into another or deleted with all face data, as their keywords stay on
-the photos; file names made with the Keywords token leave them out too. Faces, their
-landmarks and vectors never go into a file.
+privacy). With it off, and descriptive metadata included, each face a person was named
+by goes into the file's XMP as an MWG face region of the exported image (see below),
+with its person's name, while the photo has the person's keyword and the keyword is
+included on export (a region never names someone the keywords leave out); the regions
+are moved by the photo's crop and cut to it, and a face the crop cuts off is left out.
+A photo whose Develop frame isn't the shape of the preview its faces were found in
+(see Over the Loupe) exports no regions rather than misplaced ones. With it on, the
+person keywords (those of people removed, merged into another or deleted with all face
+data too, as their keywords stay on the photos) and the regions are both left out, and
+file names made with the Keywords token leave those keywords out too.
+Suggested and unnamed faces, and the faces' landmarks and vectors, never go into a
+file.
+
+## Face regions from other applications
+
+Faces named elsewhere suggest names; they never name anyone by themselves. Each region
+is kept in `faces` with its name alone (`name`, no person), under a model of its own
+(`mwg-rs`): never grouped, shown or counted, and nothing anyone sees, no person and no
+keyword, is made from it, so reading regions while finding people is off leaves no
+trace but those rows. When a scan finds a face where a region is, it suggests the
+region's name for it (the Loupe says "Ann?"); naming the face confirms it, as one step
+for Undo, and only then is the person made with their keyword. Someone who has that
+name already is that person; else the photo's own keyword of that name is theirs where
+it may be a person's (under *People*, or at the top of the list, as Lightroom names
+people), never one elsewhere ("Places › Jordan"). Naming, unnaming or rejecting a face
+settles the suggestion: a rescan keeps the decision rather than suggest the name again,
+and a face rejected for someone is never suggested their name (names compare as
+keywords do, whatever their case). A suggestion shows only while a region of that name
+is on the photo, and a rescan works suggestions out again from the regions there.
+
+A face takes a region's name when their boxes overlap by at least 0.3 (intersection
+over union), as other applications draw regions less tightly than the detector does;
+regions go to faces by overlap over all pairs of a photo, a name to one face only
+(regions of one name, written twice or by a master and its virtual copy, are used up
+together), and a region whose name a face found again is confirmed as goes to no
+other. Regions are kept in the frame of the image as stored and turned upright by the
+orientation the photo's preview was turned upright by when it was decoded (a RAW
+preview's own, else the RAW's; another file's EXIF orientation, an orientation only in
+XMP, `tiff:Orientation`, not read). A photo turned a quarter (orientations 5 to 8), or
+one whose orientation the decoding couldn't say, gets no suggestions until that frame
+is measured on real files, as a region read in the wrong frame could suggest a
+stranger.
+
+Regions are MWG's (`mwg-rs:Regions`, the Metadata Working Group's guidelines 2.0,
+section 5.9, as Lightroom Classic, digiKam, Picasa and phones write them): read with the
+rest of a file's XMP, from its sidecar or its own XMP, on Add Photo Folder and Read
+Metadata from Files; only named regions of type Face. Read Metadata from Files takes the
+file's regions as they are now, none when it has none; Add Photo Folder reads them only
+for a photo with none. Regions read for a photo scanned already suggest names once its
+file is scanned again. Undo of Read Metadata from Files puts back what it changed but
+not the regions it replaced; reading the files again reads them again. An export writes
+regions as MWG has them, in the exported image, which is upright.
 
 ## In the catalog
 
 The tables and what Export as Catalog and Import from Another Catalog do with them
 are in [catalogs](catalogs.md#people). A name binds only to a person's keyword or a
-keyword under *People*; unnaming takes a keyword back only from photos naming gave
+keyword under *People*, except that a name a face region suggested, confirmed while no
+one has it, may take the photo's own top-level keyword of that name (see Face regions
+from other applications); unnaming takes a keyword back only from photos naming gave
 it to (`face_keywords`, which a trigger forgets as soon as anything else takes the
 keyword off). An Undo after a photo was scanned again leaves that photo's keywords to
 the faces found again.
@@ -234,5 +286,5 @@ the faces found again.
   libraries in less than linear-in-pairs time.
 - A photo rotated in RAWmakase after it was scanned shows its boxes in the file's
   orientation.
-- Reading the face regions other applications write into files (MWG), and writing
-  named faces into exports as regions.
+- Writing regions into sidecars or the photos' own XMP (sidecars are never written),
+  and pets' or other regions than faces.
