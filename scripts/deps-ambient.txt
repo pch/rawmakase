@@ -3,14 +3,6 @@
 # Checked by scripts/ambient.py (and scripts/deps.py check). It only shrinks:
 # docs/embedding-plan.md empties it. Never raise a count to make a change pass.
 crates/rawmakase-catalog/src/catalog/defaults.rs folder 2
-crates/rawmakase-catalog/src/catalog/file_ops/plan.rs env 2
-crates/rawmakase-catalog/src/catalog/file_ops/plan.rs folder 2
-crates/rawmakase-catalog/src/catalog/file_ops/tree.rs folder 2
-crates/rawmakase-catalog/src/catalog/legacy_sidecar.rs folder 3
-crates/rawmakase-catalog/src/catalog/lightroom/mod.rs temp 1
-crates/rawmakase-catalog/src/catalog/locations.rs command 1
-crates/rawmakase-catalog/src/catalog/locations.rs env 1
-crates/rawmakase-catalog/src/catalog/locations.rs folder 1
 crates/rawmakase-catalog/src/catalog/preview_cache.rs folder 1
 crates/rawmakase-engine/src/develop/local_tone_rule.rs env 2
 crates/rawmakase-engine/src/develop/pipeline/tone.rs env 1

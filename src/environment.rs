@@ -3,8 +3,9 @@
 //! the older Linux data folder searched too), `RAWMAKASE_CACHE_DIR` and the
 //! build the caches are keyed by, read here and made into the handles the
 //! app's jobs pass down ([`libraries`]); and the desktop's other policies:
-//! keyword sets, watermarks and their fonts, the user's folders and the
-//! GPU's options. The crates under the app read none of it themselves
+//! keyword sets, watermarks and their fonts, the user's folders, what
+//! catalogs are opened with on this computer ([`catalogs`]) and the GPU's
+//! options. The crates under the app read none of it themselves
 //! (`docs/embedding-plan.md`).
 //!
 //! It has no window in it, so the command line reads its libraries here too.
@@ -222,6 +223,84 @@ pub fn user_folders() -> crate::export_settings::UserFolders {
         desktop: folder(directories::UserDirs::desktop_dir, "Desktop"),
         pictures: folder(directories::UserDirs::picture_dir, "Pictures"),
     }
+}
+
+/// What the app and the command line open catalogs with, made once: this
+/// computer, by the id kept in its own data folder and the name its system
+/// shows; the folders file operations never touch (the data folders and the
+/// freedesktop Trash); the data folder, where older releases kept the edits
+/// they couldn't save beside a photo; and the RAW decoders' readers of a
+/// photo's camera EXIF and a RAW's own XMP, which photos an interrupted
+/// Import Photos run adds when recovery finishes it get, as every photo
+/// added does. A test build opens every catalog as the catalog's tests do,
+/// on a computer named for tests.
+pub fn catalogs() -> &'static crate::catalog::Opener {
+    static OPENER: std::sync::OnceLock<crate::catalog::Opener> = std::sync::OnceLock::new();
+    OPENER.get_or_init(opener)
+}
+
+#[cfg(test)]
+fn opener() -> crate::catalog::Opener {
+    crate::catalog::Opener::for_tests()
+}
+
+#[cfg(not(test))]
+fn opener() -> crate::catalog::Opener {
+    use crate::catalog::locations::Computer;
+    use crate::catalog::{FileReaders, Opener};
+    use std::path::PathBuf;
+    let name = computer_name();
+    let local = crate::storage::local_data_dir();
+    let computer = Computer::load_from(&local, name.clone()).unwrap_or_else(|_| {
+        // Without a writable data folder, the name is the most stable id left.
+        Computer {
+            id: format!("host:{name}"),
+            name,
+        }
+    });
+    let data = crate::storage::data_dir();
+    let trash = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .map(|d| d.join("Trash"));
+    Opener {
+        computer,
+        own: vec![data.clone(), local],
+        trash: trash.into_iter().collect(),
+        legacy_edits: Some(data),
+        readers: Some(FileReaders {
+            camera_exif: crate::photo::camera_exif,
+            raw_xmp: crate::photo::raw_xmp,
+        }),
+    }
+}
+
+/// The computer's name as its system shows it, for labels only.
+#[cfg(not(test))]
+fn computer_name() -> String {
+    let run = |program: &str, args: &[&str]| {
+        std::process::Command::new(program)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .or_else(|| {
+            cfg!(target_os = "macos")
+                .then(|| run("scutil", &["--get", "ComputerName"]))
+                .flatten()
+        })
+        .or_else(|| {
+            std::fs::read_to_string("/etc/hostname")
+                .ok()
+                .map(|s| s.trim().to_string())
+        })
+        .or_else(|| run("hostname", &[]))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "This computer".into())
 }
 
 /// The export backend the app and the command line render exports with: the

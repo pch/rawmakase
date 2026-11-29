@@ -27,7 +27,7 @@ fn archived() -> Result<Archived> {
         ["s = { Exposure2012 = 0.25 }"],
     )?;
     let path = dir.path().join("Photos.rawmakase");
-    import_lightroom(&source, &path)?;
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &path)?;
     let mut cat = Catalog::open(&path)?;
     cat.add_snapshot(
         PhotoId(40),
@@ -164,7 +164,7 @@ fn export_as_catalog_copies_what_the_catalog_holds() -> Result<()> {
     let source = d.path().join("source.lrcat");
     fixture(&source)?;
     let path = d.path().join("Photos.rawmakase");
-    import_lightroom(&source, &path)?;
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &path)?;
     Connection::open(&source)?.execute(
         "INSERT INTO Adobe_libraryImageDevelopHistoryStep VALUES (40, 1, 100., 'Archived only', ?)",
         ["s = { Exposure2012 = 0.25 }"],

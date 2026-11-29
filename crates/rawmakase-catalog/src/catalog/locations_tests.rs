@@ -651,8 +651,8 @@ fn folder_locations_list_every_root_and_other_computers() -> Result<()> {
 #[test]
 fn the_computer_id_is_made_once_and_kept() -> Result<()> {
     let d = tempfile::tempdir()?;
-    let first = Computer::load_from(d.path())?;
-    let again = Computer::load_from(d.path())?;
+    let first = Computer::load_from(d.path(), "Studio".into())?;
+    let again = Computer::load_from(d.path(), "Studio".into())?;
     assert_eq!(first.id, again.id);
     assert!(first.id.len() >= 32);
     assert!(!first.name.is_empty());

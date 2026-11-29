@@ -350,11 +350,8 @@ impl CatalogSession {
         progress: &mut dyn FnMut(crate::catalog::OpeningProgress),
     ) -> Result<Opened> {
         crate::platform::network::prepare_filesystem_bridge();
-        let mut catalog = Catalog::open_reporting(
-            location.clone(),
-            &crate::catalog::locations::Computer::this(),
-            progress,
-        )?;
+        let mut catalog =
+            crate::environment::catalogs().open_reporting(location.clone(), progress)?;
         let upgraded = catalog.upgraded().cloned();
         // Masks made from a selection are read back from this catalog wherever they
         // are rendered: Develop, the Library's thumbnails, previews and exports.

@@ -511,7 +511,8 @@ fn stored_edit(
 ) -> Result<Option<crate::library::Recipe>> {
     let input = &o.input;
     let recipe = match &o.catalog {
-        None => crate::catalog::legacy_sidecar::load(input)?.map(|sidecar| sidecar.recipe),
+        None => crate::catalog::legacy_sidecar::load(input, Some(&crate::storage::data_dir()))?
+            .map(|sidecar| sidecar.recipe),
         Some(catalog) => {
             let record = catalog_edit(catalog, input, err)?;
             let start = match (record.saved(input.as_path())?, record.lightroom()) {

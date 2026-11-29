@@ -129,7 +129,13 @@ fn render_layers_its_edit_sources_in_order() {
         exposure: 0.3,
         ..Recipe::for_metadata(&metadata)
     };
-    crate::catalog::legacy_sidecar::save(&photo, &sidecar, &ExportOptions::default()).unwrap();
+    crate::catalog::legacy_sidecar::save(
+        &photo,
+        &sidecar,
+        &ExportOptions::default(),
+        &crate::storage::data_dir(),
+    )
+    .unwrap();
     assert_eq!(exposure_rendered(&photo, &brighter, |_| {}).0, 0.3);
 
     // An explicit recipe before both.

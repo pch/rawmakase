@@ -125,7 +125,7 @@ impl Catalog {
             .map(|s| s.to_string_lossy().into_owned())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "Exported".into());
-        let mut copy = Catalog::open_as(working.as_path(), &self.computer)?;
+        let mut copy = self.opener.open(working.as_path())?;
         let mut export = copy.keep_only(scope, &collection)?;
         // The copies of the photos kept, and only those, staged beside it.
         let staged = staging.path().join("editable-previews");
@@ -134,7 +134,7 @@ impl Catalog {
         let kept: i64 = copy.db.read_one(sql!("SELECT count(*) FROM photos"), &[])?;
         drop(copy);
         // Opened again as anyone would open it, on this computer.
-        let opened = Catalog::open_as(working.as_path(), &self.computer)?;
+        let opened = self.opener.open(working.as_path())?;
         ensure!(
             opened.photos()?.len() as i64 == kept,
             "The exported catalog does not list every photo exported"

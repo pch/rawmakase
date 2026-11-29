@@ -810,7 +810,7 @@ fn plan_on(
             ));
         }
     };
-    let computer = &catalog.computer.id;
+    let computer = &catalog.opener.computer.id;
     let located = catalog.db.snapshot(|s| locate_folders(s, computer))?;
     let folders = Folders::index(&located);
     let order = plan_order(&request.sources);
@@ -1208,7 +1208,7 @@ pub(super) fn execute_on(
         return Ok(ImportOutcome::Changed(Box::new(planned.view)));
     }
     let batch = super::plan::new_batch()?;
-    let computer = catalog.computer.id.clone();
+    let computer = catalog.opener.computer.id.clone();
     let since = super::plan::now();
     let (metadata, options) = request.defaults.snapshot();
     let state = |role: Role, originals: Proof| ImportState {
@@ -2093,7 +2093,7 @@ pub(super) fn decide(cx: &copy::Cx<'_>, catalog: &mut Catalog, item: &Item) -> R
             }
         }
         Role::Photos { .. } => {
-            let defaults = NewPhotoDefaults::installed()
+            let defaults = NewPhotoDefaults::reading(catalog.opener.readers)
                 .with_snapshot(state.metadata.clone(), state.options.clone());
             run_item(cx, catalog, item.id, &defaults, true, Cancel::NEVER)
         }
@@ -2112,5 +2112,5 @@ pub(super) fn plan_with(
 
 #[cfg(test)]
 pub(super) fn reserved_paths(catalog: &Catalog) -> Result<HashSet<String>> {
-    reserved(&catalog.db, &catalog.computer.id)
+    reserved(&catalog.db, &catalog.opener.computer.id)
 }

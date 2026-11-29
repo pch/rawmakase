@@ -420,13 +420,6 @@ fn main() -> Result<()> {
         .build_global()
         .ok();
     let a = Args::parse_from(&launch.arguments);
-    // Photos an interrupted Import Photos run adds when recovery finishes
-    // it, here or in a command that runs file operations, get the camera's
-    // EXIF and a RAW's own XMP read as every photo added does.
-    rawmakase::catalog::install_file_readers(
-        rawmakase::photo::camera_exif,
-        rawmakase::photo::raw_xmp,
-    );
     // What the commands and the desktop open photos with, as the environment
     // configures it, made once for the process. Making it reads nothing.
     let libraries = &rawmakase::environment::libraries();
@@ -465,7 +458,11 @@ fn main() -> Result<()> {
             );
         }
         Some(Command::ImportCatalog { source, output }) => {
-            let path = rawmakase::catalog::lightroom::import_lightroom(&source, &output)?;
+            let path = rawmakase::catalog::lightroom::import_lightroom(
+                rawmakase::environment::catalogs(),
+                &source,
+                &output,
+            )?;
             let c = open_catalog(&path)?;
             println!(
                 "Imported {} photographs into {}",

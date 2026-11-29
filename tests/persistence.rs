@@ -43,9 +43,14 @@ fn relative_paths_child() -> Result<()> {
         recipe
     );
     fs::write("photo.ARW", b"identity fixture")?;
-    legacy_sidecar::save(Path::new("photo.ARW"), &recipe, &ExportOptions::default())?;
+    legacy_sidecar::save(
+        Path::new("photo.ARW"),
+        &recipe,
+        &ExportOptions::default(),
+        &storage::data_dir(),
+    )?;
     assert_eq!(
-        legacy_sidecar::load(Path::new("photo.ARW"))?
+        legacy_sidecar::load(Path::new("photo.ARW"), Some(&storage::data_dir()))?
             .unwrap()
             .recipe,
         recipe
@@ -82,9 +87,15 @@ fn malformed_legacy_recipes_are_errors_and_original_bytes_survive() -> Result<()
             fs::write(&preset, &bytes)?;
             fs::write(&sidecar, &bytes)?;
             assert!(presets::load_preset(&preset).is_err());
-            assert!(legacy_sidecar::load(&raw).is_err());
+            assert!(legacy_sidecar::load(&raw, Some(&storage::data_dir())).is_err());
             assert!(
-                legacy_sidecar::save(&raw, &Recipe::default(), &ExportOptions::default()).is_err()
+                legacy_sidecar::save(
+                    &raw,
+                    &Recipe::default(),
+                    &ExportOptions::default(),
+                    &storage::data_dir()
+                )
+                .is_err()
             );
             assert_eq!(fs::read(&sidecar)?, bytes);
         }
@@ -98,7 +109,12 @@ fn invalid_export_defaults_never_replace_saved_edits() -> Result<()> {
     let raw = dir.path().join("photo.ARW");
     fs::write(&raw, b"identity fixture")?;
     let recipe = Recipe::default();
-    let sidecar = legacy_sidecar::save(&raw, &recipe, &ExportOptions::default())?;
+    let sidecar = legacy_sidecar::save(
+        &raw,
+        &recipe,
+        &ExportOptions::default(),
+        &storage::data_dir(),
+    )?;
     let original = fs::read(&sidecar)?;
     let mut catalog = Catalog::create(&dir.path().join("photos.rawmakase"))?;
     catalog.add_folder(dir.path())?;
@@ -128,7 +144,7 @@ fn invalid_export_defaults_never_replace_saved_edits() -> Result<()> {
             ..Default::default()
         },
     ] {
-        assert!(legacy_sidecar::save(&raw, &recipe, &options).is_err());
+        assert!(legacy_sidecar::save(&raw, &recipe, &options, &storage::data_dir()).is_err());
         assert_eq!(fs::read(&sidecar)?, original);
         assert!(
             catalog

@@ -218,7 +218,10 @@ fn the_new_root_resolves_on_every_computer_and_in_older_releases() -> Result<()>
         let cat = Catalog::open_as(&catalog, &computer)?;
         Ok(cat.photos()?.into_iter().find(|p| p.id == a).unwrap().path)
     };
-    assert_eq!(path(&Computer::this().id)?, out.join("IMG_1001.dng"));
+    assert_eq!(
+        path(&crate::catalog::Opener::for_tests().computer.id)?,
+        out.join("IMG_1001.dng")
+    );
     // Where it was added, on a computer that has no location of it.
     assert_eq!(path("another")?, out.join("IMG_1001.dng"));
     // As an older release reads it.

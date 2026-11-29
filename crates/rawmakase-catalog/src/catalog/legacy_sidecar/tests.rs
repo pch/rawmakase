@@ -1,21 +1,29 @@
 use super::*;
 use crate::presets::{load_preset, save_preset};
+
+/// A store the tests that write beside the photo never reach.
+fn no_store() -> PathBuf {
+    PathBuf::from("/nonexistent/rawmakase-legacy-store")
+}
 #[test]
 fn legacy_sidecar_and_preset_migrate_without_curve_changes() -> Result<()> {
     let d = tempfile::tempdir()?;
     let raw = d.path().join("legacy.ARW");
     fs::write(&raw, b"fixture")?;
     let store = d.path().join("store");
-    let p = save_at(&raw, &Recipe::default(), &ExportOptions::default(), &store)?;
+    let p = save(&raw, &Recipe::default(), &ExportOptions::default(), &store)?;
     let mut v: serde_json::Value = serde_json::from_reader(File::open(&p)?)?;
     v["schema"] = 1.into();
     v["pipeline"] = 1.into();
     v["recipe"]["curve"] = serde_json::json!([0.1, 0.2, 0.5, 0.9, 1.]);
     fs::write(&p, serde_json::to_vec(&v)?)?;
-    let loaded = load_at(&raw, &store)?.unwrap();
+    let loaded = load(&raw, Some(store.as_ref()))?.unwrap();
     assert!(!loaded.recipe.curve.smooth);
-    save_at(&raw, &loaded.recipe, &loaded.export, &store)?;
-    assert_eq!(load_at(&raw, &store)?.unwrap().recipe, loaded.recipe);
+    save(&raw, &loaded.recipe, &loaded.export, &store)?;
+    assert_eq!(
+        load(&raw, Some(store.as_ref()))?.unwrap().recipe,
+        loaded.recipe
+    );
     let preset = d.path().join("preset.json");
     fs::write(
         &preset,
@@ -40,7 +48,7 @@ fn readonly_folder_uses_fallback_and_restores() -> Result<()> {
     if fs::write(dir.path().join("probe"), b"").is_ok() {
         return Ok(());
     }
-    let result = save_at(
+    let result = save(
         &p,
         &Recipe::default(),
         &ExportOptions::default(),
@@ -49,7 +57,7 @@ fn readonly_folder_uses_fallback_and_restores() -> Result<()> {
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755))?;
     let output = result?;
     assert!(output.starts_with(store.path()));
-    assert!(load_at(&p, store.path())?.is_some());
+    assert!(load(&p, Some(store.path()))?.is_some());
     Ok(())
 }
 #[test]
@@ -61,13 +69,13 @@ fn sidecar_roundtrip_and_protection() -> Result<()> {
         exposure: 1.25,
         ..Default::default()
     };
-    let p = save(&raw, &r, &ExportOptions::default())?;
-    assert_eq!(load(&raw)?.unwrap().recipe, r);
+    let p = save(&raw, &r, &ExportOptions::default(), &no_store())?;
+    assert_eq!(load(&raw, None)?.unwrap().recipe, r);
     assert!(p.ends_with("test.ARW.rawmakase.json"));
     let mut v: serde_json::Value = serde_json::from_reader(File::open(&p)?)?;
     v["schema"] = 999.into();
     fs::write(&p, serde_json::to_vec(&v)?)?;
-    assert!(save(&raw, &r, &ExportOptions::default()).is_err());
+    assert!(save(&raw, &r, &ExportOptions::default(), &no_store()).is_err());
     assert_eq!(
         serde_json::from_reader::<_, serde_json::Value>(File::open(&p)?)?["schema"],
         999
@@ -84,7 +92,7 @@ fn sidecars_migrate_to_the_one_engine_and_earlier_releases_refuse_new_ones() -> 
     let raw = d.path().join("photo.ARW");
     fs::write(&raw, b"fixture")?;
     let store = d.path().join("store");
-    let p = save_at(&raw, &Recipe::default(), &ExportOptions::default(), &store)?;
+    let p = save(&raw, &Recipe::default(), &ExportOptions::default(), &store)?;
     let mut v: serde_json::Value = serde_json::from_reader(File::open(&p)?)?;
     assert!(!reads(&v, BEFORE_ONE_ENGINE));
     v["schema"] = 10.into();
@@ -96,13 +104,13 @@ fn sidecars_migrate_to_the_one_engine_and_earlier_releases_refuse_new_ones() -> 
     recipe.insert("sharpening_model".into(), "Original".into());
     recipe.insert("future_slider".into(), serde_json::json!([1]));
     fs::write(&p, serde_json::to_vec(&v)?)?;
-    let loaded = load_at(&raw, &store)?.unwrap();
+    let loaded = load(&raw, Some(store.as_ref()))?.unwrap();
     assert_eq!(loaded.recipe.exposure, 0.75);
     assert_eq!(
         loaded.recipe.unknown,
         [("future_slider".to_string(), serde_json::json!([1]))].into()
     );
-    save_at(&raw, &loaded.recipe, &loaded.export, &store)?;
+    save(&raw, &loaded.recipe, &loaded.export, &store)?;
     let v: serde_json::Value = serde_json::from_reader(File::open(&p)?)?;
     assert!(!reads(&v, BEFORE_ONE_ENGINE));
     for key in crate::model::saved_format::OBSOLETE_SETTINGS {
@@ -121,9 +129,14 @@ fn changed_source_refused() -> Result<()> {
     let d = tempfile::tempdir()?;
     let p = d.path().join("x.RAF");
     fs::write(&p, b"one")?;
-    save(&p, &Recipe::default(), &ExportOptions::default())?;
+    save(
+        &p,
+        &Recipe::default(),
+        &ExportOptions::default(),
+        &no_store(),
+    )?;
     fs::write(&p, b"two longer")?;
-    assert!(load(&p).is_err());
+    assert!(load(&p, None).is_err());
     Ok(())
 }
 /// Spots and masks go to the companion file, so the sidecar itself stays a recipe
@@ -170,7 +183,7 @@ fn spots_and_masks_save_beside_a_compatible_sidecar() -> Result<()> {
         pupil_size: 0.6,
         darken: 0.4,
     });
-    let p = save_at(&raw, &r, &ExportOptions::default(), &store)?;
+    let p = save(&raw, &r, &ExportOptions::default(), &store)?;
     let v: serde_json::Value = serde_json::from_reader(File::open(&p)?)?;
     assert_eq!(
         (v["schema"].as_u64(), v["pipeline"].as_u64()),
@@ -184,17 +197,17 @@ fn spots_and_masks_save_beside_a_compatible_sidecar() -> Result<()> {
     );
     assert_eq!(recipe["exposure"], 0.4);
     assert!(local_path(&raw).exists());
-    assert_eq!(load_at(&raw, &store)?.unwrap().recipe, r);
+    assert_eq!(load(&raw, Some(store.as_ref()))?.unwrap().recipe, r);
     // Unknown top-level fields of a newer release survive a save.
     let mut v = v;
     v["future"] = serde_json::json!({"x": 1});
     fs::write(&p, serde_json::to_vec(&v)?)?;
-    let loaded = load_at(&raw, &store)?.unwrap();
-    save_at(&raw, &loaded.recipe, &loaded.export, &store)?;
+    let loaded = load(&raw, Some(store.as_ref()))?.unwrap();
+    save(&raw, &loaded.recipe, &loaded.export, &store)?;
     let v: serde_json::Value = serde_json::from_reader(File::open(&p)?)?;
     assert_eq!(v["future"]["x"], 1);
     // Without spots and masks the companion goes away.
-    save_at(&raw, &Recipe::default(), &ExportOptions::default(), &store)?;
+    save(&raw, &Recipe::default(), &ExportOptions::default(), &store)?;
     assert!(!local_path(&raw).exists());
     // A development build's schema 7 sidecar, with them in the recipe, still loads.
     let mut v: serde_json::Value = serde_json::from_reader(File::open(&p)?)?;
@@ -202,7 +215,7 @@ fn spots_and_masks_save_beside_a_compatible_sidecar() -> Result<()> {
     v["pipeline"] = 7.into();
     v["recipe"] = serde_json::to_value(&r)?;
     fs::write(&p, serde_json::to_vec(&v)?)?;
-    assert_eq!(load_at(&raw, &store)?.unwrap().recipe, r);
+    assert_eq!(load(&raw, Some(store.as_ref()))?.unwrap().recipe, r);
     Ok(())
 }
 /// The imported edit and its bitmaps come from the same store: the newer one.
@@ -237,7 +250,7 @@ fn import_takes_the_edit_and_its_bitmaps_from_one_store() -> Result<()> {
         ..Default::default()
     };
     // Beside the photo, older.
-    let primary = save_at(&raw, &edit(0.1), &ExportOptions::default(), &store)?;
+    let primary = save(&raw, &edit(0.1), &ExportOptions::default(), &store)?;
     companion(&local_path(&raw), &bitmap(1))?;
     // In the fallback store, newer.
     let backup = fallback_at(&id, &store, "json");
@@ -250,9 +263,12 @@ fn import_takes_the_edit_and_its_bitmaps_from_one_store() -> Result<()> {
         .write(true)
         .open(&primary)?
         .set_modified(old)?;
-    let (imported, bitmaps) = import_at(&raw, &store, None)?.unwrap();
+    let (imported, bitmaps) = import(&raw, Some(store.as_ref()), None)?.unwrap();
     assert_eq!(imported.recipe.exposure, 0.9);
     assert_eq!(bitmaps, [bitmap(2)]);
-    assert_eq!(load_at(&raw, &store)?.unwrap().recipe, imported.recipe);
+    assert_eq!(
+        load(&raw, Some(store.as_ref()))?.unwrap().recipe,
+        imported.recipe
+    );
     Ok(())
 }

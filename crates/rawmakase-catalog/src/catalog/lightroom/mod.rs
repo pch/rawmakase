@@ -1,7 +1,7 @@
 //! Read-only Lightroom catalog import. Its Develop settings are converted by
 //! `lr_develop`.
 pub(super) mod history;
-use super::Catalog;
+use super::{Catalog, Opener};
 use crate::catalog::db::{LightroomWrite, Reads, sql, sqlite_sql};
 use anyhow::{Context, Result, ensure};
 pub use history::HistoryStep;
@@ -102,9 +102,11 @@ fn copy_collection_content(lr: &mut LightroomWrite<'_>) -> Result<()> {
 }
 
 /// Imports a closed or exported Lightroom catalog into a new, atomically
-/// published file. What the import doesn't read stays in the Lightroom
-/// catalog only: the new catalog doesn't depend on it.
-pub fn import_lightroom(source: &Path, destination: &Path) -> Result<PathBuf> {
+/// published file, opened by `opener`. What the import doesn't read stays in
+/// the Lightroom catalog only: the new catalog doesn't depend on it. The
+/// snapshot it reads is made beside the destination, never in the system's
+/// temporary folder, and goes with the import.
+pub fn import_lightroom(opener: &Opener, source: &Path, destination: &Path) -> Result<PathBuf> {
     ensure!(
         !destination.exists(),
         "Destination exists; choose a new catalog filename"
@@ -113,13 +115,13 @@ pub fn import_lightroom(source: &Path, destination: &Path) -> Result<PathBuf> {
         source,
         "Lightroom catalog has a live journal. Close Lightroom and copy/export the catalog with its companion files first",
     )?;
-    let (snapshot, size) = take_snapshot(source)?;
-    verify_snapshot(snapshot.path())?;
     let parent = crate::storage::parent_dir(destination);
     std::fs::create_dir_all(parent)?;
     let tmpdir = tempfile::tempdir_in(parent)?;
+    let (snapshot, size) = take_snapshot(source, tmpdir.path())?;
+    verify_snapshot(snapshot.path())?;
     let working = tmpdir.path().join("import.rawmakase");
-    let mut catalog = Catalog::create(&working)?;
+    let mut catalog = opener.create(&working)?;
     catalog.db.with_lightroom(snapshot.path(), |lr| {
         // `original_catalog` stays empty: the schema keeps the column, and
         // releases that read it take an empty one as nothing to read.
@@ -149,10 +151,11 @@ fn ensure_no_live_journal(source: &Path, message: &str) -> Result<()> {
     Ok(())
 }
 
-/// A copy of `source`, refused if it changed while being copied, and its size.
-fn take_snapshot(source: &Path) -> Result<(tempfile::NamedTempFile, u64)> {
+/// A copy of `source` in `dir`, refused if it changed while being copied,
+/// and its size.
+fn take_snapshot(source: &Path, dir: &Path) -> Result<(tempfile::NamedTempFile, u64)> {
     let before = source.metadata()?;
-    let snapshot = tempfile::NamedTempFile::new()?;
+    let snapshot = tempfile::NamedTempFile::new_in(dir)?;
     std::fs::copy(source, snapshot.path())?;
     let after = source.metadata()?;
     ensure!(

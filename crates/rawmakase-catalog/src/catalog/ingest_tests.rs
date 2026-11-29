@@ -15,7 +15,12 @@ fn folder() -> Result<(tempfile::TempDir, PathBuf, Catalog, Recipe)> {
         exposure: 0.75,
         ..Default::default()
     };
-    legacy_sidecar::save(&folder.join("edited.dng"), &edit, &ExportOptions::default())?;
+    legacy_sidecar::save(
+        &folder.join("edited.dng"),
+        &edit,
+        &ExportOptions::default(),
+        &crate::storage::data_dir(),
+    )?;
     std::fs::write(folder.join("tagged.dng"), b"synthetic raw tagged")?;
     std::fs::write(
         folder.join("tagged.dng.xmp"),
@@ -124,7 +129,12 @@ fn a_legacy_edit_that_cant_be_kept_leaves_its_photo_added_without_it() -> Result
         ..Default::default()
     };
     let plain = folder.join("plain.dng");
-    legacy_sidecar::save(&plain, &broken, &ExportOptions::default())?;
+    legacy_sidecar::save(
+        &plain,
+        &broken,
+        &ExportOptions::default(),
+        &crate::storage::data_dir(),
+    )?;
     assert_eq!(cat.import_folder(&folder, &defaults(), &[])?.added, 3);
     let plain = cat
         .photos()?
@@ -161,7 +171,12 @@ fn a_legacy_edits_masks_come_with_its_photo() -> Result<()> {
         ..Default::default()
     };
     let plain = folder.join("plain.dng");
-    legacy_sidecar::save(&plain, &masked, &ExportOptions::default())?;
+    legacy_sidecar::save(
+        &plain,
+        &masked,
+        &ExportOptions::default(),
+        &crate::storage::data_dir(),
+    )?;
     // Its raster saved beside it, as the release that made it did.
     let companion = folder.join("plain.dng.rawmakase-local.json");
     let mut json: serde_json::Value = serde_json::from_slice(&std::fs::read(&companion)?)?;
@@ -200,7 +215,12 @@ fn a_legacy_edit_is_not_given_to_a_raw_replaced_while_its_folder_is_read() -> Re
         exposure: 0.75,
         ..Default::default()
     };
-    legacy_sidecar::save(&raw, &edit, &ExportOptions::default())?;
+    legacy_sidecar::save(
+        &raw,
+        &edit,
+        &ExportOptions::default(),
+        &crate::storage::data_dir(),
+    )?;
     let mut cat = Catalog::create(&dir.path().join("Photos.rawmakase"))?;
     let defaults = NewPhotoDefaults::new(
         MetadataDefaults {

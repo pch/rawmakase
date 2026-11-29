@@ -25,11 +25,7 @@ pub fn open_catalog(path: &Path, err: &mut dyn Write) -> Result<crate::catalog::
             let _ = writeln!(err, "{progress}");
         }
     };
-    let mut catalog = crate::catalog::Catalog::open_reporting(
-        path,
-        &crate::catalog::locations::Computer::this(),
-        &mut progress,
-    )?;
+    let mut catalog = crate::environment::catalogs().open_reporting(path, &mut progress)?;
     let archive = catalog.remove_unused_data(&mut progress);
     if let Some(error) = archive {
         writeln!(

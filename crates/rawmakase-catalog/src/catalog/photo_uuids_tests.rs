@@ -91,7 +91,7 @@ fn a_lightroom_import_publishes_a_uuid_for_every_photo_and_copy() -> Result<()> 
     let source = dir.path().join("source.lrcat");
     super::tests::fixture(&source)?;
     let output = dir.path().join("Photos.rawmakase");
-    import_lightroom(&source, &output)?;
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &output)?;
     // Read as published, before any open could fill them in.
     let rows = stored(&output)?;
     assert_eq!(rows.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [40, 41]);

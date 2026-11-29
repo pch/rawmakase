@@ -49,7 +49,7 @@ impl Catalog {
     /// a copy or located elsewhere meanwhile is dropped. Returns the photos
     /// whose checksums were saved.
     pub fn save_checksums(&mut self, read: &[ReadChecksum]) -> Result<Vec<PhotoId>> {
-        let computer = self.computer.id.clone();
+        let computer = self.opener.computer.id.clone();
         self.db.write(|w| {
             let mut saved = Vec::new();
             for r in read {
