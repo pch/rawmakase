@@ -685,3 +685,49 @@ fn an_xmp_keeps_the_upright_it_records() {
 fn the_command_lines_jpeg_xl_is_lossless() {
     assert!(!command_line_settings().jxl_lossy);
 }
+
+/// `--fast` with `--hdr-export` writes the HDR export it asks for from the
+/// half-size decode, as it always has, never an SDR file in its place.
+#[test]
+fn a_fast_hdr_export_is_an_hdr_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "chart.dng");
+    let metadata = crate::photo::open(&photo, &crate::photo::LensProfiles::none())
+        .unwrap()
+        .metadata;
+    let mut hdr = Recipe::for_metadata(&metadata);
+    hdr.hdr.enabled = true;
+    let recipe = dir.path().join("hdr.json");
+    crate::presets::save_preset(&recipe, &hdr, &metadata).unwrap();
+    let out = dir.path().join("fast-hdr.tif");
+    let options = Render {
+        input: photo,
+        output: out.clone(),
+        recipe: Some(recipe),
+        fast: true,
+        hdr_export: Some(HdrTransferArg::Pq),
+        ..Default::default()
+    };
+    let run = run(|console| {
+        render(
+            &options,
+            &Desktop {
+                ctx: &context(),
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(run.result.is_ok(), "{:?}: {}", run.result, run.err);
+    assert!(run.out.contains("HDR export, peak"), "{}", run.out);
+    // A PQ master in Rec. 2020 at half the chart's size: 16 bits a sample.
+    let written = image::open(&out).unwrap();
+    assert_eq!(written.width(), 485, "half size");
+    assert!(
+        matches!(written, image::DynamicImage::ImageRgb16(_)),
+        "{:?}",
+        written.color()
+    );
+}

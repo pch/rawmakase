@@ -666,6 +666,55 @@ fn developer_output(
         )?;
         return Ok(());
     }
+    let export_options = ExportOptions {
+        max_edge: o.max_edge,
+        quality: o
+            .jxl_quality
+            .or(o.quality)
+            .unwrap_or(ExportOptions::default().quality),
+        jxl_lossy: o.jxl_quality.is_some(),
+        ..Default::default()
+    };
+    let replace = if o.overwrite {
+        crate::export::Replace::Overwrite
+    } else {
+        crate::export::Replace::NoClobber
+    };
+    if let Some(encoding) = o.hdr_output() {
+        // `--fast --hdr-export`: the HDR export of the half-size decode, as
+        // the command has always written it.
+        let checked = edit.checked()?;
+        let (width, height, peak, pixels) = if encoding.gain_map {
+            let (master, base) =
+                backend.render_hdr_and_sdr(&im, &checked, ai.as_ref(), o.max_edge, cancel)?;
+            let (w, h, peak) = (master.width, master.height, master.peak);
+            let pixels =
+                crate::export::Pixels::GainMap(crate::export::GainMapPixels::new(base, &master)?);
+            (w, h, peak, pixels)
+        } else {
+            let master = backend.render_hdr(&im, &checked, ai.as_ref(), o.max_edge, cancel)?;
+            let (w, h, peak) = (master.width, master.height, master.peak);
+            let pixels =
+                crate::export::Pixels::Hdr(crate::export::HdrPixels::encode(&master, encoding));
+            (w, h, peak, pixels)
+        };
+        crate::export::export_pixels(
+            output,
+            input,
+            &pixels,
+            &im.metadata,
+            &export_options,
+            &crate::export::Embed::default(),
+            replace,
+            None,
+        )?;
+        writeln!(
+            console.out,
+            "{width}x{height} HDR export, peak {peak} | total {:?}",
+            started.elapsed()
+        )?;
+        return Ok(());
+    }
     let target_format = Format::from_path(output).unwrap_or(Format::Jpeg);
     let pixel_format = crate::export::job::pixel_format_for(target_format, false);
     let out = backend.render_export(
@@ -683,15 +732,7 @@ fn developer_output(
         input,
         &out,
         &im.metadata,
-        &ExportOptions {
-            max_edge: o.max_edge,
-            quality: o
-                .jxl_quality
-                .or(o.quality)
-                .unwrap_or(ExportOptions::default().quality),
-            jxl_lossy: o.jxl_quality.is_some(),
-            ..Default::default()
-        },
+        &export_options,
         &crate::export::Embed {
             camera: Some(
                 crate::photo::camera_exif(input)
@@ -699,11 +740,7 @@ fn developer_output(
             ),
             ..Default::default()
         },
-        if o.overwrite {
-            crate::export::Replace::Overwrite
-        } else {
-            crate::export::Replace::NoClobber
-        },
+        replace,
     )?;
     let max = im.pixels.iter().flatten().copied().fold(0f32, f32::max);
     writeln!(
