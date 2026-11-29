@@ -25,8 +25,9 @@ recovery use Develop's linear RAW path.
 The CPU aligns neighbouring views on reduced cylindrical proxies. Patch matches
 give an initial rotation and a fit on agreeing rays refines it. The selected
 projection maps those rotations onto a common canvas. Full-size frames are
-decoded one at a time and feathered into camera RGB accumulators without a
-rendered tone curve or white balance. Some motion and parallax can produce
+decoded one at a time and feathered near their handoffs in camera RGB without a
+rendered tone curve or white balance. Large merges make their thumbnails from
+a reduced version of the canvas. Some motion and parallax can produce
 doubled detail in the overlap. HDR brackets, multi-row stitching, GPU execution
 and seams that route around moving objects are outside this version.
 
