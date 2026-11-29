@@ -161,7 +161,8 @@ pub fn publish(
 
 pub(crate) struct LinearMerge<'a> {
     pub dng: &'a Encoded,
-    pub reduced: Option<&'a Encoded>,
+    /// The reduced DNG for preview rendering and the full canvas dimensions.
+    pub reduced: Option<(&'a Encoded, [u32; 2])>,
     pub inputs: &'a [FrameInput],
     pub crop: Option<[f32; 4]>,
     pub reference: &'a Path,
@@ -191,7 +192,7 @@ pub(crate) fn publish_linear(
         let mut out = std::io::BufWriter::new(provisional.as_file());
         merged
             .reduced
-            .unwrap_or(merged.dng)
+            .map_or(merged.dng, |(preview, _)| preview)
             .with(&Extras::default())?
             .write_to(&mut out)
             .and_then(|()| out.flush())
@@ -200,13 +201,22 @@ pub(crate) fn publish_linear(
     let path = provisional.path();
     let raw =
         crate::photo::open(path, &libraries.lenses).context("The merged DNG can't be read")?;
-    let m = raw.metadata.clone();
+    let mut m = raw.metadata.clone();
+    if let Some((_, [width, height])) = merged.reduced {
+        // Defaults and XMP use the actual frame aspect, even when the preview
+        // width and height rounded differently during reduction.
+        m.width = width;
+        m.height = height;
+        m.raw_width = width;
+        m.raw_height = height;
+        m.apply_default_crop([0, 0, width, height]);
+    }
     let installed = libraries.profiles.installed(&m).0;
     let profiles = crate::camera_look::with_default(
         path,
         &libraries.lenses,
         &libraries.fits,
-        &m,
+        &raw.metadata,
         installed,
         cancel,
     );
@@ -434,6 +444,10 @@ pub(crate) mod tests {
     /// A merge of three source files in `dir` (IMG_1 to IMG_3, the second
     /// the reference), turned a quarter (orientation 6), its crop `crop`.
     pub(crate) fn merged(dir: &Path, crop: Option<[f32; 4]>) -> Merged {
+        merged_at_size(dir, crop, [W, H])
+    }
+
+    fn merged_at_size(dir: &Path, crop: Option<[f32; 4]>, [width, height]: [u32; 2]) -> Merged {
         let inputs: Vec<FrameInput> = (1..=3)
             .map(|n| {
                 let path = dir.join(format!("IMG_{n}.CR3"));
@@ -441,9 +455,9 @@ pub(crate) mod tests {
                 FrameInput::read(&path).unwrap()
             })
             .collect();
-        let pixels: Vec<[f32; 3]> = (0..W * H)
+        let pixels: Vec<[f32; 3]> = (0..width * height)
             .map(|i| {
-                let v = 16384. * 2f32.powf(-12. * (i % W) as f32 / W as f32);
+                let v = 16384. * 2f32.powf(-12. * (i % width) as f32 / width as f32);
                 [v * 0.5, v, v * 0.7]
             })
             .collect();
@@ -473,8 +487,8 @@ pub(crate) mod tests {
             maker_note: None,
         };
         let image = LinearImage {
-            width: W,
-            height: H,
+            width,
+            height,
             pixels: &pixels,
             coverage: None,
         };
@@ -613,6 +627,72 @@ pub(crate) mod tests {
         let mut raw = raw;
         let preview = image::load_from_memory(&raw.thumbnail().unwrap()).unwrap();
         assert_eq!((preview.width(), preview.height()), (451, 307));
+    }
+
+    #[test]
+    fn panorama_xmp_uses_canvas_aspect_when_the_preview_rounds_its_dimensions() -> Result<()> {
+        use crate::raw_defaults::{DefaultChoice, RawDefaults};
+        let dir = tempfile::tempdir()?;
+        let preview_dir = tempfile::tempdir()?;
+        let merged = merged(dir.path(), Some([0.15, 0.20, 0.82, 0.75]));
+        let small = merged_at_size(preview_dir.path(), None, [161, 107]);
+        let text = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                crs:PresetType="Normal" crs:Version="15.0" crs:CropAngle="-15"
+                crs:CropLeft="0.1" crs:CropTop="0.1" crs:CropRight="0.9" crs:CropBottom="0.9">
+              <crs:Name><rdf:Alt><rdf:li xml:lang="x-default">Straighten</rdf:li></rdf:Alt></crs:Name>
+            </rdf:Description>
+          </rdf:RDF>
+        </x:xmpmeta>"#;
+        let mut preset = crate::xmp::parse(Path::new("straighten"), text)?;
+        preset.id = "straighten".into();
+        let defaults = DevelopDefaults::with_presets(
+            RawDefaults {
+                master: DefaultChoice::preset(&preset),
+                ..Default::default()
+            },
+            |_| Some(preset.clone()),
+        );
+        let (recipe, m) = active();
+        let published = publish_linear(
+            LinearMerge {
+                dng: &merged.dng,
+                reduced: Some((&small.dng, [W, H])),
+                inputs: &merged.inputs,
+                crop: merged.crop,
+                reference: &merged.inputs[0].path,
+                kind: MergeKind::Panorama,
+            },
+            Active {
+                recipe: &recipe,
+                metadata: &m,
+            },
+            &defaults,
+            &crate::libraries::Libraries::default(),
+            &Destination::panorama_beside(&merged.inputs[0].path),
+            "RAWmakase test",
+            Cancel::NEVER,
+        )?;
+        assert_eq!(published.recipe.straighten, 15.);
+        let raw = crate::photo::open(&published.path, &crate::photo::LensProfiles::none())?;
+        let bytes = std::fs::read(&published.path)?;
+        let xmp = String::from_utf8_lossy(&bytes);
+        let expected = crate::xmp::write::merged_dng_packet(
+            &published.recipe,
+            &raw.metadata,
+            &MergedDng::default(),
+        );
+        for edge in ["Left", "Top", "Right", "Bottom"] {
+            let key = format!(r#"crs:Crop{edge}=""#);
+            let (_, value) = expected.split_once(&key).unwrap();
+            let (value, _) = value.split_once('"').unwrap();
+            assert!(
+                xmp.contains(&format!(r#"{key}{value}""#)),
+                "{edge} should be {value}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

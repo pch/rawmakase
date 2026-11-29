@@ -35,6 +35,7 @@ pub enum StitchStage {
 /// An editable linear DNG and the suggested crop in its upright image space.
 pub struct Stitched {
     pub dng: Encoded,
+    pub size: [u32; 2],
     /// Same camera facts and framing at preview size, for composing the
     /// starting edit and embedded JPEG without reopening a large canvas.
     pub reduced: Option<Encoded>,
@@ -434,7 +435,12 @@ pub fn stitch(
         &facts,
         cancel,
     )?;
-    Ok(Stitched { dng, reduced, crop })
+    Ok(Stitched {
+        dng,
+        size: [w as u32, h as u32],
+        reduced,
+        crop,
+    })
 }
 
 /// Box average the covered pixels; transparent borders do not darken a box.
