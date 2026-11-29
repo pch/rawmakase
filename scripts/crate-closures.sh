@@ -101,9 +101,9 @@ check rawmakase-core "rawmakase|rawmakase-extensions|rfd|emath|ecolor|ureq|rustl
 FEATURES=edit,export,gpu-metal,gpu-vulkan,gpu-dx12 check rawmakase-core "$inference"
 # The standalone headless CLI (rawmakase-cli): files only, never the desktop app,
 # its GUI/windowing stack, its file chooser, SQLite/catalogs, the edit session,
-# extensions, selection models, merge tools, or C imaging libraries. wgpu stays
+# extensions, selection or face models, merge tools, or C imaging libraries. wgpu stays
 # linked through the engine (docs/headless-plan.md).
-check rawmakase-cli "rawmakase|rawmakase-app|rawmakase-catalog|rawmakase-editing|rawmakase-extensions|rawmakase-extension.*|rawmakase-selection|rawmakase-remote|rawmakase-ai-masks|rawmakase-mcp|rawmakase-midi|rawmakase-ctl|rawmakase-hdr-merge|rawmakase-pano|rusqlite|libsqlite3-sys|sqlite.*|rfd|emath|ecolor|$gui|$c_imaging"
+check rawmakase-cli "rawmakase|rawmakase-app|rawmakase-catalog|rawmakase-editing|rawmakase-extensions|rawmakase-extension.*|rawmakase-selection|rawmakase-faces|rawmakase-remote|rawmakase-ai-masks|rawmakase-mcp|rawmakase-midi|rawmakase-ctl|rawmakase-hdr-merge|rawmakase-pano|rusqlite|libsqlite3-sys|sqlite.*|rfd|emath|ecolor|$gui|$c_imaging"
 # Headless desktop application core (`rawmakase-app`): never the root binary/UI
 # crate, its GUI/windowing stack (`egui`, `eframe`, `winit`, `rfd`, `emath`,
 # `ecolor`, GUI `fastframe-*` crates — `fastframe-update` stays allowed),
@@ -138,6 +138,11 @@ check rawmakase-denoise "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-
 # inference, GPU, GUI or native imaging library (an HTTPS client brings ring,
 # built from C, which decoding's trees must not share).
 check rawmakase-install "rawmakase|rawmakase-inference|rawmakase-selection|rawmakase-engine|rawmakase-decode|rawmakase-raw|rawmakase-interop|rawmakase-catalog|wgpu.*|naga|$gui|$native|$inference"
+# Finding people takes pixels and returns faces: no workspace crate but inference,
+# the pack record and the cancellation token; no edit model, installer or
+# HTTP client (installing its pack is the app's), catalog, renderer, decoder,
+# window, GUI or imaging library.
+check rawmakase-faces "rawmakase|rawmakase-model|rawmakase-catalog|rawmakase-engine|rawmakase-export|rawmakase-interop|rawmakase-decode|rawmakase-selection|rawmakase-remote|rawmakase-install|rawmakase-extension.*|ureq|rustls.*|wgpu.*|naga|$gui|$native"
 # The selection models take pixels and return coverage: no workspace crate but
 # inference, the cancellation token and the pack record, and no edit, catalog,
 # renderer, decoder, extension host, window, GPU or imaging library.
