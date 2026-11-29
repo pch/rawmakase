@@ -5,7 +5,7 @@
 //!
 //! A pack lives where the app has always installed it, in
 //! `<local data>/models/<id>-v<version>` beside AI Denoise's
-//! ([`rawmakase_model_install::models_dir`]): this computer's own folder,
+//! (`rawmakase_denoise::pack::dir`): this computer's own folder,
 //! never a roaming or `RAWMAKASE_DATA_DIR` one, so an install the app made
 //! before this extension counts as installed, and older versions of the app
 //! still find it.

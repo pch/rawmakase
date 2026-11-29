@@ -70,11 +70,6 @@ impl Progress {
     }
 }
 
-/// Where downloaded models are kept: this computer's own data folder, never a
-/// synced one.
-pub fn models_dir() -> PathBuf {
-    rawmakase_model::storage::local_data_dir().join("models")
-}
 /// Where the app looks for an ONNX Runtime library it did not come with.
 pub fn runtime_dir() -> PathBuf {
     rawmakase_model::storage::local_data_dir().join("runtime")

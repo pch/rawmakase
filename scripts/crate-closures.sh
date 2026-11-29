@@ -92,10 +92,11 @@ check rawmakase-hdr-merge "rawmakase|rawmakase-catalog|rawmakase-export|rawmakas
 # knows no workspace crate but the cancellation token (not the selection models or
 # the remote worker built on it), and no window, GPU or imaging library.
 check rawmakase-inference "rawmakase|rawmakase-model|rawmakase-catalog|rawmakase-engine|rawmakase-export|rawmakase-interop|rawmakase-decode|rawmakase-protocol|rawmakase-selection|rawmakase-remote|wgpu.*|naga|$gui|$native"
-# AI Denoise's service sits on inference, decoding and the model installer: no
-# app, catalog, export, selection model, window, GUI or C imaging library. It
+# AI Denoise's service sits on inference and decoding: no app, catalog,
+# export, selection model, installer or HTTP client (whether its pack is
+# installed is the model's to answer), window, GUI or C imaging library. It
 # reaches wgpu only through the renderer, whose decoded-image types it passes on.
-check rawmakase-denoise "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-selection|rawmakase-remote|$gui|$c_imaging"
+check rawmakase-denoise "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-selection|rawmakase-remote|rawmakase-model-install|ureq|rustls.*|$gui|$c_imaging"
 # The selection models take pixels and return coverage: no workspace crate but
 # inference and the cancellation token, and no edit, catalog, renderer, decoder,
 # extension host, window, GPU or imaging library.

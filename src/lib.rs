@@ -12,7 +12,7 @@
 //! and exports ([`export`], crates/rawmakase-export).
 //!
 //! AI Denoise's service, shared by the app and the command line, is [`ai_denoise`]
-//! (crates/rawmakase-denoise), with `model_install`, the model pack it runs.
+//! (crates/rawmakase-denoise), with `ai_denoise::pack`, the files its model pack holds.
 //!
 //! `edit_session` (crates/rawmakase-editing) keeps an open photo's edits, history
 //! and saved state together.
@@ -40,7 +40,8 @@ pub(crate) use rawmakase_decode::{decode, editable_preview, raster};
 // AI Denoise's service, shared by the app and the command line, and the model pack
 // it runs (crates/rawmakase-denoise).
 pub use rawmakase_denoise as ai_denoise;
-pub(crate) use rawmakase_denoise::model_install;
+// Installing model packs (crates/rawmakase-model-install).
+pub(crate) use rawmakase_model_install as model_install;
 // The edit session, apart from the window (crates/rawmakase-editing).
 pub(crate) use rawmakase_editing as edit_session;
 // File formats and presets over the model, and which edit a photo develops with

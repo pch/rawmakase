@@ -1,7 +1,7 @@
 //! AI Denoise's service: one queue and one worker thread for every caller (Develop,
 //! export and the CLI), the model loaded once, and the results' disk cache
 //! (docs/rendering-quality.md#ai-denoise), with the model pack it runs
-//! ([`model_install`]). The app re-exports it as `rawmakase::ai_denoise`, and knows
+//! ([`pack`]). The app re-exports it as `rawmakase::ai_denoise`, and knows
 //! nothing of the app: the desktop editor's side (the open photo's result, the
 //! Library's Loupe) is the app's `app/develop/ai_denoise.rs`; the command line's
 //! is [`CommandLine`] and the `rawmakase denoise` development command, [`command`]. Export reaches it as a
@@ -269,13 +269,6 @@ impl Drop for Working<'_> {
 pub struct Service {
     shared: Arc<Shared>,
     thread: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
-}
-
-/// Where AI Denoise's model pack is kept in this computer's own data folder, whether
-/// or not it is installed: the folder the desktop app installs it in, and the one its
-/// command line passes [`CommandLine::new`] and the `rawmakase denoise` command.
-pub fn model_dir() -> PathBuf {
-    crate::model_install::dir()
 }
 
 /// The provider AI Denoise asks for: on Apple Silicon (a Mac's, an iPad's or an
@@ -1324,7 +1317,7 @@ fn wait_within(thread: Option<std::thread::JoinHandle<()>>, deadline: Duration) 
 
 mod bench;
 mod command_line;
-pub mod model_install;
+pub mod pack;
 pub use bench::{Command, command};
 pub use command_line::CommandLine;
 

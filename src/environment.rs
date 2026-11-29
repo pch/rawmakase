@@ -26,6 +26,13 @@ pub fn libraries() -> crate::libraries::Libraries {
     )
 }
 
+/// Where AI Denoise's model pack is kept, installed or not: in this
+/// computer's own data folder, where the app installs it and its command line
+/// looks for it.
+pub fn ai_denoise_model() -> std::path::PathBuf {
+    crate::ai_denoise::pack::dir(&crate::storage::local_data_dir())
+}
+
 /// The keyword sets the Library offers: the data folder's `Keyword Sets`
 /// and Lightroom's.
 pub fn keyword_sets() -> crate::keyword_sets::KeywordSets {

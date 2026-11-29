@@ -509,7 +509,7 @@ impl Editor {
             libraries: libraries.clone(),
             ai_denoise,
             ai_denoise_model: crate::app::develop::model_installer::Installer::new(
-                crate::model_install::dir(),
+                crate::environment::ai_denoise_model(),
             ),
             ai_loupe,
             renderer,

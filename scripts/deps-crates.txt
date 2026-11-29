@@ -66,9 +66,9 @@ rawmakase-remote never rawmakase-tiff rawmakase-model rawmakase-raw rawmakase-in
 # record and its receipt are the model's.
 rawmakase-model-install never rawmakase-inference rawmakase-raw rawmakase-interop rawmakase-catalog rawmakase-engine rawmakase-decode rawmakase-export rawmakase-selection rawmakase-remote rawmakase-fs rawmakase-mcp rawmakase-ctl rawmakase-extension-protocol rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-midi rawmakase-ai-masks rawmakase-denoise rawmakase-hdr-merge rawmakase-core rawmakase-editing
 # AI Denoise's service runs its model on decoded photos for the app and the
-# command line: it knows no catalog, export, selection model or extension, and
-# Cargo keeps it from the app.
-rawmakase-denoise never rawmakase-catalog rawmakase-export rawmakase-selection rawmakase-remote rawmakase-fs rawmakase-ctl rawmakase-mcp rawmakase-extension-protocol rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-example rawmakase-midi rawmakase-ai-masks rawmakase-hdr-merge rawmakase-core rawmakase-editing
+# command line: it knows no catalog, export, selection model, extension or
+# installer (downloading its pack is the app's), and Cargo keeps it from the app.
+rawmakase-denoise never rawmakase-model-install rawmakase-catalog rawmakase-export rawmakase-selection rawmakase-remote rawmakase-fs rawmakase-ctl rawmakase-mcp rawmakase-extension-protocol rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-example rawmakase-midi rawmakase-ai-masks rawmakase-hdr-merge rawmakase-core rawmakase-editing
 # Merge to HDR reads RAWs through decoding and writes a DNG file: it knows no
 # catalog, export, inference, extension or file operation, so the command line
 # and the app share it, and it never decides where a merge is stored in a

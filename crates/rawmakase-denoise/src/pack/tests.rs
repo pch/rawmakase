@@ -23,11 +23,19 @@ fn the_denoiser_needs_its_licence_and_notice() {
     }
     assert!(receipt(&files()).contains(" LICENSE\n"));
     assert!(receipt(&files()).contains(" NOTICE\n"));
-    // Its own folder, named for the model and its version, beside where the
-    // selection models were installed.
-    assert!(super::dir().ends_with(format!(
-        "models/{}-v{}",
-        rawmakase_inference::RAWNIND.id,
-        rawmakase_inference::RAWNIND.version
-    )));
+}
+
+/// Its own folder in the local data folder's `models`, named for the model and
+/// its version, where earlier releases installed it, beside the selection
+/// models.
+#[test]
+fn the_pack_is_kept_where_earlier_releases_installed_it() {
+    assert_eq!(
+        dir(Path::new("/local")),
+        Path::new("/local/models").join(format!(
+            "{}-v{}",
+            rawmakase_inference::RAWNIND.id,
+            rawmakase_inference::RAWNIND.version
+        ))
+    );
 }

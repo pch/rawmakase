@@ -22,8 +22,8 @@ impl CommandLine {
     /// With the results' cache `cache`, the model pack installed in `model` and the
     /// ONNX Runtime bundled in `runtime`. The desktop binary passes the user's: the
     /// cache where the app keeps it (`rawmakase::app::user_ai_denoise_cache`), and
-    /// [`super::model_dir`] and [`rawmakase_model_install::runtime_dir`]
-    /// in this computer's own data folder.
+    /// the pack's [`crate::pack::dir`] and the runtime's folder in this computer's
+    /// own data folder.
     pub fn new(cache: AiCache, model: PathBuf, runtime: PathBuf) -> Self {
         Self::with(Service::new(cache, runtime), model)
     }
@@ -51,7 +51,7 @@ impl CommandLine {
             "AI Denoise needs the full-size image; render without --fast"
         );
         anyhow::ensure!(
-            crate::model_install::is_installed_in(&self.model),
+            crate::pack::is_installed_in(&self.model),
             "AI Denoise is on but its model is not installed"
         );
         self.service.set_model(Some(self.model.clone()));

@@ -62,7 +62,10 @@ mod tests {
     /// receipt's text is the one that release wrote.
     #[test]
     fn the_receipt_reads_as_earlier_releases_wrote_it() {
-        assert_eq!(receipt(&[FILE, FILE]), "abc 3 model.onnx\nabc 3 model.onnx\n");
+        assert_eq!(
+            receipt(&[FILE, FILE]),
+            "abc 3 model.onnx\nabc 3 model.onnx\n"
+        );
     }
 
     #[test]

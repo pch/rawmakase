@@ -626,7 +626,7 @@ impl Editor {
             installed: self.ai_denoise_model.installed(),
             progress: self.ai_denoise_model.progress(),
             install_failure: self.ai_denoise_model.failure().map(str::to_string),
-            megabytes: crate::model_install::megabytes(),
+            megabytes: crate::ai_denoise::pack::megabytes(),
             status: self.document.ai.status().cloned(),
             unavailable: self
                 .document

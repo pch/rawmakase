@@ -4129,7 +4129,6 @@ dependencies = [
  "rawmakase-engine",
  "rawmakase-inference",
  "rawmakase-model",
- "rawmakase-model-install",
  "serde_json",
  "tempfile",
 ]

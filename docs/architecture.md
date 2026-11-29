@@ -48,7 +48,7 @@ flowchart TD
     core --> export & editing
     core --> engine
     core --> decode
-    denoise --> decode & inference & modelinstall
+    denoise --> decode & inference
     export --> decode & engine & interop
     hdrmerge --> decode & interop & model & cancel
     decode --> engine & raw
@@ -95,7 +95,7 @@ the app, runs them, and `scripts/deps-crates.txt` keeps them out.)
 | `rawmakase-export` | Developing and writing exports (through `rawmakase-engine`'s opaque `ExportBackend`), with their watermarks (system default and installed fonts loaded without egui), and writing editable previews | The app, the GUI, a window, or direct `wgpu` types |
 | `rawmakase-inference` | The lazily loaded ONNX Runtime, the provider choice and the session helpers every model shares, `InferenceError`, the `ModelFile` record, and AI Denoise's model: its contract, tiler and gain fit, packed mosaic in, denoised camera RGB out; on Apple platforms its Neural Engine form, run through Core ML by the converted-model loader (`core_ml`) that Sky's GPU form shares | Every workspace crate but `rawmakase-cancel` |
 | `rawmakase-selection` | The selection models (Subject, Background and Sky): their pinned contracts, the image and coverage mappings, automatic selection, edge refinement and their sessions, run through inference's runtime, and on Apple platforms Sky's network converted for Core ML, run through inference's converted-model loader: pixels in, coverage out. The AI masks extension's program runs them; the app never links them | Everything but inference |
-| `rawmakase-denoise` | AI Denoise's service, shared by the app and the command line (re-exported as `rawmakase::ai_denoise`): the queue, the worker and its ONNX session, job keys, the finished-result lookup, `AiBase` for export, `CommandLine` for `render` and `render-batch`, the `rawmakase denoise` development command, and the model pack it runs (`model_install`). Its callers pass the cache, the model's and the runtime's folders and the cancel in | The app, the catalog, export, the selection models and the GUI; it reaches wgpu only through the renderer, whose `AiSource` it hands on |
+| `rawmakase-denoise` | AI Denoise's service, shared by the app and the command line (re-exported as `rawmakase::ai_denoise`): the queue, the worker and its ONNX session, job keys, the finished-result lookup, `AiBase` for export, `CommandLine` for `render` and `render-batch`, the `rawmakase denoise` development command, and which files its model pack holds and where (`pack`); installing it is the app's. Its callers pass the cache, the model's and the runtime's folders and the cancel in | The app, the catalog, export, the installer, an HTTP client, the selection models and the GUI; it reaches wgpu only through the renderer, whose `AiSource` it hands on |
 | `rawmakase-model-install` | Installing a model pack: a folder and its files (the model's `storage::pinned` records), downloaded resumably or copied from a folder, each checked against its size and SHA-256, the receipt that makes a pack installed (whose format and reading are `storage::pinned`'s), the lock across instances, and the models and runtime folders in the local data folder. Which packs exist is its caller's | Everything but the model |
 | `rawmakase-remote` | The optional worker binary that runs the same selection models on another computer, and the AI masks extension's client for it, over a bounded TCP protocol | Everything but the selection models and inference |
 | `rawmakase-protocol` | What the app and its control clients agree on: protocol version, `control.json` endpoint, data folder | Everything |
@@ -256,7 +256,7 @@ between top-level modules (see [boundaries](#boundaries-to-preserve)).
 | `diagnostics` | The system report a bug report asks for (Report an Issue…, `rawmakase system-info`): this build, the system probed once per process and what the window knew, as plain snapshots, with no path, user, file, catalog or profile name | `diagnostics.rs` |
 | `updates` | Release checks and self-update through fastframe-update; the notice itself is in `app` | `updates.rs` |
 | `ai_denoise` | AI Denoise's service (`crates/rawmakase-denoise`), shared by the desktop app and the command line: the queue, the worker and its ONNX session, job keys, the finished-result lookup, `AiBase` for export; `CommandLine` for `render` and `render-batch`, and the `rawmakase denoise` development command. No egui and no `app`: the open photo's result and the Loupe's loader are `app::develop::ai_denoise`'s, and the app passes the user's cache, the model's and the runtime's folders in | `lib.rs`, `command_line.rs`, `bench.rs` |
-| `model_install` | The app's model pack, AI Denoise's (`crates/rawmakase-denoise`): which files it holds and its folder; installing it is `rawmakase-model-install`'s, and the thread and the panel are `app`'s. Select Subject's and Sky's are the AI masks extension's | `model_install.rs` |
+| `model_install` | Installing a model pack (`crates/rawmakase-model-install`): the app installs AI Denoise's (`ai_denoise::pack`, which files it holds and its folder) on the editor's thread, from the panel. Select Subject's and Sky's are the AI masks extension's | `lib.rs` |
 | `lensfun_install` | Downloading, checking, publishing and removing Lensfun's lens database on request (never bundled, never fetched unasked); reading it is `lens::lensfun::installed`'s, the panels and the job thread are `app`'s | `lensfun_install.rs` |
 | `render_command` | `rawmakase render` and `render-batch` as library functions: the edit sources `render` layers, its warnings and refusals, `render-batch`'s jobs. The binary passes in the raw defaults, AI Denoise (with its cache, model and runtime folders), the cancel and where to print; it never reaches `app` | `mod.rs` |
 | `merge_command` | `rawmakase merge-hdr` as a library function: the bracket merged by `rawmakase-hdr-merge` and its DNG published by `merge_hdr` beside the first RAW or at `--output`, never over a file, and with `--catalog` added (and stacked). The binary passes in the cancel Ctrl-C sets, the raw defaults and where to print; it never reaches `app` | `merge_command.rs` |
@@ -445,7 +445,7 @@ it held and every queued one fail, so no Develop request or export waits for it,
 the next request starts a new worker. The Detail panel's switch and Amount are ordinary edits (one
 History step each); a result arriving is not one. `app::develop::panels::inspector::ai_denoise` draws
 the panel's controls, credit and install offer; the model installs through
-`rawmakase_denoise::model_install`, with the installer the AI masks extension uses for the selection models.
+`app::develop::model_installer` through `rawmakase-model-install`, the installer the AI masks extension uses for the selection models; `rawmakase_denoise::pack` says which files it holds, and whether a folder holds them is the model's `storage::pinned`.
 
 ## Data flow
 
@@ -704,7 +704,7 @@ Some features span several owners; each module's docs describe its part:
   knows no workspace crate but the cancellation token; `rawmakase-decode` packs the mosaic and assembles the
   result without knowing the model and defines `AiBase`; `rawmakase-denoise`
   implements `AiBase` with inference (`ai_denoise::Service`) and owns the queue,
-  the model pack (`model_install`) and the cache's use; the app and the command
+  which files its model pack holds (`pack`) and the cache's use; the app and the command
   line choose the cache's, the model's and the runtime's folders. **The engine never sees `AiBase`:** it receives a resolved,
   immutable `develop::AiSource` (highlights recovered on its own, equal only to
   itself) inside the captured `Denoise`, from the Develop session
