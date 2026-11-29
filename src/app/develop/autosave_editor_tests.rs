@@ -113,3 +113,45 @@ fn an_autosave_tells_the_session_whether_or_not_the_document_takes_it() -> anyho
     }
     Ok(())
 }
+
+/// A save autosave could not hand to its saver never started: it is finished
+/// as failed, and the edit saved here instead, with no save left in flight.
+#[test]
+fn autosave_without_a_saver_saves_here() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    let photo = photos.join("image.ARW");
+    std::fs::write(&photo, b"identity fixture")?;
+    let catalog = dir.path().join("test.rawmakase");
+    let mut c = crate::catalog::Catalog::create(&catalog)?;
+    c.add_folder(&photos)?;
+    drop(c);
+    let ctx = egui::Context::default();
+    let l = crate::app::library::Library::load(&catalog, ctx.clone())?;
+    let id = l.session.photos()[0].id;
+    let mut editor = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    editor.library = Some(Box::new(l));
+    editor.document.catalog_photo = Some(id);
+    editor.document.opened_at(photo.clone());
+    editor.autosave = crate::app::develop::autosave::Autosave::gone();
+    editor.document.edit.setup_mut().exposure = 0.8;
+    *editor.document.edit.save_state_mut() = save_state::SaveState::Pending(
+        std::time::Instant::now() - std::time::Duration::from_secs(1),
+    );
+    editor.autosave(&ctx);
+    assert!(!editor.autosave.busy());
+    assert!(matches!(
+        editor.document.edit.save_state(),
+        save_state::SaveState::Clean
+    ));
+    let library = editor.library.as_ref().unwrap();
+    let saved = library.session.catalog().load_edit(id, &photo)?.unwrap();
+    assert_eq!(saved.recipe.exposure, 0.8);
+    Ok(())
+}

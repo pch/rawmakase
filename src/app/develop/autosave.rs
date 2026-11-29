@@ -268,6 +268,20 @@ impl Autosave {
             ..Self::default()
         }
     }
+    /// An autosave whose saver thread is gone without a word: the next submit
+    /// is handed back.
+    pub(in crate::app) fn gone() -> Self {
+        let (jobs, _) = mpsc::channel();
+        let (_, completions) = mpsc::channel();
+        Self {
+            saver: Saver::Idle(Worker {
+                jobs,
+                completions,
+                thread: None,
+            }),
+            ..Self::default()
+        }
+    }
 }
 
 #[cfg(test)]

@@ -270,8 +270,13 @@ impl Editor {
         let Some(Ok(job)) = self.start_save() else {
             return;
         };
-        // No saver thread: save here, as before.
+        let ticket = job.edit.ticket;
+        // No saver thread: the save never started, and fails, so autosave
+        // tries again if saving here can't either.
         if self.autosave.submit(job, ctx).is_err() {
+            self.document
+                .edit
+                .finish_save(ticket, Err("the autosave thread could not start".into()));
             self.flush();
         }
     }
