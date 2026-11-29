@@ -137,7 +137,7 @@ fn a_row_with_a_burst_and_a_bracket() {
             inputs.push(input(&scene, "1-bright", &r, f, 2., 1.));
         }
     }
-    let solution = solve_inputs(inputs, None, &no_progress, Cancel::NEVER).unwrap();
+    let solution = solve_inputs(inputs, None, false, &no_progress, Cancel::NEVER).unwrap();
     assert_eq!(solution.positions.len(), 4, "{solution:#?}");
     let place = |name: &str| {
         solution
@@ -198,7 +198,7 @@ fn a_photo_that_overlaps_nothing_is_named() {
         input(&scene, "b", &camera(10., 0., 0.), f, 1., 0.),
         input(&scene, "away", &camera(90., 0., 0.), f, 1., 0.),
     ];
-    let error = solve_inputs(inputs, None, &no_progress, Cancel::NEVER).unwrap_err();
+    let error = solve_inputs(inputs, None, false, &no_progress, Cancel::NEVER).unwrap_err();
     assert_eq!(error, Error::NoOverlap(vec!["away".into()]));
 }
 
@@ -222,7 +222,7 @@ fn the_stitch_shows_the_scene_where_the_frames_saw_it() {
         .enumerate()
         .map(|(i, r)| input(&scene, &format!("{i}"), r, f, 1., 0.))
         .collect();
-    let solution = solve_inputs(inputs, None, &no_progress, Cancel::NEVER).unwrap();
+    let solution = solve_inputs(inputs, None, false, &no_progress, Cancel::NEVER).unwrap();
     assert_eq!(solution.positions.len(), 3);
     let cameras: Vec<Camera<'_>> = solution
         .positions
@@ -339,7 +339,7 @@ fn the_gpu_renders_as_the_cpu_does() {
         .enumerate()
         .map(|(i, r)| input(&scene, &format!("{i}"), r, f, 1., 0.))
         .collect();
-    let solution = solve_inputs(inputs, None, &no_progress, Cancel::NEVER).unwrap();
+    let solution = solve_inputs(inputs, None, false, &no_progress, Cancel::NEVER).unwrap();
     // The same frames stored turned a quarter turn the other way, as a
     // portrait RAW is, with the cameras told to turn them back.
     let stored: Vec<InMemory> = frames
@@ -456,7 +456,7 @@ fn what_one_frame_alone_saw_is_not_ghosted() {
         input(&seen, "left", &truth[0], f, 1., 0.),
         input(&scene, "right", &truth[1], f, 1., 0.),
     ];
-    let solution = solve_inputs(inputs, None, &no_progress, Cancel::NEVER).unwrap();
+    let solution = solve_inputs(inputs, None, false, &no_progress, Cancel::NEVER).unwrap();
     let cameras: Vec<Camera<'_>> = solution
         .positions
         .iter()
@@ -518,6 +518,82 @@ fn what_one_frame_alone_saw_is_not_ghosted() {
         (got - with).abs() < 0.05 * with,
         "{got}: the object at {with}, without it {without}"
     );
+}
+
+#[test]
+fn an_hdr_place_is_solved_with_the_frame_its_bracket_aligns_to() {
+    let scene = Scene::new(42, 6000);
+    let f = 420.;
+    let mut inputs = Vec::new();
+    for (i, yaw) in [-20., 0., 20.].iter().enumerate() {
+        let r = camera(*yaw, 0., 0.);
+        // The brighter frame first: the darker of two is the one Merge to
+        // HDR aligns a bracket to, whatever the order they were taken in.
+        inputs.push(input(&scene, &format!("{i}-bright"), &r, f, 2., 1.));
+        inputs.push(input(&scene, &format!("{i}"), &r, f, 1., 0.));
+    }
+    let solution = solve_inputs(inputs, None, true, &no_progress, Cancel::NEVER).unwrap();
+    assert_eq!(solution.positions.len(), 3);
+    for p in &solution.positions {
+        assert_eq!(p.shots.len(), 2);
+        assert_eq!(
+            solution.shots[p.reference].ev, 0.,
+            "{:?}",
+            solution.shots[p.reference]
+        );
+    }
+}
+
+/// Every HDR place's bracket merges at the step measured over all of them:
+/// here the EXIF says a stop, the light is 1.8 times (0.85 stops), and one
+/// place's brighter frame saw less, as a single place's measurement can be
+/// off. That place still takes the others' step, so its shadows, which
+/// come from its brighter frame, match its neighbours' at the seams.
+#[test]
+fn every_place_merges_its_bracket_at_one_measured_step() {
+    let scene = Scene::new(42, 6000);
+    let f = 420.;
+    let mut inputs = Vec::new();
+    for (i, yaw) in [-20., 0., 20.].iter().enumerate() {
+        let r = camera(*yaw, 0., 0.);
+        let bright = if i == 2 { 1.4 } else { 1.8 };
+        let dark = input(&scene, &format!("{i}"), &r, f, 1., 0.);
+        let lit = input(&scene, &format!("{i}-bright"), &r, f, bright, 1.);
+        // One place's brighter photo first, so its link runs from it to
+        // the reference.
+        if i == 1 {
+            inputs.extend([lit, dark]);
+        } else {
+            inputs.extend([dark, lit]);
+        }
+    }
+    let solution = solve_inputs(inputs, None, true, &no_progress, Cancel::NEVER).unwrap();
+    assert_eq!(solution.positions.len(), 3);
+    for (p, exposures) in solution.positions.iter().zip(&solution.exposures) {
+        let exposures = exposures.as_ref().expect("a bracket's exposures");
+        for (&s, e) in p.shots.iter().zip(exposures) {
+            let wanted = if solution.shots[s].ev == 0. {
+                0.
+            } else {
+                1.8f64.log2()
+            };
+            assert!((e - wanted).abs() < 0.05, "{}: {e}", solution.shots[s].name);
+        }
+    }
+    // Without HDR nothing is merged, so nothing is measured.
+    let mut plain = Vec::new();
+    for yaw in [-20., 0., 20.] {
+        plain.push(input(
+            &scene,
+            &format!("{yaw}"),
+            &camera(yaw, 0., 0.),
+            f,
+            1.,
+            0.,
+        ));
+    }
+    let solution = solve_inputs(plain, None, false, &no_progress, Cancel::NEVER).unwrap();
+    assert!(solution.exposures.iter().all(Option::is_none));
 }
 
 /// One camera on a canvas wider than it sees, for the renderer alone.

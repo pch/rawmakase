@@ -43,6 +43,11 @@ pub struct MergePano {
     /// Stack the DNG with its RAWs in the catalog, on top.
     #[arg(long, requires = "catalog")]
     pub stack: bool,
+    /// An HDR panorama, as Lightroom's Photo Merge > HDR Panorama: each
+    /// place's exposures are merged by Merge to HDR before the places are
+    /// stitched, aligned by the panorama's own matches.
+    #[arg(long)]
+    pub hdr: bool,
 }
 
 /// The command line's names of [`Projection`]s.
@@ -110,6 +115,7 @@ pub fn merge_pano(
     let solve = Options {
         demosaic: Demosaic::Rawmakase,
         projection: options.projection.map(Projection::from),
+        hdr: options.hdr,
     };
     if options.solve_only {
         let solution = rawmakase_pano::solve(
@@ -516,6 +522,7 @@ mod tests {
             cpu: false,
             catalog: None,
             stack: false,
+            hdr: false,
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let e = merge_pano(
@@ -598,6 +605,7 @@ mod tests {
             cpu: false,
             catalog: Some(catalog_path.clone()),
             stack: true,
+            hdr: true,
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let written = merge_pano(

@@ -65,6 +65,10 @@ pub struct Options {
     pub demosaic: Demosaic,
     /// The projection asked for; `None` chooses one by the field of view.
     pub projection: Option<Projection>,
+    /// An HDR panorama: each place's exposures are merged by Merge to HDR
+    /// before they are stitched, so a place is solved with the frame its
+    /// bracket is aligned to.
+    pub hdr: bool,
 }
 
 /// Where a solve is.
@@ -140,6 +144,19 @@ pub struct Solution {
     pub(crate) rotations: Vec<M3>,
     pub(crate) lens: solve::Lens,
     pub(crate) origin: [f64; 2],
+    /// For each place, the homography from its reference photo's positions
+    /// to each of its photos' (as [`Position::shots`] lists them; centred
+    /// upright full-frame pixels), from the matches between photos taken
+    /// there: how an HDR place's bracket is aligned. `None` for a photo no
+    /// match reaches.
+    pub(crate) within: Vec<Vec<Option<M3>>>,
+    /// For each place of an HDR solve, each of its photos' exposure in
+    /// stops over its reference photo, as [`Position::shots`] lists them:
+    /// the step each photo's EXIF step was measured at, the median over
+    /// every place's photos that share that EXIF step (`exposures`), so a
+    /// bracket taken at every place merges alike at every place. `None`
+    /// without HDR, or for a place with one exposure.
+    pub(crate) exposures: Vec<Option<Vec<f64>>>,
 }
 
 /// Why a solve failed.
@@ -275,7 +292,7 @@ pub fn solve(
         }
         inputs.push(input);
     }
-    solve_inputs(inputs, options.projection, progress, cancel)
+    solve_inputs(inputs, options.projection, options.hdr, progress, cancel)
 }
 
 /// The photo at `path` decoded at half size (all the proxy needs, at a
@@ -466,6 +483,7 @@ fn find(parent: &mut [usize], i: usize) -> usize {
 fn solve_inputs(
     inputs: Vec<Input>,
     projection: Option<Projection>,
+    hdr: bool,
     progress: &(dyn Fn(Stage) + Sync),
     cancel: Cancel<'_>,
 ) -> Result<Solution, Error> {
@@ -528,11 +546,19 @@ fn solve_inputs(
         for (_, s) in &exposures {
             kept[*s] = true;
         }
-        let best = exposures
-            .iter()
-            .map(|(_, s)| *s)
-            .max_by_key(|s| inputs[*s].features.points.len())
-            .unwrap_or(shots[0]);
+        let best = if hdr && exposures.len() > 1 {
+            // The frame Merge to HDR aligns the place's bracket to, so the
+            // merged frame has the rotation solved for it.
+            exposures.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let evs: Vec<f64> = exposures.iter().map(|(ev, _)| *ev).collect();
+            exposures[rawmakase_hdr_merge::bracket::reference(&evs)].1
+        } else {
+            exposures
+                .iter()
+                .map(|(_, s)| *s)
+                .max_by_key(|s| inputs[*s].features.points.len())
+                .unwrap_or(shots[0])
+        };
         reference.push(best);
     }
     // The places' references matched with each other, reusing the pairs
@@ -540,6 +566,16 @@ fn solve_inputs(
     let m = places.len();
     let known: std::collections::HashMap<(usize, usize), Option<solve::Link>> =
         near.iter().copied().zip(near_links).collect();
+    let within: Vec<Vec<Option<M3>>> = places
+        .iter()
+        .zip(&reference)
+        .map(|(shots, &r)| within_place(shots, r, &known))
+        .collect();
+    let exposures = if hdr {
+        exposures(&inputs, &places, &reference, &kept, &known)
+    } else {
+        vec![None; places.len()]
+    };
     let wanted: Vec<(usize, usize)> = (0..m)
         .flat_map(|a| (a + 1..m).map(move |b| (a, b)))
         .collect();
@@ -704,7 +740,45 @@ fn solve_inputs(
         rotations,
         lens: cameras.lens,
         origin,
+        within,
+        exposures,
     })
+}
+
+/// Each of `shots`' homography from `reference`'s positions to its own, by
+/// the matched pairs among them in `known`, chained from the reference
+/// outwards (breadth first) where two weren't matched directly.
+fn within_place(
+    shots: &[usize],
+    reference: usize,
+    known: &std::collections::HashMap<(usize, usize), Option<solve::Link>>,
+) -> Vec<Option<M3>> {
+    let mut found: std::collections::HashMap<usize, M3> = std::collections::HashMap::new();
+    found.insert(reference, linalg::IDENTITY);
+    let mut queue = std::collections::VecDeque::from([reference]);
+    while let Some(a) = queue.pop_front() {
+        let from_reference = found[&a];
+        for &b in shots {
+            if found.contains_key(&b) {
+                continue;
+            }
+            let key = (a.min(b), a.max(b));
+            let Some(Some(link)) = known.get(&key) else {
+                continue;
+            };
+            // The link maps its first photo's positions to its second's.
+            let step = if link.a == a {
+                Some(link.h)
+            } else {
+                linalg::invert(&link.h)
+            };
+            if let Some(step) = step {
+                found.insert(b, linalg::mul(&step, &from_reference));
+                queue.push_back(b);
+            }
+        }
+    }
+    shots.iter().map(|s| found.get(s).copied()).collect()
 }
 
 /// Each place's gain: what its reference photo's linear samples are
@@ -714,20 +788,7 @@ fn solve_inputs(
 /// (both unclipped and above the noise), solved by least squares weighted by
 /// their count, then scaled so the largest gain is 1 and no sample grows.
 fn gains(inputs: &[Input], reference: &[usize], links: &[solve::Link], fixed: usize) -> Vec<f64> {
-    /// Light below this, relative to white, is too noisy to compare.
-    const DARK: f32 = 0.002;
     let m = reference.len();
-    let light = |input: &Input, u: [f64; 2]| -> Option<f32> {
-        let p = &input.proxy;
-        let x = (u[0] + f64::from(p.full[0]) / 2. - p.origin[0]) / p.scale;
-        let y = (u[1] + f64::from(p.full[1]) / 2. - p.origin[1]) / p.scale;
-        let (x, y) = (x.floor(), y.floor());
-        if x < 0. || y < 0. || x >= p.width as f64 || y >= p.height as f64 {
-            return None;
-        }
-        let i = y as usize * p.width + x as usize;
-        (!p.clipped[i] && p.linear[i] > DARK).then_some(p.linear[i])
-    };
     // Unknowns: log gain of every place but `fixed`.
     let index = |p: usize| (p != fixed).then(|| if p < fixed { p } else { p - 1 });
     let n = m.saturating_sub(1);
@@ -738,21 +799,10 @@ fn gains(inputs: &[Input], reference: &[usize], links: &[solve::Link], fixed: us
     let mut atb = vec![0f64; n];
     for l in links {
         let (a, b) = (&inputs[reference[l.a]], &inputs[reference[l.b]]);
-        let mut ratios: Vec<f64> = l
-            .matches
-            .iter()
-            .filter_map(|(ua, ub)| {
-                let (va, vb) = (light(a, *ua)?, light(b, *ub)?);
-                Some(f64::from(vb / va).ln())
-            })
-            .collect();
-        if ratios.len() < 8 {
+        let Some((d, w)) = log_ratio(a, b, l) else {
             continue;
-        }
-        ratios.sort_by(f64::total_cmp);
+        };
         // log g_a − log g_b = log(v_b / v_a).
-        let d = ratios[ratios.len() / 2];
-        let w = ratios.len() as f64;
         let row: Vec<(usize, f64)> = [(l.a, 1.), (l.b, -1.)]
             .into_iter()
             .filter_map(|(p, s)| index(p).map(|i| (i, s)))
@@ -774,6 +824,113 @@ fn gains(inputs: &[Input], reference: &[usize], links: &[solve::Link], fixed: us
         .collect();
     let top = g.iter().copied().fold(f64::MIN_POSITIVE, f64::max);
     g.into_iter().map(|v| v / top).collect()
+}
+
+/// Light below this, relative to white, is too noisy to compare.
+const DARK: f32 = 0.002;
+
+/// How far a bracket's measured step may be from its EXIF's, in stops:
+/// Merge to HDR's own bound.
+const MAX_STEP_OFF: f64 = 0.5;
+
+/// The proxy's light at upright centred full-frame position `u`, `None`
+/// outside it, clipped or too dark to compare.
+fn light(input: &Input, u: [f64; 2]) -> Option<f32> {
+    let p = &input.proxy;
+    let x = (u[0] + f64::from(p.full[0]) / 2. - p.origin[0]) / p.scale;
+    let y = (u[1] + f64::from(p.full[1]) / 2. - p.origin[1]) / p.scale;
+    let (x, y) = (x.floor(), y.floor());
+    if x < 0. || y < 0. || x >= p.width as f64 || y >= p.height as f64 {
+        return None;
+    }
+    let i = y as usize * p.width + x as usize;
+    (!p.clipped[i] && p.linear[i] > DARK).then_some(p.linear[i])
+}
+
+/// The median natural log of `b`'s light over `a`'s at `link`'s matches
+/// (`a` its first photo), and how many matches it was taken over: `None`
+/// for fewer than 8.
+fn log_ratio(a: &Input, b: &Input, link: &solve::Link) -> Option<(f64, f64)> {
+    let mut ratios: Vec<f64> = link
+        .matches
+        .iter()
+        .filter_map(|(ua, ub)| {
+            let (va, vb) = (light(a, *ua)?, light(b, *ub)?);
+            Some(f64::from(vb / va).ln())
+        })
+        .collect();
+    if ratios.len() < 8 {
+        return None;
+    }
+    ratios.sort_by(f64::total_cmp);
+    Some((ratios[ratios.len() / 2], ratios.len() as f64))
+}
+
+/// Each HDR place's photos' exposures in stops over its reference photo
+/// ([`Solution::exposures`]). Each kept photo matched directly with its
+/// reference is measured as [`gains`] measures places, by its proxy's light
+/// over the reference's at their matches; every photo then takes the median
+/// of the measured photos whose EXIF step is its own (within a tenth of a
+/// stop), or its EXIF step when none was measured. A measurement more than
+/// [`MAX_STEP_OFF`] from its EXIF step is left out. One place's measurement
+/// alone can be off by half a stop in a dark scene, and its merged shadows,
+/// which come from its brighter photo, would be that far from its
+/// neighbours' at the seams; the same bracket at every place has the same
+/// step.
+fn exposures(
+    inputs: &[Input],
+    places: &[Vec<usize>],
+    reference: &[usize],
+    kept: &[bool],
+    known: &std::collections::HashMap<(usize, usize), Option<solve::Link>>,
+) -> Vec<Option<Vec<f64>>> {
+    let step = |s: usize, r: usize| inputs[s].ev - inputs[r].ev;
+    let mut measured: Vec<(f64, f64)> = Vec::new();
+    for (shots, &r) in places.iter().zip(reference) {
+        for &s in shots.iter().filter(|&&s| kept[s] && s != r) {
+            let Some(Some(link)) = known.get(&(r.min(s), r.max(s))) else {
+                continue;
+            };
+            let Some((d, _)) = log_ratio(&inputs[link.a], &inputs[link.b], link) else {
+                continue;
+            };
+            // `d` is the link's second photo's over its first's.
+            let stops = d / std::f64::consts::LN_2;
+            let stops = if link.a == r { stops } else { -stops };
+            // Merge to HDR refuses a step this far from the EXIF's; one
+            // place's alone doesn't speak for the others.
+            if (stops - step(s, r)).abs() <= MAX_STEP_OFF {
+                measured.push((step(s, r), stops));
+            }
+        }
+    }
+    places
+        .iter()
+        .zip(reference)
+        .map(|(shots, &r)| {
+            if !shots.iter().any(|&s| kept[s] && step(s, r).abs() >= 0.1) {
+                return None;
+            }
+            Some(
+                shots
+                    .iter()
+                    .map(|&s| {
+                        let nominal = step(s, r);
+                        if nominal.abs() < 0.1 {
+                            return 0.;
+                        }
+                        let mut alike: Vec<f64> = measured
+                            .iter()
+                            .filter(|(n, _)| (n - nominal).abs() < 0.1)
+                            .map(|(_, m)| *m)
+                            .collect();
+                        alike.sort_by(f64::total_cmp);
+                        alike.get(alike.len() / 2).copied().unwrap_or(nominal)
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
 }
 
 /// The focal length in pixels from the EXIF: by the 35 mm equivalent over

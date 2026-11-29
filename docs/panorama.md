@@ -16,13 +16,14 @@ as an ordinary raw, as Lightroom's panoramas do. It lives in
 - The stitch on the GPU, with the CPU form as its reference and fallback.
 - Seams: frames blend only in a narrow band along where one hands over to
   the next.
+- HDR panoramas: each place's exposures merged by Merge to HDR, then
+  stitched (`--hdr`).
 - Auto Crop, and the DNG's starting edit, XMP and preview.
 - `--catalog` and `--stack`, as `merge-hdr`'s.
 
 Still to come: seams that go around what moved or stands near (after a
 patent check; today a seam that crosses such a thing still blends it),
-multiband blending, lens profiles for vignetting, HDR panoramas, and the
-Photo Merge window.
+multiband blending, lens profiles for vignetting, and the Photo Merge window.
 
 ## The solve
 
@@ -201,7 +202,46 @@ VirtualFocalLength, VirtualImageXCenter and YCenter), whose units Lightroom's
 files don't make clear. And the edit and the preview are worked out from a
 small DNG of the same photo (the canvas averaged to at most 2048 pixels on its
 long edge while it renders, under the same facts), not from the DNG itself,
-which RAWmakase would decode whole.
+which RAWmakase would decode whole. On the 191 MP HDR panorama, opening it
+whole took the stitch to 11 GB; it now takes 5.8 GB, most of it for Merge to
+HDR's brackets.
+
+## HDR panoramas
+
+With `--hdr` (Lightroom's Photo Merge › HDR Panorama), a place with photos of
+more than one exposure is merged by Merge to HDR before the places are
+stitched. The place is solved with the photo Merge to HDR aligns its bracket
+to (`bracket::reference`: the one nearest the median exposure, of two the
+darker), and the bracket's other photos are aligned to it by the homographies
+the panorama's own matches found between them (chained through the photos in
+between when two weren't matched), turned into the decoded frames' pixels,
+not by Auto Align. Each place keeps its sharpest photo of each exposure.
+
+Nor is each bracket's exposure step Merge to HDR's to measure, place by
+place. The solve measures each photo's step over its place's reference as it
+measures the places' gains (the median ratio of their proxies' light at
+their matches), and every photo takes the median of the steps measured for
+its EXIF step at every place, or the EXIF step where none could be measured
+(a measurement more than half a stop from it is left out); Merge to HDR is
+given those (`Given::exposures`), and refuses one more than half a stop from
+the EXIF's as it refuses a step it measured. A merged place's shadows come from its brighter
+photo, so a step measured wrong at one place shows as a seam in a dark sky:
+on the Seoul panorama one place's merge measured its ISO 1600 photo 0.53
+stops over its ISO 800 one where the others measured 0.86 to 1.03, and its
+sky came out 1.35 times its neighbour's. The merged light, in the bracket's
+darkest photo's units, is scaled to its reference photo's, so the place's
+gain applies to it as to a single photo. A merged place holds more
+light than one photo's white; the stitch scales every place down by the most
+any holds after its gain, and raises BaselineExposure by as much, so nothing
+clips (within the bound above). An HDR place renders at its reference photo's brightness, the darker
+of two.
+
+On the Seoul panorama (12 places of an ISO 800 and an ISO 1600 photo, at
+night, by hand) Auto Align refused the first bracket ("too little of it is
+exposed well in both frames"); aligned by the matches, all 12 merge and the
+panorama stitches in 42 s on a loaded machine, with 5.2 GB at most (a
+bracket's merge holds up to four frames). Lit signs and windows that clip in
+the single-photo stitch keep their detail, and buildings' edges don't double.
 
 ## Where the methods come from
 
@@ -227,7 +267,7 @@ planned: US 9,978,120 B2 covers it. Nor is Fill Edges' content-aware fill.
 ## The command line
 
 ```
-rawmakase merge-pano IMG_1.CR3 IMG_2.CR3 … [-o out.dng | --solve-only] [--projection spherical|cylindrical|perspective] [--cpu] [--catalog Photos.rawmakase [--stack]]
+rawmakase merge-pano IMG_1.CR3 IMG_2.CR3 … [-o out.dng | --solve-only] [--hdr] [--projection spherical|cylindrical|perspective] [--cpu] [--catalog Photos.rawmakase [--stack]]
 ```
 
 The photos go in the order they were taken. It prints each place (where it
