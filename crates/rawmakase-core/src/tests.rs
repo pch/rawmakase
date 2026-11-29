@@ -266,10 +266,9 @@ fn a_recipe_reads_back_from_its_saved_form() {
     let missing = Recipe::load_from(dir.path().join("none.json")).unwrap_err();
     assert_eq!(missing.kind(), ErrorKind::Missing(Missing::File));
     std::fs::write(&file, "{}").unwrap();
-    assert_eq!(
-        Recipe::load_from(&file).unwrap_err().kind(),
-        ErrorKind::Invalid
-    );
+    let e = Recipe::load_from(&file).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Invalid);
+    assert!(format!("{e}").contains(&file.display().to_string()), "{e}");
     std::fs::write(&file, [0xff, 0xfe, 0xfd]).unwrap();
     assert_eq!(
         Recipe::load_from(&file).unwrap_err().kind(),
@@ -338,9 +337,20 @@ fn a_presets_upright_is_measured_on_a_full_decode() {
     )
     .unwrap();
     let brighter = ctx.load_preset(&exposure).unwrap();
-    // Whether to decode before applying says so for an Upright mode too.
+    // Whether to decode before applying says so for an Upright mode too,
+    // with Lightroom's transforms or without: they are another photo's.
     assert!(preset.measures_photo());
     assert!(!brighter.measures_photo());
+    let transforms = dir.path().join("transforms.xmp");
+    std::fs::write(
+        &transforms,
+        std::fs::read_to_string(&file).unwrap().replace(
+            r#"crs:PerspectiveUpright="1""#,
+            r#"crs:PerspectiveUpright="1" crs:UprightTransform_0="1,0,0,0,1,0,0,0,1""#,
+        ),
+    )
+    .unwrap();
+    assert!(ctx.load_preset(&transforms).unwrap().measures_photo());
     let applied = photo
         .apply_preset(&guided, &brighter, Some(&full))
         .unwrap()
@@ -354,6 +364,19 @@ fn a_presets_upright_is_measured_on_a_full_decode() {
             .unwrap();
         assert_eq!(exported.notices.len(), 1);
     }
+    // Guides that correct as nearly as they allow (one too short to use
+    // beside two that are) are measured here, so a render shows them.
+    let guide = |a, b| rawmakase_model::model::transform::UprightGuide { a, b };
+    guided.0.upright.guides = vec![
+        guide([0.2, 0.1], [0.2, 0.9]),
+        guide([0.8, 0.1], [0.8, 0.9]),
+        guide([0.5, 0.5], [0.5, 0.505]),
+    ];
+    let applied = photo
+        .apply_preset(&guided, &brighter, Some(&full))
+        .unwrap()
+        .recipe;
+    assert!(!applied.0.upright.needs_analysis());
 }
 
 /// A profile is chosen from the photo's own, as the Profile menu chooses it:

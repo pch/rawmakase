@@ -1834,7 +1834,11 @@ stages 5 and 6.
   a frame and its export differed by 12 of 255 on average with Upright
   Auto; the architectural review found it.) A Guided Upright whose guides
   can't be solved says why, so `Exported`'s notice became `notices`, which
-  `render` and `render-batch` print.
+  `render` and `render-batch` print. Guides that correct nothing are left
+  for the export to measure and report; guides that correct as nearly as
+  they allow are measured when the preset is applied, so the frame matches
+  the export, and their reason is not reported (`Applied` could carry it,
+  when an app asks).
 - *Explicit, two ways* (stage 4). The RAW decoders' file readers reach a
   catalog by one route, its opener: `NewPhotoDefaults` is what Preferences
   give, and nothing else. Imports go where the libraries look first

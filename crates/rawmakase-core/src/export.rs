@@ -289,7 +289,7 @@ impl Photo {
         // measures it: a recipe measured when its preset was applied has
         // nothing left.
         if let Some(issue) = crate::edit::measure(&mut recipe, image.camera()) {
-            notices.push(Notice::GuidedUpright(issue));
+            notices.push(Notice::GuidedUpright(issue.message()));
         }
         let job = job::Photo {
             image: image.camera().clone(),

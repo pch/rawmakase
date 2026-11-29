@@ -127,7 +127,13 @@ impl Recipe {
                 anyhow::Error::from(e).context(format!("{} is not a saved recipe", path.display())),
             )
         })?;
-        Self::from_json(&text)
+        let not_a_recipe = |e: anyhow::Error| {
+            invalid(e.context(format!("{} is not a saved recipe", path.display())))
+        };
+        let recipe =
+            rawmakase_model::model::saved_format::from_text(&text).map_err(not_a_recipe)?;
+        recipe.validate().map_err(not_a_recipe)?;
+        Ok(Recipe(recipe))
     }
 
     /// Whether the edit renders AI Denoise, which an export runs with the
