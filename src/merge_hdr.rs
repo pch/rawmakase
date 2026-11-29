@@ -17,9 +17,12 @@ use crate::model::settings_groups::{
     self, GroupInclusion, GroupSelection, SettingGroup, Source, Target,
 };
 use crate::raw_defaults::DevelopDefaults;
+use crate::xmp::write::{MergeKind, MergedDng};
 use anyhow::{Context, Result};
 use rawmakase_cancel::Cancel;
-use rawmakase_hdr_merge::{Destination, Error, Extras, Merged, Preview, write_dng};
+use rawmakase_hdr_merge::{
+    Destination, Encoded, Error, Extras, FrameInput, Merged, Preview, write_encoded,
+};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -50,13 +53,16 @@ pub struct Published {
 }
 
 /// The settings of the active photo a merge starts with.
-fn carried() -> GroupSelection {
+fn carried(kind: MergeKind) -> GroupSelection {
     let mut groups = GroupSelection::none();
     for group in [
         SettingGroup::WhiteBalance,
         SettingGroup::TreatmentAndProfile,
         SettingGroup::LensProfileCorrections,
     ] {
+        if group == SettingGroup::LensProfileCorrections && kind == MergeKind::Panorama {
+            continue;
+        }
         groups.set(group, GroupInclusion::Included);
     }
     groups
@@ -76,13 +82,25 @@ pub fn starting_edit(
     crop: Option<[f32; 4]>,
     lensfun: &crate::lens::lensfun::installed::Handle,
 ) -> (Recipe, Vec<String>) {
+    starting_edit_for(defaults, active, m, profiles, crop, lensfun, MergeKind::Hdr)
+}
+
+fn starting_edit_for(
+    defaults: &Recipe,
+    active: Active<'_>,
+    m: &Metadata,
+    profiles: &[Arc<CameraProfile>],
+    crop: Option<[f32; 4]>,
+    lensfun: &crate::lens::lensfun::installed::Handle,
+    kind: MergeKind,
+) -> (Recipe, Vec<String>) {
     let transferred = settings_groups::transfer(
         Source {
             recipe: active.recipe,
             metadata: active.metadata,
         },
         defaults,
-        &carried(),
+        &carried(kind),
         Target {
             metadata: m,
             profiles,
@@ -92,10 +110,20 @@ pub fn starting_edit(
     let mut recipe = transferred.recipe;
     if let Some(crop) = crop {
         recipe.crop = ImageFrame::for_metadata(m).rect_from_unrotated(crop);
+    } else if kind == MergeKind::Panorama {
+        recipe.crop = [0., 0., 1., 1.];
     }
     // Lightroom's merges start with HDR off, whatever the preference for new
     // photos says, and without a limit.
     recipe.hdr = Default::default();
+    if kind == MergeKind::Panorama {
+        // The panorama's projection no longer has the lens geometry of any source.
+        recipe.lens_builtin = false;
+        recipe.lens_file_correction = false;
+        recipe.lens_profile = false;
+        recipe.lens_manual_distortion = 0.;
+        recipe.lens_ca = false;
+    }
     (recipe, transferred.notes)
 }
 
@@ -106,6 +134,41 @@ pub fn starting_edit(
 /// is in place, which then isn't published.
 pub fn publish(
     merged: &Merged,
+    active: Active<'_>,
+    raw_defaults: &DevelopDefaults,
+    libraries: &crate::libraries::Libraries,
+    destination: &Destination,
+    software: &str,
+    cancel: Cancel<'_>,
+) -> Result<Published> {
+    publish_linear(
+        LinearMerge {
+            dng: &merged.dng,
+            inputs: &merged.inputs,
+            crop: merged.crop,
+            reference: &merged.inputs[merged.frames[merged.reference].input].path,
+            kind: MergeKind::Hdr,
+        },
+        active,
+        raw_defaults,
+        libraries,
+        destination,
+        software,
+        cancel,
+    )
+}
+
+pub(crate) struct LinearMerge<'a> {
+    pub dng: &'a Encoded,
+    pub inputs: &'a [FrameInput],
+    pub crop: Option<[f32; 4]>,
+    pub reference: &'a Path,
+    pub kind: MergeKind,
+}
+
+/// Publishes a linear merge with a starting edit in both its XMP and catalog record.
+pub(crate) fn publish_linear(
+    merged: LinearMerge<'_>,
     active: Active<'_>,
     raw_defaults: &DevelopDefaults,
     libraries: &crate::libraries::Libraries,
@@ -146,20 +209,20 @@ pub fn publish(
     );
     let defaults =
         crate::edits::resolve(&EditRecord::default(), path, &m, &profiles, raw_defaults)?.recipe;
-    let (recipe, notes) = starting_edit(
+    let (recipe, notes) = starting_edit_for(
         &defaults,
         active,
         &m,
         &profiles,
         merged.crop,
         &libraries.lensfun,
+        merged.kind,
     );
     recipe.validate()?;
     let captured = crate::photo::camera_exif(path).and_then(|e| e.captured());
     let preview = preview(raw, &recipe, cancel)?;
     drop(provisional);
     let rendered = crate::time::now_xmp();
-    let reference = &merged.inputs[merged.frames[merged.reference].input].path;
     for path in destination.paths() {
         if path.exists() {
             continue;
@@ -167,10 +230,11 @@ pub fn publish(
         let xmp = crate::xmp::write::merged_dng_packet(
             &recipe,
             &m,
-            &crate::xmp::write::MergedDng {
+            &MergedDng {
+                kind: merged.kind,
                 creator_tool: software.into(),
                 name: file_name(&path),
-                reference: file_name(reference),
+                reference: file_name(merged.reference),
                 captured: captured.clone(),
                 now: rendered.clone(),
             },
@@ -186,7 +250,13 @@ pub fn publish(
             }),
         };
         // A name taken since it was found free goes to the next.
-        match write_dng(merged, &extras, &Destination::Exactly(path), cancel) {
+        match write_encoded(
+            merged.dng,
+            merged.inputs,
+            &extras,
+            &Destination::Exactly(path),
+            cancel,
+        ) {
             Err(Error::Exists(_)) if matches!(destination, Destination::Beside { .. }) => {}
             written => {
                 return Ok(Published {

@@ -680,9 +680,18 @@ pub fn packet(r: &Recipe, m: &Metadata, photo: &Photo) -> String {
     packet_for(r, m, photo, None)
 }
 
-/// What a DNG Merge to HDR wrote says of itself in its XMP.
+/// The merge that produced a linear DNG.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MergeKind {
+    #[default]
+    Hdr,
+    Panorama,
+}
+
+/// What a merged DNG says of itself in XMP.
 #[derive(Clone, Debug, Default)]
 pub struct MergedDng {
+    pub kind: MergeKind,
     /// As [`Photo::creator_tool`].
     pub creator_tool: String,
     /// The DNG's file name (`crs:RawFileName`).
@@ -696,9 +705,8 @@ pub struct MergedDng {
     pub now: String,
 }
 
-/// The XMP packet a DNG Merge to HDR wrote holds, as Lightroom Classic's
-/// merges hold one: `r`, its starting settings, still to be applied
-/// (`crs:AlreadyApplied` False), and `aux:IsMergedHDR`. `m` is the DNG's.
+/// The XMP packet a merge holds: its starting settings, still to be applied
+/// (`crs:AlreadyApplied` False), and which kind of merge it is.
 pub fn merged_dng_packet(r: &Recipe, m: &Metadata, merged: &MergedDng) -> String {
     let photo = Photo {
         creator_tool: merged.creator_tool.clone(),
@@ -737,8 +745,12 @@ fn packet_for(r: &Recipe, m: &Metadata, photo: &Photo, merged: Option<&MergedDng
     if photo.lens && !m.lens_model.is_empty() {
         attributes.push(("aux:Lens".into(), m.lens_model.clone()));
     }
-    if merged.is_some() {
-        attributes.push(("aux:IsMergedHDR".into(), "True".into()));
+    if let Some(merge) = merged {
+        let tag = match merge.kind {
+            MergeKind::Hdr => "aux:IsMergedHDR",
+            MergeKind::Panorama => "aux:IsMergedPanorama",
+        };
+        attributes.push((tag.into(), "True".into()));
     }
     let preserved = merged.map_or(&photo.raw_name, |m| &m.reference);
     if !preserved.is_empty() {

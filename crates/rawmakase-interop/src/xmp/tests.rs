@@ -3985,6 +3985,7 @@ fn a_merged_dngs_packet_is_its_starting_settings() -> Result<()> {
         ..Default::default()
     };
     let merged = write::MergedDng {
+        kind: write::MergeKind::Hdr,
         creator_tool: "RAWmakase 0.0.0".into(),
         name: "IMG_9814-HDR.dng".into(),
         reference: "IMG_9815.CR3".into(),
@@ -3992,6 +3993,17 @@ fn a_merged_dngs_packet_is_its_starting_settings() -> Result<()> {
         now: "2026-11-19T10:15:00Z".into(),
     };
     let packet = write::merged_dng_packet(&r, &m, &merged);
+    let panorama = write::merged_dng_packet(
+        &r,
+        &m,
+        &write::MergedDng {
+            kind: write::MergeKind::Panorama,
+            ..merged
+        },
+    );
+    assert!(panorama.contains("aux:IsMergedPanorama"));
+    assert!(!panorama.contains("aux:IsMergedHDR"));
+
     for attribute in [
         r#"aux:IsMergedHDR="True""#,
         r#"xmpMM:PreservedFileName="IMG_9815.CR3""#,
