@@ -218,8 +218,10 @@ pub fn check_output(output: &Path, space: OutputSpace) -> Result<()> {
 /// What the commands run in: the library's context, made from the desktop's
 /// folders, caches and GPU, and what else the desktop keeps that they use.
 pub struct Desktop<'a> {
-    /// What every photo is opened, edited, rendered and exported in.
-    pub ctx: &'a Context,
+    /// Makes the context every photo is opened, edited, rendered and exported
+    /// in, with the GPU (opened, and its exports on it) when the command's
+    /// `--gpu` asks: the one input that decides where a command renders.
+    pub context: &'a dyn Fn(bool) -> Result<Context>,
     /// The same folders and caches as the crates' handles, for what the
     /// library doesn't do: reading a catalog's or a legacy sidecar's edit,
     /// and the developer's outputs (`--tap`, `--hdr`, `--fast`), which are
@@ -352,7 +354,7 @@ pub fn render(
     cancel: Cancel<'_>,
     console: &mut Console<'_>,
 ) -> Result<()> {
-    let ctx = desktop.ctx;
+    let ctx = &(desktop.context)(o.gpu)?;
     let input = &o.input;
     let output = &o.output;
     ensure!(
@@ -676,6 +678,55 @@ fn developer_output(
         )?;
         return Ok(());
     }
+    let export_options = ExportOptions {
+        max_edge: o.max_edge,
+        quality: o
+            .jxl_quality
+            .or(o.quality)
+            .unwrap_or(ExportOptions::default().quality),
+        jxl_lossy: o.jxl_quality.is_some(),
+        ..Default::default()
+    };
+    let replace = if o.overwrite {
+        crate::export::Replace::Overwrite
+    } else {
+        crate::export::Replace::NoClobber
+    };
+    if let Some(encoding) = o.hdr_output() {
+        // `--fast --hdr-export`: the HDR export of the half-size decode, as
+        // the command has always written it.
+        let checked = edit.checked()?;
+        let (width, height, peak, pixels) = if encoding.gain_map {
+            let (master, base) =
+                backend.render_hdr_and_sdr(&im, &checked, ai.as_ref(), o.max_edge, cancel)?;
+            let (w, h, peak) = (master.width, master.height, master.peak);
+            let pixels =
+                crate::export::Pixels::GainMap(crate::export::GainMapPixels::new(base, &master)?);
+            (w, h, peak, pixels)
+        } else {
+            let master = backend.render_hdr(&im, &checked, ai.as_ref(), o.max_edge, cancel)?;
+            let (w, h, peak) = (master.width, master.height, master.peak);
+            let pixels =
+                crate::export::Pixels::Hdr(crate::export::HdrPixels::encode(&master, encoding));
+            (w, h, peak, pixels)
+        };
+        crate::export::export_pixels(
+            output,
+            input,
+            &pixels,
+            &im.metadata,
+            &export_options,
+            &crate::export::Embed::default(),
+            replace,
+            None,
+        )?;
+        writeln!(
+            console.out,
+            "{width}x{height} HDR export, peak {peak} | total {:?}",
+            started.elapsed()
+        )?;
+        return Ok(());
+    }
     let target_format = Format::from_path(output).unwrap_or(Format::Jpeg);
     let pixel_format = crate::export::job::pixel_format_for(target_format, false);
     let out = backend.render_export(
@@ -693,15 +744,7 @@ fn developer_output(
         input,
         &out,
         &im.metadata,
-        &ExportOptions {
-            max_edge: o.max_edge,
-            quality: o
-                .jxl_quality
-                .or(o.quality)
-                .unwrap_or(ExportOptions::default().quality),
-            jxl_lossy: o.jxl_quality.is_some(),
-            ..Default::default()
-        },
+        &export_options,
         &crate::export::Embed {
             camera: Some(
                 crate::photo::camera_exif(input)
@@ -709,11 +752,7 @@ fn developer_output(
             ),
             ..Default::default()
         },
-        if o.overwrite {
-            crate::export::Replace::Overwrite
-        } else {
-            crate::export::Replace::NoClobber
-        },
+        replace,
     )?;
     let max = im.pixels.iter().flatten().copied().fold(0f32, f32::max);
     writeln!(
@@ -783,7 +822,7 @@ pub fn render_batch(
     cancel: Cancel<'_>,
     console: &mut Console<'_>,
 ) -> Result<()> {
-    let ctx = desktop.ctx;
+    let ctx = &(desktop.context)(o.gpu)?;
     let input = &o.input;
     let jobs: Vec<Job> = serde_json::from_str(&std::fs::read_to_string(&o.jobs)?)?;
     let photo = ctx.open(input, cancel)?;

@@ -38,9 +38,18 @@ fn defaults(preset: &Path) -> RawDefaults {
     }
 }
 
-/// A context with no data or cache folder, as an app's first one.
-fn context() -> Context {
-    Context::builder().build().unwrap()
+/// The context the binary makes for a command, without its folders: with
+/// `gpu`, the GPU opened and the exports on it, as `--gpu` asks.
+fn context_for(gpu: bool) -> Result<Context> {
+    use crate::library::Gpu;
+    let builder = if gpu {
+        Context::builder()
+            .gpu(Gpu::Open(Default::default()))
+            .gpu_exports(true)
+    } else {
+        Context::builder().gpu(Gpu::Off)
+    };
+    Ok(builder.build()?)
 }
 
 /// What a command printed, and how it ended.
@@ -86,7 +95,7 @@ fn exposure_rendered(
         render(
             &options,
             &Desktop {
-                ctx: &context(),
+                context: &context_for,
                 libraries: &Default::default(),
                 raw_defaults: &|| raw_defaults.clone(),
             },
@@ -205,7 +214,7 @@ fn render_refuses_an_existing_output_without_overwrite() {
         render(
             &options,
             &Desktop {
-                ctx: &context(),
+                context: &context_for,
                 libraries: &Default::default(),
                 raw_defaults: &|| raw_defaults.clone(),
             },
@@ -223,7 +232,7 @@ fn render_refuses_an_existing_output_without_overwrite() {
                 ..options.clone()
             },
             &Desktop {
-                ctx: &context(),
+                context: &context_for,
                 libraries: &Default::default(),
                 raw_defaults: &|| raw_defaults.clone(),
             },
@@ -262,7 +271,7 @@ fn render_asks_for_what_the_desktop_keeps_only_when_it_needs_it() {
             render(
                 &options,
                 &Desktop {
-                    ctx: &context(),
+                    context: &context_for,
                     libraries: &Default::default(),
                     raw_defaults: &read_defaults,
                 },
@@ -318,7 +327,7 @@ fn render_writes_a_jpeg_at_the_quality_asked_for() {
             render(
                 &options,
                 &Desktop {
-                    ctx: &context(),
+                    context: &context_for,
                     libraries: &Default::default(),
                     raw_defaults: &|| raw_defaults.clone(),
                 },
@@ -369,7 +378,7 @@ fn render_batch_writes_its_jpegs_at_the_quality_asked_for() {
             render_batch(
                 &options,
                 &Desktop {
-                    ctx: &context(),
+                    context: &context_for,
                     libraries: &Default::default(),
                     raw_defaults: &RawDefaults::default,
                 },
@@ -425,7 +434,7 @@ fn render_batch_skips_existing_outputs_and_reports_failed_jobs() {
                 gpu: false,
             },
             &Desktop {
-                ctx: &context(),
+                context: &context_for,
                 libraries: &Default::default(),
                 raw_defaults: &RawDefaults::default,
             },
@@ -533,7 +542,7 @@ fn render_and_render_batch_with_gpu_flag_match_cpu_output() {
                 render(
                     &options,
                     &Desktop {
-                        ctx: &context(),
+                        context: &context_for,
                         libraries: &Default::default(),
                         raw_defaults: &RawDefaults::default,
                     },
@@ -596,7 +605,7 @@ fn render_and_render_batch_with_gpu_flag_match_cpu_output() {
             render_batch(
                 &options,
                 &Desktop {
-                    ctx: &context(),
+                    context: &context_for,
                     libraries: &Default::default(),
                     raw_defaults: &RawDefaults::default,
                 },
@@ -663,7 +672,7 @@ fn an_xmp_keeps_the_upright_it_records() {
             render(
                 &options,
                 &Desktop {
-                    ctx: &context(),
+                    context: &context_for,
                     libraries: &Default::default(),
                     raw_defaults: &RawDefaults::default,
                 },
@@ -686,6 +695,89 @@ fn the_command_lines_jpeg_xl_is_lossless() {
     assert!(!command_line_settings().jxl_lossy);
 }
 
+/// `--fast` with `--hdr-export` writes the HDR export it asks for from the
+/// half-size decode, as it always has, never an SDR file in its place.
+#[test]
+fn a_fast_hdr_export_is_an_hdr_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "chart.dng");
+    let metadata = crate::photo::open(&photo, &crate::photo::LensProfiles::none())
+        .unwrap()
+        .metadata;
+    let mut hdr = Recipe::for_metadata(&metadata);
+    hdr.hdr.enabled = true;
+    let recipe = dir.path().join("hdr.json");
+    crate::presets::save_preset(&recipe, &hdr, &metadata).unwrap();
+    let out = dir.path().join("fast-hdr.tif");
+    let options = Render {
+        input: photo,
+        output: out.clone(),
+        recipe: Some(recipe),
+        fast: true,
+        hdr_export: Some(HdrTransferArg::Pq),
+        ..Default::default()
+    };
+    let run = run(|console| {
+        render(
+            &options,
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(run.result.is_ok(), "{:?}: {}", run.result, run.err);
+    assert!(run.out.contains("HDR export, peak"), "{}", run.out);
+    // A PQ master in Rec. 2020 at half the chart's size: 16 bits a sample.
+    let written = image::open(&out).unwrap();
+    assert_eq!(written.width(), 485, "half size");
+    assert!(
+        matches!(written, image::DynamicImage::ImageRgb16(_)),
+        "{:?}",
+        written.color()
+    );
+}
+
+/// `--gpu` is the one input that decides where a command renders: the
+/// context is made for it, so a GPU run is never the CPU's by a context
+/// that disagrees with the option.
+#[test]
+fn the_context_is_made_as_gpu_asks() {
+    use std::cell::RefCell;
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "chart.dng");
+    let asked = RefCell::new(Vec::new());
+    let context = |gpu: bool| {
+        asked.borrow_mut().push(gpu);
+        context_for(gpu)
+    };
+    for gpu in [false, true] {
+        let options = Render {
+            input: photo.clone(),
+            output: dir.path().join(format!("gpu-{gpu}.png")),
+            max_edge: 64,
+            gpu,
+            ..Default::default()
+        };
+        let run = run(|console| {
+            render(
+                &options,
+                &Desktop {
+                    context: &context,
+                    libraries: &Default::default(),
+                    raw_defaults: &RawDefaults::default,
+                },
+                Cancel::NEVER,
+                console,
+            )
+        });
+        assert!(run.result.is_ok(), "{:?}: {}", run.result, run.err);
+    }
+    assert_eq!(*asked.borrow(), [false, true]);
+}
 /// `--rule-dump` writes the global tone rule's diagnostics beside a stage tap,
 /// for `scripts/corpus/scene-tone-rule.py`; a tap without it writes none.
 #[test]
@@ -712,7 +804,7 @@ fn a_stage_tap_writes_the_tone_rules_diagnostics_only_when_asked() {
             render(
                 &options,
                 &Desktop {
-                    ctx: &context(),
+                    context: &context_for,
                     libraries: &Default::default(),
                     raw_defaults: &RawDefaults::default,
                 },
