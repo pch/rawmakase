@@ -26,6 +26,7 @@ fn js_error(error: editor::Error) -> napi::Error {
             }
             _ => Status::GenericFailure,
         },
+        editor::Error::Write(_) => Status::GenericFailure,
         _ => Status::InvalidArg,
     };
     napi::Error::new(status, error.to_string())
@@ -202,11 +203,11 @@ impl Addon {
         self.editor.describe()
     }
 
-    /// Saves the recipe of the photo opened as edit `photo` as a preset;
-    /// resolves with the session's history.
+    /// Saves the edit of the photo opened as edit `photo`; resolves with the
+    /// session's history.
     #[napi]
-    pub fn save_recipe(&self, path: String, photo: u32) -> AsyncTask<SaveRecipe> {
-        AsyncTask::new(SaveRecipe {
+    pub fn save_edit(&self, path: String, photo: u32) -> AsyncTask<SaveEdit> {
+        AsyncTask::new(SaveEdit {
             editor: self.editor.clone(),
             path: path.into(),
             photo,
@@ -263,19 +264,19 @@ impl Task for Export {
     }
 }
 
-pub struct SaveRecipe {
+pub struct SaveEdit {
     editor: Editor,
     path: PathBuf,
     photo: u32,
 }
 
-impl Task for SaveRecipe {
+impl Task for SaveEdit {
     type Output = String;
     type JsValue = String;
 
     fn compute(&mut self) -> napi::Result<String> {
         self.editor
-            .save_recipe(self.photo, &self.path)
+            .save_edit(self.photo, &self.path)
             .map_err(js_error)
     }
 

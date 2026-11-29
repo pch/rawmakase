@@ -67,6 +67,8 @@ pub enum Error {
     Superseded,
     /// The render thread could not be started.
     Thread(String),
+    /// The edit could not be written where it was to be saved.
+    Write(std::io::Error),
 }
 
 impl std::fmt::Display for Error {
@@ -78,6 +80,7 @@ impl std::fmt::Display for Error {
             Self::NoSuchPoint(index) => write!(f, "The curve has no point {index}"),
             Self::Superseded => f.write_str("Another photo was opened meanwhile"),
             Self::Thread(e) => write!(f, "The render thread could not start: {e}"),
+            Self::Write(e) => write!(f, "The edit could not be saved: {e}"),
         }
     }
 }
@@ -500,31 +503,40 @@ impl Editor {
         Ok((document.photo.clone(), document.session.recipe().clone()))
     }
 
-    /// Saves the recipe of the photo opened as edit `asked`, as it is when the
-    /// write's turn comes, as a RAWmakase preset at `path`, which leaves no
-    /// unsaved changes unless the recipe changes while it is written. The
+    /// Saves the edit of the photo opened as edit `asked`, as it is when the
+    /// write's turn comes, at `path`: the whole recipe in RAWmakase's saved
+    /// form ([`Recipe::to_json`]), which leaves no unsaved changes unless the
+    /// recipe changes while it is written. The
     /// photo is named when Save is pressed, before its dialog: once another
     /// has taken its place, the save is refused as [`Error::Superseded`] and
     /// writes nothing. A save waits for one already writing. Takes as long as
     /// the write: call it off the interface's thread. Returns the session's
     /// `history`.
-    pub fn save_recipe(&self, asked: u32, path: &Path) -> Result<String> {
-        self.save_with(asked, path, |photo, recipe, path| {
-            photo.save_recipe(recipe, path)
+    pub fn save_edit(&self, asked: u32, path: &Path) -> Result<String> {
+        self.save_with(asked, path, |recipe, path| {
+            std::fs::write(path, recipe.to_json())
         })
     }
 
-    /// [`Editor::save_recipe`], writing with `write`: for a test to hold a
+    /// Saves the recipe of the photo opened as edit `asked` as a RAWmakase
+    /// preset at `path`, for other photos to start from and for `rawmakase
+    /// render --recipe`: not the whole edit, and no save of it.
+    pub fn save_as_preset(&self, asked: u32, path: &Path) -> Result<()> {
+        let (photo, recipe) = self.document(asked)?;
+        Ok(photo.save_as_preset(&recipe, path)?)
+    }
+
+    /// [`Editor::save_edit`], writing with `write`: for a test to hold a
     /// write while another save begins.
     #[doc(hidden)]
     pub fn save_with(
         &self,
         asked: u32,
         path: &Path,
-        write: impl FnOnce(&Photo, &Recipe, &Path) -> rawmakase_core::Result<()>,
+        write: impl FnOnce(&Recipe, &Path) -> std::io::Result<()>,
     ) -> Result<String> {
         let _ordered = self.shared.saves.lock().unwrap_or_else(|e| e.into_inner());
-        let (photo, save, recipe) = {
+        let (save, recipe) = {
             let mut state = self.state();
             let document = state.document.as_mut().ok_or(Error::NoPhoto)?;
             if document.asked != asked {
@@ -535,18 +547,18 @@ impl Editor {
             let recipe = save
                 .as_ref()
                 .map_or_else(|| document.session.recipe().clone(), |s| s.recipe().clone());
-            (document.photo.clone(), save, recipe)
+            (save, recipe)
         };
-        let written = write(&photo, &recipe, path);
+        let written = write(&recipe, path);
         let mut state = self.state();
         let document = state.document.as_mut().ok_or(Error::NoPhoto)?;
         // A save of a photo since replaced counts for nothing in the new one's
         // session.
         if let Some(save) = save {
-            let result = written.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"));
+            let result = written.as_ref().map(|_| ()).map_err(ToString::to_string);
             document.session.finish_save(save, result);
         }
-        written?;
+        written.map_err(Error::Write)?;
         Ok(history(&document.session).to_string())
     }
 }
