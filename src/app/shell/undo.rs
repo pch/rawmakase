@@ -65,6 +65,9 @@ pub(in crate::app) enum Command {
     Keywords(Box<KeywordCommand>),
     /// A smart collection's rules changed; undone in the Library.
     SmartRules(Box<crate::app::library::smart_editor::SmartRulesCommand>),
+    /// Faces named, confirmed, rejected or unnamed, or people merged or removed;
+    /// undone in the Library.
+    People(Box<crate::app::library::PeopleCommand>),
 }
 
 impl Command {
@@ -139,6 +142,11 @@ impl Command {
             Command::Sync(sync) => {
                 sync.edits.retain(|e| e.id != id);
                 !sync.edits.is_empty()
+            }
+            // The faces and people change whichever photos are left.
+            Command::People(change) => {
+                change.forget_photo(id);
+                true
             }
         }
     }
@@ -221,6 +229,12 @@ impl UndoLog {
         self.undo.clear();
         self.redo.clear();
     }
+    /// Lets go of every change to faces and people, once all face data is deleted:
+    /// none of them can be undone or done again.
+    pub(in crate::app) fn forget_people(&mut self) {
+        self.undo.retain(|c| !matches!(c, Command::People(_)));
+        self.redo.retain(|c| !matches!(c, Command::People(_)));
+    }
     pub(in crate::app) fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -249,6 +263,16 @@ enum Direction {
 }
 
 impl Editor {
+    /// Deletes all face data of the catalog (not undone), and every step of
+    /// people's from the undo log with it.
+    pub(in crate::app) fn delete_face_data(&mut self) -> Result<()> {
+        self.sync_undo();
+        if let Some(library) = &mut self.library {
+            library.delete_face_data()?;
+        }
+        self.undo_log.forget_people();
+        Ok(())
+    }
     /// Moves the changes Library and Develop made into the log, in the order
     /// they were made.
     pub(in crate::app) fn sync_undo(&mut self) {
@@ -317,6 +341,12 @@ impl Editor {
                     .take_smart_done()
                     .into_iter()
                     .map(|change| (change.sequence, Command::SmartRules(Box::new(change)))),
+            );
+            commands.extend(
+                library
+                    .take_people_done()
+                    .into_iter()
+                    .map(|change| (change.sequence, Command::People(Box::new(change)))),
             );
             commands.extend(
                 library
@@ -493,6 +523,15 @@ impl Editor {
                 };
                 self.apply_library(verb, &change.summary, &change.place, None, |library| {
                     library.restore_keywords(rows, other)
+                })
+            }
+            Command::People(change) => {
+                let (rows, other) = match direction {
+                    Direction::Undo => (&change.change.before, &change.change.after),
+                    Direction::Redo => (&change.change.after, &change.change.before),
+                };
+                self.apply_library(verb, &change.summary, &change.place, None, |library| {
+                    library.restore_people(rows, other)
                 })
             }
             // Applied by `apply_tree`, which can keep what it takes away.

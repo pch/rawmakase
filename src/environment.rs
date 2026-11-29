@@ -59,6 +59,11 @@ pub fn libraries() -> crate::libraries::Libraries {
 pub fn ai_denoise_model() -> std::path::PathBuf {
     crate::ai_denoise::pack::dir(&crate::environment::local_data_dir())
 }
+/// Where the face models finding people runs are kept on this computer: in
+/// the same `models` folder as AI Denoise's.
+pub fn face_models() -> std::path::PathBuf {
+    rawmakase_faces::pack::dir(&crate::environment::local_data_dir())
+}
 
 /// The ONNX Runtime libraries AI Denoise runs on, found once as the desktop
 /// has always looked for them, and tried in this order until one loads

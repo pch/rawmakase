@@ -191,6 +191,7 @@ fn quitting_stops_the_workers_in_order() {
             EditInWatch,
             LibraryPreviews,
             SidecarWrite,
+            FindPeople,
             MapTiles,
         ]
     );

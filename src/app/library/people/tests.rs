@@ -1,0 +1,2268 @@
+//! Finding people in the Library: grouping and naming at the undo log's boundary,
+//! the scan's failure and the views, with synthetic faces drawn into JPEGs (no
+//! photo of a person). `RAWMAKASE_UI_SHOTS=<dir>` draws the views to PNGs.
+use super::*;
+use crate::app::Editor;
+use crate::app::testing::*;
+use crate::catalog::{FaceScan, FoundFace};
+use anyhow::Result;
+use eframe::egui;
+
+/// A cartoon face's colours: skin, hair and shirt, one set per person.
+const LOOKS: [([u8; 3], [u8; 3], [u8; 3]); 8] = [
+    ([236, 196, 164], [60, 40, 30], [70, 110, 170]),
+    ([198, 150, 110], [20, 20, 20], [180, 70, 60]),
+    ([241, 210, 180], [200, 150, 60], [90, 150, 90]),
+    ([150, 100, 70], [30, 25, 20], [230, 180, 60]),
+    ([225, 185, 150], [120, 70, 40], [120, 80, 160]),
+    ([250, 220, 195], [230, 220, 200], [60, 60, 60]),
+    ([180, 130, 95], [80, 50, 30], [200, 120, 150]),
+    ([230, 190, 160], [160, 60, 40], [50, 140, 150]),
+];
+
+/// An 800 × 600 photo of one synthetic face of `person` at `(x, y)` (fractions of
+/// the width and height), `size` across, on a plain backdrop; and the face's box.
+fn face_photo(person: usize, x: f32, y: f32, size: f32) -> (image::RgbImage, [f32; 4]) {
+    let (w, h) = (800u32, 600u32);
+    let (skin, hair, shirt) = LOOKS[person % LOOKS.len()];
+    let back = [
+        120 + (person * 17 % 80) as u8,
+        130 + (person * 29 % 70) as u8,
+        140,
+    ];
+    let (cx, cy) = (x * w as f32, y * h as f32);
+    let r = size / 2.;
+    let image = image::RgbImage::from_fn(w, h, |px, py| {
+        let (dx, dy) = (px as f32 - cx, py as f32 - cy);
+        let inside = |ax: f32, ay: f32, rx: f32, ry: f32| {
+            ((px as f32 - ax) / rx).powi(2) + ((py as f32 - ay) / ry).powi(2) <= 1.
+        };
+        let eye = |side: f32| inside(cx + side * r * 0.35, cy - r * 0.1, r * 0.1, r * 0.12);
+        let mouth = inside(cx, cy + r * 0.42, r * 0.32, r * 0.1) && dy > r * 0.4;
+        let c = if eye(-1.) || eye(1.) {
+            [30, 30, 40]
+        } else if mouth {
+            [170, 60, 70]
+        } else if inside(cx, cy, r * 0.8, r) {
+            skin
+        } else if inside(cx, cy - r * 0.25, r * 0.95, r) && dy < 0. {
+            hair
+        } else if dy > r * 0.9 && dx.abs() < r * 1.6 {
+            shirt
+        } else {
+            back
+        };
+        image::Rgb(c)
+    });
+    let bbox = [
+        (cx - r * 0.8) / w as f32,
+        (cy - r) / h as f32,
+        r * 1.6 / w as f32,
+        r * 2. / h as f32,
+    ];
+    (image, bbox)
+}
+
+/// A unit vector for person `person`, a little different for each `n`.
+fn vector(person: usize, n: usize) -> Vec<f32> {
+    let mut v = vec![0.0f32; 16];
+    v[person % 16] = 1.0;
+    v[(person + 1 + n) % 16] += 0.05 * (n % 3) as f32;
+    rawmakase_faces::embed::normalized(v).unwrap()
+}
+
+/// A catalog of `faces` synthetic photos, each with one face of the person
+/// `person_of(i)` given, recorded as found, and finding people on.
+fn catalog_of_faces(
+    count: usize,
+    person_of: impl Fn(usize) -> usize,
+) -> Result<(tempfile::TempDir, std::path::PathBuf, Vec<PhotoId>)> {
+    let d = tempfile::tempdir()?;
+    let photos = d.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    for i in 0..count {
+        let person = person_of(i);
+        let x = 0.35 + 0.3 * ((i * 7) % 5) as f32 / 5.;
+        let (image, _) = face_photo(person, x, 0.45, 220.);
+        image.save(photos.join(format!("face-{i:03}.jpg")))?;
+    }
+    let path = d.path().join("people.rawmakase");
+    let mut catalog = crate::catalog::Catalog::create(&path)?;
+    catalog.add_folder(&photos)?;
+    let mut ids: Vec<(String, PhotoId)> = catalog
+        .photos()?
+        .into_iter()
+        .map(|p| (p.filename, p.id))
+        .collect();
+    ids.sort();
+    let mut scans = Vec::new();
+    for (i, (name, id)) in ids.iter().enumerate() {
+        let person = person_of(i);
+        let x = 0.35 + 0.3 * ((i * 7) % 5) as f32 / 5.;
+        let (_, bbox) = face_photo(person, x, 0.45, 220.);
+        scans.push(FaceScan {
+            photo: *id,
+            model: FACES.key(),
+            identity: crate::storage::Identity::read(&photos.join(name))?,
+            size: (800, 600),
+            faces: vec![FoundFace {
+                bbox,
+                score: 0.95,
+                pixels: 176.,
+                landmarks: [[bbox[0], bbox[1]]; 5],
+                embedding: vector(person, i),
+            }],
+        });
+    }
+    catalog.set_finds_people(true)?;
+    catalog.save_face_scans(&scans)?;
+    Ok((d, path, ids.into_iter().map(|(_, id)| id).collect()))
+}
+
+/// Draws frames until grouping has answered everything asked of it, and its answers
+/// are written.
+fn grouping_idle(e: &mut Editor) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let library = e.library.as_mut().unwrap();
+        library.poll_people(None, false);
+        if library.people.worker.as_ref().is_none_or(|w| !w.busy()) {
+            library.poll_people(None, false);
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "grouping never answered"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Draws frames until grouping has answered and its answer is written.
+fn settle_grouping(e: &mut Editor) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let library = e.library.as_mut().unwrap();
+        library.poll_people(None, false);
+        let grouped = library.people.worker.as_ref().is_some_and(|w| !w.busy())
+            && library
+                .session
+                .catalog()
+                .faces(&FACES.key())
+                .unwrap()
+                .iter()
+                .any(|f| f.cluster.is_some() || f.state == FaceState::Confirmed);
+        if grouped {
+            library.poll_people(None, false);
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "grouping never answered"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn editor_of(path: &std::path::Path, ctx: &egui::Context) -> Result<Editor> {
+    let mut e = Editor::with_context(
+        ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.library = Some(Box::new(crate::app::library::Library::load(
+        path,
+        ctx.clone(),
+    )?));
+    e.module = crate::app::Module::Library;
+    Ok(e)
+}
+
+fn keywords(e: &Editor, id: PhotoId) -> Vec<String> {
+    e.library
+        .as_ref()
+        .unwrap()
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.id == id)
+        .map(|p| p.keywords.clone())
+        .unwrap_or_default()
+}
+
+/// Faces of one person grouped, named in the view, and the name taken back with one
+/// Undo and given again with Redo, keywords and all.
+#[test]
+fn naming_a_group_is_one_undo_step() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(8, |i| usize::from(i >= 5))?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let data = library.people_data();
+    let tiles = view::tiles(&data.faces, &data.people, view::Sort::Name, false, "");
+    assert_eq!(
+        tiles.iter().map(|t| t.photos).collect::<Vec<_>>(),
+        [5, 3],
+        "two groups, the biggest first"
+    );
+    library.change_people(
+        PeopleEdit::Name(tiles[0].faces.clone(), "Ann".into()),
+        "Name Ann",
+    );
+    e.sync_undo();
+    assert_eq!(keywords(&e, ids[0]), ["Ann < People"]);
+    e.undo();
+    assert!(keywords(&e, ids[0]).is_empty());
+    assert!(e.library.as_mut().unwrap().people_data().people.is_empty());
+    e.redo();
+    assert_eq!(keywords(&e, ids[0]), ["Ann < People"]);
+    // Grouping again after the name keeps it.
+    settle_grouping(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let data = library.people_data();
+    let named = data
+        .faces
+        .iter()
+        .filter(|f| f.state == FaceState::Confirmed)
+        .count();
+    assert_eq!(named, 5);
+    Ok(())
+}
+
+/// Models that can't be loaded stop the scan with the reason, and the busy state
+/// clears; nothing is scanned again until finding people is turned on again.
+#[test]
+fn a_scan_whose_models_fail_says_why_and_stops() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (d, path, _) = catalog_of_faces(2, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    // The faces recorded are of other files than the ones there: scanned again.
+    let library = e.library.as_mut().unwrap();
+    library.session.delete_face_data()?;
+    library.set_finds_people(true)?;
+    let empty = d.path().join("no-models");
+    std::fs::create_dir(&empty)?;
+    library.poll_people(models_in(&empty), false);
+    assert!(library.people_progress().is_some());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while library.people.scan.is_some() {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        library.poll_people(models_in(&empty), false);
+    }
+    assert!(library.people.failure.is_some());
+    library.poll_people(models_in(&empty), false);
+    assert!(library.people.scan.is_none(), "stopped after a failure");
+    Ok(())
+}
+
+/// The People view takes no photo keys: the grid behind it is hidden.
+#[test]
+fn the_people_view_takes_no_grid_keys() -> Result<()> {
+    let (_d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    e.library.as_mut().unwrap().open_people();
+    let live = e.live_keys(&e.context.clone());
+    assert!(!live.has(crate::app::shell::keymap::Context::Grid));
+    e.library.as_mut().unwrap().show_grid();
+    assert!(!e.library.as_ref().unwrap().people_open());
+    Ok(())
+}
+
+/// The face models in folder `dir`, with no ONNX Runtime to load them on.
+fn models_in(dir: &std::path::Path) -> Option<FaceModels<'_>> {
+    Some(FaceModels { dir, runtime: &[] })
+}
+
+/// An installer whose folder holds files standing in for the face models, as an
+/// install leaves them: nothing loads them in a shot.
+fn fake_models(dir: &std::path::Path) -> crate::app::develop::model_installer::Installer {
+    use rawmakase_pack::{RECEIPT, receipt};
+    let files = rawmakase_faces::pack::files();
+    for file in &files {
+        std::fs::File::create(dir.join(file.name))
+            .unwrap()
+            .set_len(file.size_bytes)
+            .unwrap();
+    }
+    std::fs::write(dir.join(RECEIPT), receipt(&files)).unwrap();
+    crate::app::develop::model_installer::Installer::new(
+        crate::app::develop::model_installer::FACES,
+        dir.to_path_buf(),
+    )
+}
+
+/// Draws `add` over the whole window, as the app draws itself.
+fn whole_window(ctx: &egui::Context, add: impl FnOnce(&mut egui::Ui)) {
+    let screen = ctx.content_rect();
+    egui::Area::new(egui::Id::new("people-shot"))
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            ui.set_min_size(screen.size());
+            ui.set_max_size(screen.size());
+            add(ui);
+        });
+}
+
+/// Every face's cut-out, waited for, so a shot shows them.
+fn wait_for_crops(library: &mut Library, ctx: &egui::Context) {
+    let faces = library.people_data().faces.clone();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while faces.iter().any(|f| library.face_crop(ctx, f).is_none()) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the faces were never cut out"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// About 30 people, named and not: the overview at a wide window.
+fn crowd() -> Result<(tempfile::TempDir, std::path::PathBuf)> {
+    // 32 people with 1 to 4 photos each.
+    let sizes: Vec<usize> = (0..32).map(|p| 1 + (p * 7) % 4).collect();
+    let mut owners = Vec::new();
+    for (p, n) in sizes.iter().enumerate() {
+        owners.extend(std::iter::repeat_n(p, *n));
+    }
+    let (d, path, _) = catalog_of_faces(owners.len(), |i| owners[i])?;
+    let mut catalog = crate::catalog::Catalog::open(path.as_path())?;
+    let faces = catalog.faces(&FACES.key())?;
+    // A group per person; a person of one photo is alone, as grouping leaves it.
+    let groups: BTreeMap<FaceId, i64> = faces
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| sizes[owners[*i]] > 1)
+        .map(|(i, f)| (f.id, owners[i] as i64 + 1))
+        .collect();
+    let known = faces.iter().map(|f| f.id).collect();
+    catalog.save_face_grouping(&FACES.key(), &known, &groups, &BTreeMap::new())?;
+    const NAMES: [&str; 18] = [
+        "Ada", "Bo", "Carla", "Dev", "Elif", "Finn", "Greta", "Henrik", "Henrik", "Ines", "Jonas",
+        "Kai", "Lena", "Mats", "Noor", "Olu", "Pia", "Quinn",
+    ];
+    for (p, name) in NAMES.iter().enumerate() {
+        let mine: Vec<FaceId> = faces
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| owners[*i] == p)
+            .map(|(_, f)| f.id)
+            .collect();
+        if name == &"Henrik" && p == 8 {
+            // A second Henrik: another person of the same name, as a Lightroom
+            // catalog may bring.
+            let keyword = catalog.create_keyword("Henrik ", None)?.0;
+            catalog
+                .db_for_tests()
+                .execute("INSERT INTO people(id, keyword) VALUES (900, ?)", [keyword])?;
+            catalog.confirm_faces(&mine, PersonId(900))?;
+        } else {
+            catalog.name_faces(&mine, name)?;
+        }
+    }
+    Ok((d, path))
+}
+
+#[test]
+fn shots_of_the_people_view() -> Result<()> {
+    if std::env::var_os("RAWMAKASE_UI_SHOTS").is_none() {
+        return Ok(());
+    }
+    let (_d, path) = crowd()?;
+    let models = tempfile::tempdir()?;
+    let open = |e: &mut Editor, ctx: &egui::Context| {
+        let mut library = crate::app::library::Library::load(&path, ctx.clone()).unwrap();
+        library.open_people();
+        // The models stand installed, the scan stopped: nothing runs in a shot.
+        library.stop_finding_people();
+        e.faces_model = fake_models(models.path());
+        wait_for_crops(&mut library, ctx);
+        e.library = Some(Box::new(library));
+        e.module = crate::app::Module::Library;
+    };
+    let overview = |e: &mut Editor, ctx: &egui::Context| {
+        open(e, ctx);
+        e.panels.library.right = crate::app::shell::panels::Visibility::Hidden;
+    };
+    crate::app::ui::shots::shot(
+        "people-overview",
+        egui::vec2(1760., 1100.),
+        overview,
+        |e, ctx| {
+            whole_window(ctx, |ui| e.draw(ui));
+        },
+    );
+    let naming = |e: &mut Editor, ctx: &egui::Context| {
+        overview(e, ctx);
+        let library = e.library.as_mut().unwrap();
+        let data = library.people_data();
+        let tiles = view::tiles(&data.faces, &data.people, view::Sort::Name, false, "");
+        let group = tiles.iter().find_map(|t| t.group).unwrap();
+        library.people.view.naming_for_shot(group, "He");
+    };
+    crate::app::ui::shots::shot(
+        "people-naming",
+        egui::vec2(1760., 1100.),
+        naming,
+        |e, ctx| {
+            whole_window(ctx, |ui| e.draw(ui));
+        },
+    );
+    let person = |e: &mut Editor, ctx: &egui::Context| {
+        open(e, ctx);
+        let library = e.library.as_mut().unwrap();
+        let ada = library
+            .people_data()
+            .people
+            .iter()
+            .find(|p| p.name == "Dev")
+            .unwrap()
+            .id;
+        // Two of Dev's faces suggested, as grouping would suggest them.
+        let theirs: Vec<FaceId> = library
+            .people_data()
+            .faces
+            .iter()
+            .filter(|f| f.person == Some(ada))
+            .map(|f| f.id)
+            .collect();
+        library.change_people(PeopleEdit::Unname(theirs[1..].to_vec()), "Unname");
+        let suggested: BTreeMap<FaceId, PersonId> = theirs[1..].iter().map(|f| (*f, ada)).collect();
+        library
+            .session
+            .save_face_grouping(
+                &FACES.key(),
+                &theirs.iter().copied().collect(),
+                &BTreeMap::new(),
+                &suggested,
+            )
+            .unwrap();
+        library.people.data = None;
+        library.people.view.person = Some(ada);
+        wait_for_crops(library, ctx);
+    };
+    crate::app::ui::shots::shot(
+        "people-person",
+        egui::vec2(1400., 800.),
+        person,
+        |e, ctx| {
+            whole_window(ctx, |ui| e.draw(ui));
+        },
+    );
+    // Two of the faces suggested for Dev chosen, to confirm or take back together.
+    let choosing = |e: &mut Editor, ctx: &egui::Context| {
+        person(e, ctx);
+        let library = e.library.as_mut().unwrap();
+        let dev = library.people.view.person.unwrap();
+        let suggested: Vec<FaceId> = library
+            .people_data()
+            .faces
+            .iter()
+            .filter(|f| f.person == Some(dev) && f.state == FaceState::Suggested)
+            .map(|f| f.id)
+            .take(2)
+            .collect();
+        library.people.view.choose_faces_for_shot(true, &suggested);
+    };
+    crate::app::ui::shots::shot(
+        "people-person-chosen",
+        egui::vec2(1400., 800.),
+        choosing,
+        |e, ctx| {
+            whole_window(ctx, |ui| e.draw(ui));
+        },
+    );
+    // Three unnamed groups chosen in the overview, being named together.
+    let groups = |e: &mut Editor, ctx: &egui::Context| {
+        overview(e, ctx);
+        let library = e.library.as_mut().unwrap();
+        let data = library.people_data();
+        let ids: Vec<i64> = view::tiles(&data.faces, &data.people, view::Sort::Name, false, "")
+            .iter()
+            .filter_map(|t| t.group)
+            .take(3)
+            .collect();
+        library.people.view.choose_groups_for_shot(&ids, "Gr");
+    };
+    crate::app::ui::shots::shot(
+        "people-groups-chosen",
+        egui::vec2(1760., 1100.),
+        groups,
+        |e, ctx| {
+            whole_window(ctx, |ui| e.draw(ui));
+        },
+    );
+    // Dev's name clicked on his page: in a field, being typed over.
+    let renaming = |e: &mut Editor, ctx: &egui::Context| {
+        person(e, ctx);
+        let library = e.library.as_mut().unwrap();
+        let dev = library.people.view.person.unwrap();
+        library.people.view.renaming_for_shot(dev, "Devika");
+    };
+    crate::app::ui::shots::shot(
+        "people-person-renaming",
+        egui::vec2(1400., 800.),
+        renaming,
+        |e, ctx| {
+            whole_window(ctx, |ui| e.draw(ui));
+        },
+    );
+    let loupe = |e: &mut Editor, ctx: &egui::Context| {
+        open(e, ctx);
+        let library = e.library.as_mut().unwrap();
+        let first = library.session.photos()[0].id;
+        library.people.open = false;
+        library.people.show_boxes = true;
+        library.select(Some(first));
+        library.open_loupe();
+    };
+    crate::app::ui::shots::shot("people-loupe", egui::vec2(1200., 800.), loupe, |e, ctx| {
+        whole_window(ctx, |ui| e.draw(ui));
+    });
+    Ok(())
+}
+
+/// A naming saved while the catalog's keyword lists can't be read again is still a
+/// step for Undo: only listing the photos again failed.
+#[test]
+fn a_naming_saved_but_not_listed_again_can_be_undone() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(4, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let faces: Vec<FaceId> = library.people_data().faces.iter().map(|f| f.id).collect();
+    // A keyword of the photo whose export settings can't be read when it is listed.
+    let catalog = library.session.catalog_mut_for_tests();
+    catalog.add_keywords(&ids[..1], &[vec!["Trip".into()]])?;
+    let broken = "INSERT INTO keyword_export(keyword, include, parents)
+                  SELECT id, 'x', 'x' FROM keywords WHERE name = 'Trip'";
+    catalog.db_for_tests().execute_batch(broken)?;
+    library.change_people(PeopleEdit::Name(faces, "Ann".into()), "Name Ann");
+    let catalog = library.session.catalog_mut_for_tests();
+    catalog
+        .db_for_tests()
+        .execute_batch("DELETE FROM keyword_export")?;
+    e.sync_undo();
+    assert!(e.can_undo(), "the naming is not in the log");
+    e.undo();
+    assert_eq!(keywords(&e, ids[0]), ["Trip"]);
+    Ok(())
+}
+
+/// The Loupe's own view places faces only over an unedited photo: an edited one shown
+/// there is its stored preview, which its crop may cut to a frame of the same shape
+/// as the file's.
+#[test]
+fn the_loupe_places_faces_only_over_an_unedited_photo() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(1, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.library.as_mut().unwrap();
+    assert!(library.loupe_places_faces(ids[0]));
+    library
+        .session
+        .catalog()
+        .db_for_tests()
+        .execute("UPDATE photos SET recipe='{}' WHERE id=?", [ids[0].0])?;
+    assert!(!library.loupe_places_faces(ids[0]));
+    Ok(())
+}
+
+/// The face models' download finishing says finding people starts only when it is on:
+/// turned off meanwhile, the download is kept and nothing starts.
+#[test]
+fn the_models_installed_say_finding_people_starts_only_when_on() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(1, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    e.library.as_mut().unwrap().set_finds_people(false)?;
+    e.tx.send(crate::app::worker::Event::FaceModelInstalled(Ok(())))
+        .unwrap();
+    e.events(&ctx);
+    assert_eq!(e.messages.line(), "Face models installed");
+    e.library.as_mut().unwrap().set_finds_people(true)?;
+    e.tx.send(crate::app::worker::Event::FaceModelInstalled(Ok(())))
+        .unwrap();
+    e.events(&ctx);
+    assert_eq!(
+        e.messages.line(),
+        "Face models installed: finding people starts"
+    );
+    Ok(())
+}
+
+/// Another window deleting all face data (or turning finding people off) stops this
+/// window's scan at its next save: nothing is kept, the scan ends, and the setting
+/// is read again, so this window shows finding people off. Grouping lets go of the
+/// faces deleted and stops: turned on again here, a new grouping groups the faces
+/// found anew among themselves alone.
+#[test]
+fn a_scan_stops_when_another_window_turns_finding_people_off() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (d, path, ids) = catalog_of_faces(4, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.library.as_mut().unwrap();
+    assert!(library.finds_people());
+    let models = d.path().join("models");
+    std::fs::create_dir(&models)?;
+    let found = |library: &Library, photo: PhotoId, n: usize| -> Result<FaceScan> {
+        let path = library.photo(photo).expect("a photo").path.clone();
+        Ok(FaceScan {
+            photo,
+            model: FACES.key(),
+            identity: crate::storage::Identity::read(&path)?,
+            size: (800, 600),
+            faces: vec![FoundFace {
+                bbox: [0.1, 0.1, 0.2, 0.2],
+                score: 0.9,
+                pixels: 176.,
+                landmarks: [[0.1, 0.1]; 5],
+                embedding: vector(0, n),
+            }],
+        })
+    };
+    let feed = |library: &mut Library, scans: Vec<FaceScan>| {
+        let generation = library.session.generation();
+        library.people.scan = Some(scan::Scan::finished(
+            vec![scan::Read::Scanned(scans)],
+            generation,
+        ));
+        library.poll_people(models_in(&models), false);
+    };
+    // The other window, on the same file.
+    crate::catalog::Catalog::open(path.as_path())?.delete_face_data()?;
+    let late = found(library, ids[0], 9)?;
+    feed(library, vec![late]);
+    assert!(library.session.catalog().faces(&FACES.key())?.is_empty());
+    assert!(library.people.scan.is_none());
+    assert!(!library.finds_people(), "this window still has it on");
+    // As after Delete All Face Data here: grouping doesn't read the faces again
+    // while finding people is off.
+    assert!(library.people.worker.is_none(), "grouping kept while off");
+    library.poll_people(models_in(&models), false);
+    assert!(library.people.scan.is_none(), "scanning again");
+    // On again here: two faces of the person whose four were deleted. Too few for
+    // a group of their own, they are in none: the deleted ones don't count.
+    library.set_finds_people(true)?;
+    let anew = vec![found(library, ids[0], 10)?, found(library, ids[1], 11)?];
+    feed(library, anew);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while library.people.worker.as_ref().is_some_and(|w| w.busy()) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "grouping never answered"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        library.poll_people(models_in(&models), false);
+    }
+    library.poll_people(models_in(&models), false);
+    let faces = library.session.catalog().faces(&FACES.key())?;
+    assert_eq!(faces.len(), 2);
+    assert!(
+        faces
+            .iter()
+            .all(|f| f.cluster.is_none() && f.person.is_none()),
+        "grouped with the deleted faces: {faces:?}"
+    );
+    Ok(())
+}
+
+/// Delete All Face Data can't be undone, nor can the namings before it: the undo log
+/// lets go of them.
+#[test]
+fn deleting_face_data_leaves_nothing_of_people_to_undo() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(4, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let faces: Vec<FaceId> = library.people_data().faces.iter().map(|f| f.id).collect();
+    library.change_people(PeopleEdit::Name(faces, "Ann".into()), "Name Ann");
+    e.sync_undo();
+    assert!(e.can_undo());
+    e.delete_face_data()?;
+    assert!(
+        !e.can_undo(),
+        "a naming before the deletion is still in the log"
+    );
+    e.undo();
+    assert_eq!(keywords(&e, ids[0]), ["Ann < People"]);
+    Ok(())
+}
+
+/// A face found again where one rejected for a person was is still not them, for
+/// grouping too: it is grouped with the faces like it rather than left out as
+/// though suggested for them.
+#[test]
+fn a_face_found_again_stays_rejected_for_grouping() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (d, path, ids) = catalog_of_faces(8, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let faces = library.session.catalog().faces(&FACES.key())?;
+    let named: Vec<FaceId> = faces[..4].iter().map(|f| f.id).collect();
+    library.change_people(PeopleEdit::Name(named, "Ann".into()), "Name Ann");
+    let ann = library.session.catalog().people(&FACES.key())?[0].id;
+    let others: Vec<FaceId> = faces[4..].iter().map(|f| f.id).collect();
+    library.change_people(PeopleEdit::Reject(others, ann), "Not Ann");
+    grouping_idle(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let faces = library.session.catalog().faces(&FACES.key())?;
+    let group = faces[4].cluster;
+    assert!(group.is_some(), "the faces rejected are a group: {faces:?}");
+    // The last one's file changed, and the face is found again where it was.
+    let was = faces[7].clone();
+    let mut identity = library.session.catalog().face_scans(&FACES.key())?[&ids[7]].clone();
+    identity.size += 1;
+    library
+        .session
+        .catalog_mut_for_tests()
+        .db_for_tests()
+        .execute("DELETE FROM photo_checksums WHERE photo=?", [ids[7].0])?;
+    let models = d.path().join("models");
+    std::fs::create_dir(&models)?;
+    let generation = library.session.generation();
+    library.people.scan = Some(scan::Scan::finished(
+        vec![scan::Read::Scanned(vec![FaceScan {
+            photo: ids[7],
+            model: FACES.key(),
+            identity,
+            size: (800, 600),
+            faces: vec![FoundFace {
+                bbox: was.bbox,
+                score: was.score,
+                pixels: was.pixels,
+                landmarks: was.landmarks,
+                embedding: was.embedding.clone(),
+            }],
+        }])],
+        generation,
+    ));
+    library.poll_people(models_in(&models), false);
+    grouping_idle(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let faces = library.session.catalog().faces(&FACES.key())?;
+    let again = faces
+        .iter()
+        .find(|f| f.photo == ids[7])
+        .expect("found again");
+    assert_ne!(again.id, was.id);
+    assert_eq!(
+        library
+            .session
+            .catalog()
+            .face_rejections()?
+            .iter()
+            .filter(|r| r.0 == again.id)
+            .count(),
+        1
+    );
+    assert_eq!((again.person, again.cluster), (None, group), "{again:?}");
+    Ok(())
+}
+
+/// Turned off and on again, finding people scans what it didn't; Stop then on again
+/// too. The photos it never got to are not taken for tried.
+#[test]
+fn turning_finding_people_on_again_resumes() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (d, path, _) = catalog_of_faces(2, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.library.as_mut().unwrap();
+    library.session.delete_face_data()?;
+    library.set_finds_people(true)?;
+    let empty = d.path().join("no-models");
+    std::fs::create_dir(&empty)?;
+    let run = |library: &mut Library| {
+        library.poll_people(models_in(&empty), false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while library.people.scan.is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            library.poll_people(models_in(&empty), false);
+        }
+    };
+    run(library);
+    assert!(library.people.failure.is_some());
+    library.set_finds_people(false)?;
+    library.set_finds_people(true)?;
+    library.poll_people(models_in(&empty), false);
+    assert!(
+        library.people_progress().is_some(),
+        "on again, it scans again"
+    );
+    library.stop_finding_people();
+    run(library);
+    library.set_finds_people(true)?;
+    library.poll_people(models_in(&empty), false);
+    assert!(library.people_progress().is_some(), "resumed after Stop");
+    Ok(())
+}
+
+/// With nothing changed, the photos to scan aren't worked out again every frame.
+#[test]
+fn the_photos_to_scan_are_read_only_when_something_changed() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(3, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.library.as_mut().unwrap();
+    let models = tempfile::tempdir()?;
+    library.poll_people(models_in(models.path()), false);
+    let read = library.people.todo_reads;
+    for _ in 0..20 {
+        library.poll_people(models_in(models.path()), false);
+    }
+    assert_eq!(library.people.todo_reads, read);
+    // A file operation holds the catalog: a scan under way stops with the reads.
+    library.retry_people();
+    library.session.delete_face_data()?;
+    library.poll_people(models_in(models.path()), false);
+    assert!(library.people.scan.is_some());
+    library.suspend_background_reads();
+    assert!(library.people.scan.is_none());
+    library.poll_people(models_in(models.path()), false);
+    assert!(library.people.scan.is_none(), "held off while suspended");
+    Ok(())
+}
+
+/// A grouping thread that died is started again, a few times, and finding people
+/// isn't said to be at work once it is off.
+#[test]
+fn a_lost_grouping_thread_is_started_again() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(3, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.library.as_mut().unwrap();
+    library.people.worker = Some(worker::Worker::lost());
+    library.poll_people(None, false);
+    library.poll_people(None, false);
+    assert!(library.people.worker.as_ref().is_some_and(|w| !w.gone()));
+    assert_eq!(library.people.restarts, 1);
+    library.set_finds_people(false)?;
+    library.poll_people(None, false);
+    assert!(!library.finding_people());
+    Ok(())
+}
+
+/// While the People view shows, no key acts on the photos the grid behind it would
+/// select: ratings, flags, Select All, the arrows, Delete, Auto Settings, Rotate and
+/// the Keyword Set keys do nothing.
+#[test]
+fn keys_dont_reach_the_hidden_grid() -> Result<()> {
+    use egui::{Key, Modifiers};
+    let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
+    let library = e.library.as_mut().unwrap();
+    library.select(Some(ids[0]));
+    library.open_people();
+    for (key, modifiers) in [
+        (Key::Num5, Modifiers::NONE),
+        (Key::P, Modifiers::NONE),
+        (Key::Num6, Modifiers::NONE),
+        (Key::A, Modifiers::COMMAND),
+        (Key::ArrowRight, Modifiers::NONE),
+        (Key::Delete, Modifiers::NONE),
+        (Key::Backspace, Modifiers::NONE),
+        (Key::U, Modifiers::COMMAND | Modifiers::SHIFT),
+        (Key::Num1, Modifiers::ALT),
+        // Create Virtual Copy and Edit In act on the selection everywhere else.
+        (Key::Quote, Modifiers::COMMAND),
+        (Key::E, Modifiers::COMMAND),
+    ] {
+        press(&mut e, key, modifiers);
+    }
+    let library = e.library.as_ref().unwrap();
+    assert!(library.people_open());
+    assert_eq!(library.session.photos().len(), 3, "no virtual copy made");
+    let a = library.photo(ids[0]).unwrap();
+    assert_eq!((a.rating, a.flag, a.label.as_str()), (0, 0, ""));
+    assert!(a.keywords.is_empty());
+    assert_eq!(library.selected_ids(), vec![ids[0]]);
+    assert!(!e.activity.is_busy(), "a batch started");
+    Ok(())
+}
+
+/// Grouping that couldn't read the faces (the catalog busy) reads them again rather
+/// than answer with only the faces a later change named: no group is lost.
+#[test]
+fn grouping_that_could_not_read_the_faces_reads_them_again() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(6, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let grouped = |library: &Library| {
+        library
+            .session
+            .catalog()
+            .faces(&FACES.key())
+            .unwrap()
+            .iter()
+            .filter(|f| f.cluster.is_some())
+            .count()
+    };
+    assert_eq!(grouped(library), 6);
+    // A first read that fails, then a change of one face asked before it is read
+    // again.
+    let gone = tempfile::tempdir()?;
+    let at = gone.path().join("gone.rawmakase");
+    let reader = crate::catalog::Catalog::create(&at)?.face_reader();
+    std::fs::remove_file(&at)?;
+    let one = library.session.catalog().faces(&FACES.key())?[0].clone();
+    // A grouping thread whose first read fails.
+    library.people.worker = Some(worker::Worker::start(std::sync::Arc::new(|| {})));
+    let worker = library.people.worker.as_mut().unwrap();
+    worker.ask(worker::Ask::Load(reader, FACES.key()));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        if let Some(answer) = worker.poll() {
+            assert!(answer.is_err());
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never answered");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    worker.ask(worker::Ask::Changed {
+        faces: vec![entry(&one)],
+        gone: vec![],
+        rejected: vec![],
+        unrejected: vec![],
+    });
+    while library.people.reloads == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the change was answered"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.poll_people(None, false);
+        assert_eq!(
+            grouped(library),
+            6,
+            "nothing written from a partial grouping"
+        );
+    }
+    assert_eq!(grouped(library), 6, "nothing written from the failed read");
+    while library.people.reloads != 0 {
+        assert!(std::time::Instant::now() < deadline, "never read again");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.poll_people(None, false);
+    }
+    assert_eq!(grouped(library), 6);
+    Ok(())
+}
+
+/// A scan whose faces can't be saved isn't started again at once, frame after frame:
+/// its photos wait for the next online check, and the failure is said once.
+#[test]
+fn a_scan_that_cannot_be_saved_waits_and_says_so_once() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (d, path, ids) = catalog_of_faces(1, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.library.as_mut().unwrap();
+    library.session.delete_face_data()?;
+    library.set_finds_people(true)?;
+    let models = d.path().join("models");
+    std::fs::create_dir(&models)?;
+    let photo = library.session.photos()[0].path.clone();
+    let unsavable = || FaceScan {
+        photo: ids[0],
+        model: FACES.key(),
+        identity: crate::storage::Identity::read(&photo).unwrap(),
+        size: (800, 600),
+        // A box no column takes.
+        faces: vec![FoundFace {
+            bbox: [f32::NAN, 0.1, 0.2, 0.2],
+            score: 0.9,
+            pixels: 100.,
+            landmarks: [[0.; 2]; 5],
+            embedding: vec![1., 0.],
+        }],
+    };
+    for _ in 0..3 {
+        let generation = library.session.generation();
+        library.people.scan = Some(scan::Scan::finished(
+            vec![scan::Read::Scanned(vec![unsavable()])],
+            generation,
+        ));
+        library.poll_people(models_in(&models), false);
+        library.poll_people(models_in(&models), false);
+        assert!(library.people.scan.is_none(), "started again at once");
+    }
+    assert!(
+        library.people.save_failing,
+        "said, once, until a save succeeds"
+    );
+    // The next online check tries it again.
+    library.retry_people();
+    library.poll_people(models_in(&models), false);
+    assert!(library.people.scan.is_some());
+    Ok(())
+}
+
+/// Grouping that gave up reading the faces reads them again later, and groups.
+#[test]
+fn grouping_that_gave_up_reads_again_later() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(6, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.library.as_mut().unwrap();
+    // Given up: as after a few failed reads, and the wait over.
+    library.people.reloads = RELOADS + 1;
+    library.people.rounds = 1;
+    library.people.read_again_at = Some(std::time::Instant::now());
+    library.poll_people(None, false);
+    assert!(library.people.read_again_at.is_none());
+    assert_eq!(library.people.reloads, 0);
+    assert!(
+        library
+            .people
+            .worker
+            .as_ref()
+            .is_some_and(worker::Worker::busy),
+        "reading again"
+    );
+    settle_grouping(&mut e);
+    assert_eq!(e.library.as_ref().unwrap().people.rounds, 0);
+    Ok(())
+}
+
+/// One frame of the whole window given `events`, and its accessibility tree.
+fn window(e: &mut Editor, events: Vec<egui::Event>) -> egui::accesskit::TreeUpdate {
+    window_held(e, events, egui::Modifiers::NONE)
+}
+
+/// [`window`] with `modifiers` held.
+fn window_held(
+    e: &mut Editor,
+    events: Vec<egui::Event>,
+    modifiers: egui::Modifiers,
+) -> egui::accesskit::TreeUpdate {
+    let ctx = e.context.clone();
+    // Held for this frame alone: egui keeps the last told.
+    let events = std::iter::once(egui::Event::ModifiersChanged(modifiers))
+        .chain(events)
+        .collect();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1400., 900.),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ui| e.draw(ui),
+    );
+    output.textures_delta.clear();
+    output
+        .platform_output
+        .accesskit_update
+        .expect("accessibility is on")
+}
+
+/// Clicks the node labelled `label`; the tree after.
+fn click_on(e: &mut Editor, label: &str) -> egui::accesskit::TreeUpdate {
+    let tree = window(e, vec![]);
+    let node = labelled(&tree, label)
+        .unwrap_or_else(|| panic!("no {label:?}"))
+        .clone();
+    let [down, up] = press_and_release(centre(&node));
+    window(e, down);
+    window(e, up);
+    window(e, vec![])
+}
+
+/// `text` typed, then `key` pressed and let go, as a real key is: a key held from an
+/// earlier frame is no new press.
+fn typed(text: &str, key: egui::Key) -> Vec<egui::Event> {
+    let mut events = vec![egui::Event::Text(text.into())];
+    events.extend(pressed(key, egui::Modifiers::NONE));
+    events
+}
+
+/// `key` pressed and let go.
+fn pressed(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+    [true, false]
+        .map(|pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers,
+        })
+        .into()
+}
+
+/// The People overview with two unnamed groups, drawn, its tiles' faces cut out.
+fn overview_of_groups() -> Result<(tempfile::TempDir, Editor, egui::Context)> {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    let (d, path, _) = catalog_of_faces(8, |i| usize::from(i >= 5))?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    e.library.as_mut().unwrap().open_people();
+    window(&mut e, vec![]);
+    Ok((d, e, ctx))
+}
+
+/// Clicking an unnamed group's tile puts a name field there at once, focused and
+/// empty: Enter names the group, Escape leaves it unnamed.
+#[test]
+fn clicking_a_group_names_it_there() -> Result<()> {
+    let (_d, mut e, ctx) = overview_of_groups()?;
+    click_on(&mut e, "Unnamed group, 5 Photos");
+    let focused = ctx.memory(|m| m.focused());
+    assert!(focused.is_some(), "a field has the focus");
+    let library = e.library.as_ref().unwrap();
+    assert!(library.people.view.naming_text().is_some_and(str::is_empty));
+    // Escape: nothing named, no field.
+    window(&mut e, key_down(egui::Key::Escape, egui::Modifiers::NONE));
+    window(&mut e, vec![]);
+    let library = e.library.as_mut().unwrap();
+    assert!(library.people.view.naming_text().is_none());
+    assert!(library.people_data().people.is_empty());
+    // Again, and a name typed with Enter.
+    click_on(&mut e, "Unnamed group, 5 Photos");
+    window(&mut e, typed("Ann", egui::Key::Enter));
+    window(&mut e, vec![]);
+    let library = e.library.as_mut().unwrap();
+    let people = &library.people_data().people;
+    assert_eq!(
+        people
+            .iter()
+            .map(|p| (p.name.as_str(), p.photos))
+            .collect::<Vec<_>>(),
+        [("Ann", 5)]
+    );
+    Ok(())
+}
+
+/// A named person's tile opens their page, whose name is edited where it is: a click
+/// on it puts it in a field, Enter renames them (one step for Undo), Escape doesn't.
+#[test]
+fn a_persons_name_is_edited_on_their_page() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    click_on(&mut e, "Unnamed group, 5 Photos");
+    window(&mut e, typed("Ann", egui::Key::Enter));
+    window(&mut e, vec![]);
+    click_on(&mut e, "Ann, 5 Photos");
+    let library = e.library.as_ref().unwrap();
+    assert!(library.people.view.person.is_some(), "her page");
+    click_on(&mut e, "Ann");
+    assert!(
+        e.library.as_ref().unwrap().people.view.renaming_text() == Some("Ann"),
+        "her name in a field"
+    );
+    // Escape keeps the name.
+    window(&mut e, key_down(egui::Key::Escape, egui::Modifiers::NONE));
+    window(&mut e, vec![]);
+    assert!(
+        e.library
+            .as_ref()
+            .unwrap()
+            .people
+            .view
+            .renaming_text()
+            .is_none()
+    );
+    click_on(&mut e, "Ann");
+    // The name is selected: what is typed takes its place.
+    window(&mut e, typed("Anna", egui::Key::Enter));
+    window(&mut e, vec![]);
+    e.sync_undo();
+    let names = |e: &mut Editor| -> Vec<String> {
+        e.library
+            .as_mut()
+            .unwrap()
+            .people_data()
+            .people
+            .iter()
+            .map(|p| p.name.clone())
+            .collect()
+    };
+    assert_eq!(names(&mut e), ["Anna"]);
+    e.undo();
+    assert_eq!(names(&mut e), ["Ann"]);
+    Ok(())
+}
+
+/// With a tile's focus, Enter starts naming it.
+#[test]
+fn enter_on_a_focused_tile_names_it() -> Result<()> {
+    let (_d, mut e, ctx) = overview_of_groups()?;
+    let library = e.library.as_mut().unwrap();
+    let data = library.people_data();
+    let tiles = view::tiles(&data.faces, &data.people, view::Sort::Name, false, "");
+    let group = tiles[1].group.expect("a group");
+    // Focus the tile, as Tab would.
+    ctx.memory_mut(|m| m.request_focus(view::tile_id(None, Some(group))));
+    window(&mut e, vec![]);
+    window(&mut e, key_down(egui::Key::Enter, egui::Modifiers::NONE));
+    window(&mut e, vec![]);
+    assert!(
+        e.library
+            .as_ref()
+            .unwrap()
+            .people
+            .view
+            .naming_text()
+            .is_some()
+    );
+    assert!(
+        ctx.memory(|m| m.focused())
+            .is_some_and(|f| f != view::tile_id(None, Some(group)))
+    );
+    Ok(())
+}
+
+/// A group dragged onto a person is theirs; its face follows the pointer meanwhile.
+#[test]
+fn a_group_dropped_on_a_person_is_theirs() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    click_on(&mut e, "Unnamed group, 5 Photos");
+    window(&mut e, typed("Ann", egui::Key::Enter));
+    let tree = window(&mut e, vec![]);
+    let from = centre(labelled(&tree, "Unnamed group, 3 Photos").expect("group"));
+    let to = centre(labelled(&tree, "Ann, 5 Photos").expect("Ann"));
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    window(
+        &mut e,
+        vec![egui::Event::PointerMoved(from), button(from, true)],
+    );
+    for step in 1..=10 {
+        let at = from + (to - from) * (step as f32 / 10.);
+        window(&mut e, vec![egui::Event::PointerMoved(at)]);
+    }
+    // While dragged, the face follows the pointer, as a hand holding it.
+    let floating = egui::LayerId::new(egui::Order::Tooltip, view::dragging_id());
+    let ctx = e.context.clone();
+    assert!(
+        ctx.memory(|m| m.areas().visible_last_frame(&floating)),
+        "a face follows"
+    );
+    window(&mut e, vec![button(to, false)]);
+    window(&mut e, vec![]);
+    assert!(
+        !ctx.memory(|m| m.areas().visible_last_frame(&floating)),
+        "and goes"
+    );
+    let library = e.library.as_mut().unwrap();
+    let people = &library.people_data().people;
+    assert_eq!(
+        people
+            .iter()
+            .map(|p| (p.name.as_str(), p.photos))
+            .collect::<Vec<_>>(),
+        [("Ann", 8)]
+    );
+    Ok(())
+}
+
+/// Ann named for the 5-photo group, through the view; her id and one of her faces'
+/// photos, with the keyword naming gave it.
+fn ann_named(e: &mut Editor) -> (PersonId, FaceId, PhotoId) {
+    click_on(e, "Unnamed group, 5 Photos");
+    window(e, typed("Ann", egui::Key::Enter));
+    window(e, vec![]);
+    let library = e.library.as_mut().unwrap();
+    let data = library.people_data();
+    let ann = data.people.iter().find(|p| p.name == "Ann").unwrap().id;
+    let face = data
+        .faces
+        .iter()
+        .find(|f| f.person == Some(ann) && f.state == FaceState::Confirmed)
+        .unwrap()
+        .clone();
+    (ann, face.id, face.photo)
+}
+
+/// What a face is now: its person and state, and whether it was said not to be `person`.
+fn face_now(e: &mut Editor, face: FaceId, person: PersonId) -> (Option<PersonId>, FaceState, bool) {
+    let library = e.library.as_mut().unwrap();
+    let f = library
+        .people_data()
+        .faces
+        .iter()
+        .find(|f| f.id == face)
+        .unwrap()
+        .clone();
+    let rejected = library
+        .session
+        .catalog()
+        .face_rejections()
+        .unwrap()
+        .contains(&(face, person));
+    (f.person, f.state, rejected)
+}
+
+/// A confirmed face is said not to be its person from under it on their page: nobody's,
+/// never suggested for them again, the keyword naming gave its photo taken back; one
+/// step for Undo.
+#[test]
+fn a_confirmed_face_is_not_them_from_their_page() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    let (ann, _, _) = ann_named(&mut e);
+    click_on(&mut e, "Ann, 5 Photos");
+    // The first face's ✗.
+    click_on(&mut e, "Not Ann");
+    let library = e.library.as_mut().unwrap();
+    let rejected: Vec<FaceId> = library
+        .session
+        .catalog()
+        .face_rejections()?
+        .into_iter()
+        .filter(|(_, p)| *p == ann)
+        .map(|(f, _)| f)
+        .collect();
+    let [face] = rejected[..] else {
+        panic!("one face said not to be Ann: {rejected:?}")
+    };
+    let photo = library
+        .people_data()
+        .faces
+        .iter()
+        .find(|f| f.id == face)
+        .unwrap()
+        .photo;
+    assert_eq!(
+        face_now(&mut e, face, ann),
+        (None, FaceState::Unnamed, true)
+    );
+    assert!(
+        keywords(&e, photo).is_empty(),
+        "the keyword naming gave goes"
+    );
+    let ann_photos = |e: &mut Editor| e.library.as_mut().unwrap().people_data().people[0].photos;
+    assert_eq!(ann_photos(&mut e), 4);
+    e.sync_undo();
+    e.undo();
+    assert_eq!(
+        face_now(&mut e, face, ann),
+        (Some(ann), FaceState::Confirmed, false)
+    );
+    assert_eq!(keywords(&e, photo), ["Ann < People"]);
+    assert_eq!(ann_photos(&mut e), 5);
+    Ok(())
+}
+
+/// A named face is said not to be its person from its box in the Loupe, with a
+/// right-click; Name… names it someone else there.
+#[test]
+fn a_named_face_is_not_them_from_the_loupe() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    let (ann, face, photo) = ann_named(&mut e);
+    let library = e.library.as_mut().unwrap();
+    library.people.open = false;
+    library.people.show_boxes = true;
+    library.select(Some(photo));
+    library.open_loupe();
+    // Once the photo is shown: its preview is decoded in the background.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let at = loop {
+        let tree = window(&mut e, vec![]);
+        if let Some(label) = labelled(&tree, "Ann") {
+            break centre(label);
+        }
+        assert!(std::time::Instant::now() < deadline, "her box's name");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    window(&mut e, vec![egui::Event::PointerMoved(at), button(true)]);
+    window(&mut e, vec![button(false)]);
+    click_on(&mut e, "Not Ann");
+    assert_eq!(
+        face_now(&mut e, face, ann),
+        (None, FaceState::Unnamed, true)
+    );
+    assert!(keywords(&e, photo).is_empty());
+    Ok(())
+}
+
+// Naming in the Loupe and the People view's fields and choices (pch's review of #1379).
+
+/// The Loupe opened on `photo`, its faces' boxes shown, once its preview is drawn.
+fn loupe_on(e: &mut Editor, photo: PhotoId, label: &str) {
+    let library = e.library.as_mut().unwrap();
+    library.people.open = false;
+    library.people.show_boxes = true;
+    library.select(Some(photo));
+    library.open_loupe();
+    drawn_with(e, label);
+}
+
+/// Draws the window until it shows `label`, once the photo's preview is decoded in
+/// the background.
+fn drawn_with(e: &mut Editor, label: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while labelled(&window(e, vec![]), label).is_none() {
+        assert!(std::time::Instant::now() < deadline, "no {label:?}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Clicks the face label `label` in the Loupe, and draws the frame its name field
+/// asks for at once.
+fn name_field_on(e: &mut Editor, label: &str) {
+    click_on(e, label);
+    window(e, vec![]);
+}
+
+/// The face being named in the Loupe, while its field is open.
+fn naming_in_loupe(e: &Editor) -> Option<FaceId> {
+    e.library.as_ref().unwrap().people.boxes.naming_face()
+}
+
+/// The Loupe is still open on `photo`, at Fit.
+fn loupe_still_on(e: &Editor, photo: PhotoId) {
+    let library = e.library.as_ref().unwrap();
+    assert!(library.loupe_open(), "the Loupe stays open");
+    assert_eq!(library.selected(), Some(photo), "on the same photo");
+}
+
+/// A face is named where it is in the Loupe: a click on its label puts a field
+/// there, Enter names it, Escape leaves it as it was, Enter with the name cleared
+/// unnames it, and a click elsewhere closes the field. The keys go to the field, not
+/// to the Loupe, which stays open on the photo.
+#[test]
+fn a_face_is_named_in_the_loupe() -> Result<()> {
+    let (_d, mut e, ctx) = overview_of_groups()?;
+    let (ann, _, _) = ann_named(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let other = library
+        .people_data()
+        .faces
+        .iter()
+        .find(|f| f.person != Some(ann))
+        .unwrap()
+        .clone();
+    loupe_on(&mut e, other.photo, "Who is this?");
+    // A name typed, with Enter.
+    name_field_on(&mut e, "Who is this?");
+    assert_eq!(naming_in_loupe(&e), Some(other.id), "a field");
+    assert!(ctx.memory(|m| m.focused()).is_some(), "with the focus");
+    window(&mut e, typed("Bo", egui::Key::Enter));
+    window(&mut e, vec![]);
+    assert_eq!(naming_in_loupe(&e), None, "Enter closes the field");
+    assert_eq!(photos_of(&mut e, "Bo"), 1, "and names the face");
+    loupe_still_on(&e, other.photo);
+    // Escape: the name stays.
+    name_field_on(&mut e, "Bo");
+    assert_eq!(naming_in_loupe(&e), Some(other.id));
+    window(&mut e, key_down(egui::Key::Escape, egui::Modifiers::NONE));
+    window(&mut e, vec![]);
+    assert_eq!(naming_in_loupe(&e), None, "Escape closes the field");
+    assert_eq!(photos_of(&mut e, "Bo"), 1, "and keeps the name");
+    loupe_still_on(&e, other.photo);
+    // The name cleared, with Enter: the face is nobody's.
+    name_field_on(&mut e, "Bo");
+    let mut clear = vec![];
+    for _ in 0..2 {
+        clear.extend(pressed(egui::Key::Backspace, egui::Modifiers::NONE));
+    }
+    clear.extend(pressed(egui::Key::Enter, egui::Modifiers::NONE));
+    window(&mut e, clear);
+    window(&mut e, vec![]);
+    assert_eq!(naming_in_loupe(&e), None);
+    let library = e.library.as_mut().unwrap();
+    let now = library
+        .people_data()
+        .faces
+        .iter()
+        .find(|f| f.id == other.id)
+        .unwrap()
+        .clone();
+    assert_eq!((now.person, now.state), (None, FaceState::Unnamed));
+    loupe_still_on(&e, other.photo);
+    // A click elsewhere (on the toolbar's empty end) closes the field.
+    name_field_on(&mut e, "Who is this?");
+    assert_eq!(naming_in_loupe(&e), Some(other.id));
+    let elsewhere = egui::pos2(1390., 890.);
+    let [down, up] = press_and_release(elsewhere);
+    window(&mut e, down);
+    window(&mut e, up);
+    window(&mut e, vec![]);
+    assert_eq!(
+        naming_in_loupe(&e),
+        None,
+        "a click elsewhere closes the field"
+    );
+    Ok(())
+}
+
+/// A key pressed in the frames right after the click on a face's label, before its
+/// field holds the focus with its own keys, goes to the field: P doesn't flag the
+/// photo, and Escape closes the field but not the Loupe. Review round 1, app finding 4.
+#[test]
+fn keys_right_after_the_click_go_to_the_name_field() -> Result<()> {
+    let cases = [("P", 0), ("P", 1), ("Escape", 0), ("Escape", 1)];
+    for (key, later) in cases {
+        let events = || match key {
+            "P" => typed("P", egui::Key::P),
+            _ => pressed(egui::Key::Escape, egui::Modifiers::NONE),
+        };
+        let (_d, mut e, _ctx) = overview_of_groups()?;
+        let (ann, _, _) = ann_named(&mut e);
+        let library = e.library.as_mut().unwrap();
+        let other = library
+            .people_data()
+            .faces
+            .iter()
+            .find(|f| f.person != Some(ann))
+            .unwrap()
+            .clone();
+        let flag = library.photo(other.photo).unwrap().flag;
+        loupe_on(&mut e, other.photo, "Who is this?");
+        let tree = window(&mut e, vec![]);
+        let node = labelled(&tree, "Who is this?").unwrap().clone();
+        let [down, up] = press_and_release(centre(&node));
+        window(&mut e, down);
+        window(&mut e, up);
+        for _ in 0..later {
+            window(&mut e, vec![]);
+        }
+        window(&mut e, events());
+        window(&mut e, vec![]);
+        window(&mut e, vec![]);
+        let case = format!("{key}, {later} frame(s) after the click");
+        loupe_still_on(&e, other.photo);
+        let library = e.library.as_ref().unwrap();
+        assert_eq!(
+            library.photo(other.photo).unwrap().flag,
+            flag,
+            "{case}: flagged"
+        );
+        let naming = naming_in_loupe(&e);
+        if key == "Escape" {
+            assert_eq!(naming, None, "{case}: the field stays open");
+        } else {
+            assert_eq!(naming, Some(other.id), "{case}: the field closed");
+        }
+    }
+    Ok(())
+}
+
+/// A name field open over the Loupe that is no longer drawn (finding people turned
+/// off) holds no keys: P flags the photo and Escape closes the Loupe again.
+#[test]
+fn a_name_field_not_drawn_holds_no_keys() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    let (ann, _, _) = ann_named(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let other = library
+        .people_data()
+        .faces
+        .iter()
+        .find(|f| f.person != Some(ann))
+        .unwrap()
+        .clone();
+    let flag = library.photo(other.photo).unwrap().flag;
+    loupe_on(&mut e, other.photo, "Who is this?");
+    name_field_on(&mut e, "Who is this?");
+    assert_eq!(naming_in_loupe(&e), Some(other.id));
+    e.library.as_mut().unwrap().set_finds_people(false)?;
+    for _ in 0..3 {
+        window(&mut e, vec![]);
+    }
+    window(&mut e, typed("P", egui::Key::P));
+    window(&mut e, vec![]);
+    let library = e.library.as_ref().unwrap();
+    assert_ne!(
+        library.photo(other.photo).unwrap().flag,
+        flag,
+        "P didn't flag"
+    );
+    window(&mut e, pressed(egui::Key::Escape, egui::Modifiers::NONE));
+    window(&mut e, vec![]);
+    assert!(
+        !e.library.as_ref().unwrap().loupe_open(),
+        "Escape didn't close the Loupe"
+    );
+    Ok(())
+}
+
+/// A face's name field open in the Loupe is let go of once its face is gone from the
+/// photo, here found again under another id by a new scan of the photo, rather than
+/// stay open with no face to draw it on. Review round 1, app finding 6.
+#[test]
+fn a_name_field_goes_with_its_face() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    let (ann, _, _) = ann_named(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let other = library
+        .people_data()
+        .faces
+        .iter()
+        .find(|f| f.person != Some(ann))
+        .unwrap()
+        .clone();
+    loupe_on(&mut e, other.photo, "Who is this?");
+    name_field_on(&mut e, "Who is this?");
+    assert_eq!(naming_in_loupe(&e), Some(other.id));
+    // The photo scanned again, after its file changed: another face is found.
+    let library = e.library.as_mut().unwrap();
+    let file = library.photo(other.photo).expect("a photo").path.clone();
+    face_photo(3, 0.2, 0.2, 160.).0.save(&file)?;
+    library.wait_for_availability();
+    library.start_checksums();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while library.session.reading_checksums() {
+        assert!(std::time::Instant::now() < deadline, "never checksummed");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.poll_checksums();
+    }
+    library.poll_checksums();
+    let read = FaceScan {
+        photo: other.photo,
+        model: FACES.key(),
+        identity: crate::storage::Identity::read(&file)?,
+        size: (800, 600),
+        faces: vec![FoundFace {
+            bbox: [0.1, 0.1, 0.2, 0.2],
+            score: 0.9,
+            pixels: 176.,
+            landmarks: [[0.1, 0.1]; 5],
+            embedding: vector(0, 1),
+        }],
+    };
+    let generation = library.session.generation();
+    library.people.scan = Some(scan::Scan::finished(
+        vec![scan::Read::Scanned(vec![read])],
+        generation,
+    ));
+    library.poll_people(None, false);
+    assert!(
+        !library.people_data().faces.iter().any(|f| f.id == other.id),
+        "the face is still there"
+    );
+    window(&mut e, vec![]);
+    window(&mut e, vec![]);
+    assert_eq!(naming_in_loupe(&e), None, "the field stays open");
+    loupe_still_on(&e, other.photo);
+    Ok(())
+}
+
+/// A face's name field left open in the Loupe is gone once the Loupe shows another
+/// photo or closes: back on the photo, its face is boxed as before, not with a field
+/// that can no longer take the focus.
+#[test]
+fn a_name_field_is_left_with_its_photo() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    let (ann, face, photo) = ann_named(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let other = library
+        .people_data()
+        .faces
+        .iter()
+        .find(|f| f.person != Some(ann))
+        .unwrap()
+        .photo;
+    loupe_on(&mut e, photo, "Ann");
+    name_field_on(&mut e, "Ann");
+    assert_eq!(naming_in_loupe(&e), Some(face));
+    // Another photo, as the filmstrip or an arrow key shows it, and back.
+    e.library.as_mut().unwrap().select(Some(other));
+    drawn_with(&mut e, "Who is this?");
+    e.library.as_mut().unwrap().select(Some(photo));
+    drawn_with(&mut e, "Ann");
+    assert_eq!(naming_in_loupe(&e), None, "the field went with its photo");
+    // The Loupe closed and opened again.
+    name_field_on(&mut e, "Ann");
+    assert_eq!(naming_in_loupe(&e), Some(face));
+    e.library.as_mut().unwrap().close_loupe();
+    window(&mut e, vec![]);
+    e.library.as_mut().unwrap().open_loupe();
+    drawn_with(&mut e, "Ann");
+    assert_eq!(naming_in_loupe(&e), None, "the field went with the Loupe");
+    Ok(())
+}
+
+/// One pass of `library`'s face boxes for `photo` over `area`, the photo shown in
+/// `shown` and its points placed by `to_screen`: the outlines drawn, and whether a
+/// face's label is there to click.
+fn boxes_drawn(
+    ctx: &egui::Context,
+    library: &mut Library,
+    photo: PhotoId,
+    area: egui::Rect,
+    shown: egui::Rect,
+    to_screen: impl Fn([f32; 2]) -> egui::Pos2,
+) -> (Vec<egui::Rect>, bool) {
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(area),
+            ..Default::default()
+        },
+        |ui| library.face_boxes(ui, photo, area, shown, 800. / 600., &to_screen),
+    );
+    output.textures_delta.clear();
+    let outlines = output
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::Rect(r) if r.stroke.width > 0. => Some(r.rect),
+            _ => None,
+        })
+        .collect();
+    let tree = output
+        .platform_output
+        .accesskit_update
+        .expect("accessibility");
+    (outlines, labelled(&tree, "Who is this?").is_some())
+}
+
+/// A face is boxed in the Loupe as the edit shows its photo: turned with Straighten,
+/// its box is still around it, not a sliver; cropped away, it has no box and no
+/// label to click in the margin around the photo.
+#[test]
+fn faces_are_boxed_where_the_edit_shows_them() -> Result<()> {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let (_d, path, ids) = catalog_of_faces(1, |_| 0)?;
+    let mut library = Library::load(&path, ctx.clone())?;
+    library.people.show_boxes = true;
+    let [_, _, w, h] = library.people_data().faces[0].bbox;
+    let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000., 800.));
+    // The whole 800 x 600 photo, turned 45 degrees about its middle.
+    let shown = egui::Rect::from_center_size(area.center(), egui::vec2(800., 600.));
+    let (sin, cos) = std::f32::consts::FRAC_PI_4.sin_cos();
+    let turned = |[u, v]: [f32; 2]| {
+        let (x, y) = ((u - 0.5) * 800., (v - 0.5) * 600.);
+        shown.center() + egui::vec2(x * cos - y * sin, x * sin + y * cos)
+    };
+    let (outlines, labelled) = boxes_drawn(&ctx, &mut library, ids[0], area, shown, turned);
+    let [outline] = outlines[..] else {
+        panic!("one box: {outlines:?}")
+    };
+    // Around the turned face: its box's corners turned span this much each way.
+    let across = (w * 800. + h * 600.) * cos;
+    assert!(
+        outline.width() > across * 0.95 && outline.height() > across * 0.95,
+        "{outline:?} around a face {across} across"
+    );
+    assert!(labelled);
+    // Cropped to the photo's right third: the face, in its middle, is cut away.
+    let full = egui::Rect::from_min_size(egui::pos2(100., 100.), egui::vec2(800., 600.));
+    let shown = full.with_min_x(full.left() + 800. * 0.7);
+    let placed = |[u, v]: [f32; 2]| full.min + egui::vec2(u * 800., v * 600.);
+    let (outlines, labelled) = boxes_drawn(&ctx, &mut library, ids[0], area, shown, placed);
+    assert!(outlines.is_empty(), "no box: {outlines:?}");
+    assert!(!labelled, "no label to click");
+    Ok(())
+}
+
+/// What is typed in a group's name field in the overview, while it is open.
+fn naming_group(e: &Editor) -> Option<String> {
+    let library = e.library.as_ref().unwrap();
+    library.people.view.naming_text().map(str::to_string)
+}
+
+/// A click on an empty part of the overview, below its tiles.
+fn click_aside(e: &mut Editor) {
+    let [down, up] = press_and_release(egui::pos2(700., 640.));
+    window(e, down);
+    window(e, up);
+    window(e, vec![]);
+}
+
+/// A group's name field in the overview closes with Enter on no name, with a click
+/// elsewhere, and when a person's page opens; a click on a name it suggests still
+/// names the group.
+#[test]
+fn a_groups_name_field_closes_when_left() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    ann_named(&mut e);
+    // Enter on no name.
+    click_on(&mut e, "Unnamed group, 3 Photos");
+    assert_eq!(naming_group(&e).as_deref(), Some(""));
+    press_key(&mut e, egui::Key::Enter, egui::Modifiers::NONE);
+    assert_eq!(naming_group(&e), None, "Enter on no name closes the field");
+    // A click elsewhere.
+    click_on(&mut e, "Unnamed group, 3 Photos");
+    click_aside(&mut e);
+    assert_eq!(naming_group(&e), None, "a click elsewhere closes the field");
+    // A person's page opened, and back.
+    click_on(&mut e, "Unnamed group, 3 Photos");
+    click_on(&mut e, "Ann, 5 Photos");
+    assert!(e.library.as_ref().unwrap().people.view.person.is_some());
+    click_on(&mut e, "‹ People");
+    assert_eq!(naming_group(&e), None, "opening a page closes the field");
+    // A name suggested, clicked.
+    click_on(&mut e, "Unnamed group, 3 Photos");
+    window(&mut e, vec![egui::Event::Text("A".into())]);
+    click_on(&mut e, "Ann · 5 Photos");
+    assert_eq!(naming_group(&e), None);
+    assert_eq!(photos_of(&mut e, "Ann"), 8, "the group is hers");
+    Ok(())
+}
+
+/// Groups chosen and then searched out of sight are no longer chosen: Return and a
+/// name don't make a person of no faces.
+#[test]
+fn groups_searched_out_of_sight_are_not_named() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    ann_named(&mut e);
+    click_with(&mut e, "Unnamed group, 3 Photos", egui::Modifiers::COMMAND);
+    assert!(labelled(&window(&mut e, vec![]), "1 groups chosen").is_some());
+    click_on(&mut e, "Search People");
+    window(&mut e, vec![egui::Event::Text("Ann".into())]);
+    click_aside(&mut e);
+    let tree = window(&mut e, vec![]);
+    assert!(
+        labelled(&tree, "Unnamed group, 3 Photos").is_none(),
+        "searched away"
+    );
+    assert!(
+        labelled(&tree, "1 groups chosen").is_none(),
+        "and not chosen"
+    );
+    press_key(&mut e, egui::Key::Enter, egui::Modifiers::NONE);
+    window(&mut e, typed("Bo", egui::Key::Enter));
+    window(&mut e, vec![]);
+    let library = e.library.as_mut().unwrap();
+    let names: Vec<String> = library
+        .people_data()
+        .people
+        .iter()
+        .map(|p| p.name.clone())
+        .collect();
+    assert_eq!(names, ["Ann"], "no one named of no faces");
+    Ok(())
+}
+
+/// The faces whose cut-outs were asked for.
+fn crops_asked(e: &Editor) -> Vec<FaceId> {
+    let library = e.library.as_ref().unwrap();
+    library
+        .people
+        .crops
+        .as_ref()
+        .map(|c| c.requested.clone())
+        .unwrap_or_default()
+}
+
+/// One frame of the whole window at `size`.
+fn window_at(e: &mut Editor, size: egui::Vec2) {
+    let mut output = e.context.clone().run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        },
+        |ui| e.draw(ui),
+    );
+    output.textures_delta.clear();
+}
+
+/// The overview asks for the faces of the tiles on screen (and a row more), not
+/// for every tile at once.
+#[test]
+fn the_overview_cuts_out_only_the_faces_on_screen() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path) = crowd()?;
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.library.as_mut().unwrap();
+    library.stop_finding_people();
+    library.open_people();
+    let data = library.people_data();
+    let tiles = view::tiles(&data.faces, &data.people, view::Sort::Name, false, "").len();
+    window_at(&mut e, egui::vec2(1400., 420.));
+    let asked = crops_asked(&e).len();
+    assert!(asked > 0, "the faces on screen are asked for");
+    assert!(asked < tiles, "{asked} of {tiles} asked for");
+    Ok(())
+}
+
+/// A face whose photo is offline isn't cut out: its file would only fail to be
+/// read, or hang on a network share.
+#[test]
+fn faces_of_offline_photos_are_not_cut_out() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (d, path, ids) = catalog_of_faces(2, |_| 0)?;
+    std::fs::remove_file(d.path().join("photos").join("face-000.jpg"))?;
+    let mut e = editor_of(&path, &ctx)?;
+    // The drives' first check, answered after the online check, starts that again
+    // while a photo is offline: both are waited for.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        window_at(&mut e, egui::vec2(1400., 900.));
+        e.library.as_ref().unwrap().volumes.wait();
+        window_at(&mut e, egui::vec2(1400., 900.));
+        if !e.library.as_ref().unwrap().availability.checking() {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never checked");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let library = e.library.as_mut().unwrap();
+    let faces: Vec<StoredFace> = library.people_data().faces.clone();
+    library.change_people(
+        PeopleEdit::Name(faces.iter().map(|f| f.id).collect(), "Ann".into()),
+        "Name Ann",
+    );
+    library.open_people();
+    let ann = library.people_data().people[0].id;
+    library.people.view.person = Some(ann);
+    window_at(&mut e, egui::vec2(1400., 900.));
+    let asked = crops_asked(&e);
+    let of = |photo: PhotoId| faces.iter().find(|f| f.photo == photo).unwrap().id;
+    assert!(asked.contains(&of(ids[1])), "the online face is cut out");
+    assert!(!asked.contains(&of(ids[0])), "the offline one isn't");
+    Ok(())
+}
+
+/// A click with `modifiers` on the node labelled `label`.
+fn click_with(e: &mut Editor, label: &str, modifiers: egui::Modifiers) {
+    let tree = window(e, vec![]);
+    let at = centre(labelled(&tree, label).unwrap_or_else(|| panic!("no {label:?}")));
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers,
+    };
+    window_held(
+        e,
+        vec![egui::Event::PointerMoved(at), button(true)],
+        modifiers,
+    );
+    window_held(e, vec![button(false)], modifiers);
+    window(e, vec![]);
+}
+
+fn press_key(e: &mut Editor, key: egui::Key, modifiers: egui::Modifiers) {
+    window_held(e, pressed(key, modifiers), modifiers);
+    window(e, vec![]);
+}
+
+fn photos_of(e: &mut Editor, name: &str) -> usize {
+    e.library
+        .as_mut()
+        .unwrap()
+        .people_data()
+        .people
+        .iter()
+        .find(|p| p.name == name)
+        .map_or(0, |p| p.photos)
+}
+
+/// Faces chosen on a person's page, a range with Shift and one more with Cmd, are
+/// said not to be them together with Delete, as one step for Undo.
+#[test]
+fn faces_chosen_on_a_persons_page_are_taken_together() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    ann_named(&mut e);
+    click_on(&mut e, "Ann, 5 Photos");
+    click_with(&mut e, "Confirmed face 1", egui::Modifiers::NONE);
+    click_with(&mut e, "Confirmed face 2", egui::Modifiers::SHIFT);
+    click_with(&mut e, "Confirmed face 4", egui::Modifiers::COMMAND);
+    press_key(&mut e, egui::Key::Delete, egui::Modifiers::NONE);
+    assert_eq!(photos_of(&mut e, "Ann"), 2);
+    let rejected = e
+        .library
+        .as_ref()
+        .unwrap()
+        .session
+        .catalog()
+        .face_rejections()?
+        .len();
+    assert_eq!(rejected, 3);
+    e.sync_undo();
+    e.undo();
+    assert_eq!(photos_of(&mut e, "Ann"), 5);
+    Ok(())
+}
+
+/// Every face suggested for a person, chosen with Cmd+A, is confirmed with Return.
+#[test]
+fn every_suggestion_chosen_is_confirmed_with_return() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    let (ann, _, _) = ann_named(&mut e);
+    // Grouping's answer to the naming first, which would otherwise replace the
+    // suggestions written below when it comes late (as on a slow machine).
+    grouping_idle(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let others: Vec<FaceId> = library
+        .people_data()
+        .faces
+        .iter()
+        .filter(|f| f.person.is_none())
+        .map(|f| f.id)
+        .collect();
+    assert_eq!(others.len(), 3);
+    library.session.save_face_grouping(
+        &FACES.key(),
+        &others.iter().copied().collect(),
+        &BTreeMap::new(),
+        &others.iter().map(|f| (*f, ann)).collect(),
+    )?;
+    library.people.data = None;
+    click_on(&mut e, "Ann, 5 Photos");
+    press_key(&mut e, egui::Key::A, egui::Modifiers::COMMAND);
+    press_key(&mut e, egui::Key::Enter, egui::Modifiers::NONE);
+    assert_eq!(photos_of(&mut e, "Ann"), 8);
+    e.sync_undo();
+    e.undo();
+    assert_eq!(photos_of(&mut e, "Ann"), 5);
+    Ok(())
+}
+
+/// Unnamed groups chosen with Cmd-click are named together.
+#[test]
+fn groups_chosen_are_named_together() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    click_with(&mut e, "Unnamed group, 5 Photos", egui::Modifiers::COMMAND);
+    click_with(&mut e, "Unnamed group, 3 Photos", egui::Modifiers::COMMAND);
+    assert!(
+        e.library
+            .as_ref()
+            .unwrap()
+            .people
+            .view
+            .naming_text()
+            .is_none(),
+        "chosen, not named one by one"
+    );
+    press_key(&mut e, egui::Key::Enter, egui::Modifiers::NONE);
+    window(&mut e, typed("Ann", egui::Key::Enter));
+    window(&mut e, vec![]);
+    assert_eq!(photos_of(&mut e, "Ann"), 8);
+    Ok(())
+}
+
+/// Delete All Face Data starts over: the models' failure is forgotten, grouping lets
+/// go of the faces it held rather than read the catalog again while finding people is
+/// off, the faces' cut-outs go, and turned on again a new grouping reads the faces.
+#[test]
+fn deleting_face_data_starts_over() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(4, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let face = library.people_data().faces[0].clone();
+    library.face_crop(&ctx, &face);
+    library.fail_people_models("the face models could not be loaded");
+    e.delete_face_data()?;
+    let library = e.library.as_mut().unwrap();
+    assert_eq!(library.people_failure(), None);
+    assert!(library.people.worker.is_none(), "grouping kept while off");
+    assert!(library.people.crops.is_none(), "the cut-outs kept");
+    library.poll_people(None, false);
+    assert!(library.people.worker.is_none());
+    library.set_finds_people(true)?;
+    library.poll_people(None, false);
+    assert!(
+        library
+            .people
+            .worker
+            .as_ref()
+            .is_some_and(worker::Worker::busy),
+        "the faces aren't read once on again"
+    );
+    Ok(())
+}
+
+/// The menu bar's commands that act on the selection leave the photos the People view
+/// hides alone, as their keys do: Export…, Edit In, Merge to HDR and Panorama and Auto
+/// Stack are off, and Select All chooses the view's groups rather than the photos
+/// behind it. Merge to Panorama's key, given one, does nothing there either.
+/// pch #1379 finding 3's aside: a MIDI device's or a control adapter's rating
+/// names no photo, so it went to the selection the People view hides. One that
+/// names its photo still goes to it.
+#[test]
+fn a_rating_naming_no_photo_leaves_the_photos_the_people_view_hides() -> Result<()> {
+    use crate::app::library::photo_metadata::Edit;
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    let library = e.library.as_mut().unwrap();
+    let ids: Vec<PhotoId> = library.session.photos().iter().map(|p| p.id).collect();
+    library.select(Some(ids[0]));
+    let rating = |e: &mut Editor| e.library.as_ref().unwrap().photo(ids[0]).unwrap().rating;
+    let before = rating(&mut e);
+    assert!(e.command_metadata(Edit::Rating(3), None, false).is_err());
+    assert_eq!(rating(&mut e), before, "the hidden photo was rated");
+    e.command_metadata(Edit::Rating(3), Some(ids[0]), false)
+        .expect("a rating naming its photo");
+    assert_eq!(rating(&mut e), 3);
+    Ok(())
+}
+
+#[test]
+fn the_menu_leaves_the_photos_the_people_view_hides() -> Result<()> {
+    use crate::platform::menu::Action;
+    let (_d, mut e, ctx) = overview_of_groups()?;
+    e.onboarding.visible = false;
+    // Every photo chosen, as a merge wants.
+    let library = e.library.as_mut().unwrap();
+    let ids: Vec<PhotoId> = library.session.photos().iter().map(|p| p.id).collect();
+    library.select_all();
+    assert_eq!(library.selected_ids().len(), ids.len());
+    for action in [
+        Action::Export,
+        Action::EditIn,
+        Action::MergeHdr,
+        Action::MergePano,
+        Action::AutoStack,
+    ] {
+        assert!(!e.menu_state(action, &ctx).0, "{action:?} on");
+        e.menu_action(action, &ctx);
+        assert!(!e.workspace_modal(), "{action:?} opened its window");
+    }
+    e.keymap
+        .set(
+            "merge_panorama",
+            &[crate::app::shell::keymap::Chord::parse("Cmd+Alt+M").expect("a chord")],
+        )
+        .expect("bound");
+    press_key(
+        &mut e,
+        egui::Key::M,
+        egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+    );
+    assert!(
+        !e.workspace_modal(),
+        "Merge to Panorama's key opened its window"
+    );
+    // Select All, chosen from the menu while the view shows: its groups, named
+    // together.
+    let library = e.library.as_mut().unwrap();
+    library.select(Some(ids[0]));
+    assert!(e.menu_state(Action::SelectAll, &ctx).0);
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1400., 900.),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            e.menu_action(Action::SelectAll, ui.ctx());
+            e.draw(ui);
+        },
+    );
+    output.textures_delta.clear();
+    window(&mut e, vec![]);
+    assert_eq!(
+        e.library.as_ref().unwrap().selected_ids(),
+        [ids[0]],
+        "the photos behind the view were chosen"
+    );
+    press_key(&mut e, egui::Key::Enter, egui::Modifiers::NONE);
+    window(&mut e, typed("Ann", egui::Key::Enter));
+    window(&mut e, vec![]);
+    assert_eq!(photos_of(&mut e, "Ann"), 8, "the groups weren't chosen");
+    Ok(())
+}
+
+/// While a folder change writes the catalog on a connection of its own (Synchronize
+/// Folder, Add Photo Folder, Import from Another Catalog), finding people neither
+/// saves what a scan read nor starts one; once it is over, the scan starts again.
+#[test]
+fn a_folder_change_holds_finding_people_off() -> Result<()> {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let (d, path, ids) = catalog_of_faces(2, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    e.onboarding.visible = false;
+    let models = d.path().join("models");
+    std::fs::create_dir(&models)?;
+    e.faces_model = fake_models(&models);
+    let library = e.library.as_mut().unwrap();
+    library.session.delete_face_data()?;
+    library.set_finds_people(true)?;
+    let file = library.photo(ids[0]).expect("a photo").path.clone();
+    let read = FaceScan {
+        photo: ids[0],
+        model: FACES.key(),
+        identity: crate::storage::Identity::read(&file)?,
+        size: (800, 600),
+        faces: vec![FoundFace {
+            bbox: [0.1, 0.1, 0.2, 0.2],
+            score: 0.9,
+            pixels: 176.,
+            landmarks: [[0.1, 0.1]; 5],
+            embedding: vector(0, 1),
+        }],
+    };
+    let generation = library.session.generation();
+    library.people.scan = Some(scan::Scan::finished(
+        vec![scan::Read::Scanned(vec![read])],
+        generation,
+    ));
+    assert!(e.activity.begin_folder_change());
+    for _ in 0..3 {
+        window(&mut e, vec![]);
+        let library = e.library.as_ref().unwrap();
+        assert!(
+            library.people.scan.is_none(),
+            "a scan runs during the change"
+        );
+        assert!(
+            library.session.catalog().faces(&FACES.key())?.is_empty(),
+            "a scan saved during the change"
+        );
+    }
+    // The change failed, and the catalog stays as it was.
+    e.activity.finish_dialog();
+    window(&mut e, vec![]);
+    assert!(
+        e.library.as_ref().unwrap().people.scan.is_some(),
+        "not scanning again after the change"
+    );
+    Ok(())
+}
+
+/// A photo scanned this session whose file changes, and is checksummed again, is
+/// scanned again in the same session; one that then can't be read waits as before
+/// rather than be tried on every frame.
+#[test]
+fn a_photo_whose_file_changed_is_scanned_again() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(2, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.library.as_mut().unwrap();
+    library.wait_for_availability();
+    let checksummed = |library: &mut Library| {
+        library.start_checksums();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while library.session.reading_checksums() {
+            assert!(std::time::Instant::now() < deadline, "never checksummed");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            library.poll_checksums();
+        }
+        library.poll_checksums();
+    };
+    checksummed(library);
+    assert!(library.people_todo().is_empty(), "scanned already");
+    // Scanned this session, then changed (another application saving it).
+    library.people.tried.extend(ids.iter().copied());
+    let file = library.photo(ids[0]).expect("a photo").path.clone();
+    let (image, _) = face_photo(3, 0.5, 0.5, 200.);
+    image.save(&file)?;
+    checksummed(library);
+    let todo: Vec<PhotoId> = library.people_todo().iter().map(|(id, _)| *id).collect();
+    assert_eq!(todo, [ids[0]], "the changed file isn't scanned again");
+    // It can't be read now: it waits for the next online check.
+    let generation = library.session.generation();
+    library.people.scan = Some(scan::Scan::finished(
+        vec![scan::Read::Skipped(vec![ids[0]])],
+        generation,
+    ));
+    library.poll_people(None, false);
+    assert!(library.people_todo().is_empty(), "tried again at once");
+    Ok(())
+}

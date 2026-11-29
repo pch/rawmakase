@@ -106,6 +106,9 @@ pub(in crate::app) struct Preferences {
     shortcuts: shortcuts::Page,
     #[cfg(test)]
     scroll_for_tests: Option<f32>,
+    /// Delete All Face Data was clicked, waiting for the confirmation; forgotten
+    /// once the page, the window or the catalog is left.
+    delete_faces: bool,
 }
 
 #[cfg(test)]
@@ -177,9 +180,16 @@ fn bytes(n: u64) -> String {
 }
 
 impl Editor {
+    /// A catalog opened, another or this one again: what was read of its folder
+    /// locations is read again, and Delete All Face Data is asked again.
+    pub(in crate::app) fn preferences_catalog_changed(&mut self) {
+        self.preferences.locations = None;
+        self.preferences.delete_faces = false;
+    }
     pub(in crate::app) fn open_preferences(&mut self, tab: Tab) {
         self.preferences.open = true;
         self.preferences.shortcuts.stop_capturing();
+        self.preferences.delete_faces = false;
         self.preferences.tab = tab;
         self.preferences.status_at_open = self.messages.line().to_string();
         // Edits not saved yet are kept, not replaced by the file's.
@@ -525,6 +535,7 @@ impl Editor {
                 self.commit_extension_drafts();
                 self.preferences.tab = tab;
                 self.preferences.shortcuts.stop_capturing();
+                self.preferences.delete_faces = false;
                 self.measure_usage();
                 if tab == Tab::Profiles {
                     self.measure_raw_defaults();
@@ -930,6 +941,8 @@ impl Editor {
             );
         });
         gap(ui);
+        self.people_block(ui);
+        gap(ui);
         group(ui, "Catalogs");
         form_row(ui, "", |ui| {
             for (kind, label) in [
@@ -941,6 +954,199 @@ impl Editor {
                     self.catalog_dialog(kind, &ctx);
                 }
             }
+        });
+    }
+
+    /// Finding people for this catalog: the setting, the face models' download, what
+    /// was found, and deleting it.
+    fn people_block(&mut self, ui: &mut egui::Ui) {
+        group(ui, "People");
+        let Some(library) = &mut self.library else {
+            form_row(ui, "", |ui| hint(ui, "For the catalog that is open."));
+            return;
+        };
+        let mut on = library.finds_people();
+        let mut changed = false;
+        form_row(ui, "", |ui| {
+            changed = ui.checkbox(&mut on, "Find people in photos").changed();
+        });
+        form_row(ui, "", |ui| {
+            hint(
+                ui,
+                "Finds faces in the photos' previews in the background and groups them by \
+                 person, on this computer alone; name people in the Library's People view. \
+                 Faces stay in this catalog; people's names are keywords, which exports \
+                 leave out while Remove Person Info is on.",
+            );
+        });
+        if changed {
+            match library.set_finds_people(on) {
+                Ok(()) if on && !self.faces_model.installed() && !self.faces_model.busy() => {
+                    let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
+                    self.faces_model.install(None, tx, ctx);
+                }
+                Ok(()) => {}
+                Err(e) => self.messages.fail(format!("Preferences not saved: {e:#}")),
+            }
+        }
+        self.face_models_rows(ui, on);
+        let Some(library) = &mut self.library else {
+            return;
+        };
+        let model = rawmakase_faces::FACES.key();
+        let photos = library
+            .session
+            .photos()
+            .iter()
+            .filter(|p| p.master.is_none())
+            .count();
+        if let Ok((scanned, faces, people)) = library.session.catalog().face_counts(&model) {
+            form_row(ui, "Found", |ui| {
+                value(
+                    ui,
+                    &format!(
+                        "{} of {} scanned · {} · {}",
+                        scanned.min(photos),
+                        plural(photos, "photo", "photos"),
+                        plural(faces, "face", "faces"),
+                        plural(people, "person", "people"),
+                    ),
+                );
+            });
+        }
+        if self.preferences.delete_faces {
+            let mut answer = None;
+            form_row(ui, "", |ui| {
+                value(ui, "Delete every face and person found in this catalog?");
+            });
+            form_row(ui, "", |ui| {
+                hint(
+                    ui,
+                    "People's keywords stay, on the photos too. This can't be undone, and \
+                     finding people turns off.",
+                );
+            });
+            form_row(ui, "", |ui| {
+                if ui.button("Delete Face Data").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
+            match answer {
+                Some(true) => {
+                    self.preferences.delete_faces = false;
+                    match self.delete_face_data() {
+                        Ok(()) => self
+                            .messages
+                            .done("Face data deleted; finding people is off"),
+                        Err(e) => self.messages.fail(format!("Face data not deleted: {e:#}")),
+                    }
+                }
+                Some(false) => self.preferences.delete_faces = false,
+                None => {}
+            }
+        } else {
+            form_row(ui, "", |ui| {
+                if ui.button("Delete All Face Data…").clicked() {
+                    self.preferences.delete_faces = true;
+                }
+            });
+        }
+    }
+
+    /// The face models: their download, and why they stopped finding people.
+    fn face_models_rows(&mut self, ui: &mut egui::Ui, on: bool) {
+        let failure = self
+            .library
+            .as_ref()
+            .and_then(|l| l.people_failure())
+            .map(str::to_string);
+        self.face_pack_rows(ui, on);
+        if on {
+            self.face_failure_rows(ui, failure.as_deref());
+        }
+    }
+
+    /// Why the face models stopped finding people, and Try Again, while it is on.
+    fn face_failure_rows(&mut self, ui: &mut egui::Ui, failure: Option<&str>) {
+        let Some(why) = failure else {
+            return;
+        };
+        let mut retry = false;
+        // Wrapped: the reason may name a file and what its graph holds.
+        form_row(ui, "", |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("Stopped: {why}"))
+                        .color(theme::palette(ui.ctx()).tone(Tone::TEXT)),
+                )
+                .wrap(),
+            );
+        });
+        form_row(ui, "", |ui| {
+            retry = ui.button("Try Again").clicked();
+        });
+        if retry && let Some(library) = &mut self.library {
+            library.resume_finding_people();
+        }
+    }
+
+    /// The pack's download: under way, failed, or still to do; offered (Download,
+    /// Retry) only while finding people is `on`.
+    fn face_pack_rows(&mut self, ui: &mut egui::Ui, on: bool) {
+        if let Some((fetched, total)) = self.faces_model.progress() {
+            let mut cancel = false;
+            form_row(ui, "Face models", |ui| {
+                value(
+                    ui,
+                    &format!(
+                        "Downloading… {} of {} MB",
+                        fetched.div_ceil(1_000_000),
+                        total.div_ceil(1_000_000)
+                    ),
+                );
+                cancel = ui.button("Cancel").clicked();
+            });
+            if cancel {
+                self.faces_model.cancel();
+            }
+        } else if let Some(why) = self.faces_model.failure().map(str::to_string) {
+            let mut retry = false;
+            form_row(ui, "Face models", |ui| {
+                value(ui, &format!("Not downloaded: {why}"));
+                if on {
+                    retry = ui.button("Retry").clicked();
+                }
+            });
+            if retry {
+                let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
+                self.faces_model.install(None, tx, ctx);
+            }
+        } else if !self.faces_model.installed() {
+            let mut download = false;
+            form_row(ui, "Face models", |ui| {
+                value(ui, "Not downloaded");
+                if on {
+                    download = ui.button("Download").clicked();
+                }
+            });
+            if download {
+                let (tx, ctx) = (self.tx.clone(), ui.ctx().clone());
+                self.faces_model.install(None, tx, ctx);
+            }
+        } else {
+            form_row(ui, "Face models", |ui| {
+                value(ui, "Downloaded");
+            });
+        }
+        form_row(ui, "", |ui| {
+            hint(
+                ui,
+                "YuNet (MIT) and SFace (Apache-2.0) from OpenCV Zoo, about 39 MB, \
+                 downloaded once for this computer.",
+            );
         });
     }
 
@@ -2100,6 +2306,154 @@ mod tests {
                     e.preferences.scroll_for_tests = Some(360.);
                 },
                 |e, ctx| e.preferences_window(ctx),
+            );
+        }
+    }
+
+    /// The People section's labels, drawn once.
+    fn people_section(e: &mut Editor) -> egui::accesskit::TreeUpdate {
+        let ctx = e.context.clone();
+        ctx.enable_accesskit();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| e.people_block(ui));
+        });
+        out.textures_delta.clear();
+        out.platform_output
+            .accesskit_update
+            .expect("accessibility is on")
+    }
+
+    /// With finding people off, the People section offers neither Retry for the face
+    /// models' download nor Try Again for models that failed to load: both would find
+    /// people while it is off. On, it offers them.
+    #[test]
+    fn people_offers_no_retry_while_finding_people_is_off() -> anyhow::Result<()> {
+        use crate::app::testing::labelled;
+        let (_d, mut e, _) = crate::app::testing::editor_with_catalog(&["a.RAF"])?;
+        let models = tempfile::tempdir()?;
+        e.faces_model = crate::app::develop::model_installer::Installer::new(
+            crate::app::develop::model_installer::FACES,
+            models.path().to_path_buf(),
+        );
+        e.faces_model
+            .finished(&Err(crate::model_install::InstallError::Failed(
+                "offline".into(),
+            )));
+        let fail = |e: &mut Editor| {
+            e.library
+                .as_mut()
+                .unwrap()
+                .fail_people_models("the face models could not be loaded");
+        };
+        fail(&mut e);
+        e.library.as_mut().unwrap().set_finds_people(false)?;
+        let tree = people_section(&mut e);
+        assert!(labelled(&tree, "Retry").is_none(), "Retry while off");
+        assert!(
+            labelled(&tree, "Try Again").is_none(),
+            "Try Again while off"
+        );
+        e.library.as_mut().unwrap().set_finds_people(true)?;
+        fail(&mut e);
+        let tree = people_section(&mut e);
+        assert!(labelled(&tree, "Retry").is_some());
+        assert!(labelled(&tree, "Try Again").is_some());
+        Ok(())
+    }
+
+    /// Delete All Face Data… asked about is forgotten once the question is left: on
+    /// closing Preferences and opening it again, on leaving the Catalog page, and when
+    /// another catalog opens, whose faces it never asked about.
+    #[test]
+    fn delete_all_face_data_is_asked_again_once_left() -> anyhow::Result<()> {
+        use crate::app::testing::{centre, labelled, press_and_release};
+        let (d, mut e, _) = crate::app::testing::editor_with_catalog(&["a.RAF"])?;
+        e.onboarding.visible = false;
+        let ctx = e.context.clone();
+        ctx.enable_accesskit();
+        let frame = |e: &mut Editor, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(1400., 1000.),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| e.preferences_window(ui.ctx()));
+            out.textures_delta.clear();
+            out.platform_output
+                .accesskit_update
+                .expect("accessibility is on")
+        };
+        let click = |e: &mut Editor, label: &str| {
+            let tree = frame(e, vec![]);
+            let at = centre(labelled(&tree, label).unwrap_or_else(|| panic!("no {label}")));
+            for events in press_and_release(at) {
+                frame(e, events);
+            }
+        };
+        let asked = |e: &mut Editor| e.preferences.delete_faces;
+        e.open_preferences(Tab::Catalog);
+        frame(&mut e, vec![]);
+        e.preferences.delete_faces = true;
+        e.preferences.open = false;
+        e.open_preferences(Tab::Catalog);
+        assert!(!asked(&mut e), "still asked after Preferences closed");
+        e.preferences.delete_faces = true;
+        click(&mut e, "General");
+        click(&mut e, "Catalog");
+        assert!(!asked(&mut e), "still asked after the page was left");
+        // Another catalog opens while Preferences shows.
+        e.preferences.delete_faces = true;
+        let other = d.path().join("other.rawmakase");
+        crate::catalog::Catalog::create(&other)?;
+        let library = crate::app::library::Library::load(&other, ctx.clone())?;
+        e.catalog_arrived(Ok(Box::new(library)), None);
+        assert!(!asked(&mut e), "still asked for the other catalog");
+        Ok(())
+    }
+
+    /// The Catalog page's People section with finding people on: the models still to
+    /// download, Delete All Face Data asked about, and models that failed to load, for
+    /// `RAWMAKASE_UI_SHOTS`.
+    #[test]
+    fn shots_of_the_people_preferences() {
+        if std::env::var_os("RAWMAKASE_UI_SHOTS").is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos).unwrap();
+        std::fs::write(photos.join("a.jpg"), b"fixture").unwrap();
+        let path = dir.path().join("people.rawmakase");
+        let mut catalog = crate::catalog::Catalog::create(&path).unwrap();
+        catalog.add_folder(&photos).unwrap();
+        catalog.set_finds_people(true).unwrap();
+        drop(catalog);
+        for (name, state) in [
+            ("preferences-people", 0),
+            ("preferences-people-delete", 1),
+            ("preferences-people-failed", 2),
+        ] {
+            let path = path.clone();
+            crate::app::ui::shots::shot(
+                name,
+                Vec2::new(760., 470.),
+                move |e, ctx| {
+                    let mut library =
+                        crate::app::library::Library::load(&path, ctx.clone()).unwrap();
+                    e.preferences.delete_faces = state == 1;
+                    if state == 2 {
+                        library.fail_people_models(
+                            "the face models failed on 3 photos in a row: inference failed: \
+                             Non-zero status code returned while running Conv node. Name: \
+                             'Conv_12' Status Message: out of memory",
+                        );
+                    }
+                    e.library = Some(Box::new(library));
+                },
+                |e, ctx| crate::app::ui::shots::panel(ctx, 700., |ui| e.people_block(ui)),
             );
         }
     }

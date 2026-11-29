@@ -3958,6 +3958,7 @@ dependencies = [
  "rawmakase-export",
  "rawmakase-extension",
  "rawmakase-extensions",
+ "rawmakase-faces",
  "rawmakase-fs",
  "rawmakase-hdr-merge",
  "rawmakase-inference",

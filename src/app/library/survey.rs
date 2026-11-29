@@ -28,6 +28,7 @@ impl Library {
     /// N: the selected photos side by side; the active one alone if it is
     /// the only one.
     pub(crate) fn open_survey(&mut self) {
+        self.people.open = false;
         if self.selection.active.is_none() {
             self.select(self.visible.first().map(|i| self.session.photos()[*i].id));
         }

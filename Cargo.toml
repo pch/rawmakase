@@ -73,6 +73,9 @@ rawmakase-core = { path = "crates/rawmakase-core", version = "0.1.0", features =
 # The GPU backends the app ships, each compiled only on its own systems.
 rawmakase-engine = { path = "crates/rawmakase-engine", version = "0.1.0", features = ["metal", "vulkan", "dx12"] }
 rawmakase-export = { path = "crates/rawmakase-export", version = "0.1.0" }
+rawmakase-faces = { path = "crates/rawmakase-faces", version = "0.1.0" }
+# The pinned files' record, which names the packs the app installs.
+rawmakase-pack = { path = "crates/rawmakase-pack", version = "0.1.0" }
 # Extensions' secret settings (src/platform/credentials.rs): the system's
 # credential store, behind each platform's store below.
 keyring-core = "1"
@@ -213,8 +216,6 @@ rawmakase-engine = { path = "crates/rawmakase-engine", version = "0.1.0", featur
 rawmakase-export = { path = "crates/rawmakase-export", version = "0.1.0", features = ["test-support"] }
 rawmakase-interop = { path = "crates/rawmakase-interop", version = "0.1.0", features = ["test-support"] }
 rawmakase-model = { path = "crates/rawmakase-model", version = "0.1.0", features = ["test-support"] }
-# Writes a pack's receipt for the installer's test.
-rawmakase-pack = { path = "crates/rawmakase-pack", version = "0.1.0" }
 rawmakase-pano = { path = "crates/rawmakase-pano", version = "0.1.0", features = ["test-support"] }
 # The extension tests run the example extension's program: their own test
 # binary, started again as it.

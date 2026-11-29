@@ -7,6 +7,7 @@ mod collections;
 mod descriptive;
 mod entries;
 mod import_stacks;
+mod people;
 pub(crate) mod smart;
 mod stacks;
 
@@ -64,6 +65,7 @@ pub(crate) fn camera_location(
 pub(crate) use background::Wake;
 pub(crate) use descriptive::{Committed, DescriptiveChange, DescriptiveEdit, KeywordListEdit};
 pub(crate) use entries::entry;
+pub(crate) use people::PeopleEdit;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 

@@ -25,13 +25,20 @@ trait Keyed: Copy + PartialEq + Default + 'static {
     }
 }
 impl Keyed for View {
-    const ALL: &'static [Self] = &[Self::Grid, Self::Loupe, Self::Compare, Self::Survey];
+    const ALL: &'static [Self] = &[
+        Self::Grid,
+        Self::Loupe,
+        Self::Compare,
+        Self::Survey,
+        Self::People,
+    ];
     fn key(self) -> &'static str {
         match self {
             Self::Grid => "grid",
             Self::Loupe => "loupe",
             Self::Compare => "compare",
             Self::Survey => "survey",
+            Self::People => "people",
         }
     }
 }

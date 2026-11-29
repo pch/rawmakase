@@ -15,6 +15,7 @@ impl Library {
         // An original back online renders where it failed before.
         self.screen.retry_failed();
         self.session.retry_capture_times();
+        self.retry_people();
         self.start_capture_times();
         self.start_photo_info();
         self.start_import_stacks();

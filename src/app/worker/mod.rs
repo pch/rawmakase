@@ -117,6 +117,8 @@ pub(crate) enum Event {
     /// AI Denoise's model finished installing, or why not.
     ModelInstalled(Result<(), crate::model_install::InstallError>),
     ModelRemoved(Result<(), String>),
+    /// The face models finding people runs finished installing, or why not.
+    FaceModelInstalled(Result<(), crate::model_install::InstallError>),
     /// A Lensfun database job finished (`app::develop::lensfun`).
     Lensfun {
         generation: u64,

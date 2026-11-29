@@ -56,6 +56,11 @@ pub(crate) struct Editor {
     ai_denoise: crate::ai_denoise::Service,
     /// AI Denoise's model pack: installed, being installed or removed.
     ai_denoise_model: crate::app::develop::model_installer::Installer,
+    /// The face models finding people runs: installed, or being installed.
+    faces_model: crate::app::develop::model_installer::Installer,
+    /// The ONNX Runtime libraries the face models are run on, tried in order, as
+    /// AI Denoise's service was given them.
+    onnx_runtime: Vec<std::path::PathBuf>,
     /// Loads the finished AI Denoise results the Library's Loupe shows.
     ai_loupe: worker::Latest<crate::app::develop::ai_denoise::CachedLoad>,
     renderer: worker::Renderer,
@@ -310,8 +315,14 @@ impl Editor {
         // RAWMAKASE_DATA_DIR (on macOS, nor with XDG_DATA_HOME), so a test editor
         // gets an empty one of its own instead.
         let models = tempfile::tempdir().expect("a temporary models folder");
-        editor.ai_denoise_model =
-            crate::app::develop::model_installer::Installer::new(models.path().to_path_buf());
+        editor.ai_denoise_model = crate::app::develop::model_installer::Installer::new(
+            crate::app::develop::model_installer::DENOISE,
+            models.path().to_path_buf(),
+        );
+        editor.faces_model = crate::app::develop::model_installer::Installer::new(
+            crate::app::develop::model_installer::FACES,
+            models.path().join("faces"),
+        );
         editor.test_models = Some(models);
         editor
     }
@@ -420,8 +431,8 @@ impl Editor {
         decode_cache.set_folder(session.decoded_cache_folder.as_deref());
         let ai_cache = libraries.ai_denoise.clone();
         ai_cache.set_folder(session.decoded_cache_folder.as_deref());
-        let ai_denoise =
-            crate::ai_denoise::Service::new(ai_cache, crate::environment::onnx_runtime());
+        let onnx_runtime = crate::environment::onnx_runtime();
+        let ai_denoise = crate::ai_denoise::Service::new(ai_cache, onnx_runtime.clone());
         ai_denoise.set_neural_engine(session.ai_denoise_neural_engine);
         let ai_loupe = crate::app::develop::ai_denoise::cached_loader(tx.clone(), ctx.clone());
         let (stored_tx, stored_ctx) = (std::sync::Mutex::new(tx.clone()), ctx.clone());
@@ -522,8 +533,14 @@ impl Editor {
             libraries: libraries.clone(),
             ai_denoise,
             ai_denoise_model: crate::app::develop::model_installer::Installer::new(
+                crate::app::develop::model_installer::DENOISE,
                 crate::environment::ai_denoise_model(),
             ),
+            faces_model: crate::app::develop::model_installer::Installer::new(
+                crate::app::develop::model_installer::FACES,
+                crate::environment::face_models(),
+            ),
+            onnx_runtime,
             ai_loupe,
             renderer,
             reference: Default::default(),

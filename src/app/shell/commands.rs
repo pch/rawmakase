@@ -1215,6 +1215,14 @@ impl Editor {
         photo: Option<PhotoId>,
         advance: bool,
     ) -> Result<()> {
+        // A MIDI device's or a control adapter's edit names no photo; the
+        // selection it would go to is hidden behind the People view.
+        if photo.is_none() && self.people_hides_photos() {
+            return Err(Error::new(
+                "people_view",
+                "The People view hides the photos: choose one in the grid",
+            ));
+        }
         let library = self
             .library
             .as_mut()

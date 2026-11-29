@@ -1,0 +1,492 @@
+//! Finding the faces in photos, in the background: a thread of its own loads the
+//! models once and reads each photo's embedded preview (the Library's thumbnail
+//! source, never a demosaic), a batch at a time. Each photo's file is read before
+//! and after: one that changed meanwhile, or can't be read now (offline, no
+//! permission), keeps nothing and is tried again later.
+use crate::catalog::{FaceScan, FoundFace, PhotoId};
+use crate::storage::Identity;
+use rawmakase_cancel::Cancel;
+use rawmakase_faces::{Face, FaceFinder, RgbImage};
+use rawmakase_inference::InferenceError;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+/// Photos scanned between two writes of the catalog.
+const BATCH: usize = 32;
+/// The long edge of the preview faces are found in: the smallest embedded preview
+/// reaching it, so a face is aligned from more pixels than the detector sees.
+const EDGE: u32 = 1600;
+
+/// The threads the models run on: about half the performance cores of a recent
+/// Mac, at most four, so the app stays responsive while photos are scanned.
+pub(super) fn threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(2, usize::from)
+        .div_ceil(3)
+        .clamp(1, 4)
+}
+
+/// What the thread says.
+pub(super) enum Read {
+    /// Photos scanned: what each file showed, with the file as it was read.
+    Scanned(Vec<FaceScan>),
+    /// Photos that couldn't be read now; tried again when their files may be back.
+    Skipped(Vec<PhotoId>),
+    /// The models could not be loaded: nothing is scanned.
+    Failed(String),
+}
+
+/// A scan under way. Dropping it stops the thread after the photo it is on.
+pub(super) struct Scan {
+    rx: Receiver<Read>,
+    cancel: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    /// Photos to scan, and those done.
+    pub(super) total: usize,
+    pub(super) done: usize,
+    /// The session's structural generation it started at: photos moved or removed
+    /// since, what it reads may be of other photos.
+    pub(super) generation: u64,
+}
+
+impl Scan {
+    /// Scans `photos` with `models`, calling `wake` after each batch.
+    pub(super) fn start(
+        photos: Vec<(PhotoId, PathBuf)>,
+        models: PathBuf,
+        runtime: Vec<PathBuf>,
+        generation: u64,
+        wake: crate::catalog_session::Wake,
+    ) -> Self {
+        let (tx, rx) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        let total = photos.len();
+        let thread = crate::raw::spawn_background(move || {
+            // Before the models load: their threads take this one's.
+            utility_thread();
+            let load = |provider| FaceFinder::load_with(&models, &load_options(&runtime, provider));
+            // The Neural Engine where there is one, else the CPU.
+            let loaded = match preferred_provider() {
+                rawmakase_inference::Provider::Cpu => load(rawmakase_inference::Provider::Cpu),
+                provider => load(provider).or_else(|_| load(rawmakase_inference::Provider::Cpu)),
+            };
+            let mut finder = match loaded {
+                Ok(finder) => finder,
+                Err(e) => {
+                    let _ = tx.send(Read::Failed(format!(
+                        "the face models could not be loaded: {e}"
+                    )));
+                    wake();
+                    return;
+                }
+            };
+            let decode = |path: &Path| crate::app::library::thumbnail_of(path, EDGE);
+            let mut find = |image: &RgbImage<'_>, cancel: Cancel<'_>| finder.find(image, cancel);
+            run(&mut find, decode, photos, stop, &tx, &*wake);
+        });
+        Self {
+            rx,
+            cancel,
+            thread: Some(thread),
+            total,
+            done: 0,
+            generation,
+        }
+    }
+
+    /// A scan that has read `reads` and ended, for the tests.
+    #[cfg(test)]
+    pub(super) fn finished(reads: Vec<Read>, generation: u64) -> Self {
+        let (tx, rx) = channel();
+        for read in reads {
+            let _ = tx.send(read);
+        }
+        Self {
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            thread: None,
+            total: 1,
+            done: 0,
+            generation,
+        }
+    }
+
+    /// What was read since the last call, and whether the thread is done (finished,
+    /// failed, stopped or gone after a panic).
+    pub(super) fn poll(&mut self) -> (Vec<Read>, bool) {
+        let mut out = Vec::new();
+        loop {
+            match self.rx.try_recv() {
+                Ok(read) => {
+                    match &read {
+                        Read::Scanned(s) => self.done += s.len(),
+                        Read::Skipped(s) => self.done += s.len(),
+                        Read::Failed(_) => {}
+                    }
+                    out.push(read);
+                }
+                Err(TryRecvError::Empty) => return (out, false),
+                Err(TryRecvError::Disconnected) => return (out, true),
+            }
+        }
+    }
+
+    /// Asks the thread to stop after the photo it is on.
+    pub(super) fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Stops it and hands its thread over, to wait for at exit.
+    pub(super) fn stop(mut self) -> Option<std::thread::JoinHandle<()>> {
+        self.cancel();
+        self.thread.take()
+    }
+}
+
+impl Drop for Scan {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+/// What the models are asked to run on: on Apple Silicon the Neural Engine, through
+/// CoreML limited to the CPU and the Neural Engine, which frees the CPU and uses less
+/// power (the embedder stays on the CPU: [`FaceFinder::load_with`]); elsewhere the
+/// CPU. Measured on an M4 Pro over 60 CR3 and DNG photos: 17 ms and 36 ms of CPU time
+/// a photo, against 25 ms and 70 ms on the CPU alone.
+fn preferred_provider() -> rawmakase_inference::Provider {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        rawmakase_inference::Provider::NeuralEngine
+    } else {
+        rawmakase_inference::Provider::Cpu
+    }
+}
+
+/// Runs the calling thread, and the threads it starts, at utility quality of service
+/// on macOS, so the interface and Develop come first; elsewhere it leaves it as
+/// [`crate::raw::spawn_background`] set it.
+fn utility_thread() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: changes only the calling thread's quality of service.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+}
+
+/// The first of the ONNX Runtime libraries `runtime` that loads, on [`threads`] of the
+/// CPU, asked to run on `provider`.
+fn load_options(
+    runtime: &[PathBuf],
+    provider: rawmakase_inference::Provider,
+) -> rawmakase_inference::LoadOptions {
+    rawmakase_inference::LoadOptions {
+        runtime: runtime.to_vec(),
+        threads: Some(threads()),
+        provider: Some(provider),
+    }
+}
+
+/// Model failures in a row that stop a scan: one photo the models fail on is skipped,
+/// several in a row are the models' fault.
+const FAILURES_IN_A_ROW: usize = 3;
+
+/// What finds the faces in an image: the models, or a stand-in in the tests.
+type Find<'f> = dyn FnMut(&RgbImage<'_>, Cancel<'_>) -> Result<Vec<Face>, InferenceError> + 'f;
+
+/// Scans `photos` with `find`, their previews read by
+/// `decode`, sending what it read to `tx` a batch at a time and calling `wake` after
+/// each, until done or `stop` is raised. The previews are read and decoded on a
+/// background thread of their own, [`AHEAD`] photos queued for the models and one
+/// more being read at most, so
+/// reading one photo overlaps finding the faces in the one before; it ends after the
+/// photo it is on once the scan ends or stops. A photo that can't be read, or that the
+/// models fail on, is skipped (tried again in a later session or after Try Again);
+/// models breaking their contract, or failing on several photos in a row, stop the
+/// scan with why, keeping what was read.
+fn run(
+    find: &mut Find<'_>,
+    decode: impl Fn(&Path) -> anyhow::Result<image::RgbImage> + Send + 'static,
+    photos: Vec<(PhotoId, PathBuf)>,
+    stop: Arc<AtomicBool>,
+    tx: &std::sync::mpsc::Sender<Read>,
+    wake: &dyn Fn(),
+) {
+    let (ready, prepared) = std::sync::mpsc::sync_channel::<(PhotoId, PathBuf, Prepared)>(AHEAD);
+    let reading = stop.clone();
+    crate::raw::spawn_background(move || {
+        utility_thread();
+        for (photo, path) in photos {
+            if reading.load(Ordering::Relaxed) {
+                return;
+            }
+            let p = prepare(&decode, &path);
+            if ready.send((photo, path, p)).is_err() {
+                return;
+            }
+        }
+    });
+    let mut failing = 0;
+    let mut scanned = Vec::new();
+    let mut skipped = Vec::new();
+    for (photo, path, p) in prepared {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let stopped = match finish(find, photo, &path, p, Cancel::new(&stop)) {
+            Outcome::Scanned(read) => {
+                failing = 0;
+                scanned.push(read);
+                None
+            }
+            Outcome::Skipped => {
+                skipped.push(photo);
+                None
+            }
+            Outcome::ModelFailed(why) => {
+                skipped.push(photo);
+                failing += 1;
+                (failing >= FAILURES_IN_A_ROW)
+                    .then(|| format!("the face models failed on {failing} photos in a row: {why}"))
+            }
+            Outcome::Broken(why) => Some(format!("the face models don't work: {why}")),
+        };
+        if let Some(why) = stopped {
+            let _ = tx.send(Read::Scanned(scanned));
+            let _ = tx.send(Read::Skipped(skipped));
+            let _ = tx.send(Read::Failed(why));
+            wake();
+            return;
+        }
+        if scanned.len() + skipped.len() >= BATCH {
+            if tx
+                .send(Read::Scanned(std::mem::take(&mut scanned)))
+                .is_err()
+                || tx
+                    .send(Read::Skipped(std::mem::take(&mut skipped)))
+                    .is_err()
+            {
+                return;
+            }
+            wake();
+        }
+    }
+    if stop.load(Ordering::Relaxed) {
+        return;
+    }
+    if !scanned.is_empty() || !skipped.is_empty() {
+        let _ = tx.send(Read::Scanned(scanned));
+        let _ = tx.send(Read::Skipped(skipped));
+        wake();
+    }
+}
+
+/// Photos whose previews wait for the models, read ahead (and one more being read):
+/// enough to keep them busy, few enough that the decoded previews (about 8 MB each at
+/// 1600 pixels) stay small.
+const AHEAD: usize = 2;
+
+/// A photo read for the models: skipped (it can't be read now, or its preview can't be
+/// decoded), or its file as it was before its preview was decoded, and the preview.
+enum Prepared {
+    Skipped,
+    Ready {
+        before: Identity,
+        image: image::RgbImage,
+    },
+}
+
+/// Reads the photo at `path` for the models, its preview decoded by `decode`. A file
+/// whose preview can't be decoded (an error or a panic) is skipped, not recorded: a
+/// read error must not become a photo without faces for good, so it is tried again
+/// at the next check of which photos are online or in a later session.
+fn prepare(decode: &impl Fn(&Path) -> anyhow::Result<image::RgbImage>, path: &Path) -> Prepared {
+    if !crate::file_info::can_read(path) {
+        return Prepared::Skipped;
+    }
+    let Ok(before) = Identity::read(path) else {
+        return Prepared::Skipped;
+    };
+    // Upright, as the Library shows it: faces are kept in that frame.
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(path))) {
+        Ok(Ok(image)) => Prepared::Ready { before, image },
+        Err(_) | Ok(Err(_)) => Prepared::Skipped,
+    }
+}
+
+/// What became of one photo.
+enum Outcome {
+    Scanned(FaceScan),
+    /// It can't be read now, changed while read, or the scan was stopped.
+    Skipped,
+    /// The models failed on it (a runtime error, a panic).
+    ModelFailed(String),
+    /// The models break their contract: no photo can be scanned with them.
+    Broken(String),
+}
+
+/// What `find` finds in photo `photo`'s file at `path`, read as `prepared`: recorded
+/// only if the file is still as it was read.
+fn finish(
+    find: &mut Find<'_>,
+    photo: PhotoId,
+    path: &Path,
+    prepared: Prepared,
+    cancel: Cancel<'_>,
+) -> Outcome {
+    let Prepared::Ready { before, image } = prepared else {
+        return Outcome::Skipped;
+    };
+    let size = image.dimensions();
+    let faces = match RgbImage::new(
+        image.width() as usize,
+        image.height() as usize,
+        image.as_raw(),
+    ) {
+        Err(_) => Vec::new(),
+        Ok(view) => {
+            let found =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| find(&view, cancel)));
+            match found {
+                Ok(Ok(faces)) => faces,
+                Ok(Err(InferenceError::Cancelled)) => return Outcome::Skipped,
+                Ok(Err(e @ InferenceError::ModelInvalid(_))) => {
+                    return Outcome::Broken(e.to_string());
+                }
+                Ok(Err(e)) => return Outcome::ModelFailed(e.to_string()),
+                Err(_) => return Outcome::ModelFailed("they stopped unexpectedly".into()),
+            }
+        }
+    };
+    if cancel.is_cancelled() {
+        return Outcome::Skipped;
+    }
+    let Ok(after) = Identity::read(path) else {
+        return Outcome::Skipped;
+    };
+    if after != before {
+        return Outcome::Skipped;
+    }
+    Outcome::Scanned(FaceScan {
+        photo,
+        model: rawmakase_faces::FACES.key(),
+        identity: before,
+        size,
+        faces: faces
+            .into_iter()
+            .map(|f| FoundFace {
+                bbox: f.bbox,
+                score: f.score,
+                pixels: f.pixels,
+                landmarks: f.landmarks,
+                embedding: f.embedding,
+            })
+            .collect(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Models that break their contract on a photo stop the scan with why, rather
+    /// than record the photo as scanned without faces, which would never be scanned
+    /// again.
+    #[test]
+    fn models_breaking_their_contract_say_why_rather_than_find_nobody() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.jpg");
+        image::RgbImage::from_pixel(64, 48, image::Rgb([120, 90, 60]))
+            .save(&path)
+            .unwrap();
+        let stop = AtomicBool::new(false);
+        let decode = |path: &Path| crate::app::library::thumbnail_of(path, EDGE);
+        let mut broken = |_: &RgbImage<'_>, _: Cancel<'_>| {
+            Err(InferenceError::ModelInvalid(
+                "the embedder answered with shape [1, 3]".into(),
+            ))
+        };
+        let read = finish(
+            &mut broken,
+            PhotoId(1),
+            &path,
+            prepare(&decode, &path),
+            Cancel::new(&stop),
+        );
+        assert!(matches!(read, Outcome::Broken(why) if why.contains("[1, 3]")));
+    }
+
+    /// Runs the scan over files named for what happens to them, synchronously: an
+    /// "unreadable" preview panics, a "broken" one is a read error; the models panic on
+    /// a "panic" photo and fail on a "fail" one.
+    fn run_over(names: &[&str]) -> Vec<Read> {
+        let dir = tempfile::tempdir().unwrap();
+        let photos: Vec<(PhotoId, PathBuf)> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let path = dir.path().join(format!("{i}-{n}.jpg"));
+                std::fs::write(&path, n).unwrap();
+                (PhotoId(i as i64 + 1), path)
+            })
+            .collect();
+        // The photo's kind as its preview's width, for the models to tell.
+        let decode = |path: &Path| -> anyhow::Result<image::RgbImage> {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            anyhow::ensure!(!name.contains("broken"), "a read error");
+            assert!(!name.contains("unreadable"), "in the decoder");
+            let width = [("panic", 2), ("fail", 3)]
+                .iter()
+                .find(|(k, _)| name.contains(k))
+                .map_or(8, |(_, w)| *w);
+            Ok(image::RgbImage::new(width, 4))
+        };
+        let mut picky = |image: &RgbImage<'_>, _: Cancel<'_>| match image.width() {
+            2 => panic!("in the runtime"),
+            3 => Err(InferenceError::Failed("out of memory".into())),
+            _ => Ok(Vec::new()),
+        };
+        let (tx, rx) = channel();
+        run(
+            &mut picky,
+            decode,
+            photos,
+            Arc::new(AtomicBool::new(false)),
+            &tx,
+            &|| {},
+        );
+        drop(tx);
+        rx.into_iter().collect()
+    }
+
+    fn of(reads: &[Read], scanned: bool) -> Vec<PhotoId> {
+        reads
+            .iter()
+            .flat_map(|r| match r {
+                Read::Scanned(s) if scanned => s.iter().map(|s| s.photo).collect(),
+                Read::Skipped(s) if !scanned => s.clone(),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    /// A photo whose preview can't be decoded (a read error, a panic), or that the
+    /// models fail on once, is skipped, not recorded, and the others are scanned;
+    /// models failing on several photos in a row stop the scan and say why.
+    #[test]
+    fn one_photo_failing_is_skipped_and_failing_in_a_row_stops() {
+        let reads = run_over(&["ok", "broken", "unreadable", "panic", "fail", "ok"]);
+        assert_eq!(of(&reads, true), [PhotoId(1), PhotoId(6)]);
+        assert_eq!(of(&reads, false), [2, 3, 4, 5].map(PhotoId));
+        assert!(!reads.iter().any(|r| matches!(r, Read::Failed(_))));
+        let reads = run_over(&["fail", "panic", "fail", "ok"]);
+        assert!(of(&reads, true).is_empty());
+        assert!(
+            reads
+                .iter()
+                .any(|r| matches!(r, Read::Failed(why) if why.contains("in a row")))
+        );
+    }
+}
