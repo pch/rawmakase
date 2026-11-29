@@ -13,6 +13,12 @@ struct CurveView: View {
     /// the system cancels one, which never calls `onEnded`.
     @GestureState private var held = false
 
+    private func letGo() {
+        guard dragging != nil else { return }
+        dragging = nil
+        model.release()
+    }
+
     /// How near, in points, a touch must be to a point to take it.
     private let reach: CGFloat = 14
 
@@ -57,11 +63,12 @@ struct CurveView: View {
                                 ?? model.curveInsert(x: x, y: y)
                         }
                     }
-                    // A drag that ends lets go of its point at once; one the
-                    // system cancels never ends, and `held` resetting does it.
-                    .onEnded { _ in dragging = nil }
+                    // A drag that ends lets go of its point at once, as one
+                    // History step; one the system cancels never ends, and
+                    // `held` resetting does it.
+                    .onEnded { _ in letGo() }
             )
-            .onChange(of: held) { _, held in if !held { dragging = nil } }
+            .onChange(of: held) { _, held in if !held { letGo() } }
             .simultaneousGesture(
                 SpatialTapGesture(count: 2).onEnded { tap in
                     if let index = nearest(tap.location, in: size) { model.curveRemove(index) }

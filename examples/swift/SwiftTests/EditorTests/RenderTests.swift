@@ -81,6 +81,27 @@ final class RenderTests: XCTestCase {
         XCTAssertGreaterThan(mean(brighter.image), before + 10)
     }
 
+    /// Undo, Redo and unsaved changes come from the library's edit session.
+    func testUndoRedoAndSavingComeFromTheEditSession() async throws {
+        let model = try model()
+        await model.open(chart)
+        XCTAssertEqual(model.state.history?.unsaved, false)
+        XCTAssertEqual(model.state.history?.canUndo, false)
+        model.set("exposure", to: 1)
+        XCTAssertEqual(model.state.history?.canUndo, true)
+        XCTAssertEqual(model.state.history?.unsaved, true)
+        model.undo()
+        XCTAssertEqual(model.state.controls[2].text, "0.00")
+        XCTAssertEqual(model.state.history?.canRedo, true)
+        model.redo()
+        XCTAssertEqual(model.state.controls[2].text, "+1.00")
+        let out = home.appending(path: "edit.json")
+        await model.save(to: out)
+        XCTAssertEqual(model.message, "Saved edit.json")
+        XCTAssertEqual(model.state.history?.unsaved, false)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: out.path))
+    }
+
     func testAnExportWritesItsFile() async throws {
         let model = try model()
         await model.open(chart)
