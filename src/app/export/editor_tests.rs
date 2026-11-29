@@ -159,6 +159,7 @@ fn a_batch_export_matches_develops_export_pixel_for_pixel() -> anyhow::Result<()
             &settings("develop"),
             &develop,
             Replace::NoClobber,
+            None,
             Cancel::NEVER,
             |_| {},
         )?;

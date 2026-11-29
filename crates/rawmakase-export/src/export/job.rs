@@ -93,12 +93,15 @@ impl Noted {
 
 /// Exports `photo` to `target` on the CPU reference backend, reporting progress from
 /// 0 to 1. Stops between stages once `cancel` is set. Returns what the export has to
-/// say besides "Exported".
+/// say besides "Exported". Its file, while it is written, is known to
+/// `in_flight`, the exports of the program that runs it, for its cleanup
+/// should it end first; none for a caller that has no cleanup.
 pub fn run(
     photo: Photo,
     settings: &ExportSettings,
     target: &Path,
     replace: super::Replace,
+    in_flight: Option<&super::InFlight>,
     cancel: Cancel<'_>,
     progress: impl Fn(f32),
 ) -> Result<Noted> {
@@ -107,6 +110,7 @@ pub fn run(
         settings,
         target,
         replace,
+        in_flight,
         &crate::develop::ExportBackend::cpu_only(),
         cancel,
         progress,
@@ -116,11 +120,13 @@ pub fn run(
 /// [`run`], rendering SDR, HDR, and gain-map outputs through `backend` (GPU with
 /// deterministic CPU fallback when configured) and requesting zero-copy packed pixel
 /// formats matching `target`'s container for unwatermarked SDR exports.
+#[allow(clippy::too_many_arguments)]
 pub fn run_with_backend(
     photo: Photo,
     settings: &ExportSettings,
     target: &Path,
     replace: super::Replace,
+    in_flight: Option<&super::InFlight>,
     backend: &crate::develop::ExportBackend,
     cancel: Cancel<'_>,
     progress: impl Fn(f32),
@@ -148,6 +154,7 @@ pub fn run_with_backend(
         &prepared.options,
         &prepared.embed,
         replace,
+        in_flight,
     )?;
     progress(1.);
     Ok(Noted {
@@ -595,6 +602,7 @@ mod tests {
             &ExportSettings::default(),
             &target,
             super::super::Replace::NoClobber,
+            None,
             Cancel::NEVER,
             |_| {},
         )
@@ -633,6 +641,7 @@ mod tests {
                 &settings,
                 &target,
                 super::super::Replace::NoClobber,
+                None,
                 Cancel::NEVER,
                 |_| {},
             )
@@ -647,6 +656,7 @@ mod tests {
             &ExportSettings::default(),
             &target,
             super::super::Replace::NoClobber,
+            None,
             Cancel::NEVER,
             |_| {},
         )
@@ -751,6 +761,7 @@ mod tests {
             &settings,
             &target,
             super::super::Replace::NoClobber,
+            None,
             Cancel::new(&cancel),
             |_| {},
         )?;

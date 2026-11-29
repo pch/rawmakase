@@ -292,6 +292,9 @@ impl Photo {
             &settings,
             target,
             replace,
+            // An export of the library's leaves nothing behind for a
+            // program's cleanup: the app's are its own.
+            None,
             ctx.export_backend(),
             cancel,
             progress,

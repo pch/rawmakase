@@ -183,7 +183,7 @@ pub fn export_with(
     replace: Replace,
 ) -> Result<Option<String>> {
     let image = ExportImage::srgb(image.clone());
-    write(path, source, &image, m, options, embed, replace).map(|n| n.map(|n| n.to_string()))
+    write(path, source, &image, m, options, embed, replace, None).map(|n| n.map(|n| n.to_string()))
 }
 
 /// Exports `image` to `path` with the profile of its color space.
@@ -196,7 +196,7 @@ pub fn export_image(
     embed: &Embed,
     replace: Replace,
 ) -> Result<Option<String>> {
-    write(path, source, image, m, options, embed, replace).map(|n| n.map(|n| n.to_string()))
+    write(path, source, image, m, options, embed, replace, None).map(|n| n.map(|n| n.to_string()))
 }
 
 /// Exports `pixels` to `path`: [`export_image`] of an SDR render, [`stage_pixels`] of
@@ -210,12 +210,13 @@ pub fn export_pixels(
     options: &ExportOptions,
     embed: &Embed,
     replace: Replace,
+    in_flight: Option<&InFlight>,
 ) -> Result<Option<OverLimit>> {
     match pixels {
-        Pixels::Sdr(image) => write(path, source, image, m, options, embed, replace),
+        Pixels::Sdr(image) => write(path, source, image, m, options, embed, replace, in_flight),
         Pixels::Hdr(_) | Pixels::GainMap(_) => {
             check_destination(path, source, replace)?;
-            let staged = stage_pixels(path, pixels, m, options, embed, None)?;
+            let staged = stage_pixels(path, pixels, m, options, embed, in_flight)?;
             crate::storage::persist(staged.file, path, replace)?;
             Ok(staged.note)
         }
@@ -243,6 +244,7 @@ pub fn check_destination(path: &Path, source: &Path, replace: Replace) -> Result
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write(
     path: &Path,
     source: &Path,
@@ -251,10 +253,11 @@ fn write(
     options: &ExportOptions,
     embed: &Embed,
     replace: Replace,
+    in_flight: Option<&InFlight>,
 ) -> Result<Option<OverLimit>> {
     check_destination(path, source, replace)?;
     options.validate()?;
-    let staged = stage_image(path, image, m, options, embed, None)?;
+    let staged = stage_image(path, image, m, options, embed, in_flight)?;
     crate::storage::persist(staged.file, path, replace)?;
     Ok(staged.note)
 }

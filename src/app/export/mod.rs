@@ -170,13 +170,19 @@ pub(in crate::app) struct Exports {
     saved: crate::app::export::naming::presets::Library,
     /// Tests: an export doesn't save its settings as the last export's.
     unsaved_settings: bool,
-    /// The temporary files of the exports this editor queued that are being
-    /// written, deleted as it quits ([`Exports::remove_unfinished`]).
+    /// The temporary files of the exports this editor started that are being
+    /// written (its queued batches and its control interface's outputs),
+    /// deleted as it quits ([`Exports::remove_unfinished`]).
     in_flight: crate::export::InFlight,
 }
 
 impl Exports {
-    /// Deletes the temporary files of the exports this editor queued that
+    /// The editor's exports in flight, for an export it starts outside its
+    /// queue (a control interface's output) to be known to them.
+    pub(in crate::app) fn in_flight(&self) -> crate::export::InFlight {
+        self.in_flight.clone()
+    }
+    /// Deletes the temporary files of the exports this editor started that
     /// are still being written, as it quits without waiting for them; another
     /// editor's, or a library's, are left alone.
     pub(in crate::app) fn remove_unfinished(&self) -> impl FnOnce() + Send + 'static {

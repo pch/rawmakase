@@ -40,6 +40,7 @@ fn export(
         settings,
         &target,
         Replace::NoClobber,
+        None,
         Cancel::NEVER,
         |_| {},
     )?;
@@ -330,6 +331,7 @@ fn an_export_that_cant_hold_its_colour_space_is_refused_before_rendering() -> Re
             s,
             target,
             Replace::NoClobber,
+            None,
             Cancel::NEVER,
             |_| {},
         )
