@@ -4355,6 +4355,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rawmakase-pano"
+version = "0.1.0"
+dependencies = [
+ "rawmakase-cancel",
+ "rawmakase-decode",
+ "rawmakase-interop",
+ "rawmakase-model",
+ "rayon",
+]
+
+[[package]]
 name = "rawmakase-protocol"
 version = "0.1.0"
 dependencies = [

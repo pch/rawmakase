@@ -1,0 +1,22 @@
+[package]
+name = "rawmakase-pano"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Photo Merge › Panorama: the geometry of a set of overlapping RAWs (features, matching, camera rotations, projection)"
+license.workspace = true
+publish = false
+
+[dependencies]
+rawmakase-cancel = { path = "../rawmakase-cancel", version = "0.1.0" }
+# The frames: RAWs opened and demosaiced as development does it.
+rawmakase-decode = { path = "../rawmakase-decode", version = "0.1.0" }
+# Camera facts (focal length, exposure, orientation).
+rawmakase-model = { path = "../rawmakase-model", version = "0.1.0" }
+# The camera's EXIF: the focal plane's resolution, for the focal length in
+# pixels.
+rawmakase-interop = { path = "../rawmakase-interop", version = "0.1.0" }
+rayon.workspace = true
+
+[lints]
+workspace = true
