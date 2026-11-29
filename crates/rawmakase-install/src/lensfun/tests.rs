@@ -4,7 +4,7 @@ use std::sync::Arc;
 fn archive(name: &str) -> Source {
     Source::File(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/lensfun")
+            .join("../../tests/lensfun")
             .join(name),
     )
 }
@@ -32,8 +32,9 @@ fn an_archive_installs_into_its_own_version() -> Result<()> {
         panic!("not installed");
     };
     assert_eq!((m.version, m.lenses, m.cameras), (OLD, 1, 2));
-    let packed =
-        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/lensfun/good.tar.bz2"))?;
+    let packed = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/lensfun/good.tar.bz2"),
+    )?;
     assert_eq!(m.bytes, packed.len() as u64);
     assert_eq!(m.sha256.len(), 64);
     assert_eq!(listing(dir.path()), ["1793180205", "installed.json"]);

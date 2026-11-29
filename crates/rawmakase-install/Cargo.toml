@@ -3,18 +3,25 @@ name = "rawmakase-install"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
-description = "Installs a model pack: resumable, verified downloads into a folder, one install at a time across instances"
+description = "What RAWmakase downloads on request: model packs and Lensfun's lens database, checked and put in place in a folder its caller names, one install at a time across instances"
 license.workspace = true
 publish = false
 
 [dependencies]
 rawmakase-model = { path = "../rawmakase-model", version = "0.1.0" }
+anyhow.workspace = true
+# Lensfun's database comes as a .tar.bz2: both read in pure Rust, no libbz2;
+# tar without extended attributes, nothing is unpacked to disk by it.
+bzip2-rs = "0.1"
+# Lensfun's versions.json.
+serde_json.workspace = true
 sha2.workspace = true
+tar = { version = "0.4", default-features = false }
+# Lensfun's manifest is written beside it and put in place.
+tempfile.workspace = true
 # Same features as the app's, so the workspace builds one ureq.
 ureq = { version = "3.4", default-features = false, features = ["rustls"] }
 
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

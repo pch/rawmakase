@@ -40,8 +40,10 @@ pub(crate) use rawmakase_decode::{decode, editable_preview, raster};
 // AI Denoise's service, shared by the app and the command line, and the model pack
 // it runs (crates/rawmakase-denoise).
 pub use rawmakase_denoise as ai_denoise;
-// Installing model packs (crates/rawmakase-install).
-pub(crate) use rawmakase_install as model_install;
+// What is downloaded on request (crates/rawmakase-install): model packs, and
+// Lensfun's lens database, which the command line's `lensfun` installs too.
+pub use rawmakase_install::lensfun as lensfun_install;
+pub(crate) use rawmakase_install::models as model_install;
 // The library other apps link (crates/rawmakase-core), which the command line's
 // `render` and `render-batch` are written over; the desktop never uses it.
 pub use rawmakase_core as library;
@@ -65,7 +67,6 @@ pub mod comparison;
 pub mod denoise_command;
 pub mod diagnostics;
 pub mod environment;
-pub mod lensfun_install;
 pub mod merge_command;
 pub mod merge_hdr;
 pub(crate) mod platform;

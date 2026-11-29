@@ -4,7 +4,6 @@
 app -> catalog_session
 app -> diagnostics
 app -> environment
-app -> lensfun_install
 app -> merge_hdr
 app -> platform
 app -> updates

@@ -3945,7 +3945,6 @@ dependencies = [
  "anyhow",
  "apple-native-keyring-store",
  "block2 0.6.2",
- "bzip2-rs",
  "clap",
  "directories",
  "dispatch2",
@@ -3999,7 +3998,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "tar",
  "tempfile",
  "tiff",
  "toml_edit",
@@ -4284,8 +4282,12 @@ dependencies = [
 name = "rawmakase-install"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "bzip2-rs",
  "rawmakase-model",
+ "serde_json",
  "sha2",
+ "tar",
  "tempfile",
  "ureq",
 ]
