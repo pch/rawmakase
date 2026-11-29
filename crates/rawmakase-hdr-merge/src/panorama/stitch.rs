@@ -41,18 +41,23 @@ pub struct Stitched {
 struct View {
     camera: Camera,
     frame: ImageFrame,
+    flip: i32,
     width: usize,
     height: usize,
 }
 
 impl View {
     fn new(m: &Metadata, width: u32, height: u32, frame: ImageFrame, focal: f32) -> Option<Self> {
-        let [w, h] = frame.size();
+        let [mut w, mut h] = frame.size();
+        if matches!(m.flip, 4 | 7) {
+            (w, h) = (h, w);
+        }
         let scale = (width as f32).hypot(height as f32) / (m.width as f32).hypot(m.height as f32);
         let camera = Camera::new([w.round() as usize, h.round() as usize], focal * scale)?;
         Some(Self {
             camera,
             frame,
+            flip: m.flip,
             width: width as usize,
             height: height as usize,
         })
@@ -60,7 +65,17 @@ impl View {
 
     fn sample(&self, pixels: &[[f32; 3]], [x, y]: [f32; 2]) -> [f32; 3] {
         let [w, h] = self.camera.size.map(|v| v as f32);
-        let [x, y] = self.frame.to_source([(x + 0.5) / w, (y + 0.5) / h]);
+        let (x, y) = ((x + 0.5) / w, (y + 0.5) / h);
+        // ImageFrame handles camera quarter-turns. These four EXIF orientations
+        // also mirror the stored image.
+        let oriented = match self.flip {
+            1 => [1. - x, y],
+            2 => [x, 1. - y],
+            4 => [y, x],
+            7 => [1. - y, 1. - x],
+            _ => [x, y],
+        };
+        let [x, y] = self.frame.to_source(oriented);
         let x = x.clamp(0., (self.width - 1) as f32);
         let y = y.clamp(0., (self.height - 1) as f32);
         let (i, j) = (x as usize, y as usize);
@@ -437,4 +452,32 @@ fn frame_bounds(
         }
     }
     Ok(bounds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mirrored_exif_orientations_sample_the_upright_image() {
+        let pixels = [[0.; 3], [1.; 3], [2.; 3], [3.; 3], [4.; 3], [5.; 3]];
+        for (flip, size, first, last) in [
+            (1, [3, 2], 2., 3.),
+            (2, [3, 2], 3., 2.),
+            (4, [2, 3], 0., 5.),
+            (7, [2, 3], 5., 0.),
+        ] {
+            let m = Metadata {
+                width: 3,
+                height: 2,
+                flip,
+                ..Default::default()
+            };
+            let view = View::new(&m, 3, 2, ImageFrame::for_metadata(&m), 3.).unwrap();
+            assert_eq!(view.camera.size, size);
+            assert!((view.sample(&pixels, [0., 0.])[0] - first).abs() < 1e-6);
+            let last_point = size.map(|d| (d - 1) as f32);
+            assert!((view.sample(&pixels, last_point)[0] - last).abs() < 1e-6);
+        }
+    }
 }
