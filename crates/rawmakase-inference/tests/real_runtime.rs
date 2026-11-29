@@ -11,7 +11,9 @@ use std::path::PathBuf;
 fn a_runtime_that_does_not_load_gives_way_to_a_real_one() {
     let real = PathBuf::from(std::env::var_os("RAWMAKASE_ORT_LIB").expect("RAWMAKASE_ORT_LIB"));
     let dir = tempfile::tempdir().unwrap();
-    let broken = dir.path().join(rawmakase_inference::runtime::runtime_file_names()[0]);
+    let broken = dir
+        .path()
+        .join(rawmakase_inference::runtime::runtime_file_names()[0]);
     std::fs::write(&broken, b"not a library").unwrap();
     load_runtime(&[broken, real.clone()]).unwrap();
     assert_eq!(loaded_runtime(), Some(real));
