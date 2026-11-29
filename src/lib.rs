@@ -70,6 +70,7 @@ pub mod diagnostics;
 pub mod environment;
 pub mod merge_command;
 pub mod merge_hdr;
+pub mod merge_pano;
 pub mod pano_command;
 pub(crate) mod platform;
 pub mod render_command;
