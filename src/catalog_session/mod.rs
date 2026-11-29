@@ -25,8 +25,12 @@ pub(crate) use import_stacks::{BurstRead, BurstsRead};
 /// own XMP, which they find too; with the Preferences' other choices for
 /// photos added (Stack Camera Bursts), read once, when adding starts.
 pub(crate) fn new_photo_defaults() -> crate::catalog::NewPhotoDefaults {
-    photo_defaults(crate::catalog::MetadataDefaults::load())
-        .with_options(crate::catalog::ImportOptions::load())
+    photo_defaults(crate::catalog::MetadataDefaults::load_in(
+        &crate::storage::data_dir(),
+    ))
+    .with_options(crate::catalog::ImportOptions::load_in(
+        &crate::storage::data_dir(),
+    ))
 }
 fn photo_defaults(metadata: crate::catalog::MetadataDefaults) -> crate::catalog::NewPhotoDefaults {
     crate::catalog::NewPhotoDefaults::new(

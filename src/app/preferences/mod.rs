@@ -181,9 +181,11 @@ impl Editor {
         self.preferences.status_at_open = self.messages.line().to_string();
         // Edits not saved yet are kept, not replaced by the file's.
         if !self.preferences.defaults_dirty {
-            self.preferences.defaults = crate::catalog::MetadataDefaults::load();
+            self.preferences.defaults =
+                crate::catalog::MetadataDefaults::load_in(&crate::storage::data_dir());
         }
-        self.preferences.import = crate::catalog::ImportOptions::load();
+        self.preferences.import =
+            crate::catalog::ImportOptions::load_in(&crate::storage::data_dir());
         self.measure_usage();
         self.measure_raw_defaults();
         if tab == Tab::Extensions {
@@ -232,7 +234,11 @@ impl Editor {
         if !self.preferences.defaults_dirty || self.preferences.defaults_failed {
             return;
         }
-        match self.preferences.defaults.save() {
+        match self
+            .preferences
+            .defaults
+            .save_in(&crate::storage::data_dir())
+        {
             Ok(()) => self.preferences.defaults_dirty = false,
             Err(e) => {
                 self.preferences.defaults_failed = true;
@@ -802,7 +808,7 @@ impl Editor {
             if ui
                 .checkbox(&mut import.stack_bursts, "Stack camera bursts")
                 .changed()
-                && let Err(e) = import.save()
+                && let Err(e) = import.save_in(&crate::storage::data_dir())
             {
                 self.messages.fail(format!("Preferences not saved: {e:#}"));
             }

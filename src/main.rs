@@ -867,11 +867,13 @@ fn sync_folder(
         &online,
         None,
         &rawmakase::catalog::NewPhotoDefaults::new(
-            rawmakase::catalog::MetadataDefaults::load(),
+            rawmakase::catalog::MetadataDefaults::load_in(&rawmakase::storage::data_dir()),
             rawmakase::photo::camera_exif,
             rawmakase::photo::raw_xmp,
         )
-        .with_options(rawmakase::catalog::ImportOptions::load()),
+        .with_options(rawmakase::catalog::ImportOptions::load_in(
+            &rawmakase::storage::data_dir(),
+        )),
     )?;
     for s in &applied.skipped {
         println!("skipped: {} ({})", shown(&s.path), s.reason);

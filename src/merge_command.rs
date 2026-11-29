@@ -207,7 +207,7 @@ fn add(
 ) -> Result<Vec<String>> {
     let path = &published.path;
     let defaults = crate::catalog::NewPhotoDefaults::new(
-        crate::catalog::MetadataDefaults::load(),
+        crate::catalog::MetadataDefaults::load_in(&crate::storage::data_dir()),
         crate::photo::camera_exif,
         crate::photo::raw_xmp,
     );
