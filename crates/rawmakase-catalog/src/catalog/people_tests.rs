@@ -53,6 +53,7 @@ fn scan(photo: PhotoId, n: u64, faces: Vec<FoundFace>) -> FaceScan {
         model: MODEL.into(),
         identity: identity(n),
         size: (800, 600),
+        orientation: Some(1),
         faces,
     }
 }
@@ -846,6 +847,513 @@ fn a_face_reader_reads_what_grouping_starts_from() -> Result<()> {
     Ok(())
 }
 
+/// A sidecar's face regions, as Lightroom or digiKam wrote them, suggest names for the
+/// faces a scan finds where they are: the region in the frame the file is stored in,
+/// the scan's face upright as its orientation shows it. Nothing shows and no person or
+/// keyword is made until the user confirms a name, which is one step for Undo; a name
+/// the photo has as a person's keyword already is that keyword, another goes under
+/// People.
+#[test]
+fn face_regions_read_from_files_suggest_names_for_the_faces_found_there() -> Result<()> {
+    let (dir, mut cat, ids) = catalog()?;
+    let sidecar = |name: &str, regions: &str, subject: &str| -> Result<()> {
+        std::fs::write(
+            dir.path().join("photos").join(format!("{name}.xmp")),
+            format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"
+ xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/"
+ xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#">
+ <dc:subject><rdf:Bag>{subject}</rdf:Bag></dc:subject>
+ <mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag>{regions}</rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>
+</rdf:Description></rdf:RDF></x:xmpmeta>"#
+            ),
+        )?;
+        Ok(())
+    };
+    let region = |name: &str, [x, y, w, h]: [f32; 4]| {
+        format!(
+            r#"<rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="{x}" stArea:y="{y}" stArea:w="{w}" stArea:h="{h}" stArea:unit="normalized"/><mwg-rs:Name>{name}</mwg-rs:Name><mwg-rs:Type>Face</mwg-rs:Type></rdf:li>"#
+        )
+    };
+    // a.arw, stored upside down (3): its face upright at the top left (centre 0.2,
+    // 0.1) is at the bottom right as stored.
+    sidecar("a", &region("Marie", [0.8, 0.9, 0.1, 0.05]), "")?;
+    // b.arw already has the flat keyword its region names.
+    sidecar(
+        "b",
+        &region("Pierre", [0.5, 0.5, 0.2, 0.2]),
+        "<rdf:li>Pierre</rdf:li>",
+    )?;
+    let words = cat.keyword_list()?.len();
+    cat.read_metadata_from_files(&ids[..2])?;
+    // Read with finding people off: nothing anyone sees, no person, no keyword.
+    assert!(cat.people(MODEL)?.is_empty());
+    assert_eq!(
+        cat.keyword_list()?.len(),
+        words + 1,
+        "Pierre, from dc:subject"
+    );
+    let mut a = scan(ids[0], 1, vec![face(0.15, 0.2)]);
+    a.faces[0].bbox = [0.15, 0.075, 0.1, 0.05];
+    a.orientation = Some(3);
+    let mut b = scan(ids[1], 1, vec![face(0.4, 0.4)]);
+    b.faces[0].bbox = [0.4, 0.4, 0.2, 0.2];
+    cat.save_face_scans(&[a, b])?;
+    // The regions themselves are no faces of the models', nor grouped, nor counted.
+    let faces = cat.faces(MODEL)?;
+    assert_eq!(faces.len(), 2);
+    assert!(faces.iter().all(|f| f.state == FaceState::Unnamed));
+    let (fa, fb) = (faces[0].id, faces[1].id);
+    let suggested = cat.faces_named_elsewhere(MODEL)?;
+    assert_eq!(suggested.get(&fa).map(String::as_str), Some("Marie"));
+    assert_eq!(suggested.get(&fb).map(String::as_str), Some("Pierre"));
+    assert!(
+        keywords_of(&cat, ids[0])?.is_empty(),
+        "suggested, not named"
+    );
+    assert!(cat.people(MODEL)?.is_empty());
+    // Confirmed: Marie goes under People; Pierre is the keyword b has.
+    let (_, change) = cat.name_faces(&[fa], "Marie")?;
+    cat.name_faces(&[fb], "Pierre")?;
+    assert_eq!(keywords_of(&cat, ids[0])?, ["Marie < People"]);
+    assert_eq!(keywords_of(&cat, ids[1])?, ["Pierre"]);
+    let marie = cat
+        .people(MODEL)?
+        .into_iter()
+        .find(|p| p.name == "Marie")
+        .context("Marie")?;
+    assert_eq!((marie.faces, marie.photos), (1, 1));
+    // Undo puts the suggestion back.
+    cat.restore_people(&change.before)?;
+    assert!(keywords_of(&cat, ids[0])?.is_empty());
+    assert_eq!(
+        cat.faces_named_elsewhere(MODEL)?
+            .get(&fa)
+            .map(String::as_str),
+        Some("Marie")
+    );
+    cat.restore_people(&change.after)?;
+    // Unnamed again, the keyword naming gave goes (a region doesn't hold it there),
+    // and the suggestion with it: the user decided.
+    cat.unname_faces(&[fa])?;
+    assert!(keywords_of(&cat, ids[0])?.is_empty());
+    assert!(!cat.faces_named_elsewhere(MODEL)?.contains_key(&fa));
+    // A file whose regions were all removed clears the photo's.
+    sidecar("a", "", "")?;
+    cat.read_metadata_from_files(&ids[..1])?;
+    let regions = |photo: PhotoId| {
+        count(
+            &cat,
+            &format!(
+                "SELECT count(*) FROM faces WHERE model='mwg-rs' AND photo={}",
+                photo.0
+            ),
+        )
+    };
+    assert_eq!((regions(ids[0])?, regions(ids[1])?), (0, 1));
+    Ok(())
+}
+
+/// A name a region suggested is, confirmed, a keyword the photo has only where that
+/// keyword may be a person's: already someone's, top-level (Lightroom's flat person
+/// keywords) or under People. "Places › Jordan" is a place, so Jordan goes under
+/// People.
+#[test]
+fn a_regions_name_binds_only_to_a_keyword_of_the_photos_that_may_be_a_person() -> Result<()> {
+    use crate::xmp::regions::Region;
+    let (_dir, mut cat, ids) = catalog()?;
+    cat.add_keywords(&[ids[0]], &[vec!["Places".into(), "Jordan".into()]])?;
+    cat.add_keywords(&[ids[1]], &[vec!["Pierre".into()]])?;
+    cat.add_keywords(&[ids[1]], &[vec!["Places".into(), "Pierre".into()]])?;
+    let region = |name: &str| Region {
+        name: name.into(),
+        area: [0.5, 0.5, 0.2, 0.2],
+    };
+    cat.db.write(|w| {
+        super::people::import_regions(w, ids[0], super::people::MWG, &[region("Jordan")], true)?;
+        super::people::import_regions(w, ids[1], super::people::MWG, &[region("Pierre")], true)
+    })?;
+    let at = |photo: PhotoId| {
+        let mut s = scan(photo, 1, vec![face(0.4, 0.4)]);
+        s.faces[0].bbox = [0.4, 0.4, 0.2, 0.2];
+        s
+    };
+    let saved = cat.save_face_scans(&[at(ids[0]), at(ids[1])])?;
+    cat.name_faces(&saved.added[..1], "Jordan")?;
+    cat.name_faces(&saved.added[1..], "Pierre")?;
+    let mut people: Vec<(String, String)> = Vec::new();
+    let labels = keyword_labels(&cat.keyword_list()?);
+    for p in cat.people(MODEL)? {
+        people.push((p.name.clone(), labels[&p.keyword].clone()));
+    }
+    people.sort();
+    assert_eq!(
+        people,
+        [
+            ("Jordan".to_string(), "Jordan < People".to_string()),
+            ("Pierre".to_string(), "Pierre".to_string())
+        ]
+    );
+    Ok(())
+}
+
+/// A face rejected for a person is never suggested their name by a region read
+/// afterwards, on a rescan either; one named or unnamed keeps the user's decision.
+#[test]
+fn a_region_never_suggests_a_name_the_face_was_rejected_for() -> Result<()> {
+    use crate::xmp::regions::Region;
+    let (_dir, mut cat, ids) = catalog()?;
+    let at = |photo: PhotoId, n: u64| {
+        let mut s = scan(photo, n, vec![face(0.4, 0.4)]);
+        s.faces[0].bbox = [0.4, 0.4, 0.2, 0.2];
+        s
+    };
+    let first = cat.save_face_scans(&[at(ids[0], 1), at(ids[1], 1)])?;
+    let (ann, _) = cat.name_faces(&first.added[1..], "Ann")?;
+    cat.reject_faces(&first.added[..1], ann)?;
+    let region = Region {
+        name: "ann".into(),
+        area: [0.5, 0.5, 0.2, 0.2],
+    };
+    cat.db.write(|w| {
+        super::people::import_regions(
+            w,
+            ids[0],
+            super::people::MWG,
+            std::slice::from_ref(&region),
+            true,
+        )
+    })?;
+    let again = cat.save_face_scans(&[at(ids[0], 2)])?;
+    assert!(
+        !cat.faces_named_elsewhere(MODEL)?
+            .contains_key(&again.added[0]),
+        "rejected for Ann"
+    );
+    // A face the user dismissed the suggestion for keeps that decision on a rescan.
+    cat.db.write(|w| {
+        super::people::import_regions(
+            w,
+            ids[2],
+            super::people::MWG,
+            std::slice::from_ref(&region),
+            true,
+        )
+    })?;
+    let third = cat.save_face_scans(&[at(ids[2], 1)])?;
+    assert!(
+        cat.faces_named_elsewhere(MODEL)?
+            .contains_key(&third.added[0])
+    );
+    cat.unname_faces(&third.added)?;
+    let rescanned = cat.save_face_scans(&[at(ids[2], 2)])?;
+    assert!(
+        !cat.faces_named_elsewhere(MODEL)?
+            .contains_key(&rescanned.added[0])
+    );
+    Ok(())
+}
+
+/// Regions go to the faces they overlap most, all faces of a photo together, not to
+/// whichever the detector found first; and a region whose person a face found again
+/// already is names no other face.
+#[test]
+fn regions_go_to_the_faces_they_overlap_most() -> Result<()> {
+    use crate::xmp::regions::Region;
+    let (_dir, mut cat, ids) = catalog()?;
+    let region = |name: &str, x: f32| Region {
+        name: name.into(),
+        area: [x, 0.5, 0.2, 0.2],
+    };
+    let at = |photo: PhotoId, n: u64, xs: &[f32]| {
+        let mut s = scan(photo, n, xs.iter().map(|x| face(*x, 0.4)).collect());
+        for (f, x) in s.faces.iter_mut().zip(xs) {
+            f.bbox = [*x, 0.4, 0.2, 0.2];
+        }
+        s
+    };
+    cat.db.write(|w| {
+        super::people::import_regions(
+            w,
+            ids[0],
+            super::people::MWG,
+            &[region("Ann", 0.32), region("Bo", 0.5)],
+            true,
+        )
+    })?;
+    // The first face overlaps Bo more than Ann, the second Bo far more.
+    let saved = cat.save_face_scans(&[at(ids[0], 1, &[0.32, 0.41])])?;
+    let named = cat.faces_named_elsewhere(MODEL)?;
+    let names: Vec<Option<&str>> = saved
+        .added
+        .iter()
+        .map(|f| named.get(f).map(String::as_str))
+        .collect();
+    assert_eq!(names, [Some("Ann"), Some("Bo")]);
+    // Ann, named here, found again beside a new face that overlaps her region too.
+    let first = cat.save_face_scans(&[at(ids[1], 1, &[0.4])])?;
+    cat.name_faces(&first.added, "Ann")?;
+    cat.db.write(|w| {
+        super::people::import_regions(w, ids[1], super::people::MWG, &[region("Ann", 0.5)], true)
+    })?;
+    let again = cat.save_face_scans(&[at(ids[1], 2, &[0.4, 0.47])])?;
+    assert!(
+        !cat.faces_named_elsewhere(MODEL)?
+            .contains_key(&again.added[1])
+    );
+    Ok(())
+}
+
+/// Regions suggest names only on photos whose file is stored upright, mirrored or
+/// upside down (EXIF orientations 1 to 4): turned a quarter (5 to 8), the frame other
+/// applications keep regions in is not yet measured on real files, and a region read
+/// in the wrong frame could name a stranger.
+#[test]
+fn regions_suggest_names_only_on_photos_not_turned_a_quarter() -> Result<()> {
+    use crate::xmp::regions::Region;
+    let (_dir, mut cat, ids) = catalog()?;
+    // Square, centred faces and regions: the same place in every orientation.
+    for photo in &ids[..3] {
+        cat.db.write(|w| {
+            super::people::import_regions(
+                w,
+                *photo,
+                super::people::MWG,
+                &[Region {
+                    name: "Ann".into(),
+                    area: [0.5, 0.5, 0.2, 0.2],
+                }],
+                true,
+            )
+        })?;
+    }
+    let at = |photo: PhotoId, orientation: Option<u8>| {
+        let mut s = scan(photo, 1, vec![face(0.4, 0.4)]);
+        s.faces[0].bbox = [0.4, 0.4, 0.2, 0.2];
+        s.orientation = orientation;
+        s
+    };
+    // Turned upside down, a quarter, and by what the preview's decoding didn't say.
+    let saved =
+        cat.save_face_scans(&[at(ids[0], Some(3)), at(ids[1], Some(6)), at(ids[2], None)])?;
+    let named = cat.faces_named_elsewhere(MODEL)?;
+    assert!(named.contains_key(&saved.added[0]));
+    assert!(!named.contains_key(&saved.added[1]));
+    assert!(!named.contains_key(&saved.added[2]));
+    Ok(())
+}
+
+/// Read Metadata from Files takes a photo's regions from its file as it is now: a file
+/// that no longer has any (its Regions element gone) leaves none behind.
+#[test]
+fn reading_a_file_without_regions_clears_the_photos() -> Result<()> {
+    let (dir, mut cat, ids) = catalog()?;
+    let sidecar = |body: &str| {
+        std::fs::write(
+            dir.path().join("photos").join("a.xmp"),
+            format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"
+ xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/"
+ xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#">{body}</rdf:Description></rdf:RDF></x:xmpmeta>"#
+            ),
+        )
+    };
+    sidecar(
+        r#"<mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag><rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="0.5" stArea:y="0.5" stArea:w="0.2" stArea:h="0.2" stArea:unit="normalized"/><mwg-rs:Name>Ann</mwg-rs:Name><mwg-rs:Type>Face</mwg-rs:Type></rdf:li></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions>"#,
+    )?;
+    cat.read_metadata_from_files(&ids[..1])?;
+    let regions = |cat: &Catalog| count(cat, "SELECT count(*) FROM faces WHERE model='mwg-rs'");
+    assert_eq!(regions(&cat)?, 1);
+    sidecar(r#"<dc:title><rdf:Alt><rdf:li xml:lang="x-default">A</rdf:li></rdf:Alt></dc:title>"#)?;
+    cat.read_metadata_from_files(&ids[..1])?;
+    assert_eq!(regions(&cat)?, 0);
+    Ok(())
+}
+
+/// A name a region suggested that is already a person's name is that person, even on a
+/// photo with a flat keyword of that name: the photo's keywords count only where no
+/// one has the name yet.
+#[test]
+fn a_suggested_name_someone_has_is_them() -> Result<()> {
+    use crate::xmp::regions::Region;
+    let (_dir, mut cat, ids) = catalog()?;
+    let first = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.4, 0.4)])])?;
+    let (ann, _) = cat.name_faces(&first.added, "Ann")?;
+    // A flat "Ann" of the photo's own, as Lightroom writes person keywords.
+    let (flat, _) = cat.create_keyword("Ann", None)?;
+    cat.add_keyword(&[ids[1]], flat)?;
+    cat.db.write(|w| {
+        super::people::import_regions(
+            w,
+            ids[1],
+            super::people::MWG,
+            &[Region {
+                name: "Ann".into(),
+                area: [0.5, 0.5, 0.2, 0.2],
+            }],
+            true,
+        )
+    })?;
+    let mut s = scan(ids[1], 1, vec![face(0.4, 0.4)]);
+    s.faces[0].bbox = [0.4, 0.4, 0.2, 0.2];
+    let second = cat.save_face_scans(&[s])?;
+    let (named, _) = cat.name_faces(&second.added, "Ann")?;
+    assert_eq!(named, ann);
+    assert_eq!(cat.people(MODEL)?.len(), 1);
+    Ok(())
+}
+
+/// Rejecting a face for a person settles a suggestion of their name whatever its
+/// letters' case, accented ones too.
+#[test]
+fn rejecting_settles_a_suggestion_in_any_case() -> Result<()> {
+    use crate::xmp::regions::Region;
+    let (_dir, mut cat, ids) = catalog()?;
+    let first = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.4, 0.4)])])?;
+    let (emile, _) = cat.name_faces(&first.added, "Émile")?;
+    cat.db.write(|w| {
+        super::people::import_regions(
+            w,
+            ids[1],
+            super::people::MWG,
+            &[Region {
+                name: "émile".into(),
+                area: [0.5, 0.5, 0.2, 0.2],
+            }],
+            true,
+        )
+    })?;
+    let mut s = scan(ids[1], 1, vec![face(0.4, 0.4)]);
+    s.faces[0].bbox = [0.4, 0.4, 0.2, 0.2];
+    let second = cat.save_face_scans(&[s])?;
+    assert!(
+        cat.faces_named_elsewhere(MODEL)?
+            .contains_key(&second.added[0])
+    );
+    cat.reject_faces(&second.added, emile)?;
+    assert!(
+        !cat.faces_named_elsewhere(MODEL)?
+            .contains_key(&second.added[0])
+    );
+    Ok(())
+}
+
+/// A suggestion lasts only while a region suggests it: the region removed, the name is
+/// no longer suggested, on a rescan either; the user's decisions are what a rescan
+/// keeps.
+#[test]
+fn a_suggestion_goes_with_its_region() -> Result<()> {
+    use crate::xmp::regions::Region;
+    let (_dir, mut cat, ids) = catalog()?;
+    let regions = |cat: &mut Catalog, names: &[&str]| -> Result<()> {
+        let regions: Vec<Region> = names
+            .iter()
+            .map(|n| Region {
+                name: (*n).into(),
+                area: [0.5, 0.5, 0.2, 0.2],
+            })
+            .collect();
+        cat.db
+            .write(|w| super::people::import_regions(w, ids[0], super::people::MWG, &regions, true))
+    };
+    let at = |n: u64| {
+        let mut s = scan(ids[0], n, vec![face(0.4, 0.4)]);
+        s.faces[0].bbox = [0.4, 0.4, 0.2, 0.2];
+        s
+    };
+    regions(&mut cat, &["Ann"])?;
+    let first = cat.save_face_scans(&[at(1)])?;
+    assert!(
+        cat.faces_named_elsewhere(MODEL)?
+            .contains_key(&first.added[0])
+    );
+    regions(&mut cat, &[])?;
+    assert!(
+        cat.faces_named_elsewhere(MODEL)?.is_empty(),
+        "the region is gone"
+    );
+    let again = cat.save_face_scans(&[at(2)])?;
+    assert!(
+        cat.faces_named_elsewhere(MODEL)?.is_empty(),
+        "nor on a rescan"
+    );
+    // A region renamed suggests its new name on the next scan.
+    regions(&mut cat, &["Bo"])?;
+    let third = cat.save_face_scans(&[at(3)])?;
+    let _ = again;
+    assert_eq!(
+        cat.faces_named_elsewhere(MODEL)?
+            .get(&third.added[0])
+            .map(String::as_str),
+        Some("Bo")
+    );
+    Ok(())
+}
+
+/// Two regions of one name on a photo (written twice, or by a master and its virtual
+/// copy) suggest that name for one face only, the one it fits best.
+#[test]
+fn a_name_is_suggested_for_one_face_of_a_photo() -> Result<()> {
+    use crate::xmp::regions::Region;
+    let (_dir, mut cat, ids) = catalog()?;
+    let region = |x: f32| Region {
+        name: "Ann".into(),
+        area: [x, 0.5, 0.2, 0.2],
+    };
+    cat.db.write(|w| {
+        super::people::import_regions(
+            w,
+            ids[0],
+            super::people::MWG,
+            &[region(0.3), region(0.72)],
+            true,
+        )
+    })?;
+    let mut s = scan(ids[0], 1, vec![face(0.2, 0.4), face(0.6, 0.4)]);
+    s.faces[0].bbox = [0.2, 0.4, 0.2, 0.2];
+    s.faces[1].bbox = [0.6, 0.4, 0.2, 0.2];
+    let saved = cat.save_face_scans(&[s])?;
+    let named = cat.faces_named_elsewhere(MODEL)?;
+    assert_eq!(named.len(), 1);
+    assert!(named.contains_key(&saved.added[0]), "the closer fit");
+    Ok(())
+}
+
+/// A region renamed only in case ("ann" to "Ann") still holds the suggestion it made:
+/// names compare as keywords do.
+#[test]
+fn a_region_renamed_in_case_keeps_its_suggestion() -> Result<()> {
+    use crate::xmp::regions::Region;
+    let (_dir, mut cat, ids) = catalog()?;
+    let regions = |cat: &mut Catalog, name: &str| -> Result<()> {
+        let region = Region {
+            name: name.into(),
+            area: [0.5, 0.5, 0.2, 0.2],
+        };
+        cat.db.write(|w| {
+            super::people::import_regions(
+                w,
+                ids[0],
+                super::people::MWG,
+                std::slice::from_ref(&region),
+                true,
+            )
+        })
+    };
+    regions(&mut cat, "ann")?;
+    let mut s = scan(ids[0], 1, vec![face(0.4, 0.4)]);
+    s.faces[0].bbox = [0.4, 0.4, 0.2, 0.2];
+    let saved = cat.save_face_scans(&[s])?;
+    regions(&mut cat, "Ann")?;
+    assert!(
+        cat.faces_named_elsewhere(MODEL)?
+            .contains_key(&saved.added[0])
+    );
+    Ok(())
+}
+
 /// Several confirmed faces said not to be a person at once: each nobody's and never
 /// suggested for them again; a photo loses the keyword only where naming gave it, one
 /// that had it by hand keeps it; one step for Undo.
@@ -1282,5 +1790,68 @@ fn an_undo_that_takes_someone_over_says_so() -> Result<()> {
     assert!(!cat.restore_people(&named.before)?.took_over);
     assert!(cat.restore_people(&removed.before)?.took_over);
     assert!(!cat.restore_people(&removed.after)?.took_over);
+    Ok(())
+}
+
+/// Read Metadata from Files takes a file with no XMP at all, its sidecar deleted, as
+/// having no face regions; a file that can't be read (offline) keeps the photo's.
+#[test]
+fn reading_a_file_without_any_xmp_clears_its_regions_but_not_an_offline_ones() -> Result<()> {
+    let (dir, mut cat, ids) = catalog()?;
+    let region = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description rdf:about="" xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/"
+ xmlns:stArea="http://ns.adobe.com/xmp/sType/Area#"><mwg-rs:Regions rdf:parseType="Resource"><mwg-rs:RegionList><rdf:Bag><rdf:li rdf:parseType="Resource"><mwg-rs:Area stArea:x="0.5" stArea:y="0.5" stArea:w="0.2" stArea:h="0.2" stArea:unit="normalized"/><mwg-rs:Name>Ann</mwg-rs:Name><mwg-rs:Type>Face</mwg-rs:Type></rdf:li></rdf:Bag></mwg-rs:RegionList></mwg-rs:Regions></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    let photos = dir.path().join("photos");
+    for name in ["a", "b"] {
+        std::fs::write(photos.join(format!("{name}.xmp")), region)?;
+    }
+    cat.read_metadata_from_files(&ids[..2])?;
+    let regions = |cat: &Catalog, photo: PhotoId| {
+        count(
+            cat,
+            &format!(
+                "SELECT count(*) FROM faces WHERE model='mwg-rs' AND photo={}",
+                photo.0
+            ),
+        )
+    };
+    assert_eq!((regions(&cat, ids[0])?, regions(&cat, ids[1])?), (1, 1));
+    std::fs::remove_file(photos.join("a.xmp"))?;
+    // b offline: its file and sidecar out of reach.
+    std::fs::remove_file(photos.join("b.xmp"))?;
+    std::fs::remove_file(photos.join("b.arw"))?;
+    cat.read_metadata_from_files(&ids[..2])?;
+    assert_eq!((regions(&cat, ids[0])?, regions(&cat, ids[1])?), (0, 1));
+    Ok(())
+}
+
+/// A name typed for a face once suggested by a region the file no longer has binds
+/// as any name typed: under *People*, not to the photo's top-level keyword.
+#[test]
+fn a_region_removed_no_longer_binds_its_name() -> Result<()> {
+    use crate::xmp::regions::Region;
+    let (_dir, mut cat, ids) = catalog()?;
+    cat.add_keywords(&[ids[0]], &[vec!["Pierre".into()]])?;
+    let region = Region {
+        name: "Pierre".into(),
+        area: [0.5, 0.5, 0.2, 0.2],
+    };
+    cat.db
+        .write(|w| super::people::import_regions(w, ids[0], super::people::MWG, &[region], true))?;
+    let mut s = scan(ids[0], 1, vec![face(0.4, 0.4)]);
+    s.faces[0].bbox = [0.4, 0.4, 0.2, 0.2];
+    let saved = cat.save_face_scans(&[s])?;
+    assert!(
+        cat.faces_named_elsewhere(MODEL)?
+            .contains_key(&saved.added[0])
+    );
+    // Read Metadata from Files found the region gone.
+    cat.db
+        .write(|w| super::people::import_regions(w, ids[0], super::people::MWG, &[], true))?;
+    assert!(cat.faces_named_elsewhere(MODEL)?.is_empty());
+    cat.name_faces(&saved.added, "Pierre")?;
+    let mut names = keywords_of(&cat, ids[0])?;
+    names.sort();
+    assert_eq!(names, ["Pierre", "Pierre < People"]);
     Ok(())
 }

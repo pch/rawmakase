@@ -1118,6 +1118,7 @@ fn coarser_times_there_keep_the_folders_faces_found() -> Result<()> {
         model: "faces".into(),
         identity: was.clone(),
         size: (800, 600),
+        orientation: Some(1),
         faces: Vec::new(),
     }])?;
     let mut disk = far(&fx);

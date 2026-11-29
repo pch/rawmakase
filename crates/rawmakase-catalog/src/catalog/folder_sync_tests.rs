@@ -318,6 +318,7 @@ mod scenarios {
             model: "m".into(),
             identity,
             size: (800, 600),
+            orientation: Some(1),
             faces: vec![],
         };
         let older = crate::storage::Identity {

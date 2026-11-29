@@ -86,7 +86,7 @@ pub(in crate::app) use previews::{EditSource, Pace, PreviewAi, PreviewDefaults};
 pub(crate) use quick::CollectionCommand;
 pub(in crate::app) use stacks::StackAction;
 pub(crate) use stacks::StackCommand;
-pub(in crate::app) use thumbnails::thumbnail_of;
+pub(in crate::app) use thumbnails::{thumbnail_of, upright_thumbnail};
 /// Lightroom's virtual copy commands, carried out by the editor so the open
 /// edit is saved first.
 #[derive(Clone, Copy, Debug, PartialEq)]

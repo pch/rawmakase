@@ -822,9 +822,9 @@ fn copy_people(w: &mut LightroomWrite<'_>, photo: i64, keywords: &HashMap<i64, i
     w.execute_sqlite(
         sqlite_sql!(
             "INSERT INTO faces(id, photo, model, x, y, w, h, score, pixels, landmarks,
-                 embedding, state)
+                 embedding, state, name)
              SELECT id+?1, photo+?2, model, x, y, w, h, score, pixels, landmarks, embedding,
-                 'unnamed'
+                 'unnamed', name
              FROM src.faces WHERE photo IN (SELECT id FROM src.photos)"
         ),
         &[&face, &photo],

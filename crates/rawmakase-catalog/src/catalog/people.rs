@@ -62,6 +62,11 @@ pub struct FaceScan {
     /// The width and height in pixels of the image the faces were found in (the
     /// preview, upright): the frame their boxes are fractions of.
     pub size: (u32, u32),
+    /// The EXIF orientation (1 to 8) the image was turned upright by, as its decoding
+    /// applied it; `None` when it isn't known. Face regions read from files, in the
+    /// frame as stored, are turned by it to meet the faces found, and none are when
+    /// it isn't known.
+    pub orientation: Option<u8>,
     pub faces: Vec<FoundFace>,
 }
 
@@ -136,6 +141,14 @@ pub struct SavedScans {
 /// A face's box on a rescan has to overlap the old one by this much (intersection over
 /// union) to take over its name and rejections.
 const SAME_FACE: f32 = 0.5;
+
+/// A face found has to overlap a region another application named by this much to
+/// take its name: applications draw regions around faces less tightly.
+const REGION_FACE: f64 = 0.3;
+
+/// The model face regions read from files are kept under: hints, in the frame of the
+/// image as stored, that name the faces a scan finds there; never grouped or shown.
+pub(super) const MWG: &str = "mwg-rs";
 
 impl Catalog {
     /// The scans on record for `model`, by master: the file each read. A master
@@ -313,6 +326,55 @@ impl Catalog {
         Ok(faces)
     }
 
+    /// The faces `model` found that a face region another application named suggests
+    /// a name for, with that name, until the user names them or decides otherwise, and
+    /// while the region is still there.
+    pub fn faces_named_elsewhere(&self, model: &str) -> Result<HashMap<FaceId, String>> {
+        row! {
+            struct Row {
+                id: i64,
+                photo: PhotoId,
+                name: String,
+            }
+        }
+        let suggested: Vec<Row> = self.db.read(
+            sql!(
+                "SELECT id, photo, name FROM faces
+                 WHERE model=? AND state<>'confirmed' AND name IS NOT NULL AND name<>''
+                 ORDER BY id"
+            ),
+            &[&model],
+        )?;
+        row! {
+            struct Region {
+                photo: PhotoId,
+                name: String,
+            }
+        }
+        let regions: Vec<Region> = self.db.read(
+            sql!(
+                "SELECT photo, name FROM faces
+                 WHERE model = 'mwg-rs' AND name IS NOT NULL AND name<>''
+                 ORDER BY id"
+            ),
+            &[],
+        )?;
+        // Each photo's regions by name as keywords compare them, whatever the case:
+        // the name shown is the region's as it is now.
+        let mut live: HashMap<(PhotoId, String), String> = HashMap::new();
+        for r in regions {
+            live.entry((r.photo, crate::metadata::keyword_key(&r.name)))
+                .or_insert(r.name);
+        }
+        Ok(suggested
+            .into_iter()
+            .filter_map(|f| {
+                let name = live.get(&(f.photo, crate::metadata::keyword_key(&f.name)))?;
+                Some((FaceId(f.id), name.clone()))
+            })
+            .collect())
+    }
+
     /// Faces `ids`, those still there, by id.
     pub fn faces_with_ids(&self, ids: &[FaceId]) -> Result<Vec<StoredFace>> {
         let mut out = Vec::with_capacity(ids.len());
@@ -432,7 +494,15 @@ impl Catalog {
         let name = crate::metadata::keyword_name(name);
         super::keywords::check_name(&name)?;
         self.db.write(|w| {
-            let (person, keyword, made) = resolve_person(w, &name)?;
+            // Someone of that name first; then, for a name a region suggested, the
+            // photo's own person keyword of that name; then as naming finds one.
+            let (person, keyword, made) = match person_of_name(w, &name)? {
+                Some(found) => found,
+                None => match named_elsewhere(w, faces, &name)? {
+                    Some(keyword) => person_of_keyword(w, keyword)?,
+                    None => resolve_person(w, &name)?,
+                },
+            };
             let scope = scope_of(w, faces, &[person], &[keyword])?;
             let before = snapshot(w, &scope)?;
             if made {
@@ -486,6 +556,24 @@ impl Catalog {
                     };
                     if was.person == Some(person) {
                         unname(w, *face, &was)?;
+                    }
+                    // Not them: a region suggesting their name is no longer heeded.
+                    // Names compare as keywords do, whatever the case of any letter.
+                    let suggested: Option<Option<String>> =
+                        w.read_optional(sql!("SELECT name FROM faces WHERE id=?"), &[&face.0])?;
+                    let theirs: Option<String> = w.read_optional(
+                        sql!(
+                            "SELECT k.name FROM people p JOIN keywords k ON k.id = p.keyword
+                             WHERE p.id=?"
+                        ),
+                        &[&person.0],
+                    )?;
+                    if let (Some(Some(suggested)), Some(theirs)) = (suggested, theirs)
+                        && !suggested.is_empty()
+                        && crate::metadata::keyword_key(&suggested)
+                            == crate::metadata::keyword_key(&theirs)
+                    {
+                        w.execute(sql!("UPDATE faces SET name='' WHERE id=?"), &[&face.0])?;
                     }
                     w.execute(
                         sql!(
@@ -753,6 +841,30 @@ row! {
     }
 }
 
+/// The person whose keyword is named `name` (ignoring case), the lowest id first, with
+/// their keyword; none when no one has that name.
+fn person_of_name(w: &Write<'_>, name: &str) -> Result<Option<(PersonId, i64, bool)>> {
+    row! {
+        struct Named {
+            id: i64,
+            keyword: i64,
+            name: String,
+        }
+    }
+    let key = crate::metadata::keyword_key(name);
+    let people: Vec<Named> = w.read(
+        sql!(
+            "SELECT p.id, p.keyword, k.name FROM people p JOIN keywords k ON k.id = p.keyword
+             ORDER BY p.id"
+        ),
+        &[],
+    )?;
+    Ok(people
+        .into_iter()
+        .find(|p| crate::metadata::keyword_key(&p.name) == key)
+        .map(|p| (PersonId(p.id), p.keyword, false)))
+}
+
 /// The person of name `name` (keyword-normalised): theirs, or the id a new one gets,
 /// with their keyword (found or made) and whether the person is to be made.
 fn resolve_person(w: &mut Write<'_>, name: &str) -> Result<(PersonId, i64, bool)> {
@@ -807,6 +919,63 @@ fn resolve_person(w: &mut Write<'_>, name: &str) -> Result<(PersonId, i64, bool)
     Ok((PersonId(highest_id(w, Ids::People)? + 1), keyword, true))
 }
 
+/// The keyword the name `name` confirms for faces `faces` where a face region another
+/// application named suggested it: the keyword by that name one of their photos has
+/// that may be a person's ([`photo_person_keyword`]), as Lightroom names people by
+/// flat keywords. None where no face was suggested that name by a region still on its
+/// photo, or no photo has one.
+fn named_elsewhere(w: &Write<'_>, faces: &[FaceId], name: &str) -> Result<Option<i64>> {
+    row! {
+        struct Hinted {
+            photo: PhotoId,
+            name: Option<String>,
+        }
+    }
+    let key = crate::metadata::keyword_key(name);
+    for face in faces {
+        let hinted: Option<Hinted> =
+            w.read_optional(sql!("SELECT photo, name FROM faces WHERE id=?"), &[&face.0])?;
+        let Some(hinted) = hinted else {
+            continue;
+        };
+        if !hinted
+            .name
+            .is_some_and(|n| crate::metadata::keyword_key(&n) == key)
+        {
+            continue;
+        }
+        // Only while a region of that name is still on the photo, as
+        // [`Catalog::faces_named_elsewhere`] suggests it: one Read Metadata from Files
+        // found gone suggests nothing.
+        let regions: Vec<String> = w.read(
+            sql!(
+                "SELECT name FROM faces
+                 WHERE photo=? AND model = 'mwg-rs' AND name IS NOT NULL AND name<>''"
+            ),
+            &[&hinted.photo],
+        )?;
+        if regions
+            .iter()
+            .any(|n| crate::metadata::keyword_key(n) == key)
+            && let Some(keyword) = photo_person_keyword(w, hinted.photo, name)?
+        {
+            return Ok(Some(keyword));
+        }
+    }
+    Ok(None)
+}
+
+/// The person named by `keyword`, or the id a new one gets, as [`resolve_person`]
+/// answers.
+fn person_of_keyword(w: &Write<'_>, keyword: i64) -> Result<(PersonId, i64, bool)> {
+    let holder: Option<i64> =
+        w.read_optional(sql!("SELECT id FROM people WHERE keyword=?"), &[&keyword])?;
+    Ok(match holder {
+        Some(id) => (PersonId(id), keyword, false),
+        None => (PersonId(highest_id(w, Ids::People)? + 1), keyword, true),
+    })
+}
+
 fn insert_person(w: &mut Write<'_>, person: PersonId, keyword: i64) -> Result<()> {
     raise_id(w, Ids::People, person.0)?;
     w.execute(
@@ -836,8 +1005,13 @@ fn confirm(w: &mut Write<'_>, faces: &[FaceId], person: PersonId) -> Result<()> 
         if was.state == FaceState::Confirmed && was.person != Some(person) {
             unname(w, *face, &was)?;
         }
+        // A name a region suggested is settled once the user names the face.
         w.execute(
-            sql!("UPDATE faces SET person=?, state='confirmed', cluster=NULL WHERE id=?"),
+            sql!(
+                "UPDATE faces SET person=?, state='confirmed', cluster=NULL,
+                     name=CASE WHEN name IS NULL THEN NULL ELSE '' END
+                 WHERE id=?"
+            ),
             &[&person.0, &face.0],
         )?;
         w.execute(
@@ -906,8 +1080,8 @@ fn untag(w: &mut Write<'_>, photo: PhotoId, keyword: i64) -> Result<()> {
     Ok(())
 }
 
-/// A face's id, person, state and group, as [`PeopleRows`] keeps it.
-type FaceRow = (i64, Option<i64>, String, Option<i64>);
+/// A face's id, person, state, group and suggested name, as [`PeopleRows`] keeps it.
+type FaceRow = (i64, Option<i64>, String, Option<i64>, Option<String>);
 
 /// What a change of faces and people was before and after, for Undo and Redo
 /// ([`Catalog::restore_people`]).
@@ -1011,6 +1185,7 @@ fn snapshot(db: &impl Reads, scope: &Scope) -> Result<PeopleRows> {
             person: Option<i64>,
             state: String,
             cluster: Option<i64>,
+            name: Option<String>,
         }
     }
     row! {
@@ -1027,11 +1202,11 @@ fn snapshot(db: &impl Reads, scope: &Scope) -> Result<PeopleRows> {
     };
     for face in &scope.faces {
         let f: Option<Face> = db.read_optional(
-            sql!("SELECT id, person, state, cluster FROM faces WHERE id=?"),
+            sql!("SELECT id, person, state, cluster, name FROM faces WHERE id=?"),
             &[face],
         )?;
         rows.faces
-            .extend(f.map(|f| (f.id, f.person, f.state, f.cluster)));
+            .extend(f.map(|f| (f.id, f.person, f.state, f.cluster, f.name)));
         let rejected: Vec<i64> = db.read(
             sql!("SELECT person FROM face_rejections WHERE face=? ORDER BY person"),
             &[face],
@@ -1130,10 +1305,10 @@ fn put(w: &mut Write<'_>, rows: &PeopleRows) -> Result<Restored> {
         raise_id(w, Ids::People, *id)?;
         mark_person_keyword(w, *keyword)?;
     }
-    for (id, person, state, cluster) in &rows.faces {
+    for (id, person, state, cluster, name) in &rows.faces {
         w.execute(
-            sql!("UPDATE faces SET person=?, state=?, cluster=? WHERE id=?"),
-            &[person, state, cluster, id],
+            sql!("UPDATE faces SET person=?, state=?, cluster=?, name=? WHERE id=?"),
+            &[person, state, cluster, name, id],
         )?;
     }
     for person in &scope.people {
@@ -1397,11 +1572,13 @@ fn face_row(db: &impl Reads, face: FaceId) -> Result<Option<Was>> {
 /// Makes face `face`, which `was` describes, nobody's; its photo loses a confirmed
 /// person's keyword when no other face in it is theirs.
 fn unname(w: &mut Write<'_>, face: FaceId, was: &Was) -> Result<()> {
-    // A confirmed face's group is one it was given while its person's keyword was
-    // deleted (`save_face_grouping`), not one grouping has for it now.
+    // The user decided: a name a region suggested is no longer suggested. A confirmed
+    // face's group is one it was given while its person's keyword was deleted
+    // (`save_face_grouping`), not one grouping has for it now.
     w.execute(
         sql!(
             "UPDATE faces SET person=NULL, state='unnamed',
+                 name=CASE WHEN name IS NULL THEN NULL ELSE '' END,
                  cluster=CASE WHEN state='confirmed' THEN NULL ELSE cluster END
              WHERE id=?"
         ),
@@ -1409,7 +1586,10 @@ fn unname(w: &mut Write<'_>, face: FaceId, was: &Was) -> Result<()> {
     )?;
     if let (FaceState::Confirmed, Some(person)) = (was.state, was.person) {
         let others: i64 = w.read_one(
-            sql!("SELECT count(*) FROM faces WHERE photo=? AND person=? AND state='confirmed'"),
+            sql!(
+                "SELECT count(*) FROM faces WHERE photo=? AND person=? AND state='confirmed'
+                 AND model <> 'mwg-rs'"
+            ),
             &[&was.photo, &person.0],
         )?;
         let keyword: Option<i64> =
@@ -1460,19 +1640,56 @@ fn save_scan(w: &mut Write<'_>, scan: &FaceScan, saved: &mut SavedScans) -> Resu
             h: f64,
             person: Option<i64>,
             state: String,
+            name: Option<String>,
         }
     }
     let old: Vec<Old> = w.read(
         sql!(
-            "SELECT id, x, y, w, h, person, state FROM faces
+            "SELECT id, x, y, w, h, person, state, name FROM faces
              WHERE photo=? AND model=? ORDER BY id"
         ),
         &[&photo, &scan.model],
     )?;
+    // Face regions read from the file's XMP, in the frame as stored, turned upright
+    // as the scan's image was.
+    row! {
+        struct Hint {
+            x: f64,
+            y: f64,
+            w: f64,
+            h: f64,
+            name: String,
+        }
+    }
+    let hints: Vec<Hint> = w.read(
+        sql!(
+            "SELECT x, y, w, h, name FROM faces
+             WHERE photo=? AND model = 'mwg-rs'
+             AND name IS NOT NULL AND name<>'' ORDER BY id"
+        ),
+        &[&photo],
+    )?;
+    // Only on files stored upright, mirrored or upside down: the frame regions are in
+    // on a file turned a quarter (orientations 5 to 8) isn't measured on real files
+    // yet, and a region read in the wrong frame could name a stranger; nor where the
+    // orientation the preview was turned by isn't known.
+    let hints: Vec<([f64; 4], String)> = match scan.orientation.filter(|o| (1..=4).contains(o)) {
+        None => Vec::new(),
+        Some(orientation) => hints
+            .into_iter()
+            .map(|h| {
+                let centre = [h.x + h.w / 2., h.y + h.h / 2., h.w, h.h].map(|v| v as f32);
+                let [x, y, w, h2] =
+                    crate::xmp::regions::to_upright(orientation, centre).map(f64::from);
+                ([x - w / 2., y - h2 / 2., w, h2], h.name)
+            })
+            .collect(),
+    };
+    // Which old face each one found is: the most overlapping not yet taken, in the
+    // detector's order.
     let mut taken = BTreeSet::new();
+    let mut sames: Vec<Option<&Old>> = Vec::with_capacity(scan.faces.len());
     for face in &scan.faces {
-        // The old face this one is: the most overlapping not yet taken, which it takes
-        // the name and rejections of.
         let bbox = face.bbox.map(f64::from);
         let same = old
             .iter()
@@ -1484,6 +1701,80 @@ fn save_scan(w: &mut Write<'_>, scan: &FaceScan, saved: &mut SavedScans) -> Resu
         if let Some(o) = same {
             taken.insert(o.id);
         }
+        sames.push(same);
+    }
+    // The names regions other applications named suggest, for the user to confirm.
+    // A face seen before keeps what it had, a decision included, and a region whose
+    // name such a face has or is confirmed as names no other. The others go to the
+    // faces they overlap most, all pairs together (regions are drawn around faces less
+    // tightly than the detector's boxes), never with a name the face was rejected for.
+    let mut names: Vec<Option<String>> = vec![None; scan.faces.len()];
+    let mut used = vec![false; hints.len()];
+    let mut pairs = Vec::new();
+    for (n, (face, same)) in scan.faces.iter().zip(&sames).enumerate() {
+        // A decision ('') is kept; a suggestion is worked out again from the regions
+        // there now.
+        if let Some(o) = same
+            && (o.name.as_deref() == Some("") || o.state == "confirmed")
+        {
+            names[n] = o.name.clone();
+            let mut keys: Vec<String> = o.name.iter().filter(|n| !n.is_empty()).cloned().collect();
+            if let Some(person) = o.person.filter(|_| o.state == "confirmed") {
+                let name: Option<String> = w.read_optional(
+                    sql!(
+                        "SELECT k.name FROM people p JOIN keywords k ON k.id = p.keyword
+                         WHERE p.id=?"
+                    ),
+                    &[&person],
+                )?;
+                keys.extend(name);
+            }
+            for key in keys.iter().map(|n| crate::metadata::keyword_key(n)) {
+                for (i, (_, hint)) in hints.iter().enumerate() {
+                    if crate::metadata::keyword_key(hint) == key {
+                        used[i] = true;
+                    }
+                }
+            }
+            continue;
+        }
+        let rejected: Vec<String> = match same {
+            Some(o) => w.read(
+                sql!(
+                    "SELECT k.name FROM face_rejections r JOIN people p ON p.id = r.person
+                     JOIN keywords k ON k.id = p.keyword WHERE r.face=? ORDER BY k.id"
+                ),
+                &[&o.id],
+            )?,
+            None => Vec::new(),
+        };
+        let rejected: BTreeSet<String> = rejected
+            .iter()
+            .map(|n| crate::metadata::keyword_key(n))
+            .collect();
+        let bbox = face.bbox.map(f64::from);
+        for (i, (area, name)) in hints.iter().enumerate() {
+            let overlap = iou(bbox, *area);
+            if overlap >= REGION_FACE && !rejected.contains(&crate::metadata::keyword_key(name)) {
+                pairs.push((overlap, n, i));
+            }
+        }
+    }
+    pairs.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    // A name goes to one face: regions of one name (written twice, or by a master
+    // and its virtual copy) are used up together.
+    for (_, n, i) in pairs {
+        if names[n].is_none() && !used[i] {
+            let key = crate::metadata::keyword_key(&hints[i].1);
+            for (j, (_, other)) in hints.iter().enumerate() {
+                if crate::metadata::keyword_key(other) == key {
+                    used[j] = true;
+                }
+            }
+            names[n] = Some(hints[i].1.clone());
+        }
+    }
+    for ((face, same), name) in scan.faces.iter().zip(&sames).zip(names) {
         let (person, state) = match same {
             Some(o) if o.state == "confirmed" => (o.person, "confirmed"),
             _ => (None, "unnamed"),
@@ -1492,8 +1783,8 @@ fn save_scan(w: &mut Write<'_>, scan: &FaceScan, saved: &mut SavedScans) -> Resu
         w.execute(
             sql!(
                 "INSERT INTO faces(id, photo, model, x, y, w, h, score, pixels, landmarks,
-                     embedding, person, state)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                     embedding, person, state, name)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             ),
             &[
                 &id,
@@ -1509,6 +1800,7 @@ fn save_scan(w: &mut Write<'_>, scan: &FaceScan, saved: &mut SavedScans) -> Resu
                 &floats(face.embedding.iter().copied()),
                 &person,
                 &state,
+                &name,
             ],
         )?;
         if let Some(o) = same {
@@ -1636,6 +1928,159 @@ pub(super) fn follow_file(
         }
     }
     Ok(())
+}
+
+/// Records the face regions read from a file (`model`), for photo `photo`'s master, in
+/// the frame as stored: with `overwrite` in place of those it had, else only where it
+/// had none. A region is kept with its name alone: it names nobody until the user
+/// confirms the name it suggests for a face a scan finds there, so nothing is made
+/// while finding people is off. Regions without a name are left out.
+pub(super) fn import_regions(
+    w: &mut Write<'_>,
+    photo: PhotoId,
+    model: &str,
+    regions: &[crate::xmp::regions::Region],
+    overwrite: bool,
+) -> Result<()> {
+    let master: Option<Option<PhotoId>> =
+        w.read_optional(sql!("SELECT master_id FROM photos WHERE id=?"), &[&photo])?;
+    let Some(master) = master else {
+        return Ok(());
+    };
+    let photo = master.unwrap_or(photo);
+    let had: i64 = w.read_one(
+        sql!("SELECT count(*) FROM faces WHERE photo=? AND model=?"),
+        &[&photo, &model],
+    )?;
+    if had > 0 && !overwrite {
+        return Ok(());
+    }
+    w.execute(
+        sql!("DELETE FROM faces WHERE photo=? AND model=?"),
+        &[&photo, &model],
+    )?;
+    for region in regions {
+        let [x, y, rw, rh] = region.area;
+        let name = crate::metadata::keyword_name(&region.name);
+        if name.is_empty() {
+            continue;
+        }
+        insert_hint(
+            w,
+            photo,
+            model,
+            [x - rw / 2., y - rh / 2., rw, rh].map(f64::from),
+            &name,
+        )?;
+    }
+    Ok(())
+}
+
+/// A face region another application named, kept as [`import_regions`] keeps it.
+fn insert_hint(
+    w: &mut Write<'_>,
+    photo: PhotoId,
+    model: &str,
+    [x, y, rw, rh]: [f64; 4],
+    name: &str,
+) -> Result<()> {
+    let id = next_id(w, Ids::Faces)?;
+    w.execute(
+        sql!(
+            "INSERT INTO faces(id, photo, model, x, y, w, h, score, pixels, landmarks,
+                 embedding, person, state, name)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, NULL, 'unnamed', ?)"
+        ),
+        &[
+            &id,
+            &photo,
+            &model,
+            &x,
+            &y,
+            &rw,
+            &rh,
+            &floats([0.0f32; 10].into_iter()),
+            &floats(std::iter::empty()),
+            &name,
+        ],
+    )?;
+    Ok(())
+}
+
+/// The keyword named `name` (ignoring case) that photo `photo` has and that may be a
+/// person's: one a person is named by already, else one under *People*, else a
+/// top-level one (the flat person keywords Lightroom writes), the lowest id first
+/// within each. A keyword of that name elsewhere ("Places › Jordan") is a place or a
+/// thing, never taken.
+fn photo_person_keyword(w: &Write<'_>, photo: PhotoId, name: &str) -> Result<Option<i64>> {
+    row! {
+        struct Tagged {
+            id: i64,
+            name: String,
+            parent: Option<i64>,
+            parent_name: Option<String>,
+            person: Option<i64>,
+        }
+    }
+    let key = crate::metadata::keyword_key(name);
+    let tagged: Vec<Tagged> = w.read(
+        sql!(
+            "SELECT k.id, k.name, k.parent, pk.name,
+                 (SELECT pe.id FROM people pe WHERE pe.keyword = k.id)
+             FROM photo_keywords t JOIN keywords k ON k.id = t.keyword
+             LEFT JOIN keywords pk ON pk.id = k.parent
+             WHERE t.photo=? ORDER BY k.id"
+        ),
+        &[&photo],
+    )?;
+    let mut best: Option<(u8, i64)> = None;
+    for k in tagged
+        .iter()
+        .filter(|k| crate::metadata::keyword_key(&k.name) == key)
+    {
+        let under_people = k.parent_name.as_deref().is_some_and(|n| {
+            crate::metadata::keyword_key(n) == crate::metadata::keyword_key(PEOPLE_KEYWORD)
+        }) && top_level(w, k.parent)?;
+        let rank = if k.person.is_some() {
+            0
+        } else if under_people {
+            1
+        } else if top_level(w, Some(k.id))? {
+            2
+        } else {
+            continue;
+        };
+        best = Some(best.map_or((rank, k.id), |b| b.min((rank, k.id))));
+    }
+    Ok(best.map(|(_, id)| id))
+}
+
+/// Whether keyword `id` is at the top of the list: no parent, or Lightroom's hidden
+/// root as its parent.
+fn top_level(w: &Write<'_>, id: Option<i64>) -> Result<bool> {
+    row! {
+        struct Parent {
+            parent: Option<i64>,
+            name: Option<String>,
+            grand: Option<i64>,
+        }
+    }
+    let Some(id) = id else {
+        return Ok(false);
+    };
+    let row: Option<Parent> = w.read_optional(
+        sql!(
+            "SELECT k.parent, p.name, p.parent FROM keywords k
+             LEFT JOIN keywords p ON p.id = k.parent WHERE k.id=?"
+        ),
+        &[&id],
+    )?;
+    Ok(row.is_some_and(|r| {
+        r.parent.is_none()
+            || r.name
+                .as_deref()
+                .is_some_and(|n| super::keywords::is_root(n, r.grand))
+    }))
 }
 
 /// Two boxes' shared area over the area they cover.

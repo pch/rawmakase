@@ -392,7 +392,8 @@ CREATE TABLE IF NOT EXISTS faces (
     embedding BYTEA NOT NULL,
     person BIGINT REFERENCES people(id),
     state TEXT NOT NULL CHECK(state IN ('unnamed', 'suggested', 'confirmed')),
-    cluster BIGINT
+    cluster BIGINT,
+    name TEXT
 );
 CREATE INDEX IF NOT EXISTS faces_photo ON faces(photo, model);
 CREATE INDEX IF NOT EXISTS faces_person ON faces(person);
