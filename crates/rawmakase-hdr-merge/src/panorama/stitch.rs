@@ -373,12 +373,13 @@ pub fn stitch(
                     if edge <= 0. {
                         continue;
                     }
-                    let weight = (edge / 128.).min(1.);
-                    let rgb = view.sample(&frame.pixels, at);
-                    for (sum, sample) in row[x].iter_mut().zip(rgb) {
-                        *sum += sample * weight;
-                    }
-                    weights[x] += weight;
+                    let confidence = (u + 0.5).min(cw - 0.5 - u);
+                    blend(
+                        &mut row[x],
+                        &mut weights[x],
+                        view.sample(&frame.pixels, at),
+                        confidence,
+                    );
                 }
             });
     }
@@ -388,14 +389,10 @@ pub fn stitch(
         .auto_crop
         .then(|| crop::covered(&coverage, w as u32, [0, 0, w as u32, h as u32]))
         .flatten();
-    pixels
-        .par_iter_mut()
-        .zip(weights.into_par_iter())
-        .for_each(|(p, weight)| {
-            if weight > 0. {
-                *p = p.map(|v| v * WHITE as f32 / weight);
-            }
-        });
+    drop(weights);
+    pixels.par_iter_mut().for_each(|p| {
+        *p = p.map(|v| v * WHITE as f32);
+    });
     check_cancel(cancel)?;
     let mask: Vec<u8> = coverage
         .into_iter()
@@ -454,6 +451,22 @@ fn frame_bounds(
     Ok(bounds)
 }
 
+/// Prefer the frame nearer its horizontal centre and cross-fade only near
+/// the handoff. Blending the whole overlap doubles detail when parallax or
+/// a slightly imperfect fit puts that detail in two places.
+fn blend(pixel: &mut [f32; 3], best: &mut f32, sample: [f32; 3], confidence: f32) {
+    let alpha = if *best == 0. {
+        1.
+    } else {
+        let t = (0.5 + (confidence - *best) / 64.).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    };
+    for (p, v) in pixel.iter_mut().zip(sample) {
+        *p += (v - *p) * alpha;
+    }
+    *best = best.max(confidence);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,5 +492,15 @@ mod tests {
             let last_point = size.map(|d| (d - 1) as f32);
             assert!((view.sample(&pixels, last_point)[0] - last).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn blends_near_the_handoff_and_uses_one_frame_elsewhere() {
+        let (mut pixel, mut best) = ([0.; 3], 0.);
+        blend(&mut pixel, &mut best, [0.2; 3], 300.);
+        blend(&mut pixel, &mut best, [0.8; 3], 100.);
+        assert_eq!(pixel, [0.2; 3]);
+        blend(&mut pixel, &mut best, [0.8; 3], 300.);
+        assert_eq!(pixel, [0.5; 3]);
     }
 }
