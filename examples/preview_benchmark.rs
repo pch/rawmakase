@@ -67,7 +67,7 @@ fn main() -> Result<()> {
         ms(start)
     );
     let (profiles, _) =
-        rawmakase::camera_profiles::ProfileLibrary::for_tests().installed(&image.metadata);
+        rawmakase::camera_profiles::ProfileLibrary::none().installed(&image.metadata);
     let recipe = Recipe::with_profiles(&image.metadata, &profiles);
     println!(
         "Camera: {} {}; profile: {:?}",

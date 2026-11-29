@@ -236,7 +236,7 @@ impl Default for Decoding {
             demosaic: Default::default(),
             cache: None,
             libraries: crate::libraries::Libraries {
-                profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
+                profiles: crate::camera_profiles::ProfileLibrary::none(),
                 ..Default::default()
             },
         }
@@ -1589,8 +1589,7 @@ mod tests {
         let id = c.photos()?.into_iter().find(|p| p.path == jpeg).unwrap().id;
         let metadata =
             crate::photo::open(&photos[0].1, &crate::photo::LensProfiles::none())?.metadata;
-        let (profiles, _) =
-            crate::camera_profiles::ProfileLibrary::for_tests().installed(&metadata);
+        let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&metadata);
         let mut source = Recipe::with_profiles(&metadata, &profiles);
         source.exposure = 0.5;
         let source = Settings {
@@ -1689,8 +1688,7 @@ mod tests {
         } = catalog()?;
         let metadata =
             crate::photo::open(&photos[0].1, &crate::photo::LensProfiles::none())?.metadata;
-        let (profiles, _) =
-            crate::camera_profiles::ProfileLibrary::for_tests().installed(&metadata);
+        let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&metadata);
         let mut source = Recipe::with_profiles(&metadata, &profiles);
         source.exposure = 0.5;
         source.effects.clarity = 0.2;
@@ -1822,8 +1820,7 @@ mod tests {
         } = catalog()?;
         let metadata =
             crate::photo::open(&photos[0].1, &crate::photo::LensProfiles::none())?.metadata;
-        let (profiles, _) =
-            crate::camera_profiles::ProfileLibrary::for_tests().installed(&metadata);
+        let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&metadata);
         let mut source = Recipe::with_profiles(&metadata, &profiles);
         source.exposure = 0.5;
         let (id, path) = &photos[1];
@@ -1883,8 +1880,7 @@ mod tests {
         } = catalog()?;
         let metadata =
             crate::photo::open(&photos[0].1, &crate::photo::LensProfiles::none())?.metadata;
-        let (profiles, _) =
-            crate::camera_profiles::ProfileLibrary::for_tests().installed(&metadata);
+        let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&metadata);
         let mut source = Recipe::with_profiles(&metadata, &profiles);
         source.exposure = 0.5;
         let (edited, unedited) = (&photos[1], &photos[2]);
@@ -2023,8 +2019,7 @@ mod tests {
                 Cancel::NEVER,
             )?;
             let metadata = opened.metadata().clone();
-            let (profiles, _) =
-                crate::camera_profiles::ProfileLibrary::for_tests().installed(&metadata);
+            let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&metadata);
             let image = match opened {
                 crate::photo::Opened::Raw(raw) => raw.develop(
                     crate::camera_data::Decode::full(Default::default()),
@@ -2373,8 +2368,7 @@ mod tests {
         } = catalog()?;
         let metadata =
             crate::photo::open(&photos[0].1, &crate::photo::LensProfiles::none())?.metadata;
-        let (profiles, _) =
-            crate::camera_profiles::ProfileLibrary::for_tests().installed(&metadata);
+        let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&metadata);
         let mut source = Recipe::with_profiles(&metadata, &profiles);
         source.sharpening = 0.9;
         source.panels.set(Panel::Detail, PanelState::Off);
@@ -2496,8 +2490,7 @@ mod tests {
         let (source_id, source_path) = photos[0].clone();
         let metadata =
             crate::photo::open(&source_path, &crate::photo::LensProfiles::none())?.metadata;
-        let (profiles, _) =
-            crate::camera_profiles::ProfileLibrary::for_tests().installed(&metadata);
+        let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&metadata);
         let mut edit = Recipe::with_profiles(&metadata, &profiles);
         edit.exposure = 0.7;
         c.save_edit(
@@ -2683,8 +2676,7 @@ mod tests {
         )?;
         let metadata =
             crate::photo::open(&photos[0].1, &crate::photo::LensProfiles::none())?.metadata;
-        let (profiles, _) =
-            crate::camera_profiles::ProfileLibrary::for_tests().installed(&metadata);
+        let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&metadata);
         let mut source = Recipe::with_profiles(&metadata, &profiles);
         source.effects.clarity = 0.2;
         let source = Settings {

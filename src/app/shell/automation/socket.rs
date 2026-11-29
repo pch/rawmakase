@@ -437,7 +437,7 @@ pub(super) fn start(tx: Sender<Msg>, ctx: egui::Context) -> Option<Handle> {
     start_at(
         tx,
         ctx,
-        rawmakase_protocol::Endpoint::path(&crate::storage::data_dir()),
+        rawmakase_protocol::Endpoint::path(&crate::environment::data_dir()),
     )
     .map_err(|e| eprintln!("Control socket: {e}"))
     .ok()

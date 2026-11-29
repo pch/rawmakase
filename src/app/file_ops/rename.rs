@@ -605,7 +605,7 @@ impl Editor {
         #[cfg(test)]
         return self.file_ops.rename_settings.clone();
         #[cfg(not(test))]
-        RenameSettings::load_in(&crate::storage::data_dir())
+        RenameSettings::load_in(&crate::environment::data_dir())
     }
     /// Keeps Rename Photos' choices for the next one: what is named now
     /// does not depend on it, so a failure is only said.
@@ -617,7 +617,7 @@ impl Editor {
         }
         #[cfg(not(test))]
         settings
-            .save_in(&crate::storage::data_dir())
+            .save_in(&crate::environment::data_dir())
             .map_err(|e| format!("{e:#}"))
     }
 

@@ -26,10 +26,10 @@ pub(crate) use import_stacks::{BurstRead, BurstsRead};
 /// photos added (Stack Camera Bursts), read once, when adding starts.
 pub(crate) fn new_photo_defaults() -> crate::catalog::NewPhotoDefaults {
     photo_defaults(crate::catalog::MetadataDefaults::load_in(
-        &crate::storage::data_dir(),
+        &crate::environment::data_dir(),
     ))
     .with_options(crate::catalog::ImportOptions::load_in(
-        &crate::storage::data_dir(),
+        &crate::environment::data_dir(),
     ))
 }
 fn photo_defaults(metadata: crate::catalog::MetadataDefaults) -> crate::catalog::NewPhotoDefaults {

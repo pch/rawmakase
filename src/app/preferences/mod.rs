@@ -121,13 +121,13 @@ const SIDEBAR: f32 = 196.;
 const BAR: f32 = 52.;
 
 fn camera_profiles_dir() -> PathBuf {
-    crate::storage::data_dir().join("camera-profiles")
+    crate::environment::data_dir().join("camera-profiles")
 }
 fn lens_profiles_dir() -> PathBuf {
-    crate::storage::data_dir().join("lens-profiles")
+    crate::environment::data_dir().join("lens-profiles")
 }
 fn presets_dir() -> PathBuf {
-    crate::storage::data_dir().join("xmp-presets")
+    crate::environment::data_dir().join("xmp-presets")
 }
 
 /// Files under `dir` (with one of `extensions`, if any) and their total size.
@@ -182,10 +182,10 @@ impl Editor {
         // Edits not saved yet are kept, not replaced by the file's.
         if !self.preferences.defaults_dirty {
             self.preferences.defaults =
-                crate::catalog::MetadataDefaults::load_in(&crate::storage::data_dir());
+                crate::catalog::MetadataDefaults::load_in(&crate::environment::data_dir());
         }
         self.preferences.import =
-            crate::catalog::ImportOptions::load_in(&crate::storage::data_dir());
+            crate::catalog::ImportOptions::load_in(&crate::environment::data_dir());
         self.measure_usage();
         self.measure_raw_defaults();
         if tab == Tab::Extensions {
@@ -237,7 +237,7 @@ impl Editor {
         match self
             .preferences
             .defaults
-            .save_in(&crate::storage::data_dir())
+            .save_in(&crate::environment::data_dir())
         {
             Ok(()) => self.preferences.defaults_dirty = false,
             Err(e) => {
@@ -550,7 +550,7 @@ impl Editor {
         }
         gap(ui);
         group(ui, "Locations");
-        let data = crate::storage::data_dir();
+        let data = crate::environment::data_dir();
         form_row(ui, "App data", |ui| path_value(ui, &data));
         form_row(ui, "", |ui| reveal_button(ui, &data));
         gap(ui);
@@ -808,7 +808,7 @@ impl Editor {
             if ui
                 .checkbox(&mut import.stack_bursts, "Stack camera bursts")
                 .changed()
-                && let Err(e) = import.save_in(&crate::storage::data_dir())
+                && let Err(e) = import.save_in(&crate::environment::data_dir())
             {
                 self.messages.fail(format!("Preferences not saved: {e:#}"));
             }

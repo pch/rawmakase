@@ -366,7 +366,7 @@ impl Themes {
         }
     }
     fn directory() -> std::path::PathBuf {
-        crate::storage::data_dir().join("themes")
+        crate::environment::data_dir().join("themes")
     }
     /// Lists the palettes in the background: the presets, the user's files
     /// and, on Linux, Omarchy's current theme.

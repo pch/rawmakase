@@ -246,13 +246,13 @@ pub fn context(
     use crate::library::{Context, Gpu};
     let off = crate::environment::export_gpu_off();
     let mut builder = Context::builder()
-        .data_dirs(crate::storage::asset_dirs())
+        .data_dirs(crate::environment::asset_dirs())
         .cache(
             crate::environment::cache_dir(),
             limits,
             crate::environment::build_id(),
         )
-        .local_data_dir(crate::storage::local_data_dir())
+        .local_data_dir(crate::environment::local_data_dir())
         .gpu(if gpu && !off {
             Gpu::Open(library_gpu())
         } else {
@@ -551,7 +551,7 @@ fn stored_edit(
 ) -> Result<Option<crate::library::Recipe>> {
     let input = &o.input;
     let recipe = match &o.catalog {
-        None => crate::catalog::legacy_sidecar::load(input, Some(&crate::storage::data_dir()))?
+        None => crate::catalog::legacy_sidecar::load(input, Some(&crate::environment::data_dir()))?
             .map(|sidecar| sidecar.recipe),
         Some(catalog) => {
             let record = catalog_edit(catalog, input, err)?;

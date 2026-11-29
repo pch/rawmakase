@@ -133,7 +133,7 @@ fn render_layers_its_edit_sources_in_order() {
         &photo,
         &sidecar,
         &ExportOptions::default(),
-        &crate::storage::data_dir(),
+        &crate::environment::data_dir(),
     )
     .unwrap();
     assert_eq!(exposure_rendered(&photo, &brighter, |_| {}).0, 0.3);

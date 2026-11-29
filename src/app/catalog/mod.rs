@@ -148,7 +148,7 @@ impl Editor {
         self.session
             .file()
             .and_then(std::path::Path::parent)
-            .map_or_else(crate::storage::data_dir, std::path::Path::to_path_buf)
+            .map_or_else(crate::environment::data_dir, std::path::Path::to_path_buf)
             .join("Photos.rawmakase")
     }
     /// Whether no work in progress stops a catalog change and the open edit

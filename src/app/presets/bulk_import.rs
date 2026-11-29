@@ -81,7 +81,7 @@ impl Editor {
             tx,
             ctx,
             move |tx| {
-                let to = Destinations::in_data_dir(&crate::storage::data_dir());
+                let to = Destinations::in_data_dir(&crate::environment::data_dir());
                 let summary =
                     crate::import::import(kind, &picks, &to, &presets, &|text| progress.set(text));
                 let _ = tx.send(Event::Imported(Box::new(summary)));

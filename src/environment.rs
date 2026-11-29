@@ -10,6 +10,32 @@
 //!
 //! It has no window in it, so the command line reads its libraries here too.
 
+/// The desktop's data folder: `RAWMAKASE_DATA_DIR`, else the platform's
+/// (`~/Library/Application Support/RAWmakase` on macOS, `%APPDATA%\RAWmakase`
+/// on Windows, `$XDG_DATA_HOME/rawmakase` elsewhere). Its libraries are searched
+/// first, and the desktop's own files and the user's stores are kept in it.
+pub fn data_dir() -> std::path::PathBuf {
+    rawmakase_protocol::paths::data_dir()
+}
+
+/// This computer's own data folder, never synced, which `RAWMAKASE_DATA_DIR`
+/// does not move (`%LOCALAPPDATA%\RAWmakase` on Windows): models, the ONNX
+/// Runtime, the crash log.
+pub fn local_data_dir() -> std::path::PathBuf {
+    rawmakase_protocol::paths::local_data_dir()
+}
+
+/// The data folders the libraries are searched in, in order: [`data_dir`],
+/// then the older Linux one (`$XDG_DATA_HOME/rawmakase`) when it is another.
+pub fn asset_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs = vec![data_dir()];
+    let standard = rawmakase_protocol::paths::xdg_data_home().join("rawmakase");
+    if !dirs.contains(&standard) {
+        dirs.push(standard);
+    }
+    dirs
+}
+
 /// What the app and the command line open photos with: the libraries in the
 /// data folder and the older Linux one, and the caches in the platform's
 /// cache folder, with the desktop's default limits (Preferences change them
@@ -18,7 +44,7 @@
 pub fn libraries() -> crate::libraries::Libraries {
     let cache = cache_dir();
     crate::libraries::Libraries::new(
-        &crate::storage::asset_dirs(),
+        &crate::environment::asset_dirs(),
         Some((
             &cache,
             crate::libraries::CacheLimits::default(),
@@ -31,7 +57,7 @@ pub fn libraries() -> crate::libraries::Libraries {
 /// computer's own data folder, where the app installs it and its command line
 /// looks for it.
 pub fn ai_denoise_model() -> std::path::PathBuf {
-    crate::ai_denoise::pack::dir(&crate::storage::local_data_dir())
+    crate::ai_denoise::pack::dir(&crate::environment::local_data_dir())
 }
 
 /// The ONNX Runtime library AI Denoise runs on, found once as the desktop
@@ -44,8 +70,8 @@ pub fn onnx_runtime() -> Option<std::path::PathBuf> {
     static RUNTIME: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     RUNTIME
         .get_or_init(|| {
-            let local =
-                crate::storage::local_data_dir().join(rawmakase_inference::runtime::LOCAL_RUNTIME);
+            let local = crate::environment::local_data_dir()
+                .join(rawmakase_inference::runtime::LOCAL_RUNTIME);
             let local = find_runtime(None, None, &[local]);
             find_runtime(
                 local.as_deref(),
@@ -68,7 +94,7 @@ pub fn onnx_runtime_dirs() -> Vec<std::path::PathBuf> {
 /// and Lightroom's.
 pub fn keyword_sets() -> crate::keyword_sets::KeywordSets {
     crate::keyword_sets::KeywordSets {
-        dir: Some(crate::storage::data_dir().join("Keyword Sets")),
+        dir: Some(crate::environment::data_dir().join("Keyword Sets")),
         lightroom: lightroom_keyword_sets(),
     }
 }
@@ -94,7 +120,7 @@ fn lightroom_keyword_sets() -> Option<std::path::PathBuf> {
 /// The saved watermarks, the data folder's `watermarks`, drawing text with
 /// this computer's [`fonts`]. Made once: its clones share the fonts listed.
 pub fn watermarks() -> crate::watermark::Watermarks {
-    crate::watermark::Watermarks::in_dir(crate::storage::data_dir().join("watermarks"))
+    crate::watermark::Watermarks::in_dir(crate::environment::data_dir().join("watermarks"))
         .with_fonts(fonts())
 }
 
@@ -234,7 +260,7 @@ pub fn previews() -> &'static crate::catalog::preview_cache::Previews {
         std::sync::OnceLock::new();
     PREVIEWS.get_or_init(|| {
         crate::catalog::preview_cache::Previews::new(
-            crate::storage::data_dir().join("previews.sqlite3"),
+            crate::environment::data_dir().join("previews.sqlite3"),
         )
     })
 }
@@ -264,7 +290,7 @@ fn opener() -> crate::catalog::Opener {
     use crate::catalog::{FileReaders, Opener};
     use std::path::PathBuf;
     let name = computer_name();
-    let local = crate::storage::local_data_dir();
+    let local = crate::environment::local_data_dir();
     let computer = Computer::load_from(&local, name.clone()).unwrap_or_else(|_| {
         // Without a writable data folder, the name is the most stable id left.
         Computer {
@@ -272,7 +298,7 @@ fn opener() -> crate::catalog::Opener {
             name,
         }
     });
-    let data = crate::storage::data_dir();
+    let data = crate::environment::data_dir();
     let trash = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
@@ -597,7 +623,7 @@ mod tests {
         assert_eq!(libraries.decoded.build(), build);
         assert_eq!(libraries.ai_denoise.build(), build);
         // Lens profiles are found in both data folders, as before.
-        let dirs: Vec<_> = crate::storage::asset_dirs()
+        let dirs: Vec<_> = crate::environment::asset_dirs()
             .into_iter()
             .map(|d| d.join("lens-profiles"))
             .collect();

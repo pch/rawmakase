@@ -419,7 +419,7 @@ impl Editor {
         let Some(metadata) = self.document.metadata.clone().filter(|m| entry.fits(m)) else {
             return;
         };
-        let destination = crate::storage::data_dir().join("camera-profiles");
+        let destination = crate::environment::data_dir().join("camera-profiles");
         let (id, cancel) = self.profile_download.task.start();
         let progress = Arc::new(AtomicUsize::new(0));
         let publication = Arc::new(AtomicU8::new(0));

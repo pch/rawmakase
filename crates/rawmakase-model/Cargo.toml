@@ -12,7 +12,6 @@ publish = false
 test-support = []
 
 [dependencies]
-rawmakase-protocol = { path = "../rawmakase-protocol", version = "0.1.0" }
 rawmakase-tiff = { path = "../rawmakase-tiff", version = "0.1.0" }
 anyhow.workspace = true
 flate2.workspace = true
