@@ -680,9 +680,12 @@ pub fn packet(r: &Recipe, m: &Metadata, photo: &Photo) -> String {
     packet_for(r, m, photo, None)
 }
 
-/// What a DNG Merge to HDR wrote says of itself in its XMP.
+/// What a merged DNG (Merge to HDR's or a panorama's stitch) says of itself
+/// in its XMP.
 #[derive(Clone, Debug, Default)]
 pub struct MergedDng {
+    /// What merged it.
+    pub kind: MergeKind,
     /// As [`Photo::creator_tool`].
     pub creator_tool: String,
     /// The DNG's file name (`crs:RawFileName`).
@@ -696,9 +699,23 @@ pub struct MergedDng {
     pub now: String,
 }
 
-/// The XMP packet a DNG Merge to HDR wrote holds, as Lightroom Classic's
-/// merges hold one: `r`, its starting settings, still to be applied
-/// (`crs:AlreadyApplied` False), and `aux:IsMergedHDR`. `m` is the DNG's.
+/// What a merged DNG was merged by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MergeKind {
+    /// Merge to HDR: `aux:IsMergedHDR`.
+    #[default]
+    Hdr,
+    /// Photo Merge › Panorama: `aux:IsMergedPanorama`, and
+    /// `aux:DistortionCorrectionAlreadyApplied`, as Lightroom's panoramas
+    /// say, since the stitch undid the lens's distortion. Its vignetting and
+    /// chromatic aberration are left, and not claimed corrected.
+    Panorama,
+}
+
+/// The XMP packet a DNG Merge to HDR or a panorama's stitch wrote holds, as
+/// Lightroom Classic's merges hold one: `r`, its starting settings, still to
+/// be applied (`crs:AlreadyApplied` False), and what merged it
+/// ([`MergeKind`]). `m` is the DNG's.
 pub fn merged_dng_packet(r: &Recipe, m: &Metadata, merged: &MergedDng) -> String {
     let photo = Photo {
         creator_tool: merged.creator_tool.clone(),
@@ -737,8 +754,16 @@ fn packet_for(r: &Recipe, m: &Metadata, photo: &Photo, merged: Option<&MergedDng
     if photo.lens && !m.lens_model.is_empty() {
         attributes.push(("aux:Lens".into(), m.lens_model.clone()));
     }
-    if merged.is_some() {
-        attributes.push(("aux:IsMergedHDR".into(), "True".into()));
+    match merged.map(|m| m.kind) {
+        Some(MergeKind::Hdr) => attributes.push(("aux:IsMergedHDR".into(), "True".into())),
+        Some(MergeKind::Panorama) => {
+            attributes.push(("aux:IsMergedPanorama".into(), "True".into()));
+            attributes.push((
+                "aux:DistortionCorrectionAlreadyApplied".into(),
+                "True".into(),
+            ));
+        }
+        None => {}
     }
     let preserved = merged.map_or(&photo.raw_name, |m| &m.reference);
     if !preserved.is_empty() {

@@ -168,6 +168,7 @@ pub fn publish(
             &recipe,
             &m,
             &crate::xmp::write::MergedDng {
+                kind: crate::xmp::write::MergeKind::Hdr,
                 creator_tool: software.into(),
                 name: file_name(&path),
                 reference: file_name(reference),
