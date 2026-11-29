@@ -105,6 +105,9 @@ that drops it.
 | Edit In's look at files sent out | `app/edit_in/mod.rs` (`Editor::watch_sent`, `edit_in::look`) | One look at the files with a change announced, never while the last is out: a stat of each, and for a change that has settled, a read of its first 64 KB | None: it is short | No: a one-shot job, detached; a look out at exit ends with the process. Its result is applied on the UI thread; a change it can't take up yet (the catalog busy, the photo open not reopened) is tried again each second, 30 times at most, then waits for the next save |
 | Edit In's editor launch | `app/edit_in/mod.rs`, `platform/open_with.rs` | Starting the editor: on macOS `/usr/bin/open -a`, waited for (it returns within moments) to report a failure; elsewhere the editor itself, whose process a thread of its own waits for until it is closed, so none is left a zombie | None | No: detached. A launch out at exit, or an editor still open, is left running |
 | Merge to HDR import | `app/merge_hdr/mod.rs` (the work is `merge_hdr::import`, `Catalog::import_files_with`) | Adding the one DNG with its starting edit: opening the catalog, the file's metadata and sidecar, one SQLite write transaction | None: it is short | No: a one-shot job, detached, as a source's report is. It holds the folder-change activity until it reports back, on every path, a panic included; a result for a merge no longer running, or another catalog, is dropped |
+| Merge to Panorama's solve | `app/merge_pano/mod.rs` (the work is `merge_pano::solve`) | Solving the window's photos: reading their identities, decoding each at half size four at a time (possibly on a network share), finding and matching their features and solving the cameras (seconds to a minute, about 2.5 GB for 61 R5 frames) | Its cancel flag: closing the window, Merge, a new solve (Merge exposures (HDR) turned on or off), quitting's step 2.1 and step 3. Taken within each photo's decode and while the photos are matched; the cameras' adjustment, under a second, runs to its end | Yes, under the deadline: every solve thread still running is waited for, a replaced one too; a stalled read can't be interrupted. It writes nothing, and a result for a solve the window no longer shows is dropped |
+| Merge to Panorama | `app/merge_pano/mod.rs` (the work is `merge_pano::stitch_and_publish`) | One stitch of the solve the window showed: decoding each place's photo at full size (an HDR place's bracket merged by Merge to HDR) into a scratch file beside the first photo, rendering the canvas a band at a time on the GPU or the CPU into the DNG, then writing it beside the first photo through a staging file (tens of seconds, about 5 GB for a 185 MP HDR panorama) | Its cancel flag: Cancel in the top bar, Cancel it and close, quitting's step 2.1 and step 3. Taken between photos, within the decodes and merges, between bands and while the DNG is written; a stitch cancelled before its file is renamed into place publishes nothing, and its scratch and staging files are removed | Yes, under the deadline, as Merge to HDR is. The close guard waits for it, with Cancel it and close. A DNG published just as it was cancelled stays where it was saved, unadded, and the message says where |
+| Merge to Panorama import | `app/merge_pano/mod.rs` (the work is `merge_hdr::import`) | As Merge to HDR's import | None: it is short | No, as Merge to HDR's import: it holds the folder-change activity until it reports back, on every path, a panic included |
 | Extension source report | `app/extensions/sources.rs` (`Editor::add_reported`; the work is `Catalog::import_files`) | Adding up to 200 files a photo source reported, possibly on a network share: opening the catalog, each file's metadata and sidecar, then one SQLite write transaction, as Add Folder's | Its write gate, closed when the report's scope ends, its program cancels it or its session ends (disabled, uninstalled, crashed, quitting's step 2.1). Looked at before the catalog is opened, and taken once the files are read, right before the transaction: a closed gate writes nothing; once the write has begun it completes or fails as a whole and stands | No: a one-shot job, detached, as Add Folder is. It holds the catalog's folder-change activity until it reports back, on every path, a panic included; the Library then reads the catalog again in place and the program is answered |
 | Extension program | `app/extensions/mod.rs` (the process is `crates/rawmakase-extensions/src/process.rs`) | A program of the user's: anything, for as long as it likes. The app never waits for it except through the stopper below; its requests have deadlines (30 s, 5 s for `hello`), checked on the UI thread each frame, after which they are cancelled and failed 2 s later | `quitting`, then its channel's sending side closed | Through its stopper |
 | Extension reader | `rawmakase-extensions` `session.rs` | A blocking read of the program's channel; **a send on the owner's queue, bounded at 64**, which it never blocks on: an operation that doesn't fit is refused `channel_full`, anything else dropped and counted | The program's end of the channel closing, when it exits or is ended | No: it ends on EOF once its process unit is gone. Nothing joins it in `Drop` |
@@ -152,21 +155,21 @@ macOS run their panel on the main thread, so they are never joined from it.
 ## The exit sequence
 
 1. Close guard, on a window close: refuse while an export, a Send To
-   delivery, a batch edit, a folder change, a merge to HDR or a command output
-   job runs (a delivery offers Stop sending and close), and save the edit after the
+   delivery, a batch edit, a folder change, a merge to HDR, a panorama's
+   stitch or a command output job runs (a delivery offers Stop sending and close), and save the edit after the
    autosave in flight, on the autosave thread. A save the catalog does not answer
    within the deadline keeps the window open, saying so, with Close without saving.
    A close refused only to let work finish is asked for again once it has.
 2. `on_exit`, on every path, with one deadline for all of it:
    1. Cancel: the load, render, reference and prefetch tasks, the running export
-      batch, the merge to HDR, the command output jobs, the library's renders and every request
+      batch, the merge to HDR, the panorama's window solve and stitch, the command output jobs, the library's renders and every request
       in flight to an extension's program (each is sent `cancel` and settled
       as cancelled at once, so a proposal it sends later is refused, and a
       proposal's worker still running writes nothing it hadn't written).
    2. Close: drop the update request sender, the control request receiver and the
       library's channels. The extension host admits no request and reads
       nothing from its programs from now on.
-   3. Stop: the `Latest` workers, the export queue, the merge to HDR, the command output jobs, the
+   3. Stop: the `Latest` workers, the export queue, the merge to HDR, the panorama's solves and stitch, the command output jobs, the
       library's previews, selection, AI Denoise (its stop flag and the running
       run's cancel), the model installs, Lensfun, the control socket and the
       extensions' programs, MIDI's and AI masks' among them. Each program is sent `quitting`, its channel's
@@ -215,7 +218,7 @@ macOS run their panel on the main thread, so they are never joined from it.
 ## Quit on macOS
 
 The close guard refuses to close while an export, a Send To delivery, a batch
-edit, a folder change, a merge to HDR or a command output job runs, and asks before closing when the edit cannot be
+edit, a folder change, a merge to HDR, a panorama's stitch or a command output job runs, and asks before closing when the edit cannot be
 saved. winit's app menu binds Quit to
 `terminate:`, which skips it, so at launch the app points that item at the key
 window's `performClose:` instead (`platform/quit.rs`): Cmd-Q and the menu's Quit

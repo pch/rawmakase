@@ -315,6 +315,7 @@ names where they have one. Fixed commands keep their keys.
 | `stack:toggle` | Collapse / expand the stack |
 | `stack:to_top` | Move to the top of the stack |
 | `merge_hdr` | Merge the selected photos to HDR |
+| `merge_panorama` | Merge the selected photos to a panorama |
 | `edit_in` | Edit in the first external editor (Cmd+E, in the Library and Develop) |
 | `rotate_left` | Rotate left |
 | `rotate_right` | Rotate right |

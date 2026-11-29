@@ -33,6 +33,7 @@ pub(in crate::app) enum Kind {
     FolderChange,
     FileChange,
     MergeHdr,
+    MergePano,
     PreviewBuilds,
     EditableBuilds,
     StandIns,
@@ -267,6 +268,18 @@ const WORK: &[Row] = &[
         slows_previews: true,
         pauses_checksums: true,
         stop: Some(|e, _| e.merge_hdr.stop()),
+    },
+    // As Merge to HDR's, from Merge until its DNG waits to be added. Its
+    // window's solve isn't running work: closing the window, or quitting,
+    // cancels it, and quitting waits for its thread.
+    Row {
+        kind: Kind::MergePano,
+        running: Some(|e| e.merge_pano.running()),
+        closing: Some(Label::Fixed(crate::app::merge_pano::MERGE_PANO)),
+        status: None,
+        slows_previews: true,
+        pauses_checksums: true,
+        stop: Some(|e, _| e.merge_pano.stop()),
     },
     // Its progress in the bar; a finished build's report is not running.
     Row {

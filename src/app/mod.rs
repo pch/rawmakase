@@ -170,6 +170,9 @@ pub(crate) struct Editor {
     file_ops: file_ops::FileOps,
     /// Merge to HDR's window, its merge and the DNG on its way into the catalog.
     merge_hdr: merge_hdr::MergeHdr,
+    /// Merge to Panorama's window, its solve, its stitch and the DNG on its
+    /// way into the catalog.
+    merge_pano: merge_pano::MergePano,
     /// Edit In: the external editors, and the files on their way to them.
     edit_in: edit_in::EditIn,
     /// The RAW the Loupe last started loading, so one that fails is not
@@ -610,6 +613,7 @@ impl Editor {
             folder_sync: Default::default(),
             file_ops: Default::default(),
             merge_hdr: Default::default(),
+            merge_pano: Default::default(),
             edit_in: edit_in::EditIn::new(
                 session.external_editors.clone(),
                 session.edit_in_color_space.as_deref(),
@@ -1301,6 +1305,7 @@ mod extensions;
 mod file_ops;
 pub(crate) mod library;
 mod merge_hdr;
+mod merge_pano;
 pub(crate) mod preferences;
 mod presets;
 mod shell;

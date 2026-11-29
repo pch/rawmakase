@@ -5,6 +5,7 @@ app -> catalog_session
 app -> diagnostics
 app -> environment
 app -> merge_hdr
+app -> merge_pano
 app -> platform
 app -> updates
 catalog_command -> environment

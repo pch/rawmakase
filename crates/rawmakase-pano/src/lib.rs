@@ -28,6 +28,8 @@ mod seams;
 mod sift;
 mod solve;
 mod stitch;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
 pub use projection::Projection;
 pub use stitch::{
