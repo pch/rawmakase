@@ -7,6 +7,14 @@ import Foundation
 import Observation
 import RawmakaseBinding
 
+/// The open photo and its recipe as they were when Export was pressed: what
+/// the export writes, whatever opens while the user chooses where.
+public struct Capture: Sendable {
+    fileprivate let snapshot: Snapshot
+    /// The photo's file, where the app reaches it only by the user's choice.
+    fileprivate let source: URL?
+}
+
 /// A frame as the window shows it.
 public struct Shown: Sendable {
     public let edit: UInt32
@@ -32,6 +40,8 @@ public final class EditorModel {
     /// The number the open photo's first frame took: what is older belongs to
     /// the photo before it.
     private var floor: UInt32 = 0
+    /// The edit that asked for the open photo, which the editor knows it by.
+    private var asked: UInt32 = 0
     /// The open photo's file, while the app may reach it only by the user's
     /// choice (a file picked outside the app's own folders): kept reachable
     /// as long as the photo is open, as an export reads it again.
@@ -96,6 +106,7 @@ public final class EditorModel {
             if let picked { picked.stopAccessingSecurityScopedResource() }
             picked = access ? url : nil
             floor = opened.edit
+            asked = edit
             if let shown, shown.edit < floor { self.shown = nil }
             // Read again: an edit made while the photo was opening may already
             // have changed it.
@@ -185,17 +196,29 @@ public final class EditorModel {
         }
     }
 
-    /// Exports the photo as it is now to `url`, in the format its extension
+    /// The photo the window shows and its recipe as they are now, for
+    /// `export(_:to:)`. Taken when Export is pressed, before the user chooses
+    /// where: a photo that finishes opening meanwhile is not the one written.
+    public func capture() -> Capture? {
+        do {
+            return try Capture(snapshot: editor.snapshot(photo: asked), source: picked)
+        } catch {
+            message = Self.describe(error)
+            return nil
+        }
+    }
+
+    /// Exports what `capture` took to `url`, in the format its extension
     /// names, off the main thread.
-    public func export(to url: URL) async {
-        let editor = self.editor
+    public func export(_ capture: Capture, to url: URL) async {
         // The photo's file is read again: kept reachable for the export even
         // if another photo opens meanwhile.
-        let source = picked
+        let source = capture.source
         let access = source?.startAccessingSecurityScopedResource() ?? false
         defer { if access { source?.stopAccessingSecurityScopedResource() } }
         do {
-            let warning = try await Task.detached { try editor.export(path: url.path) }.value
+            let warning = try await Task.detached { try capture.snapshot.export(path: url.path) }
+                .value
             message = warning ?? "Exported \(url.lastPathComponent)"
         } catch {
             message = Self.describe(error)

@@ -1,14 +1,19 @@
 #!/bin/sh
-# Builds the Rust side for macOS and the iOS simulator (and, with --device, an
-# iPhone or iPad), generates the binding's Swift from it, and puts the static
-# libraries and the C header in build/RawmakaseFFI.xcframework, which
-# Package.swift names.
+# Builds the Rust side for macOS and the iOS simulator, for this Mac's own
+# processor (and, with --device, an iPhone or iPad), generates the binding's
+# Swift from it, and puts the static libraries and the C header in
+# build/RawmakaseFFI.xcframework, which Package.swift names.
 #
 #     scripts/build.sh [--device] [--debug]
 set -eu
 cd "$(dirname "$0")/.."
 
-targets="aarch64-apple-darwin aarch64-apple-ios-sim"
+case "$(uname -m)" in
+arm64) mac=aarch64-apple-darwin simulator=aarch64-apple-ios-sim ;;
+x86_64) mac=x86_64-apple-darwin simulator=x86_64-apple-ios ;;
+*) echo "$0: no Apple target for a $(uname -m) processor" >&2; exit 1 ;;
+esac
+targets="$mac $simulator"
 profile=release
 for arg in "$@"; do
     case "$arg" in
@@ -27,7 +32,7 @@ done
 # The Swift and the C header, read from the library macOS built.
 rm -rf build/generated build/headers build/RawmakaseFFI.xcframework
 cargo run --locked --features bindgen --bin uniffi-bindgen -- generate \
-    --library "$target_dir/aarch64-apple-darwin/$profile/librawmakase_swift.a" \
+    --library "$target_dir/$mac/$profile/librawmakase_swift.a" \
     --language swift --out-dir build/generated
 mkdir -p Sources/RawmakaseBinding build/headers
 mv build/generated/rawmakase_swift.swift Sources/RawmakaseBinding/
