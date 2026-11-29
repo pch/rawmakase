@@ -202,6 +202,7 @@ pub fn export_image(
 /// Exports `pixels` to `path`: [`export_image`] of an SDR render, [`stage_pixels`] of
 /// an HDR master or a gain map. Returns what the export has to say about the file
 /// ([`Staged::note`]).
+#[allow(clippy::too_many_arguments)]
 pub fn export_pixels(
     path: &Path,
     source: &Path,
