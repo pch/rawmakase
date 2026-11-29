@@ -373,14 +373,14 @@ impl EditSession {
         }
         moved
     }
-    /// Shows History state `applied` (steps applied), as a History click does,
-    /// to be saved.
-    pub fn jump(&mut self, applied: usize) -> bool {
-        // `applied` counts the steps as shown: a held gesture's step dropping
-        // the oldest one at the limit moves them all down by one.
-        let dropped = self.history.dropped();
+    /// Shows the History state with `at` steps applied, counted from the first
+    /// step ever recorded ([`History::dropped`] plus the row as listed), as a
+    /// History click does, to be saved. Counted so, it names the same state
+    /// when the oldest step is dropped before the click is acted on, as the
+    /// step of a gesture still held may.
+    pub fn jump(&mut self, at: usize) -> bool {
         self.finish_gesture();
-        let applied = applied.saturating_sub(self.history.dropped() - dropped);
+        let applied = at.saturating_sub(self.history.dropped());
         let moved = self.set_whole(|s| s.history.jump(applied, &mut s.recipe));
         if moved {
             self.save.mark_changed();
@@ -853,17 +853,27 @@ mod tests {
     /// still lands on the state of the row it was made on.
     #[test]
     fn a_click_at_the_limit_mid_drag_lands_on_its_row() {
-        let mut session = EditSession::default();
-        for i in 1..=100 {
-            session.change(None, |r| r.exposure = i as f32 / 100.);
+        let full_and_held = || {
+            let mut session = EditSession::default();
+            for i in 1..=100 {
+                session.change(None, |r| r.exposure = i as f32 / 100.);
+            }
+            let frame = session.begin();
+            session.recipe_mut().contrast = 10.;
+            session.finish(frame, Gesture::Held);
+            session
+        };
+        // Row 50 shows the state after 50 of the 100 steps listed, whether the
+        // click ends the gesture or something before it does (a resize ending).
+        for ended_first in [false, true] {
+            let mut session = full_and_held();
+            let row = session.history().dropped() + 50;
+            if ended_first {
+                session.finish_gesture();
+            }
+            assert!(session.jump(row));
+            assert_eq!(session.recipe().exposure, 0.50, "{ended_first}");
         }
-        assert_eq!(session.history().steps().0.len(), 100);
-        let frame = session.begin();
-        session.recipe_mut().contrast = 10.;
-        session.finish(frame, Gesture::Held);
-        // Row 50 shows the state after 50 of the 100 steps listed.
-        assert!(session.jump(50));
-        assert_eq!(session.recipe().exposure, 0.50);
     }
 
     /// A drag held while the edit is saved is saved as the step it will
