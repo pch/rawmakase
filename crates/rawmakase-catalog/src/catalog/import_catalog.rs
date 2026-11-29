@@ -687,8 +687,9 @@ fn copy_rows(
     ] {
         w.execute_sqlite(statement, &[])?;
     }
-    copy_keywords(w, photo)?;
+    let keywords = copy_keywords(w, photo)?;
     copy_collections(w, photo)?;
+    copy_people(w, photo, &keywords)?;
     Ok(count as usize)
 }
 
@@ -726,8 +727,8 @@ fn parents_first(rows: Vec<Named>) -> Vec<Named> {
 
 /// Gives the photos added the attached catalog's keywords, each found by
 /// its path, ignoring case as the Keyword List does, else made with its
-/// synonyms and export options.
-fn copy_keywords(w: &mut LightroomWrite<'_>, photo: i64) -> Result<()> {
+/// synonyms and export options. Returns each of its keywords' id here.
+fn copy_keywords(w: &mut LightroomWrite<'_>, photo: i64) -> Result<HashMap<i64, i64>> {
     row! {
         struct Row {
             id: i64,
@@ -806,6 +807,119 @@ fn copy_keywords(w: &mut LightroomWrite<'_>, photo: i64) -> Result<()> {
                  ON CONFLICT DO NOTHING"
             ),
             &[&photo, &id, &row.id],
+        )?;
+    }
+    Ok(mapped)
+}
+
+/// Adds the faces found in the photos added, with the scans that found them: each
+/// person found here by their keyword, else made, a confirmed face theirs here too
+/// with its rejections. Suggestions and groups are worked out again here. Faces take
+/// ids above every id this catalog has given.
+fn copy_people(w: &mut LightroomWrite<'_>, photo: i64, keywords: &HashMap<i64, i64>) -> Result<()> {
+    use super::people::{Ids, highest_id, raise_id};
+    let face = highest_id(w.write(), Ids::Faces)?;
+    w.execute_sqlite(
+        sqlite_sql!(
+            "INSERT INTO faces(id, photo, model, x, y, w, h, score, pixels, landmarks,
+                 embedding, state)
+             SELECT id+?1, photo+?2, model, x, y, w, h, score, pixels, landmarks, embedding,
+                 'unnamed'
+             FROM src.faces WHERE photo IN (SELECT id FROM src.photos)"
+        ),
+        &[&face, &photo],
+    )?;
+    let highest: Option<i64> = w.write().read_one(sql!("SELECT max(id) FROM faces"), &[])?;
+    raise_id(w.write(), Ids::Faces, highest.unwrap_or(0))?;
+    w.execute_sqlite(
+        sqlite_sql!(
+            "INSERT INTO face_scans(photo, model, identity, width, height)
+             SELECT photo+?1, model, identity, width, height FROM src.face_scans
+             WHERE photo IN (SELECT id FROM src.photos)"
+        ),
+        &[&photo],
+    )?;
+    row! {
+        struct Person {
+            id: i64,
+            keyword: i64,
+            cover: Option<i64>,
+            hidden: bool,
+        }
+    }
+    // A keyword that named a person there names one here.
+    let marked: Vec<i64> = w.read_sqlite(
+        sqlite_sql!("SELECT keyword FROM src.person_keywords UNION SELECT keyword FROM src.people"),
+        &[],
+    )?;
+    for keyword in marked.iter().filter_map(|k| keywords.get(k)) {
+        super::people::mark_person_keyword(w.write(), *keyword)?;
+    }
+    let people: Vec<Person> = w.read_sqlite(
+        sqlite_sql!("SELECT id, keyword, cover_face, hidden FROM src.people ORDER BY id"),
+        &[],
+    )?;
+    for person in people {
+        // A person whose keyword didn't come stays behind; their faces are nobody's.
+        let Some(keyword) = keywords.get(&person.keyword) else {
+            continue;
+        };
+        let here: Option<i64> = w
+            .write()
+            .read_optional(sql!("SELECT id FROM people WHERE keyword=?"), &[keyword])?;
+        let id = match here {
+            Some(id) => id,
+            None => {
+                let id = highest_id(w.write(), Ids::People)? + 1;
+                raise_id(w.write(), Ids::People, id)?;
+                // Only a face that came: an id no face has may be given to one later.
+                let cover: Option<i64> = match person.cover {
+                    Some(c) => w
+                        .read_sqlite::<i64>(
+                            sqlite_sql!(
+                                "SELECT id+?1 FROM src.faces
+                                 WHERE id=?2 AND photo IN (SELECT id FROM src.photos)"
+                            ),
+                            &[&face, &c],
+                        )?
+                        .first()
+                        .copied(),
+                    None => None,
+                };
+                w.write().execute(
+                    sql!("INSERT INTO people(id, keyword, cover_face, hidden) VALUES (?, ?, ?, ?)"),
+                    &[&id, keyword, &cover, &person.hidden],
+                )?;
+                id
+            }
+        };
+        w.execute_sqlite(
+            sqlite_sql!(
+                "UPDATE faces SET person=?1, state='confirmed'
+                 WHERE id IN (SELECT id+?2 FROM src.faces
+                     WHERE person=?3 AND state='confirmed'
+                     AND photo IN (SELECT id FROM src.photos))"
+            ),
+            &[&id, &face, &person.id],
+        )?;
+        w.execute_sqlite(
+            sqlite_sql!(
+                "INSERT INTO face_keywords(photo, keyword)
+                 SELECT photo+?1, ?2 FROM src.face_keywords
+                 WHERE keyword=?3 AND photo IN (SELECT id FROM src.photos)
+                 ON CONFLICT DO NOTHING"
+            ),
+            &[&photo, keyword, &person.keyword],
+        )?;
+        w.execute_sqlite(
+            sqlite_sql!(
+                "INSERT INTO face_rejections(face, person)
+                 SELECT face+?1, ?2 FROM src.face_rejections
+                 WHERE person=?3 AND face IN
+                     (SELECT id FROM src.faces WHERE photo IN (SELECT id FROM src.photos))
+                 ON CONFLICT DO NOTHING"
+            ),
+            &[&face, &id, &person.id],
         )?;
     }
     Ok(())

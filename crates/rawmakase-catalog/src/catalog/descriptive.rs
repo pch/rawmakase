@@ -30,6 +30,9 @@ pub struct MetadataSnapshot {
     pub photo: PhotoId,
     pub descriptive: Descriptive,
     pub keywords: Vec<i64>,
+    /// Which of `keywords` naming a face gave (`face_keywords`): one an Undo gives back
+    /// is naming's again while a face there is still the person's it names.
+    pub given: Vec<i64>,
     /// The capture time it sorts by (`photos.captured`), which a capture
     /// override changes.
     pub captured: String,
@@ -224,6 +227,10 @@ impl Catalog {
                         sql!("SELECT keyword FROM photo_keywords WHERE photo=?"),
                         &[id],
                     )?,
+                    given: self.db.read(
+                        sql!("SELECT keyword FROM face_keywords WHERE photo=?"),
+                        &[id],
+                    )?,
                     captured: self
                         .db
                         .read_optional(sql!("SELECT captured FROM photos WHERE id=?"), &[id])?
@@ -348,12 +355,36 @@ impl Catalog {
                         &[&s.captured, &s.photo],
                     )?;
                 }
-                w.execute(
-                    sql!("DELETE FROM photo_keywords WHERE photo=?"),
+                // Only the difference: a keyword the photo keeps is never taken off
+                // and given again, which would forget that naming gave it.
+                let has: Vec<i64> = w.read(
+                    sql!("SELECT keyword FROM photo_keywords WHERE photo=?"),
                     &[&s.photo],
                 )?;
+                for keyword in has.iter().filter(|k| !s.keywords.contains(k)) {
+                    w.execute(
+                        sql!("DELETE FROM photo_keywords WHERE photo=? AND keyword=?"),
+                        &[&s.photo, keyword],
+                    )?;
+                }
                 for keyword in &s.keywords {
-                    tag_photo(w, s.photo, *keyword)?;
+                    // Taken off since, its trigger forgot that naming gave it: so it
+                    // is again while a face in the photo (its master's, for a virtual
+                    // copy) is still confirmed as the person it names, as a Keyword
+                    // List change undone puts it back.
+                    if tag_photo(w, s.photo, *keyword)? && s.given.contains(keyword) {
+                        w.execute(
+                            sql!(
+                                "INSERT INTO face_keywords(photo, keyword)
+                                 SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM photos ph
+                                     JOIN faces f ON f.photo = COALESCE(ph.master_id, ph.id)
+                                     JOIN people p ON p.id = f.person
+                                     WHERE ph.id=?1 AND p.keyword=?2 AND f.state='confirmed')
+                                 ON CONFLICT DO NOTHING"
+                            ),
+                            &[&s.photo, keyword],
+                        )?;
+                    }
                 }
                 super::sidecar::enqueue_if_auto(w, &[s.photo], mask)?;
             }

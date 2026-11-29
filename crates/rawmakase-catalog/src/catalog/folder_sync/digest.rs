@@ -1,9 +1,10 @@
-//! A photo family's digest: everything the catalog holds for a master and
-//! its virtual copies. Synchronize takes it in the snapshot its scan works
-//! from and checks it again as it applies, so a family changed meanwhile
-//! (by another computer or an older release, which bump no generation) is
-//! left alone. File operations split it in two: where the family is
-//! ([`placement`]) and what the user made of it ([`user_state`]).
+//! A photo family's digest: what the catalog holds for a master and its
+//! virtual copies, of their faces only what the user decided. Synchronize
+//! takes it in the snapshot its scan works from and checks it again as it
+//! applies, so a family changed meanwhile (by another computer or an older
+//! release, which bump no generation) is left alone. File operations split it
+//! in two: where the family is ([`placement`]) and what the user made of it
+//! ([`user_state`]).
 use super::super::PhotoId;
 use super::super::db::{Reads, Row, Sql, sql};
 use super::super::value::{FromRow, ValueRef};
@@ -15,7 +16,7 @@ use std::collections::HashMap;
 /// photo's rows and every row keyed by its photo, written out whole so the
 /// portable-SQL check reads them.
 /// `family_tables_cover_the_schema` checks it against `schema.sql`.
-pub(super) const PHOTO_TABLES: [(&str, Sql, Sql); 20] = [
+pub(super) const PHOTO_TABLES: [(&str, Sql, Sql); 23] = [
     (
         "photo_keywords",
         sql!("SELECT * FROM photo_keywords WHERE photo=?"),
@@ -116,6 +117,40 @@ pub(super) const PHOTO_TABLES: [(&str, Sql, Sql); 20] = [
         sql!("SELECT * FROM photo_notes WHERE photo=?"),
         sql!("SELECT photo, * FROM photo_notes"),
     ),
+    // Only what the user decided about the photo's faces: a face confirmed as
+    // someone and each person a face was said not to be, with whether the face
+    // is confirmed and a confirmed face's person. The faces scans find and the
+    // groups and suggestions grouping writes in the background, a decided
+    // face's included, are no change of the photo's: grouping may answer while
+    // Synchronize's review is open, and the review's moves and removals still
+    // apply.
+    (
+        "faces",
+        sql!(
+            "SELECT f.id, CASE WHEN f.state='confirmed' THEN f.person END,
+                    CASE WHEN f.state='confirmed' THEN 1 ELSE 0 END, r.person
+             FROM faces f
+             LEFT JOIN face_rejections r ON r.face=f.id
+             WHERE f.photo=? AND (f.state='confirmed' OR r.face IS NOT NULL)"
+        ),
+        sql!(
+            "SELECT f.photo, f.id, CASE WHEN f.state='confirmed' THEN f.person END,
+                    CASE WHEN f.state='confirmed' THEN 1 ELSE 0 END, r.person
+             FROM faces f
+             LEFT JOIN face_rejections r ON r.face=f.id
+             WHERE f.state='confirmed' OR r.face IS NOT NULL"
+        ),
+    ),
+    (
+        "face_scans",
+        sql!("SELECT * FROM face_scans WHERE photo=?"),
+        sql!("SELECT photo, * FROM face_scans"),
+    ),
+    (
+        "face_keywords",
+        sql!("SELECT * FROM face_keywords WHERE photo=?"),
+        sql!("SELECT photo, * FROM face_keywords"),
+    ),
 ];
 
 /// SHA-256 of a family's photos and their rows.
@@ -198,7 +233,11 @@ impl PhotoRows {
         for ((name, ..), mut rows) in PHOTO_TABLES.iter().zip(self.tables) {
             // Not even its name when it has no rows, as [`user_state`] gives
             // it: the digest stays the one releases before it journalled.
-            if (*name == FILLED_IN_ON_OPEN || *name == ADDED_SINCE) && rows.is_empty() {
+            if (*name == FILLED_IN_ON_OPEN
+                || *name == ADDED_SINCE
+                || UNNAMED_WHEN_EMPTY.contains(name))
+                && rows.is_empty()
+            {
                 continue;
             }
             rows.sort();
@@ -224,16 +263,29 @@ fn combine(mut members: Vec<(PhotoId, [u8; 32])>) -> FamilyDigest {
 }
 
 /// The tables background reads write (checksums, photo info, sequences, the
-/// EXIF capture time of import facts) and the editable previews background
-/// builds record, which [`user_state`] leaves out so a queued read or build
-/// can't change it.
-pub(in crate::catalog) const BACKGROUND_TABLES: [&str; 5] = [
+/// EXIF capture time of import facts, faces found and their scans) and the
+/// editable previews background builds record, which [`user_state`] leaves out
+/// so a queued read or build can't change it. Faces' names are the user's, but
+/// no file operation depends on them.
+pub(in crate::catalog) const BACKGROUND_TABLES: [&str; 7] = [
     "editable_previews",
     "photo_checksums",
     "photo_info",
     "photo_sequences",
     "photo_import_facts",
+    "faces",
+    "face_scans",
 ];
+
+/// Which file each photo's faces were found in: written by scans alone, so
+/// [`family`] leaves it out, as it leaves out the faces nobody decided about.
+const SCAN_BOOKKEEPING: &str = "face_scans";
+
+/// Tables added since releases journalled digests, whose names a digest
+/// leaves out while they hold none of a photo's rows, as [`FILLED_IN_ON_OPEN`]'s:
+/// so a family without faces has the digest those releases journalled, and
+/// [`user_state`], which leaves these background tables out, always does.
+const UNNAMED_WHEN_EMPTY: [&str; 3] = ["faces", "face_scans", "face_keywords"];
 
 /// A photo's UUID, which [`user_state`] leaves out too: the first open in a
 /// release that has them fills it in for every photo, and must not make an
@@ -372,7 +424,9 @@ pub(in crate::catalog) fn user_state(
 
 /// The digest of the family of `master` as `db` has it now: its photos (the
 /// master and every row whose master it is), by id, and for each every row
-/// of every table that holds its rows. `None` when `master` is no photo.
+/// of every table that holds its rows, but which file its faces were found in
+/// ([`SCAN_BOOKKEEPING`]) and, of its faces, all but what the user decided
+/// (`PHOTO_TABLES`' `faces`). `None` when `master` is no photo.
 pub(in crate::catalog) fn family(db: &impl Reads, master: PhotoId) -> Result<Option<FamilyDigest>> {
     let members: Vec<PhotoId> = db.read(
         sql!("SELECT id FROM photos WHERE id=? OR master_id=?"),
@@ -388,7 +442,11 @@ pub(in crate::catalog) fn family(db: &impl Reads, master: PhotoId) -> Result<Opt
             photo: photo.into_iter().flat_map(|r| r.0).collect(),
             tables: Vec::new(),
         };
-        for (_, one, _) in &PHOTO_TABLES {
+        for (name, one, _) in &PHOTO_TABLES {
+            if *name == SCAN_BOOKKEEPING {
+                rows.tables.push(Vec::new());
+                continue;
+            }
             let found: Vec<Encoded> = db.read(*one, &[&id])?;
             rows.tables.push(found.into_iter().map(|r| r.0).collect());
         }
@@ -413,7 +471,10 @@ pub(super) fn every_family(db: &impl Reads) -> Result<HashMap<PhotoId, FamilyDig
             },
         );
     }
-    for (i, (_, _, all)) in PHOTO_TABLES.iter().enumerate() {
+    for (i, (name, _, all)) in PHOTO_TABLES.iter().enumerate() {
+        if *name == SCAN_BOOKKEEPING {
+            continue;
+        }
         let found: Vec<Keyed> = db.read(*all, &[])?;
         for Keyed(photo, row) in found {
             if let Some(r) = rows.get_mut(&photo) {
