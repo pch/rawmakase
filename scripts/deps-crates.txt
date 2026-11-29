@@ -66,6 +66,10 @@ rawmakase-inference never rawmakase-tiff rawmakase-model rawmakase-raw rawmakase
 # renderer, decoder or extension host. The remote worker sits on them.
 rawmakase-selection never rawmakase-tiff rawmakase-model rawmakase-raw rawmakase-interop rawmakase-catalog rawmakase-engine rawmakase-decode rawmakase-export rawmakase-protocol rawmakase-remote rawmakase-fs rawmakase-mcp rawmakase-extension-protocol rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-install rawmakase-midi rawmakase-ai-masks rawmakase-denoise rawmakase-hdr-merge rawmakase-core rawmakase-editing rawmakase-pano
 rawmakase-remote never rawmakase-tiff rawmakase-model rawmakase-raw rawmakase-interop rawmakase-catalog rawmakase-engine rawmakase-decode rawmakase-export rawmakase-protocol rawmakase-fs rawmakase-mcp rawmakase-extension-protocol rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-install rawmakase-midi rawmakase-ai-masks rawmakase-denoise rawmakase-hdr-merge rawmakase-core rawmakase-editing rawmakase-pano
+# Finding people takes pixels and returns faces. It knows no edit, catalog,
+# renderer, decoder, selection model, extension or installer (installing its pack
+# is the app's): its callers decide what is scanned and stored.
+rawmakase-faces never rawmakase-tiff rawmakase-model rawmakase-install rawmakase-raw rawmakase-interop rawmakase-catalog rawmakase-engine rawmakase-decode rawmakase-export rawmakase-selection rawmakase-remote rawmakase-fs rawmakase-mcp rawmakase-ctl rawmakase-extension-protocol rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-midi rawmakase-ai-masks rawmakase-denoise rawmakase-hdr-merge rawmakase-core rawmakase-editing rawmakase-pano
 # Installing a model pack downloads and checks files into a folder: it knows
 # no edit, catalog, renderer or decoder, and runs no model: a pinned file's
 # record and its receipt are rawmakase-pack's.
