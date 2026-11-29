@@ -270,7 +270,7 @@ impl Photo {
         };
         rawmakase_export::export::check_destination(target, self.path(), replace)
             .map_err(Error::of)?;
-        let ai = ai_service(recipe, request)?;
+        let ai = ai_service(self.context(), recipe, request)?;
         job::check(&recipe.0, &settings, target).map_err(Error::of)?;
         let image = self.decode_in(crate::Decode::Full, false, cancel)?;
         let ctx = self.context();
@@ -313,7 +313,7 @@ impl Photo {
 
 /// What an export of `recipe` asks for AI Denoise: the request's service
 /// when the edit has it on, and a refusal otherwise, which nothing asks.
-fn ai_service(recipe: &Recipe, request: &ExportRequest) -> Result<AiService> {
+fn ai_service(ctx: &crate::Context, recipe: &Recipe, request: &ExportRequest) -> Result<AiService> {
     let refusing = AiService::refusing("The edit has AI Denoise off");
     if !recipe.uses_ai_denoise() {
         return Ok(refusing);
@@ -328,11 +328,11 @@ fn ai_service(recipe: &Recipe, request: &ExportRequest) -> Result<AiService> {
                 .into(),
             )
         })?;
-        Ok(AiService(std::sync::Arc::new(ai.ready()?)))
+        Ok(AiService(std::sync::Arc::new(ai.ready(ctx)?)))
     }
     #[cfg(not(feature = "ai-denoise"))]
     {
-        let _ = (request, refusing);
+        let _ = (ctx, request, refusing);
         Err(Error::of(
             rawmakase_decode::ai::denoise::Unsupported(
                 "This build of the library doesn't run AI Denoise (its `ai-denoise` feature); switch it off in the recipe",

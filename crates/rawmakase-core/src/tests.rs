@@ -1065,3 +1065,65 @@ mod ai_denoise {
         assert_ne!(ai, context().ai_denoise(), "each call makes its own");
     }
 }
+
+/// What an export refuses an AI Denoise service for, each of a kind an app
+/// shows: another context's, one stopped, and a context with no runtime.
+#[cfg(feature = "ai-denoise")]
+#[test]
+fn an_export_refuses_a_service_it_cannot_run() {
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    // The model's files at their sizes, with the receipt an install writes.
+    let local = dir.path().join("local");
+    let pack = rawmakase_denoise::pack::dir(&local);
+    std::fs::create_dir_all(&pack).unwrap();
+    for file in rawmakase_denoise::pack::files() {
+        std::fs::File::create(pack.join(file.name))
+            .unwrap()
+            .set_len(file.size_bytes)
+            .unwrap();
+    }
+    std::fs::write(
+        pack.join(rawmakase_model::storage::pinned::RECEIPT),
+        rawmakase_model::storage::pinned::receipt(&rawmakase_denoise::pack::files()),
+    )
+    .unwrap();
+    let ctx = Context::builder().local_data_dir(&local).build().unwrap();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let mut recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
+    photo
+        .set(&mut recipe, Parameter::AiDenoiseAmount, 1.)
+        .unwrap();
+    recipe.0.ai_denoise.enabled = true;
+    let export = |ai: &AiDenoise| {
+        let out = dir.path().join("out.jpg");
+        let request = ExportRequest {
+            ai_denoise: Some(ai.clone()),
+            ..ExportRequest::new(&out)
+        };
+        let e = photo
+            .export(&recipe, &request, Cancel::NEVER, |_| {})
+            .unwrap_err();
+        assert!(!out.exists());
+        e
+    };
+    let theirs = Context::builder()
+        .local_data_dir(&local)
+        .build()
+        .unwrap()
+        .ai_denoise();
+    assert!(theirs.is_installed());
+    assert_eq!(
+        export(&theirs).kind(),
+        ErrorKind::Invalid,
+        "another context's"
+    );
+    let ai = ctx.ai_denoise();
+    let e = export(&ai);
+    assert_eq!(e.kind(), ErrorKind::Invalid, "no runtime: {e:#}");
+    assert!(e.to_string().contains("ONNX Runtime"), "{e}");
+    assert!(ai.stop(Duration::from_secs(1)));
+    let e = export(&ai);
+    assert_eq!(e.kind(), ErrorKind::Other, "stopped: {e:#}");
+    assert!(e.to_string().contains("stopped"), "{e}");
+}

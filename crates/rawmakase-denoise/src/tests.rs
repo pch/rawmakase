@@ -553,9 +553,12 @@ fn a_run_that_never_returns_does_not_hold_quitting_past_the_deadline() {
         std::thread::sleep(Duration::from_millis(5));
     }
     let started = std::time::Instant::now();
-    let finished = wait_within(f.service.stop(), Duration::from_millis(200));
+    let finished = f.service.stop_within(Duration::from_millis(200));
     assert!(started.elapsed() < Duration::from_secs(2));
     assert!(!finished);
+    // Asked again, it still says the worker hasn't ended.
+    assert!(!f.service.stop_within(Duration::from_millis(20)));
+    assert!(f.service.is_stopped());
     // After stopping, an export fails at once rather than waiting.
     assert!(
         f.service

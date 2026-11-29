@@ -1122,7 +1122,7 @@ impl Service {
     }
     /// Stops the worker for good: the stop flag and the running run's cancel flag are
     /// raised, and its thread is handed back for the caller's deadline (the app's
-    /// shared one, or [`wait_within`] on the command line). Never joined here.
+    /// shared one, or [`Service::stop_within`]). Never joined here.
     pub fn stop(&self) -> Option<std::thread::JoinHandle<()>> {
         {
             let mut queue = self.queue();
@@ -1372,18 +1372,30 @@ impl Service {
     /// passes, without joining it: a run stalled on a network share must not hold
     /// up a command's exit. Whether it finished.
     pub fn stop_within(&self, deadline: Duration) -> bool {
-        wait_within(self.stop(), deadline)
+        let thread = self.stop();
+        let finished = wait_within(thread.as_ref(), deadline);
+        if !finished {
+            // Kept, so a later call still waits for it rather than report it
+            // ended.
+            let mut kept = self.thread.lock().unwrap_or_else(|e| e.into_inner());
+            if kept.is_none() {
+                *kept = thread;
+            }
+        }
+        finished
+    }
+
+    /// Whether [`Service::stop`] was called: a stopped service runs nothing
+    /// more, and every request to it is refused.
+    pub fn is_stopped(&self) -> bool {
+        self.queue().stopped
     }
 }
 
 /// Waits until `thread` has finished, or `deadline` passes, without joining it.
-fn wait_within(thread: Option<std::thread::JoinHandle<()>>, deadline: Duration) -> bool {
+fn wait_within(thread: Option<&std::thread::JoinHandle<()>>, deadline: Duration) -> bool {
     let until = std::time::Instant::now() + deadline;
-    let finished = || {
-        thread
-            .as_ref()
-            .is_none_or(std::thread::JoinHandle::is_finished)
-    };
+    let finished = || thread.is_none_or(std::thread::JoinHandle::is_finished);
     while !finished() && std::time::Instant::now() < until {
         std::thread::sleep(Duration::from_millis(5));
     }

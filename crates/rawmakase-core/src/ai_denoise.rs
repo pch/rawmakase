@@ -1,6 +1,6 @@
 //! AI Denoise, with the `ai-denoise` feature: its service, which a context
 //! makes and an app owns, and the export of an edit that has it on.
-use crate::{Context, Error, Result};
+use crate::{Context, Error, ErrorKind, Result};
 use rawmakase_denoise::{Service, pack};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,10 +21,13 @@ pub struct AiDenoise {
     owner: Arc<Owner>,
 }
 
-/// The service and the model's folder, stopped once the last handle goes.
+/// The service, the model's folder and the context that made it, stopped
+/// once the last handle goes.
 struct Owner {
     service: Service,
-    model: PathBuf,
+    /// The pack's folder in the context's local data folder; none without one.
+    model: Option<PathBuf>,
+    context: Context,
 }
 
 impl Drop for Owner {
@@ -43,13 +46,17 @@ impl Context {
     /// (`ContextBuilder::onnx_runtime`). Each is a worker of its own, so an
     /// app makes one and keeps it; making it starts nothing.
     pub fn ai_denoise(&self) -> AiDenoise {
-        let model = self.local_data_dir().map(pack::dir).unwrap_or_default();
+        let model = self.local_data_dir().map(pack::dir);
         let service = Service::new(
             self.libraries().ai_denoise.clone(),
             self.onnx_runtime().map(Path::to_path_buf),
         );
         AiDenoise {
-            owner: Arc::new(Owner { service, model }),
+            owner: Arc::new(Owner {
+                service,
+                model,
+                context: self.clone(),
+            }),
         }
     }
 }
@@ -58,21 +65,41 @@ impl AiDenoise {
     /// Whether AI Denoise's model pack is installed in the context's local
     /// data folder, every file checked when it was installed.
     pub fn is_installed(&self) -> bool {
-        !self.owner.model.as_os_str().is_empty() && pack::is_installed_in(&self.owner.model)
+        self.owner
+            .model
+            .as_deref()
+            .is_some_and(pack::is_installed_in)
     }
 
     /// Stops the worker for good: the run in progress is cancelled, and the
     /// call returns once the worker has ended or `deadline` has passed,
-    /// whichever is first, without joining it. Whether the worker ended. An
-    /// export given this service afterwards fails as cancelled.
+    /// whichever is first, without joining it. Whether the worker ended,
+    /// asked again until it has. An export given this service afterwards is
+    /// refused (`ErrorKind::Other`, saying it was stopped); one running as it
+    /// stops is cancelled.
     pub fn stop(&self, deadline: Duration) -> bool {
         self.owner.service.stop_within(deadline)
     }
 
-    /// The service, for an export of an edit with AI Denoise on: with the
-    /// model in place, or [`Missing::Model`](crate::Missing::Model) without
-    /// it.
-    pub(crate) fn ready(&self) -> Result<Service> {
+    /// The service, for an export by `ctx` of an edit with AI Denoise on:
+    /// refused as [`ErrorKind::Invalid`] when it is another context's, as
+    /// `Other` once stopped, as [`Missing::Model`](crate::Missing::Model)
+    /// without the model, and as `Invalid` when the context was given no ONNX
+    /// Runtime library.
+    pub(crate) fn ready(&self, ctx: &Context) -> Result<Service> {
+        let owner = &self.owner;
+        if !owner.context.is(ctx) {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                "This AI Denoise service is another context's: make one with the photo's",
+            ));
+        }
+        if owner.service.is_stopped() {
+            return Err(Error::new(
+                ErrorKind::Other,
+                "This AI Denoise service was stopped: make another to export with",
+            ));
+        }
         if !self.is_installed() {
             return Err(Error::of(
                 rawmakase_model::error::MissingModel::new(
@@ -81,8 +108,15 @@ impl AiDenoise {
                 .into(),
             ));
         }
-        let service = self.owner.service.clone();
-        service.set_model(Some(self.owner.model.clone()));
+        if ctx.onnx_runtime().is_none() {
+            // The context's to give (`ContextBuilder::onnx_runtime`).
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                "AI Denoise needs an ONNX Runtime library, and none was given",
+            ));
+        }
+        let service = owner.service.clone();
+        service.set_model(owner.model.clone());
         Ok(service)
     }
 }
