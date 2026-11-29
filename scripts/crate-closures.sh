@@ -39,7 +39,7 @@ check() {
         status=1
     fi
 }
-for crate in rawmakase-cancel rawmakase-fs rawmakase-tiff rawmakase-model rawmakase-interop rawmakase-catalog rawmakase-protocol; do
+for crate in rawmakase-cancel rawmakase-fs rawmakase-tiff rawmakase-model rawmakase-interop rawmakase-editing rawmakase-catalog rawmakase-protocol; do
     check "$crate" "$leaf"
 done
 # The extension protocol, the SDK, the host and cargo-rawmakase build without the

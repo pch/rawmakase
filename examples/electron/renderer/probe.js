@@ -176,6 +176,20 @@ editor.onProbe(async () => {
     report.curveAfterEditing = app.curve.points
     await shot('3-edited')
 
+    // History from the edit session: Undo takes the last curve drag back,
+    // Redo brings it again, and saving the edit leaves nothing unsaved.
+    report.unsavedAfterEditing = !$('unsaved').hidden
+    const points = app.curve.points.length
+    await app.step('undo')
+    await latestFrame()
+    report.pointsAfterUndo = [points, app.curve.points.length]
+    await app.step('redo')
+    await latestFrame()
+    report.pointsAfterRedo = app.curve.points.length
+    await app.save()
+    report.unsavedAfterSave = !$('unsaved').hidden
+    report.historyAfterSave = app.history
+
     // A point removed again by a double-click, then Export.
     const before = app.curve.points.length
     curve.dispatchEvent(

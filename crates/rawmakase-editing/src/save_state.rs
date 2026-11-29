@@ -4,14 +4,28 @@ use std::time::{Duration, Instant};
 /// How long edits must pause before autosave writes them.
 const SETTLE: Duration = Duration::from_millis(600);
 
+/// Names one save begun, so its result is taken only while it is the save in
+/// flight: one finishing after the edit was opened again, its changes
+/// forgotten or another save begun is refused. Unique in the process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SaveTicket(u64);
+impl SaveTicket {
+    fn next() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 #[derive(Default)]
-pub(crate) enum SaveState {
+pub enum SaveState {
     #[default]
     Clean,
     Pending(Instant),
-    /// Being written in the background; `changed` is when the edit changed
-    /// again since, and so still needs saving afterwards.
+    /// Being written, by the save `ticket` names; `changed` is when the edit
+    /// changed again since, and so still needs saving afterwards.
     Saving {
+        ticket: SaveTicket,
         changed: Option<Instant>,
     },
     Failed {
@@ -21,19 +35,19 @@ pub(crate) enum SaveState {
     Protected(String),
 }
 impl SaveState {
-    pub(crate) fn is_protected(&self) -> bool {
+    pub fn is_protected(&self) -> bool {
         matches!(self, Self::Protected(_))
     }
-    pub(crate) fn needs_save(&self) -> bool {
+    pub fn needs_save(&self) -> bool {
         matches!(
             self,
             Self::Pending(_) | Self::Saving { .. } | Self::Failed { .. }
         )
     }
-    pub(crate) fn mark_changed(&mut self) {
+    pub fn mark_changed(&mut self) {
         match self {
             Self::Protected(_) => {}
-            Self::Saving { changed } => *changed = Some(Instant::now()),
+            Self::Saving { changed, .. } => *changed = Some(Instant::now()),
             _ => *self = Self::Pending(Instant::now()),
         }
     }
@@ -41,7 +55,7 @@ impl SaveState {
     /// failed save's retry; the interface wakes then rather than polling. `None`
     /// once it is due: whatever still holds it back (a drag, a save in flight)
     /// wakes the interface itself when it ends.
-    pub(crate) fn due_in(&self) -> Option<Duration> {
+    pub fn due_in(&self) -> Option<Duration> {
         let left = match self {
             Self::Pending(at) => SETTLE.checked_sub(at.elapsed()),
             Self::Failed { retry_after, .. } => retry_after.checked_duration_since(Instant::now()),
@@ -49,25 +63,46 @@ impl SaveState {
         };
         left.filter(|left| !left.is_zero())
     }
-    pub(crate) fn ready(&self) -> bool {
+    pub fn ready(&self) -> bool {
         match self {
             Self::Pending(at) => at.elapsed() > SETTLE,
             Self::Failed { retry_after, .. } => Instant::now() >= *retry_after,
             _ => false,
         }
     }
-    pub(crate) fn saved(&mut self) {
+    pub fn saved(&mut self) {
         *self = Self::Clean;
     }
-    pub(crate) fn saving(&mut self) {
-        *self = Self::Saving { changed: None };
+    /// Nothing is left to save, unless the edit is protected, which stays so.
+    pub fn settled(&mut self) {
+        if !self.is_protected() {
+            self.saved();
+        }
     }
-    /// A background save finished. Returns false when it no longer applies:
-    /// the document was reloaded or its edits discarded meanwhile.
-    pub(crate) fn finished(&mut self, result: Result<(), String>) -> bool {
-        let Self::Saving { changed } = *self else {
+    /// A save begins, with the edit as it is now: it replaces one in flight,
+    /// whose result no longer counts.
+    pub fn saving(&mut self) -> SaveTicket {
+        let ticket = SaveTicket::next();
+        *self = Self::Saving {
+            ticket,
+            changed: None,
+        };
+        ticket
+    }
+    /// Save `ticket` finished. Returns false when it no longer applies: the
+    /// document was reloaded, its edits forgotten or another save begun
+    /// meanwhile.
+    pub fn finished(&mut self, ticket: SaveTicket, result: Result<(), String>) -> bool {
+        let Self::Saving {
+            ticket: current,
+            changed,
+        } = *self
+        else {
             return false;
         };
+        if current != ticket {
+            return false;
+        }
         match (result, changed) {
             (Err(error), _) => self.failed(error),
             (Ok(()), Some(at)) => *self = Self::Pending(at),
@@ -75,10 +110,10 @@ impl SaveState {
         }
         true
     }
-    pub(crate) fn protect(&mut self, reason: String) {
+    pub fn protect(&mut self, reason: String) {
         *self = Self::Protected(reason);
     }
-    pub(crate) fn failed(&mut self, error: String) {
+    pub fn failed(&mut self, error: String) {
         *self = Self::Failed {
             retry_after: Instant::now() + Duration::from_millis(600),
             error,
@@ -86,12 +121,12 @@ impl SaveState {
     }
     /// A save that failed is tried again at once, as after its file was
     /// found again.
-    pub(crate) fn retry_now(&mut self) {
+    pub fn retry_now(&mut self) {
         if let Self::Failed { retry_after, .. } = self {
             *retry_after = Instant::now();
         }
     }
-    pub(crate) fn message(&self) -> Option<&str> {
+    pub fn message(&self) -> Option<&str> {
         match self {
             Self::Failed { error, .. } | Self::Protected(error) => Some(error),
             _ => None,
@@ -108,7 +143,7 @@ mod tests {
         state.mark_changed();
         let due = state.due_in().unwrap();
         assert!(due <= SETTLE && due > SETTLE / 2, "{due:?}");
-        state.saving();
+        let _ = state.saving();
         assert_eq!(state.due_in(), None);
         // Once due, nothing more to wait for, however long a drag holds it back.
         let settled = SaveState::Pending(Instant::now() - SETTLE * 2);
@@ -136,24 +171,33 @@ mod tests {
     fn an_edit_during_a_background_save_still_needs_saving() {
         let mut state = SaveState::default();
         state.mark_changed();
-        state.saving();
+        let ticket = state.saving();
         assert!(state.needs_save());
         assert!(!state.ready());
-        assert!(state.finished(Ok(())));
+        assert!(state.finished(ticket, Ok(())));
         assert!(!state.needs_save());
 
         state.mark_changed();
-        state.saving();
+        let ticket = state.saving();
         state.mark_changed();
-        assert!(state.finished(Ok(())));
+        assert!(state.finished(ticket, Ok(())));
         assert!(matches!(state, SaveState::Pending(_)));
 
-        state.saving();
-        assert!(state.finished(Err("Disk full".into())));
+        let ticket = state.saving();
+        assert!(state.finished(ticket, Err("Disk full".into())));
         assert_eq!(state.message(), Some("Disk full"));
 
-        state.saving();
+        let ticket = state.saving();
         state.saved();
-        assert!(!state.finished(Ok(())));
+        assert!(!state.finished(ticket, Ok(())));
+
+        // A save begun over one in flight: only the newer one's result counts.
+        state.mark_changed();
+        let first = state.saving();
+        let second = state.saving();
+        assert!(!state.finished(first, Ok(())));
+        assert!(state.needs_save());
+        assert!(state.finished(second, Err("Disk full".into())));
+        assert_eq!(state.message(), Some("Disk full"));
     }
 }

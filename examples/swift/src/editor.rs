@@ -1,7 +1,8 @@
-//! The editor behind the window: one photo, its recipe and the render thread,
-//! all on the Rust side. What Swift sends is small (a control's name and value,
-//! a curve point added, moved or removed) and what it gets back is the
-//! controls' state as records and frames as RGBA.
+//! The editor behind the window: one photo, its edit session and the render
+//! thread, all on the Rust side. What Swift sends is small (a control's name
+//! and value, a curve point added, moved or removed, Undo and Redo) and what
+//! it gets back is the controls' state and the session's history as records,
+//! and frames as RGBA.
 //!
 //! Every edit carries a number Swift chose, and the frame it gives carries it
 //! back, so the interface knows which edit a frame shows. The editor keeps the
@@ -12,9 +13,9 @@
 //! first when one is due, and a frame older than the one shown never reaches
 //! Swift.
 use rawmakase_core::{
-    CacheLimits, Cancel, Context, Decode, Defaults, ErrorKind, Existing, ExportRequest, Gpu, Image,
-    Inserted, Parameter, Photo, RawDefaults, Recipe, RenderJob, RenderLoop, Rendered, Scale,
-    ToneCurve, View,
+    CacheLimits, Cancel, Context, Decode, Defaults, EditSession, ErrorKind, Existing,
+    ExportRequest, Gesture, Gpu, Image, Inserted, Parameter, Photo, RawDefaults, Recipe, RenderJob,
+    RenderLoop, Rendered, Scale, ToneCurve, View,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -231,13 +232,34 @@ pub struct PhotoInfo {
     pub height: u32,
 }
 
-/// The editor's state: the photo, its controls, its curve and the number of the
-/// newest edit; no photo, controls or curve while none is open.
+/// What the window shows of the edit session: whether Undo and Redo have a
+/// step, and whether the edit has changes not yet saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct History {
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub unsaved: bool,
+}
+
+impl From<&EditSession> for History {
+    fn from(session: &EditSession) -> Self {
+        Self {
+            can_undo: session.can_undo(),
+            can_redo: session.can_redo(),
+            unsaved: session.has_unsaved_changes(),
+        }
+    }
+}
+
+/// The editor's state: the photo, its controls, its curve, its edit session's
+/// history and the number of the newest edit; no photo, controls, curve or
+/// history while none is open.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct EditorState {
     pub photo: Option<PhotoInfo>,
     pub controls: Vec<Control>,
     pub curve: Option<Curve>,
+    pub history: Option<History>,
     pub edit: u32,
 }
 
@@ -266,7 +288,8 @@ pub trait FrameSink: Send + Sync {
 struct Document {
     photo: Arc<Photo>,
     image: Image,
-    recipe: Recipe,
+    /// The recipe, its History and whether it has changes not yet saved.
+    session: EditSession,
     /// The recipe the photo opened with, which a control resets to.
     start: Recipe,
     /// The edit that asked for this photo, which Swift knows it by.
@@ -303,6 +326,10 @@ pub struct Editor {
     /// What a photo opened without an edit starts from: Adobe Default.
     defaults: Defaults,
     inner: Mutex<Inner>,
+    /// Held through each save, from its snapshot to its result: writes to one
+    /// file land in the order their recipes were taken, so an older one never
+    /// finishes last and leaves the file behind the edit.
+    saves: Mutex<()>,
     /// The render thread's loop, which the library runs.
     renders: RenderLoop,
 }
@@ -364,6 +391,7 @@ impl Editor {
                 cancel: Arc::default(),
                 opening: 0,
             }),
+            saves: Mutex::default(),
             renders,
         }))
     }
@@ -394,7 +422,7 @@ impl Editor {
             photo: Arc::new(photo),
             image,
             start: recipe.clone(),
-            recipe,
+            session: EditSession::new(recipe),
             asked: edit,
         });
         // Edits made while this photo was opening went to the one before it. Its
@@ -416,42 +444,54 @@ impl Editor {
         self.submit(&mut inner, edit);
     }
 
-    /// Sets the control named `name` to `value`, in the recipe's units, and
-    /// returns its new state.
-    pub fn set_parameter(&self, name: String, value: f32, edit: u32) -> Result<Control> {
+    /// Sets the control named `name` to `value`, in the recipe's units, while
+    /// it is `held` or as it is let go, and returns its new state.
+    pub fn set_parameter(
+        &self,
+        name: String,
+        value: f32,
+        held: bool,
+        edit: u32,
+    ) -> Result<Control> {
         let id = Parameter::named(&name).ok_or(EditorError::UnknownControl { name })?;
-        self.edit(edit, |document| {
-            document.photo.set(&mut document.recipe, id, value)?;
-            Ok(document.photo.control(&document.recipe, id).into())
+        self.edit(edit, held, |photo, recipe| {
+            photo.set(recipe, id, value)?;
+            Ok(photo.control(recipe, id).into())
         })
     }
 
     /// Sets the control named `name` back to what the photo opened with.
     pub fn reset_parameter(&self, name: String, edit: u32) -> Result<Control> {
         let id = Parameter::named(&name).ok_or(EditorError::UnknownControl { name })?;
-        self.edit(edit, |document| {
-            let value = document.photo.value(&document.start, id);
-            document.photo.set(&mut document.recipe, id, value)?;
-            Ok(document.photo.control(&document.recipe, id).into())
+        let start = {
+            let inner = self.inner();
+            let document = inner.document.as_ref().ok_or(EditorError::NoPhoto)?;
+            document.start.clone()
+        };
+        self.edit(edit, false, |photo, recipe| {
+            photo.set(recipe, id, photo.value(&start, id))?;
+            Ok(photo.control(recipe, id).into())
         })
     }
 
-    /// Adds a point to the tone curve at `x`, `y` (0 to 1).
+    /// Adds a point to the tone curve at `x`, `y` (0 to 1), as a drag of it
+    /// begins.
     pub fn curve_insert(&self, x: f32, y: f32, edit: u32) -> Result<CurveInsert> {
-        self.edit(edit, |document| {
-            let inserted = document.recipe.curve_mut().insert([x, y]);
+        self.edit(edit, true, |_, recipe| {
+            let inserted = recipe.curve_mut().insert([x, y]);
             Ok(CurveInsert {
                 index: inserted.index() as u32,
                 added: matches!(inserted, Inserted::Added(_)),
-                curve: curve(document.recipe.curve()),
+                curve: curve(recipe.curve()),
             })
         })
     }
 
-    /// Moves the curve's point `index` to `x`, `y`, kept between its neighbours.
-    pub fn curve_move(&self, index: u32, x: f32, y: f32, edit: u32) -> Result<Curve> {
-        self.edit(edit, |document| {
-            let mut points = document.recipe.curve_mut();
+    /// Moves the curve's point `index` to `x`, `y`, kept between its neighbours,
+    /// while the drag is `held`.
+    pub fn curve_move(&self, index: u32, x: f32, y: f32, held: bool, edit: u32) -> Result<Curve> {
+        self.edit(edit, held, |_, recipe| {
+            let mut points = recipe.curve_mut();
             if !points.move_point(index as usize, [x, y]) {
                 return Err(EditorError::NoSuchPoint { index });
             }
@@ -461,18 +501,41 @@ impl Editor {
 
     /// Removes the curve's point `index`; its ends stay.
     pub fn curve_remove(&self, index: u32, edit: u32) -> Result<Curve> {
-        self.edit(edit, |document| {
-            document.recipe.curve_mut().remove(index as usize);
-            Ok(curve(document.recipe.curve()))
+        self.edit(edit, false, |_, recipe| {
+            recipe.curve_mut().remove(index as usize);
+            Ok(curve(recipe.curve()))
         })
     }
 
     /// Puts the whole curve back to the straight line, its ends too.
     pub fn curve_reset(&self, edit: u32) -> Result<Curve> {
-        self.edit(edit, |document| {
-            *document.recipe.curve_mut() = ToneCurve::default();
-            Ok(curve(document.recipe.curve()))
+        self.edit(edit, false, |_, recipe| {
+            *recipe.curve_mut() = ToneCurve::default();
+            Ok(curve(recipe.curve()))
         })
+    }
+
+    /// Ends a drag let go without a last change as its History step.
+    pub fn release(&self) {
+        if let Some(document) = self.inner().document.as_mut() {
+            document.session.release();
+        }
+    }
+
+    /// Undoes the latest step and renders the recipe as `edit`.
+    pub fn undo(&self, edit: u32) -> Result<EditorState> {
+        self.step(edit, EditSession::undo)
+    }
+
+    /// Redoes the step undone last and renders the recipe as `edit`.
+    pub fn redo(&self, edit: u32) -> Result<EditorState> {
+        self.step(edit, EditSession::redo)
+    }
+
+    /// The edit session's history, while a photo is open.
+    pub fn history(&self) -> Option<History> {
+        let inner = self.inner();
+        inner.document.as_ref().map(|d| History::from(&d.session))
     }
 
     /// The editor's state.
@@ -493,14 +556,22 @@ impl Editor {
         }
         Ok(Arc::new(Snapshot {
             photo: document.photo.clone(),
-            recipe: document.recipe.clone(),
+            recipe: document.session.recipe().clone(),
         }))
     }
 
-    /// Saves the recipe as it is now as a RAWmakase preset at `path`.
-    pub fn save_recipe(&self, path: String) -> Result<()> {
-        let (photo, recipe) = self.document()?;
-        Ok(photo.save_recipe(&recipe, Path::new(&path))?)
+    /// Saves the recipe of the photo opened as edit `photo`, as it is when the
+    /// write's turn comes, as a RAWmakase preset at `path`, which leaves no
+    /// unsaved changes unless the recipe changes while it is written. The
+    /// photo is named when Save is pressed, before its panel, as
+    /// [`Editor::snapshot`]'s is: once another has taken its place, the save
+    /// is refused as [`EditorError::Superseded`] and writes nothing. A save
+    /// waits for one already writing. Takes as long as the write: call it off
+    /// the main thread.
+    pub fn save_recipe(&self, path: String, photo: u32) -> Result<History> {
+        self.save_with(photo, Path::new(&path), |photo, recipe, path| {
+            photo.save_recipe(recipe, path)
+        })
     }
 }
 
@@ -531,6 +602,42 @@ impl Snapshot {
 }
 
 impl Editor {
+    /// [`Editor::save_recipe`], writing with `write`: for a test to hold a
+    /// write while another save begins.
+    #[doc(hidden)]
+    pub fn save_with(
+        &self,
+        asked: u32,
+        path: &Path,
+        write: impl FnOnce(&Photo, &Recipe, &Path) -> rawmakase_core::Result<()>,
+    ) -> Result<History> {
+        let _ordered = self.saves.lock().unwrap_or_else(|e| e.into_inner());
+        let (photo, save, recipe) = {
+            let mut inner = self.inner();
+            let document = inner.document.as_mut().ok_or(EditorError::NoPhoto)?;
+            if document.asked != asked {
+                return Err(EditorError::Superseded);
+            }
+            let save = document.session.begin_save();
+            // Saved as asked even with nothing unsaved: it is another file.
+            let recipe = save
+                .as_ref()
+                .map_or_else(|| document.session.recipe().clone(), |s| s.recipe().clone());
+            (document.photo.clone(), save, recipe)
+        };
+        let written = write(&photo, &recipe, path);
+        let mut inner = self.inner();
+        let document = inner.document.as_mut().ok_or(EditorError::NoPhoto)?;
+        // A save of a photo since replaced counts for nothing in the new one's
+        // session.
+        if let Some(save) = save {
+            let result = written.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"));
+            document.session.finish_save(save, result);
+        }
+        written?;
+        Ok(History::from(&document.session))
+    }
+
     fn inner(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -547,26 +654,43 @@ impl Editor {
         self.renders.submit(RenderJob {
             tag: edit.into(),
             image: document.image.clone(),
-            recipe: document.recipe.clone(),
+            recipe: document.session.recipe().clone(),
             view: view_at(max_edge),
             cancel: inner.cancel.clone(),
         });
     }
 
-    /// Changes the open photo's recipe with `change` and renders it as `edit`.
-    fn edit<T>(&self, edit: u32, change: impl FnOnce(&mut Document) -> Result<T>) -> Result<T> {
+    /// Changes the open photo's recipe with `change`, one History step once
+    /// `held` is false, and renders it as `edit`.
+    fn edit<T>(
+        &self,
+        edit: u32,
+        held: bool,
+        change: impl FnOnce(&Photo, &mut Recipe) -> Result<T>,
+    ) -> Result<T> {
+        let gesture = if held {
+            Gesture::Held
+        } else {
+            Gesture::Released
+        };
         let mut inner = self.inner();
         let document = inner.document.as_mut().ok_or(EditorError::NoPhoto)?;
-        let out = change(document)?;
+        let photo = document.photo.clone();
+        let out = document
+            .session
+            .edit(gesture, |recipe| change(&photo, recipe))?;
         self.submit(&mut inner, edit);
         Ok(out)
     }
 
-    /// The open photo and its recipe as it is now.
-    fn document(&self) -> Result<(Arc<Photo>, Recipe)> {
-        let inner = self.inner();
-        let document = inner.document.as_ref().ok_or(EditorError::NoPhoto)?;
-        Ok((document.photo.clone(), document.recipe.clone()))
+    /// Undoes or redoes with `step`, rendering the recipe as `edit` if it moved.
+    fn step(&self, edit: u32, step: fn(&mut EditSession) -> bool) -> Result<EditorState> {
+        let mut inner = self.inner();
+        let document = inner.document.as_mut().ok_or(EditorError::NoPhoto)?;
+        if step(&mut document.session) {
+            self.submit(&mut inner, edit);
+        }
+        Ok(state(&inner))
     }
 }
 
@@ -576,15 +700,14 @@ fn state(inner: &Inner) -> EditorState {
             photo: None,
             controls: Vec::new(),
             curve: None,
+            history: None,
             edit: inner.last_edit,
         };
     };
     let photo = &document.photo;
+    let recipe = document.session.recipe();
     let metadata = photo.metadata();
-    let (width, height) = document
-        .image
-        .output_size(&document.recipe)
-        .unwrap_or_default();
+    let (width, height) = document.image.output_size(recipe).unwrap_or_default();
     EditorState {
         photo: Some(PhotoInfo {
             name: photo
@@ -601,9 +724,10 @@ fn state(inner: &Inner) -> EditorState {
         controls: CONTROLS
             .iter()
             .filter_map(|name| Parameter::named(name))
-            .map(|id| photo.control(&document.recipe, id).into())
+            .map(|id| photo.control(recipe, id).into())
             .collect(),
-        curve: Some(curve(document.recipe.curve())),
+        curve: Some(curve(recipe.curve())),
+        history: Some(History::from(&document.session)),
         edit: inner.last_edit,
     }
 }

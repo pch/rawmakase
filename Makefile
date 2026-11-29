@@ -74,13 +74,14 @@ check: check-python check-tools check-msrv check-embed
 	cargo build --locked -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks
 	$(TEST_ENV) cargo test --locked $(TEST_TARGETS) -p rawmakase -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge
 	$(TEST_ENV) cargo test --locked --doc -p rawmakase -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge
-	cargo clippy --locked --all-targets -p rawmakase-cancel -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-model -p rawmakase-interop -p rawmakase-catalog -p rawmakase-engine -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi -- -D warnings
+	cargo clippy --locked --all-targets -p rawmakase-cancel -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-model -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi -- -D warnings
 	$(TEST_ENV) cargo test --locked $(TEST_TARGETS) -p rawmakase-model --all-features
 	$(TEST_ENV) cargo test --locked --doc -p rawmakase-model --all-features
-	$(TEST_ENV) cargo test --locked $(TEST_TARGETS) -p rawmakase-cancel -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-interop -p rawmakase-catalog -p rawmakase-engine
-	$(TEST_ENV) cargo test --locked --doc -p rawmakase-cancel -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-interop -p rawmakase-catalog -p rawmakase-engine
+	$(TEST_ENV) cargo test --locked $(TEST_TARGETS) -p rawmakase-cancel -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine
+	$(TEST_ENV) cargo test --locked --doc -p rawmakase-cancel -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine
 	cargo clippy --locked --all-targets -p rawmakase-core --no-default-features -- -D warnings
 	$(TEST_ENV) cargo test --locked --lib --tests -p rawmakase-core --no-default-features
+	for part in edit export; do cargo check --locked --all-targets -p rawmakase-core --no-default-features --features $$part || exit 1; done
 	for gpu in gpu-metal gpu-vulkan gpu-dx12; do cargo check --locked --all-targets -p rawmakase-core --features $$gpu || exit 1; done
 	cargo clippy --locked --all-targets -p rawmakase-core --features gpu-metal,gpu-vulkan,gpu-dx12 -- -D warnings
 	$(TEST_ENV) cargo test --locked --lib --tests -p rawmakase-core --features gpu-metal,gpu-vulkan,gpu-dx12

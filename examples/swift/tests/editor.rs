@@ -6,8 +6,8 @@
 //! frames took, so these tests skip drafts and wait for frames; the render
 //! loop's handling of a draft is tested in the library (`RenderLoop`).
 use rawmakase_swift::editor::{
-    Config, Editor, EditorError, Frame, FrameSink, Kind, SliderScale, Snapshot, slider_position,
-    slider_value,
+    Config, Editor, EditorError, Frame, FrameSink, History, Kind, SliderScale, Snapshot,
+    slider_position, slider_value,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -123,7 +123,9 @@ fn an_edit_crosses_as_a_name_and_a_value_and_changes_the_pixels() {
     editor.open(chart(), 1).unwrap();
     editor.set_view(300, 2);
     let before = mean(&frame_of(&frames, 2));
-    let control = editor.set_parameter("exposure".into(), 1., 3).unwrap();
+    let control = editor
+        .set_parameter("exposure".into(), 1., false, 3)
+        .unwrap();
     assert_eq!((control.value, control.text.as_str()), (1., "+1.00"));
     let after = mean(&frame_of(&frames, 3));
     assert!(after > before + 10., "{before} → {after}");
@@ -133,30 +135,94 @@ fn an_edit_crosses_as_a_name_and_a_value_and_changes_the_pixels() {
     let added = editor.curve_insert(0.5, 0.4, 5).unwrap();
     assert_eq!((added.index, added.added), (1, true));
     assert_eq!(added.curve.points.len(), 3);
-    let moved = editor.curve_move(1, 2., 0.3, 6).unwrap();
+    let moved = editor.curve_move(1, 2., 0.3, false, 6).unwrap();
     assert!(moved.points[1].x > 0.99 && moved.points[1].x < 1.);
     assert_eq!(editor.curve_remove(1, 7).unwrap().points.len(), 2);
     frame_of(&frames, 7);
 
     assert!(matches!(
-        editor.set_parameter("no such control".into(), 0., 8),
+        editor.set_parameter("no such control".into(), 0., false, 8),
         Err(EditorError::UnknownControl { .. })
     ));
     assert!(matches!(
-        editor.set_parameter("exposure".into(), 99., 8),
+        editor.set_parameter("exposure".into(), 99., false, 8),
         Err(EditorError::Library {
             kind: Kind::Invalid,
             ..
         })
     ));
     assert!(matches!(
-        editor.curve_move(9, 0.5, 0.5, 8),
+        editor.curve_move(9, 0.5, 0.5, false, 8),
         Err(EditorError::NoSuchPoint { index: 9 })
     ));
     assert!(matches!(
         editor.open("/no/such/photo.dng".into(), 9),
         Err(EditorError::Library { .. })
     ));
+}
+
+/// Undo, Redo and whether there are unsaved changes come from the edit
+/// session: a drag is one step once let go, and saving the recipe leaves none.
+#[test]
+fn history_and_unsaved_changes_cross_from_the_edit_session() {
+    let home = tempfile::tempdir().unwrap();
+    let (editor, frames) = editor(home.path());
+    assert_eq!(editor.history(), None);
+    let state = editor.open(chart(), 1).unwrap();
+    let history = |can_undo, can_redo, unsaved| {
+        Some(History {
+            can_undo,
+            can_redo,
+            unsaved,
+        })
+    };
+    assert_eq!(state.history, history(false, false, false));
+    editor.set_view(300, 2);
+    // A slider dragged and let go: one step.
+    editor
+        .set_parameter("exposure".into(), 0.2, true, 3)
+        .unwrap();
+    editor
+        .set_parameter("exposure".into(), 0.5, true, 4)
+        .unwrap();
+    editor.release();
+    // A curve point added and dragged: another.
+    editor.curve_insert(0.5, 0.4, 5).unwrap();
+    editor.curve_move(1, 0.5, 0.6, false, 6).unwrap();
+    assert_eq!(editor.history(), history(true, false, true));
+
+    let undone = editor.undo(7).unwrap();
+    assert_eq!(undone.curve.unwrap().points.len(), 2);
+    assert_eq!(undone.controls[2].text, "+0.50");
+    frame_of(&frames, 7);
+    let undone = editor.undo(8).unwrap();
+    assert_eq!(undone.controls[2].text, "0.00");
+    assert_eq!(undone.history, history(false, true, true));
+    let redone = editor.redo(9).unwrap();
+    assert_eq!(redone.controls[2].text, "+0.50");
+    frame_of(&frames, 9);
+
+    let saved = home.path().join("edit.json");
+    assert_eq!(
+        Some(
+            editor
+                .save_recipe(saved.to_string_lossy().into(), 1)
+                .unwrap()
+        ),
+        history(true, true, false)
+    );
+    assert!(saved.exists());
+    editor
+        .set_parameter("contrast".into(), 0.1, false, 10)
+        .unwrap();
+    assert_eq!(editor.history(), history(true, false, true));
+    // A save that fails (onto a folder) leaves it unsaved.
+    assert!(
+        editor
+            .save_recipe(home.path().to_string_lossy().into(), 1)
+            .is_err()
+    );
+    assert_eq!(editor.history(), history(true, false, true));
 }
 
 /// Temp's slider moves evenly in its reciprocal, by the library's mapping, and
@@ -186,7 +252,9 @@ fn an_export_writes_the_file_it_is_given() {
     let (editor, _frames) = editor(home.path());
     assert!(matches!(editor.snapshot(1), Err(EditorError::NoPhoto)));
     editor.open(chart(), 1).unwrap();
-    editor.set_parameter("exposure".into(), 0.5, 2).unwrap();
+    editor
+        .set_parameter("exposure".into(), 0.5, false, 2)
+        .unwrap();
     let out = home.path().join("out.tiff");
     let taken = editor.snapshot(1).unwrap();
     taken.export(out.to_string_lossy().into()).unwrap();
@@ -212,7 +280,9 @@ fn an_export_writes_what_its_snapshot_took() {
     let taken = editor.snapshot(1).unwrap();
     let before = export(&taken, "before.png");
 
-    editor.set_parameter("exposure".into(), -3., 2).unwrap();
+    editor
+        .set_parameter("exposure".into(), -3., false, 2)
+        .unwrap();
     let darker = export(&editor.snapshot(1).unwrap(), "darker.png");
     assert!(darker < before - 10., "{darker} against {before}");
     assert_eq!(export(&taken, "edited.png"), before);
@@ -264,4 +334,113 @@ fn frames_render_on_the_gpu_where_there_is_one_and_on_the_cpu_when_asked() {
         means.push(mean(&frame));
     }
     assert!((means[0] - means[1]).abs() < 0.5, "{means:?}");
+}
+
+/// A save started while another is writing waits for it, so writes land in
+/// the order their recipes were taken: the file ends with the newest recipe,
+/// never an older one whose write finished last, and nothing is left unsaved.
+#[test]
+fn a_save_during_another_leaves_the_file_with_the_newer_recipe() {
+    let home = tempfile::tempdir().unwrap();
+    let (editor, _frames) = editor(home.path());
+    editor.open(chart(), 1).unwrap();
+    let saved = home.path().join("edit.json");
+    editor
+        .set_parameter("exposure".into(), 0.5, false, 2)
+        .unwrap();
+    // The first save's write is held until the test lets it go.
+    let (started, has_started) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let first = {
+        let (editor, saved) = (editor.clone(), saved.clone());
+        std::thread::spawn(move || {
+            editor
+                .save_with(1, &saved, |photo, recipe, path| {
+                    started.send(()).unwrap();
+                    released.recv().unwrap();
+                    photo.save_recipe(recipe, path)
+                })
+                .unwrap()
+        })
+    };
+    has_started.recv().unwrap();
+    editor
+        .set_parameter("exposure".into(), 1., false, 3)
+        .unwrap();
+    let (done, second_done) = std::sync::mpsc::channel();
+    let second = {
+        let (editor, saved) = (editor.clone(), saved.to_string_lossy().into_owned());
+        std::thread::spawn(move || {
+            let history = editor.save_recipe(saved, 1).unwrap();
+            done.send(()).unwrap();
+            history
+        })
+    };
+    // The second waits for the first: it does not finish while the first
+    // write is held (unordered, it would, and the first would then land last).
+    let finished_first = second_done
+        .recv_timeout(std::time::Duration::from_millis(500))
+        .is_ok();
+    release.send(()).unwrap();
+    first.join().unwrap();
+    second.join().unwrap();
+    assert!(!finished_first, "the second save did not wait");
+    let file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&saved).unwrap()).unwrap();
+    assert_eq!(file["recipe"]["exposure"].as_f64().unwrap() as f32, 1.);
+    assert!(!editor.history().unwrap().unsaved);
+}
+
+/// A save names its photo when it is asked for: one waiting behind another's
+/// write while another photo opens writes nothing and marks nothing, rather
+/// than that photo's recipe to the file chosen for the first.
+#[test]
+fn a_save_whose_photo_was_replaced_writes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let (editor, _frames) = editor(home.path());
+    editor.open(chart(), 1).unwrap();
+    editor
+        .set_parameter("exposure".into(), 0.5, false, 2)
+        .unwrap();
+    let held = home.path().join("held.json");
+    let saved = home.path().join("edit.json");
+    let (started, has_started) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let first = {
+        let (editor, held) = (editor.clone(), held.clone());
+        std::thread::spawn(move || {
+            editor
+                .save_with(1, &held, |photo, recipe, path| {
+                    started.send(()).unwrap();
+                    released.recv().unwrap();
+                    photo.save_recipe(recipe, path)
+                })
+                .unwrap()
+        })
+    };
+    has_started.recv().unwrap();
+    // Another photo opens while the save asked for the first (edit 1) waits.
+    editor
+        .open(chart().replace("synthetic-d65", "synthetic-d50"), 3)
+        .unwrap();
+    let second = {
+        let (editor, saved) = (editor.clone(), saved.to_string_lossy().into_owned());
+        std::thread::spawn(move || editor.save_recipe(saved, 1))
+    };
+    editor
+        .set_parameter("exposure".into(), 1., false, 4)
+        .unwrap();
+    release.send(()).unwrap();
+    first.join().unwrap();
+    assert!(matches!(
+        second.join().unwrap(),
+        Err(EditorError::Superseded)
+    ));
+    assert!(!saved.exists());
+    assert!(editor.history().unwrap().unsaved);
+    // Asked for the photo shown, it saves.
+    editor
+        .save_recipe(saved.to_string_lossy().into(), 3)
+        .unwrap();
+    assert!(!editor.history().unwrap().unsaved);
 }

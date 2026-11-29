@@ -2,7 +2,8 @@
 
 A reference app, not a product: one window that opens a photo, edits it with
 the Basic sliders (Temp, Tint, Exposure, Contrast, Highlights, Shadows,
-Whites, Blacks) and a point tone curve, and exports it, built on
+Whites, Blacks) and a point tone curve, with Undo, Redo and a mark for
+unsaved changes, saves the edit as a recipe and exports it, built on
 [`rawmakase-core`](../../crates/rawmakase-core/src/lib.rs) (its
 [guide](../../docs/embedding.md)) as an app outside RAWmakase would be, for
 macOS and for iPadOS and iOS. It is one of the library plan's reference apps
@@ -12,9 +13,10 @@ editor as [`examples/electron`](../electron/README.md).
 Its Rust side is a Cargo workspace of its own, with its own `Cargo.lock`,
 and `rawmakase-core` is the only RAWmakase crate it depends on. It is shown
 to Swift through [UniFFI](https://mozilla.github.io/uniffi-rs/)'s proc
-macros. The photo, its recipe and the renderer stay on the Rust side; what
-crosses into Swift is a control's name and value, a curve point added, moved
-or removed, the controls' state as records and frames as RGBA.
+macros. The photo, its edit session and the renderer stay on the Rust side;
+what crosses into Swift is a control's name and value, a curve point added,
+moved or removed, Undo and Redo, the controls' state and the session's history
+as records, and frames as RGBA.
 
 ## Build and run
 
@@ -87,14 +89,17 @@ The library plan's measures, as this example takes them:
 - **One dependency.** `Cargo.toml` names `rawmakase-core` and UniFFI;
   `scripts/crate-closures.sh` checks its tree from its lock file.
 - **No environment, no `unsafe`.** As above.
-- **Small glue.** 473 lines of Rust (`src/lib.rs` and `src/editor.rs`, lines
-  that are neither blank nor comments), and 206 of Swift that talk to the
-  binding (`EditorModel.swift`); the views are 185. The Electron example's
-  Rust for the same editor is 531, its binding included.
+- **Small glue.** 546 lines of Rust (`src/lib.rs` and `src/editor.rs`, lines
+  that are neither blank nor comments), and 242 of Swift that talk to the
+  binding (`EditorModel.swift`); the views are 224. The Electron example's
+  Rust for the same editor is 646, its binding included. Undo, Redo, Save
+  and the history each answer carries added 73 lines of Rust here and 106
+  there (stage 3).
+- **History across the binding.** Undo, Redo and whether there are unsaved
+  changes come from the library's `EditSession`.
 - **iOS.** The Swift tests render the chart in the iOS simulator.
 
 ## What it does not do
 
-No Undo or Redo (the edit session is still in the desktop app), no
-crop, masks or presets, no 100% view, no raw defaults other than Adobe
+No prompt for unsaved changes on closing, no crop, masks or presets, no 100% view, no raw defaults other than Adobe
 Default, and no Xcode project for an iPad or iPhone app bundle.

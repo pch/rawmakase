@@ -286,3 +286,15 @@ fn the_preset_amount_drops_its_name_when_it_changes_nothing() {
     });
     assert_ne!(steps(&e).last().map(String::as_str), Some("Preset Amount"));
 }
+
+#[test]
+fn a_reset_of_settings_already_at_their_defaults_leaves_no_name() {
+    let ctx = egui::Context::default();
+    let mut e = editor(&ctx);
+    frame(&mut e, &ctx, Vec::new(), |e, _| e.reset_settings());
+    assert!(steps(&e).is_empty());
+    frame(&mut e, &ctx, Vec::new(), |e, _| {
+        e.document.edit.recipe_mut().exposure = 0.5;
+    });
+    assert_eq!(steps(&e), ["Edit"]);
+}

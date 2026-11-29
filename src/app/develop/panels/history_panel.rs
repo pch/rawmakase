@@ -18,6 +18,9 @@ impl Editor {
         let mut to_before = None;
         let mut lightroom = None;
         let (steps, applied) = self.document.edit.history().steps();
+        // The rows as drawn: a step pushed before the click is acted on (a
+        // resize ending) may drop the oldest, and the click still names its row.
+        let dropped = self.document.edit.history().dropped();
         // A click goes to the step; its menu copies it to Before, as in Lightroom.
         let mut row = |ui: &mut egui::Ui, n: usize, name: &str, value: &str| {
             let response = history_row(ui, name, value, n == applied, n > applied);
@@ -96,7 +99,7 @@ impl Editor {
         if let Some(n) = go_to {
             // A resize still being grouped is a step before the jump, so it isn't lost.
             self.finish_wheel_gesture();
-            if self.document.edit.jump(n) {
+            if self.document.edit.jump(dropped + n) {
                 self.ensure_analysis();
             }
         }
@@ -130,8 +133,7 @@ impl Editor {
                     }
                     self.document
                         .edit
-                        .name_next_step(crate::app::history::Step::new(name, ""));
-                    self.document.edit.replace(recipe);
+                        .replace_as_step(recipe, crate::app::history::Step::new(name, ""));
                 }
                 Err(e) => self
                     .messages
@@ -160,6 +162,15 @@ fn history_row(
     let palette = theme::palette(ui.ctx());
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.), Sense::click());
+    // Named for a screen reader as it reads: the step, then its value.
+    response.widget_info(|| {
+        let label = if value.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{name} {value}")
+        };
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
     if current {
         ui.painter()
             .rect_filled(rect, radius::CONTROL, palette.accent());
@@ -213,4 +224,65 @@ fn format_unix(seconds: i64) -> String {
 #[test]
 fn formats_lightroom_history_dates() {
     assert_eq!(format_unix(1_469_686_444), "2016-07-28 06:14");
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::testing::{centre, community_editor, labelled, press_and_release};
+    use crate::edit_session::{Gesture, history::Step};
+    use eframe::egui;
+
+    /// The History panel alone, in a frame given `events`; its accessibility tree.
+    fn frame(
+        ctx: &egui::Context,
+        editor: &mut crate::app::Editor,
+        events: Vec<egui::Event>,
+    ) -> egui::accesskit::TreeUpdate {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(320., 4000.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| editor.history_section(ui));
+            },
+        );
+        output.textures_delta.clear();
+        output
+            .platform_output
+            .accesskit_update
+            .expect("accessibility is on")
+    }
+
+    /// A History full to its limit, a wheel resize still being grouped, and a
+    /// click on a row: the resize becomes a step, dropping the oldest, and the
+    /// photo shows the state of the row clicked, not the one after it.
+    #[test]
+    fn a_row_clicked_during_a_resize_at_the_limit_shows_its_own_state() {
+        let ctx = egui::Context::default();
+        let mut e = community_editor(&ctx, "X100F", false);
+        // One past the limit: the oldest step already dropped as the rows draw.
+        for i in 1..=101 {
+            e.document
+                .edit
+                .change(Some(Step::new(format!("Step {i}"), "")), |r| {
+                    r.exposure = i as f32 / 100.;
+                });
+        }
+        let held = e.document.edit.begin();
+        e.document.edit.recipe_mut().contrast = 10.;
+        e.document.edit.finish(held, Gesture::Held);
+        e.view.wheel.scrolled_for_tests();
+        let tree = frame(&ctx, &mut e, Vec::new());
+        let row = centre(labelled(&tree, "Step 50").expect("row 50 drawn"));
+        let [down, up] = press_and_release(row);
+        frame(&ctx, &mut e, down);
+        frame(&ctx, &mut e, up);
+        assert!(!e.document.edit.history().in_gesture());
+        assert_eq!(e.document.edit.recipe().exposure, 0.50);
+    }
 }

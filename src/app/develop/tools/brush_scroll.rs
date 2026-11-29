@@ -139,6 +139,11 @@ impl WheelGesture {
     pub(in crate::app) fn active(&self) -> bool {
         self.last.is_some_and(|at| at.elapsed() < GESTURE_PAUSE)
     }
+    /// Stands in for the wheel changing a size, for a test.
+    #[cfg(test)]
+    pub(in crate::app) fn scrolled_for_tests(&mut self) {
+        self.scrolled();
+    }
     /// Whether a scroll's change may still be waiting to be recorded.
     pub(in crate::app) fn pending(&self) -> bool {
         self.last.is_some()

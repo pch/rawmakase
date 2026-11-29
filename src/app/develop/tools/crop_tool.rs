@@ -596,18 +596,18 @@ impl crate::app::Editor {
                     == crate::app::develop::upright::inputs(analysed)
         };
         let mut shown = false;
-        for (i, r) in self
-            .document
-            .edit
-            .states_mut()
-            // A Before copied from the edit before the measurement arrived.
-            .chain(self.document.before.as_mut())
-            .enumerate()
-        {
-            if fits(r) {
-                r.set_auto_straighten(measured);
-                shown |= i == 0;
+        let mut store = |r: &mut Recipe, is_shown: bool| {
+            if !fits(r) {
+                return false;
             }
+            r.set_auto_straighten(measured);
+            shown |= is_shown;
+            true
+        };
+        self.document.edit.store_analysis(&mut store);
+        // A Before copied from the edit before the measurement arrived.
+        if let Some(before) = &mut self.document.before {
+            store(before, false);
         }
         // Only the photo as shown speaks in the top bar.
         if shown && measured.is_none() {
@@ -615,7 +615,6 @@ impl crate::app::Editor {
                 "Auto straighten found no horizon or verticals to level".into()
             }));
         }
-        self.document.edit.save_state_mut().mark_changed();
         self.schedule();
         // Turned or flipped meanwhile: measured again as it is now.
         self.ensure_straighten();

@@ -15,6 +15,13 @@ contextBridge.exposeInMainWorld('editor', {
   curveMove: call('curve-move'),
   curveRemove: call('curve-remove'),
   curveReset: call('curve-reset'),
+  // A drag let go: its changes become one History step.
+  release: call('release'),
+  undo: call('undo'),
+  redo: call('redo'),
+  // Saves the photo opened as edit `photo`; resolves with the session's
+  // history, or null when no file was chosen.
+  saveRecipe: call('save-recipe'),
   export: call('export'),
   setView: (maxEdge, edit) => ipcRenderer.send('view', maxEdge, edit),
   onRendered: listen('rendered'),

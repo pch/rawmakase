@@ -27,6 +27,8 @@ pub(in crate::app) struct Document {
     /// A conversion to black & white waiting for the photo to decode, for its
     /// Auto mix.
     pub(in crate::app) pending_treatment: Option<PendingTreatment>,
+    /// The photo's own export options, as read with its edit: nothing changes
+    /// them while it is open, and a save writes them back with the edit.
     pub(in crate::app) export: ExportOptions,
     pub(in crate::app) catalog_photo: Option<PhotoId>,
     /// Why opening the photo failed: no image is coming.
@@ -734,7 +736,7 @@ impl Document {
             .map(|copy| copy.original.clone());
         self.file = crate::storage::Identity::read(&path).ok().or(recorded);
         self.path = Some(path);
-        self.edit.save_state_mut().retry_now();
+        self.edit.retry_save_now();
     }
     /// What the open photo's edit is loaded and saved against: its file at
     /// `path`, and for a photo opened from its editable preview, the identity

@@ -11,9 +11,9 @@
 //!
 //! Reference View (see `reference`) is laid out as a side-by-side view, with the
 //! reference photo in Before's place, rendered in the same lane.
+use crate::app::Editor;
 use crate::app::develop::state::{Picture, TextureMode};
 use crate::app::ui::design::{radius, space, text};
-use crate::app::{Editor, history::Step};
 use crate::rendered::ClipOverlay;
 use crate::{camera_data::CameraImage, develop::Geometry, model::recipe::Recipe};
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
@@ -231,45 +231,24 @@ impl BeforePreview {
     }
 }
 
-/// What a Before/After command does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum Transfer {
-    /// Before's settings become the edit's, as one History step.
-    BeforeToAfter,
-    /// The edit's settings become Before's.
-    AfterToBefore,
-    /// Each takes the other's settings; the edit's change is one History step.
-    Swap,
-}
-
-/// Before takes the edit's crop and orientation, so both sides show the same part of
-/// the photo, as the full-frame Before always has.
-fn framed_like(mut before: Recipe, edit: &Recipe) -> Recipe {
-    before.crop = edit.crop;
-    before.rotation = edit.rotation;
-    before.flip_x = edit.flip_x;
-    before.flip_y = edit.flip_y;
-    before.straighten = edit.straighten;
-    // Whether that angle is Auto's goes with it.
-    before.straighten_auto = edit.straighten_auto;
-    before
-}
+pub(in crate::app) use crate::edit_session::before_after::Transfer;
 
 impl Editor {
     /// The settings Before shows: those copied to it, else the photo's starting
     /// settings (its raw defaults), framed as the edit on screen is (a hovered
     /// preset's crop included).
     pub(in crate::app) fn before_settings(&self) -> Recipe {
-        self.before_framed_by(self.settings_on_screen())
+        crate::edit_session::before_after::framed_like(
+            self.before_unframed(),
+            self.settings_on_screen(),
+        )
     }
-    /// Before's settings framed as `edit` is.
-    fn before_framed_by(&self, edit: &Recipe) -> Recipe {
-        let before = self
-            .document
+    /// Before's settings as copied to it, else the photo's starting settings.
+    fn before_unframed(&self) -> Recipe {
+        self.document
             .before
             .clone()
-            .unwrap_or_else(|| self.photo_defaults().map(|d| d.recipe).unwrap_or_default());
-        framed_like(before, edit)
+            .unwrap_or_else(|| self.photo_defaults().map(|d| d.recipe).unwrap_or_default())
     }
     /// Shows `view`, closing any tool when Before goes beside the edit: tools work on
     /// the edit alone, as in Lightroom.
@@ -299,22 +278,17 @@ impl Editor {
     /// Copy or swap settings between Before and After.
     pub(in crate::app) fn transfer(&mut self, transfer: Transfer) {
         // Framed as the edit itself, never by a preset only hovered.
-        let before = self.before_framed_by(self.document.edit.recipe());
-        let after = self.document.edit.recipe().clone();
-        let (step, edit) = match transfer {
-            Transfer::AfterToBefore => {
-                self.document.before = Some(after);
-                ("", None)
-            }
-            Transfer::BeforeToAfter => ("Copy Before Settings to After", Some(before)),
-            Transfer::Swap => {
-                self.document.before = Some(after);
-                ("Swap Before and After Settings", Some(before))
-            }
-        };
-        if let Some(edit) = edit.filter(|e| *e != *self.document.edit.recipe()) {
-            self.document.edit.name_next_step(Step::new(step, ""));
-            self.document.edit.replace(edit);
+        let out = crate::edit_session::before_after::transfer(
+            transfer,
+            self.before_unframed(),
+            self.document.edit.recipe(),
+        );
+        if let Some(before) = out.before {
+            self.document.before = Some(before);
+        }
+        if let Some((edit, step)) = out.after
+            && self.document.edit.replace_as_step(edit, step)
+        {
             self.ensure_analysis();
         }
         self.schedule();
@@ -755,9 +729,7 @@ mod tests {
             contrast: 0.3,
             ..Default::default()
         });
-        let before = e.document.edit.recipe().clone();
         e.transfer(Transfer::BeforeToAfter);
-        e.commit_edit(before, None);
         assert_eq!(e.document.edit.recipe().contrast, 0.3);
         assert_eq!(e.document.edit.recipe().exposure, 0.);
         assert_eq!(e.document.edit.recipe().crop, edited.crop);
@@ -766,19 +738,15 @@ mod tests {
         e.undo();
         assert_eq!(*e.document.edit.recipe(), edited);
         // Swap: each side takes the other's settings, the edit's change as one step.
-        let before = e.document.edit.recipe().clone();
         e.transfer(Transfer::Swap);
-        e.commit_edit(before, None);
         assert_eq!(e.document.edit.recipe().contrast, 0.3);
         assert_eq!(e.document.before.as_ref(), Some(&edited));
         let (steps, _) = e.document.edit.history().steps();
         assert_eq!(steps.last().unwrap().name, "Swap Before and After Settings");
         assert_eq!(e.before_settings().exposure, 1.);
         // Copying settings that are already the edit's records nothing.
-        let before = e.document.edit.recipe().clone();
         e.transfer(Transfer::AfterToBefore);
         e.transfer(Transfer::BeforeToAfter);
-        e.commit_edit(before, None);
         // A preset only hovered lends Before its framing on screen, not to the edit.
         e.presets.preview = Some(Recipe {
             crop: [0.3, 0.3, 0.7, 0.7],

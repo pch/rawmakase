@@ -1855,6 +1855,12 @@ impl Library {
         }
         self.commit_fields()
     }
+    /// Types `text` as virtual copy `copy`'s Copy Name, as the row would,
+    /// without pressing Enter.
+    #[cfg(test)]
+    pub(in crate::app) fn type_copy_name_for_tests(&mut self, copy: PhotoId, text: &str) {
+        self.copy_names.draft = Some((copy, text.into()));
+    }
     /// Types `text` into Add Keywords for the photos shown, as the panel
     /// would, without pressing Enter.
     #[cfg(test)]

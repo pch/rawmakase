@@ -1,4 +1,5 @@
-// The window: the photo, the Basic sliders, the point curve, Open and Export.
+// The window: the photo, the Basic sliders, the point curve, Open, Save and
+// Export, and Undo and Redo.
 import RawmakaseBinding
 import SwiftUI
 import UniformTypeIdentifiers
@@ -50,8 +51,23 @@ public struct EditorView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Button("Open…") { opening = true }
+                    Button("Save…") { Task { await save() } }
+                        .keyboardShortcut("s")
+                        .disabled(model.state.photo == nil)
                     Button("Export") { Task { await export() } }
                         .disabled(model.state.photo == nil)
+                }
+                HStack {
+                    Button("Undo") { model.undo() }
+                        .keyboardShortcut("z")
+                        .disabled(model.state.history?.canUndo != true)
+                    Button("Redo") { model.redo() }
+                        .keyboardShortcut("z", modifiers: [.command, .shift])
+                        .disabled(model.state.history?.canRedo != true)
+                    Spacer()
+                    if model.state.history?.unsaved == true {
+                        Text("Edited").font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 if let photo = model.state.photo {
                     VStack(alignment: .leading) {
@@ -90,12 +106,33 @@ public struct EditorView: View {
                 Spacer()
                 Text(control.text).monospacedDigit()
             }
+            // A drag is one History step once the slider is let go.
             Slider(
                 value: Binding(
                     get: { model.position(control) },
                     set: { model.move(control, to: $0) }),
-                in: 0...1)
+                in: 0...1,
+                onEditingChanged: { editing in if !editing { model.release() } })
         }
+    }
+
+    private func save() async {
+        guard let photo = model.state.photo, let target = model.saveTarget() else { return }
+        let name = (photo.name as NSString).deletingPathExtension + ".json"
+        #if os(macOS)
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = name
+            panel.allowedContentTypes = [.json]
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+        #else
+            guard
+                let documents = try? FileManager.default.url(
+                    for: .documentDirectory, in: .userDomainMask, appropriateFor: nil,
+                    create: true)
+            else { return }
+            let url = documents.appending(path: name)
+        #endif
+        await model.save(target, to: url)
     }
 
     private func export() async {

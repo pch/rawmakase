@@ -327,11 +327,6 @@ impl Editor {
         self.document.edit.finish_gesture();
         self.sync_undo();
     }
-    /// [`Self::finish_gesture`] for a gesture whose state was just saved.
-    pub(in crate::app) fn finish_saved_gesture(&mut self) {
-        self.document.edit.finish_saved_gesture();
-        self.sync_undo();
-    }
     /// Waits while Sync writes edits, which Undo could otherwise race.
     /// In AI Retouch, the area painted and not sent comes first: its newest
     /// stroke, until it is empty.
@@ -551,7 +546,6 @@ impl Editor {
                     }
                     // Not a change of its own for the log.
                     self.document.edit.take_recorded();
-                    self.document.edit.save_state_mut().mark_changed();
                     self.ensure_analysis();
                     self.schedule();
                     self.messages.note(match synced {

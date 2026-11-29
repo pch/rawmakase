@@ -1349,6 +1349,7 @@ dependencies = [
  "anyhow",
  "rawmakase-cancel",
  "rawmakase-decode",
+ "rawmakase-editing",
  "rawmakase-engine",
  "rawmakase-export",
  "rawmakase-interop",
@@ -1389,6 +1390,14 @@ dependencies = [
  "windows",
  "windows-sys",
  "yuv",
+]
+
+[[package]]
+name = "rawmakase-editing"
+version = "0.1.0"
+dependencies = [
+ "rawmakase-interop",
+ "rawmakase-model",
 ]
 
 [[package]]
@@ -1494,6 +1503,7 @@ version = "0.0.0"
 dependencies = [
  "image",
  "rawmakase-core",
+ "serde_json",
  "tempfile",
  "uniffi",
 ]

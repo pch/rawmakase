@@ -3,9 +3,10 @@
 Status: Plan (2026-11-26, revised 2026-11-28 after an architectural review
 of stages 1 and 2), being built a stage at a time, each stage its own pull
 request. Stage 1, steps 1–5, landed in
-[#1318](https://github.com/pch/rawmakase/pull/1318); stage 2, steps 6–8, is
-being built on `t3/library-stage-2`, and stage 3's foundation on
-`t3/library-foundation`. Every step must improve RAWmakase
+[#1318](https://github.com/pch/rawmakase/pull/1318), stage 2, steps 6–8, in
+[#1359](https://github.com/pch/rawmakase/pull/1359), and stage 3's foundation
+in [#1368](https://github.com/pch/rawmakase/pull/1368); the rest of stage 3,
+steps 10, 9, 11 and 12, is built on `t3/library-stage-3`. Every step must improve RAWmakase
 itself, judged alone: a surface with no user fails that.
 Its API's shape was tried in a prototype (stage 0), and the plan was
 corrected from it. One library that another app links to open, decode,
@@ -572,9 +573,12 @@ front end cannot get their order wrong:
   a mask whose raster is missing or the wrong size
   (`mask_assets::ensure_shaped`), and an AI Remove patch that is
   (`ensure_patches`).
-- **A save, in two phases.** Starting one counts a held gesture as changed
-  and takes the snapshot; finishing one records the outcome and, when
-  nothing changed meanwhile, ends the gesture's step. The save before
+- **A save, in two phases.** Starting one takes the snapshot, with a held
+  gesture as the step it will become, and a ticket; finishing one with its
+  ticket records the outcome, and counts only while that save is the one in
+  flight. Neither touches History: leaving the photo ends a held gesture as
+  its step before it saves. (*Corrected* from "counts a held gesture as
+  changed … ends the gesture's step": see step 10's notes.) The save before
   navigation is the two phases around a write on the calling thread;
   autosave and the save with a deadline are the same two around the app's
   thread. A save that can't start is a failed one: a file that couldn't be
@@ -595,11 +599,14 @@ front end cannot get their order wrong:
   frame and outside one, counting a change of masks. Today the caller must
   know which of `name_next_step` with `replace`, or `change`, fits where it
   stands, and the wrong one records two steps or none.
-- **What is saved with the edit is the session's**: the export options are
-  written in the same transaction and move the same save state.
+- **What is saved with the edit is written in one transaction**: the export
+  options with the settings and History. (*Corrected:* nothing changes the
+  export options while a photo is open, so they stay the document's and the
+  save job takes them beside its target, not the session.)
 - **Nothing outside the session sets its save state.** After the above,
-  `save_state_mut` is removed.
-- **A frame belongs to one load of one photo**, identified uniquely in the
+  `save_state_mut` is left to tests (the crate's `test-support` feature).
+- **A frame belongs to one load of one photo** (*corrected:* to one
+  session, renewed as a photo's edit opens; see step 10), identified uniquely in the
   process, so a frame finished against the next photo's session records
   nothing.
 
@@ -1550,15 +1557,75 @@ follows each item.
     taken up by Paste, Reset and Before and After; the frame's load. They
     hold `AGENTS.md`'s rule that session operations keep edits, History and
     dirty state consistent, and need no library.
+    *Built, corrected* (2026-11-29): `EditSession::open` takes an `Opening`
+    (the settings and what is `Stored`: nothing, an edit with its History, or
+    an edit that can't be read) and protects in the four cases; `begin_save`
+    returns what to write with a `SaveTicket`, and `finish_save` takes the
+    ticket, so a result counts only while its save is the one in flight (not
+    after the edit opened again, its changes were forgotten, or another save
+    began); `fail_save` fails a save that can't start without a snapshot;
+    `Editor::start_save` puts them in front of the save before navigation,
+    autosave and the save with a deadline; `autosave_due`; `settle_start`,
+    `forget_unsaved_changes` (Close without saving, and a Sync reopening the
+    photo), which leave a protected edit protected, `retry_save_now` and
+    `store_analysis`, which saves only when something was stored and now
+    takes Guided's solution too (`analysed_mut` went); `restore` marks a
+    move of History as well as of the settings, and the editor's
+    unconditional mark after an Undo went; `replace_as_step`; and `owns`,
+    the frame's session. Where the code corrected the plan:
+    - *Nothing changes the export options* while a photo is open: the
+      per-photo options are only read and written back. They stay the
+      document's, captured into the save job beside its target, and the edit
+      frame's check of their change, which no control could make, is
+      deleted, as is the plan's test of "export options changed alone".
+    - *A save does not end a held gesture.* Leaving the photo ends it as its
+      step first, then saves: a drag is never split by a save made while it
+      is held (the library's Save during a drag), and a save that fails on
+      leaving keeps the step, still to be saved, where it kept the drag held.
+    - *A frame belongs to a session, not a load.* Each session has an
+      identity unique in the process, renewed when a photo's edit opens; a
+      load given up while the photo stays (quitting, a file moving) keeps
+      its frame, since the edit is the same.
+    - *The whole-recipe step took more callers*: a Lightroom History step,
+      a snapshot and the preset Amount besides Paste, Reset and Before and
+      After. A preset loaded from a file stays a `replace` and a commit,
+      since its analysis is stored between them. A Reset of settings already
+      at their defaults had left "Reset Settings" to name the next edit;
+      `replace_as_step` leaves no name when nothing changes.
+    - Autosave's readiness went in with the two-phase save, which it gates.
 9. `edit_session` moves to `rawmakase-editing`, with its tests, so the
    crate's boundary holds what step 10 established.
+   *Built:* the crate depends on the model and interop alone, which
+   `scripts/deps-crates.txt` holds; the app re-exports it as `edit_session`,
+   so none of the app's code changed. What only a test may do (set up the
+   settings, History and save state directly) is its `test-support`
+   feature, which the app's tests turn on. `scripts/deps.py` learned a whole
+   crate re-exported under another name, so the rules keeping the command
+   line from the edit session still hold.
 11. Before and After's settings rules to `rawmakase-editing`, as a function
     from Before and After to what each becomes and the step's name, applied
     with the whole-recipe step.
+    *Built:* `before_after::transfer` and `framed_like`, tested at the
+    crate.
 12. The library's `edit` feature, over the same operations as `Photo::set`
     ([one way to change a recipe](#one-way-to-change-a-recipe)), and the
     examples editing through a session: Undo, Redo and unsaved changes in
     the two apps.
+    *Built, corrected:* the feature is on by default, as editing was to be.
+    `EditSession::edit(gesture, change)` runs the library's own operations
+    on the recipe it is given inside one editing frame, so a drag held is
+    one step once released (`release` ends one with no last change), and a
+    change of nothing is none; `undo`, `redo`, `can_undo`, `can_redo`,
+    `has_unsaved_changes`, and `begin_save` and `finish_save`, which takes
+    back the `Save` it began, around the app's own write. The editing
+    session's Undo and Redo became operations of their own (saved) for it,
+    and every operation that records a step or moves through History ends a
+    held gesture as its own step first; History's
+    log of steps for an app-wide Undo is the desktop's, and the library's
+    session keeps none. Unsaved changes mean nothing without a save, so
+    each example gained Save, which writes the edit as a recipe through the
+    two-phase save, off the interface's thread. The Rust glue grew by 106
+    lines in the Electron example and 73 in the Swift one.
 
 ### 4. The optional parts
 

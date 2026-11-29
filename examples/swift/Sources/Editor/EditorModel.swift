@@ -15,6 +15,12 @@ public struct Capture: Sendable {
     fileprivate let source: URL?
 }
 
+/// The photo the window showed when Save was pressed: what `save(_:to:)`
+/// saves, refused once another photo has taken its place.
+public struct SaveTarget: Sendable {
+    fileprivate let photo: UInt32
+}
+
 /// A frame as the window shows it.
 public struct Shown: Sendable {
     public let edit: UInt32
@@ -133,17 +139,71 @@ public final class EditorModel {
         Double(sliderPosition(control: control, value: control.value))
     }
 
-    /// Moves a control's slider to `position` (0 to 1).
+    /// Moves a control's slider to `position` (0 to 1) while it is dragged:
+    /// the drag is one History step once `release()` lets go of it.
     public func move(_ control: Control, to position: Double) {
         let value = sliderValue(control: control, position: Float(position))
         change(control.id) {
-            try $0.editor.setParameter(name: control.id, value: value, edit: $0.next())
+            try $0.editor.setParameter(name: control.id, value: value, held: true, edit: $0.next())
         }
     }
 
-    /// Sets a control to `value`, in the recipe's units.
+    /// Sets a control to `value`, in the recipe's units, as one History step.
     public func set(_ id: String, to value: Float) {
-        change(id) { try $0.editor.setParameter(name: id, value: value, edit: $0.next()) }
+        change(id) {
+            try $0.editor.setParameter(name: id, value: value, held: false, edit: $0.next())
+        }
+    }
+
+    /// Lets go of a slider or curve point being dragged: what it changed is one
+    /// History step.
+    public func release() {
+        editor.release()
+        state.history = editor.history()
+    }
+
+    /// Undoes the latest History step.
+    public func undo() {
+        step { try $0.editor.undo(edit: $0.next()) }
+    }
+
+    /// Redoes the step undone last.
+    public func redo() {
+        step { try $0.editor.redo(edit: $0.next()) }
+    }
+
+    private func step(_ apply: (EditorModel) throws -> EditorState) {
+        do {
+            state = try apply(self)
+        } catch {
+            message = Self.describe(error)
+        }
+    }
+
+    /// The photo the window shows, for `save(_:to:)`: taken when Save is
+    /// pressed, before the user chooses where, so a photo that finishes
+    /// opening meanwhile is not the one saved. `nil` with no photo open.
+    public func saveTarget() -> SaveTarget? {
+        state.photo == nil ? nil : SaveTarget(photo: asked)
+    }
+
+    /// Saves the edit of the photo `target` names as a RAWmakase recipe at
+    /// `url`, off the main thread; the edit then has no unsaved changes,
+    /// unless it changed meanwhile. A photo that has replaced it is not saved.
+    public func save(_ target: SaveTarget, to url: URL) async {
+        let editor = self.editor
+        let photo = target.photo
+        do {
+            let history = try await Task.detached {
+                try editor.saveRecipe(path: url.path, photo: photo)
+            }.value
+            // Another photo opened meanwhile has a history of its own.
+            state.history = editor.history() ?? history
+            message = "Saved \(url.lastPathComponent)"
+        } catch {
+            state.history = editor.history()
+            message = Self.describe(error)
+        }
     }
 
     /// Puts a control back to what the photo opened with.
@@ -157,6 +217,7 @@ public final class EditorModel {
             if let index = state.controls.firstIndex(where: { $0.id == id }) {
                 state.controls[index] = control
             }
+            state.history = editor.history()
         } catch {
             message = Self.describe(error)
         }
@@ -171,9 +232,14 @@ public final class EditorModel {
         }
     }
 
+    /// Moves a curve point while it is dragged; `release()` lets go of it.
     public func curveMove(_ index: UInt32, x: Float, y: Float) {
         _ = curve { model in
-            (try model.editor.curveMove(index: index, x: x, y: y, edit: model.next()), index)
+            (
+                try model.editor.curveMove(
+                    index: index, x: x, y: y, held: true, edit: model.next()),
+                index
+            )
         }
     }
 
@@ -189,6 +255,7 @@ public final class EditorModel {
         do {
             let (curve, index) = try apply(self)
             state.curve = curve
+            state.history = editor.history()
             return index
         } catch {
             message = Self.describe(error)

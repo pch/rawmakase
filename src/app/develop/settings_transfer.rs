@@ -271,8 +271,7 @@ impl Editor {
         );
         self.document
             .edit
-            .name_next_step(crate::app::history::Step::new(step, ""));
-        self.document.edit.replace(out.recipe);
+            .replace_as_step(out.recipe, crate::app::history::Step::new(step, ""));
         self.ensure_analysis();
         if out.notes.is_empty() {
             self.messages.note("Settings pasted");
