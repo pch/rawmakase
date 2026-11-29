@@ -49,9 +49,6 @@ pub(crate) struct Editor {
     /// The saved watermarks and the fonts they draw with, made from the
     /// context once, so the fonts are listed once.
     watermarks: crate::watermark::Watermarks,
-    /// The user's Desktop and Pictures folders, which exports can go to,
-    /// found once at startup.
-    user_folders: crate::export_settings::UserFolders,
     /// AI Denoise's queue, worker and cache, shared with exports.
     ai_denoise: crate::ai_denoise::Service,
     /// AI Denoise's model pack: installed, being installed or removed.
@@ -210,6 +207,20 @@ pub(crate) struct Editor {
     test_models: Option<tempfile::TempDir>,
 }
 impl Editor {
+    /// The user's Desktop and Pictures folders as they are now, for an export
+    /// to `destination`: asked at each use, so a folder moved while the app
+    /// runs (a OneDrive backup, an edited user-dirs.dirs) is followed, and
+    /// only for those two destinations, so the Export dialog's every frame
+    /// asks the system nothing otherwise.
+    pub(crate) fn user_folders(
+        destination: crate::export_settings::Destination,
+    ) -> crate::export_settings::UserFolders {
+        use crate::export_settings::Destination::{Desktop, Folder, Pictures, SameFolder};
+        match destination {
+            Desktop | Pictures => crate::environment::user_folders(),
+            SameFolder | Folder => Default::default(),
+        }
+    }
     /// The decode cache Develop, neighbour prefetch and Reference View share:
     /// the context's.
     pub(in crate::app) fn decode_cache(&self) -> &crate::decode_cache::DecodeCache {
@@ -509,7 +520,6 @@ impl Editor {
             rx,
             loader,
             watermarks: crate::environment::watermarks(&core),
-            user_folders: crate::environment::user_folders(),
             core,
             ai_denoise,
             ai_denoise_model: crate::app::develop::model_installer::Installer::new(
@@ -1124,8 +1134,11 @@ impl winit::application::ApplicationHandler<eframe::UserEvent> for SurfaceGate<'
 fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     let mut options = eframe::egui_wgpu::WgpuConfiguration::default();
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup {
-        setup.instance_descriptor.backends = crate::develop::gpu::backends();
-        setup.instance_descriptor.backend_options = crate::develop::gpu::backend_options();
+        let gpu = crate::environment::gpu_options();
+        setup.instance_descriptor.backends = gpu.backends;
+        setup.instance_descriptor.backend_options = gpu.backend_options.clone();
+        setup.instance_descriptor.flags = gpu.flags;
+        setup.power_preference = gpu.power_preference;
         #[cfg(target_os = "linux")]
         {
             setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters, surface| {

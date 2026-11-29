@@ -1,0 +1,72 @@
+name: Electron example
+
+# examples/electron, the Electron editor on the library (docs/embedding-plan.md,
+# "Reference apps"): its Rust side linted with and without its Node addon and
+# tested without it, its export compared with the desktop's `rawmakase
+# render`, which is built first. Node and Electron are not built here. Not
+# every pull request's: those that change the example, the library crate or
+# this workflow, and the pushes to main that do; weekly against main for what
+# changes under the library; and on demand.
+on:
+  # On main too, which keeps the cache the pull requests read warm.
+  push:
+    branches: [main]
+    paths:
+      - 'examples/electron/**'
+      - '!examples/electron/**.md'
+      - 'crates/rawmakase-core/**'
+      - '.github/workflows/electron-example.yml'
+  pull_request:
+    paths:
+      - 'examples/electron/**'
+      - '!examples/electron/**.md'
+      - 'crates/rawmakase-core/**'
+      - '.github/workflows/electron-example.yml'
+  schedule:
+    - cron: '53 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request (or branch) supersedes its run.
+concurrency:
+  group: electron-example-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  electron:
+    name: Electron example's Rust side
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libvulkan1 libxkbcommon-dev libwayland-dev
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            .
+            examples/electron
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: The desktop's binary, which an export is compared with
+        run: cargo build --locked --bin rawmakase
+      - name: examples/electron
+        working-directory: examples/electron
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --features addon -- -D warnings
+          cargo test --locked -- --include-ignored

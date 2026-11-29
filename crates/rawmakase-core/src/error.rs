@@ -99,7 +99,9 @@ fn kind_of(cause: &(dyn std::error::Error + 'static)) -> Option<ErrorKind> {
         Some(ErrorKind::Changed)
     } else if cause.is::<Exists>() {
         Some(ErrorKind::Exists)
-    } else if cause.is::<Invalid>() {
+    } else if cause.is::<Invalid>() || cause.is::<rawmakase_model::camera_profiles::OtherCamera>() {
+        // A profile of another camera than the photo's is one the recipe may
+        // not hold for it.
         Some(ErrorKind::Invalid)
     } else if let Some(e) = cause.downcast_ref::<mask_assets::AssetError>() {
         use mask_assets::AssetError::{Missing, PatchMissing};

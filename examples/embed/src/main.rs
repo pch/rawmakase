@@ -66,10 +66,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let frame = ctx.render(&image, &recipe, View::Fit(2048), Cancel::NEVER)?;
     println!(
-        "rendered {}×{} in {:?}",
+        "rendered {}×{} in {:?} on the {} (an editor's renderer uses {})",
         frame.width(),
         frame.height(),
-        started.elapsed()
+        started.elapsed(),
+        if frame.on_gpu() { "GPU" } else { "CPU" },
+        match ctx.gpu_adapter() {
+            Ok(adapter) => adapter.name,
+            Err(_) => "the CPU too".into(),
+        }
     );
 
     let started = Instant::now();

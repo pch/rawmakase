@@ -812,3 +812,52 @@ mod export {
         assert!(!out.exists());
     }
 }
+
+/// A recipe of another camera's photo is one this photo may not take: an
+/// invalid edit, not an unknown failure.
+#[test]
+fn a_recipe_with_another_cameras_profile_is_invalid() {
+    let ctx = context();
+    let chart = |name: &str| {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../tests/corpus/charts/{name}"))
+    };
+    let canon = ctx
+        .open(chart("canon-eos-r100-d65.dng"), Cancel::NEVER)
+        .unwrap();
+    let fuji = ctx
+        .open(chart("fujifilm-x100f-d65.dng"), Cancel::NEVER)
+        .unwrap();
+    let recipe = canon.starting_recipe(&adobe()).unwrap();
+    let image = fuji.decode(Decode::Full, Cancel::NEVER).unwrap();
+    let e = ctx
+        .render(&image, &recipe, View::Fit(200), Cancel::NEVER)
+        .unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Invalid, "{e:#}");
+}
+
+/// A preset can't hold a mask made from a selection: refused as invalid, as
+/// `Photo::save_recipe` says.
+#[test]
+fn a_recipe_with_a_selection_mask_is_refused_as_invalid() {
+    use rawmakase_model::model::masks::{
+        BITMAP_SAMPLING, BitmapMask, MaskComponent, MaskGroup, MaskShape,
+    };
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let mut recipe = photo.starting_recipe(&adobe()).unwrap();
+    recipe.0.masks = vec![MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::Bitmap(BitmapMask {
+            id: format!("sha256:{}", "ab".repeat(32)),
+            width: 2,
+            height: 2,
+            sampling: BITMAP_SAMPLING,
+            source: None,
+        }))],
+        ..Default::default()
+    }];
+    let dir = tempfile::tempdir().unwrap();
+    let e = photo
+        .save_recipe(&recipe, dir.path().join("preset.json"))
+        .unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::Invalid, "{e:#}");
+}

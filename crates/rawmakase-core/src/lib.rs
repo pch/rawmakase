@@ -50,8 +50,8 @@
 //!   [`Metadata`] and the export's `ExportSettings` are plain values.
 //!
 //! Every RAWmakase type the library's items name is one an app names from
-//! the library: `scripts/public-api.py` lists them and fails on a type of
-//! another RAWmakase crate. Third-party types show where the re-exported
+//! the library, never a type of a crate under it. Third-party types show
+//! where the re-exported
 //! values carry them (`ToneCurve::validate`'s `anyhow::Result`, `serde`'s
 //! traits on the plain values).
 //! - **A [`Context`]**, which holds the configuration and is where
@@ -93,6 +93,8 @@ mod edit;
 mod error;
 #[cfg(feature = "export")]
 mod export;
+#[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+mod gpu;
 mod image;
 mod info;
 mod mailbox;
@@ -109,6 +111,8 @@ pub use edit::{Applied, Control, Parameter, Preset, Scale};
 pub use error::{Error, ErrorKind, Result};
 #[cfg(feature = "export")]
 pub use export::ExportSettings;
+#[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+pub use gpu::{Gpu, GpuBackend, GpuOptions};
 pub use image::{DecodeStats, Image};
 pub use info::{Metadata, Profile};
 pub use photo::{Decode, Photo};
@@ -122,6 +126,10 @@ pub use rawmakase_model::color::hdr_output::{HdrGamut, HdrOutput, HdrTransfer};
 pub use recipe::{CurveMut, Recipe};
 pub use render::{Frame, Renderer, View};
 pub use render_loop::{RenderJob, RenderLoop, Rendered};
+/// wgpu, whose instance flags, power preference and adapter description the
+/// GPU's options and [`Context::gpu_adapter`] name.
+#[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+pub use wgpu;
 
 pub use rawmakase_cancel::{Cancel, Cancelled};
 pub use rawmakase_model::color::curve::{Inserted, ToneCurve};

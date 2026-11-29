@@ -1765,7 +1765,7 @@ fn gpu_export_matches_develop_100_percent_preview() -> Result<()> {
     });
     let valid = r.checked()?;
 
-    let mut preview = PreviewRenderer::with_gpu();
+    let mut preview = PreviewRenderer::with_gpu(&Default::default());
     assert!(
         preview.adapter_name().is_some(),
         "PreviewRenderer needs a hardware GPU: {:?}",
@@ -1778,6 +1778,7 @@ fn gpu_export_matches_develop_100_percent_preview() -> Result<()> {
         navigator: None,
         thumbnail: None,
         samples: true,
+        pixels: false,
         drawn: Vec::new(),
     };
     let Output::Frame(frame) =
@@ -1899,7 +1900,8 @@ fn gpu_pyramid_matches_cpu_for_chroma_luma_texture_and_box_reduce() -> Result<()
         color_noise::ChromaDenoise, luminance_noise::LuminanceDenoise, texture::TextureDetail,
     };
 
-    let mut ctx = GpuExportContext::new().expect("hardware GPU required");
+    let mut ctx = GpuExportContext::new(&crate::develop::gpu::Options::default())
+        .expect("hardware GPU required");
     let mut signed = noisy_synthetic_photo(129, 97, 129, 97, false);
     for (i, p) in signed.pixels.iter_mut().enumerate() {
         if i % 3 == 0 {

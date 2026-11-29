@@ -10,8 +10,9 @@
 //! never reaches the interface.
 #![forbid(unsafe_code)]
 use rawmakase_core::{
-    CacheLimits, Cancel, Context, Decode, Defaults, ExportSettings, Image, Inserted, Parameter,
-    Photo, RawDefaults, Recipe, RenderJob, RenderLoop, Rendered, Renderer, ToneCurve, View,
+    CacheLimits, Cancel, Context, Decode, Defaults, ExportSettings, Frame, Gpu, GpuOptions, Image,
+    Inserted, Parameter, Photo, RawDefaults, Recipe, RenderJob, RenderLoop, Rendered, Renderer,
+    ToneCurve, View,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -43,6 +44,13 @@ pub struct Config {
     pub cache_dir: PathBuf,
     /// What the cache's entries belong to: the app's build.
     pub build_id: String,
+    /// The folder of DirectX 12's shader compiler, `dxcompiler.dll`, on
+    /// Windows: the addon's own, where an app would ship it. Without the file
+    /// there, DirectX 12 compiles with Windows' FXC.
+    pub dxc_dir: Option<PathBuf>,
+    /// Whether frames render on the GPU, where there is one; the measures
+    /// compare it with the CPU.
+    pub gpu: bool,
 }
 
 /// What the editor refuses, besides what the library reports.
@@ -94,6 +102,19 @@ pub struct Pixels {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// Whether the GPU rendered them.
+    pub gpu: bool,
+}
+
+impl From<Frame> for Pixels {
+    fn from(frame: Frame) -> Self {
+        Self {
+            width: frame.width(),
+            height: frame.height(),
+            gpu: frame.on_gpu(),
+            rgba: frame.into_rgba8(),
+        }
+    }
 }
 
 /// What the editor sends its interface from the render thread.
@@ -125,11 +146,7 @@ pub fn render(
     } else {
         renderer.render(image, recipe, view, cancel)?
     };
-    Ok(Pixels {
-        width: frame.width(),
-        height: frame.height(),
-        rgba: frame.rgba8(),
-    })
+    Ok(frame.into())
 }
 
 struct Document {
@@ -187,9 +204,19 @@ pub struct Editor {
 impl Editor {
     /// An editor that sends its frames to `sink`, on its render thread.
     pub fn new(config: Config, mut sink: impl FnMut(Update) + Send + 'static) -> Result<Self> {
+        // The GPU of the backend this target turns on (Cargo.toml), as the
+        // library opens it by default, but for the compiler's folder.
+        let gpu = match config.gpu {
+            true => Gpu::Open(GpuOptions {
+                dxc_dir: config.dxc_dir,
+                ..GpuOptions::default()
+            }),
+            false => Gpu::Off,
+        };
         let ctx = Context::builder()
             .data_dirs([&config.data_dir])
             .cache(&config.cache_dir, CacheLimits::default(), config.build_id)
+            .gpu(gpu)
             .build()?;
         let renders = RenderLoop::new().quiet(QUIET);
         let (running, renderers) = (renders.clone(), ctx.clone());
@@ -200,14 +227,11 @@ impl Editor {
                     sink(match rendered {
                         Rendered::Frame { tag, frame, took } => {
                             let started = Instant::now();
-                            let pixels = Pixels {
-                                width: frame.width(),
-                                height: frame.height(),
-                                rgba: frame.rgba8(),
-                            };
+                            let draft = frame.is_draft();
+                            let pixels = Pixels::from(frame);
                             Update::Frame {
                                 edit: tag as u32,
-                                draft: frame.is_draft(),
+                                draft,
                                 pixels,
                                 render_ms: (took + started.elapsed()).as_secs_f64() * 1000.,
                             }

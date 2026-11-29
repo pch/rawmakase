@@ -9,18 +9,21 @@ fn windows_leaves_vulkan_out_while_directx_works() {
     let dxc = wgpu::Dx12Compiler::DynamicDxc {
         dxc_path: "/app/dxcompiler.dll".into(),
     };
-    let choice = choose_windows(true, dxc, true, |backends, compiler| {
-        tried.push((
-            backends,
-            matches!(compiler, wgpu::Dx12Compiler::DynamicDxc { .. }),
-        ));
-        true
-    });
-    assert_eq!(choice.backends, wgpu::Backends::DX12 | wgpu::Backends::GL);
-    assert!(matches!(
-        choice.compiler,
-        wgpu::Dx12Compiler::DynamicDxc { .. }
-    ));
+    let choice = choose_windows(
+        true,
+        wgpu::Backends::all(),
+        dxc,
+        true,
+        |backends, compiler| {
+            tried.push((
+                backends,
+                matches!(compiler, wgpu::Dx12Compiler::DynamicDxc { .. }),
+            ));
+            true
+        },
+    );
+    assert_eq!(choice.0, wgpu::Backends::DX12 | wgpu::Backends::GL);
+    assert!(matches!(choice.1, wgpu::Dx12Compiler::DynamicDxc { .. }));
     assert_eq!(tried, [(wgpu::Backends::DX12, true)]);
 }
 
@@ -33,13 +36,19 @@ fn windows_retries_directx_with_fxc_when_bundled_dxc_fails() {
     let dxc = wgpu::Dx12Compiler::DynamicDxc {
         dxc_path: "/app/dxcompiler.dll".into(),
     };
-    let choice = choose_windows(true, dxc, true, |backends, compiler| {
-        let is_fxc = matches!(compiler, wgpu::Dx12Compiler::Fxc);
-        tried.push((backends, is_fxc));
-        backends == wgpu::Backends::DX12 && is_fxc
-    });
-    assert_eq!(choice.backends, wgpu::Backends::DX12 | wgpu::Backends::GL);
-    assert!(matches!(choice.compiler, wgpu::Dx12Compiler::Fxc));
+    let choice = choose_windows(
+        true,
+        wgpu::Backends::all(),
+        dxc,
+        true,
+        |backends, compiler| {
+            let is_fxc = matches!(compiler, wgpu::Dx12Compiler::Fxc);
+            tried.push((backends, is_fxc));
+            backends == wgpu::Backends::DX12 && is_fxc
+        },
+    );
+    assert_eq!(choice.0, wgpu::Backends::DX12 | wgpu::Backends::GL);
+    assert!(matches!(choice.1, wgpu::Dx12Compiler::Fxc));
     assert_eq!(
         tried,
         [(wgpu::Backends::DX12, false), (wgpu::Backends::DX12, true)]
@@ -50,11 +59,17 @@ fn windows_retries_directx_with_fxc_when_bundled_dxc_fails() {
 fn windows_skips_fxc_retry_when_compiler_is_explicitly_overridden() {
     let mut tried = Vec::new();
     let dxc = wgpu::Dx12Compiler::default_dynamic_dxc();
-    let choice = choose_windows(true, dxc, false, |backends, compiler| {
-        tried.push((backends, matches!(compiler, wgpu::Dx12Compiler::Fxc)));
-        backends == wgpu::Backends::VULKAN
-    });
-    assert_eq!(choice.backends, wgpu::Backends::VULKAN | wgpu::Backends::GL);
+    let choice = choose_windows(
+        true,
+        wgpu::Backends::all(),
+        dxc,
+        false,
+        |backends, compiler| {
+            tried.push((backends, matches!(compiler, wgpu::Dx12Compiler::Fxc)));
+            backends == wgpu::Backends::VULKAN
+        },
+    );
+    assert_eq!(choice.0, wgpu::Backends::VULKAN | wgpu::Backends::GL);
     assert_eq!(
         tried,
         [
@@ -69,10 +84,14 @@ fn windows_moves_on_from_a_backend_whose_device_fails() {
     // A driver refusing DirectX 12's device ended the app at launch (#768).
     use wgpu::Backends;
     let chosen = |working: Backends| {
-        choose_windows(true, wgpu::Dx12Compiler::Fxc, true, |backends, _| {
-            working.contains(backends)
-        })
-        .backends
+        choose_windows(
+            true,
+            wgpu::Backends::all(),
+            wgpu::Dx12Compiler::Fxc,
+            true,
+            |backends, _| working.contains(backends),
+        )
+        .0
     };
     assert_eq!(
         chosen(Backends::VULKAN | Backends::GL),
@@ -84,18 +103,15 @@ fn windows_moves_on_from_a_backend_whose_device_fails() {
 
 #[test]
 fn other_systems_keep_their_backends_without_trying_them() {
-    let elsewhere = choose_windows(false, wgpu::Dx12Compiler::default(), true, |_, _| {
+    let given = wgpu::Backends::VULKAN | wgpu::Backends::METAL;
+    let elsewhere = choose_windows(false, given, wgpu::Dx12Compiler::default(), true, |_, _| {
         panic!("tried a device")
     });
-    assert!(
-        elsewhere
-            .backends
-            .contains(wgpu::Backends::VULKAN | wgpu::Backends::METAL)
-    );
+    assert_eq!(elsewhere.0, given);
 }
 
 #[test]
-fn windows_loads_dxc_only_by_absolute_path_beside_the_executable() {
+fn windows_loads_dxc_only_by_absolute_path_from_the_folder_given() {
     let root = std::env::temp_dir().join(format!(
         "rawmakase-dxc-test-{}-{}",
         std::process::id(),
@@ -104,46 +120,45 @@ fn windows_loads_dxc_only_by_absolute_path_beside_the_executable() {
             .unwrap()
             .as_nanos()
     ));
-    let exe = root.join("rawmakase.exe");
     let expected = root.join("dxcompiler.dll");
 
-    // Without a bundled DLL beside the executable, fall back to FXC rather than
+    // Without a bundled DLL in the folder, fall back to FXC rather than
     // wgpu's Auto, which would search PATH (#1254).
     assert!(matches!(
-        dx12_compiler(true, Some(&exe), |p| p.is_file()),
+        dx12_compiler(true, Some(&root), |p| p.is_file()),
         wgpu::Dx12Compiler::Fxc
     ));
 
     // A directory with the DLL's name is ignored.
     std::fs::create_dir_all(&expected).unwrap();
     assert!(matches!(
-        dx12_compiler(true, Some(&exe), |p| p.is_file()),
+        dx12_compiler(true, Some(&root), |p| p.is_file()),
         wgpu::Dx12Compiler::Fxc
     ));
     std::fs::remove_dir(&expected).unwrap();
 
-    // A file beside the executable is loaded by its exact absolute path.
+    // A file in the folder is loaded by its exact absolute path.
     std::fs::write(&expected, b"dxc").unwrap();
-    match dx12_compiler(true, Some(&exe), |p| p.is_file()) {
+    match dx12_compiler(true, Some(&root), |p| p.is_file()) {
         wgpu::Dx12Compiler::DynamicDxc { dxc_path } => {
             assert_eq!(std::path::Path::new(&dxc_path), expected.as_path());
             assert!(std::path::Path::new(&dxc_path).is_absolute());
         }
-        other => panic!("expected DynamicDxc beside executable, got {other:?}"),
+        other => panic!("expected DynamicDxc from the folder, got {other:?}"),
     }
     let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn windows_never_passes_a_relative_dxc_path_and_other_systems_skip_probing() {
-    // Missing or relative executable paths fall back to FXC so Windows never
-    // searches PATH for a bare "dxcompiler.dll".
+    // A missing or relative folder falls back to FXC so Windows never searches
+    // PATH for a bare "dxcompiler.dll".
     assert!(matches!(
         dx12_compiler(true, None, |_| true),
         wgpu::Dx12Compiler::Fxc
     ));
     assert!(matches!(
-        dx12_compiler(true, Some(std::path::Path::new("rawmakase.exe")), |_| true),
+        dx12_compiler(true, Some(std::path::Path::new("app")), |_| true),
         wgpu::Dx12Compiler::Fxc
     ));
     assert!(matches!(
@@ -217,7 +232,7 @@ fn gpu_clarity_reconstructs_fine_edges_like_the_cpu() -> Result<()> {
         )),
         ..Default::default()
     };
-    let mut gpu = Processor::new()?;
+    let mut gpu = Processor::new(&Default::default())?;
     let cancel = AtomicBool::new(false);
     let source = Source::new(&image);
     // Reusing the processor while crossing zero also checks the absent/present
@@ -338,7 +353,7 @@ fn gpu_measured_tails_match_cpu_globally_and_in_masks() -> Result<()> {
         )),
         ..Default::default()
     };
-    let mut gpu = Processor::new()?;
+    let mut gpu = Processor::new(&Default::default())?;
     let cancel = AtomicBool::new(false);
     let source = Source::new(&image);
     for adjust in [
@@ -437,7 +452,7 @@ fn gpu_measured_tails_match_cpu_globally_and_in_masks() -> Result<()> {
 #[test]
 #[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
 fn gpu_matches_cpu_finishing_and_reuses_buffers() -> Result<()> {
-    let mut gpu = Processor::new()?;
+    let mut gpu = Processor::new(&Default::default())?;
     eprintln!("GPU: {}", gpu.name());
     let cancel = AtomicBool::new(false);
     for (w, h) in [(97, 63), (1, 33), (33, 1), (1, 1)] {
@@ -533,7 +548,7 @@ fn gpu_preview_preserves_regions_spatial_effects_and_falls_back() -> Result<()> 
         scale_clipped: 0,
         hdr: Default::default(),
     };
-    let mut renderer = PreviewRenderer::with_gpu();
+    let mut renderer = PreviewRenderer::with_gpu(&Default::default());
     assert!(
         renderer.adapter_name().is_some(),
         "{:?}",
@@ -604,6 +619,34 @@ fn gpu_preview_preserves_regions_spatial_effects_and_falls_back() -> Result<()> 
     Ok(())
 }
 
+/// An image too large to finish on the device (beyond its buffers, then its
+/// dispatches) is left to the CPU, and the GPU stays on for the next one: the
+/// check is made before the GPU is asked, on the image's size alone.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn an_image_too_large_to_finish_keeps_the_gpu() {
+    let mut p = crate::develop::PreviewRenderer::with_gpu(&Default::default());
+    assert!(p.gpu().is_some(), "{:?}", p.fallback_reason());
+    let cancel = AtomicBool::new(false);
+    // 2.4 GB of float RGB, past every device's 2 GiB binding; then a row
+    // wider than 65,535 workgroups of 16.
+    for (width, height) in [(20_000, 10_000), (2_000_000, 2)] {
+        let image = Rendered {
+            width,
+            height,
+            pixels: Vec::new(),
+        };
+        let finished =
+            (p.backend()).finish(&image, &Recipe::default(), 1., 0, Cancel::new(&cancel));
+        assert!(finished.is_none());
+        assert!(
+            p.gpu().is_some(),
+            "{width} × {height}: {:?}",
+            p.fallback_reason()
+        );
+    }
+}
+
 #[test]
 #[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
 fn a_region_beyond_the_gpu_limits_renders_on_the_cpu_and_keeps_the_gpu() {
@@ -614,7 +657,7 @@ fn a_region_beyond_the_gpu_limits_renders_on_the_cpu_and_keeps_the_gpu() {
             pipeline::{Samples, pixel_params::PixelParams},
         },
     };
-    let mut p = PreviewRenderer::with_gpu();
+    let mut p = PreviewRenderer::with_gpu(&Default::default());
     assert!(p.gpu().is_some(), "{:?}", p.fallback_reason());
     let cancel = AtomicBool::new(false);
     let params = PixelParams {
@@ -949,7 +992,7 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
             ..base(&plain)
         });
     }
-    let mut gpu = Processor::new()?;
+    let mut gpu = Processor::new(&Default::default())?;
     let cancel = AtomicBool::new(false);
     // The swatches select part of the test image (the same source for both).
     let source = Source::new(&image);
@@ -1244,7 +1287,7 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
         sharpening_masking: 0.3,
         ..Default::default()
     };
-    let mut gpu = PreviewRenderer::with_gpu();
+    let mut gpu = PreviewRenderer::with_gpu(&Default::default());
     let mut cpu = PreviewRenderer::default();
     let cancel = AtomicBool::new(false);
     // `ca`: 1 the measured aberration alone, 2 with the built-in distortion. Each
@@ -1335,6 +1378,7 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
                 navigator: Some(20),
                 thumbnail: Some(30),
                 samples: true,
+                pixels: true,
                 drawn: Vec::new(),
             };
             let expected = cpu.render(&image, &recipe, max_edge, region, Cancel::new(&cancel))?;
@@ -1359,6 +1403,18 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
             // The photo stayed on the device: sampled there, not on the CPU.
             assert!(!processor.resident.as_ref().unwrap().samples.is_empty());
             let mut actual = read_texture(processor, &frame.texture)?;
+            // The frame read back as RGBA is the texture, opaque, row by row
+            // whatever the copy's row padding (none of these widths is aligned).
+            let (width, height, rgba) = frame.pixels.as_ref().expect("asked for");
+            assert_eq!((*width, *height), (frame.width, frame.height));
+            assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+            assert!(
+                (rgba.as_chunks::<4>().0.iter().map(|p| [p[0], p[1], p[2]])).eq(actual
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .copied())
+            );
             // A value within float rounding of a clipping threshold may land on
             // either side of it; such pixels are compared without the overlay.
             let near = |v: f32| {
@@ -1490,7 +1546,7 @@ fn panning_never_writes_the_drawn_region() -> Result<()> {
         )),
         ..Default::default()
     };
-    let mut gpu = PreviewRenderer::with_gpu();
+    let mut gpu = PreviewRenderer::with_gpu(&Default::default());
     let cancel = AtomicBool::new(false);
     let mut drawn: Option<(wgpu::Texture, u64)> = None;
     for x in [0, 4, 8, 12, 16] {
@@ -1501,6 +1557,7 @@ fn panning_never_writes_the_drawn_region() -> Result<()> {
             navigator: None,
             thumbnail: None,
             samples: false,
+            pixels: false,
             drawn: drawn.iter().map(|(t, _)| t.clone()).collect(),
         };
         let Output::Frame(frame) = gpu.render_to(
@@ -1635,7 +1692,7 @@ fn gpu_masks_match_cpu_pixel_stage() -> Result<()> {
     for (m, a) in r.masks.iter_mut().zip(adjust) {
         m.adjust = a;
     }
-    let mut gpu = Processor::new()?;
+    let mut gpu = Processor::new(&Default::default())?;
     let cancel = AtomicBool::new(false);
     let source = Source::from(image.as_ref());
     r.whites = 0.3;
@@ -1818,10 +1875,11 @@ fn the_device_lets_go_of_a_photo_left_when_the_next_render_uploads_none() -> Res
         navigator: None,
         thumbnail: None,
         samples: false,
+        pixels: false,
         drawn: Vec::new(),
     };
     let cancel = AtomicBool::new(false);
-    let mut renderer = PreviewRenderer::with_gpu();
+    let mut renderer = PreviewRenderer::with_gpu(&Default::default());
     let first = photo(1.);
     let Output::Frame(_) = renderer.render_to(
         &first,
@@ -1909,10 +1967,11 @@ fn kept_stages_present_the_frames_of_a_fresh_renderer() -> Result<()> {
         navigator: None,
         thumbnail: None,
         samples: false,
+        pixels: false,
         drawn: Vec::new(),
     };
     let cancel = AtomicBool::new(false);
-    let mut warm = PreviewRenderer::with_gpu();
+    let mut warm = PreviewRenderer::with_gpu(&Default::default());
     let edits: [&dyn Fn(&mut Recipe); 12] = [
         &|_| {},
         &|_| {},
@@ -1938,7 +1997,7 @@ fn kept_stages_present_the_frames_of_a_fresh_renderer() -> Result<()> {
     for edit in edits {
         edit(&mut recipe);
         let kept = frame(&mut warm, &recipe)?;
-        let fresh = frame(&mut PreviewRenderer::with_gpu(), &recipe)?;
+        let fresh = frame(&mut PreviewRenderer::with_gpu(&Default::default()), &recipe)?;
         assert!(kept == fresh, "{recipe:?}");
     }
     // The camera color was kept and read, not computed per frame.
@@ -2004,7 +2063,7 @@ fn an_unsubmitted_pass_leaves_its_kept_colour_unwritten() -> Result<()> {
     };
     let mut params = pixel_params(Source::new(&image), &recipe).expect("supported recipe");
     params.color = Some(color_recipe(&recipe));
-    let mut gpu = Processor::new()?;
+    let mut gpu = Processor::new(&Default::default())?;
     let cancel = AtomicBool::new(false);
     let expected = gpu.develop(&fit, &params, Cancel::new(&cancel))?;
     // The second render of the recipe would keep the color, but is cancelled after
@@ -2296,7 +2355,7 @@ fn check_lens_render(
     };
     let cancel = AtomicBool::new(false);
     let mut cpu = PreviewRenderer::default();
-    let mut gpu = PreviewRenderer::with_gpu();
+    let mut gpu = PreviewRenderer::with_gpu(&Default::default());
     for (max_edge, region) in [(75, None), (0, None), (0, Some([10, 10, 80, 60]))] {
         let expected = cpu.render(&image, &recipe, max_edge, region, Cancel::new(&cancel))?;
         if let Some(ref oracle) = oracle {
@@ -2337,6 +2396,7 @@ fn check_lens_render(
             navigator: None,
             thumbnail: None,
             samples: false,
+            pixels: false,
             drawn: Vec::new(),
         };
         let Output::Frame(frame) = gpu.render_to(
@@ -2772,7 +2832,7 @@ fn hdr_recipes(image: &crate::camera_data::CameraImage) -> Vec<Recipe> {
 fn gpu_develop_matches_cpu_hdr_master() -> Result<()> {
     use crate::develop::pipeline::{Source, develop_samples, pixel_params::pixel_params_hdr};
     let (image, samples) = hdr_fixture();
-    let mut gpu = Processor::new()?;
+    let mut gpu = Processor::new(&Default::default())?;
     let cancel = AtomicBool::new(false);
     let source = Source::new(&image);
     for (i, recipe) in hdr_recipes(&image).iter().enumerate() {
@@ -2869,7 +2929,7 @@ fn presented_hdr_previews_match_the_cpu_master() -> Result<()> {
     use crate::color::hdr_output::extended_srgb;
     use crate::develop::{PreviewRenderer, render_hdr, render_hdr_region};
     let (image, _) = hdr_fixture();
-    let mut renderer = PreviewRenderer::with_gpu();
+    let mut renderer = PreviewRenderer::with_gpu(&Default::default());
     let cancel = AtomicBool::new(false);
     let display = |slot| super::Display {
         slot,
@@ -2878,6 +2938,7 @@ fn presented_hdr_previews_match_the_cpu_master() -> Result<()> {
         navigator: None,
         thumbnail: None,
         samples: false,
+        pixels: false,
         drawn: Vec::new(),
     };
     let mut recipes = hdr_recipes(&image);
@@ -3066,7 +3127,7 @@ fn presented_hdr_files_match_the_cpu_master() -> Result<()> {
     use crate::develop::{PreviewRenderer, render_hdr, render_hdr_region};
     use crate::model::recipe::Recipe;
     let image = hdr_file_fixture();
-    let mut renderer = PreviewRenderer::with_gpu();
+    let mut renderer = PreviewRenderer::with_gpu(&Default::default());
     let cancel = AtomicBool::new(false);
     let display = |slot| super::Display {
         slot,
@@ -3075,6 +3136,7 @@ fn presented_hdr_files_match_the_cpu_master() -> Result<()> {
         navigator: None,
         thumbnail: None,
         samples: false,
+        pixels: false,
         drawn: Vec::new(),
     };
     let base = Recipe::for_new_rendered(&image.metadata);
@@ -3286,7 +3348,7 @@ fn gpu_local_laplacian_guided_upsampling_matches_cpu_across_edges() -> Result<()
         )),
         ..Default::default()
     };
-    let mut gpu = Processor::new()?;
+    let mut gpu = Processor::new(&Default::default())?;
     let cancel = AtomicBool::new(false);
     let source = Source::new(&image);
     for (name, edit) in [
@@ -3420,7 +3482,7 @@ fn preview_renderer_uses_shared_gpu_pyramids_for_nr_and_texture_with_cpu_and_exp
     };
     let profile = Arc::new(CameraProfile::camera_matrix_default(&image.metadata).unwrap());
 
-    let mut gpu_preview = PreviewRenderer::with_gpu();
+    let mut gpu_preview = PreviewRenderer::with_gpu(&Default::default());
     assert!(
         gpu_preview.adapter_name().is_some(),
         "hardware GPU required: {:?}",
@@ -3451,6 +3513,7 @@ fn preview_renderer_uses_shared_gpu_pyramids_for_nr_and_texture_with_cpu_and_exp
         navigator: None,
         thumbnail: None,
         samples: true,
+        pixels: false,
         drawn: Vec::new(),
     };
 
@@ -3460,7 +3523,7 @@ fn preview_renderer_uses_shared_gpu_pyramids_for_nr_and_texture_with_cpu_and_exp
         let rec = crate::develop::quality::recovered(&image, Cancel::NEVER)?;
         let denoise = r.denoise_with(None).expect("NR active");
         let cpu_den = denoise.apply(&rec, Cancel::NEVER)?;
-        let mut proc = super::Processor::new()?;
+        let mut proc = super::Processor::new(&Default::default())?;
         let gpu_den = proc.denoise(&rec, denoise.chroma, denoise.luminance, Cancel::NEVER)?;
         let den_max = cpu_den
             .pixels
@@ -3802,7 +3865,7 @@ fn rendered_s3_tone_controls_match_cpu_and_preserve_default_identity() -> Result
             .collect(),
     });
     let base = Recipe::for_rendered(&metadata);
-    let mut gpu = Processor::new()?;
+    let mut gpu = Processor::new(&Default::default())?;
     let cancel = AtomicBool::new(false);
     let source = Source::new(&image);
 
@@ -3960,7 +4023,7 @@ fn gpu_rendered_exposure_matches_cpu_and_identity() -> Result<()> {
         pixels: image.pixels.to_vec(),
         positions: (0..w).map(|x| [x as f32, 0.]).collect(),
     });
-    let mut gpu = Processor::new()?;
+    let mut gpu = Processor::new(&Default::default())?;
     let cancel = AtomicBool::new(false);
     let source = Source::new(&image);
     for exposure in [-1., 0., 1., 2., 3.] {

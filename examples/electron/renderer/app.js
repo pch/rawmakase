@@ -173,7 +173,7 @@ editor.onRendered((frame, pixels) => {
   const madeAt = app.stamps.get(frame.edit)
   for (const edit of app.stamps.keys()) if (edit < frame.edit) app.stamps.delete(edit)
   const parts = [`${frame.width} × ${frame.height}${frame.draft ? ' draft' : ''}`]
-  parts.push(`rendered in ${frame.renderMs.toFixed(1)} ms`)
+  parts.push(`rendered in ${frame.renderMs.toFixed(1)} ms on the ${frame.gpu ? 'GPU' : 'CPU'}`)
   if (madeAt !== undefined) parts.push(`${(drawnAt - madeAt).toFixed(0)} ms from the control`)
   $('frame-info').textContent = parts.join(' · ')
   for (const listener of app.drawn) listener({ frame, madeAt, arrivedAt, drawnAt })

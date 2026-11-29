@@ -16,6 +16,8 @@ rawmakase-export = { path = "../rawmakase-export", version = "0.1.0", optional =
 rawmakase-interop = { path = "../rawmakase-interop", version = "0.1.0" }
 rawmakase-model = { path = "../rawmakase-model", version = "0.1.0" }
 anyhow.workspace = true
+# The GPU's options and adapter, which the `gpu-*` features show.
+wgpu = { workspace = true, optional = true }
 # A frame's RGBA is converted across cores.
 rayon.workspace = true
 
@@ -28,6 +30,11 @@ tempfile.workspace = true
 default = ["export"]
 # Writing files: JPEG, TIFF, PNG, JPEG XL, HDR masters and gain maps.
 export = ["dep:rawmakase-export"]
+# Rendering on the GPU, one feature per backend, none by default: a renderer
+# is the CPU's without one. Each is compiled only on its own systems.
+gpu-metal = ["dep:wgpu", "rawmakase-engine/metal"]
+gpu-vulkan = ["dep:wgpu", "rawmakase-engine/vulkan"]
+gpu-dx12 = ["dep:wgpu", "rawmakase-engine/dx12"]
 # The crates' handles on what a context holds, for RAWmakase's own app
 # (`workspace`, no part of the library's surface).
 workspace = []

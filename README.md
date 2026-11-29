@@ -220,6 +220,7 @@ The [website source and deployment guide](website/README.md) live in `website/`.
 
 ```sh
 make check    # every CI check that runs locally: fmt, clippy, tests, cargo doc, MSRV build, scripts
+make check-examples   # the reference apps' Rust side, for a change to one or to the library
 ```
 
 The repository contains no RAW photos, Lightroom catalogs or camera profiles, so tests that need them are ignored by default. Run them with your own files:

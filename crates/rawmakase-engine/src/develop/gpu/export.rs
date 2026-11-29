@@ -11,10 +11,11 @@
 //! falls back to per-band source-strip upload (uploading only the conservative source
 //! rows each output band samples via `S_PHOTO_Y0`) before resorting to Tier-1 CPU.
 //!
-//! No `wgpu` types cross the `rawmakase-engine` boundary: callers interact solely
-//! through [`ExportBackend`], [`ExportBackendPolicy`], [`ExportBackendStatus`],
-//! [`ExportFallbackKind`], [`crate::develop::ExportFormat`], and
-//! [`crate::develop::ExportImage`].
+//! No `wgpu` device or buffer crosses the `rawmakase-engine` boundary: callers
+//! interact solely through [`ExportBackend`], [`ExportBackendPolicy`],
+//! [`ExportBackendStatus`], [`ExportFallbackKind`], [`crate::develop::ExportFormat`]
+//! and [`crate::develop::ExportImage`], and give how its device is opened as
+//! [`super::Options`] ([`ExportBackend::with_gpu`]).
 //!
 //! # Two-tier CPU fallback
 //!
@@ -212,6 +213,10 @@ impl std::fmt::Debug for ExportBackend {
 
 struct ExecState {
     engine: Engine,
+    /// How the device is opened, asked when the engine is first needed: a
+    /// backend that never renders on the GPU (one switched off, or never used)
+    /// asks for nothing, and so starts no device to choose them.
+    options: Arc<dyn Fn() -> super::Options + Send + Sync>,
     #[cfg(test)]
     band_height_override: Option<u32>,
     #[cfg(test)]
@@ -455,6 +460,7 @@ impl ExportBackend {
         Self {
             exec: Mutex::new(ExecState {
                 engine,
+                options: Arc::new(super::Options::default),
                 #[cfg(test)]
                 band_height_override: None,
                 #[cfg(test)]
@@ -499,6 +505,14 @@ impl ExportBackend {
     ) -> Self {
         let (effective, fallback) = resolve_policy(default, switch, can_enable);
         Self::build(effective, fallback)
+    }
+
+    /// This backend with its device opened as `options` say when it is first
+    /// needed, in place of [`super::Options::default`].
+    #[must_use]
+    pub fn with_gpu(self, options: impl Fn() -> super::Options + Send + Sync + 'static) -> Self {
+        self.lock_exec().options = Arc::new(options);
+        self
     }
 
     fn lock_exec(&self) -> std::sync::MutexGuard<'_, ExecState> {
@@ -1267,7 +1281,7 @@ fn run_with_oom_retry<T>(
     }
 
     if matches!(exec.engine, Engine::Uninitialized) {
-        match GpuExportContext::new() {
+        match GpuExportContext::new(&(exec.options)()) {
             Ok(ctx) => {
                 meta.lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -1673,20 +1687,16 @@ const FINISH_HDR_RESIZE_H: usize = 9;
 const FINISH_HDR_FINISH: usize = 10;
 
 impl GpuExportContext {
-    fn new() -> std::result::Result<Self, (ExportFallbackKind, String)> {
+    fn new(options: &super::Options) -> std::result::Result<Self, (ExportFallbackKind, String)> {
         if wgpu::Instance::enabled_backend_features().is_empty() {
             return Err((
                 ExportFallbackKind::NoHardwareAdapter,
                 "No wgpu backend features enabled in this build".into(),
             ));
         }
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: super::backends(),
-            backend_options: super::backend_options(),
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
+        let instance = options.instance();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
+            power_preference: options.power_preference,
             force_fallback_adapter: false,
             compatible_surface: None,
             ..Default::default()
@@ -3671,6 +3681,7 @@ impl ExportBackend {
         Self {
             exec: Mutex::new(ExecState {
                 engine: Engine::Mock(driver),
+                options: Arc::new(super::Options::default),
                 band_height_override: None,
                 max_binding_override: None,
             }),

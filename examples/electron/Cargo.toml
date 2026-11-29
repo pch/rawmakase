@@ -26,6 +26,16 @@ serde_json = "1"
 napi = { version = "3.16", features = ["napi8"], optional = true }
 napi-derive = { version = "3.7", optional = true }
 
+
+# The GPU backend of each system the app is built for, which its renderers use
+# when there is a hardware adapter, and the CPU otherwise.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+rawmakase-core = { path = "../../crates/rawmakase-core", features = ["gpu-metal"] }
+[target.'cfg(windows)'.dependencies]
+rawmakase-core = { path = "../../crates/rawmakase-core", features = ["gpu-dx12"] }
+[target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
+rawmakase-core = { path = "../../crates/rawmakase-core", features = ["gpu-vulkan"] }
+
 [build-dependencies]
 napi-build = "2.7"
 

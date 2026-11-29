@@ -177,8 +177,15 @@ fi
 # or ONNX Runtime binding (the plan's eighth measure).
 apps='sqlite.*|libsqlite3-sys|rusqlite|reqwest|ureq|hyper|isahc|curl.*|attohttpc'
 for manifest in $(git ls-files 'examples/*/Cargo.toml'); do
-    found=$(cargo tree --locked --manifest-path "$manifest" --all-features --target all \
-        -e normal,build --prefix none --format '{p}' | sort -u \
+    # A tree that can't be read (a lock file out of date) fails the check,
+    # rather than reading as a tree with nothing forbidden in it.
+    if ! tree=$(cargo tree --locked --manifest-path "$manifest" --all-features --target all \
+        -e normal,build --prefix none --format '{p}'); then
+        echo "$manifest: its tree can't be read from its lock file" >&2
+        status=1
+        continue
+    fi
+    found=$(echo "$tree" | sort -u \
         | grep -E "^(rawmakase|rawmakase-extensions|rawmakase-catalog|rfd|emath|ecolor|$gui|$c_imaging|$inference|$apps) " || true)
     if [ -n "$found" ]; then
         echo "$manifest must not depend on:" >&2

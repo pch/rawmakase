@@ -30,6 +30,12 @@ curve to add a point, drag it, double-click it to remove it, and Export. The
 format is the extension you choose: JPEG, 16-bit TIFF or PNG, in sRGB. A file
 already there is replaced, as the save dialog asked.
 
+Frames render on the GPU of the system's backend (Metal on a Mac, Vulkan on
+Linux, DirectX 12 on Windows), which `Cargo.toml` turns on, where there is a
+hardware adapter, and on the CPU otherwise; the line under the photo says
+which. DirectX 12's shader compiler is looked for beside the addon, as an app
+would ship it, and Windows' FXC compiles without it.
+
 ## How it is put together
 
 | File | What it is |
@@ -54,7 +60,8 @@ cargo test                   # the editor, without Node
 cargo test -- --ignored      # the desktop's pixels; needs the desktop binary:
                              #   cargo build --bin rawmakase             (repository root)
 npm run probe                # the scripted window: timings and screenshots in probe-out/
-cargo run --release --bin headless -- bench --home <dir> <photo> --edge <pixels>
+npm run build && electron . --probe=<dir> --photo=<file> --cpu   # the same on the CPU
+cargo run --release --bin headless -- bench --home <dir> <photo> --edge <pixels> [--device cpu]
 ```
 
 - **The editor** ([`tests/editor.rs`](tests/editor.rs)): on the color-chart
@@ -69,11 +76,15 @@ cargo run --release --bin headless -- bench --home <dir> <photo> --edge <pixels>
   called from Rust, and the editor itself timed from a slider's change to its
   frame's RGBA with no Node. Each records the frame's size.
 
-Node and Electron are not built in CI; its "Reference apps" job formats,
-lints (with and without the addon) and tests the Rust side.
+Node and Electron are not built in CI. Its "Electron example" workflow
+formats, lints (with and without the addon) and tests the Rust side, the
+desktop's pixels included, on the pull requests that change this folder or
+the library crate, weekly and on demand; `make check-examples` does the
+same here.
 
 ## What it does not do
 
-No Undo or Redo (the edit session is still in the desktop app), no GPU (no
-wgpu backend is compiled into this build), no crop, masks or presets, no 100%
-view, and no raw defaults other than Adobe Default.
+No Undo or Redo (the edit session is still in the desktop app), no crop,
+masks or presets, no 100% view, and no raw defaults other than Adobe Default.
+Frames are pixels sent to a canvas, not textures: a page can't draw a
+texture on the addon's device.

@@ -1,8 +1,8 @@
 //! A HEIC (a HEIF of HEVC) still: our reading of its container
 //! ([`rawmakase_interop::isobmff`]) here, its pixels decoded by the system's
-//! HEVC decoder: macOS's ImageIO (`imageio`), Windows Imaging Component
-//! (`wic`), and elsewhere, as on Linux, the system's libheif (`libheif`),
-//! opened when first needed. The header here says the size, crop, color and
+//! HEVC decoder: ImageIO on Apple's systems (`imageio`), Windows Imaging
+//! Component (`wic`), and elsewhere, as on Linux, the system's libheif
+//! (`libheif`), opened when first needed. The header here says the size, crop, color and
 //! orientation, and what Develop refuses.
 //!
 //! RAWmakase has no HEVC decoder of its own, as HEVC is patented. Without the
@@ -25,7 +25,7 @@
 //! Alpha, depth maps and thumbnails are not shown; an alpha image, which a
 //! system decoder decodes with the image, is held to the image's limits with it.
 //!
-//! On macOS and with libheif, a gain map ([`Map`]) makes the photo an HDR edit: an
+//! With ImageIO and with libheif, a gain map ([`Map`]) makes the photo an HDR edit: an
 //! ISO 21496-1 `tmap` item over the primary image and its map, or else Apple's own
 //! auxiliary image (`urn:com:apple:photo:2020:aux:hdrgainmap`). The system decoder
 //! decodes the map with the image. On Windows it is not read, and the photo opens as
@@ -44,9 +44,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod imageio;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 use imageio::pixels;
 #[cfg(windows)]
 mod wic;
@@ -63,12 +63,12 @@ fn pixels(_: HeicFile) -> Result<Pixels> {
 }
 
 /// Whether this system can decode a HEIC's pixels, or what to install:
-/// macOS can; Windows' extensions are found only by decoding; elsewhere,
-/// libheif with its HEVC decoder.
+/// Apple's systems can; Windows' extensions are found only by decoding;
+/// elsewhere, libheif with its HEVC decoder.
 pub(super) fn decoder() -> std::result::Result<(), String> {
     #[cfg(all(unix, not(target_vendor = "apple")))]
     return libheif::available();
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_vendor = "apple", windows))]
     return Ok(());
     #[cfg(not(any(unix, windows)))]
     Err("RAWmakase can't show HEIF images on this system".into())
@@ -516,7 +516,7 @@ impl HeicFile {
 
     /// The whole file, from the open file the header was read from, for a
     /// system decoder that reads it from memory.
-    #[cfg(any(target_os = "macos", all(unix, not(target_vendor = "apple"))))]
+    #[cfg(unix)]
     fn bytes(&mut self) -> Result<Vec<u8>> {
         use std::io::{Read, Seek, SeekFrom};
         let mut bytes = Vec::new();

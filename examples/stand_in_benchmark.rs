@@ -114,7 +114,7 @@ fn main() -> Result<()> {
         (loaded, ms(t))
     };
     let image = std::sync::Arc::new(cached.0);
-    let mut gpu = develop::PreviewRenderer::with_gpu();
+    let mut gpu = develop::PreviewRenderer::with_gpu(rawmakase::environment::gpu_options());
     // BUSY=1 keeps a build running meanwhile, as a background build would.
     let stop = std::sync::Arc::new(AtomicBool::new(false));
     let busy = std::env::var_os("BUSY").filter(|v| !v.is_empty()).map(|_| {

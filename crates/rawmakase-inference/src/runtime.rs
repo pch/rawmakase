@@ -51,7 +51,7 @@ static ENVIRONMENT: Mutex<Option<Environment>> = Mutex::new(None);
 pub fn runtime_file_names() -> &'static [&'static str] {
     if cfg!(target_os = "windows") {
         &["onnxruntime.dll"]
-    } else if cfg!(target_os = "macos") {
+    } else if cfg!(target_vendor = "apple") {
         &["libonnxruntime.dylib"]
     } else {
         &["libonnxruntime.so", "libonnxruntime.so.1"]
@@ -511,6 +511,15 @@ fn open_runtime(path: &Path) -> Result<Environment, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A dynamic library on any of Apple's systems is a `.dylib`, on an iPad as
+    /// on a Mac.
+    #[test]
+    fn apples_systems_look_for_a_dylib() {
+        if cfg!(target_vendor = "apple") {
+            assert_eq!(runtime_file_names(), ["libonnxruntime.dylib"]);
+        }
+    }
 
     #[test]
     fn a_missing_runtime_is_an_error_value() {

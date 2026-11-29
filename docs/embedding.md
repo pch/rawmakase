@@ -6,9 +6,9 @@ interface. This guide is for the programmer writing that app. How the library
 is being built, and what comes next, is the [library plan](embedding-plan.md).
 
 **Status: being built.** One photo, start to finish: opening it, decoding,
-editing its settings, presets and Auto, rendering a view and exporting a
-file. Catalogs, the edit session, the GPU and AI Denoise come in the plan's
-later steps. Nothing is stable before 1.0: pin a release tag.
+editing its settings, presets and Auto, rendering a view on the CPU or the
+GPU and exporting a file. Catalogs, the edit session and AI Denoise come in
+the plan's later steps. Nothing is stable before 1.0: pin a release tag.
 
 ## Depending on it
 
@@ -23,6 +23,14 @@ rawmakase-core = { git = "https://github.com/pch/rawmakase", tag = "vX.Y.Z" }
 That is the only RAWmakase crate an app names. The crates under it
 (`rawmakase-model`, `rawmakase-decode` and the others) are how it is built;
 their own public items promise nothing.
+
+It builds for Linux, Windows, macOS, and iOS and iPadOS (`aarch64-apple-ios`,
+and `aarch64-apple-ios-sim` for the simulator). On Apple's systems a HEIC is
+decoded by ImageIO, and the library links ImageIO's name for an ISO gain map,
+which macOS 15 and iOS and iPadOS 18 added: an app built on it runs on those
+or later.
+[`examples/swift`](../examples/swift/README.md) shows it from SwiftUI
+through UniFFI, with tests that run in the iOS simulator.
 
 ## The context
 
@@ -45,15 +53,15 @@ What the context takes today:
 | --- | --- | --- |
 | The data folders, in order | Imported lens profiles, camera profiles and XMP presets are looked for in each one's `lens-profiles`, `camera-profiles` and `xmp-presets`; Lensfun's database and the presets' order are kept in the first | None: only RAWmakase's own profiles and presets |
 | The cache folder, its limits and a build id, given together | Decoded photos and AI Denoise's results are kept there, up to the limits (4 GiB and 10 GiB by default), and Camera Look's fits | No cache |
+| The GPU, with a `gpu-*` feature (`ContextBuilder::gpu`) | What renderers render on: a device of the context's own, opened with the backends, flags, power preference and DirectX compiler's folder an app gives (`Gpu::Open`), or none (`Gpu::Off`) | A device of its own, with every backend compiled in |
 
 The build id names the build that made a cache's entries; entries of another
 id are not read. There is no default, since a default would let a newer
 library read an older one's results: give one that changes whenever your app
 or the library changes, such as your app's version and build number.
 
-More values join as the library takes them (fonts, the GPU, the ONNX
-Runtime's path); a value is offered only once the library reads it from the
-context.
+More values join as the library takes them (fonts, the ONNX Runtime's
+path); a value is offered only once the library reads it from the context.
 
 What a photo without an edit starts from is not the context's, since an
 app's preferences change it while photos are open: `Context::raw_defaults`
@@ -104,6 +112,55 @@ ctx.export(&photo, &recipe, &ExportSettings::default(), "out.jpg", false, cancel
 A context is cheap to clone, and a clone is the same context. It is `Send` and
 `Sync`.
 
+## The GPU
+
+Renderers render on the GPU with one of the `gpu-*` features: `gpu-metal`,
+`gpu-vulkan` or `gpu-dx12`, each wgpu's backend of that name, none on by
+default and each compiled only on its own systems. An app turns on its
+target's, as the examples do:
+
+```toml
+[target.'cfg(target_vendor = "apple")'.dependencies]
+rawmakase-core = { git = "…", tag = "…", features = ["gpu-metal"] }
+[target.'cfg(windows)'.dependencies]
+rawmakase-core = { git = "…", tag = "…", features = ["gpu-dx12"] }
+[target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
+rawmakase-core = { git = "…", tag = "…", features = ["gpu-vulkan"] }
+```
+
+Without one, there is no GPU to configure and every renderer is the CPU's.
+With one, the context opens a device of its own when its first renderer is
+made, unless told not to (`Gpu::Off`). Its backends are tried in the
+order `GpuOptions::backends` gives, by default DirectX 12 before Vulkan as
+the desktop tries them (#623). Nothing is read from the
+environment: DirectX 12's shader compiler is loaded from the folder
+`GpuOptions::dxc_dir` names, never from beside the executable, which in an
+Electron app is Electron's, and FXC compiles without it.
+`Context::gpu_adapter` names the adapter, or says why there is none.
+
+A renderer on the GPU renders what the GPU port covers there and the rest on
+the CPU; `Frame::on_gpu` says which. A frame asked for as pixels
+(`Renderer::render`) is finished on the GPU and read back as 8-bit RGBA, so
+its `rgb16` is the 8-bit values widened. A frame is pixels, never a texture
+on the app's own device: no app on the library draws with wgpu yet (Electron
+and SwiftUI can't use its textures), so the plan defers that until one asks.
+
+A frame larger than the device's textures or buffers is finished on the CPU,
+and the next one that fits is the GPU's again. A device
+that is lost or destroyed is not recovered: renders on it fail, and today
+may panic inside wgpu, so an app that loses its device makes a new context.
+
+Each renderer compiles its shaders as it first needs them, which costs more
+than a small frame on the CPU: `Context::render`, which keeps nothing,
+renders a frame of up to a megapixel on the CPU and a larger one on a new
+renderer on the GPU (on a 24 MP photo on a Radeon 780M, 339 ms on the CPU
+against 404 ms on the GPU at 512 pixels, and 1,759 against 512 ms in full).
+An editor, or an app rendering many thumbnails on one thread, keeps a
+`Renderer`, which renders on the GPU every time. The GPU
+port's agreement with the CPU is validated on an Apple M1 Pro; other GPUs
+can differ a little more (an AMD Radeon 780M exceeds two of its test
+tolerances slightly).
+
 ## Errors
 
 Every operation returns `rawmakase_core::Error`. Its `kind()` says what
@@ -153,9 +210,9 @@ moves here as each part is built.
 
 ## Changes
 
-The library's public items are listed in
-[`crates/rawmakase-core/public-api.txt`](../crates/rawmakase-core/public-api.txt),
-which CI compares with the code. Each change to them is noted here.
+Each change to the library's public items is noted here. Nothing is
+promised before 1.0, and the items are not listed or compared in CI until
+the surface is promised (the plan's stage 6).
 
 - **Started**: `Context` with its cache (folder, limits, build id), `Error`
   and `ErrorKind`.
@@ -204,8 +261,7 @@ which CI compares with the code. Each change to them is noted here.
   `CameraDefault` are the library's values. `Cancelled`, which
   `Cancel::check` returns, is re-exported. The model's methods on these,
   which took the decoder's metadata and camera profiles, are no longer
-  shown, and the listing check refuses any item that names a type an app
-  can't name from the library.
+  shown, and no item names a type an app can't name from the library.
 - **Raw defaults given to each photo**: `ContextBuilder::raw_defaults` is
   gone. `Context::raw_defaults` reads raw defaults into `Defaults`, which
   `Photo::starting_recipe` takes, so an app whose preferences change gives
@@ -217,3 +273,18 @@ which CI compares with the code. Each change to them is noted here.
   `Rendered` run what an editor's render thread does, which the Electron
   example had written out; `Mailbox`, `Numbered`, `Taken` and `Shown` are
   no longer shown.
+- **The GPU**: the `gpu-metal`, `gpu-vulkan` and `gpu-dx12` features, and
+  with them `Gpu`, `GpuOptions` and `GpuBackend`, `ContextBuilder::gpu`,
+  `Context::gpu_adapter`, and wgpu, re-exported as `wgpu`.
+  `Frame::on_gpu` and `into_rgba8` are there with or without them.
+- **No texture path yet**: `Renderer::present` and `present_draft`,
+  `Presented`, `reconfiguring_surface`, `Gpu::Device` and `Gpu::limits`
+  are gone, before any release had them: no app on the library drew with
+  wgpu. A frame is pixels, finished on the GPU.
+- **Kinds the docs promised**: a recipe with another camera's profile is
+  `Invalid`, `Photo::save_recipe`'s refusal of a mask made from a selection
+  is `Invalid`, and sensor data RAWmakase can't develop is `Unsupported`,
+  where each was `Other`.
+- **One-off frames by size**: `Context::render` renders a frame of up to a
+  megapixel on the CPU, with or without a GPU feature, and a larger one on
+  the GPU; a kept `Renderer` uses the GPU.

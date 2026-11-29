@@ -28,6 +28,10 @@ pub struct Command {
     /// Time Develop's renders while Amount moves: a Fit view of this long edge and a
     /// 100% region of 1600 × 1000.
     pub bench_fit: Option<u32>,
+    /// How the GPU those renders time is opened: the caller's (the desktop's
+    /// `environment::gpu_options`), given only when they run (`bench_fit` or
+    /// `bench_plain`).
+    pub gpu: Option<crate::develop::gpu::Options>,
     /// Writes centre crops of `camera_crop` pixels of the camera image (white balanced
     /// camera RGB, highlights recovered) here: `plain.f32`, `ai.f32` and `nr<L>.f32` for
     /// each Luminance noise reduction amount in `nr_luma` (Color at its default), with
@@ -100,7 +104,13 @@ pub fn command(c: Command) -> Result<()> {
         let recipe = crate::model::recipe::Recipe::for_metadata(&plain.metadata);
         let before = resident_mb();
         let peak = Peak::start();
-        bench(&plain, None, &recipe, c.bench_fit.unwrap_or(2000))?;
+        bench(
+            &plain,
+            None,
+            &recipe,
+            c.bench_fit.unwrap_or(2000),
+            c.gpu.as_ref(),
+        )?;
         println!(
             "{}",
             serde_json::json!({"resident_before_mb": before, "drag_peak_mb": peak.finish()})
@@ -171,7 +181,7 @@ pub fn command(c: Command) -> Result<()> {
         drop(held);
         let after_job = resident_mb();
         let peak = Peak::start();
-        bench(&plain, Some(&source), &recipe, fit)?;
+        bench(&plain, Some(&source), &recipe, fit, c.gpu.as_ref())?;
         println!(
             "{}",
             serde_json::json!({
@@ -308,12 +318,13 @@ fn bench(
     source: Option<&AiSource>,
     recipe: &crate::model::recipe::Recipe,
     fit: u32,
+    gpu: Option<&crate::develop::gpu::Options>,
 ) -> Result<()> {
     use std::time::Instant;
     let mut renderer = if std::env::var_os("RAWMAKASE_BENCH_CPU").is_some() {
         crate::develop::PreviewRenderer::with_processor(Err(anyhow!("CPU bench")))
     } else {
-        crate::develop::PreviewRenderer::with_gpu()
+        crate::develop::PreviewRenderer::with_gpu(&gpu.cloned().unwrap_or_default())
     };
     renderer.set_ai(source.cloned());
     let mut recipe = recipe.clone();

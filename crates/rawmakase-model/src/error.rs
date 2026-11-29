@@ -53,7 +53,11 @@ macro_rules! kind {
                 Self(Cause::Over(message.into(), cause))
             }
             /// `error`, which already says what happened, as this kind: it
-            /// prints as `error` does, causes and all.
+            /// prints as `error` does, causes and all. `error` itself is not
+            /// in the chain after this kind (it would print twice), so its type
+            /// is hidden from a caller that looks for one: it must not be a
+            /// failure of another kind, a cancelled job above all, which would
+            /// then read as this one. Wrap such an error with `over` instead.
             pub fn from_error(error: anyhow::Error) -> Self {
                 Self(Cause::Error(error))
             }

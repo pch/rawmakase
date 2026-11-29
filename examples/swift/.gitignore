@@ -1,0 +1,6 @@
+/target/
+/.build/
+/.swiftpm/
+# What scripts/build.sh makes: the XCFramework and the generated Swift.
+/build/
+/Sources/RawmakaseBinding/

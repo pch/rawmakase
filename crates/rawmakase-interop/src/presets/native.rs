@@ -33,12 +33,15 @@ pub struct LoadedPreset {
 /// Saves `r`, the edit of a photo `m` describes, as a preset.
 pub fn save_preset(path: &Path, r: &Recipe, m: &Metadata) -> Result<()> {
     r.validate()?;
-    anyhow::ensure!(
-        !r.masks
-            .iter()
-            .any(crate::model::masks::MaskGroup::has_raster),
-        "A preset cannot hold masks made from a selection; leave Masking out of it"
-    );
+    if r.masks
+        .iter()
+        .any(crate::model::masks::MaskGroup::has_raster)
+    {
+        return Err(rawmakase_model::error::Invalid::new(
+            "A preset cannot hold masks made from a selection; leave Masking out of it",
+        )
+        .into());
+    }
     // Spot removal is specific to its photo; Lightroom presets never include it.
     let (mut recipe, local) = r.split_local();
     // Auto white balance was estimated for this photo; applied elsewhere its values are
@@ -377,7 +380,9 @@ mod tests {
         };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("p.json");
-        assert!(save_preset(&path, &r, &Metadata::default()).is_err());
+        let e = save_preset(&path, &r, &Metadata::default()).unwrap_err();
+        // Typed, so a caller tells a recipe it may not save from a failed write.
+        assert!(e.is::<rawmakase_model::error::Invalid>(), "{e:#}");
         assert!(!path.exists());
     }
     #[test]

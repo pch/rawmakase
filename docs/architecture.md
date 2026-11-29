@@ -81,11 +81,11 @@ the app, runs them, and `scripts/deps-crates.txt` keeps them out.)
 | `rawmakase-model` | What an edit is, as values: the recipe and its settings, camera and lens profiles, color primitives, DNG hints, output buffers, file identity and storage helpers; whether a photo matches the filter bar or a smart collection's rules, and Lightroom's rule text (`collection_rules`, over a plain `Entry` the catalog session builds) | The RAW decoders, the renderer, wgpu, the GUI |
 | `rawmakase-interop` | The file formats and presets over the model: XMP, Lightroom's Develop settings, presets, raw defaults, EXIF and JPEG, export settings, and which edit a photo develops with (`edits`) | The same |
 | `rawmakase-catalog` | The SQLite catalog, Lightroom catalog import, file operations, and the stored edit records `edits` resolves | The same |
-| `rawmakase-engine` | The renderer (`develop`): the CPU pipeline, which is the reference, the GPU preview port, and the headless GPU export core (`ExportBackend`, without exposing `wgpu` outside the crate) | The RAW decoders, the catalog, the GUI |
+| `rawmakase-engine` | The renderer (`develop`): the CPU pipeline, which is the reference, the GPU preview port, and the headless GPU export core (`ExportBackend`, whose devices and buffers stay inside the crate; a caller gives only how its device is opened, `develop::gpu::Options`) | The RAW decoders, the catalog, the GUI |
 | `rawmakase-raw` | RAWmakase's own RAW decoders ([RAW decoding](raw-decoding.md)) | Everything but `rawmakase-tiff` and `rawmakase-cancel` |
 | `rawmakase-tiff` | The bounded TIFF reader DNGs and RAW containers use; no RAW knowledge | Everything |
 | `rawmakase-fs` | What moving a user's file needs of the file system, policy-free: exclusive renames, file ids, exact listings, name comparison, containment, volume facts and a copy's steps, one file per system, with the unsafe system calls the model used to hold. The catalog's file operations and the app's Trash use it | Every other workspace crate; the value, file-format, rendering, decoding and export crates never reach it |
-| `rawmakase-core` | The library other apps link ([guide](embedding.md), [plan](embedding-plan.md)): a `Context` built from values, which makes the libraries and caches, the operations on a photo (open, decode, edit, render, and export with the `export` feature), and one `Error` whose `ErrorKind` comes from the crates' typed causes. Its public items are listed in `public-api.txt`, compared in CI | Every crate under it (none depends on it), the app crate, the GUI, the extension host, the selection models |
+| `rawmakase-core` | The library other apps link ([guide](embedding.md), [plan](embedding-plan.md)): a `Context` built from values, which makes the libraries and caches, the operations on a photo (open, decode, edit, render, on the GPU with a `gpu-*` feature, and export with the `export` feature), and one `Error` whose `ErrorKind` comes from the crates' typed causes | Every crate under it (none depends on it), the app crate, the GUI, the extension host, the selection models |
 | `rawmakase-cancel` | `Cancel`, the borrowed request to stop long-running work, which its owner's flag sets: every crate that does such work takes one, and owners keep their flags. Work that stops returns its `Cancelled`, so a caller tells a cancelled job from a failed one by type | Everything |
 | `rawmakase-decode` | Opening and decoding photos: the only crate that reaches `rawmakase-raw`; color management, demosaicing, rendered files (JPEG … HEIF), the full-size decode and its cache, opening editable previews and their record's format, AI Denoise's packing and assembly, Camera Look fitting | C imaging libraries, image encoders, the catalog, export, the GUI |
 | `rawmakase-hdr-merge` | Merge to HDR ([Merge to HDR](hdr-merge.md)): checking a bracket, decoding its frames through `rawmakase-decode` (`Raw::develop_frame`), aligning them to the reference frame (Auto Align), deghosting, measuring their exposure ratios and noise, the noise-weighted merge, and the DNG writer, a linear raw image of half-precision samples with the camera's color, levels, EXIF, maker note, XMP and preview, in a TIFF writer of its own (`rawmakase-tiff` stays the bounded reader); `write_dng` publishes it beside the sources without replacing a file | The catalog, export, the app, the GUI, inference and the extension crates |
@@ -392,13 +392,18 @@ slider still shows frames during a drag; any other render, and the next view or
 photo, cancels the running ones, and a result older than the one shown is dropped.
 
 `develop::PreviewRenderer` owns the optional GPU processor and fallback state.
-The desktop renderer creates it on its worker thread. Headless UI tests and the
+The desktop renderer creates it on its worker thread. The engine compiles a GPU
+backend only with its feature (`metal`, `vulkan`, `dx12`, none by default; the
+app turns on all three) and opens a device only as it is told
+(`develop::gpu::Options`, which the desktop's `environment::gpu_options` builds
+from wgpu's variables at startup), so a library build without a backend renders
+on the CPU and reads no GPU variable. Headless UI tests and the
 legacy `worker::renderer` entry point remain CPU-only. Domain color processing
 and RAW development keep the CPU pipeline as the authoritative reference: the GPU
 preview port covers recipes resolved with a camera profile, and everything else
 renders on the CPU. For exports, `develop::ExportBackend` provides a separate
 dedicated headless compute device (decoupled from eframe's UI device and
-`SURFACE` lock, with no `wgpu` types exported outside `rawmakase-engine`),
+`SURFACE` lock, with no `wgpu` device or buffer exported outside `rawmakase-engine`),
 executing banded SDR renders with deterministic two-tier fallback to the CPU
 `develop::render_export` oracle. Desktop exports and Build Standard-Sized and 1:1
 Previews share one backend, `environment::export_backend()`, which the editor creates and

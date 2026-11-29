@@ -774,7 +774,8 @@ fn jobs_queued_when_the_gpu_fails_move_to_the_cpu() {
 /// Issue 808 (D3): Develop's request is keyed by the file's identity captured before
 /// decoding, without reading the file on the calling thread (the UI's): a file on a
 /// stalled drive must not freeze the window. The worker still checks the file.
-#[cfg(unix)]
+/// Not on iOS, which has no `mkfifo` program to make the pipe with.
+#[cfg(all(unix, not(target_os = "ios")))]
 #[test]
 fn a_request_does_not_read_the_file_on_the_calling_thread() {
     let f = fixture(Provider::Cpu, Behaviour::default());
@@ -1065,7 +1066,12 @@ fn a_result_key_keeps_its_form() {
 }
 
 /// The Neural Engine's tests: the stand-in loader runs whatever it is asked to.
-#[cfg(all(test, target_vendor = "apple", target_arch = "aarch64"))]
+#[cfg(all(
+    test,
+    target_vendor = "apple",
+    target_arch = "aarch64",
+    not(target_abi = "sim")
+))]
 mod neural_engine {
     use super::*;
 
