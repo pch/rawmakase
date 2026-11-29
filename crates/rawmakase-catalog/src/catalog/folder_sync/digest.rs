@@ -118,27 +118,27 @@ pub(super) const PHOTO_TABLES: [(&str, Sql, Sql); 23] = [
         sql!("SELECT photo, * FROM photo_notes"),
     ),
     // Only what the user decided about the photo's faces: a face confirmed as
-    // someone and each person a face was said not to be, with whether the face
-    // is confirmed and a confirmed face's person. The faces scans find and the
-    // groups and suggestions grouping writes in the background, a decided
-    // face's included, are no change of the photo's: grouping may answer while
-    // Synchronize's review is open, and the review's moves and removals still
-    // apply.
+    // someone, a region's name dismissed (an empty name) and each person a face
+    // was said not to be, with whether the face is confirmed, a confirmed face's
+    // person and the face's name. The faces scans find and the groups and
+    // suggestions grouping writes in the background, a decided face's included,
+    // are no change of the photo's: grouping may answer while Synchronize's
+    // review is open, and the review's moves and removals still apply.
     (
         "faces",
         sql!(
             "SELECT f.id, CASE WHEN f.state='confirmed' THEN f.person END,
-                    CASE WHEN f.state='confirmed' THEN 1 ELSE 0 END, r.person
+                    CASE WHEN f.state='confirmed' THEN 1 ELSE 0 END, f.name, r.person
              FROM faces f
              LEFT JOIN face_rejections r ON r.face=f.id
-             WHERE f.photo=? AND (f.state='confirmed' OR r.face IS NOT NULL)"
+             WHERE f.photo=? AND (f.state='confirmed' OR f.name='' OR r.face IS NOT NULL)"
         ),
         sql!(
             "SELECT f.photo, f.id, CASE WHEN f.state='confirmed' THEN f.person END,
-                    CASE WHEN f.state='confirmed' THEN 1 ELSE 0 END, r.person
+                    CASE WHEN f.state='confirmed' THEN 1 ELSE 0 END, f.name, r.person
              FROM faces f
              LEFT JOIN face_rejections r ON r.face=f.id
-             WHERE f.state='confirmed' OR r.face IS NOT NULL"
+             WHERE f.state='confirmed' OR f.name='' OR r.face IS NOT NULL"
         ),
     ),
     (

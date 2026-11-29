@@ -237,7 +237,7 @@ impl LibraryCore {
                         report.unreadable.push((path.to_path_buf(), (*why).into()));
                         return ((None, report), None);
                     }
-                    let read = crate::catalog_session::read_file_metadata(path);
+                    let read = crate::catalog_session::reread_file_metadata(path);
                     // The file is opened again only when the camera's counts.
                     let location =
                         crate::catalog_session::camera_location(read.0.as_ref(), &read.1, || {
@@ -388,6 +388,8 @@ impl LibraryCore {
         let mut report = reread.report;
         let written = self.session.apply_file_metadata(&ids, &read, &locations)?;
         report.unreadable.extend(written.unreadable);
+        // The files' face regions may have changed the names suggested for faces.
+        self.people_names_changed();
         let all_edits_after = self.session.catalog().edit_row_snapshots(&ids)?;
         let mut edits_before = Vec::new();
         let mut edits_after = Vec::new();

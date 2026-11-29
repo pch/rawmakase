@@ -503,13 +503,16 @@ CREATE TABLE IF NOT EXISTS person_keywords (
 
 -- A face found in a master photo's file by `model` (the models and their
 -- version): its box (`x`, `y`, `w`, `h`) as fractions of the image's width
--- and height, the photo's preview turned upright by its file's orientation,
--- the detector's `score`, the box's shorter side in the pixels of the image
--- analysed (`pixels`), the five
+-- and height, the photo's preview turned upright by its file's orientation, the detector's `score`, the box's
+-- shorter side in the pixels of the image analysed (`pixels`), the five
 -- landmarks in the same frame and the model's unit vector, both as
 -- little-endian 32-bit floats. `person` is who a person said it is
 -- ('confirmed') or grouping thinks it is ('suggested'), NULL while
--- 'unnamed'; `cluster` is the group of unnamed faces it is in.
+-- 'unnamed'; `cluster` is the group of unnamed faces it is in. `name` is,
+-- for a face region another application named (model 'mwg-rs', never a
+-- person's), that name; for a face found, the name such
+-- a region where it is gives it, for the user to confirm, and '' once the
+-- user decided otherwise.
 CREATE TABLE IF NOT EXISTS faces (
     id INTEGER PRIMARY KEY,
     photo INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
@@ -524,7 +527,8 @@ CREATE TABLE IF NOT EXISTS faces (
     embedding BLOB NOT NULL,
     person INTEGER REFERENCES people(id),
     state TEXT NOT NULL CHECK(state IN ('unnamed', 'suggested', 'confirmed')),
-    cluster INTEGER
+    cluster INTEGER,
+    name TEXT
 );
 CREATE INDEX IF NOT EXISTS faces_photo ON faces(photo, model);
 CREATE INDEX IF NOT EXISTS faces_person ON faces(person);

@@ -51,6 +51,9 @@ pub struct Data {
     pub by_photo: HashMap<PhotoId, Vec<usize>>,
     /// The size of the image each master's faces were found in.
     pub sizes: HashMap<PhotoId, (u32, u32)>,
+    /// The names face regions other applications named suggest for faces, until the
+    /// user decides.
+    pub named_elsewhere: HashMap<FaceId, String>,
 }
 
 /// The face models a scan runs: their pack's folder, installed, and the ONNX Runtime
@@ -152,7 +155,7 @@ impl LibraryCore {
     }
 
     /// People's names are read again: their keywords were renamed, deleted or put
-    /// back.
+    /// back, or files read again gave other names to suggest.
     pub(crate) fn people_names_changed(&mut self) {
         self.people.data = None;
     }
@@ -627,11 +630,15 @@ impl LibraryCore {
                 by_photo.entry(f.photo).or_default().push(i);
             }
             let sizes = catalog.face_scan_sizes(&FACES.key()).unwrap_or_default();
+            let named_elsewhere = catalog
+                .faces_named_elsewhere(&FACES.key())
+                .unwrap_or_default();
             self.people.data = Some(Data {
                 faces,
                 people,
                 by_photo,
                 sizes,
+                named_elsewhere,
             });
         }
         self.people.data.as_ref().expect("read above")

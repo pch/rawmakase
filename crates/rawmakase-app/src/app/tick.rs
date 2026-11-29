@@ -476,6 +476,7 @@ mod tests {
             model: rawmakase_faces::FACES.key(),
             identity: crate::storage::Identity::read(&photos.join("a.jpg"))?,
             size: (8, 8),
+            orientation: Some(1),
             faces: vec![crate::catalog::FoundFace {
                 bbox: [0.1, 0.1, 0.5, 0.5],
                 score: 0.9,

@@ -2407,6 +2407,7 @@ fn remove_person_info_leaves_peoples_keywords_out() -> anyhow::Result<()> {
             prefix_hash: "0".into(),
         },
         size: (800, 600),
+        orientation: Some(1),
         faces: vec![crate::catalog::FoundFace {
             bbox: [0.1, 0.1, 0.2, 0.2],
             score: 1.,
@@ -2503,13 +2504,14 @@ fn remove_person_info_leaves_a_person_out_of_keywords_under_them() -> anyhow::Re
     catalog.set_finds_people(true)?;
     let saved = catalog.save_face_scans(&[crate::catalog::FaceScan {
         photo: ids[2],
-        model: "test".into(),
+        model: rawmakase_faces::FACES.key(),
         identity: crate::storage::Identity {
             size: 1,
             modified_ns: 1,
             prefix_hash: "0".into(),
         },
         size: (8, 8),
+        orientation: Some(1),
         faces: vec![crate::catalog::FoundFace {
             bbox: [0.1, 0.1, 0.5, 0.5],
             score: 1.,

@@ -318,6 +318,7 @@ mod scenarios {
             model: "m".into(),
             identity,
             size: (800, 600),
+            orientation: Some(1),
             faces: vec![],
         };
         let older = crate::storage::Identity {
@@ -360,6 +361,7 @@ mod scenarios {
             model: "m".into(),
             identity,
             size: (800, 600),
+            orientation: Some(1),
             faces: (0..n)
                 .map(|i| crate::catalog::FoundFace {
                     bbox: [0.05 + 0.45 * i as f32, 0.1, 0.4, 0.4],
@@ -376,17 +378,25 @@ mod scenarios {
     /// Grouping writes in the background, also while Synchronize's review is open:
     /// its groups and suggestions for a missing photo's faces are no change of the
     /// photo's, and its verified move still applies. So too for a face the user
-    /// decided about before the scan (a person rejected), which grouping still
-    /// suggests someone for.
+    /// decided about before the scan (a person rejected, a region's name dismissed),
+    /// which grouping still suggests someone for.
     #[test]
     fn review_grouping_between_scan_and_apply() -> Result<()> {
-        for before in ["nothing", "rejected"] {
+        for before in ["nothing", "rejected", "dismissed"] {
             let mut f = fixture()?;
             let id = f.id("IMG_1001.dng");
             let face = with_a_face(&mut f, id)?;
             let (ann, carl) = (f.cat.person_named("Ann")?, f.cat.person_named("Carl")?);
-            if before == "rejected" {
-                f.cat.reject_faces(&[face], ann)?;
+            match before {
+                "rejected" => {
+                    f.cat.reject_faces(&[face], ann)?;
+                }
+                "dismissed" => {
+                    f.cat
+                        .db_for_tests()
+                        .execute("UPDATE faces SET name='' WHERE id=?1", [face.0])?;
+                }
+                _ => {}
             }
             copy_then_delete(
                 &f.root.join("Lisbon").join("IMG_1001.dng"),
@@ -409,11 +419,11 @@ mod scenarios {
     }
 
     /// What the user decides about a photo's faces between the scan and Apply
-    /// (naming one, saying one is not someone) is a change of the photo's: its
+    /// (naming one, saying one is not someone, dismissing a region's name) is a change of the photo's: its
     /// move is left for another synchronization, as any change of its rows.
     #[test]
     fn a_face_decision_between_scan_and_apply_leaves_the_move() -> Result<()> {
-        for decide in ["name", "reject"] {
+        for decide in ["name", "reject", "dismiss"] {
             let mut f = fixture()?;
             let id = f.id("IMG_1001.dng");
             let face = with_a_face(&mut f, id)?;
@@ -428,8 +438,13 @@ mod scenarios {
                 "name" => {
                     f.cat.confirm_faces(&[face], ann)?;
                 }
-                _ => {
+                "reject" => {
                     f.cat.reject_faces(&[face], ann)?;
+                }
+                _ => {
+                    f.cat
+                        .db_for_tests()
+                        .execute("UPDATE faces SET name='' WHERE id=?1", [face.0])?;
                 }
             }
             let applied = f.apply(&plan, &plan.default_accepted())?;

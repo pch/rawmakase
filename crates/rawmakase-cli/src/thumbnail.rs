@@ -16,18 +16,27 @@ use std::path::Path;
 /// its format allows ([`crate::environment::preview_reads`]); the file is read
 /// whole only when it doesn't.
 pub fn within(path: &Path, edge: u32) -> Result<RgbImage> {
+    Ok(within_upright(path, edge)?.0)
+}
+
+/// [`within`], with the EXIF orientation (1 to 8) its decoding turned it upright
+/// by: a RAW's preview's own, else the RAW's; another file's, as its header
+/// gives it, read as the file is decoded rather than by opening it again.
+pub fn within_upright(path: &Path, edge: u32) -> Result<(RgbImage, Option<u8>)> {
     if !photo::source(path).is_raw() {
-        return Ok(downscale(&raster::decode_reaching(path, edge)?, edge));
+        let (image, orientation) = raster::decode_reaching_upright(path, edge)?;
+        return Ok((downscale(&image, edge), Some(orientation)));
     }
     if crate::environment::preview_reads::in_pieces()
-        && let Ok(image) = raw::thumbnail_reaching_from_file(path, edge)
-            .or_else(|_| raw::largest_thumbnail_within_from_file(path, edge))
+        && let Ok((image, orientation)) = raw::thumbnail_reaching_upright_from_file(path, edge)
+            .or_else(|_| raw::largest_thumbnail_within_upright_from_file(path, edge))
     {
-        return Ok(image);
+        return Ok((image, Some(orientation)));
     }
     let mut raw_file = open_whole(path)?;
-    raw::thumbnail_reaching(&mut raw_file, edge)
-        .or_else(|_| raw::thumbnail_within(&mut raw_file, edge))
+    let (image, orientation) = raw::thumbnail_reaching_upright(&mut raw_file, edge)
+        .or_else(|_| raw::thumbnail_within_upright(&mut raw_file, edge))?;
+    Ok((image, Some(orientation)))
 }
 
 /// The photo file at `path` at the size it holds, upright: a RAW's largest

@@ -83,7 +83,8 @@ impl Scan {
                     return;
                 }
             };
-            let decode = |path: &Path| crate::app::library::thumbnails::thumbnail_of(path, EDGE);
+            let decode =
+                |path: &Path| crate::app::library::thumbnails::upright_thumbnail(path, EDGE);
             let mut find = |image: &RgbImage<'_>, cancel: Cancel<'_>| finder.find(image, cancel);
             run(&mut find, decode, photos, stop, &tx, &*wake);
         });
@@ -208,7 +209,7 @@ type Find<'f> = dyn FnMut(&RgbImage<'_>, Cancel<'_>) -> Result<Vec<Face>, Infere
 /// scan with why, keeping what was read.
 fn run(
     find: &mut Find<'_>,
-    decode: impl Fn(&Path) -> anyhow::Result<image::RgbImage> + Send + 'static,
+    decode: impl Fn(&Path) -> anyhow::Result<Decoded> + Send + 'static,
     photos: Vec<(PhotoId, PathBuf)>,
     stop: Arc<AtomicBool>,
     tx: &std::sync::mpsc::Sender<Read>,
@@ -288,6 +289,10 @@ fn run(
 /// 1600 pixels) stay small.
 const AHEAD: usize = 2;
 
+/// A photo's preview decoded upright, and the EXIF orientation that turned it, where
+/// known ([`crate::app::library::thumbnails::upright_thumbnail`]).
+type Decoded = (image::RgbImage, Option<u8>);
+
 /// A photo read for the models: skipped (it can't be read now, or its preview can't be
 /// decoded), or its file as it was before its preview was decoded, and the preview.
 enum Prepared {
@@ -295,6 +300,7 @@ enum Prepared {
     Ready {
         before: Identity,
         image: image::RgbImage,
+        orientation: Option<u8>,
     },
 }
 
@@ -302,7 +308,7 @@ enum Prepared {
 /// whose preview can't be decoded (an error or a panic) is skipped, not recorded: a
 /// read error must not become a photo without faces for good, so it is tried again
 /// at the next check of which photos are online or in a later session.
-fn prepare(decode: &impl Fn(&Path) -> anyhow::Result<image::RgbImage>, path: &Path) -> Prepared {
+fn prepare(decode: &impl Fn(&Path) -> anyhow::Result<Decoded>, path: &Path) -> Prepared {
     if !crate::file_info::can_read(path) {
         return Prepared::Skipped;
     }
@@ -311,7 +317,11 @@ fn prepare(decode: &impl Fn(&Path) -> anyhow::Result<image::RgbImage>, path: &Pa
     };
     // Upright, as the Library shows it: faces are kept in that frame.
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode(path))) {
-        Ok(Ok(image)) => Prepared::Ready { before, image },
+        Ok(Ok((image, orientation))) => Prepared::Ready {
+            before,
+            image,
+            orientation,
+        },
         Err(_) | Ok(Err(_)) => Prepared::Skipped,
     }
 }
@@ -336,7 +346,12 @@ fn finish(
     prepared: Prepared,
     cancel: Cancel<'_>,
 ) -> Outcome {
-    let Prepared::Ready { before, image } = prepared else {
+    let Prepared::Ready {
+        before,
+        image,
+        orientation,
+    } = prepared
+    else {
         return Outcome::Skipped;
     };
     let size = image.dimensions();
@@ -374,6 +389,7 @@ fn finish(
         model: rawmakase_faces::FACES.key(),
         identity: before,
         size,
+        orientation,
         faces: faces
             .into_iter()
             .map(|f| FoundFace {
@@ -402,7 +418,7 @@ mod tests {
             .save(&path)
             .unwrap();
         let stop = AtomicBool::new(false);
-        let decode = |path: &Path| crate::app::library::thumbnails::thumbnail_of(path, EDGE);
+        let decode = |path: &Path| crate::app::library::thumbnails::upright_thumbnail(path, EDGE);
         let mut broken = |_: &RgbImage<'_>, _: Cancel<'_>| {
             Err(InferenceError::ModelInvalid(
                 "the embedder answered with shape [1, 3]".into(),
@@ -433,7 +449,7 @@ mod tests {
             })
             .collect();
         // The photo's kind as its preview's width, for the models to tell.
-        let decode = |path: &Path| -> anyhow::Result<image::RgbImage> {
+        let decode = |path: &Path| -> anyhow::Result<Decoded> {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
             anyhow::ensure!(!name.contains("broken"), "a read error");
             assert!(!name.contains("unreadable"), "in the decoder");
@@ -441,7 +457,7 @@ mod tests {
                 .iter()
                 .find(|(k, _)| name.contains(k))
                 .map_or(8, |(_, w)| *w);
-            Ok(image::RgbImage::new(width, 4))
+            Ok((image::RgbImage::new(width, 4), Some(6)))
         };
         let mut picky = |image: &RgbImage<'_>, _: Cancel<'_>| match image.width() {
             2 => panic!("in the runtime"),
@@ -479,6 +495,12 @@ mod tests {
     fn one_photo_failing_is_skipped_and_failing_in_a_row_stops() {
         let reads = run_over(&["ok", "broken", "unreadable", "panic", "fail", "ok"]);
         assert_eq!(of(&reads, true), [PhotoId(1), PhotoId(6)]);
+        // Recorded with the orientation the decoding turned the preview by, not one
+        // read from the file again.
+        assert!(reads.iter().all(|r| match r {
+            Read::Scanned(s) => s.iter().all(|s| s.orientation == Some(6)),
+            _ => true,
+        }));
         assert_eq!(of(&reads, false), [2, 3, 4, 5].map(PhotoId));
         assert!(!reads.iter().any(|r| matches!(r, Read::Failed(_))));
         let reads = run_over(&["fail", "panic", "fail", "ok"]);
