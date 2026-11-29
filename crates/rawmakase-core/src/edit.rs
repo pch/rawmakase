@@ -359,7 +359,7 @@ impl crate::Context {
 
     /// The recipe a RAWmakase preset holds, as [`Photo::save_as_preset`]
     /// writes one and `rawmakase render --recipe` takes, to render as it
-    /// stands; [`Context::load_preset`] reads one to apply to a photo.
+    /// stands; [`Context::load_preset`](crate::Context::load_preset) reads one to apply to a photo.
     ///
     /// [`ErrorKind::Missing`](crate::ErrorKind::Missing) when there is no
     /// file.

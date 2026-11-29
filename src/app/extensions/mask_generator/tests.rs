@@ -129,7 +129,7 @@ fn the_input_identity_covers_the_model_the_generator_and_the_input() {
                 y1: 0.4,
             }),
         }),
-        ..asked.clone()
+        ..asked
     };
     assert_eq!(input_identity(&bounded, "v1"), "49e4bdcb46b415bb");
 }
