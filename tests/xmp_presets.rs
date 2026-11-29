@@ -20,7 +20,9 @@ fn supplied_library_audit() -> anyhow::Result<()> {
             model: model.into(),
             ..Default::default()
         };
-        let (profiles, _) = camera_profiles::ProfileLibrary::none().installed(&m);
+        let (profiles, _) =
+            camera_profiles::ProfileLibrary::in_data_dirs(&rawmakase::environment::asset_dirs())
+                .installed(&m);
         let base = Recipe::for_metadata(&m);
         let mut okay = 0;
         let mut errors = std::collections::BTreeMap::<String, usize>::new();

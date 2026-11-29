@@ -2,10 +2,8 @@
 //! RAWmakase does, without the desktop app. The guide is `docs/embedding.md`;
 //! the plan it is built by is `docs/embedding-plan.md`.
 //!
-//! **Being built.** One photo, start to finish, is here; the rest joins step
-//! by step, each once the crates under it take what it needs as a value, so
-//! the context never offers a setting that something underneath still looks
-//! up for itself. Nothing here is stable.
+//! One photo, start to finish: what is here, and what was left until an app
+//! asks for it, is in the guide. Nothing here is stable before 1.0.
 //!
 //! ```no_run
 //! # #[cfg(feature = "export")] {
@@ -70,8 +68,8 @@
 //!
 //! RAWmakase's code in the library reads no environment variable and starts
 //! no program to configure itself: what it needs is given to the
-//! [`Context`]. (`scripts/ambient.py` lists what the crates under it still
-//! look up, and the list only shrinks.)
+//! [`Context`]. (`scripts/ambient.py` checks that the crates under it look
+//! nothing up either.)
 //!
 //! # Errors
 //!

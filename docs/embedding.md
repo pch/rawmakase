@@ -13,7 +13,10 @@ with AI Denoise (the `ai-denoise` feature). Catalogs, Merge to HDR and
 downloading model packs come when an app asks for them. Nothing is stable
 before 1.0: pin a release tag. The library's public items are listed in
 [`crates/rawmakase-core/public-api.txt`](../crates/rawmakase-core/public-api.txt),
-which CI compares with the code, so a change to them is never silent.
+which CI compares with the code. The listing names the library's own
+items; a type it re-exports from a crate under it (`ToneCurve`, `Control`,
+`OutputSpace` and the others the listing's `pub use` lines name) is listed
+by name only, so a change to one of their methods is not seen there.
 
 ## Depending on it
 
@@ -172,11 +175,12 @@ fn main() -> rawmakase_core::Result<()> {
   never the photo's own. It returns what it wrote (`Exported`: the size,
   an HDR export's peak) and what it has to say of the file as `Notice`s (a
   JPEG over its size limit, a Guided Upright whose guides couldn't be
-  solved), which print in the desktop's words. What the edit has yet to
-  measure of the photo (a preset's Upright mode or Straighten Auto, which
-  `apply_preset` keeps without this photo's corrections and a renderer
-  leaves out) it measures on its full decode, as the desktop's batch export
-  does. It renders on the CPU, the reference, unless the context was built
+  solved), which print in the desktop's words. A preset's Upright mode or
+  Straighten Auto is measured for the photo by `apply_preset` and
+  `apply_settings` when they are given its full decode, so a render shows
+  what the export writes; given a half-size draft or nothing, they leave it
+  unmeasured, a render leaves it out, and the export measures it on its full
+  decode, as the desktop's batch export does. It renders on the CPU, the reference, unless the context was built
   with `gpu_exports(true)` (a `gpu-*` feature): faster, with the GPU's
   pixels.
 - **A recipe's saved form** (`Recipe::to_json`, `Recipe::from_json`) is the
@@ -184,10 +188,13 @@ fn main() -> rawmakase_core::Result<()> {
   RAWmakase saves edits in, which later releases read: what an app keeps
   as a photo's edit, in a file with `Recipe::save_to` (written beside it
   and put in place, so a failed save leaves the last one) and
-  `Recipe::load_from`, or wherever else it keeps them. A preset (`Photo::save_as_preset`, read back with
-  `Context::recipe_from_preset`, or with `Context::load_preset` to apply
-  to another photo) is what is shared between photos, and leaves the
-  photo's own parts out.
+  `Recipe::load_from`, or wherever else it keeps them. A preset
+  (`Photo::save_as_preset`) is what is shared between photos, and leaves
+  the photo's own parts out; `Context::recipe_from_preset` reads it back as
+  a recipe to render as it stands. `Context::load_preset` reads XMP presets
+  (Lightroom's, Camera Raw's) to apply to a photo with `apply_preset`, not
+  this file: applying a RAWmakase preset over a photo's own edit waits for
+  an app that asks.
 
 A context is cheap to clone, and a clone is the same context. It is `Send` and
 `Sync`.
@@ -349,10 +356,12 @@ things once per process, each where sharing can't change a result:
 
 Select Subject, Sky and Background run models the library doesn't link:
 they are `rawmakase-selection`'s, beside it, which the desktop runs through
-its AI masks extension. A recipe with a mask made from a selection is
-refused by a render, an export and `Photo::save_as_preset` as `Invalid`;
-taking coverage back as a mask, and the selection crate's own documented
-surface, come when an app asks for them.
+its AI masks extension. A mask made from a selection names its pixels,
+which RAWmakase keeps in its catalog, apart from the recipe: a render or an
+export of a recipe with one whose pixels this process hasn't been given is
+`Missing(Raster)`, and `Photo::save_as_preset` refuses one as `Invalid`.
+Giving the library coverage as a mask, and the selection crate's own
+documented surface, come when an app asks for them.
 
 ## Changes
 

@@ -16,8 +16,8 @@ use std::sync::Arc;
 /// an app makes one and keeps it. A clone is the same context; it is `Send` and
 /// `Sync`.
 ///
-/// Each value is the context's only once the library reads it from here; one
-/// that nothing reads yet is not offered. Today that is the data folders,
+/// Each value is one the library reads from here; one that nothing reads is
+/// not offered. They are the data folders,
 /// from which the lens profile, camera profile and preset libraries and
 /// Lensfun's database are made; and the cache folder, its limits and its
 /// build id, from which the decode, AI Denoise and Camera Look caches are
@@ -26,8 +26,6 @@ use std::sync::Arc;
 /// ([`Context::raw_defaults`]). With a `gpu-*` feature, the GPU its renderers
 /// and exports use (`ContextBuilder::gpu`). With `ai-denoise`, the local data
 /// folder AI Denoise's model is kept in and the ONNX Runtime library it runs on.
-/// The rest join as the crates under the library take them as values
-/// (`docs/embedding-plan.md`).
 #[derive(Clone, Debug)]
 pub struct Context {
     inner: Arc<Inner>,

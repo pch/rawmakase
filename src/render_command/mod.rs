@@ -500,6 +500,10 @@ pub fn render(
         ai.stop(AI_DENOISE_DEADLINE);
     }
     let exported = exported?;
+    // What the export had to say of the file, as the desktop's says it.
+    for notice in &exported.notices {
+        writeln!(console.err, "{}: {notice}", output.display())?;
+    }
     if exported.hdr_peak.is_some() || o.hdr_export.is_some() {
         writeln!(
             console.out,
@@ -833,7 +837,7 @@ pub fn render_batch(
         .recipe;
     let mut ai: Option<AiDenoise> = None;
     for job in jobs.iter().filter(|j| !j.output.exists()) {
-        let rendered = (|| -> Result<()> {
+        let rendered = (|| -> Result<Vec<crate::library::Notice>> {
             let space = match &job.color_space {
                 Some(name) => parse_color_space(name).map_err(anyhow::Error::msg)?,
                 None => o.color_space,
@@ -857,11 +861,15 @@ pub fn render_batch(
                 ai_denoise: ai.clone(),
                 ..ExportRequest::new(&job.output)
             };
-            photo.export(&edit, &request, cancel, |_| {})?;
-            Ok(())
+            Ok(photo.export(&edit, &request, cancel, |_| {})?.notices)
         })();
-        if let Err(e) = rendered {
-            writeln!(console.err, "{}: {e:#}", job.output.display())?;
+        match rendered {
+            Ok(notices) => {
+                for notice in notices {
+                    writeln!(console.err, "{}: {notice}", job.output.display())?;
+                }
+            }
+            Err(e) => writeln!(console.err, "{}: {e:#}", job.output.display())?,
         }
     }
     if let Some(ai) = ai {

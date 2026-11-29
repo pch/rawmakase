@@ -5,7 +5,8 @@
 //! white curve and measures to `<path>.white` and `<path>.measures`
 //! (`scripts/corpus/scene-tone-rule.py taps` trains on them). The path is the
 //! caller's, given for one render, which holds it while it runs: only one tap
-//! run dumps at a time, and nothing else ever does.
+//! run dumps at a time. Another render in the same process while it runs
+//! (none does in the command line) would write its diagnostics there too.
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError, RwLock};
 

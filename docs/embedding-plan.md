@@ -1750,8 +1750,9 @@ follows each item.
     (`selection_image_key`, `selection_input_identity`), and the desktop
     writes what the viewer collected as the input's text. The library taking
     coverage is *deferred* with the selection crate's surface: no app on the
-    library makes a selection, and the library refuses a recipe with a
-    selection mask as `Invalid` until one does.
+    library makes a selection; until one does, a render or export of a
+    recipe with a selection mask whose pixels the process hasn't been given
+    is `Missing(Raster)`.
 
 ### 6. Finishing
 
@@ -1824,11 +1825,16 @@ stages 5 and 6.
   records, and it shouldn't stay in every session, since the library's had
   to drain one it never used. The clock (`sequence`) went to the desktop's
   undo module, beside the catalog commands it orders.
-- *An Upright or Straighten still to be measured* (stage 4). The library's
-  export measures it on its full decode, as the desktop's batch export does
-  (Develop's own export refuses it, but a library export is a batch's: no
-  view has measured the photo). A Guided Upright whose guides can't be
-  solved says why, so `Exported`'s notice became `notices`.
+- *An Upright or Straighten still to be measured* (stage 4). Measuring has
+  one owner in the library (`edit::measure`): `apply_preset` and
+  `apply_settings` measure on a full decode they are given, as Develop does
+  once the full image is there, so a render shows what an export writes,
+  and the export measures what is left on its full decode, as the
+  desktop's batch export does. (Measured at export alone, as first built,
+  a frame and its export differed by 12 of 255 on average with Upright
+  Auto; the architectural review found it.) A Guided Upright whose guides
+  can't be solved says why, so `Exported`'s notice became `notices`, which
+  `render` and `render-batch` print.
 - *Explicit, two ways* (stage 4). The RAW decoders' file readers reach a
   catalog by one route, its opener: `NewPhotoDefaults` is what Preferences
   give, and nothing else. Imports go where the libraries look first
@@ -1843,7 +1849,8 @@ stages 5 and 6.
 - *A preset and an edit, by name.* `Photo::save_as_preset` and
   `Context::recipe_from_preset`. The Electron and Swift examples' Save,
   which clears their unsaved changes, wrote a preset; it writes the whole
-  edit (`Recipe::to_json`) now.
+  edit now, through `Recipe::save_to`, which writes it beside the file and
+  puts it in place, as the preset path did (`Recipe::load_from` reads it).
 
 ## Deferred
 
