@@ -605,7 +605,8 @@ front end cannot get their order wrong:
   save job takes them beside its target, not the session.)
 - **Nothing outside the session sets its save state.** After the above,
   `save_state_mut` is left to tests (the crate's `test-support` feature).
-- **A frame belongs to one load of one photo**, identified uniquely in the
+- **A frame belongs to one load of one photo** (*corrected:* to one
+  session, renewed as a photo's edit opens; see step 10), identified uniquely in the
   process, so a frame finished against the next photo's session records
   nothing.
 
@@ -1617,8 +1618,9 @@ follows each item.
     change of nothing is none; `undo`, `redo`, `can_undo`, `can_redo`,
     `has_unsaved_changes`, and `begin_save` and `finish_save`, which takes
     back the `Save` it began, around the app's own write. The editing
-    session's Undo and Redo became operations of their own (saved, and
-    ending a held gesture first) for it; History's
+    session's Undo and Redo became operations of their own (saved) for it,
+    and every operation that records a step or moves through History ends a
+    held gesture as its own step first; History's
     log of steps for an app-wide Undo is the desktop's, and the library's
     session keeps none. Unsaved changes mean nothing without a save, so
     each example gained Save, which writes the edit as a recipe through the

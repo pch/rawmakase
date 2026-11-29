@@ -77,6 +77,9 @@ pub struct Saving {
 
 /// A photo's edit while it is edited: its settings, the History of how they
 /// came to be, and whether they still need saving.
+///
+/// Every operation that records a step or moves through History ends a
+/// gesture still held as its own step first.
 pub struct EditSession {
     /// Tells this edit, as one photo opened it, apart from every other in the
     /// process: a frame begun on it records nothing in another.
@@ -324,6 +327,7 @@ impl EditSession {
     /// another History, and History's own state may hold what was analysed
     /// since the log's copy was taken.
     pub fn restore(&mut self, at: history::Mark, target: &Recipe, step: Step) {
+        self.finish_gesture();
         let (before, mark) = (self.recipe.clone(), self.history.mark());
         self.set_whole(|s| s.history.restore(at, target, &mut s.recipe, step));
         if self.recipe != before || self.history.mark() != mark {
@@ -332,6 +336,7 @@ impl EditSession {
     }
     /// Sets the settings to `target` as History step `step`, to be saved.
     pub fn set(&mut self, target: &Recipe, step: Step) {
+        self.finish_gesture();
         let changed = self.recipe != *target;
         self.set_whole(|s| s.history.set(target, &mut s.recipe, step));
         if changed {
@@ -371,7 +376,11 @@ impl EditSession {
     /// Shows History state `applied` (steps applied), as a History click does,
     /// to be saved.
     pub fn jump(&mut self, applied: usize) -> bool {
+        // `applied` counts the steps as shown: a held gesture's step dropping
+        // the oldest one at the limit moves them all down by one.
+        let dropped = self.history.dropped();
         self.finish_gesture();
+        let applied = applied.saturating_sub(self.history.dropped() - dropped);
         let moved = self.set_whole(|s| s.history.jump(applied, &mut s.recipe));
         if moved {
             self.save.mark_changed();
@@ -827,6 +836,34 @@ mod tests {
         assert!(session.jump(1));
         assert!(session.jump(3));
         assert_eq!(session.recipe().exposure, 4.);
+        // An Undo from the shared log, and its fallback, likewise.
+        let start = session.history().mark();
+        held(&mut session, 5.);
+        session.restore(start, &Recipe::default(), Step::new("Undo", ""));
+        assert_eq!(session.recipe().exposure, 4.);
+        assert!(session.jump(4));
+        assert_eq!(session.recipe().exposure, 5.);
+        held(&mut session, 6.);
+        session.set(&Recipe::default(), Step::new("Undo", ""));
+        assert!(session.undo());
+        assert_eq!(session.recipe().exposure, 6.);
+    }
+
+    /// At History's limit, the held gesture's step drops the oldest: a click
+    /// still lands on the state of the row it was made on.
+    #[test]
+    fn a_click_at_the_limit_mid_drag_lands_on_its_row() {
+        let mut session = EditSession::default();
+        for i in 1..=100 {
+            session.change(None, |r| r.exposure = i as f32 / 100.);
+        }
+        assert_eq!(session.history().steps().0.len(), 100);
+        let frame = session.begin();
+        session.recipe_mut().contrast = 10.;
+        session.finish(frame, Gesture::Held);
+        // Row 50 shows the state after 50 of the 100 steps listed.
+        assert!(session.jump(50));
+        assert_eq!(session.recipe().exposure, 0.50);
     }
 
     /// A drag held while the edit is saved is saved as the step it will

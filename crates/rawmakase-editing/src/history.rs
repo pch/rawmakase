@@ -178,6 +178,10 @@ impl History {
     pub fn id(&self) -> u64 {
         self.id
     }
+    /// How many of the oldest steps were dropped to stay within the limit.
+    pub fn dropped(&self) -> usize {
+        self.dropped
+    }
     /// The state applied now.
     pub fn mark(&self) -> Mark {
         Mark {
