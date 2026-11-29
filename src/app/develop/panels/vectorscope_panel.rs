@@ -130,12 +130,8 @@ const SKIN_OUTLINE_EDGE: Stroke = Stroke {
     width: 3.,
     color: Color32::from_black_alpha(110),
 };
-/// What the skin wedge is, shown while the pointer is inside it, with where its
-/// hues come from ([`SKIN_HUES`]).
-const SKIN_TIP: &str = "Skin tones: the hues and saturations skin looks natural in, \
-     115° to 137° around the skin tone line at 123°, where NIST's 100 measured \
-     people fall. Redder reads as flushed or sunburnt, yellower as sallow; nearer \
-     the centre, skin turns gray, and past the outer edge it looks painted.";
+/// What the skin wedge is, shown while the pointer is inside it ([`SKIN_HUES`]).
+const SKIN_TIP: &str = "Skin tone range (115°–137° around 123°)";
 /// The share of the scope's side Cb and Cr from -0.5 to 0.5 take, leaving a
 /// margin for the targets at the edge.
 const INSET: f32 = 0.94;
@@ -783,15 +779,7 @@ impl Editor {
             response.on_hover_text(SKIN_TIP)
         } else {
             response.on_hover_text(
-                "Vectorscope of the whole photo, or of what the selected mask selects: \
-                 hue around the circle, saturation out from the centre, in Rec. 709. \
-                 Ticks of color on the rim key each direction; the rim lights where \
-                 colors clip; the outlined wedge holds the hues and saturations skin \
-                 looks real in, the line through it the classic skin tone line. A \
-                 ring marks the pixel under the pointer, and crosshairs the sample \
-                 points. In Reference View, \
-                 Show Reference Trace in this menu shows this photo's colors in \
-                 azure and the reference's in orange, white where both match.",
+                "Vectorscope (Rec. 709) · Double-click to zoom 2× · Right-click for options",
             )
         };
         // Drawn after the scope's own area, so its clicks stay the buttons'.
@@ -904,11 +892,9 @@ impl Editor {
         let sample = zoom.translate(Vec2::new(-(BUTTON + space::XXS), 0.));
         let on = self.view.sample_points.on();
         let tip = if on {
-            "Hide the sample points. Escape does the same while no tool is open"
+            "Hide sample points · Esc"
         } else {
-            "Sample points: click the photo, on a cheek say, to follow that color \
-             in the scope as you edit. In Reference View, click the reference photo \
-             too, to compare the two. Each photo has one point: click again to move it"
+            "Sample points: click the photo (or reference) to track a color"
         };
         let (clicked, ink) =
             corner_toggle(ui, sample, sample_button_id(), on, "Sample Points", tip);
@@ -919,9 +905,9 @@ impl Editor {
 
         let zoomed = self.view.vectorscope.zoomed;
         let tip = if zoomed {
-            "Back to the full scale"
+            "Reset zoom (1×)"
         } else {
-            "Zoom 2×: twice the scale, for the low saturations most photos have"
+            "Zoom 2×"
         };
         let (clicked, ink) = corner_toggle(ui, zoom, zoom_button_id(), zoomed, "Zoom 2×", tip);
         let font = egui::FontId::proportional(text::SMALL);
@@ -994,17 +980,9 @@ impl Editor {
             Color32::PLACEHOLDER,
         );
         let tip = if pinned {
-            format!(
-                "Pinned: the scope stays on what {name} selects, whatever tool or \
-                 panel you use, so you can adjust the whole photo while you watch \
-                 it. Click to unpin."
-            )
+            format!("Pinned to {name} · Click to unpin")
         } else {
-            format!(
-                "Only what {name} selects. Click to pin, and the scope stays on it \
-                 while you leave the Mask tool. Turn off Selected Mask Only in the \
-                 scope's menu to see the whole photo."
-            )
+            format!("Showing {name} · Click to pin")
         };
         let response = response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
