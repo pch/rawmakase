@@ -35,22 +35,31 @@ pub(super) fn read(db: &impl Reads, id: PhotoId) -> Result<NameFields> {
     row! {
         struct Keyword {
             name: String,
+            person: bool,
         }
     }
-    let mut keywords: Vec<String> = db
-        .read::<Keyword>(
-            sql!(
-                "SELECT k.name FROM photo_keywords pk JOIN keywords k ON k.id = pk.keyword
-                 WHERE pk.photo = ?"
-            ),
-            &[&id],
-        )?
-        .into_iter()
-        .map(|k| k.name)
-        .collect();
-    // By name, as Lightroom lists them.
-    keywords.sort_by_cached_key(|k| (k.to_lowercase(), k.clone()));
-    keywords.dedup();
+    let read = db.read::<Keyword>(
+        sql!(
+            "SELECT k.name, (k.id IN (SELECT keyword FROM people)
+                     OR k.id IN (SELECT keyword FROM person_keywords))
+             FROM photo_keywords pk JOIN keywords k ON k.id = pk.keyword
+             WHERE pk.photo = ?"
+        ),
+        &[&id],
+    )?;
+    // By name, as Lightroom lists them, ", " between them.
+    let names = |keep: &dyn Fn(&Keyword) -> bool| {
+        let mut names: Vec<&str> = read
+            .iter()
+            .filter(|k| keep(k))
+            .map(|k| k.name.as_str())
+            .collect();
+        names.sort_by_cached_key(|k| (k.to_lowercase(), k.to_string()));
+        names.dedup();
+        names.join(", ")
+    };
+    let keywords = names(&|_| true);
+    let without_people = names(&|k| !k.person);
     // A virtual copy's file is its master's.
     let original_name: Option<String> = db.read_optional(
         sql!(
@@ -87,7 +96,8 @@ pub(super) fn read(db: &impl Reads, id: PhotoId) -> Result<NameFields> {
             Some(Value::Cleared) => Some(String::new()),
             None => None,
         },
-        keywords: keywords.join(", "),
+        keywords,
+        keywords_without_people: Some(without_people),
         rating: photo.rating,
         label: photo.label,
         camera: Default::default(),
@@ -165,6 +175,7 @@ mod tests {
             fields[1],
             NameFields {
                 original_name: Some("b.ARW".into()),
+                keywords_without_people: Some(String::new()),
                 ..NameFields::default()
             }
         );

@@ -346,6 +346,10 @@ pub struct NameFields {
     /// Its keywords' names, by name, ", " between them, as Lightroom names
     /// them.
     pub keywords: String,
+    /// `keywords` without those people are named by, as the catalog knows them,
+    /// which Remove Person Info names files by as it leaves them out of the file;
+    /// `None` where no catalog says (all are kept).
+    pub keywords_without_people: Option<String>,
     pub rating: i32,
     pub label: String,
     pub camera: CameraNames,
@@ -404,6 +408,7 @@ impl NameFields {
         creator: None,
         artist: None,
         keywords: String::new(),
+        keywords_without_people: None,
         rating: 0,
         label: String::new(),
         camera: CameraNames::NotRead,
@@ -697,6 +702,10 @@ pub struct ExportSettings {
     pub include: Include,
     /// Lightroom's Remove Location Info, for the modes other than Custom.
     pub remove_location: bool,
+    /// Remove Person Info, named as Lightroom names its option: people's keywords are
+    /// left out, in every mode. On by default and in settings saved before there was
+    /// a choice: RAWmakase's choice, for privacy.
+    pub remove_person: bool,
     /// Lightroom's Watermarking: whether to, and which: a preset's name or
     /// the Simple Copyright Watermark.
     pub watermark: bool,
@@ -752,6 +761,7 @@ impl Default for ExportSettings {
             descriptive: true,
             include: Include::Custom,
             remove_location: false,
+            remove_person: true,
             watermark: false,
             watermark_name: SIMPLE_COPYRIGHT.into(),
             after_export: AfterExport::Nothing,
@@ -1027,6 +1037,22 @@ impl ExportSettings {
     /// `source`'s exported name, as the template makes it for its place in the
     /// export, and what it lacks of what the template needs (a capture date…).
     pub fn file_name_for(&self, source: &Path, at: &NameContext) -> (String, Vec<String>) {
+        // Remove Person Info: people's keywords are left out of the name too.
+        let without_people;
+        let at = match &at.fields.keywords_without_people {
+            Some(kept) if self.remove_person => {
+                without_people = NameFields {
+                    keywords: kept.clone(),
+                    ..at.fields.clone()
+                };
+                &NameContext {
+                    index: at.index,
+                    total: at.total,
+                    fields: &without_people,
+                }
+            }
+            _ => at,
+        };
         let (name, note) = self.name_template().stem(source, at);
         let extension = self.format.extension();
         let name = if self.uppercase {
@@ -1557,6 +1583,17 @@ mod tests {
         assert_eq!(saved(&file)?["color_space"], "AdobeRgb");
         Ok(())
     }
+    /// Settings saved before Remove Person Info leave people's keywords out:
+    /// RAWmakase's choice, for privacy.
+    #[test]
+    fn settings_saved_before_remove_person_info() -> anyhow::Result<()> {
+        let old: ExportSettings = serde_json::from_str(r#"{"remove_location": true}"#)?;
+        assert!(old.remove_person && old.remove_location);
+        let off: ExportSettings = serde_json::from_str(r#"{"remove_person": false}"#)?;
+        assert!(!off.remove_person);
+        Ok(())
+    }
+
     #[test]
     fn settings_this_release_knows_are_saved_as_they_were() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -1587,6 +1624,7 @@ mod tests {
             "descriptive",
             "include",
             "remove_location",
+            "remove_person",
             "watermark",
             "watermark_name",
             "after_export",
