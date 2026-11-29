@@ -170,10 +170,11 @@ pub struct Watermarks {
 }
 
 impl Watermarks {
-    /// The presets saved in `dir`, their images in its `images` folder.
-    pub fn in_dir(dir: PathBuf) -> Self {
+    /// The presets saved in the data folder `data`'s `watermarks`, their
+    /// images in its `images` folder.
+    pub fn in_data_dir(data: &std::path::Path) -> Self {
         Self {
-            dir: Some(dir),
+            dir: Some(data.join("watermarks")),
             ..Self::default()
         }
     }

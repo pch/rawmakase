@@ -98,7 +98,7 @@ fn export(args: &[String]) -> Result<(), Failure> {
         }
     }
     if let Some(recipe) = flag("recipe") {
-        editor.save_recipe(asked, Path::new(recipe))?;
+        editor.save_as_preset(asked, Path::new(recipe))?;
     }
     if let Some(note) = editor.export(asked, Path::new(out))? {
         eprintln!("{note}");

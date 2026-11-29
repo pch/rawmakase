@@ -1465,7 +1465,6 @@ dependencies = [
  "libc",
  "md-5",
  "png",
- "rawmakase-protocol",
  "rawmakase-tiff",
  "rayon",
  "roxmltree",
@@ -1475,13 +1474,6 @@ dependencies = [
  "tempfile",
  "toml",
  "unicode-normalization",
-]
-
-[[package]]
-name = "rawmakase-protocol"
-version = "0.1.0"
-dependencies = [
- "serde",
 ]
 
 [[package]]

@@ -78,13 +78,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let started = Instant::now();
-    let note = photo
-        .export(&recipe, &ExportRequest::new(&out), Cancel::NEVER, |_| {})?
-        .notice;
-    println!(
-        "exported in {:?}{}",
-        started.elapsed(),
-        note.map(|n| format!(": {n}")).unwrap_or_default()
-    );
+    let exported = photo.export(&recipe, &ExportRequest::new(&out), Cancel::NEVER, |_| {})?;
+    println!("exported in {:?}", started.elapsed());
+    for notice in &exported.notices {
+        println!("  {notice}");
+    }
     Ok(())
 }

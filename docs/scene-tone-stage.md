@@ -379,7 +379,7 @@ for small clipped spots, skies over deep ground, large bright areas and heavy cl
 rendered with the linear profile, with targets counted down to 13 stops under white:
 a first fit that stopped at 9 stops had never seen the deepest tones and lifted a
 sunlit cabin's floor 2 EV where Camera Raw lifts it 3.7. The inputs come from the engine's own
-measurement map of each probe and photo (`RAWMAKASE_RULE_DUMP`, the `taps` step): a
+measurement map of each probe and photo (`render --rule-dump`, the `taps` step): a
 re-implementation of the map differed in its dark tail, since the engine averages
 signed camera values before the matrix, and a rule fitted on the re-implementation
 over-lifted bright-keyed photos by half a stop. Evaluated once per photo at 48 base
@@ -455,7 +455,7 @@ that failed without it ([the record](records/parity-gaps.md#negative-shadows-and
 
 - A target is the gain that gives Camera Raw's result through the engine's white curve
   of that photo, which the engine writes out with the measurement map
-  (`RAWMAKASE_RULE_DUMP`), also above the photo's top: three quarters of the training
+  (`render --rule-dump`), also above the photo's top: three quarters of the training
   photos top out under 0.9 of white, and Highlights +100 takes their bright areas above
   their own top. Predicting Camera Raw's Highlights +50 render from its default and
   +100 renders as this gain, linear in the slider, is off by 0.00 to 0.02 stop in the

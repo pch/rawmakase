@@ -515,13 +515,17 @@ impl Editor {
     pub(in crate::app) fn reset_settings(&mut self) {
         let step = crate::app::history::Step::new("Reset Settings", "");
         let Some(defaults) = self.photo_defaults() else {
-            self.document.edit.replace_as_step(Recipe::default(), step);
+            self.document
+                .edit
+                .replace_as_step(Recipe::default(), Some(step));
             return;
         };
         if let Some(note) = defaults.note {
             self.messages.note(note);
         }
-        self.document.edit.replace_as_step(defaults.recipe, step);
+        self.document
+            .edit
+            .replace_as_step(defaults.recipe, Some(step));
     }
 }
 

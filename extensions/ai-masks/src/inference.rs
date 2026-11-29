@@ -227,30 +227,20 @@ impl Action {
     }
 }
 impl ModelId {
-    /// Its name, its weights' digest and the versions of its contract and processing.
-    fn identity(self) -> (&'static str, &'static str, u32, u32) {
-        match self {
-            Self::Subject => (
-                SUBJECT.id,
-                SUBJECT.files[1].sha256,
-                SUBJECT.version,
-                SUBJECT.processing_version,
-            ),
-            Self::Sky => (SKY.id, SKY.file.sha256, SKY.version, SKY.processing_version),
-        }
-    }
     /// What a generated raster records as having made it.
     pub(crate) fn provenance(self) -> String {
-        let (id, digest, ..) = self.identity();
-        format!("{id}@{}", &digest[..16])
+        match self {
+            Self::Subject => SUBJECT.provenance(),
+            Self::Sky => SKY.provenance(),
+        }
     }
-    /// What an answer depends on besides the pixels: the model, its weights
-    /// and the versions of its contract and processing, as the app's input
-    /// identity of the raster records them. The app's image key covers the
-    /// pixels and how they were rendered.
+    /// What an answer depends on besides the pixels, as the app's input
+    /// identity of the raster records it.
     pub(crate) fn key(self) -> String {
-        let (id, digest, version, processing) = self.identity();
-        format!("{id}|{digest}|{version}|{processing}")
+        match self {
+            Self::Subject => SUBJECT.key(),
+            Self::Sky => SKY.key(),
+        }
     }
 }
 

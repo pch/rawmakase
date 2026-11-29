@@ -49,6 +49,42 @@ pub fn overlay_weights(
 /// Version of [`selection_input`]'s policy; part of what a generated selection records.
 pub const SELECTION_INPUT_VERSION: u32 = 1;
 
+/// The digest a selection's input image is known by: its size, its pixels
+/// (8-bit RGB, rows packed, as [`selection_input_recipe`] renders them) and
+/// [`SELECTION_INPUT_VERSION`]; 32 hex digits. Saved masks are matched by it.
+pub fn selection_image_key(width: u32, height: u32, rgb: &[u8]) -> String {
+    use rawmakase_model::storage::{FNV_OFFSET, fnv1a};
+    let header = [
+        width.to_le_bytes(),
+        height.to_le_bytes(),
+        SELECTION_INPUT_VERSION.to_le_bytes(),
+    ]
+    .concat();
+    let hash = |seed| fnv1a(fnv1a(seed, &header), rgb);
+    format!("{:016x}{:016x}", hash(FNV_OFFSET), hash(0x84222325cbf29ce4))
+}
+
+/// What a selection's raster records as made from, so its provenance names
+/// exactly what made it: the image ([`selection_image_key`]), what the
+/// answer depends on besides the pixels (`model_key`, the model's and its
+/// processing's identity), the `generator` asked, and the `input` it was
+/// given as text (`auto`, or a prompt's clicks and bounds); 16 hex digits.
+/// Saved values are only read, never computed again.
+pub fn selection_input_identity(
+    image_key: &str,
+    model_key: &str,
+    generator: &str,
+    input: &str,
+) -> String {
+    use rawmakase_model::storage::{FNV_OFFSET, fnv1a};
+    let source = fnv1a(
+        fnv1a(FNV_OFFSET, image_key.as_bytes()),
+        model_key.as_bytes(),
+    );
+    let text = format!("{source:016x}|{generator}|{input}");
+    format!("{:016x}", fnv1a(FNV_OFFSET, text.as_bytes()))
+}
+
 /// The settings a selection model sees the photo with: the camera's rendering
 /// without the user's tone, color, profile or geometry, so one photo gives one input
 /// however it is edited. Spot removal and red eye stay, since they change the content

@@ -867,7 +867,7 @@ impl Editor {
         self.undo_log
             .push(crate::app::shell::undo::Command::Sync(Box::new(
                 crate::app::library::sync::SyncCommand {
-                    sequence: crate::edit_session::sequence(),
+                    sequence: crate::app::shell::undo::sequence(),
                     change: BatchChange::Proposed(Box::new(ProposedSettings {
                         name: name.to_string(),
                         settings: Vec::new(),

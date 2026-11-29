@@ -187,7 +187,7 @@ public final class EditorModel {
         state.photo == nil ? nil : SaveTarget(photo: asked)
     }
 
-    /// Saves the edit of the photo `target` names as a RAWmakase recipe at
+    /// Saves the edit of the photo `target` names as RAWmakase's saved recipe at
     /// `url`, off the main thread; the edit then has no unsaved changes,
     /// unless it changed meanwhile. A photo that has replaced it is not saved.
     public func save(_ target: SaveTarget, to url: URL) async {
@@ -195,7 +195,7 @@ public final class EditorModel {
         let photo = target.photo
         do {
             let history = try await Task.detached {
-                try editor.saveRecipe(path: url.path, photo: photo)
+                try editor.saveEdit(path: url.path, photo: photo)
             }.value
             // Another photo opened meanwhile has a history of its own.
             state.history = editor.history() ?? history

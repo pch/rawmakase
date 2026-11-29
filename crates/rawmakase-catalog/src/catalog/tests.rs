@@ -350,7 +350,7 @@ fn lightroom_jpeg_edits_import_with_embedded_and_relative_white_balance() -> Res
         source: crate::camera_data::Source::Rendered,
         ..Default::default()
     };
-    let profiles = crate::camera_profiles::ProfileLibrary::for_tests()
+    let profiles = crate::camera_profiles::ProfileLibrary::none()
         .installed(&m)
         .0;
     // A synthetic record, shaped as Lightroom stores a JPEG's Develop settings.
@@ -758,12 +758,7 @@ fn adding_a_folder_imports_sidecar_edits() -> Result<()> {
         exposure: 0.75,
         ..Default::default()
     };
-    super::legacy_sidecar::save(
-        &edited,
-        &edit,
-        &ExportOptions::default(),
-        &crate::storage::data_dir(),
-    )?;
+    super::legacy_sidecar::save(&edited, &edit, &ExportOptions::default(), dir.path())?;
     let mut cat = Catalog::create(&dir.path().join("Photos.rawmakase"))?;
     assert_eq!(cat.add_folder(&folder)?, 2);
     let photos = cat.photos()?;

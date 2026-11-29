@@ -13,7 +13,7 @@ impl Settings {
     /// `automation.json` is absent. A file that isn't JSON is an error, so
     /// the page edits nothing until it is fixed.
     pub(crate) fn load() -> anyhow::Result<Self> {
-        let dir = crate::storage::data_dir();
+        let dir = crate::environment::data_dir();
         let mut config = match std::fs::read(dir.join("midi.json")) {
             Ok(bytes) => {
                 let value: serde_json::Value = serde_json::from_slice(&bytes)?;
@@ -41,7 +41,7 @@ impl Settings {
     }
     pub(crate) fn save(&self) -> anyhow::Result<()> {
         crate::storage::atomic_json(
-            &crate::storage::data_dir().join("automation.json"),
+            &crate::environment::data_dir().join("automation.json"),
             &serde_json::json!({"protocol":commands::PROTOCOL,"socket":self.socket}),
         )
     }

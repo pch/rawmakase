@@ -86,10 +86,15 @@ impl Preset {
         self.0.builtin
     }
 
-    /// Whether applying it measures the photo (Auto Settings, Auto white
-    /// balance, an automatic B&W mix), so it needs the photo's decode.
+    /// Whether applying it measures the photo, so it needs the photo's full
+    /// decode: Auto Settings, Auto white balance, an automatic B&W mix, or an
+    /// Upright mode, which [`Photo::apply_preset`] measures for this photo on
+    /// a full decode so that a render shows it as an export does. A preset
+    /// that changes a lens setting also drops the photo's own Upright
+    /// corrections, which this can't see from the preset alone: pass the full
+    /// decode whenever the app holds one.
     pub fn measures_photo(&self) -> bool {
-        self.0.measures_photo()
+        self.0.measures_photo() || self.0.names_upright()
     }
 }
 
@@ -216,7 +221,19 @@ impl Photo {
     /// `preset` applied at 100% to `recipe`, as Develop applies one: what
     /// fits this photo, the rest reported. Its Auto settings (Auto Tone, Auto
     /// White Balance, an automatic B&W mix) are measured on `image`, this
-    /// photo's decode; without it they leave the settings as they are.
+    /// photo's decode; without it they leave the settings as they are. A
+    /// preset's Upright mode, or its Straighten Auto, is measured for this
+    /// photo on `image` when it is a full decode, as Develop measures it once
+    /// the full image is there, so a render shows what an export writes.
+    /// Measured on nothing or on a half-size draft, which gives other
+    /// corrections, it is left without them: a render leaves it out and
+    /// [`Photo::export`](crate::Photo::export) measures it on its full decode.
+    /// So is a Guided Upright whose guides correct nothing, which the export
+    /// measures and says why
+    /// ([`Notice::GuidedUpright`](crate::Notice::GuidedUpright)); guides that
+    /// correct only as nearly as they allow are measured here, and say
+    /// nothing. Pass the full decode whenever the app holds one: a preset that
+    /// changes a lens setting drops this photo's Upright corrections too.
     ///
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
     /// not this photo's decode.
@@ -239,8 +256,10 @@ impl Photo {
             self.context().lensfun(),
         )
         .map_err(Error::of)?;
+        let mut done = turned_on(&recipe.0, applied.recipe);
+        measured_on(&mut done, image);
         Ok(Applied {
-            recipe: Recipe(turned_on(&recipe.0, applied.recipe)),
+            recipe: Recipe(done),
             skipped: applied.skipped,
             substitute: applied.substitute,
         })
@@ -255,7 +274,10 @@ impl Photo {
     /// says. Its Auto settings are measured on `image`, this photo's decode,
     /// which only a preset that [measures the photo](Preset::measures_photo)
     /// needs; without it they leave the settings as they are, as
-    /// [`Photo::apply_preset`]'s do.
+    /// [`Photo::apply_preset`]'s do. An Upright mode recorded without its
+    /// corrections is measured on a full decode, as `apply_preset` measures
+    /// one; settings that change a lens setting drop the photo's own
+    /// corrections too, so pass the full decode whenever the app holds one.
     ///
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
     /// not this photo's decode; settings that can't be applied whole (a
@@ -281,12 +303,16 @@ impl Photo {
                     .map(|m| m as &dyn rawmakase_interop::xmp::PhotoMeasures),
                 self.context().lensfun(),
             )
-            .map(Recipe)
+            .map(|mut done| {
+                measured_on(&mut done, image);
+                Recipe(done)
+            })
             .map_err(Error::of)
     }
 
     /// Saves `recipe`, this photo's edit, as a RAWmakase preset at `path`,
-    /// which [`Context::load_recipe`](crate::Context::load_recipe) and
+    /// for other photos to start from: what
+    /// [`Context::recipe_from_preset`](crate::Context::recipe_from_preset) and
     /// `rawmakase render --recipe` read.
     ///
     /// A preset is not the whole edit: spot removal stays with its photo, and
@@ -294,7 +320,7 @@ impl Photo {
     /// edit keeps [`Recipe::to_json`](crate::Recipe::to_json), the whole of it.
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for a recipe that does
     /// not validate.
-    pub fn save_recipe(&self, recipe: &Recipe, path: impl AsRef<std::path::Path>) -> Result<()> {
+    pub fn save_as_preset(&self, recipe: &Recipe, path: impl AsRef<std::path::Path>) -> Result<()> {
         recipe.validate()?;
         presets::save_preset(path.as_ref(), &recipe.0, self.facts()).map_err(Error::of)
     }
@@ -330,6 +356,44 @@ impl Photo {
     }
 }
 
+/// Measures what `recipe` has yet to measure of the photo on `image`, its
+/// full decode: a Straighten Auto copied from another photo, and Upright's
+/// corrections, as the desktop measures them once a photo's full image is
+/// there and its batch export measures them. Returns why a Guided Upright's
+/// guides could not be solved, in Develop's words, if they couldn't.
+pub(crate) fn measure(
+    recipe: &mut rawmakase_model::model::recipe::Recipe,
+    image: &rawmakase_model::camera_data::CameraImage,
+) -> Option<rawmakase_engine::develop::guided::Issue> {
+    let issue = rawmakase_engine::develop::upright::complete(recipe, image)?;
+    (recipe.upright.mode == rawmakase_model::model::transform::UprightMode::Guided).then_some(issue)
+}
+
+/// [`measure`] on `image` when it is a full decode; a half-size draft gives
+/// other corrections than the full image, so it measures nothing. Guides
+/// that correct nothing, for whatever reason, leave the Upright unmeasured,
+/// for the export to measure and say why
+/// ([`Notice::GuidedUpright`](crate::Notice)); guides that correct as nearly
+/// as they allow are kept, so a render shows what the export writes.
+fn measured_on(recipe: &mut rawmakase_model::model::recipe::Recipe, image: Option<&Image>) {
+    use rawmakase_model::model::transform::UprightMode;
+    const IDENTITY: [f32; 9] = [1., 0., 0., 0., 1., 0., 0., 0., 1.];
+    let Some(image) = image.filter(|i| i.camera().photo_scale() >= 1.) else {
+        return;
+    };
+    let mut measured = recipe.clone();
+    let issue = measure(&mut measured, image.camera());
+    let corrected_nothing = measured
+        .upright
+        .corrections
+        .get(UprightMode::Guided.code())
+        .is_none_or(|m| m.iter().zip(IDENTITY).all(|(a, b)| (a - b).abs() < 1e-6));
+    if issue.is_some() && corrected_nothing {
+        measured.upright = recipe.upright.clone();
+    }
+    *recipe = measured;
+}
+
 /// `after`, an edit of `before`, with a switched-off panel turned back on
 /// when the edit touched only its settings, as Lightroom does and the
 /// desktop's edit session does after each edit, so that the edit shows.
@@ -353,19 +417,24 @@ impl crate::Context {
         )
     }
 
-    /// Reads a recipe from the file [`Photo::save_recipe`] writes: a
-    /// RAWmakase preset, as `rawmakase render --recipe` takes.
+    /// The recipe a RAWmakase preset holds, as [`Photo::save_as_preset`]
+    /// writes one and `rawmakase render --recipe` takes, to render as it
+    /// stands, without the Upright corrections of the photo it was saved
+    /// from. [`Context::load_preset`](crate::Context::load_preset) reads XMP
+    /// presets, not this file.
     ///
     /// [`ErrorKind::Missing`](crate::ErrorKind::Missing) when there is no
     /// file.
-    pub fn load_recipe(&self, path: impl AsRef<std::path::Path>) -> Result<Recipe> {
+    pub fn recipe_from_preset(&self, path: impl AsRef<std::path::Path>) -> Result<Recipe> {
         presets::load_preset(path.as_ref())
             .map(|preset| Recipe(preset.recipe))
             .map_err(Error::of)
     }
 
-    /// Reads the preset at `path`: an XMP preset, Lightroom's or Camera
-    /// Raw's, or RAWmakase's own.
+    /// Reads the XMP preset at `path`, Lightroom's or Camera Raw's, to apply
+    /// to a photo with [`Photo::apply_preset`]. A preset
+    /// [`Photo::save_as_preset`] wrote is read by
+    /// [`Context::recipe_from_preset`](crate::Context::recipe_from_preset) instead.
     ///
     /// [`ErrorKind::Missing`](crate::ErrorKind::Missing) when there is no
     /// file.

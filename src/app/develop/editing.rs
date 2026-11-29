@@ -188,9 +188,10 @@ impl Editor {
 }
 
 impl Editor {
-    /// Records an edit made outside an edit frame (a preset loaded from a file, a
-    /// result computed off the UI thread) as one History step, `step` or one named
-    /// for what changed, with what an edit frame does after a slider moves.
+    /// Records an edit a test made outside an edit frame as one History step,
+    /// `step` or one named for what changed, with what an edit frame does
+    /// after a slider moves.
+    #[cfg(test)]
     pub(in crate::app) fn commit_edit(
         &mut self,
         before: Recipe,
@@ -199,6 +200,22 @@ impl Editor {
         if self.document.edit.commit(before, step) {
             self.edited();
         }
+        self.end_stale_preset_amount();
+        self.schedule();
+    }
+    /// Sets the settings as a whole outside an edit frame (a preset loaded from
+    /// a file) as one History step, `step` or one named for what changed, with
+    /// what an edit frame does after a slider moves, and then measures what the
+    /// new settings need of the photo. Settings already `recipe` are no step.
+    pub(in crate::app) fn replace_edit(
+        &mut self,
+        recipe: Recipe,
+        step: Option<crate::app::history::Step>,
+    ) {
+        if self.document.edit.replace_as_step(recipe, step) {
+            self.edited();
+        }
+        self.ensure_analysis();
         self.end_stale_preset_amount();
         self.schedule();
     }

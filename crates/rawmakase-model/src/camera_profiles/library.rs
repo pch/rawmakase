@@ -54,12 +54,6 @@ impl ProfileLibrary {
     pub fn none() -> Self {
         Self::in_dirs(Vec::new())
     }
-    /// The library in the data folders the tests read (`storage::asset_dirs`),
-    /// for tests written before libraries were given.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn for_tests() -> Self {
-        Self::in_data_dirs(&crate::storage::asset_dirs())
-    }
     /// The folders searched, in order.
     pub fn dirs(&self) -> &[PathBuf] {
         &self.0.dirs

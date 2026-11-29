@@ -3,7 +3,7 @@
 A reference app, not a product: one window that opens a photo, edits it with
 the Basic sliders (Temp, Tint, Exposure, Contrast, Highlights, Shadows,
 Whites, Blacks) and a point tone curve, with Undo, Redo and a mark for
-unsaved changes, saves the edit as a recipe and exports it, built on
+unsaved changes, saves the whole edit (`Recipe::to_json`) and exports it, built on
 [`rawmakase-core`](../../crates/rawmakase-core/src/lib.rs) (its
 [guide](../../docs/embedding.md)) as an app outside RAWmakase would be, for
 macOS and for iPadOS and iOS. It is one of the library plan's reference apps

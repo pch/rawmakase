@@ -72,6 +72,15 @@ impl Editor {
             ));
             return;
         }
+        let Some(to) = Destinations::of(
+            &self.libraries.profiles,
+            &self.libraries.lenses,
+            &self.libraries.presets,
+        ) else {
+            self.messages
+                .fail("Not imported: there is no data folder to import into.");
+            return;
+        };
         let progress = Arc::new(ImportProgress::new(ctx.clone()));
         self.importing = Some(progress.clone());
         let (tx, ctx) = (self.tx.clone(), ctx.clone());
@@ -81,7 +90,6 @@ impl Editor {
             tx,
             ctx,
             move |tx| {
-                let to = Destinations::in_data_dir(&crate::storage::data_dir());
                 let summary =
                     crate::import::import(kind, &picks, &to, &presets, &|text| progress.set(text));
                 let _ = tx.send(Event::Imported(Box::new(summary)));

@@ -621,7 +621,7 @@ pub(in crate::app) mod tests {
             egui::Context::default(),
             DecodeCache::new(cache.into(), u64::MAX, "test"),
             crate::libraries::Libraries {
-                profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
+                profiles: crate::camera_profiles::ProfileLibrary::none(),
                 ..Default::default()
             },
             ahead,
@@ -962,7 +962,7 @@ pub(in crate::app) mod tests {
             egui::Context::default(),
             cache.clone(),
             crate::libraries::Libraries {
-                profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
+                profiles: crate::camera_profiles::ProfileLibrary::none(),
                 ..Default::default()
             },
         );

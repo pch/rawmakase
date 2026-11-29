@@ -3,13 +3,20 @@
 `rawmakase-core` is RAWmakase for other apps: one crate an app links to open,
 decode, edit, render and export photos as RAWmakase does, without the desktop
 interface. This guide is for the programmer writing that app. How the library
-is being built, and what comes next, is the [library plan](embedding-plan.md).
+was built, and what was deliberately left for later, is the
+[library plan](embedding-plan.md).
 
-**Status: being built.** One photo, start to finish: opening it, decoding,
-editing its settings, presets and Auto, with Undo, Redo and unsaved changes
-in an edit session, rendering a view on the CPU or the GPU and exporting a
-file, with AI Denoise (the `ai-denoise` feature). Catalogs come when an app
-asks for them. Nothing is stable before 1.0: pin a release tag.
+**What it does:** one photo, start to finish: opening it, decoding, editing
+its settings, presets and Auto, with Undo, Redo and unsaved changes in an
+edit session, rendering a view on the CPU or the GPU and exporting a file,
+with AI Denoise (the `ai-denoise` feature). Catalogs, Merge to HDR and
+downloading model packs come when an app asks for them. Nothing is stable
+before 1.0: pin a release tag. The library's public items are listed in
+[`crates/rawmakase-core/public-api.txt`](../crates/rawmakase-core/public-api.txt),
+which CI compares with the code. The listing names the library's own
+items; a type it re-exports from a crate under it (`ToneCurve`, `Control`,
+`OutputSpace` and the others the listing's `pub use` lines name) is listed
+by name only, so a change to one of their methods is not seen there.
 
 ## Depending on it
 
@@ -76,20 +83,56 @@ ones keeps what it started from.
 
 ## A photo, start to finish
 
+A whole program: open a photo, edit it in a session with Undo, save the
+edit, read it back and export it. A context needs nothing to start with: no
+data folder means only RAWmakase's own profiles and presets, and no cache
+means each decode reads the file again. `Cancel::NEVER` is the `Cancel` of
+work nothing will cancel; an app's own is `Cancel::new(&flag)`, over an
+`AtomicBool` it sets.
+
 ```rust
-use rawmakase_core::{Cancel, Decode, ExportRequest, Parameter, RawDefaults, View};
+use rawmakase_core::{
+    Cancel, Context, EditSession, Existing, ExportRequest, Gesture, Parameter, RawDefaults,
+    Recipe, View,
+};
 
-let defaults = ctx.raw_defaults(&RawDefaults::default()); // Adobe Default
-let photo = ctx.open(path, cancel)?;            // metadata and the profiles that fit
-let mut recipe = photo.starting_recipe(&defaults)?.recipe; // and a note when the defaults couldn't be used
-photo.set(&mut recipe, Parameter::Temperature, 5200.)?; // white balance follows
-recipe.curve_mut().insert([0.25, 0.2]);         // the point curve, by its methods
+fn main() -> rawmakase_core::Result<()> {
+    let ctx = Context::builder().build()?;
+    let photo = ctx.open("photo.dng", Cancel::NEVER)?; // metadata and the profiles that fit
+    let defaults = ctx.raw_defaults(&RawDefaults::default()); // Adobe Default
+    let started = photo.starting_recipe(&defaults)?; // and a note if the defaults couldn't be used
+    let mut session = EditSession::new(started.recipe);
 
-let image = photo.decode(Decode::Full, cancel)?; // reads the file again
-let frame = ctx.render(&image, &recipe, View::Fit(2048), cancel)?;
-let rgba = frame.rgba8();
+    // Each change is one History step; `edit` returns what the change returns.
+    let exposure = photo.value(session.recipe(), Parameter::Exposure);
+    session.edit(Gesture::Released, |r| photo.set(r, Parameter::Exposure, exposure + 0.5))?;
+    session.edit(Gesture::Released, |r| photo.set(r, Parameter::Temperature, 5200.))?; // kelvin
+    session.edit(Gesture::Released, |r| r.curve_mut().insert([0.25, 0.2]));
+    session.undo(); // the curve point
+    session.redo();
 
-let exported = photo.export(&recipe, &ExportRequest::new("out.jpg"), cancel, |_| {})?;
+    // Where the edit is kept is the app's: the recipe to write, then how
+    // the write went. A file of it is written whole or not at all.
+    if let Some(save) = session.begin_save() {
+        let written = save.recipe().save_to("photo.edit.json");
+        session.finish_save(save, written.map_err(|e| format!("{e:#}")));
+    }
+    let recipe = Recipe::load_from("photo.edit.json")?;
+
+    let image = photo.decode(rawmakase_core::Decode::Full, Cancel::NEVER)?;
+    let frame = ctx.render(&image, &recipe, View::Fit(1024), Cancel::NEVER)?;
+    println!("{}x{} on screen", frame.width(), frame.height());
+
+    let request = ExportRequest {
+        existing: Existing::Replace, // without it, a file already there is `Exists`
+        ..ExportRequest::new("photo.jpg")
+    };
+    let exported = photo.export(&recipe, &request, Cancel::NEVER, |_| {})?;
+    for notice in &exported.notices {
+        eprintln!("photo.jpg: {notice}");
+    }
+    Ok(())
+}
 ```
 
 - **A photo** keeps its metadata and the camera profiles that fit, not a
@@ -98,14 +141,18 @@ let exported = photo.export(&recipe, &ExportRequest::new("out.jpg"), cancel, |_|
   opened (`Changed`).
 - **A recipe** is the library's `Recipe`, changed by the library's rules.
   Change a slider with
-  `Photo::set`, which brings along what depends on it, and draw it from
-  `Photo::control`: its range, step, scale, value and text. A profile is
+  `Photo::set`, which brings along what depends on it, in the units its
+  slider shows (Temperature in kelvin for a RAW, relative for a rendered
+  file), read it with `Photo::value`, and draw it from `Photo::control`: its
+  range, step, scale, value and text. A profile is
   one of `Photo::profiles`, or a file read for the photo
   (`Photo::load_profile`), chosen with `Photo::set_profile`. Each
   `Parameter` has a name (`exposure`, `temperature`) for a binding.
-  Presets apply with `Photo::apply_preset`, measuring their Auto settings
-  on a decode, and `Photo::auto_tone` and `auto_white_balance` are the
-  Basic panel's Auto.
+  HDR and AI Denoise are switches on the recipe itself (`set_hdr`,
+  `set_ai_denoise`), which need nothing of the photo. Presets apply with
+  `Photo::apply_preset`, measuring their Auto settings on a decode and
+  their Upright on a full one, and `Photo::auto_tone` and `auto_white_balance` are the Basic
+  panel's Auto.
 - **An edit session** (`EditSession`, the `edit` feature, on by default)
   holds the recipe while it is edited, with its History and whether it has
   changes not yet saved. Each change is `EditSession::edit` with the same
@@ -128,15 +175,28 @@ let exported = photo.export(&recipe, &ExportRequest::new("out.jpg"), cancel, |_|
   `ExportSettings` choose (quality, color space, HDR, size, metadata). It
   never replaces a file unless the request says `Existing::Replace`, and
   never the photo's own. It returns what it wrote (`Exported`: the size,
-  an HDR export's peak) and what it has to say of the file as a `Notice` (a
-  JPEG over its size limit), which prints in the desktop's words. It
-  renders on the CPU, the reference, unless the context was built with
-  `gpu_exports(true)` (a `gpu-*` feature): faster, with the GPU's pixels.
+  an HDR export's peak) and what it has to say of the file as `Notice`s (a
+  JPEG over its size limit, a Guided Upright whose guides couldn't be
+  solved), which print in the desktop's words. A preset's Upright mode or
+  Straighten Auto is measured for the photo by `apply_preset` and
+  `apply_settings` when they are given its full decode, so a render shows
+  what the export writes; given a half-size draft or nothing, they leave it
+  unmeasured, a render leaves it out, and the export measures it on its full
+  decode, as the desktop's batch export does. It renders on the CPU, the reference, unless the context was built
+  with `gpu_exports(true)` (a `gpu-*` feature): faster, with the GPU's
+  pixels.
 - **A recipe's saved form** (`Recipe::to_json`, `Recipe::from_json`) is the
   whole edit, spots, masks and profile with it, in the versioned form
-  RAWmakase saves edits in, which later releases read. A preset
-  (`Photo::save_recipe`) is what is shared between photos, and leaves the
-  photo's own parts out.
+  RAWmakase saves edits in, which later releases read: what an app keeps
+  as a photo's edit, in a file with `Recipe::save_to` (written beside it
+  and put in place, so a failed save leaves the last one) and
+  `Recipe::load_from`, or wherever else it keeps them. A preset
+  (`Photo::save_as_preset`) is what is shared between photos, and leaves
+  the photo's own parts out; `Context::recipe_from_preset` reads it back as
+  a recipe to render as it stands. `Context::load_preset` reads XMP presets
+  (Lightroom's, Camera Raw's) to apply to a photo with `apply_preset`, not
+  this file: applying a RAWmakase preset over a photo's own edit waits for
+  an app that asks.
 
 A context is cheap to clone, and a clone is the same context. It is `Send` and
 `Sync`.
@@ -151,6 +211,14 @@ export that needs it (`ExportRequest::ai_denoise`), and stops it when it is
 done (`AiDenoise::stop`, which waits until the deadline it is given and no
 longer). Its results are kept in the context's cache, so an export of the
 same file again, with any setting changed, reuses the result.
+
+An edit has AI Denoise on through `Recipe::set_ai_denoise(true)`, as the
+Detail panel's switch does it: Luminance and Color noise reduction go to 0,
+since the denoised photo has no noise left for them, and its Amount
+(`Parameter::AiDenoiseAmount`) is kept. That is the edit to make. An edit
+whose saved form has only the switch on keeps its Color noise reduction and
+renders a little differently (on one test photo, by up to 3 of 255 on 8% of
+its pixels).
 
 ```rust
 let ctx = Context::builder()
@@ -277,17 +345,49 @@ after the render it is in; nothing joins the thread.
 
 ## What is shared in a process
 
-Two contexts in one process, with different folders, each have their own
-caches. What the library keeps once per process, and why sharing it can't
-change a result, is listed in the plan
-([What stays process-wide](embedding-plan.md#what-stays-process-wide)) and
-moves here as each part is built.
+Two contexts in one process, with different folders, each see their own
+profiles, presets, lens corrections and caches. The library keeps a few
+things once per process, each where sharing can't change a result:
+
+- **The mask store**: a raster is named by the digest of its pixels and
+  checked against it when read, so whichever reader has it gives the same
+  pixels. Two contexts share rasters and nothing else.
+- **Content-addressed caches**: the recipe asset cache and the look
+  sources, verified the same way (the look sources are never freed, which a
+  long-running process will notice before a desktop does); a color
+  transform, the parsed profile catalogue and a Camera Look fit being made;
+  and the last AI Remove patches decoded, four at most and up to 192 MiB
+  together.
+- **The ONNX Runtime library**, which a process loads once: a context none
+  of whose libraries is the one loaded is refused, naming them and the one
+  loaded, when it first runs a model.
+- **The lock that keeps GPU work off a surface being resized.**
+- **Two things a process can only do once.** Where HEIC is decoded by the
+  system's libheif (Unix other than Apple's), the library is opened once and
+  a handler registered for the process's exit waits up to two seconds for
+  decodes still running, then ends the process at once rather than let
+  libheif's own teardown crash under them. On Apple platforms, a Core ML
+  load that stalls past a minute turns the Neural Engine off for the rest
+  of the process.
+
+## Selections
+
+Select Subject, Sky and Background run models the library doesn't link:
+they are `rawmakase-selection`'s, beside it, which the desktop runs through
+its AI masks extension. A mask made from a selection names its pixels,
+which RAWmakase keeps in its catalog, apart from the recipe: a render or an
+export of a recipe with one whose pixels this process hasn't been given is
+`Missing(Raster)`, and `Photo::save_as_preset` refuses one as `Invalid`.
+Giving the library coverage as a mask, and the selection crate's own
+documented surface, come when an app asks for them.
 
 ## Changes
 
 Each change to the library's public items is noted here. Nothing is
-promised before 1.0, and the items are not listed or compared in CI until
-the surface is promised (the plan's stage 6).
+promised before 1.0. The items are listed in
+`crates/rawmakase-core/public-api.txt` and compared in CI, which also checks
+that every type an item names is one an app can name from the library; a
+change to the listing comes with a line here.
 
 - **Started**: `Context` with its cache (folder, limits, build id), `Error`
   and `ErrorKind`.
@@ -297,7 +397,8 @@ the surface is promised (the plan's stage 6).
   `Context::open`, `presets`, `load_preset`, `renderer`, `render` and
   `export` (the `export` feature, on by default); `Photo`, `Decode`, `Image`
   and `DecodeStats`; `Parameter`, `Control`, `Scale`, `Preset` and `Applied`;
-  `Photo::save_recipe` and `Context::load_recipe`;
+  `Photo::save_recipe` and `Context::load_recipe` (now `save_as_preset`
+  and `recipe_from_preset`);
   `Renderer`, `Frame` and `View`; `Mailbox`, `Numbered`, `Taken` and `Shown`; and the
   model's `Recipe`, `Metadata`, `CameraProfile`, `ToneCurve` and `Inserted`,
   interop's `RawDefaults` and `ExportSettings`, and `Cancel`, re-exported.
@@ -412,3 +513,16 @@ the surface is promised (the plan's stage 6).
   switched on with `Recipe::set_ai_denoise` (read with `ai_denoise`), which
   zeroes Luminance and Color as Lightroom's switch does; a context may be
   given several runtimes, tried in order.
+- **Finishing** (stages 5 and 6): `Photo::save_recipe` and
+  `Context::load_recipe` are `Photo::save_as_preset` and
+  `Context::recipe_from_preset`, named for the preset they write and read.
+  `Exported::notice` is `Exported::notices`, a list, with
+  `Notice::GuidedUpright`: an export measures what the edit has yet to
+  measure (a preset's Upright or Straighten Auto) on its full decode,
+  where it left it out. `EditSession::begin_save` is `#[must_use]`.
+  `Recipe::save_to` and `Recipe::load_from` keep the whole edit in a file,
+  written whole or not at all. `apply_preset` and `apply_settings` measure
+  a preset's Upright on a full decode they are given, and
+  `Preset::measures_photo` says so for one that names an Upright mode (a
+  preset changing a lens setting needs the full decode too, which it can't
+  see: pass the full decode whenever the app holds one).

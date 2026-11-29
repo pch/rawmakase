@@ -256,7 +256,7 @@ fn a_cancel_seen_after_the_render_still_stores_nothing() {
         record: EditRecord::default(),
         defaults: Default::default(),
         libraries: crate::libraries::Libraries {
-            profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
+            profiles: crate::camera_profiles::ProfileLibrary::none(),
             ..Default::default()
         },
         demosaic: Demosaic::default(),
@@ -1030,7 +1030,7 @@ fn a_photo_too_large_for_a_jpeg_fails_with_why() {
         record: EditRecord::default(),
         defaults: Default::default(),
         libraries: crate::libraries::Libraries {
-            profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
+            profiles: crate::camera_profiles::ProfileLibrary::none(),
             ..Default::default()
         },
         demosaic: Demosaic::default(),
@@ -1275,7 +1275,7 @@ fn a_jpeg_preview_renders_from_the_file() -> anyhow::Result<()> {
         record: EditRecord::default(),
         defaults: Default::default(),
         libraries: crate::libraries::Libraries {
-            profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
+            profiles: crate::camera_profiles::ProfileLibrary::none(),
             ..Default::default()
         },
         demosaic: Demosaic::default(),

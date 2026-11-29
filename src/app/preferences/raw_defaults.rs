@@ -726,7 +726,7 @@ mod tests {
             egui::Context::default(),
             crate::decode_cache::DecodeCache::none(),
             crate::libraries::Libraries {
-                profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
+                profiles: crate::camera_profiles::ProfileLibrary::none(),
                 ..Default::default()
             },
         );
@@ -748,7 +748,7 @@ mod tests {
             }
         };
         let (profiles, _) =
-            crate::camera_profiles::ProfileLibrary::for_tests().installed(&header.metadata);
+            crate::camera_profiles::ProfileLibrary::none().installed(&header.metadata);
         assert_eq!(header.recipe.exposure, 0.7);
         assert_eq!(
             header.recipe,

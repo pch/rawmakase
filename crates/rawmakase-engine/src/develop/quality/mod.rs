@@ -85,22 +85,35 @@ pub fn reduced(out: &Rendered, max_edge: u32) -> Rendered {
         pixels,
     }
 }
-/// A preview render: pixels on the CPU, or a frame presented into a texture on the
-/// GPU when a display was given.
+/// An SDR preview render: pixels on the CPU, or a frame presented into a texture
+/// on the GPU when a display was given.
 pub enum Output {
     Pixels(Rendered),
     Frame(Box<develop::gpu::Frame>),
-    /// An HDR master's preview, presented for the window (`PreviewRenderer::render_hdr_to`).
+}
+/// What a preview render made inside the engine: an SDR [`Output`], or an HDR
+/// master's preview presented for the window, which only
+/// `PreviewRenderer::render_hdr_to` and its kind ask for and take apart.
+pub(crate) enum Rendering {
+    Sdr(Output),
     Hdr(Box<develop::gpu::HdrFrame>),
 }
-impl Output {
-    /// The pixels of a render made without a display, which is never a frame.
-    pub fn pixels(self) -> Rendered {
+impl Rendering {
+    pub(crate) fn pixels(pixels: Rendered) -> Self {
+        Self::Sdr(Output::Pixels(pixels))
+    }
+    /// The SDR output of a render that asked for no HDR master.
+    pub(crate) fn sdr(self) -> Result<Output> {
         match self {
-            Output::Pixels(pixels) => pixels,
-            Output::Frame(_) | Output::Hdr(_) => {
-                unreachable!("Frames are only presented to a display")
-            }
+            Self::Sdr(out) => Ok(out),
+            Self::Hdr(_) => Err(anyhow::anyhow!("An SDR render gave an HDR master")),
+        }
+    }
+    /// The pixels of a render made without a display, which is never a frame.
+    pub(crate) fn into_pixels(self) -> Result<Rendered> {
+        match self.sdr()? {
+            Output::Pixels(pixels) => Ok(pixels),
+            Output::Frame(_) => Err(anyhow::anyhow!("A render without a display gave a frame")),
         }
     }
 }

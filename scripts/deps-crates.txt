@@ -24,13 +24,13 @@ rawmakase-protocol never rawmakase-tiff rawmakase-model rawmakase-raw rawmakase-
 rawmakase-ctl never rawmakase-tiff rawmakase-model rawmakase-raw rawmakase-interop rawmakase-catalog rawmakase-engine rawmakase-decode rawmakase-export rawmakase-inference rawmakase-selection rawmakase-remote rawmakase-fs rawmakase-mcp rawmakase-extension-protocol rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-install rawmakase-midi rawmakase-ai-masks rawmakase-denoise rawmakase-hdr-merge rawmakase-core rawmakase-editing
 # The values an edit is made of come before file formats, the catalog, rendering and
 # decoding.
-rawmakase-model never rawmakase-raw rawmakase-interop rawmakase-catalog rawmakase-engine rawmakase-decode rawmakase-export rawmakase-inference rawmakase-selection rawmakase-remote rawmakase-fs rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-install rawmakase-ai-masks rawmakase-denoise rawmakase-hdr-merge rawmakase-core rawmakase-editing
+rawmakase-model never rawmakase-raw rawmakase-interop rawmakase-catalog rawmakase-engine rawmakase-decode rawmakase-export rawmakase-inference rawmakase-selection rawmakase-remote rawmakase-fs rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-install rawmakase-ai-masks rawmakase-denoise rawmakase-hdr-merge rawmakase-core rawmakase-editing rawmakase-protocol
 # File formats and presets read and write the model, and use nothing above it.
 rawmakase-interop never rawmakase-raw rawmakase-catalog rawmakase-engine rawmakase-decode rawmakase-export rawmakase-inference rawmakase-selection rawmakase-remote rawmakase-fs rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-install rawmakase-ai-masks rawmakase-denoise rawmakase-hdr-merge rawmakase-core rawmakase-editing
 # Editing a photo apart from any window: the edit session over the model and
 # the file formats' names. It renders, decodes, stores and infers nothing, so
 # an app that edits needs no catalog, GPU or decoder to do it.
-rawmakase-editing never rawmakase-raw rawmakase-catalog rawmakase-engine rawmakase-decode rawmakase-export rawmakase-inference rawmakase-selection rawmakase-remote rawmakase-fs rawmakase-ctl rawmakase-mcp rawmakase-extension-protocol rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-install rawmakase-midi rawmakase-ai-masks rawmakase-denoise rawmakase-hdr-merge rawmakase-core
+rawmakase-editing never rawmakase-raw rawmakase-catalog rawmakase-engine rawmakase-decode rawmakase-export rawmakase-inference rawmakase-selection rawmakase-remote rawmakase-fs rawmakase-ctl rawmakase-mcp rawmakase-extension-protocol rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-install rawmakase-midi rawmakase-ai-masks rawmakase-denoise rawmakase-hdr-merge rawmakase-core rawmakase-protocol
 # The catalog stores edits; it renders and decodes nothing.
 rawmakase-catalog never rawmakase-raw rawmakase-engine rawmakase-decode rawmakase-export rawmakase-inference rawmakase-selection rawmakase-remote rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-install rawmakase-ai-masks rawmakase-denoise rawmakase-hdr-merge rawmakase-core rawmakase-editing
 # The renderer takes decoded pixels and an edit; it reads no files, file formats or
@@ -50,7 +50,7 @@ rawmakase-export never rawmakase-catalog rawmakase-inference rawmakase-selection
 # brings no selection model, remote worker, extension, control client or tool.
 # Its parts that are chosen by feature (the catalog, AI Denoise, the
 # installer) are optional dependencies, so they are not ruled out here.
-rawmakase-core never rawmakase-selection rawmakase-remote rawmakase-ai-masks rawmakase-extension-protocol rawmakase-extension rawmakase-extensions rawmakase-mcp rawmakase-midi rawmakase-ctl cargo-rawmakase rawmakase-example
+rawmakase-core never rawmakase-selection rawmakase-remote rawmakase-ai-masks rawmakase-extension-protocol rawmakase-extension rawmakase-extensions rawmakase-mcp rawmakase-midi rawmakase-ctl cargo-rawmakase rawmakase-example rawmakase-protocol
 # The app runs Select Subject, Sky and Background only through the bundled AI
 # masks extension's program: it never links the selection models, the remote
 # worker's client or that program's crate, so saved masks render, and the app

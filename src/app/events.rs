@@ -113,12 +113,7 @@ impl Editor {
                         ))
                     });
                     match loaded {
-                        Ok(r) => {
-                            let old = self.document.edit.replace(r);
-                            // Before the step is taken, as the Presets panel does.
-                            self.ensure_analysis();
-                            self.commit_edit(old, None);
-                        }
+                        Ok(r) => self.replace_edit(r, None),
                         Err(e) => self.messages.fail(e.to_string()),
                     }
                 }

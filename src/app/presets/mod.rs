@@ -99,7 +99,7 @@ impl Editor {
         let mut clicked = None;
         let mut hovered = None;
         let mut user_action = None;
-        let user = crate::presets::user::UserPresets::in_data_dir(&crate::storage::data_dir());
+        let user = crate::presets::user::UserPresets::in_data_dir(&crate::environment::data_dir());
         let mut manage = false;
         let mut view_chosen = None;
         ui.spacing_mut().item_spacing.y = 0.;
@@ -637,7 +637,8 @@ impl Editor {
                 .map(|m| m as &dyn crate::xmp::PhotoMeasures),
             &self.libraries.lensfun,
         )?;
-        let before = self.document.edit.replace(recipe);
+        let before = self.document.edit.recipe().clone();
+        self.document.edit.replace_as_step(recipe, None);
         self.ensure_analysis();
         // The settings before it are kept once, and every Amount is computed
         // from them again, so dragging never drifts.
@@ -685,7 +686,7 @@ impl Editor {
         if !self
             .document
             .edit
-            .replace_as_step(session.shown.clone(), step)
+            .replace_as_step(session.shown.clone(), Some(step))
         {
             // The slider named a step; with nothing changed it would name the next edit.
             self.step_name.discard();

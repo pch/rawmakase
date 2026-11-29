@@ -31,17 +31,19 @@ fn photos(names: &[&str]) -> Result<(tempfile::TempDir, Catalog, Vec<PhotoId>)> 
     for name in names {
         std::fs::write(folder.join(name), b"synthetic raw")?;
     }
-    let mut cat = Catalog::create(&dir.path().join("Photos.rawmakase"))?;
     // The app's EXIF reader: what adding reads of it is for the default
     // Creator and Copyright alone.
-    let defaults = NewPhotoDefaults::new(
-        crate::catalog::MetadataDefaults {
-            creator: "Default Creator".into(),
-            copyright: String::new(),
+    let mut cat = Catalog::create_reading(
+        &dir.path().join("Photos.rawmakase"),
+        crate::catalog::FileReaders {
+            camera_exif,
+            raw_xmp: |_| None,
         },
-        camera_exif,
-        |_| None,
-    );
+    )?;
+    let defaults = NewPhotoDefaults::new(crate::catalog::MetadataDefaults {
+        creator: "Default Creator".into(),
+        copyright: String::new(),
+    });
     cat.add_folder_with(&folder, &defaults)?;
     let ids = names
         .iter()

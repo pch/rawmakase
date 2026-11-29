@@ -29,7 +29,7 @@ impl UserPresets {
     /// The folders in the data folder `data`: its `xmp-presets` library's
     /// `User Presets` and `Imported`, and `preset-backups` beside it.
     pub fn in_data_dir(data: &Path) -> Self {
-        let library = data.join("xmp-presets");
+        let library = data.join(super::PresetLibrary::FOLDER);
         Self {
             dir: library.join("User Presets"),
             imported: library.join("Imported"),

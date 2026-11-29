@@ -596,13 +596,6 @@ fn render(
                         hdr: hdr.map(|h| Box::new(h.1)),
                     })
                 }
-                // SDR renders never present an HDR master.
-                Output::Hdr(frame) => {
-                    if let Some(textures) = textures.as_mut() {
-                        textures.release(frame.released);
-                    }
-                    None
-                }
             };
             // The HDR master's preview of a view an SDR frame was just presented for;
             // `None` where the GPU leaves it to the CPU master, or fails, which then
@@ -870,15 +863,13 @@ fn whole_histogram(
             } => (histogram.clone(), scope.clone()),
         }
     } else {
-        let out = processor.render_to(
+        let out = processor.render(
             &job.image,
             &job.recipe,
             job.max_edge,
             None,
             Cancel::new(&job.cancel),
-            None,
         )?;
-        let out = out.pixels();
         (
             Box::new(out.histogram()),
             job.scope.then(|| scope_frame(&out)),

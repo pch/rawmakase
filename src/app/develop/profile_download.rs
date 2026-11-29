@@ -419,7 +419,13 @@ impl Editor {
         let Some(metadata) = self.document.metadata.clone().filter(|m| entry.fits(m)) else {
             return;
         };
-        let destination = crate::storage::data_dir().join("camera-profiles");
+        let Some(destination) = self.libraries.profiles.destination().map(Path::to_path_buf) else {
+            self.messages.warn(format!(
+                "{} was not downloaded: there is no profile library to keep it in",
+                entry.profile.name
+            ));
+            return;
+        };
         let (id, cancel) = self.profile_download.task.start();
         let progress = Arc::new(AtomicUsize::new(0));
         let publication = Arc::new(AtomicU8::new(0));

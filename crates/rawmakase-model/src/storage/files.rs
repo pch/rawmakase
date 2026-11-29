@@ -7,15 +7,6 @@ use std::{
 };
 use tempfile::{NamedTempFile, PersistError};
 
-/// Per-user data: ~/Library/Application Support/RAWmakase on macOS,
-/// %APPDATA%\RAWmakase on Windows, and $XDG_DATA_HOME/rawmakase (default
-/// ~/.local/share/rawmakase) elsewhere. RAWMAKASE_DATA_DIR overrides all of them.
-pub use rawmakase_protocol::paths::data_dir;
-/// This computer's own data folder, which RAWMAKASE_DATA_DIR does not move
-/// (%LOCALAPPDATA%\RAWmakase on Windows); see the protocol crate.
-pub use rawmakase_protocol::paths::local_data_dir;
-use rawmakase_protocol::paths::xdg_data_home;
-
 /// What persisting does when the destination already exists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Replace {
@@ -215,16 +206,6 @@ pub fn is_raw(p: &Path) -> bool {
         && p.extension()
             .and_then(|v| v.to_str())
             .is_some_and(|v| RAW_EXTENSIONS.iter().any(|ext| v.eq_ignore_ascii_case(ext)))
-}
-
-/// Search locations for user-installed assets, including the legacy Linux location.
-pub fn asset_dirs() -> Vec<PathBuf> {
-    let mut dirs = vec![data_dir()];
-    let standard = xdg_data_home().join("rawmakase");
-    if !dirs.contains(&standard) {
-        dirs.push(standard);
-    }
-    dirs
 }
 
 /// A bare filename is relative to the current directory, not an empty directory.

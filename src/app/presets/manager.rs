@@ -121,7 +121,7 @@ impl Editor {
         let library = self.presets.library.clone();
         let layout = &self.presets.layout;
         let groups = preset_groups(&library, "", layout, |_, _| true);
-        let user = UserPresets::in_data_dir(&crate::storage::data_dir());
+        let user = UserPresets::in_data_dir(&crate::environment::data_dir());
         let palette = theme::palette(ctx);
         let mut change = None;
         let response = egui::Modal::new(egui::Id::new("manage-presets"))
@@ -282,7 +282,7 @@ impl Editor {
         ctx: &egui::Context,
     ) {
         let library = self.presets.library.clone();
-        let user = UserPresets::in_data_dir(&crate::storage::data_dir());
+        let user = UserPresets::in_data_dir(&crate::environment::data_dir());
         let mut layout = self.presets.layout.clone();
         let mut defaults = self.raw_defaults.settings().clone();
         let (mut moved, mut failed) = (0, Vec::new());
@@ -383,7 +383,7 @@ impl Editor {
     /// favorites and as hidden.
     fn delete_presets(&mut self, paths: &[PathBuf], ctx: &egui::Context) {
         let library = self.presets.library.clone();
-        let user = UserPresets::in_data_dir(&crate::storage::data_dir());
+        let user = UserPresets::in_data_dir(&crate::environment::data_dir());
         let mut layout = self.presets.layout.clone();
         let (mut deleted, mut failed) = (0, Vec::new());
         for p in library.presets.iter().filter(|p| paths.contains(&p.path)) {

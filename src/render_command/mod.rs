@@ -117,6 +117,11 @@ pub struct Render {
     /// of linear ProPhoto RGB at full size (docs/scene-tone-stage.md).
     #[arg(long, value_enum)]
     pub tap: Option<Tap>,
+    /// With --tap, also write the global tone rule's diagnostics under this
+    /// path: its curves, the map they read, and the scene tone stage's white
+    /// curve and measures (scripts/corpus/scene-tone-rule.py reads them).
+    #[arg(long, requires = "tap")]
+    pub rule_dump: Option<PathBuf>,
     /// Write the edit's HDR master (the edit needs HDR on) as a 32-bit float TIFF
     /// of linear ProPhoto RGB, 1 = graphics white, for comparisons with Camera Raw.
     #[arg(long, conflicts_with_all = ["tap", "color_space"])]
@@ -241,14 +246,14 @@ pub fn context(
     use crate::library::{Context, Gpu};
     let off = crate::environment::export_gpu_off();
     let builder = with_desktops_cache(
-        Context::builder().data_dirs(crate::storage::asset_dirs()),
+        Context::builder().data_dirs(crate::environment::asset_dirs()),
         crate::environment::cache_dir(),
         &crate::environment::build_id(),
         folder,
         limits,
     );
     let builder = builder
-        .local_data_dir(crate::storage::local_data_dir())
+        .local_data_dir(crate::environment::local_data_dir())
         .gpu(if gpu && !off {
             Gpu::Open(library_gpu())
         } else {
@@ -389,7 +394,7 @@ pub fn render(
     let t = Instant::now();
     let photo = ctx.open(input, cancel)?;
     let mut edit = match &o.recipe {
-        Some(path) => ctx.load_recipe(path)?,
+        Some(path) => ctx.recipe_from_preset(path)?,
         None => match stored_edit(o, desktop.libraries, cancel, console.err)? {
             Some(edit) => edit,
             None => {
@@ -467,7 +472,7 @@ pub fn render(
     }
     if let Some(path) = &o.save_recipe {
         ensure!(!path.exists(), "Recipe output already exists");
-        photo.save_recipe(&edit, path)?;
+        photo.save_as_preset(&edit, path)?;
     }
     if o.tap.is_some() || o.hdr || o.fast {
         // Let go of the library's decode first, to hold one image at a time:
@@ -510,6 +515,10 @@ pub fn render(
         ai.stop(AI_DENOISE_DEADLINE);
     }
     let exported = exported?;
+    // What the export had to say of the file, as the desktop's says it.
+    for notice in &exported.notices {
+        writeln!(console.err, "{}: {notice}", output.display())?;
+    }
     if exported.hdr_peak.is_some() || o.hdr_export.is_some() {
         writeln!(
             console.out,
@@ -563,7 +572,7 @@ fn stored_edit(
 ) -> Result<Option<crate::library::Recipe>> {
     let input = &o.input;
     let recipe = match &o.catalog {
-        None => crate::catalog::legacy_sidecar::load(input, Some(&crate::storage::data_dir()))?
+        None => crate::catalog::legacy_sidecar::load(input, Some(&crate::environment::data_dir()))?
             .map(|sidecar| sidecar.recipe),
         Some(catalog) => {
             let record = catalog_edit(catalog, input, err)?;
@@ -643,6 +652,16 @@ fn developer_output(
         Some(im) => im,
         None => raw.develop(decode, cancel)?,
     };
+    // What the edit has yet to measure is measured on the full decode, as the
+    // library's export measures it; `--fast`'s half-size image would give
+    // other corrections, so it renders without them.
+    let mut edit = edit;
+    if !o.fast
+        && let Some(issue) = develop::upright::complete(&mut edit, &im)
+        && edit.upright.mode == crate::model::transform::UprightMode::Guided
+    {
+        writeln!(console.err, "{}: {}", output.display(), issue.message())?;
+    }
     if let Some(tap) = o.tap {
         // A stage tap renders without AI Denoise: refused rather than written as if
         // the recipe had none.
@@ -654,7 +673,12 @@ fn developer_output(
             Tap::SceneInput => develop::quality::Stage::SceneInput,
             Tap::SceneOutput => develop::quality::Stage::SceneOutput,
         };
-        let out = develop::quality::render_stage(&im, &edit, stage, cancel)?;
+        let out = match &o.rule_dump {
+            Some(dump) => {
+                develop::quality::render_stage_dumping_rule(&im, &edit, stage, dump, cancel)?
+            }
+            None => develop::quality::render_stage(&im, &edit, stage, cancel)?,
+        };
         return save_stage(output, input, out, o.overwrite);
     }
     let developed = started.elapsed();
@@ -838,7 +862,7 @@ pub fn render_batch(
         .recipe;
     let mut ai: Option<AiDenoise> = None;
     for job in jobs.iter().filter(|j| !j.output.exists()) {
-        let rendered = (|| -> Result<()> {
+        let rendered = (|| -> Result<Vec<crate::library::Notice>> {
             let space = match &job.color_space {
                 Some(name) => parse_color_space(name).map_err(anyhow::Error::msg)?,
                 None => o.color_space,
@@ -862,11 +886,15 @@ pub fn render_batch(
                 ai_denoise: ai.clone(),
                 ..ExportRequest::new(&job.output)
             };
-            photo.export(&edit, &request, cancel, |_| {})?;
-            Ok(())
+            Ok(photo.export(&edit, &request, cancel, |_| {})?.notices)
         })();
-        if let Err(e) = rendered {
-            writeln!(console.err, "{}: {e:#}", job.output.display())?;
+        match rendered {
+            Ok(notices) => {
+                for notice in notices {
+                    writeln!(console.err, "{}: {notice}", job.output.display())?;
+                }
+            }
+            Err(e) => writeln!(console.err, "{}: {e:#}", job.output.display())?,
         }
     }
     if let Some(ai) = ai {

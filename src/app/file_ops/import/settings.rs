@@ -86,7 +86,7 @@ where
 
 #[cfg_attr(test, allow(dead_code))]
 fn path() -> PathBuf {
-    crate::storage::data_dir().join("import-copy.json")
+    crate::environment::data_dir().join("import-copy.json")
 }
 
 // Tests keep the choices in `FileOps` instead.

@@ -29,7 +29,7 @@ impl Library {
             "/nonexistent/rawmakase-tests/filename_templates.json",
         )));
         #[cfg(not(test))]
-        Self(SavedTemplates::load_in(&crate::storage::data_dir()))
+        Self(SavedTemplates::load_in(&crate::environment::data_dir()))
     }
     /// The templates, by name; none when the file can't be read.
     pub(crate) fn list(&self) -> Vec<SavedTemplate> {

@@ -172,7 +172,7 @@ fn deleting_a_preset_removes_its_own_image() -> Result<()> {
 #[test]
 fn the_folder_given_is_where_presets_and_images_are() -> Result<()> {
     let (dir, w) = graphic(4, 4, false)?;
-    let marks = Watermarks::in_dir(dir.path().join("watermarks"));
+    let marks = Watermarks::in_data_dir(dir.path());
     assert_eq!(marks.presets(), vec![w.clone()]);
     assert!(!w.image_missing(&marks));
     assert!(w.ready(&marks).is_ok());
@@ -187,7 +187,7 @@ fn the_folder_given_is_where_presets_and_images_are() -> Result<()> {
 #[test]
 fn a_watermark_is_found_by_its_name() -> Result<()> {
     let (dir, w) = graphic(4, 4, false)?;
-    let marks = Watermarks::in_dir(dir.path().join("watermarks"));
+    let marks = Watermarks::in_data_dir(dir.path());
     assert_eq!(marks.named(&w.name), Some(w.clone()));
     assert_eq!(marks.named("Nobody's"), None);
     for marks in [marks, Watermarks::none()] {

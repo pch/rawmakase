@@ -20,9 +20,8 @@ pub use rawmakase_editing::Gesture;
 /// step once it is released, as in Develop, and a change that changes
 /// nothing is none.
 ///
-/// Saving is the app's: where a recipe is kept (a file
-/// [`Photo::save_recipe`](crate::Photo::save_recipe) writes, a database) is
-/// its choice. A save is two calls around the write, so an edit made while
+/// Saving is the app's: where a recipe is kept (a file of its
+/// [`Recipe::to_json`], a database) is its choice. A save is two calls around the write, so an edit made while
 /// the recipe is written, on another thread, still needs saving afterwards:
 /// [`EditSession::begin_save`] gives the recipe to write, and
 /// [`EditSession::finish_save`] says how the write went.
@@ -139,6 +138,7 @@ impl EditSession {
     /// result counts. Ordering the writes is the app's: one that may save to
     /// the same place again while a write is under way waits for it before
     /// beginning the next, or the older write may land last.
+    #[must_use = "a save begun is finished with `finish_save`, or the recipe stays to be saved"]
     pub fn begin_save(&mut self) -> Option<Save> {
         let saving = self.session.begin_save()?;
         Some(Save {
@@ -163,10 +163,6 @@ impl EditSession {
     /// Takes what the session did to its settings into the recipe shown.
     fn changed(&mut self) {
         self.recipe.0.clone_from(self.session.recipe());
-        // History keeps each step for an app-wide undo log that RAWmakase's
-        // desktop merges with its catalog commands; a session is its own
-        // Undo, and keeps none of them.
-        drop(self.session.take_recorded());
     }
 }
 
