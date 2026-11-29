@@ -793,7 +793,9 @@ mod export {
             .unwrap();
         let written = std::fs::metadata(&out).unwrap().len();
         assert!(written > 1000);
-        let notice = notice.notice.expect("a notice");
+        let [notice] = notice.notices[..] else {
+            panic!("one notice")
+        };
         assert_eq!(
             notice,
             Notice::OverSizeLimit {
@@ -816,7 +818,7 @@ mod export {
         let fits = photo
             .export(&recipe, &request(&out, &roomy, true), Cancel::NEVER, |_| {})
             .unwrap();
-        assert_eq!(fits.notice, None);
+        assert_eq!(fits.notices, []);
         // What was written: the photo's rendered size, in SDR.
         let image = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
         assert_eq!(
@@ -824,6 +826,45 @@ mod export {
             image.output_size(&recipe).unwrap()
         );
         assert_eq!(fits.hdr_peak, None);
+    }
+
+    /// An Upright or a Straighten Auto the edit has yet to measure (a preset's,
+    /// which a photo applies without its own corrections) is measured on the
+    /// full decode the export holds, as the desktop's batch export does: a
+    /// Guided Upright whose guides can't be solved says why, in Develop's
+    /// words, and the rest is exported as it is.
+    #[test]
+    fn an_export_measures_what_the_edit_has_yet_to_measure() {
+        use rawmakase_model::model::transform::{UprightGuide, UprightMode};
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context();
+        let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+        let mut recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
+        recipe.0.upright.mode = UprightMode::Guided;
+        recipe.0.upright.guides = vec![UprightGuide {
+            a: [0.2, 0.1],
+            b: [0.2, 0.9],
+        }];
+        assert!(recipe.0.upright.needs_analysis());
+        let out = dir.path().join("guided.tif");
+        let exported = photo
+            .export(
+                &recipe,
+                &request(&out, &ExportSettings::default(), false),
+                Cancel::NEVER,
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(
+            exported.notices,
+            [Notice::GuidedUpright(
+                rawmakase_engine::develop::guided::Issue::TooFew.message()
+            )]
+        );
+        assert_eq!(
+            exported.notices[0].to_string(),
+            "Guided Upright: draw two or more guides along verticals or horizontals"
+        );
     }
 
     /// An export reads the cache and leaves it as it was, as the desktop's

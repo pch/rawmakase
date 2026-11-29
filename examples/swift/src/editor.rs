@@ -587,7 +587,7 @@ pub struct Snapshot {
 impl Snapshot {
     /// Exports the photo to `path`, in the format its extension names,
     /// replacing a file there: the user chose it in the save panel, which
-    /// asked. Returns a warning, if the export had one. Takes as long as a
+    /// asked. Returns its warnings, if the export had any, one to a line. Takes as long as a
     /// full-size render: call it off the main thread.
     pub fn export(&self, path: String) -> Result<Option<String>> {
         let request = ExportRequest {
@@ -597,7 +597,8 @@ impl Snapshot {
         let exported = self
             .photo
             .export(&self.recipe, &request, Cancel::NEVER, |_| {})?;
-        Ok(exported.notice.map(|n| n.to_string()))
+        let notices: Vec<String> = exported.notices.iter().map(ToString::to_string).collect();
+        Ok((!notices.is_empty()).then(|| notices.join("\n")))
     }
 }
 

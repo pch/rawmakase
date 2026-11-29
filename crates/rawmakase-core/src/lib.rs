@@ -31,7 +31,7 @@
 //! let rgba = frame.rgba8();
 //!
 //! let exported = photo.export(&recipe, &ExportRequest::new("photo.jpg"), Cancel::NEVER, |_| {})?;
-//! if let Some(notice) = exported.notice {
+//! for notice in &exported.notices {
 //!     eprintln!("photo.jpg: {notice}");
 //! }
 //! # let _ = rgba;

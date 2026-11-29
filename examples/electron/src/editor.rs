@@ -476,7 +476,8 @@ impl Editor {
     /// when Export is pressed, before its dialog: once another has taken its
     /// place, the export is refused as [`Error::Superseded`]. Takes as long as
     /// a full-size render: call it off the interface's thread. Returns what
-    /// the export says of the file, as text for the interface, if anything.
+    /// the export says of the file, as text for the interface, one notice to
+    /// a line, if anything.
     pub fn export(&self, asked: u32, out: &Path) -> Result<Option<String>> {
         let (photo, recipe) = self.document(asked)?;
         let request = ExportRequest {
@@ -484,7 +485,8 @@ impl Editor {
             ..ExportRequest::new(out)
         };
         let exported = photo.export(&recipe, &request, Cancel::NEVER, |_| {})?;
-        Ok(exported.notice.map(|n| n.to_string()))
+        let notices: Vec<String> = exported.notices.iter().map(ToString::to_string).collect();
+        Ok((!notices.is_empty()).then(|| notices.join("\n")))
     }
 
     /// The photo opened as edit `asked` and its recipe as it is now; refused

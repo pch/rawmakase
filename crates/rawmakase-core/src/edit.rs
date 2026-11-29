@@ -216,7 +216,10 @@ impl Photo {
     /// `preset` applied at 100% to `recipe`, as Develop applies one: what
     /// fits this photo, the rest reported. Its Auto settings (Auto Tone, Auto
     /// White Balance, an automatic B&W mix) are measured on `image`, this
-    /// photo's decode; without it they leave the settings as they are.
+    /// photo's decode; without it they leave the settings as they are. A
+    /// preset's Upright mode, or its Straighten Auto, is kept without this
+    /// photo's corrections, which a render leaves out and
+    /// [`Photo::export`](crate::Photo::export) measures on its full decode.
     ///
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
     /// not this photo's decode.
