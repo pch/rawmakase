@@ -325,6 +325,8 @@ pub(super) fn folder_tree_row_in(
     subfolders: bool,
     view: &TreeView,
 ) -> Option<TreeAction> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     use egui::{Align2, FontId, Pos2, Rect, Sense};
     // Any folder but a root can be renamed, put in the Trash or dragged
@@ -493,11 +495,11 @@ pub(super) fn folder_tree_row_in(
         ui.spacing_mut().item_spacing.y = 0.;
         if menu_item(
             ui,
-            if node.root.is_some() {
+            ui_language.text(if node.root.is_some() {
                 "Locate root folder…"
             } else {
                 "Locate this folder…"
-            },
+            }),
             "",
             true,
             false,
@@ -511,13 +513,13 @@ pub(super) fn folder_tree_row_in(
             _ => None,
         };
         if let Some(scope) = scope
-            && menu_item(ui, "Synchronize Folder…", "", true, false)
+            && menu_item(ui, ui_language.text("Synchronize Folder…"), "", true, false)
         {
             action = Some(TreeAction::Synchronize(scope, node.name.clone()));
             ui.close();
         }
         menu_separator(ui);
-        if menu_item(ui, "New Folder Inside…", "", true, false) {
+        if menu_item(ui, ui_language.text("New Folder Inside…"), "", true, false) {
             action = Some(TreeAction::NewFolder {
                 root: node.in_root,
                 parent: node.logical.clone(),
@@ -527,7 +529,7 @@ pub(super) fn folder_tree_row_in(
             ui.close();
         }
         // A root is renamed in Finder, then located again.
-        if movable && menu_item(ui, "Rename Folder…", "", true, false) {
+        if movable && menu_item(ui, ui_language.text("Rename Folder…"), "", true, false) {
             action = Some(TreeAction::RenameFolder {
                 root: node.in_root,
                 logical: node.logical.clone(),
@@ -535,26 +537,46 @@ pub(super) fn folder_tree_row_in(
             ui.close();
         }
         // A root, into a folder of another root (#586).
-        if menu_item(ui, "Move Folder…", "", true, false) {
+        if menu_item(ui, ui_language.text("Move Folder…"), "", true, false) {
             action = Some(TreeAction::MoveFolder {
                 root: node.in_root,
                 logical: node.logical.clone(),
             });
             ui.close();
         }
-        if menu_item(ui, crate::platform::reveal::LABEL, "", true, false) {
+        if menu_item(
+            ui,
+            ui_language.text(crate::platform::reveal::LABEL),
+            "",
+            true,
+            false,
+        ) {
             action = Some(TreeAction::Reveal(node.path.clone()));
             ui.close();
         }
         menu_separator(ui);
-        if menu_item(ui, "Show Photos in Subfolders", "", true, subfolders) {
+        if menu_item(
+            ui,
+            ui_language.text("Show Photos in Subfolders"),
+            "",
+            true,
+            subfolders,
+        ) {
             action = Some(TreeAction::ShowSubfolders(!subfolders));
             ui.close();
         }
         if movable || !node.ids.is_empty() || node.root.is_some() {
             menu_separator(ui);
         }
-        if !node.ids.is_empty() && menu_item(ui, "Export Folder as Catalog…", "", true, false) {
+        if !node.ids.is_empty()
+            && menu_item(
+                ui,
+                ui_language.text("Export Folder as Catalog…"),
+                "",
+                true,
+                false,
+            )
+        {
             action = Some(TreeAction::ExportCatalog(
                 node.name.clone(),
                 node.ids.clone(),
@@ -562,7 +584,15 @@ pub(super) fn folder_tree_row_in(
             ));
             ui.close();
         }
-        if !node.ids.is_empty() && menu_item(ui, "Remove from Catalog…", "", true, false) {
+        if !node.ids.is_empty()
+            && menu_item(
+                ui,
+                ui_language.text("Remove from Catalog…"),
+                "",
+                true,
+                false,
+            )
+        {
             action = Some(TreeAction::Remove(
                 node.name.clone(),
                 node.ids.clone(),
@@ -573,13 +603,19 @@ pub(super) fn folder_tree_row_in(
         // A root its last folder left (a folder put in the Trash, or moved
         // to another root), as Lightroom keeps a parent folder.
         if let (Some(root), true) = (node.root, node.ids.is_empty())
-            && menu_item(ui, "Remove from Catalog…", "", true, false)
+            && menu_item(
+                ui,
+                ui_language.text("Remove from Catalog…"),
+                "",
+                true,
+                false,
+            )
         {
             action = Some(TreeAction::RemoveRoot(root, node.name.clone()));
             ui.close();
         }
         // A root is put in the Trash in Finder, once removed here.
-        if movable && menu_item(ui, "Move to Trash…", "", true, false) {
+        if movable && menu_item(ui, ui_language.text("Move to Trash…"), "", true, false) {
             action = Some(TreeAction::TrashFolder {
                 root: node.in_root,
                 logical: node.logical.clone(),

@@ -234,17 +234,31 @@ impl Library {
                         // Develop's buttons lead the row. Short of room, the captions
                         // go first, then the buttons' labels, and last the buttons.
                         let selected = self.selection.selected.len();
+                        let language = crate::app::ui::i18n::language(ui.ctx());
                         let count = match position {
-                            Some(_) if selected > 1 => {
-                                format!("{} of {} photos selected", selected, self.visible.len())
-                            }
-                            Some(at) => format!("{} of {} photos", at + 1, self.visible.len()),
-                            None => format!("{} photos", self.visible.len()),
+                            Some(_) if selected > 1 => language.format(
+                                "{selected} of {total} photos selected",
+                                &[
+                                    ("{selected}", selected.to_string()),
+                                    ("{total}", self.visible.len().to_string()),
+                                ],
+                            ),
+                            Some(at) => language.format(
+                                "{position} of {total} photos",
+                                &[
+                                    ("{position}", (at + 1).to_string()),
+                                    ("{total}", self.visible.len().to_string()),
+                                ],
+                            ),
+                            None => language.format(
+                                "{count} photos",
+                                &[("{count}", self.visible.len().to_string())],
+                            ),
                         };
                         let filename = photo
                             .as_ref()
                             .map(|p| format!("{}{}", p.filename, cell::copy_suffix(p)));
-                        let source = self.source_name();
+                        let source = self.source_name_in(language);
                         // Measured from their text, whether they showed last frame or
                         // not, so they come back once they fit.
                         let captions = {
@@ -397,6 +411,8 @@ impl Library {
         whole_selection: bool,
         module: Module,
     ) -> (Option<Pick>, bool) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         // In Develop a photo can be dragged onto Reference View.
         let sense = match module {
             Module::Library => egui::Sense::click(),
@@ -427,11 +443,11 @@ impl Library {
                     egui::Id::new(("strip-stack-badge", photo.id)),
                     egui::Sense::click(),
                 )
-                .on_hover_text(if place.collapsed {
+                .on_hover_text(ui_language.text(if place.collapsed {
                     "Expand Stack"
                 } else {
                     "Collapse Stack"
-                })
+                }))
                 .clicked();
         }
         if module == Module::Develop {

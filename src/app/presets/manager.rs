@@ -95,6 +95,8 @@ impl Editor {
     /// Shows the window, or the confirmation in its place; returns whether it
     /// stays open.
     fn manage_presets(&mut self, manager: &mut PresetManager, ctx: &egui::Context) -> bool {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         if let Some(removal) = &manager.confirm {
             let lines = [
                 format!(
@@ -131,7 +133,7 @@ impl Editor {
                 crate::app::ui::widgets::name_dialog(ui, "Manage Presets");
                 ui.set_width(480.);
                 ui.label(
-                    egui::RichText::new("Manage Presets")
+                    egui::RichText::new(ui_language.text("Manage Presets"))
                         .size(text::TITLE)
                         .color(palette.tone(Tone::STRONG)),
                 );
@@ -168,14 +170,16 @@ impl Editor {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding = button::DIALOG;
                     if ui
-                        .add(egui::Button::new("Import Presets…").min_size(size))
+                        .add(egui::Button::new(ui_language.text("Import Presets…")).min_size(size))
                         .clicked()
                     {
                         change = Some(Change::Import(FileDialog::ImportXmp));
                     }
                     if ui
-                        .add(egui::Button::new("Import Folder…").min_size(size))
-                        .on_hover_text("Import every preset in a folder and its subfolders")
+                        .add(egui::Button::new(ui_language.text("Import Folder…")).min_size(size))
+                        .on_hover_text(
+                            ui_language.text("Import every preset in a folder and its subfolders"),
+                        )
                         .clicked()
                     {
                         change = Some(Change::Import(FileDialog::ImportFolder(
@@ -189,9 +193,11 @@ impl Editor {
                         if ui
                             .add_enabled(
                                 !layout.order.is_empty(),
-                                egui::Button::new("Reset Order").min_size(size),
+                                egui::Button::new(ui_language.text("Reset Order")).min_size(size),
                             )
-                            .on_hover_text("Built-in groups first, then the others by name")
+                            .on_hover_text(
+                                ui_language.text("Built-in groups first, then the others by name"),
+                            )
                             .clicked()
                         {
                             change = Some(Change::ResetOrder);
@@ -445,6 +451,8 @@ fn group_list(
     user: &UserPresets,
     manager: &mut PresetManager,
 ) -> Option<Change> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     let mut change = None;
     let mut drop_line: Option<(Rect, f32)> = None;
@@ -601,9 +609,9 @@ fn group_list(
             };
             let mut row = ui.interact(rect, drag_id, sense);
             if own {
-                row = row
-                    .on_hover_cursor(egui::CursorIcon::Grab)
-                    .on_hover_text("Drag onto one of your groups to move it there");
+                row = row.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text(
+                    ui_language.text("Drag onto one of your groups to move it there"),
+                );
                 row.dnd_set_drag_payload(PresetDrag(*i));
             }
             let dragged = own && dragging && ui.ctx().is_being_dragged(drag_id);

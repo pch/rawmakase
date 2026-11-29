@@ -296,6 +296,8 @@ impl Library {
     }
     /// Title, Caption, Creator, Copyright and Location rows.
     pub(super) fn metadata_fields(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         self.sync_fields();
         let mut commit = false;
         let enabled = !self.fields.targets.is_empty();
@@ -359,9 +361,12 @@ impl Library {
         let clear = ui
             .put(
                 button,
-                egui::Button::new(egui::RichText::new("Clear").size(text::SMALL)).frame(false),
+                egui::Button::new(egui::RichText::new(ui_language.text("Clear")).size(text::SMALL))
+                    .frame(false),
             )
-            .on_hover_text("Clear Location: leave it out of exports, the file's included");
+            .on_hover_text(
+                ui_language.text("Clear Location: leave it out of exports, the file's included"),
+            );
         if clear.clicked() && can_clear {
             let targets = self.fields.targets.clone();
             if let Err(e) = self.edit_descriptive(&targets, DescriptiveEdit::ClearLocation) {
@@ -375,6 +380,8 @@ impl Library {
     /// The Keywording panel: the keywords of the photos shown, one per row
     /// (with "*" when only some have it), and a field to add more.
     pub(super) fn keyword_fields(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         self.sync_fields();
         ui.add_space(space::XS);
@@ -408,7 +415,7 @@ impl Library {
                     button,
                     egui::Button::new(egui::RichText::new("×").size(text::LABEL)).frame(false),
                 )
-                .on_hover_text(tip)
+                .on_hover_text(ui_language.text(&tip))
                 .clicked()
             {
                 remove = Some(keyword.id);

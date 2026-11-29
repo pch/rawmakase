@@ -121,6 +121,8 @@ impl Editor {
     }
     /// While aiming: what to do on the photo, and how to finish.
     fn prompting_card(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let Some(p) = &self.selection.prompting else {
             return;
         };
@@ -153,9 +155,12 @@ impl Editor {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
-                    egui::RichText::new(format!("Select {name}: click it on the photo"))
-                        .strong()
-                        .size(text::LABEL),
+                    egui::RichText::new(ui_language.format(
+                        "Select {name}: click it on the photo",
+                        &[("{name}", name.to_string())],
+                    ))
+                    .strong()
+                    .size(text::LABEL),
                 );
                 ui.add_space(space::XS);
                 let small = |text: &str| {
@@ -178,14 +183,21 @@ impl Editor {
                 }
                 ui.add_space(space::XS);
                 ui.horizontal(|ui| {
-                    let done = egui::Button::new(egui::RichText::new("Done").strong())
-                        .fill(egui::Color32::from_rgb(52, 98, 170));
-                    if ui.add(done).on_hover_text("Escape").clicked() {
+                    let done =
+                        egui::Button::new(egui::RichText::new(ui_language.text("Done")).strong())
+                            .fill(egui::Color32::from_rgb(52, 98, 170));
+                    if ui
+                        .add(done)
+                        .on_hover_text(ui_language.text("Escape"))
+                        .clicked()
+                    {
                         self.selection.end_prompting();
                     }
                     if ui
-                        .button("Start over")
-                        .on_hover_text("Forget the clicks; the next click selects afresh")
+                        .button(ui_language.text("Start over"))
+                        .on_hover_text(
+                            ui_language.text("Forget the clicks; the next click selects afresh"),
+                        )
                         .clicked()
                     {
                         self.clear_prompt();
@@ -221,6 +233,8 @@ impl Editor {
     /// the steps with the finished ones ticked, and the button for the next: what
     /// the generator said it needs, with Download, its progress and Cancel.
     fn setup_card(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let Some(offer) = self
             .selection
             .prompt
@@ -246,9 +260,12 @@ impl Editor {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
-                    egui::RichText::new(format!("Before “Select {}” can run", offer.name))
-                        .strong()
-                        .size(text::LABEL),
+                    egui::RichText::new(ui_language.format(
+                        "Before “Select {0}” can run",
+                        &[("{0}", offer.name.to_string())],
+                    ))
+                    .strong()
+                    .size(text::LABEL),
                 );
                 ui.add_space(space::XS);
                 let step = |ui: &mut egui::Ui, done: bool, current: bool, text: &str| {
@@ -290,6 +307,8 @@ impl Editor {
     /// The download a generator needs: its progress and Cancel while it runs,
     /// why it stopped when it failed, and Download.
     fn download_step(&mut self, ui: &mut egui::Ui, offer: &Offer, state: Option<Setup>) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         match state {
             Some(Setup::Running { done, text }) => {
                 let label = text.unwrap_or_else(|| "Downloading…".into());
@@ -308,7 +327,7 @@ impl Editor {
                         });
                     }
                 }
-                if ui.button("Cancel download").clicked() {
+                if ui.button(ui_language.text("Cancel download")).clicked() {
                     self.extensions
                         .cancel_mask_setup(&offer.extension, &offer.generator);
                 }
@@ -317,9 +336,11 @@ impl Editor {
             Some(Setup::Failed(why)) => {
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(format!("The download stopped: {why}"))
-                            .size(text::SMALL)
-                            .color(egui::Color32::from_rgb(230, 170, 90)),
+                        egui::RichText::new(
+                            ui_language.format("The download stopped: {why}", &[("{why}", why)]),
+                        )
+                        .size(text::SMALL)
+                        .color(egui::Color32::from_rgb(230, 170, 90)),
                     )
                     .wrap(),
                 );
@@ -344,17 +365,19 @@ impl Editor {
             ui.add_space(space::S);
         }
         ui.horizontal(|ui| {
-            let go = egui::Button::new(egui::RichText::new("Download").strong())
+            let go = egui::Button::new(egui::RichText::new(ui_language.text("Download")).strong())
                 .fill(egui::Color32::from_rgb(52, 98, 170));
             if ui.add(go).clicked() {
                 self.setup_generator(offer);
             }
-            if ui.button("Not now").clicked() {
+            if ui.button(ui_language.text("Not now")).clicked() {
                 self.selection.prompt = None;
             }
         });
     }
     fn selection_progress(&mut self, ui: &mut egui::Ui, request: &Request) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         control_label(ui, "Select", |ui| {
             crate::app::ui::widgets::spinner(ui, 14.);
             // No percentage: the runtime reports none for a run. Where it
@@ -364,16 +387,19 @@ impl Editor {
                 .mask_progress(&request.generator.extension)
                 .map(|text| format!(" ({text})"))
                 .unwrap_or_default();
-            ui.label(format!(
-                "Finding the {}…{where_at}",
-                request.generator.name().to_lowercase()
+            ui.label(ui_language.format(
+                "Finding the {0}…{where_at}",
+                &[
+                    ("{0}", request.generator.name().to_lowercase()),
+                    ("{where_at}", where_at),
+                ],
             ))
-            .on_hover_text(
+            .on_hover_text(ui_language.text(
                 "The first selection on a photo takes a few seconds; the next ones are quick",
-            );
+            ));
             if ui
-                .button("Cancel")
-                .on_hover_text("Stop selecting; the photo is left as it was")
+                .button(ui_language.text("Cancel"))
+                .on_hover_text(ui_language.text("Stop selecting; the photo is left as it was"))
                 .clicked()
             {
                 self.cancel_selection();
@@ -381,6 +407,8 @@ impl Editor {
         });
     }
     fn selection_failure(&mut self, ui: &mut egui::Ui, request: Request, failure: &Failure) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         hint(ui, &failure.message());
         let builtin = request.generator.feature().is_some();
         if *failure == Failure::NoSubject && builtin {
@@ -400,14 +428,14 @@ impl Editor {
             if aim
                 && ui
                     .add(
-                        egui::Button::new(egui::RichText::new(label).strong())
+                        egui::Button::new(egui::RichText::new(ui_language.text(label)).strong())
                             .fill(egui::Color32::from_rgb(52, 98, 170)),
                     )
                     .clicked()
             {
                 self.begin_aiming(request.clone());
             }
-            if ui.button("Try again").clicked() {
+            if ui.button(ui_language.text("Try again")).clicked() {
                 self.selection.failure = None;
                 // A failed click is retried with its clicks, not as an automatic selection.
                 if self.selection.prompting.is_some() {
@@ -416,7 +444,7 @@ impl Editor {
                     self.request_selection(request.clone());
                 }
             }
-            if ui.button("Dismiss").clicked() {
+            if ui.button(ui_language.text("Dismiss")).clicked() {
                 self.selection.failure = None;
             }
         });
@@ -463,6 +491,8 @@ impl Editor {
         generator: Result<Offer, String>,
         source: &str,
     ) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         hint(ui, source);
         let reason = self
             .selection_unavailable()
@@ -477,7 +507,8 @@ impl Editor {
         };
         indented(ui, |ui| {
             if auto {
-                let regenerate = ui.add_enabled(free, egui::Button::new("Regenerate"));
+                let regenerate =
+                    ui.add_enabled(free, egui::Button::new(ui_language.text("Regenerate")));
                 let regenerate = match &reason {
                     Some(why) => regenerate.on_disabled_hover_text(why),
                     None => regenerate.on_hover_text(
@@ -495,7 +526,10 @@ impl Editor {
                 }
             }
             if prompt {
-                let refine = ui.add_enabled(free, egui::Button::new("Refine with clicks…"));
+                let refine = ui.add_enabled(
+                    free,
+                    egui::Button::new(ui_language.text("Refine with clicks…")),
+                );
                 let refine = match &reason {
                     Some(why) => refine.on_disabled_hover_text(why),
                     None => refine.on_hover_text(

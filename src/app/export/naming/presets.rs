@@ -76,6 +76,12 @@ impl Preset {
             Preset::Custom => "Custom Settings".into(),
         }
     }
+    pub(super) fn localized_label(&self, language: crate::app::ui::i18n::Language) -> String {
+        match self {
+            Preset::Saved(name) => name.clone(),
+            _ => language.text(&self.label()).into(),
+        }
+    }
 }
 
 /// A question the Preset menu asks before it changes a saved template.
@@ -184,18 +190,26 @@ impl Presets {
         tokens: Option<&str>,
         library: &mut Library,
     ) -> Option<String> {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let edited = self.edited(tokens) && self.preset != Preset::Custom;
         let shown = match (&self.preset, edited) {
-            (Preset::Custom, _) => "Custom".to_string(),
-            (preset, true) => format!("{} (edited)", preset.label()),
-            (preset, false) => preset.label(),
+            (Preset::Custom, _) => ui_language.text("Custom").to_string(),
+            (preset, true) => ui_language.format(
+                "{name} (edited)",
+                &[("{name}", preset.localized_label(ui_language))],
+            ),
+            (preset, false) => preset.localized_label(ui_language),
         };
         let saved = library.list();
         let writable = library.0.is_ok();
         let mut picked: Option<(Preset, String)> = None;
         let mut action = None;
         crate::app::ui::widgets::dropdown_row(ui, |ui| {
-            ui.label(egui::RichText::new("Preset:").color(palette.tone(Tone::SECONDARY)));
+            ui.label(
+                egui::RichText::new(ui_language.text("Preset:"))
+                    .color(palette.tone(Tone::SECONDARY)),
+            );
             crate::app::ui::widgets::named_menu(
                 crate::app::ui::widgets::dropdown(ui, "filename-template-preset")
                     .width(300.)
@@ -203,14 +217,17 @@ impl Presets {
                     .show_ui(ui, |ui| {
                         for n in Naming::ALL {
                             let on = self.preset == Preset::Naming(n);
-                            if ui.selectable_label(on, n.label()).clicked() {
+                            if ui
+                                .selectable_label(on, ui_language.text(n.label()))
+                                .clicked()
+                            {
                                 picked = Some((Preset::Naming(n), n.tokens().into()));
                             }
                         }
                         ui.separator();
                         for b in &BUILTIN {
                             let on = self.preset == Preset::Builtin(b);
-                            if ui.selectable_label(on, b.name).clicked() {
+                            if ui.selectable_label(on, ui_language.text(b.name)).clicked() {
                                 picked = Some((Preset::Builtin(b), b.tokens.into()));
                             }
                         }
@@ -227,14 +244,18 @@ impl Presets {
                         ui.separator();
                         let save = ui.add_enabled(
                             writable && tokens.is_some(),
-                            egui::Button::selectable(false, "Save Current Settings as New Preset…"),
+                            egui::Button::selectable(
+                                false,
+                                ui_language.text("Save Current Settings as New Preset…"),
+                            ),
                         );
                         if save.clicked() {
                             action = Some(Action::New);
                         }
                         if let Preset::Saved(name) = &self.preset {
                             if edited {
-                                let label = format!("Update Preset “{name}”");
+                                let label = ui_language
+                                    .format("Update Preset “{name}”", &[("{name}", name.clone())]);
                                 if ui
                                     .add_enabled(
                                         writable && tokens.is_some(),
@@ -245,14 +266,16 @@ impl Presets {
                                     action = Some(Action::Update);
                                 }
                             } else {
-                                let rename = format!("Rename preset “{name}”…");
+                                let rename = ui_language
+                                    .format("Rename preset “{name}”…", &[("{name}", name.clone())]);
                                 if ui
                                     .add_enabled(writable, egui::Button::selectable(false, rename))
                                     .clicked()
                                 {
                                     action = Some(Action::Rename);
                                 }
-                                let delete = format!("Delete preset “{name}”…");
+                                let delete = ui_language
+                                    .format("Delete preset “{name}”…", &[("{name}", name.clone())]);
                                 if ui
                                     .add_enabled(writable, egui::Button::selectable(false, delete))
                                     .clicked()
@@ -267,9 +290,12 @@ impl Presets {
         });
         if let Err(why) = &library.0 {
             ui.label(
-                egui::RichText::new(format!("Saved presets can't be changed: {why}"))
-                    .size(text::LABEL)
-                    .color(palette.warning()),
+                egui::RichText::new(ui_language.format(
+                    "Saved presets can't be changed: {why}",
+                    &[("{why}", why.to_string())],
+                ))
+                .size(text::LABEL)
+                .color(palette.warning()),
             );
         } else if let Some(message) = &self.message {
             ui.label(
@@ -299,6 +325,8 @@ impl Presets {
         tokens: Option<&str>,
         library: &mut Library,
     ) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let Some(prompt) = self.prompt.as_mut() else {
             return;
         };
@@ -325,11 +353,18 @@ impl Presets {
                 ui.set_width(360.);
                 ui.spacing_mut().item_spacing = Vec2::new(space::M, space::M);
                 let (title, action) = match &*prompt {
-                    Prompt::New(_) => ("New Preset".to_string(), "Create"),
-                    Prompt::Rename { old, .. } => (format!("Rename Preset “{old}”"), "Rename"),
-                    Prompt::Delete(name) => {
-                        (format!("Delete the preset named “{name}”?"), "Delete")
-                    }
+                    Prompt::New(_) => (ui_language.text("New Preset").to_string(), "Create"),
+                    Prompt::Rename { old, .. } => (
+                        ui_language.format("Rename Preset “{old}”", &[("{old}", old.clone())]),
+                        "Rename",
+                    ),
+                    Prompt::Delete(name) => (
+                        ui_language.format(
+                            "Delete the preset named “{name}”?",
+                            &[("{name}", name.clone())],
+                        ),
+                        "Delete",
+                    ),
                 };
                 crate::app::ui::widgets::name_dialog(ui, &title);
                 ui.label(
@@ -340,7 +375,7 @@ impl Presets {
                 match prompt {
                     Prompt::New(name) | Prompt::Rename { name, .. } => {
                         ui.horizontal(|ui| {
-                            ui.label("Preset Name:");
+                            ui.label(ui_language.text("Preset Name:"));
                             let field = egui::TextEdit::singleline(name)
                                 .id(egui::Id::new("filename-preset-name"))
                                 .desired_width(220.)
@@ -370,7 +405,7 @@ impl Presets {
                     }
                     Prompt::Delete(_) => {
                         ui.label(
-                            egui::RichText::new("This can't be undone.")
+                            egui::RichText::new(ui_language.text("This can't be undone."))
                                 .size(text::LABEL)
                                 .color(palette.tone(Tone::SECONDARY)),
                         );
@@ -385,7 +420,7 @@ impl Presets {
                         .inner
                         .clicked()
                         || (returned && ok);
-                    cancel = ui.button("Cancel").clicked();
+                    cancel = ui.button(ui_language.text("Cancel")).clicked();
                 });
             });
         if cancel || (!confirm && response.should_close()) {
@@ -419,5 +454,23 @@ impl Presets {
             }),
         };
         self.message = done.err().map(|e| format!("Not saved: {e:#}"));
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+    use crate::app::ui::i18n::Language;
+
+    #[test]
+    fn saved_template_names_that_match_messages_still_keep_their_name() {
+        for name in ["Cancel", "Custom Settings", "Filename", "中文模板"] {
+            let preset = Preset::Saved(name.into());
+            assert_eq!(preset.localized_label(Language::SimplifiedChinese), name);
+        }
+        assert_eq!(
+            Preset::Custom.localized_label(Language::SimplifiedChinese),
+            "自定义设置"
+        );
     }
 }

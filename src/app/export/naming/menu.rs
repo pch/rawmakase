@@ -29,55 +29,65 @@ pub(in crate::app) fn combo(
     library: &Library,
     import: bool,
 ) -> Option<Choice> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let current = Preset::of(naming, custom, library);
     let mut picked = None;
     crate::app::ui::widgets::named_menu(
-        combo.selected_text(current.label()).show_ui(ui, |ui| {
-            for n in Naming::ALL {
-                if ui
-                    .selectable_label(current == Preset::Naming(n), n.label())
-                    .clicked()
-                {
-                    picked = Some(Choice::Preset(n));
-                }
-            }
-            if import {
-                for b in &IMPORT_BUILTIN {
+        combo
+            .selected_text(current.localized_label(ui_language))
+            .show_ui(ui, |ui| {
+                for n in Naming::ALL {
                     if ui
-                        .selectable_label(current == Preset::Builtin(b), b.name)
+                        .selectable_label(current == Preset::Naming(n), ui_language.text(n.label()))
+                        .clicked()
+                    {
+                        picked = Some(Choice::Preset(n));
+                    }
+                }
+                if import {
+                    for b in &IMPORT_BUILTIN {
+                        if ui
+                            .selectable_label(
+                                current == Preset::Builtin(b),
+                                ui_language.text(b.name),
+                            )
+                            .clicked()
+                        {
+                            picked = Some(Choice::Tokens(b.tokens.into()));
+                        }
+                    }
+                }
+                ui.separator();
+                for b in &BUILTIN {
+                    if ui
+                        .selectable_label(current == Preset::Builtin(b), ui_language.text(b.name))
                         .clicked()
                     {
                         picked = Some(Choice::Tokens(b.tokens.into()));
                     }
                 }
-            }
-            ui.separator();
-            for b in &BUILTIN {
-                if ui
-                    .selectable_label(current == Preset::Builtin(b), b.name)
-                    .clicked()
-                {
-                    picked = Some(Choice::Tokens(b.tokens.into()));
-                }
-            }
-            let saved = library.list();
-            if !saved.is_empty() {
-                ui.separator();
-                for t in saved {
-                    let on = current == Preset::Saved(t.name.clone());
-                    if ui.selectable_label(on, &t.name).clicked() {
-                        picked = Some(Choice::Tokens(t.tokens));
+                let saved = library.list();
+                if !saved.is_empty() {
+                    ui.separator();
+                    for t in saved {
+                        let on = current == Preset::Saved(t.name.clone());
+                        if ui.selectable_label(on, &t.name).clicked() {
+                            picked = Some(Choice::Tokens(t.tokens));
+                        }
                     }
                 }
-            }
-            if current == Preset::Custom {
-                let _ = ui.selectable_label(true, "Custom Settings");
-            }
-            ui.separator();
-            if ui.selectable_label(false, "Edit…").clicked() {
-                picked = Some(Choice::Edit);
-            }
-        }),
+                if current == Preset::Custom {
+                    let _ = ui.selectable_label(true, ui_language.text("Custom Settings"));
+                }
+                ui.separator();
+                if ui
+                    .selectable_label(false, ui_language.text("Edit…"))
+                    .clicked()
+                {
+                    picked = Some(Choice::Edit);
+                }
+            }),
         name,
     );
     picked

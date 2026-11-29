@@ -919,12 +919,14 @@ impl Editor {
     }
     /// Closes the Masking tool, as Lightroom's Done: the masks and their adjustments stay.
     fn masking_done(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         indented(ui, |ui| {
-            let done = egui::Button::new(egui::RichText::new("Done").strong())
+            let done = egui::Button::new(egui::RichText::new(ui_language.text("Done")).strong())
                 .fill(egui::Color32::from_rgb(52, 98, 170));
             if ui
                 .add(done)
-                .on_hover_text("Close Masking · Shift+W or Escape")
+                .on_hover_text(ui_language.text("Close Masking · Shift+W or Escape"))
                 .clicked()
             {
                 self.close_masking();
@@ -940,6 +942,8 @@ impl Editor {
         self.view.set_tool(crate::app::develop::state::Tool::None);
     }
     fn create_row(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let pending = self.view.masking.pending;
         let palette = theme::palette(ui.ctx());
         control_label(ui, "Create", |ui| {
@@ -989,8 +993,11 @@ impl Editor {
         hint(ui, what);
         indented(ui, |ui| {
             if ui
-                .checkbox(&mut self.view.masking.overlay, "Show Overlay")
-                .on_hover_text("O: the selected mask in red")
+                .checkbox(
+                    &mut self.view.masking.overlay,
+                    ui_language.text("Show Overlay"),
+                )
+                .on_hover_text(ui_language.text("O: the selected mask in red"))
                 .changed()
             {
                 self.view.masking.hidden_by_adjusting = false;
@@ -998,6 +1005,8 @@ impl Editor {
         });
     }
     fn mask_list(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         let selected = self.selected_mask();
         let mut select = None;
@@ -1078,7 +1087,7 @@ impl Editor {
                     eye_response.hovered(),
                 );
                 if eye_response
-                    .on_hover_text("Show or hide this mask's effect")
+                    .on_hover_text(ui_language.text("Show or hide this mask's effect"))
                     .clicked()
                 {
                     self.document.edit.recipe_mut().masks[i].hidden ^= true;
@@ -1091,7 +1100,7 @@ impl Editor {
                         shown: pass,
                     });
                 } else if response
-                    .on_hover_text("Click to select · double-click to rename")
+                    .on_hover_text(ui_language.text("Click to select · double-click to rename"))
                     .clicked()
                 {
                     select = Some(i);
@@ -1133,7 +1142,10 @@ impl Editor {
                         ui.painter().text(
                             rect.left_center() + Vec2::new(24., 0.),
                             egui::Align2::LEFT_CENTER,
-                            format!("{op}{kind}"),
+                            ui_language.format(
+                                "{op}{kind}",
+                                &[("{op}", op.to_string()), ("{kind}", kind)],
+                            ),
                             egui::FontId::proportional(text::SMALL),
                             palette.tone(Tone::SOFT),
                         );
@@ -1156,6 +1168,8 @@ impl Editor {
     }
     /// Add, Subtract and Intersect menus, invert, duplicate and delete for mask `i`.
     fn mask_actions(&mut self, ui: &mut egui::Ui, i: usize) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         ui.add_space(space::XXS);
         indented(ui, |ui| {
             ui.add_space(space::XL);
@@ -1164,7 +1178,7 @@ impl Editor {
                 (MaskOp::Subtract, "Subtract"),
                 (MaskOp::Intersect, "Intersect"),
             ] {
-                ui.menu_button(label, |ui| {
+                ui.menu_button(ui_language.text(label), |ui| {
                     for (kind, name, _) in Kind::ALL {
                         if ui.button(name).clicked() {
                             self.create_mask(kind, Some(op));
@@ -1174,19 +1188,22 @@ impl Editor {
                     self.selection_menu(ui, i, op);
                 })
                 .response
-                .on_hover_text(format!("{label} a brush, gradient or range"));
+                .on_hover_text(ui_language.format(
+                    "{label} a brush, gradient or range",
+                    &[("{label}", label.to_string())],
+                ));
             }
         });
         indented(ui, |ui| {
             ui.add_space(space::XL);
             ui.checkbox(
                 &mut self.document.edit.recipe_mut().masks[i].invert,
-                "Invert",
+                ui_language.text("Invert"),
             )
-            .on_hover_text("Apply the adjustment outside the mask");
+            .on_hover_text(ui_language.text("Apply the adjustment outside the mask"));
             let full = self.document.edit.recipe().masks.len() >= MAX_GROUPS;
             if ui
-                .add_enabled(!full, egui::Button::new("Duplicate"))
+                .add_enabled(!full, egui::Button::new(ui_language.text("Duplicate")))
                 .clicked()
             {
                 let mut copy = self.document.edit.recipe().masks[i].clone();
@@ -1197,8 +1214,8 @@ impl Editor {
                 self.view.masking.select(Some(i + 1), Some(0));
             }
             if ui
-                .button("Delete")
-                .on_hover_text("Delete this mask · Delete")
+                .button(ui_language.text("Delete"))
+                .on_hover_text(ui_language.text("Delete this mask · Delete"))
                 .clicked()
             {
                 self.document.edit.recipe_mut().masks.remove(i);
@@ -1208,6 +1225,8 @@ impl Editor {
     }
     /// Settings of the selected component: brush, gradient feather or ranges.
     fn component_settings(&mut self, ui: &mut egui::Ui, m: usize) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let Some((_, c)) = self.selected_component() else {
             return;
         };
@@ -1268,8 +1287,11 @@ impl Editor {
                 None,
             );
             indented(ui, |ui| {
-                ui.checkbox(&mut b.auto_mask, "Auto Mask")
-                    .on_hover_text("Keep the brush within areas like the color under its centre");
+                ui.checkbox(&mut b.auto_mask, ui_language.text("Auto Mask"))
+                    .on_hover_text(
+                        ui_language
+                            .text("Keep the brush within areas like the color under its centre"),
+                    );
             });
             hint(
                 ui,
@@ -1381,10 +1403,10 @@ impl Editor {
         }
         let mut remove = false;
         indented(ui, |ui| {
-            ui.checkbox(&mut component.invert, "Invert component");
+            ui.checkbox(&mut component.invert, ui_language.text("Invert component"));
             remove = ui
-                .button("Remove")
-                .on_hover_text("Remove this part of the mask")
+                .button(ui_language.text("Remove"))
+                .on_hover_text(ui_language.text("Remove this part of the mask"))
                 .clicked();
         });
         if remove {
@@ -1400,6 +1422,8 @@ impl Editor {
     }
     /// Amount and the local adjustment sliders, in Lightroom's order.
     fn adjustment_sliders(&mut self, ui: &mut egui::Ui, m: usize) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let Some(mask) = &mut self.document.edit.recipe_mut().masks.get_mut(m) else {
             return;
         };
@@ -1425,8 +1449,8 @@ impl Editor {
         ui.add_space(space::XS);
         indented(ui, |ui| {
             if ui
-                .button("Reset Sliders")
-                .on_hover_text("Set this mask's adjustments back to zero")
+                .button(ui_language.text("Reset Sliders"))
+                .on_hover_text(ui_language.text("Set this mask's adjustments back to zero"))
                 .clicked()
             {
                 *a = LocalAdjust::default();

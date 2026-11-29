@@ -28,6 +28,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
     targeted: Option<TargetWeights>,
     palette: &theme::Palette,
 ) -> Vec<Action> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let mut actions = Vec::new();
     // The B&W panel replaces the Color Mixer whenever the photo renders black &
     // white, by its Treatment or by a black & white profile.
@@ -60,12 +62,12 @@ pub(in crate::app::develop::panels::inspector) fn show(
             let enabled = auto_mix.is_some_and(|mix| mix != r.effects.gray_mix);
             let auto = ui
                 .scope_builder(egui::UiBuilder::new().max_rect(button), |ui| {
-                    ui.add_enabled(enabled, egui::Button::new("Auto").small())
+                    ui.add_enabled(enabled, egui::Button::new(ui_language.text("Auto")).small())
                 })
                 .inner;
             if auto
-                .on_hover_text("Set the mix from the photo's colors")
-                .on_disabled_hover_text("The Auto mix is applied")
+                .on_hover_text(ui_language.text("Set the mix from the photo's colors"))
+                .on_disabled_hover_text(ui_language.text("The Auto mix is applied"))
                 .clicked()
             {
                 actions.push(Action::AutoMix);

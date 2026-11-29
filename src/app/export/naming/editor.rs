@@ -121,6 +121,8 @@ impl NameEditor {
         example: &(String, Vec<String>),
         library: &mut Library,
     ) -> Outcome {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let palette = theme::palette(ctx);
         let editor = self;
         // Typing goes to the template as it opens, not to a field of the
@@ -171,7 +173,7 @@ impl NameEditor {
                 ui.set_width(560.);
                 ui.spacing_mut().item_spacing = Vec2::new(space::M, space::M);
                 ui.label(
-                    egui::RichText::new("Filename Template Editor")
+                    egui::RichText::new(ui_language.text("Filename Template Editor"))
                         .size(text::TITLE)
                         .color(palette.tone(Tone::STRONG)),
                 );
@@ -182,7 +184,10 @@ impl NameEditor {
                     editor.text = TokenTemplate::parse(&tokens).to_display();
                 }
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Example:").color(palette.tone(Tone::SECONDARY)));
+                    ui.label(
+                        egui::RichText::new(ui_language.text("Example:"))
+                            .color(palette.tone(Tone::SECONDARY)),
+                    );
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(&example.0).color(palette.tone(Tone::TEXT)),
@@ -270,7 +275,7 @@ impl NameEditor {
                                     group,
                                 );
                             });
-                            if ui.button("Insert").clicked()
+                            if ui.button(ui_language.text("Insert")).clicked()
                                 && let Some(def) = defs.get(chosen[slot].min(defs.len() - 1))
                             {
                                 inserted = Some(def.label);
@@ -293,7 +298,10 @@ impl NameEditor {
                             .clicked()
                             || (returned && valid);
                         cancel = ui
-                            .add(egui::Button::new("Cancel").min_size(Vec2::new(84., 30.)))
+                            .add(
+                                egui::Button::new(ui_language.text("Cancel"))
+                                    .min_size(Vec2::new(84., 30.)),
+                            )
                             .clicked();
                     });
                 });

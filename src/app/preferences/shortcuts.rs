@@ -135,6 +135,27 @@ struct Row {
     /// What runs instead where a binding of higher precedence has its key.
     shadows: Vec<String>,
 }
+impl Row {
+    fn display_title(&self, language: crate::app::ui::i18n::Language) -> &'static str {
+        if self.group == EXTENSIONS {
+            self.title
+        } else {
+            language.text(self.title)
+        }
+    }
+}
+fn command_title_in(
+    map: &Effective,
+    id: &str,
+    language: crate::app::ui::i18n::Language,
+) -> &'static str {
+    let title = title(map, id);
+    if id.contains('/') {
+        title
+    } else {
+        language.text(title)
+    }
+}
 
 /// A command's keys in `map`: the user's, or every default chord of its
 /// bindings that exists on this platform.
@@ -159,7 +180,15 @@ pub(in crate::app) fn keys_of(map: &Effective, id: &str) -> Vec<Chord> {
     out
 }
 
+#[cfg(test)]
 fn rows(map: &Effective, clashes: &[Clash]) -> Vec<Row> {
+    rows_in(map, clashes, crate::app::ui::i18n::Language::English)
+}
+fn rows_in(
+    map: &Effective,
+    clashes: &[Clash],
+    language: crate::app::ui::i18n::Language,
+) -> Vec<Row> {
     let mut out = Vec::new();
     let extensions = map.dynamic().iter().map(|d| &d.command);
     for command in COMMANDS.iter().chain(extensions) {
@@ -189,11 +218,16 @@ fn rows(map: &Effective, clashes: &[Clash]) -> Vec<Row> {
             } else if (map.chosen(me.command) || map.chosen(other.command))
                 && rules::level(other.context) > rules::level(me.context)
             {
-                shadows.push(format!(
-                    "In {}, {} runs \u{201c}{}\u{201d} instead",
-                    place(other.context),
-                    clash.chord,
-                    title(map, other.command)
+                shadows.push(language.format(
+                    "In {place}, {chord} runs “{title}” instead",
+                    &[
+                        ("{place}", language.text(place(other.context)).into()),
+                        ("{chord}", clash.chord.to_string()),
+                        (
+                            "{title}",
+                            command_title_in(map, other.command, language).into(),
+                        ),
+                    ],
                 ));
             }
         }
@@ -204,7 +238,10 @@ fn rows(map: &Effective, clashes: &[Clash]) -> Vec<Row> {
             chords: keys_of(map, command.id),
             overridden: map.overrides(command.id),
             locked: !command.rebindable,
-            conflict_titles: conflicts.iter().map(|(id, _, _)| title(map, id)).collect(),
+            conflict_titles: conflicts
+                .iter()
+                .map(|(id, _, _)| command_title_in(map, id, language))
+                .collect(),
             conflicts,
             shadows,
         });
@@ -256,6 +293,8 @@ impl Editor {
     }
 
     pub(super) fn shortcuts_page(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let ctx = ui.ctx().clone();
         let palette = theme::palette(&ctx);
         // A click anywhere but on the waiting cap meant something else (the
@@ -302,10 +341,7 @@ impl Editor {
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(
-                        egui::RichText::new(format!(
-                            "keymap.toml isn't used: {why}. The default shortcuts apply, \
-                             and the file is left as it is."
-                        ))
+                        egui::RichText::new(ui_language.format("keymap.toml isn't used: {why}. The default shortcuts apply, and the file is left as it is.", &[("{why}", format!("{why}"))]))
                         .color(palette.tone(Tone::TEXT)),
                     );
                     hint(
@@ -343,11 +379,11 @@ impl Editor {
             );
             ui.checkbox(
                 &mut self.preferences.shortcuts.conflicts_only,
-                "Show conflicts only",
+                ui_language.text("Show conflicts only"),
             );
             if ui
-                .button("Reset All")
-                .on_hover_text("Every command back to its default keys")
+                .button(ui_language.text("Reset All"))
+                .on_hover_text(ui_language.text("Every command back to its default keys"))
                 .clicked()
             {
                 asks.push(Ask::ResetAll);
@@ -356,9 +392,9 @@ impl Editor {
         if let Some(path) = self.keymap.path() {
             hint(
                 ui,
-                &format!(
-                    "Your keys are kept in {}.",
-                    crate::app::ui::widgets::pretty_path(path)
+                &ui_language.format(
+                    "Your keys are kept in {0}.",
+                    &[("{0}", crate::app::ui::widgets::pretty_path(path))],
                 ),
             );
         }
@@ -367,12 +403,18 @@ impl Editor {
         let found = clashes(&map, cfg!(target_os = "macos"));
         let tokens = tokens(&self.preferences.shortcuts.query);
         let conflicts_only = self.preferences.shortcuts.conflicts_only;
-        let shown: Vec<Row> = rows(&map, &found)
+        let shown: Vec<Row> = rows_in(&map, &found, ui_language)
             .into_iter()
             .filter(|r| !conflicts_only || !r.conflicts.is_empty())
             .filter(|r| {
                 let keys: Vec<String> = r.chords.iter().map(Chord::to_string).collect();
                 search_matches(&tokens, r.group, &keys.join(" / "), r.title)
+                    || search_matches(
+                        &tokens,
+                        ui_language.text(r.group),
+                        &keys.join(" / "),
+                        r.display_title(ui_language),
+                    )
             })
             .collect();
         let capture = self.preferences.shortcuts.capture;
@@ -409,7 +451,7 @@ impl Editor {
                     if !skipped.is_empty() {
                         group(ui, "Skipped entries in keymap.toml");
                         for s in &skipped {
-                            hint(ui, &format!("{}: {}. Its default keys apply.", s.id, s.why));
+                            hint(ui, &ui_language.format("{0}: {1}. Its default keys apply.", &[("{0}", s.id.to_string()), ("{1}", s.why.to_string())]));
                         }
                         gap(ui);
                     }
@@ -420,7 +462,7 @@ impl Editor {
                             "keymap.toml has keys for these, kept as they are for the release or extension that knows them:",
                         );
                         for id in &unknown {
-                            hint(ui, id);
+                            crate::app::preferences::hint_verbatim(ui, id);
                         }
                     }
                 });
@@ -507,6 +549,8 @@ fn row_ui(
     asks: &mut Vec<Ask>,
     capture_at: &mut Option<Rect>,
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     let changeable = editable && !row.locked && row.id.is_some();
     ui.horizontal_top(|ui| {
@@ -527,7 +571,12 @@ fn row_ui(
                     );
                     ui.add_space(space::XL);
                 }
-                ui.add(egui::Label::new(egui::RichText::new(row.title).color(tint)).truncate());
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(row.display_title(ui_language)).color(tint),
+                    )
+                    .truncate(),
+                );
             },
         );
         let rest = ui.available_width();
@@ -542,7 +591,7 @@ fn row_ui(
                 for chord in &row.chords {
                     let this = waiting && capture.is_some_and(|c| c.replacing == Some(*chord));
                     let label = if this {
-                        "Press a key…".to_string()
+                        ui_language.text("Press a key…").to_string()
                     } else {
                         chord_text(chord)
                     };
@@ -550,7 +599,7 @@ fn row_ui(
                     if this {
                         *capture_at = Some(response.rect);
                     }
-                    let name = format!("{}: {}", row.title, chord);
+                    let name = format!("{}: {}", row.display_title(ui_language), chord);
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::Button, changeable, &name)
                     });
@@ -563,20 +612,22 @@ fn row_ui(
                 }
                 if row.chords.is_empty() && !waiting {
                     ui.label(
-                        egui::RichText::new("No key")
+                        egui::RichText::new(ui_language.text("No key"))
                             .size(text::LABEL)
                             .color(palette.tone(Tone::FAINT)),
                     );
                 }
                 if waiting && capture.is_some_and(|c| c.replacing.is_none()) {
-                    *capture_at = Some(key_cap(ui, "Press a key…", true, true).rect);
+                    *capture_at =
+                        Some(key_cap(ui, ui_language.text("Press a key…"), true, true).rect);
                 }
                 if changeable {
-                    let title = row.title;
+                    let title = row.display_title(ui_language);
                     let add = crate::app::shell::shortcuts::icon_button(
                         ui,
                         Icon::Add,
-                        &format!("Add a key to {title}"),
+                        &ui_language
+                            .format("Add a key to {title}", &[("{title}", title.to_string())]),
                     );
                     if add.clicked() {
                         asks.push(Ask::Capture(Capture {
@@ -587,10 +638,11 @@ fn row_ui(
                     if row.overridden {
                         let reset = ui
                             .add(egui::Button::new(
-                                egui::RichText::new("Reset").size(text::LABEL),
+                                egui::RichText::new(ui_language.text("Reset")).size(text::LABEL),
                             ))
-                            .on_hover_text("Back to the default keys");
-                        let name = format!("Reset {title}");
+                            .on_hover_text(ui_language.text("Back to the default keys"));
+                        let name =
+                            ui_language.format("Reset {title}", &[("{title}", title.into())]);
                         reset.widget_info(|| {
                             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name)
                         });
@@ -617,17 +669,20 @@ fn row_ui(
     {
         note(
             ui,
-            "Press the key and its modifiers · Esc keeps the keys · Delete removes this one".into(),
+            ui_language.text("Press the key and its modifiers · Esc keeps the keys · Delete removes this one").into(),
             palette.tone(Tone::MUTED),
         );
     }
     for ((_, chord, at), other) in row.conflicts.iter().zip(&row.conflict_titles) {
         note(
             ui,
-            format!(
-                "Conflicts with \u{201c}{}\u{201d} on {chord} in {}: neither runs",
-                other,
-                place(*at)
+            ui_language.format(
+                "Conflicts with “{other}” on {chord} in {place}: neither runs",
+                &[
+                    ("{other}", other.to_string()),
+                    ("{chord}", chord.to_string()),
+                    ("{place}", ui_language.text(place(*at)).into()),
+                ],
             ),
             palette.warning(),
         );
@@ -712,3 +767,69 @@ fn key_cap(ui: &mut egui::Ui, label: &str, waiting: bool, live: bool) -> egui::R
 #[cfg(test)]
 #[path = "shortcuts_editor_tests.rs"]
 mod editor_tests;
+
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+    #[test]
+    fn language_keeps_physical_key_names_verbatim() {
+        let ctx = egui::Context::default();
+        crate::app::ui::i18n::set_language(&ctx, crate::app::ui::i18n::Language::SimplifiedChinese);
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(400., 200.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    key_cap(ui, "Delete", false, true);
+                },
+            );
+            out.textures_delta.clear();
+            texts = out
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect();
+        }
+        assert!(texts.iter().any(|text| text == "Delete"), "{texts:?}");
+    }
+
+    #[test]
+    fn language_keeps_extension_commands_verbatim() {
+        use crate::app::ui::i18n::Language;
+        let command = crate::app::shell::commands::registry::extension_command(
+            "dev.test.language/undo",
+            "Undo",
+            None,
+        );
+        let map = Effective::default().with_dynamic(vec![command]);
+        assert_eq!(
+            rows(&map, &[])
+                .iter()
+                .find(|r| r.id == Some("undo"))
+                .unwrap()
+                .title,
+            "Undo"
+        );
+        let rows = rows_in(&map, &[], Language::SimplifiedChinese);
+        assert_eq!(
+            rows.iter()
+                .find(|r| r.id == Some("undo"))
+                .unwrap()
+                .display_title(Language::SimplifiedChinese),
+            "撤销"
+        );
+        assert_eq!(
+            rows.iter()
+                .find(|r| r.id == Some(command.command.id))
+                .unwrap()
+                .display_title(Language::SimplifiedChinese),
+            "Undo"
+        );
+    }
+}

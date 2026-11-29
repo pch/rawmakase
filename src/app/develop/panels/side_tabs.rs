@@ -360,12 +360,16 @@ impl Editor {
     }
     /// The History tab: the open photo's Snapshots over its History.
     fn history_tab(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         if self.document.metadata.is_none() {
             ui.add_space(space::M);
             ui.label(
-                egui::RichText::new("Open a photo to see its snapshots and history.")
-                    .size(text::SMALL)
-                    .color(theme::palette(ui.ctx()).tone(Tone::FAINT)),
+                egui::RichText::new(
+                    ui_language.text("Open a photo to see its snapshots and history."),
+                )
+                .size(text::SMALL)
+                .color(theme::palette(ui.ctx()).tone(Tone::FAINT)),
             );
             return;
         }

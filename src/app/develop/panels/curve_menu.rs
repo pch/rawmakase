@@ -89,6 +89,8 @@ impl Editor {
     }
     /// The Save Point Curve window, while open.
     pub(in crate::app) fn curve_save_window(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let palette = theme::palette(ctx);
         let Some(saving) = &mut self.curves.saving else {
             return;
@@ -101,22 +103,22 @@ impl Editor {
                 crate::app::ui::widgets::name_dialog(ui, "Save Point Curve");
                 ui.set_width(380.);
                 ui.label(
-                    egui::RichText::new("Save Point Curve")
+                    egui::RichText::new(ui_language.text("Save Point Curve"))
                         .size(text::TITLE)
                         .color(palette.tone(Tone::STRONG)),
                 );
                 ui.add_space(space::S);
                 ui.label(
-                    egui::RichText::new(
+                    egui::RichText::new(ui_language.text(
                         "Saves the RGB, Red, Green and Blue curves for the Point Curve menu.",
-                    )
+                    ))
                     .size(text::SMALL)
                     .color(palette.tone(Tone::SECONDARY)),
                 );
                 ui.add_space(space::L);
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut saving.name)
-                        .hint_text("Curve name")
+                        .hint_text(ui_language.text("Curve name"))
                         .desired_width(f32::INFINITY),
                 );
                 if !saving.focused {
@@ -138,7 +140,7 @@ impl Editor {
                         {
                             choice = Some(SaveChoice::Save);
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(ui_language.text("Cancel")).clicked() {
                             choice = Some(SaveChoice::Cancel);
                         }
                     });

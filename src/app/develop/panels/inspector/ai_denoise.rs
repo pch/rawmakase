@@ -39,6 +39,8 @@ pub(super) fn controls(
     r: &mut Recipe,
     view: &View,
 ) -> Option<Action> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let heading = subheading(ui, "AI Denoise");
     credit_button(ui, heading);
     if let Some(why) = view.unavailable {
@@ -47,7 +49,7 @@ pub(super) fn controls(
         ui.add_enabled_ui(false, |ui| {
             checkbox_row(ui, |ui| {
                 let mut on = r.ai_denoise.enabled;
-                ui.checkbox(&mut on, "AI Denoise")
+                ui.checkbox(&mut on, ui_language.text("AI Denoise"))
                     .on_disabled_hover_text(why);
             });
         });
@@ -57,7 +59,7 @@ pub(super) fn controls(
     checkbox_row(ui, |ui| {
         let mut on = r.ai_denoise.enabled;
         if ui
-            .checkbox(&mut on, "AI Denoise")
+            .checkbox(&mut on, ui_language.text("AI Denoise"))
             .on_hover_text(
                 "Denoise and demosaic the RAW with a neural network (RawNIND). Computed \
                  once per photo, on this computer. Switching it on sets manual noise \
@@ -105,10 +107,14 @@ pub(super) fn controls(
 
 /// The installed model's removal, beside the status.
 fn remove_link(ui: &mut egui::Ui) -> Option<Action> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     control_row(ui, "", |ui| {
         ui.small_button("Remove model")
             .on_hover_text(
-                "Delete AI Denoise's model from this computer; edits keep their settings",
+                ui_language.text(
+                    "Delete AI Denoise's model from this computer; edits keep their settings",
+                ),
             )
             .clicked()
             .then_some(Action::Remove)
@@ -122,6 +128,8 @@ fn status(ui: &mut egui::Ui, text: &str) {
 /// The download offer: the credit and licence first; nothing is fetched until the
 /// user accepts.
 fn install_offer(ui: &mut egui::Ui, view: &View) -> Option<Action> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let mut action = None;
     title(ui, "RawNIND UtNet2 (Bayer)");
     note(ui, RAWNIND.attribution);
@@ -139,7 +147,7 @@ fn install_offer(ui: &mut egui::Ui, view: &View) -> Option<Action> {
             format!("Accept and download · {} MB", view.megabytes)
         };
         if accent_button(ui, &label)
-            .on_hover_text("Accept the licence above and download the model")
+            .on_hover_text(ui_language.text("Accept the licence above and download the model"))
             .clicked()
         {
             action = Some(Action::Install);
@@ -171,6 +179,8 @@ fn links(ui: &mut egui::Ui) {
 
 /// The ⓘ beside the heading: the credit, from the manifest's one text.
 fn credit_button(ui: &mut egui::Ui, heading: egui::Rect) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let size = egui::vec2(16., 16.);
     let rect = egui::Rect::from_min_size(
         egui::pos2(
@@ -184,7 +194,7 @@ fn credit_button(ui: &mut egui::Ui, heading: egui::Rect) {
             rect,
             egui::Button::new(egui::RichText::new("ⓘ").size(text::SMALL)).frame(false),
         )
-        .on_hover_text("About AI Denoise's model");
+        .on_hover_text(ui_language.text("About AI Denoise's model"));
     egui::Popup::from_toggle_button_response(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {

@@ -539,6 +539,8 @@ impl Editor {
     /// Export with Previous waiting for the files its names need: how far,
     /// and Cancel.
     fn export_waiting(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         if self.exports.waiting.is_none() {
             return;
         }
@@ -564,7 +566,7 @@ impl Editor {
                         .color(palette.tone(Tone::TEXT)),
                 );
                 ui.add_space(space::XL);
-                cancel = ui.button("Cancel").clicked();
+                cancel = ui.button(ui_language.text("Cancel")).clicked();
             });
         if cancel || response.should_close() {
             self.exports.read.cancel();
@@ -1023,6 +1025,8 @@ impl Editor {
     /// waiting; after one that could not export everything, what it could not do,
     /// until it is read.
     pub(in crate::app) fn export_progress(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         let status = self.exports.queue.as_ref().map(Queue::status);
         let Some((ticket, progress)) = status.as_ref().and_then(|s| s.running) else {
@@ -1059,7 +1063,9 @@ impl Editor {
             egui::Popup::menu(&response).show(|ui| {
                 for (queued, photos) in &waiting {
                     let text = format!("Waiting: {}", plural(*photos, "photo", "photos"));
-                    if ui.button(format!("Remove · {text}")).clicked()
+                    if ui
+                        .button(ui_language.format("Remove · {text}", &[("{text}", text)]))
+                        .clicked()
                         && let Some(queue) = &self.exports.queue
                         && queue.remove(*queued)
                     {
@@ -1078,7 +1084,7 @@ impl Editor {
         );
         let cancel = ui
             .interact(close, ui.id().with("cancel-export"), Sense::click())
-            .on_hover_text("Cancel export");
+            .on_hover_text(ui_language.text("Cancel export"));
         let color = palette.tone(if cancel.hovered() {
             Tone::STRONG
         } else {

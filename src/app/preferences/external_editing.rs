@@ -23,6 +23,8 @@ enum Change {
 
 impl Editor {
     pub(super) fn external_editing_page(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let ctx = ui.ctx().clone();
         group(ui, "External editors");
         let editors = self.edit_in.editors().to_vec();
@@ -31,11 +33,11 @@ impl Editor {
             let label = if i == 0 { "Edit In" } else { "" };
             form_row(ui, label, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Remove").clicked() {
+                    if ui.button(ui_language.text("Remove")).clicked() {
                         change = Some(Change::Remove(i));
                     }
                     if ui
-                        .add_enabled(i > 0, egui::Button::new("Move Up"))
+                        .add_enabled(i > 0, egui::Button::new(ui_language.text("Move Up")))
                         .clicked()
                     {
                         change = Some(Change::Up(i));
@@ -47,7 +49,13 @@ impl Editor {
                         } else {
                             String::new()
                         };
-                        super::value(ui, &format!("{name}{shortcut}"));
+                        super::value(
+                            ui,
+                            &ui_language.format(
+                                "{name}{shortcut}",
+                                &[("{name}", name), ("{shortcut}", shortcut)],
+                            ),
+                        );
                     });
                 });
             });
@@ -57,7 +65,7 @@ impl Editor {
         }
         let mut add = false;
         form_row(ui, if editors.is_empty() { "Edit In" } else { "" }, |ui| {
-            add = ui.button("Add Editor…").clicked();
+            add = ui.button(ui_language.text("Add Editor…")).clicked();
         });
         form_row(ui, "", |ui| {
             hint(
@@ -89,16 +97,20 @@ impl Editor {
         group(ui, "Edit In files");
         let mut space = self.edit_in.space;
         form_row(ui, "File Format", |ui| {
-            super::value(ui, "TIFF, 16 bits per channel")
+            super::value(ui, ui_language.text("TIFF, 16 bits per channel"))
         });
         form_row(ui, "Color Space", |ui| {
             crate::app::ui::widgets::named_menu(
                 crate::app::ui::widgets::dropdown(ui, "edit-in-color-space")
                     .width(220.)
-                    .selected_text(space.label())
+                    .selected_text(ui_language.text(space.label()))
                     .show_ui(ui, |ui| {
                         for choice in SPACES {
-                            ui.selectable_value(&mut space, choice, choice.label());
+                            ui.selectable_value(
+                                &mut space,
+                                choice,
+                                ui_language.text(choice.label()),
+                            );
                         }
                     }),
                 "Color Space",

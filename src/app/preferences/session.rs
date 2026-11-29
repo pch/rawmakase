@@ -59,6 +59,9 @@ where
 }
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Session {
+    /// The desktop's language; older sessions keep the English interface.
+    #[serde(default, deserialize_with = "lenient")]
+    pub language: crate::app::ui::i18n::Language,
     #[serde(default, deserialize_with = "lenient")]
     pub last_path: Option<PathBuf>,
     /// Preferences > Monitor profile: a chosen ICC profile; none follows the

@@ -49,6 +49,8 @@ fn contents(ui: &mut egui::Ui, offer: &Offer) -> Option<OfferAction> {
 }
 
 fn profile(ui: &mut egui::Ui, offered: &Offered, offer: &Offer) -> Option<OfferAction> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let p = &offered.entry.profile;
     // Name, credit and terms as one tight group: rows as tall as their text.
     ui.scope(|ui| {
@@ -83,7 +85,7 @@ fn profile(ui: &mut egui::Ui, offered: &Offered, offer: &Offer) -> Option<OfferA
             note(ui, "It is in your profile library.");
             ui.add_space(space::S);
             primary(ui, "Apply", true)
-                .on_hover_text("Use this installed profile for this photo")
+                .on_hover_text(ui_language.text("Use this installed profile for this photo"))
                 .clicked()
                 .then_some(OfferAction::Apply(p.id.as_str()))
         }
@@ -114,7 +116,7 @@ fn profile(ui: &mut egui::Ui, offered: &Offered, offer: &Offer) -> Option<OfferA
             };
             primary(ui, &label, !another)
                 .on_hover_text(
-                    "Downloads this exact file, checks it, adds it to your profile library and uses it for this photo",
+                    ui_language.text("Downloads this exact file, checks it, adds it to your profile library and uses it for this photo"),
                 )
                 .clicked()
                 .then_some(OfferAction::Download(p.id.as_str()))
@@ -142,6 +144,8 @@ fn heading(ui: &mut egui::Ui, offered: &Offered) {
 /// hover text) and the file's size: "by RawTherapee contributors", "Public
 /// domain · 66 KB".
 fn credit(ui: &mut egui::Ui, offered: &Offered) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let entry = offered.entry;
     let palette = theme::palette(ui.ctx());
     let muted = |text: &str| {
@@ -156,11 +160,13 @@ fn credit(ui: &mut egui::Ui, offered: &Offered) {
             egui::RichText::new(&entry.source.credit).size(text::SMALL),
             entry.page(),
         )
-        .on_hover_text(format!(
-            "{} from {} at revision {}",
-            entry.profile.file,
-            entry.source.name,
-            &entry.source.revision[..8]
+        .on_hover_text(ui_language.format(
+            "{0} from {1} at revision {2}",
+            &[
+                ("{0}", entry.profile.file.to_string()),
+                ("{1}", entry.source.name.to_string()),
+                ("{2}", entry.source.revision[..8].to_string()),
+            ],
         ));
     });
     let terms = entry.profile.terms;
@@ -169,7 +175,10 @@ fn credit(ui: &mut egui::Ui, offered: &Offered) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.;
         match terms.url() {
-            Some(url) => ui.hyperlink_to(egui::RichText::new(terms.label()).size(text::SMALL), url),
+            Some(url) => ui.hyperlink_to(
+                egui::RichText::new(ui_language.text(terms.label())).size(text::SMALL),
+                url,
+            ),
             None => ui.label(muted(terms.label())),
         }
         .on_hover_text(notice);
@@ -180,6 +189,8 @@ fn credit(ui: &mut egui::Ui, offered: &Offered) {
 /// A running download: its bar, "23 of 66 KB" and Cancel. Returns whether Cancel
 /// was clicked.
 fn downloading(ui: &mut egui::Ui, done: u64, total: u64) -> bool {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     ui.add(
         egui::ProgressBar::new(if total > 0 {
@@ -192,9 +203,11 @@ fn downloading(ui: &mut egui::Ui, done: u64, total: u64) -> bool {
     );
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new(format!("{} of {}", size(done), size(total)))
-                .size(text::SMALL)
-                .color(palette.tone(Tone::MUTED)),
+            egui::RichText::new(
+                ui_language.format("{0} of {1}", &[("{0}", size(done)), ("{1}", size(total))]),
+            )
+            .size(text::SMALL)
+            .color(palette.tone(Tone::MUTED)),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             quiet(ui, "Cancel").clicked()
@@ -231,9 +244,11 @@ fn primary(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
 
 /// A quiet text button: hides the offer for this camera, also after a restart.
 fn dismiss(ui: &mut egui::Ui) -> bool {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     quiet(ui, "Dismiss")
         .on_hover_text(
-            "Hide this offer for this camera. Profile › Show community profiles for this camera brings it back.",
+            ui_language.text("Hide this offer for this camera. Profile › Show community profiles for this camera brings it back."),
         )
         .clicked()
 }

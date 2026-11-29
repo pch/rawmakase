@@ -123,6 +123,8 @@ pub(in crate::app) fn point_color_panel(
     list: &mut Vec<PointColor>,
     view: &mut ViewState,
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     set_edit_context(ui, "Point Color");
     let pc = &mut view.point_color;
     pc.selected = pc.selected.filter(|i| *i < list.len());
@@ -179,8 +181,11 @@ pub(in crate::app) fn point_color_panel(
         }
         ui.horizontal(|ui| {
             ui.add_space(crate::app::ui::widgets::label_column(ui));
-            ui.checkbox(&mut pc.visualize, "Visualize Range")
-                .on_hover_text("Show the colors this swatch selects; everything else turns gray");
+            ui.checkbox(&mut pc.visualize, ui_language.text("Visualize Range"))
+                .on_hover_text(
+                    ui_language
+                        .text("Show the colors this swatch selects; everything else turns gray"),
+                );
         });
     });
 }
@@ -193,6 +198,8 @@ fn swatch_row(
     pc: &mut PointColorView,
     picking: bool,
 ) -> bool {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.), Sense::hover());
     let dropper = Rect::from_center_size(
@@ -220,7 +227,9 @@ fn swatch_row(
         palette.tone(if strong { Tone::STRONG } else { Tone::LABEL }),
     );
     let toggle = response
-        .on_hover_text("Point Color dropper: click a color in the photo to add a swatch")
+        .on_hover_text(
+            ui_language.text("Point Color dropper: click a color in the photo to add a swatch"),
+        )
         .clicked();
     let pitch = ((row.right() - row.left() - 88.) / MAX_SWATCHES as f32).min(24.);
     let mut delete = None;
@@ -246,11 +255,11 @@ fn swatch_row(
             pc.selected = Some(slot);
         }
         response.context_menu(|ui| {
-            if ui.button("Delete Swatch").clicked() {
+            if ui.button(ui_language.text("Delete Swatch")).clicked() {
                 delete = Some(Some(slot));
                 ui.close();
             }
-            if ui.button("Delete All Swatches").clicked() {
+            if ui.button(ui_language.text("Delete All Swatches")).clicked() {
                 delete = Some(None);
                 ui.close();
             }
@@ -274,6 +283,8 @@ fn swatch_row(
 
 /// The sampled color beside the color the swatch turns it into.
 fn comparison(ui: &mut egui::Ui, swatch: &PointColor) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.), Sense::hover());
     let rect = Rect::from_min_max(
         Pos2::new(row.left() + 88., row.top() + 2.),
@@ -286,7 +297,9 @@ fn comparison(ui: &mut egui::Ui, swatch: &PointColor) {
     ui.painter().rect_filled(left, 0., display(source));
     ui.painter().rect_filled(right, 0., display(adjusted));
     ui.interact(rect, ui.id().with("comparison"), Sense::hover())
-        .on_hover_text("The sampled color, and the color the swatch turns it into");
+        .on_hover_text(
+            ui_language.text("The sampled color, and the color the swatch turns it into"),
+        );
 }
 
 /// The Hue, Saturation and Luminance ranges, as four points each.
@@ -344,6 +357,8 @@ fn range_points(
     default: [f32; 4],
     color: &dyn Fn(f32) -> Color32,
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     let before = *points;
     ui.push_id(label, |ui| {
@@ -412,7 +427,9 @@ fn range_points(
                 Stroke::new(1., palette.tone(Tone::TEXT)),
             ));
         }
-        response.on_hover_text("Drag the outer or inner points · double-click to reset");
+        response.on_hover_text(
+            ui_language.text("Drag the outer or inner points · double-click to reset"),
+        );
     });
     if *points != before {
         let shown: Vec<String> = points.iter().map(|p| format!("{:.0}", p * 100.)).collect();
@@ -451,19 +468,21 @@ fn move_point(points: &mut [f32; 4], k: usize, t: f32, hold: Hold) {
 
 /// A "Ranges" disclosure row.
 fn disclosure(ui: &mut egui::Ui, open: &mut bool) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     ui.horizontal(|ui| {
         ui.add_space(crate::app::ui::widgets::label_column(ui));
         let text = if *open { "▾ Ranges" } else { "▸ Ranges" };
         if ui
             .add(
                 egui::Label::new(
-                    egui::RichText::new(text)
+                    egui::RichText::new(ui_language.text(text))
                         .size(text::SMALL)
                         .color(theme::palette(ui.ctx()).tone(Tone::SOFT)),
                 )
                 .sense(Sense::click()),
             )
-            .on_hover_text("Hue, Sat and Lum Range")
+            .on_hover_text(ui_language.text("Hue, Sat and Lum Range"))
             .clicked()
         {
             *open = !*open;

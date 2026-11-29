@@ -29,7 +29,7 @@ pub(super) fn caption_at(ui: &egui::Ui, rect: egui::Rect, key: &str) {
     ui.painter().text(
         egui::pos2(rect.left() + CAPTION_RIGHT, rect.top() + ROW / 2.),
         egui::Align2::RIGHT_CENTER,
-        key,
+        crate::app::ui::i18n::tr(ui.ctx(), key),
         font(),
         theme::palette(ui.ctx()).tone(CAPTION_GRAY),
     );

@@ -296,7 +296,11 @@ impl Editor {
         if self.native_menu {
             self.sync_undo();
             crate::platform::menu::set_key_equivalents(&self.menu_keys());
-            crate::platform::menu::update(|action| self.menu_state(action, ctx));
+            let language = crate::app::ui::i18n::language(ctx);
+            crate::platform::menu::update(
+                |action| self.menu_state(action, ctx),
+                |english| language.text(english),
+            );
         }
     }
 }

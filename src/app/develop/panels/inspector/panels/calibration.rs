@@ -18,6 +18,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
     r: &mut Recipe,
     metadata: Option<&Metadata>,
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let mut switch = PanelSwitch::new(r, Panel::Calibration);
     if switched_section(ui, step, "Calibration", &mut switch.state, |ui, step| {
         // The process version as a row of the slider grid, the camera's
@@ -26,7 +28,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
         control_row(ui, "Process", |ui| {
             let palette = theme::palette(ui.ctx());
             ui.label(
-                egui::RichText::new("Current version")
+                egui::RichText::new(ui_language.text("Current version"))
                     .size(text::LABEL)
                     .color(palette.tone(Tone::SOFT)),
             );
@@ -38,7 +40,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
             if baseline != r.camera_exposure {
                 let use_baseline = rail_row(ui, |ui| {
                     ui.small_button("Use camera exposure baseline")
-                            .on_hover_text("Apply the camera's reference exposure offset while leaving the Exposure slider unchanged.")
+                            .on_hover_text(ui_language.text("Apply the camera's reference exposure offset while leaving the Exposure slider unchanged."))
                 });
                 if use_baseline.clicked() {
                     r.camera_exposure = baseline;

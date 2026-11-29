@@ -356,6 +356,8 @@ impl Editor {
     /// The card at the top of the photo: the command, what to do, what was
     /// collected, and how to finish.
     fn command_input_card(&mut self, ui: &egui::Ui, area: egui::Rect, busy: bool) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let Some(c) = &self.command_input else {
             return;
         };
@@ -394,29 +396,47 @@ impl Editor {
                         }
                         if full {
                             ui.label(
-                                egui::RichText::new(format!("At most {MAX_CLICKS} points"))
-                                    .size(text::SMALL),
+                                egui::RichText::new(ui_language.format(
+                                    "At most {MAX_CLICKS} points",
+                                    &[("{MAX_CLICKS}", format!("{MAX_CLICKS}"))],
+                                ))
+                                .size(text::SMALL),
                             );
                         }
                         if busy {
                             ui.horizontal(|ui| {
                                 crate::app::ui::widgets::spinner(ui, 12.);
-                                ui.label(egui::RichText::new("Running…").size(text::SMALL));
+                                ui.label(
+                                    egui::RichText::new(ui_language.text("Running…"))
+                                        .size(text::SMALL),
+                                );
                             });
                         }
                         ui.horizontal(|ui| match kind {
                             Input::Points => {
                                 done = ui
-                                    .add_enabled(can_send, egui::Button::new("Done"))
+                                    .add_enabled(
+                                        can_send,
+                                        egui::Button::new(ui_language.text("Done")),
+                                    )
                                     .on_hover_text("Enter")
                                     .clicked();
-                                cancel = ui.button("Cancel").on_hover_text("Escape").clicked();
+                                cancel = ui
+                                    .button(ui_language.text("Cancel"))
+                                    .on_hover_text(ui_language.text("Escape"))
+                                    .clicked();
                             }
                             Input::Prompt => {
-                                done = ui.button("Done").on_hover_text("Escape").clicked();
+                                done = ui
+                                    .button(ui_language.text("Done"))
+                                    .on_hover_text(ui_language.text("Escape"))
+                                    .clicked();
                             }
                             _ => {
-                                cancel = ui.button("Cancel").on_hover_text("Escape").clicked();
+                                cancel = ui
+                                    .button(ui_language.text("Cancel"))
+                                    .on_hover_text(ui_language.text("Escape"))
+                                    .clicked();
                             }
                         });
                     });

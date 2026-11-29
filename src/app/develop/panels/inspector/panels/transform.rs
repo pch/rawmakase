@@ -34,6 +34,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
     upright_ready: bool,
     palette: &theme::Palette,
 ) -> Vec<Action> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let mut actions = Vec::new();
     let mut switch = PanelSwitch::new(r, Panel::Transform);
     if switched_section(ui, step, "Transform", &mut switch.state, |ui, step| {
@@ -48,8 +50,14 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     _ => true,
                 };
                 if ui
-                    .add_enabled(upright_ready && analysed, egui::Button::new("Update"))
-                    .on_hover_text("Analyse the photo again, e.g. after changing lens corrections")
+                    .add_enabled(
+                        upright_ready && analysed,
+                        egui::Button::new(ui_language.text("Update")),
+                    )
+                    .on_hover_text(
+                        ui_language
+                            .text("Analyse the photo again, e.g. after changing lens corrections"),
+                    )
                     .clicked()
                 {
                     actions.push(Action::Upright);
@@ -86,25 +94,30 @@ pub(in crate::app::develop::panels::inspector) fn show(
             control_row(ui, "Guides", |ui| {
                 let drawing = view.is(Tool::Guided);
                 if ui
-                    .selectable_label(drawing, "Draw")
+                    .selectable_label(drawing, ui_language.text("Draw"))
                     .on_hover_text(
-                        "Draw up to four guides along verticals and horizontals · Shift+T",
+                        ui_language.text(
+                            "Draw up to four guides along verticals and horizontals · Shift+T",
+                        ),
                     )
                     .clicked()
                 {
                     actions.push(Action::Guided(GuidedAction::Toggle));
                 }
                 ui.label(
-                    egui::RichText::new(format!(
-                        "{count} of {}",
-                        crate::model::transform::MAX_GUIDES
+                    egui::RichText::new(ui_language.format(
+                        "{count} of {0}",
+                        &[
+                            ("{count}", format!("{count}")),
+                            ("{0}", format!("{}", crate::model::transform::MAX_GUIDES)),
+                        ],
                     ))
                     .color(palette.tone(Tone::LABEL)),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
-                        .add_enabled(count > 0, egui::Button::new("Clear"))
-                        .on_hover_text("Remove every guide")
+                        .add_enabled(count > 0, egui::Button::new(ui_language.text("Clear")))
+                        .on_hover_text(ui_language.text("Remove every guide"))
                         .clicked()
                     {
                         actions.push(Action::Guided(GuidedAction::Clear));
@@ -113,17 +126,19 @@ pub(in crate::app::develop::panels::inspector) fn show(
             });
             if view.is(Tool::Guided) {
                 checkbox_row(ui, |ui| {
-                    ui.checkbox(&mut view.guided.loupe, "Show Loupe")
-                        .on_hover_text("Magnify the photo while placing a guide's end");
-                    ui.checkbox(&mut view.guided.grid, "Grid");
+                    ui.checkbox(&mut view.guided.loupe, ui_language.text("Show Loupe"))
+                        .on_hover_text(
+                            ui_language.text("Magnify the photo while placing a guide's end"),
+                        );
+                    ui.checkbox(&mut view.guided.grid, ui_language.text("Grid"));
                 });
             }
         } else if view.is(Tool::Guided) {
             view.set_tool(Tool::None);
         }
         checkbox_row(ui, |ui| {
-            ui.checkbox(&mut r.constrain_crop, "Constrain Crop")
-                .on_hover_text("Shrink the crop, keeping its aspect, to leave out the white areas outside the photo");
+            ui.checkbox(&mut r.constrain_crop, ui_language.text("Constrain Crop"))
+                .on_hover_text(ui_language.text("Shrink the crop, keeping its aspect, to leave out the white areas outside the photo"));
         });
         subheading(ui, "Transform");
         // Stored as Camera Raw applies them, before the photo is turned for

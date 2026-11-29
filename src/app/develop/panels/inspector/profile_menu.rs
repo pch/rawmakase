@@ -85,13 +85,19 @@ pub(super) fn items(
     groups: &Groups,
     choices: &MenuChoices,
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let Layout {
         favorites,
         top,
         groups,
     } = layout(profiles, groups, choices);
     if !favorites.is_empty() {
-        ui.label(egui::RichText::new("Favorites").small().weak());
+        ui.label(
+            egui::RichText::new(ui_language.text("Favorites"))
+                .small()
+                .weak(),
+        );
         for (title, profile) in favorites {
             choice(ui, selected, profile, title);
         }

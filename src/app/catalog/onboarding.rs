@@ -386,6 +386,8 @@ impl Editor {
 
     /// Lightroom's catalog, profiles and presets, a row each.
     fn lightroom_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         ui.spacing_mut().item_spacing = Vec2::new(space::M, 0.);
         text(
             ui,
@@ -442,7 +444,7 @@ impl Editor {
                 if ui
                     .add(
                         egui::Button::new(
-                            egui::RichText::new("Continue")
+                            egui::RichText::new(ui_language.text("Continue"))
                                 .size(text::LARGE)
                                 .color(palette.on_accent()),
                         )
@@ -882,6 +884,8 @@ struct Row {
 /// that line, and its text in the width they leave. Returns the button
 /// clicked.
 fn row_ui(ui: &mut egui::Ui, row: &Row, enabled: bool) -> Option<RowAction> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     /// The mark's column, and the gap after it and before the buttons.
     const MARK: f32 = 22.;
     const GAP: f32 = 16.;
@@ -906,12 +910,14 @@ fn row_ui(ui: &mut egui::Ui, row: &Row, enabled: bool) -> Option<RowAction> {
             |ui| {
                 ui.spacing_mut().item_spacing.x = space::M;
                 ui.add_enabled_ui(enabled && row.mark != Mark::Working, |ui| {
-                    let choose = secondary(ui, "Choose…").on_hover_text(match row.choose {
-                        ChooseWith::File => "Pick a Lightroom catalog (.lrcat) elsewhere",
-                        ChooseWith::FolderOrFiles => {
-                            "Import from a folder (and its subfolders) or chosen files"
-                        }
-                    });
+                    let choose = secondary(ui, "Choose…").on_hover_text(ui_language.text(
+                        match row.choose {
+                            ChooseWith::File => "Pick a Lightroom catalog (.lrcat) elsewhere",
+                            ChooseWith::FolderOrFiles => {
+                                "Import from a folder (and its subfolders) or chosen files"
+                            }
+                        },
+                    ));
                     match row.choose {
                         ChooseWith::File => {
                             if choose.clicked() {
@@ -920,10 +926,10 @@ fn row_ui(ui: &mut egui::Ui, row: &Row, enabled: bool) -> Option<RowAction> {
                         }
                         ChooseWith::FolderOrFiles => {
                             egui::Popup::menu(&choose).show(|ui| {
-                                if ui.button("Folder…").clicked() {
+                                if ui.button(ui_language.text("Folder…")).clicked() {
                                     action = Some(RowAction::Choose(Pick::Folder));
                                 }
-                                if ui.button("Files…").clicked() {
+                                if ui.button(ui_language.text("Files…")).clicked() {
                                     action = Some(RowAction::Choose(Pick::Files));
                                 }
                             });

@@ -317,9 +317,9 @@ impl Editor {
         if let Some(consent) = self.ai_remove.consent.clone() {
             draw_shape(&painter, &consent.op, to_screen, &radius_on_screen, true);
             let visible = rect.intersect(ui.clip_rect());
-            let question = format!(
-                "Send this area and its surroundings to the service set up in {}? Asked once.",
-                consent.offer.extension_name
+            let question = upload_question(
+                crate::app::ui::i18n::language(ui.ctx()),
+                &consent.offer.extension_name,
             );
             let (answer, _) = consent_card(ui, to_screen(consent.op.pin()), visible, &question);
             if let Some(allow) = answer {
@@ -384,7 +384,9 @@ impl Editor {
                     crate::app::ui::widgets::spinner(ui, 12.);
                     let working = self.ai_remove.working().unwrap_or_default();
                     ui.label(egui::RichText::new(working).size(text::SMALL));
-                    cancel = ui.small_button("Cancel").clicked();
+                    cancel = ui
+                        .small_button(crate::app::ui::i18n::tr(ui.ctx(), "Cancel"))
+                        .clicked();
                 });
             });
             if cancel {
@@ -716,6 +718,8 @@ impl Editor {
     /// Spot Removal's and AI Retouch's drawer below the tool strip: the same
     /// brush and pins, each with its own modes and spots.
     pub(in crate::app) fn retouch_panel(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         let long = self.document.full().map_or(1000., |im| {
             crate::model::image_frame::ImageFrame::new(im).long_edge()
@@ -833,8 +837,13 @@ impl Editor {
         }
         ui.add_space(space::L);
         indented(ui, |ui| {
-            ui.checkbox(&mut self.view.retouch.visualize, "Visualize Spots")
-                .on_hover_text("A: show fine detail in black and white, so dust stands out");
+            ui.checkbox(
+                &mut self.view.retouch.visualize,
+                ui_language.text("Visualize Spots"),
+            )
+            .on_hover_text(
+                ui_language.text("A: show fine detail in black and white, so dust stands out"),
+            );
         });
         if self.view.retouch.visualize {
             // The view's, not the photo's: nothing to peek at.
@@ -851,8 +860,11 @@ impl Editor {
             );
         }
         indented(ui, |ui| {
-            ui.checkbox(&mut self.view.retouch.hide_pins, "Hide pins")
-                .on_hover_text("H");
+            ui.checkbox(
+                &mut self.view.retouch.hide_pins,
+                ui_language.text("Hide pins"),
+            )
+            .on_hover_text("H");
         });
         ui.add_space(space::XS);
         if generating {
@@ -881,8 +893,11 @@ impl Editor {
                 .iter()
                 .any(|op| op.is_generated() == generating);
             if ui
-                .add_enabled(any, egui::Button::new("Reset").min_size(Vec2::new(w, 22.)))
-                .on_hover_text("Remove every spot of this tool")
+                .add_enabled(
+                    any,
+                    egui::Button::new(ui_language.text("Reset")).min_size(Vec2::new(w, 22.)),
+                )
+                .on_hover_text(ui_language.text("Remove every spot of this tool"))
                 .clicked()
             {
                 self.reset_tool_spots();
@@ -890,14 +905,16 @@ impl Editor {
             if ui
                 .add_sized(
                     [w, 22.],
-                    egui::Button::new(egui::RichText::new("Close").color(palette.on_accent()))
-                        .fill(palette.accent()),
+                    egui::Button::new(
+                        egui::RichText::new(ui_language.text("Close")).color(palette.on_accent()),
+                    )
+                    .fill(palette.accent()),
                 )
-                .on_hover_text(if generating {
+                .on_hover_text(ui_language.text(if generating {
                     "Close the tool"
                 } else {
                     "Close the tool · Q"
-                })
+                }))
                 .clicked()
             {
                 self.view.set_tool(crate::app::develop::state::Tool::None);
@@ -984,6 +1001,13 @@ pub(in crate::app) fn hint(ui: &mut egui::Ui, text: &str) {
     });
 }
 
+fn upload_question(language: crate::app::ui::i18n::Language, extension: &str) -> String {
+    language.format(
+        "Send this area and its surroundings to the service set up in {extension}? Asked once.",
+        &[("{extension}", extension.into())],
+    )
+}
+
 /// The upload question's card beside the area pinned at `pin` ([`card`]),
 /// with Send and Cancel: the answer, if one was given, and where the
 /// buttons are.
@@ -1008,6 +1032,7 @@ fn card(
     text: &str,
     buttons: &[&str],
 ) -> (Option<usize>, Rect) {
+    let language = crate::app::ui::i18n::language(ui.ctx());
     const PAD: f32 = 6.;
     let width = 250f32.min(visible.width());
     let text = egui::RichText::new(text).size(text::SMALL);
@@ -1029,7 +1054,7 @@ fn card(
         ui.add(egui::Label::new(text).wrap());
         ui.horizontal(|ui| {
             for (i, label) in buttons.iter().enumerate() {
-                let button = ui.small_button(*label);
+                let button = ui.small_button(language.text(label));
                 row = row.union(button.rect);
                 if button.clicked() {
                     clicked = Some(i);

@@ -4,6 +4,7 @@
 use crate::app::Editor;
 use crate::app::shell::dialogs::{CatalogDialog, FileDialog};
 use crate::app::ui::design::{Tone, button, radius, size, space, text};
+use crate::app::ui::i18n::tr;
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{form_row, modal_frame, plural, pretty_path, primary_button};
@@ -415,10 +416,10 @@ impl Editor {
             x = button.right() + 8.;
         }
         let mut crumbs = vec![
-            ("Preferences", Tone::MUTED),
+            (tr(ui.ctx(), "Preferences"), Tone::MUTED),
             ("/", Tone::DISABLED),
             (
-                self.preferences.tab.title(),
+                tr(ui.ctx(), self.preferences.tab.title()),
                 if extension.is_some() {
                     Tone::MUTED
                 } else {
@@ -471,6 +472,7 @@ impl Editor {
         let palette = theme::palette(ui.ctx());
         ui.spacing_mut().item_spacing.y = space::XXS;
         for tab in Tab::ALL {
+            let title = tr(ui.ctx(), tab.title());
             let (rect, response) =
                 ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.), Sense::click());
             let selected = self.preferences.tab == tab;
@@ -492,13 +494,13 @@ impl Editor {
             ui.painter().text(
                 rect.left_center() + Vec2::new(38., 0.),
                 egui::Align2::LEFT_CENTER,
-                tab.title(),
+                title,
                 egui::FontId::proportional(text::BODY),
                 tint,
             );
             let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
             response.widget_info(|| {
-                egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, tab.title())
+                egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, title)
             });
             // Extensions, chosen again from an extension's page, goes back
             // to the list.
@@ -518,6 +520,35 @@ impl Editor {
     }
 
     fn general_page(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
+        use crate::app::ui::i18n::{self, Language};
+        group(ui, "Interface");
+        let current = i18n::language(ui.ctx());
+        let mut chosen = current;
+        form_row(ui, "Language", |ui| {
+            crate::app::ui::widgets::named_menu(
+                crate::app::ui::widgets::dropdown(ui, "interface-language")
+                    .width(220.)
+                    .selected_text(chosen.name())
+                    .show_ui(ui, |ui| {
+                        for language in Language::ALL {
+                            ui.selectable_value(&mut chosen, language, language.name());
+                        }
+                    }),
+                "Language",
+            );
+        });
+        if chosen != current {
+            i18n::set_language(ui.ctx(), chosen);
+            if let Err(error) = self.save_session() {
+                self.messages.fail(chosen.format(
+                    "Language preference not saved: {error:#}",
+                    &[("{error:#}", format!("{error:#}"))],
+                ));
+            }
+        }
+        gap(ui);
         group(ui, "About");
         form_row(ui, "RAWmakase", |ui| {
             value(ui, crate::updates::config().current_version);
@@ -530,7 +561,10 @@ impl Editor {
         form_row(ui, "Updates", |ui| self.automatic_updates_checkbox(ui));
         form_row(ui, "Quitting", |ui| {
             if ui
-                .checkbox(&mut self.confirm_quit, "Ask before quitting")
+                .checkbox(
+                    &mut self.confirm_quit,
+                    ui_language.text("Ask before quitting"),
+                )
                 .changed()
             {
                 let _ = self.save_session();
@@ -556,24 +590,29 @@ impl Editor {
         gap(ui);
         group(ui, "Help");
         form_row(ui, "", |ui| {
-            if ui.button("Keyboard Shortcuts").clicked() {
+            if ui.button(ui_language.text("Keyboard Shortcuts")).clicked() {
                 self.view.shortcuts = true;
                 self.preferences.open = false;
             }
 
-            if ui.button("Import from Lightroom").clicked() {
+            if ui
+                .button(ui_language.text("Import from Lightroom"))
+                .clicked()
+            {
                 self.preferences.open = false;
                 self.open_onboarding();
             }
         });
         form_row(ui, "", |ui| {
-            if ui.button("Report an Issue…").clicked() {
+            if ui.button(ui_language.text("Report an Issue…")).clicked() {
                 self.open_report_issue();
             }
         });
     }
 
     fn catalog_page(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let ctx = ui.ctx().clone();
         let usage = &self.preferences.usage;
         let (mut paused, mut pause_changed) = (self.session.checksums_paused, false);
@@ -595,11 +634,20 @@ impl Editor {
             });
             let (read, masters) = library.session.checksum_count();
             form_row(ui, "Checksums", |ui| {
-                value(ui, &format!("{read} of {masters} photos"));
+                value(
+                    ui,
+                    &ui_language.format(
+                        "{read} of {masters} photos",
+                        &[
+                            ("{read}", format!("{read}")),
+                            ("{masters}", format!("{masters}")),
+                        ],
+                    ),
+                );
             });
             form_row(ui, "", |ui| {
                 pause_changed = ui
-                    .checkbox(&mut paused, "Pause reading checksums")
+                    .checkbox(&mut paused, ui_language.text("Pause reading checksums"))
                     .changed();
             });
             form_row(ui, "", |ui| {
@@ -611,7 +659,7 @@ impl Editor {
         } else {
             group(ui, "Current catalog");
             form_row(ui, "", |ui| {
-                value(ui, "No catalog is open.");
+                value(ui, ui_language.text("No catalog is open."));
             });
         }
         if pause_changed {
@@ -628,11 +676,13 @@ impl Editor {
             form_row(ui, "", |ui| {
                 hint(
                     ui,
-                    &format!(
-                        "Thumbnails {} · Standard {} · 1:1 {}",
-                        bytes(kinds.thumbnails),
-                        bytes(kinds.standard),
-                        bytes(kinds.one_to_one)
+                    &ui_language.format(
+                        "Thumbnails {0} · Standard {1} · 1:1 {2}",
+                        &[
+                            ("{0}", bytes(kinds.thumbnails)),
+                            ("{1}", bytes(kinds.standard)),
+                            ("{2}", bytes(kinds.one_to_one)),
+                        ],
                     ),
                 );
             });
@@ -642,10 +692,19 @@ impl Editor {
             crate::app::ui::widgets::named_menu(
                 crate::app::ui::widgets::dropdown(ui, "standard-preview-size")
                     .width(120.)
-                    .selected_text(format!("{size} pixels"))
+                    .selected_text(
+                        ui_language.format("{size} pixels", &[("{size}", format!("{size}"))]),
+                    )
                     .show_ui(ui, |ui| {
                         for choice in crate::app::library::preview_build::STANDARD_SIZES {
-                            ui.selectable_value(&mut size, choice, format!("{choice} pixels"));
+                            ui.selectable_value(
+                                &mut size,
+                                choice,
+                                ui_language.format(
+                                    "{choice} pixels",
+                                    &[("{choice}", format!("{choice}"))],
+                                ),
+                            );
                         }
                     }),
                 "Standard Preview Size",
@@ -685,7 +744,7 @@ impl Editor {
             if ui
                 .add_enabled(
                     preview_kinds.is_some_and(|k| k.standard > 0),
-                    egui::Button::new("Clear Standard Previews"),
+                    egui::Button::new(ui_language.text("Clear Standard Previews")),
                 )
                 .clicked()
             {
@@ -694,7 +753,7 @@ impl Editor {
             if ui
                 .add_enabled(
                     preview_kinds.is_some_and(|k| k.one_to_one > 0),
-                    egui::Button::new("Clear 1:1 Previews"),
+                    egui::Button::new(ui_language.text("Clear 1:1 Previews")),
                 )
                 .clicked()
             {
@@ -799,7 +858,10 @@ impl Editor {
         let import = &mut self.preferences.import;
         form_row(ui, "", |ui| {
             if ui
-                .checkbox(&mut import.stack_bursts, "Stack camera bursts")
+                .checkbox(
+                    &mut import.stack_bursts,
+                    ui_language.text("Stack camera bursts"),
+                )
                 .changed()
                 && let Err(e) = import.save()
             {
@@ -822,7 +884,7 @@ impl Editor {
                 (CatalogDialog::Create, "New…"),
                 (CatalogDialog::ImportLightroom, "Import Lightroom Catalog…"),
             ] {
-                if ui.button(label).clicked() {
+                if ui.button(ui_language.text(label)).clicked() {
                     self.catalog_dialog(kind, &ctx);
                 }
             }
@@ -830,6 +892,8 @@ impl Editor {
     }
 
     fn profiles_page(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let ctx = ui.ctx().clone();
         // First, as in Lightroom's Presets preferences.
         self.raw_defaults_block(ui);
@@ -841,7 +905,7 @@ impl Editor {
             if ui
                 .checkbox(
                     &mut auto,
-                    "Apply auto mix when first converting to black and white",
+                    ui_language.text("Apply auto mix when first converting to black and white"),
                 )
                 .changed()
             {
@@ -865,7 +929,7 @@ impl Editor {
             value(ui, &plural(cameras, "profile", "profiles"));
         });
         form_row(ui, "", |ui| {
-            if ui.button("Import Profiles…").clicked() {
+            if ui.button(ui_language.text("Import Profiles…")).clicked() {
                 chosen = Some(FileDialog::CameraProfile);
             }
             reveal_button(ui, &camera_profiles_dir());
@@ -873,12 +937,12 @@ impl Editor {
         // On a row of its own: with the folder's button beside it, the row is too
         // wide where that button is "Show in File Manager".
         form_row(ui, "", |ui| {
-            if ui.button("Import LUTs…").clicked() {
+            if ui.button(ui_language.text("Import LUTs…")).clicked() {
                 luts = true;
             }
             if ui
-                .button("Manage Profiles…")
-                .on_hover_text("Rename, regroup or remove imported profiles and LUTs, hide groups from the Profile menu and choose favorites")
+                .button(ui_language.text("Manage Profiles…"))
+                .on_hover_text(ui_language.text("Rename, regroup or remove imported profiles and LUTs, hide groups from the Profile menu and choose favorites"))
                 .clicked()
             {
                 manage = true;
@@ -890,7 +954,10 @@ impl Editor {
             value(ui, &plural(lenses, "profile", "profiles"));
         });
         form_row(ui, "", |ui| {
-            if ui.button("Import Lens Profiles…").clicked() {
+            if ui
+                .button(ui_language.text("Import Lens Profiles…"))
+                .clicked()
+            {
                 chosen = Some(FileDialog::LensProfile);
             }
             reveal_button(ui, &lens_profiles_dir());
@@ -903,7 +970,7 @@ impl Editor {
             value(ui, &plural(presets, "preset", "presets"));
         });
         form_row(ui, "", |ui| {
-            if ui.button("Import Preset…").clicked() {
+            if ui.button(ui_language.text("Import Preset…")).clicked() {
                 chosen = Some(FileDialog::ImportXmp);
             }
             reveal_button(ui, &presets_dir());
@@ -931,6 +998,8 @@ impl Editor {
     /// Lensfun's community lens profiles: installed or not, checking for and
     /// installing a newer database, removing it, and Lens Corrections' suggestions.
     fn lensfun_block(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         use crate::app::develop::lensfun::Job;
         group(ui, "Lensfun profiles");
         let installed = self.lensfun.installed();
@@ -939,13 +1008,15 @@ impl Editor {
         form_row(ui, "Installed", |ui| match &installed {
             Some(m) => value(
                 ui,
-                &format!(
-                    "Version {} · {}",
-                    m.date(),
-                    plural(m.lenses, "lens", "lenses")
+                &ui_language.format(
+                    "Version {0} · {1}",
+                    &[
+                        ("{0}", m.date()),
+                        ("{1}", plural(m.lenses, "lens", "lenses")),
+                    ],
                 ),
             ),
-            None => value(ui, "Not installed"),
+            None => value(ui, ui_language.text("Not installed")),
         });
         if let Some(job) = running {
             form_row(ui, "", |ui| {
@@ -961,16 +1032,19 @@ impl Editor {
                         crate::app::ui::widgets::spinner(ui, 14.);
                     }
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(ui_language.text("Cancel")).clicked() {
                     self.lensfun.cancel();
                 }
             });
         } else if installed.is_none() {
             form_row(ui, "", |ui| {
                 if ui
-                    .button(format!(
-                        "Download ({:.1} MB)",
-                        crate::lensfun_install::ABOUT_MEGABYTES
+                    .button(ui_language.format(
+                        "Download ({0:.1} MB)",
+                        &[(
+                            "{0:.1}",
+                            format!("{:.1}", crate::lensfun_install::ABOUT_MEGABYTES),
+                        )],
                     ))
                     .clicked()
                 {
@@ -985,11 +1059,11 @@ impl Editor {
                 );
             });
             form_row(ui, "", |ui| {
-                if ui.button("Remove").clicked() {
+                if ui.button(ui_language.text("Remove")).clicked() {
                     start = Some(Job::Remove);
                     self.preferences.lensfun_remove = false;
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(ui_language.text("Cancel")).clicked() {
                     self.preferences.lensfun_remove = false;
                 }
             });
@@ -999,19 +1073,26 @@ impl Editor {
                     Some(newer) => {
                         let [y, m, d, ..] = crate::time::utc(newer);
                         if ui
-                            .button(format!("Update to {y:04}-{m:02}-{d:02}"))
+                            .button(ui_language.format(
+                                "Update to {y:04}-{m:02}-{d:02}",
+                                &[
+                                    ("{y:04}", format!("{y:04}")),
+                                    ("{m:02}", format!("{m:02}")),
+                                    ("{d:02}", format!("{d:02}")),
+                                ],
+                            ))
                             .clicked()
                         {
                             start = Some(Job::Install);
                         }
                     }
                     None => {
-                        if ui.button("Check for Updates").clicked() {
+                        if ui.button(ui_language.text("Check for Updates")).clicked() {
                             start = Some(Job::Check);
                         }
                     }
                 }
-                if ui.button("Remove…").clicked() {
+                if ui.button(ui_language.text("Remove…")).clicked() {
                     self.preferences.lensfun_remove = true;
                 }
                 if let Some(dir) = self.lensfun.dir() {
@@ -1030,7 +1111,10 @@ impl Editor {
         form_row(ui, "", |ui| {
             let mut suggest = self.lensfun.suggest;
             if ui
-                .checkbox(&mut suggest, "Suggest Lensfun profiles in Lens Corrections")
+                .checkbox(
+                    &mut suggest,
+                    ui_language.text("Suggest Lensfun profiles in Lens Corrections"),
+                )
                 .changed()
             {
                 self.lensfun.suggest = suggest;
@@ -1054,6 +1138,8 @@ impl Editor {
     }
 
     fn performance_page(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         group(ui, "Decoded photo cache");
         let (entries, size) = self.preferences.usage.decode_cache;
         let dir = self.libraries.decoded.dir();
@@ -1062,11 +1148,13 @@ impl Editor {
         form_row(ui, "Size", |ui| {
             value(
                 ui,
-                &format!(
-                    "{} of {} GiB · {}",
-                    bytes(size),
-                    self.libraries.decoded.limit() >> 30,
-                    plural(entries, "photo", "photos")
+                &ui_language.format(
+                    "{0} of {1} GiB · {2}",
+                    &[
+                        ("{0}", bytes(size)),
+                        ("{1}", format!("{}", self.libraries.decoded.limit() >> 30)),
+                        ("{2}", ui_language.plural(entries, "photo", "photos")),
+                    ],
                 ),
             );
         });
@@ -1074,24 +1162,32 @@ impl Editor {
         form_row(ui, "AI Denoise", |ui| {
             value(
                 ui,
-                &format!(
-                    "{} of {} GiB · {}",
-                    bytes(ai_size),
-                    self.ai_denoise_cache().limit() >> 30,
-                    plural(ai_entries, "result", "results")
+                &ui_language.format(
+                    "{0} of {1} GiB · {2}",
+                    &[
+                        ("{0}", bytes(ai_size)),
+                        ("{1}", format!("{}", self.ai_denoise_cache().limit() >> 30)),
+                        ("{2}", ui_language.plural(ai_entries, "result", "results")),
+                    ],
                 ),
             );
         });
         let (mut purge, mut choose, mut default) = (false, false, false);
         form_row(ui, "", |ui| {
-            choose = ui.button("Choose Folder…").clicked();
+            choose = ui.button(ui_language.text("Choose Folder…")).clicked();
             default = ui
-                .add_enabled(folder.is_some(), egui::Button::new("Use Default"))
+                .add_enabled(
+                    folder.is_some(),
+                    egui::Button::new(ui_language.text("Use Default")),
+                )
                 .clicked();
         });
         form_row(ui, "", |ui| {
             purge = ui
-                .add_enabled(entries + ai_entries > 0, egui::Button::new("Purge Cache"))
+                .add_enabled(
+                    entries + ai_entries > 0,
+                    egui::Button::new(ui_language.text("Purge Cache")),
+                )
                 .clicked();
             reveal_button(ui, &dir);
         });
@@ -1099,9 +1195,9 @@ impl Editor {
             form_row(ui, "", |ui| {
                 hint(
                     ui,
-                    &format!(
-                        "{} is not available, so photos are not cached until it is.",
-                        pretty_path(folder)
+                    &ui_language.format(
+                        "{0} is not available, so photos are not cached until it is.",
+                        &[("{0}", pretty_path(folder))],
                     ),
                 );
             });
@@ -1133,7 +1229,10 @@ impl Editor {
             group(ui, "AI Denoise");
             form_row(ui, "", |ui| {
                 let mut on = self.ai_denoise.neural_engine();
-                if ui.checkbox(&mut on, "Use the Neural Engine").changed() {
+                if ui
+                    .checkbox(&mut on, ui_language.text("Use the Neural Engine"))
+                    .changed()
+                {
                     self.ai_denoise.set_neural_engine(on);
                     let _ = self.save_session();
                 }
@@ -1240,6 +1339,8 @@ impl Editor {
     }
 
     fn display_page(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let ctx = ui.ctx().clone();
         group(ui, "Interface");
         let choices = self.themes.choices();
@@ -1291,10 +1392,14 @@ impl Editor {
             crate::app::ui::widgets::named_menu(
                 crate::app::ui::widgets::dropdown(ui, "backdrop-fill")
                     .width(220.)
-                    .selected_text(backdrop.label())
+                    .selected_text(ui_language.text(backdrop.label()))
                     .show_ui(ui, |ui| {
                         for choice in crate::app::view::backdrop::Backdrop::ALL {
-                            ui.selectable_value(&mut backdrop, choice, choice.label());
+                            ui.selectable_value(
+                                &mut backdrop,
+                                choice,
+                                ui_language.text(choice.label()),
+                            );
                         }
                     }),
                 "Fill Color",
@@ -1323,13 +1428,16 @@ impl Editor {
         let mut choose = false;
         let mut chosen = None;
         form_row(ui, "", |ui| {
-            choose = ui.button("Choose Profile…").clicked();
+            choose = ui.button(ui_language.text("Choose Profile…")).clicked();
             for (choice, label) in [
                 (MonitorProfile::System, "Use System Profile"),
                 (MonitorProfile::Srgb, "Use sRGB"),
             ] {
                 if ui
-                    .add_enabled(monitor != choice, egui::Button::new(label))
+                    .add_enabled(
+                        monitor != choice,
+                        egui::Button::new(ui_language.text(label)),
+                    )
                     .clicked()
                 {
                     chosen = Some(choice);
@@ -1394,6 +1502,10 @@ fn cards(ui: &mut egui::Ui, page: impl FnOnce(&mut egui::Ui)) {
 }
 /// A section's title, and the card its rows sit on.
 pub(in crate::app) fn group(ui: &mut egui::Ui, title: &str) {
+    let title = tr(ui.ctx(), title);
+    group_verbatim(ui, title);
+}
+pub(in crate::app) fn group_verbatim(ui: &mut egui::Ui, title: &str) {
     close_card(ui);
     // Over the card's edge, in line with the page's title.
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.), Sense::hover());
@@ -1461,6 +1573,10 @@ fn path_value(ui: &mut egui::Ui, path: &Path) {
     .on_hover_text(path.display().to_string());
 }
 pub(in crate::app) fn hint(ui: &mut egui::Ui, text: &str) {
+    let text = tr(ui.ctx(), text);
+    hint_verbatim(ui, text);
+}
+pub(in crate::app) fn hint_verbatim(ui: &mut egui::Ui, text: &str) {
     ui.add(
         egui::Label::new(
             egui::RichText::new(text)
@@ -1471,9 +1587,14 @@ pub(in crate::app) fn hint(ui: &mut egui::Ui, text: &str) {
     );
 }
 fn reveal_button(ui: &mut egui::Ui, path: &Path) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let exists = path.exists();
     if ui
-        .add_enabled(exists, egui::Button::new(crate::platform::reveal::LABEL))
+        .add_enabled(
+            exists,
+            egui::Button::new(ui_language.text(crate::platform::reveal::LABEL)),
+        )
         .clicked()
     {
         let _ = crate::platform::reveal::reveal(path);

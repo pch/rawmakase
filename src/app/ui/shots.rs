@@ -1,14 +1,14 @@
 //! Windows and dialogs drawn to PNG files, to look at before they ship.
 //!
-//! `RAWMAKASE_UI_SHOTS=<dir> cargo test -p rawmakase --lib shots_` writes one
-//! PNG per shot into `<dir>`, drawn by wgpu with the app's theme, interface
+//! `RAWMAKASE_UI_SHOTS=<dir> cargo test -p rawmakase --lib shots_` writes
+//! English and Chinese PNGs per shot into `<dir>`, drawn by wgpu with the app's theme, interface
 //! face and icons at 2×, as on a Retina display. Without the variable a shot draws
 //! nothing, so CI needs no GPU. The images are for looking at, not compared
 //! with references: fonts and rasterizers differ between machines.
 use crate::app::Editor;
 use crate::app::preferences::session::Session;
 use eframe::egui;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The folder shots are written to, when asked for.
 fn folder() -> Option<PathBuf> {
@@ -16,7 +16,7 @@ fn folder() -> Option<PathBuf> {
 }
 
 /// Draws `draw` in a `size`-point window over a new editor, which `setup`
-/// prepares first, and writes it as `<name>.png`. Six frames are drawn,
+/// prepares first, and writes `<name>.png` and `<name>-zh-CN.png`. Six frames are drawn per language,
 /// enough for the theme, the fonts and a modal's size to take effect; nothing
 /// is clicked or typed, so `setup` puts the editor in the state to draw.
 pub(in crate::app) fn shot(
@@ -50,16 +50,33 @@ pub(in crate::app) fn shot(
             },
             None,
         );
-    // The theme and fonts take effect on the frame after the first.
-    harness.run_steps(6);
-    let image = harness
-        .render()
-        .unwrap_or_else(|e| panic!("{name}: wgpu could not draw the shot: {e}"));
-    std::fs::create_dir_all(&dir).expect("the shots folder");
-    let file = dir.join(format!("{name}.png"));
-    image
-        .save(&file)
-        .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    save_bilingual(&mut harness, &dir, name);
+}
+
+/// Saves a prepared custom harness with the same language coverage as [`shot`].
+pub(in crate::app) fn save_bilingual<State>(
+    harness: &mut egui_kittest::Harness<'_, State>,
+    dir: &Path,
+    name: &str,
+) {
+    let name = name.strip_suffix(".png").unwrap_or(name);
+    for choice in crate::app::ui::i18n::Language::ALL {
+        crate::app::ui::i18n::set_language(&harness.ctx, choice);
+        // The theme and fonts take effect on the frame after the first.
+        harness.run_steps(6);
+        let image = harness
+            .render()
+            .unwrap_or_else(|e| panic!("{name}: wgpu could not draw the shot: {e}"));
+        std::fs::create_dir_all(dir).expect("the shots folder");
+        let suffix = match choice {
+            crate::app::ui::i18n::Language::English => "",
+            crate::app::ui::i18n::Language::SimplifiedChinese => "-zh-CN",
+        };
+        let file = dir.join(format!("{name}{suffix}.png"));
+        image
+            .save(&file)
+            .unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    }
 }
 
 /// Draws `add` on a panel `width` points wide at the shot's top left, for a

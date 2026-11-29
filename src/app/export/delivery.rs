@@ -401,6 +401,8 @@ impl Editor {
     /// Web Gallery", with what it last said of how far it is, over a bar, and
     /// a button that stops it.
     pub(in crate::app) fn delivery_progress(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let Some(id) = sending(&self.exports.deliveries).cloned() else {
             return;
         };
@@ -440,7 +442,7 @@ impl Editor {
         );
         let stop = ui
             .interact(close, ui.id().with("stop-delivery"), Sense::click())
-            .on_hover_text("Stop sending");
+            .on_hover_text(ui_language.text("Stop sending"));
         let color = palette.tone(if stop.hovered() {
             Tone::STRONG
         } else {

@@ -108,6 +108,8 @@ impl LocationsView {
 impl Editor {
     /// The Folder locations block of Preferences › Catalog.
     pub(in crate::app) fn folder_locations_block(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         let ctx = ui.ctx().clone();
         let Some(library) = &self.library else {
@@ -217,9 +219,13 @@ impl Editor {
                         ui.add_space(space::XS);
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(format!(
-                                    "On {computer}: {what}{}",
-                                    pretty_path(path)
+                                egui::RichText::new(ui_language.format(
+                                    "On {computer}: {what}{0}",
+                                    &[
+                                        ("{computer}", computer.to_string()),
+                                        ("{what}", what),
+                                        ("{0}", pretty_path(path)),
+                                    ],
                                 ))
                                 .size(text::SMALL)
                                 .color(palette.tone(Tone::FAINT)),
@@ -503,6 +509,8 @@ fn entry(
     status: (&str, egui::Color32),
     clearable: bool,
 ) -> Option<Button> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     let mut clicked = None;
     // Buttons and status first, from the right, so a long name can't push
@@ -510,13 +518,13 @@ fn entry(
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if clearable
             && ui
-                .button("Clear")
-                .on_hover_text("Forget this location on this computer")
+                .button(ui_language.text("Clear"))
+                .on_hover_text(ui_language.text("Forget this location on this computer"))
                 .clicked()
         {
             clicked = Some(Button::Clear);
         }
-        if ui.button("Change…").clicked() {
+        if ui.button(ui_language.text("Change…")).clicked() {
             clicked = Some(Button::Change);
         }
         ui.add_space(space::S);

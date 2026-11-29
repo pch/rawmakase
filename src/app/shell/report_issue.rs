@@ -190,6 +190,8 @@ impl Editor {
     }
 
     pub(in crate::app) fn report_issue_window(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let Some(dialog) = &self.report_issue.dialog else {
             return;
         };
@@ -206,7 +208,7 @@ impl Editor {
                     // The close button's height, so the title centres on it.
                     ui.set_min_height(26.);
                     ui.label(
-                        egui::RichText::new("Report an Issue")
+                        egui::RichText::new(ui_language.text("Report an Issue"))
                             .size(text::TITLE)
                             .color(palette.tone(Tone::STRONG)),
                     );
@@ -247,14 +249,16 @@ impl Editor {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.spacing_mut().button_padding = button::DIALOG;
                     ui.hyperlink_to(
-                        egui::RichText::new("Search existing issues").size(text::LABEL),
+                        egui::RichText::new(ui_language.text("Search existing issues"))
+                            .size(text::LABEL),
                         diagnostics::SEARCH_ISSUES,
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         open = primary_button(ui, "Open GitHub Issue…").clicked();
                         copy = ui
                             .add(
-                                egui::Button::new("Copy System Info").min_size(egui::vec2(0., 30.)),
+                                egui::Button::new(ui_language.text("Copy System Info"))
+                                    .min_size(egui::vec2(0., 30.)),
                             )
                             .clicked();
                     });
@@ -298,6 +302,8 @@ fn system_info(
     height: f32,
     collecting: bool,
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     // The first line of each group after the build's.
     const GROUPS: [&str; 2] = ["Installation", "GPU"];
     const NAME_WIDTH: f32 = 112.;
@@ -346,7 +352,7 @@ fn system_info(
                         ui.horizontal(|ui| {
                             crate::app::ui::widgets::spinner(ui, 12.);
                             ui.label(
-                                egui::RichText::new("Collecting system details…")
+                                egui::RichText::new(ui_language.text("Collecting system details…"))
                                     .size(text::LABEL)
                                     .color(palette.tone(Tone::SECONDARY)),
                             );

@@ -1,6 +1,5 @@
 //! The Library's progress line for preview work.
 use super::thumbnails::PreviewResult;
-use crate::app::ui::widgets::plural;
 use eframe::egui;
 use std::{
     collections::HashSet,
@@ -70,14 +69,19 @@ impl Progress {
         ahead: bool,
         developing: usize,
     ) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let building = self.completed < self.total || edits_pending > 0 || ahead || developing > 0;
         if building {
             crate::app::ui::widgets::spinner(ui, 11.);
         }
         if edits_pending > 0 {
-            ui.small(format!(
-                "Rendering {}",
-                plural(edits_pending, "edited preview", "edited previews")
+            ui.small(ui_language.format(
+                "Rendering {0}",
+                &[(
+                    "{0}",
+                    ui_language.plural(edits_pending, "edited preview", "edited previews"),
+                )],
             ))
             .on_hover_text(
                 "Photos with Lightroom or RAWmakase edits are rendered with them, \
@@ -85,9 +89,9 @@ impl Progress {
             );
         }
         if developing > 0 {
-            ui.small(format!(
-                "Rendering {}",
-                plural(developing, "preview", "previews")
+            ui.small(ui_language.format(
+                "Rendering {0}",
+                &[("{0}", ui_language.plural(developing, "preview", "previews"))],
             ))
             .on_hover_text(
                 "Photos whose files have no embedded preview RAWmakase can show are \
@@ -96,19 +100,23 @@ impl Progress {
             );
         }
         if ahead && edits_pending == 0 {
-            ui.small("Rendering edited previews ahead").on_hover_text(
-                "While the Library is in front, edited previews of photos not shown yet \
+            ui.small(ui_language.text("Rendering edited previews ahead"))
+                .on_hover_text(
+                    "While the Library is in front, edited previews of photos not shown yet \
                  are rendered and kept, so they are ready when you scroll to them.",
-            );
+                );
         }
         if self.completed < self.total {
-            ui.small(format!("Preparing previews {} / {}", self.completed, self.total))
-                .on_hover_text("Cached previews load first; missing ones are built in the background as you browse.");
+            ui.small(ui_language.format("Preparing previews {0} / {1}", &[("{0}", format!("{}", self.completed)), ("{1}", format!("{}", self.total))]))
+                .on_hover_text(ui_language.text("Cached previews load first; missing ones are built in the background as you browse."));
         }
         if !self.failed.is_empty() {
-            ui.small(format!(
-                "{} unavailable",
-                plural(self.failed.len(), "preview", "previews")
+            ui.small(ui_language.format(
+                "{0} unavailable",
+                &[(
+                    "{0}",
+                    ui_language.plural(self.failed.len(), "preview", "previews"),
+                )],
             ))
             .on_hover_text(
                 "The original may be offline or damaged, or neither its embedded preview \
@@ -118,7 +126,7 @@ impl Progress {
         if let Some(error) = &self.cache_error {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
-                egui::RichText::new("Preview cache could not be updated").small(),
+                egui::RichText::new(ui_language.text("Preview cache could not be updated")).small(),
             )
             .on_hover_text(error);
         }

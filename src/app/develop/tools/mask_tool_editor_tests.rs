@@ -976,9 +976,5 @@ fn shots_of_radial_mask_outside_zoomed_out_photo() {
             None,
         );
     harness.run_steps(4);
-    let image = harness.render().expect("wgpu could not draw the shot");
-    std::fs::create_dir_all(&dir).expect("the shots folder");
-    image
-        .save(dir.join("zoom-out-radial-mask.png"))
-        .expect("the shot");
+    crate::app::ui::shots::save_bilingual(&mut harness, &dir, "zoom-out-radial-mask");
 }

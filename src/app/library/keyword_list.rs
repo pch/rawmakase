@@ -166,27 +166,38 @@ enum Clicked {
 
 /// The menu of a keyword's row, or of the panel's own button without one.
 fn keyword_menu(ui: &mut egui::Ui, keyword: Option<&ListedKeyword>, clicked: &mut Option<Clicked>) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     if let Some(k) = keyword
         && ui
-            .button(format!("Create Keyword Tag inside “{}”…", k.name))
+            .button(ui_language.format(
+                "Create Keyword Tag inside “{0}”…",
+                &[("{0}", k.name.to_string())],
+            ))
             .clicked()
     {
         *clicked = Some(Clicked::Create(Some((k.id, k.name.clone()))));
     }
-    if ui.button("Create Keyword Tag…").clicked() {
+    if ui.button(ui_language.text("Create Keyword Tag…")).clicked() {
         *clicked = Some(Clicked::Create(None));
     }
     if let Some(k) = keyword {
         ui.separator();
-        if ui.button("Rename…").clicked() {
+        if ui.button(ui_language.text("Rename…")).clicked() {
             *clicked = Some(Clicked::Rename(k.id, k.name.clone()));
         }
-        if ui.button(format!("Delete “{}”", k.name)).clicked() {
+        if ui
+            .button(ui_language.format("Delete “{0}”", &[("{0}", k.name.to_string())]))
+            .clicked()
+        {
             *clicked = Some(Clicked::Delete(k.id));
         }
     }
     ui.separator();
-    if ui.button("Purge Unused Keywords").clicked() {
+    if ui
+        .button(ui_language.text("Purge Unused Keywords"))
+        .clicked()
+    {
         *clicked = Some(Clicked::Purge);
     }
 }
@@ -194,6 +205,8 @@ fn keyword_menu(ui: &mut egui::Ui, keyword: Option<&ListedKeyword>, clicked: &mu
 impl Library {
     /// The Keyword List panel's contents.
     pub(super) fn keyword_list(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         self.sync_fields();
         let targets = self.fields.targets.clone();
@@ -210,7 +223,7 @@ impl Library {
                     &palette,
                     egui::TextEdit::singleline(&mut self.keyword_list.filter),
                 )
-                .hint_text("Filter Keywords"),
+                .hint_text(ui_language.text("Filter Keywords")),
             ),
             "Filter Keywords",
         );
@@ -275,11 +288,11 @@ impl Library {
                     )
                 })
                 .inner
-                .on_hover_text(match state {
+                .on_hover_text(ui_language.text(match state {
                     Some(true) => "Remove this keyword from the selected photos",
                     Some(false) => "Some of the selected photos have it; add it to all",
                     None => "Add this keyword to the selected photos",
-                })
+                }))
                 .clicked()
             {
                 clicked = Some(Clicked::Tick {
@@ -318,7 +331,7 @@ impl Library {
                         arrow,
                         egui::Button::new(egui::RichText::new("→").size(text::SMALL)).frame(false),
                     )
-                    .on_hover_text("Show the photos with this keyword")
+                    .on_hover_text(ui_language.text("Show the photos with this keyword"))
                     .clicked()
             {
                 clicked = Some(Clicked::Show(k.id));
@@ -439,6 +452,8 @@ impl Library {
     }
     /// The panel's window, while one is open.
     pub(in crate::app) fn keyword_list_window(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let palette = theme::palette(ctx);
         let Some(dialog) = &mut self.keyword_list.dialog else {
             return;
@@ -470,9 +485,12 @@ impl Library {
                     } => {
                         if let Some((_, parent)) = parent {
                             ui.label(
-                                egui::RichText::new(format!("Inside “{parent}”"))
-                                    .size(text::SMALL)
-                                    .color(palette.tone(Tone::SECONDARY)),
+                                egui::RichText::new(ui_language.format(
+                                    "Inside “{parent}”",
+                                    &[("{parent}", parent.to_string())],
+                                ))
+                                .size(text::SMALL)
+                                .color(palette.tone(Tone::SECONDARY)),
                             );
                             ui.add_space(space::XS);
                         }
@@ -503,7 +521,7 @@ impl Library {
                         {
                             done = Some(true);
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(ui_language.text("Cancel")).clicked() {
                             done = Some(false);
                         }
                     });
@@ -619,9 +637,11 @@ fn name_field(
     focused: &mut bool,
     done: &mut Option<bool>,
 ) -> bool {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let field = ui.add(
         egui::TextEdit::singleline(name)
-            .hint_text("Keyword name")
+            .hint_text(ui_language.text("Keyword name"))
             .desired_width(f32::INFINITY),
     );
     if !*focused {

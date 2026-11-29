@@ -14,7 +14,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke
 /// " / " separates alternatives, and a word in lower case ("click") is an
 /// action rather than a key. The keys are the registry's chords in effect
 /// ([`row_keys`]), so the user's keys show.
-type Shortcut = (String, &'static str);
+type Shortcut = (String, &'static str, bool);
 /// A titled group of shortcuts.
 type Group<'a> = (&'a str, &'a [Shortcut]);
 
@@ -599,7 +599,7 @@ fn yours(map: &Effective) -> Vec<Shortcut> {
         .filter_map(|c| {
             let chords = map.user_chords(c.id).filter(|k| !k.is_empty())?;
             let keys: Vec<String> = chords.iter().map(Chord::to_string).collect();
-            Some((keys.join(" / "), c.title))
+            Some((keys.join(" / "), c.title, !c.id.contains('/')))
         })
         .collect()
 }
@@ -617,7 +617,7 @@ fn shortcuts(rows: &[Row], map: &Effective) -> Vec<Shortcut> {
                     .iter()
                     .any(|p| matches!(p, Keys(b) | EveryKey(b) if map.overrides(b.command)))
         })
-        .map(|(row, keys)| (keys, row.action))
+        .map(|(row, keys)| (keys, row.action, true))
         .collect()
 }
 
@@ -639,6 +639,7 @@ fn query_id() -> egui::Id {
 
 impl Editor {
     pub(in crate::app) fn shortcuts_window(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
         let palette = theme::palette(ctx);
         if !self.view.shortcuts {
             ctx.data_mut(|d| d.remove::<String>(query_id()));
@@ -731,7 +732,7 @@ impl Editor {
                 }
                 ui.add_space(space::L);
                 let tokens = tokens(&query);
-                let (left, right) = filtered(&tokens, &left, &right);
+                let (left, right) = filtered_in(&tokens, &left, &right, ui_language);
                 egui::ScrollArea::vertical()
                     .max_height(height)
                     .min_scrolled_height(height)
@@ -741,9 +742,9 @@ impl Editor {
                             ui.add_space(height * 0.3);
                             ui.vertical_centered(|ui| {
                                 ui.label(
-                                    egui::RichText::new(format!(
-                                        "No shortcuts match \u{201c}{}\u{201d}",
-                                        query.trim()
+                                    egui::RichText::new(ui_language.format(
+                                        "No shortcuts match “{query}”",
+                                        &[("{query}", query.trim().into())],
                                     ))
                                     .size(text::BODY)
                                     .color(palette.tone(Tone::SECONDARY)),
@@ -764,7 +765,7 @@ impl Editor {
                                         let keys = groups
                                             .iter()
                                             .flat_map(|(_, shortcuts)| shortcuts)
-                                            .map(|(keys, _)| {
+                                            .map(|(keys, _, _)| {
                                                 paint_keys(ui, keys, Pos2::ZERO, false)
                                             })
                                             .fold(0., f32::max)
@@ -790,15 +791,17 @@ impl Editor {
 /// The sheet's title and, smaller beside it on the same baseline, the key
 /// that shows it.
 fn title(ui: &mut egui::Ui) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     let painter = ui.painter();
     let name = painter.layout_no_wrap(
-        "Keyboard Shortcuts".into(),
+        ui_language.text("Keyboard Shortcuts").into(),
         FontId::proportional(text::TITLE),
         palette.tone(Tone::STRONG),
     );
     let hint = painter.layout_no_wrap(
-        format!("{} shows this anytime", keys_text("Cmd+/")),
+        ui_language.format("{0} shows this anytime", &[("{0}", keys_text("Cmd+/"))]),
         FontId::proportional(text::LABEL),
         palette.tone(Tone::FAINT),
     );
@@ -815,7 +818,11 @@ fn title(ui: &mut egui::Ui) {
     ui.painter()
         .galley(Pos2::new(hint_left, hint_top), hint, Color32::WHITE);
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Keyboard Shortcuts")
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Label,
+            true,
+            ui_language.text("Keyboard Shortcuts"),
+        )
     });
 }
 
@@ -825,15 +832,37 @@ type Found<'a> = (&'a str, Vec<Shortcut>);
 /// The groups whose shortcuts match every word of the search, in their
 /// columns. A search fills the two columns evenly, as the groups left may
 /// otherwise all sit on one side.
+#[cfg(test)]
 fn filtered<'a>(
     tokens: &[String],
     left: &[Group<'a>],
     right: &[Group<'a>],
 ) -> (Vec<Found<'a>>, Vec<Found<'a>>) {
+    filtered_in(tokens, left, right, crate::app::ui::i18n::Language::English)
+}
+
+fn filtered_in<'a>(
+    tokens: &[String],
+    left: &[Group<'a>],
+    right: &[Group<'a>],
+    language: crate::app::ui::i18n::Language,
+) -> (Vec<Found<'a>>, Vec<Found<'a>>) {
     let keep = |&(title, shortcuts): &Group<'a>| -> Option<Found<'a>> {
         let kept: Vec<Shortcut> = shortcuts
             .iter()
-            .filter(|shortcut| matches(tokens, title, shortcut))
+            .filter(|shortcut| {
+                matches(tokens, title, shortcut)
+                    || search_matches(
+                        tokens,
+                        language.text(title),
+                        &display_keys(language, &shortcut.0),
+                        if shortcut.2 {
+                            language.text(shortcut.1)
+                        } else {
+                            shortcut.1
+                        },
+                    )
+            })
             .cloned()
             .collect();
         (!kept.is_empty()).then_some((title, kept))
@@ -882,7 +911,7 @@ pub(in crate::app) fn tokens(query: &str) -> Vec<String> {
 /// Whether a shortcut has every word of the search: one letter or symbol
 /// names a key; a longer word may also start a word of what it does or of its
 /// group's title.
-fn matches(tokens: &[String], title: &str, (keys, action): &Shortcut) -> bool {
+fn matches(tokens: &[String], title: &str, (keys, action, _): &Shortcut) -> bool {
     search_matches(tokens, title, keys, action)
 }
 /// Whether a shortcut with `keys` (written "Cmd+Shift+Z", " / " between
@@ -899,10 +928,17 @@ pub(in crate::app) fn search_matches(
             .split(" / ")
             .flat_map(split_caps)
             .any(|cap| key_matches(cap, token));
-        key || token.chars().count() > 1
-            && words(title)
-                .chain(words(action))
-                .any(|w| w.starts_with(token.as_str()))
+        let han = token
+            .chars()
+            .any(|c| ('\u{3400}'..='\u{9fff}').contains(&c));
+        key || (token.chars().count() > 1 || han)
+            && words(title).chain(words(action)).any(|w| {
+                if han {
+                    w.contains(token.as_str())
+                } else {
+                    w.starts_with(token.as_str())
+                }
+            })
     })
 }
 
@@ -935,13 +971,14 @@ fn key_matches(cap: &str, token: &str) -> bool {
 }
 
 fn group(ui: &mut egui::Ui, title: &str, shortcuts: &[Shortcut], column: f32, keys: f32) {
+    let language = crate::app::ui::i18n::language(ui.ctx());
     let palette = theme::palette(ui.ctx());
     // The title over a hairline that spans the column.
     let (rect, _) = ui.allocate_exact_size(Vec2::new(column, 26.), Sense::hover());
     ui.painter().text(
         Pos2::new(rect.left() + PAD, rect.top() + 8.),
         Align2::LEFT_CENTER,
-        title.to_uppercase(),
+        language.text(title).to_uppercase(),
         FontId::proportional(text::SMALL),
         palette.tone(Tone::MUTED),
     );
@@ -950,13 +987,18 @@ fn group(ui: &mut egui::Ui, title: &str, shortcuts: &[Shortcut], column: f32, ke
         rect.bottom() - 6.,
         Stroke::new(1., palette.tone(Tone::RAISED)),
     );
-    for (shortcut_keys, action) in shortcuts {
+    for (shortcut_keys, action, localize) in shortcuts {
         let needed = paint_keys(ui, shortcut_keys, Pos2::ZERO, false);
         // Keys too wide for the keys column get a line of their own.
         let stacked = needed > keys + 0.5;
         let action_x = PAD + keys + GAP;
         let galley = ui.painter().layout(
-            action.to_string(),
+            if *localize {
+                language.text(action)
+            } else {
+                action
+            }
+            .to_string(),
             FontId::proportional(text::LABEL),
             palette.tone(Tone::SOFT),
             (column - action_x - PAD).max(80.),
@@ -1040,9 +1082,29 @@ fn digit_run(alternatives: &[&str]) -> bool {
 
 /// Draws one key cap ending at `right`, or only measures it; returns its left
 /// edge. A word in lower case is an action, drawn as plain text.
+fn gesture_text(language: crate::app::ui::i18n::Language, cap: &str) -> &str {
+    match cap {
+        "click" | "double-click" | "right-click" | "drag" => language.text(cap),
+        _ => cap,
+    }
+}
+
+fn display_keys(language: crate::app::ui::i18n::Language, keys: &str) -> String {
+    keys.split(" / ")
+        .map(|alternative| {
+            split_caps(alternative)
+                .into_iter()
+                .map(|cap| gesture_text(language, cap))
+                .collect::<Vec<_>>()
+                .join("+")
+        })
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
 fn key_cap(ui: &egui::Ui, cap: &str, right: Pos2, paint: bool) -> f32 {
     let palette = theme::palette(ui.ctx());
-    let label = cap_label(cap);
+    let label = cap_label(gesture_text(crate::app::ui::i18n::language(ui.ctx()), cap));
     let action = cap.chars().all(|c| c.is_lowercase() || c == '-') && cap.len() > 1;
     let galley = ui.painter().layout_no_wrap(
         label,
@@ -1090,6 +1152,7 @@ fn key_cap(ui: &egui::Ui, cap: &str, right: Pos2, paint: bool) -> f32 {
 
 /// A small borderless icon button, as in the top bar.
 pub(in crate::app) fn icon_button(ui: &mut egui::Ui, icon: Icon, hover: &str) -> egui::Response {
+    let hover = crate::app::ui::i18n::tr(ui.ctx(), hover);
     let palette = theme::palette(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.), Sense::click());
     if response.hovered() {
@@ -1155,6 +1218,18 @@ mod today;
 mod tests {
     use super::*;
 
+    #[test]
+    fn language_keeps_user_key_extension_titles_verbatim() {
+        let dynamic = crate::app::shell::commands::registry::extension_command(
+            "dev.test.language/undo",
+            "Undo",
+            None,
+        );
+        let map = Effective::new([(dynamic.command.id, vec![Chord::parse("F9").unwrap()])].into())
+            .with_dynamic(vec![dynamic]);
+        assert_eq!(yours(&map), [("F9".into(), "Undo", false)]);
+    }
+
     fn defaults(rows: &[Row]) -> Vec<Shortcut> {
         shortcuts(rows, &Effective::default())
     }
@@ -1169,7 +1244,7 @@ mod tests {
         left.into_iter().chain(right).flat_map(|(_, s)| s).collect()
     }
     fn has(found: &[Shortcut], keys: &str, action: &str) -> bool {
-        found.iter().any(|(k, a)| k == keys && *a == action)
+        found.iter().any(|(k, a, _)| k == keys && *a == action)
     }
 
     #[test]
@@ -1179,7 +1254,7 @@ mod tests {
         let today = |rows: &[(&str, &'static str)]| -> Vec<Shortcut> {
             rows.iter()
                 .filter(|(k, _)| !(cfg!(target_os = "macos") && *k == "F11"))
-                .map(|(k, a)| (k.to_string(), *a))
+                .map(|(k, a)| (k.to_string(), *a, true))
                 .collect()
         };
         for (name, generated, written) in [
@@ -1246,7 +1321,7 @@ mod tests {
         // Crop has its row; a command left with no key needs none.
         assert_eq!(
             yours(&map),
-            [("F9 / Cmd+F9".to_string(), "Auto white balance")]
+            [("F9 / Cmd+F9".to_string(), "Auto white balance", true)]
         );
     }
 

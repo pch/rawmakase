@@ -33,6 +33,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
     targeted: Option<TargetWeights>,
     saved_curves: &[SavedCurve],
 ) -> Vec<Action> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let mut actions = Vec::new();
     let mut switch = PanelSwitch::new(r, Panel::ToneCurve);
     if switched_section(ui, step, "Tone Curve", &mut switch.state, |ui, step| {
@@ -137,9 +139,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
                             }
                             ui.separator();
                             if ui
-                                .selectable_label(false, "Save…")
+                                .selectable_label(false, ui_language.text("Save…"))
                                 .on_hover_text(
-                                    "Save the RGB, Red, Green and Blue curves under a name",
+                                    ui_language.text(
+                                        "Save the RGB, Red, Green and Blue curves under a name",
+                                    ),
                                 )
                                 .clicked()
                             {

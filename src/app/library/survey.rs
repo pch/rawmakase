@@ -199,6 +199,8 @@ impl Library {
         }
     }
     fn survey_toolbar(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         ui.horizontal(|ui| {
             self.view_buttons(ui);
@@ -214,14 +216,19 @@ impl Library {
             ));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let done = ui
-                    .add(egui::Button::new(egui::RichText::new("Done").size(text::SMALL)).small())
-                    .on_hover_text("Back to the grid (Esc)");
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new(ui_language.text("Done")).size(text::SMALL),
+                        )
+                        .small(),
+                    )
+                    .on_hover_text(ui_language.text("Back to the grid (Esc)"));
                 if done.clicked() {
                     self.close_survey();
                 }
                 ui.label(filter_caption(
                     &palette,
-                    "Click to make active · × or Cmd+click to take out",
+                    ui_language.text("Click to make active · × or Cmd+click to take out"),
                 ));
             });
         });
@@ -229,6 +236,8 @@ impl Library {
     /// One surveyed photo in `rect`: a click makes it active, a double-click
     /// opens it in the Loupe, Cmd+click or its × takes it out.
     fn survey_tile(&mut self, ui: &mut egui::Ui, id: PhotoId, rect: Rect) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         let Some(photo) = self.photo(id).cloned() else {
             return;
@@ -269,7 +278,10 @@ impl Library {
                 12.,
                 palette.tone(Tone::TEXT),
             );
-            if button.on_hover_text("Take out of the survey").clicked() {
+            if button
+                .on_hover_text(ui_language.text("Take out of the survey"))
+                .clicked()
+            {
                 self.drop_surveyed(id);
                 dropped = true;
             }

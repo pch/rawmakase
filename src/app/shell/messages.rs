@@ -684,6 +684,8 @@ fn line_ui(
     now: f64,
     palette: &theme::Palette,
 ) -> (Rect, bool, bool) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let flat = entry.text.split_whitespace().collect::<Vec<_>>().join(" ");
     let font = egui::FontId::proportional(text::SMALL);
     let more = (others > 0).then(|| format!("+{others}"));
@@ -743,7 +745,7 @@ fn line_ui(
     let opens = ui
         .interact(words, line_id(entry.id), egui::Sense::CLICK)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Show the whole message · Shift+Esc dismisses");
+        .on_hover_text(ui_language.text("Show the whole message · Shift+Esc dismisses"));
     let cross = Rect::from_center_size(
         egui::pos2(x + CLOSE / 2., rect.center().y),
         Vec2::splat(CLOSE),

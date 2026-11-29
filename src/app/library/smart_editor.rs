@@ -101,6 +101,8 @@ impl Library {
     }
     /// The dialog, while it is open.
     pub(in crate::app) fn smart_editor_window(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let Some(mut dialog) = self.smart_editor.take() else {
             return;
         };
@@ -129,11 +131,11 @@ impl Library {
                 );
                 ui.set_width(640.);
                 ui.label(
-                    egui::RichText::new(if dialog.editing.is_some() {
+                    egui::RichText::new(ui_language.text(if dialog.editing.is_some() {
                         "Edit Smart Collection"
                     } else {
                         "Create Smart Collection"
-                    })
+                    }))
                     .size(text::TITLE)
                     .color(palette.tone(Tone::STRONG)),
                 );
@@ -142,7 +144,7 @@ impl Library {
                 // collection; here the rules change.
                 let creating = dialog.editing.is_none();
                 ui.horizontal(|ui| {
-                    ui.label("Name:");
+                    ui.label(ui_language.text("Name:"));
                     crate::app::ui::widgets::named(
                         ui.add_enabled(
                             creating,
@@ -182,10 +184,7 @@ impl Library {
                 ui.add_space(space::M);
                 if let Some((why, lightroom)) = &dialog.unreadable {
                     ui.label(
-                        egui::RichText::new(format!(
-                            "These rules can't be read ({why}). They are kept as Lightroom wrote \
-                             them until you save new ones:"
-                        ))
+                        egui::RichText::new(ui_language.format("These rules can't be read ({why}). They are kept as Lightroom wrote them until you save new ones:", &[("{why}", why.to_string())]))
                         .size(text::LABEL)
                         .color(palette.tone(Tone::MUTED)),
                     );
@@ -195,14 +194,14 @@ impl Library {
                     ui.add_space(space::S);
                 }
                 widgets::dropdown_row(ui, |ui| {
-                    ui.label("Match");
+                    ui.label(ui_language.text("Match"));
                     combine_menu(
                         ui,
                         egui::Id::new("smart-editor-match"),
                         &mut dialog.rules.combine,
                         false,
                     );
-                    ui.label("of the following rules:");
+                    ui.label(ui_language.text("of the following rules:"));
                 });
                 ui.add_space(space::S);
                 let mut change = None;
@@ -221,7 +220,9 @@ impl Library {
                 if let Some(change) = change {
                     apply(&mut dialog.rules, change, &today);
                 }
-                if dialog.rules.items.is_empty() && ui.button("+ Add a rule").clicked() {
+                if dialog.rules.items.is_empty()
+                    && ui.button(ui_language.text("+ Add a rule")).clicked()
+                {
                     dialog
                         .rules
                         .items
@@ -233,10 +234,7 @@ impl Library {
                     .filter(|_| !dialog.rules.items.is_empty())
                 {
                     ui.label(
-                        egui::RichText::new(format!(
-                            "A rule can't be evaluated ({why}): the collection lists no photos \
-                             until it is removed."
-                        ))
+                        egui::RichText::new(ui_language.format("A rule can't be evaluated ({why}): the collection lists no photos until it is removed.", &[("{why}", format!("{why}"))]))
                         .size(text::LABEL)
                         .color(palette.tone(Tone::SECONDARY)),
                     );
@@ -251,7 +249,7 @@ impl Library {
                 ui.add_space(space::XL);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding = button::DIALOG;
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(ui_language.text("Cancel")).clicked() {
                         cancel = true;
                     }
                     let ready = !dialog.name.trim().is_empty()
@@ -375,21 +373,29 @@ fn today() -> String {
 
 /// The all / any / none menu of a group.
 fn combine_menu(ui: &mut egui::Ui, id: egui::Id, combine: &mut Combine, nested: bool) {
-    let label = |c: Combine| match (c, nested) {
-        (Combine::Intersect, false) => "all",
-        (Combine::Union, false) => "any",
-        (Combine::Exclude, false) => "none",
-        (Combine::Intersect, true) => "All",
-        (Combine::Union, true) => "Any",
-        (Combine::Exclude, true) => "None",
+    let language = crate::app::ui::i18n::language(ui.ctx());
+    let label = |c: Combine| {
+        let english = match (c, nested) {
+            (Combine::Intersect, false) => "all",
+            (Combine::Union, false) => "any",
+            (Combine::Exclude, false) => "none",
+            (Combine::Intersect, true) => "All",
+            (Combine::Union, true) => "Any",
+            (Combine::Exclude, true) => "None",
+        };
+        if c == Combine::Exclude {
+            language.contextual("smart-rules.none", english)
+        } else {
+            language.text(english)
+        }
     };
     widgets::keep_style(ui, |ui| {
         crate::app::ui::widgets::named_menu(
             widgets::dropdown(ui, id)
-                .selected_text(label(*combine))
+                .selected_text(language.text(label(*combine)))
                 .show_ui(ui, |ui| {
                     for c in [Combine::Intersect, Combine::Union, Combine::Exclude] {
-                        ui.selectable_value(combine, c, label(c));
+                        ui.selectable_value(combine, c, language.text(label(c)));
                     }
                 }),
             "Match",
@@ -407,6 +413,8 @@ fn group_rows(
     alt: bool,
     change: &mut Option<Change>,
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     for (at, item) in group.items.iter_mut().enumerate() {
         path.push(at);
         match item {
@@ -426,7 +434,7 @@ fn group_rows(
                         &mut inner.combine,
                         true,
                     );
-                    ui.label("of the following are true");
+                    ui.label(ui_language.text("of the following are true"));
                     buttons(ui, path, alt, change);
                 });
                 group_rows(ui, inner, path, today, alt, change);
@@ -443,11 +451,21 @@ fn indent(path: &[usize]) -> f32 {
 
 /// A row's − and +.
 fn buttons(ui: &mut egui::Ui, path: &[usize], alt: bool, change: &mut Option<Change>) {
-    if ui.small_button("−").on_hover_text("Remove").clicked() {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
+    if ui
+        .small_button("−")
+        .on_hover_text(ui_language.text("Remove"))
+        .clicked()
+    {
         *change = Some(Change::Remove(path.to_vec()));
     }
     let hint = "Add a rule; with ⌥ (Alt), a group of rules";
-    if ui.small_button("+").on_hover_text(hint).clicked() {
+    if ui
+        .small_button("+")
+        .on_hover_text(ui_language.text(hint))
+        .clicked()
+    {
         *change = Some(Change::AddAfter(path.to_vec(), alt));
     }
 }
@@ -488,6 +506,7 @@ fn apply(group: &mut Group, change: Change, today: &str) {
 /// A rule's field, operation and value; a rule the editor doesn't offer is
 /// shown as Lightroom names it, read-only.
 fn rule_row(ui: &mut egui::Ui, rule: &mut Rule, path: &[usize], today: &str) {
+    let language = crate::app::ui::i18n::language(ui.ctx());
     let field = field_of(&rule.criteria);
     let (Some(field), true) = (field, fields::editable(rule)) else {
         ui.label(
@@ -501,7 +520,7 @@ fn rule_row(ui: &mut egui::Ui, rule: &mut Rule, path: &[usize], today: &str) {
     widgets::keep_style(ui, |ui| {
         crate::app::ui::widgets::named_menu(
             widgets::dropdown(ui, id("field"))
-                .selected_text(field.name)
+                .selected_text(language.text(field.name))
                 .width(170.)
                 .show_ui(ui, |ui| {
                     let mut section = None;
@@ -509,11 +528,11 @@ fn rule_row(ui: &mut egui::Ui, rule: &mut Rule, path: &[usize], today: &str) {
                         if f.section != section {
                             section = f.section;
                             if let Some(name) = section {
-                                ui.label(egui::RichText::new(name).small().strong());
+                                ui.label(egui::RichText::new(language.text(name)).small().strong());
                             }
                         }
                         if ui
-                            .selectable_label(f.criteria == field.criteria, f.name)
+                            .selectable_label(f.criteria == field.criteria, language.text(f.name))
                             .clicked()
                         {
                             chosen = Some(f);
@@ -534,11 +553,14 @@ fn rule_row(ui: &mut egui::Ui, rule: &mut Rule, path: &[usize], today: &str) {
     widgets::keep_style(ui, |ui| {
         crate::app::ui::widgets::named_menu(
             widgets::dropdown(ui, id("op"))
-                .selected_text(operation.label)
+                .selected_text(language.text(operation.label))
                 .width(170.)
                 .show_ui(ui, |ui| {
                     for o in field.operations {
-                        if ui.selectable_label(o.op == operation.op, o.label).clicked() {
+                        if ui
+                            .selectable_label(o.op == operation.op, language.text(o.label))
+                            .clicked()
+                        {
                             op_chosen = Some(o);
                         }
                     }
@@ -577,11 +599,13 @@ fn read_only(rule: &Rule) -> String {
 }
 
 fn value_input(ui: &mut egui::Ui, rule: &mut Rule, input: Input, id: &dyn Fn(&str) -> egui::Id) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     match input {
         Input::None => {}
         Input::Range(kind) => {
             single_input(ui, &mut rule.value, kind.input(), id("from"));
-            ui.label("to");
+            ui.label(ui_language.text("to"));
             single_input(ui, &mut rule.value2, kind.input(), id("to"));
         }
         Input::Period => {
@@ -590,10 +614,13 @@ fn value_input(ui: &mut egui::Ui, rule: &mut Rule, input: Input, id: &dyn Fn(&st
             widgets::keep_style(ui, |ui| {
                 crate::app::ui::widgets::named_menu(
                     widgets::dropdown(ui, id("units"))
-                        .selected_text(units.clone())
+                        .selected_text(ui_language.text(&units))
                         .show_ui(ui, |ui| {
                             for (unit, label) in PERIOD_UNITS {
-                                if ui.selectable_label(units == unit, label).clicked() {
+                                if ui
+                                    .selectable_label(units == unit, ui_language.text(label))
+                                    .clicked()
+                                {
                                     rule.units = Some(unit.into());
                                 }
                             }
@@ -610,10 +637,13 @@ fn value_input(ui: &mut egui::Ui, rule: &mut Rule, input: Input, id: &dyn Fn(&st
             widgets::keep_style(ui, |ui| {
                 crate::app::ui::widgets::named_menu(
                     widgets::dropdown(ui, id("choice"))
-                        .selected_text(current)
+                        .selected_text(ui_language.text(current))
                         .show_ui(ui, |ui| {
                             for (label, choice) in choices {
-                                if ui.selectable_label(*label == current, *label).clicked() {
+                                if ui
+                                    .selectable_label(*label == current, ui_language.text(label))
+                                    .clicked()
+                                {
                                     rule.value = Some(choice.value());
                                 }
                             }
@@ -628,6 +658,7 @@ fn value_input(ui: &mut egui::Ui, rule: &mut Rule, input: Input, id: &dyn Fn(&st
 
 /// One value of a kind a range has two of.
 fn single_input(ui: &mut egui::Ui, value: &mut Option<Value>, input: Input, id: egui::Id) {
+    let language = crate::app::ui::i18n::language(ui.ctx());
     match input {
         Input::Text => text_value(ui, value, 160.),
         Input::Date => text_value(ui, value, 90.),
@@ -639,7 +670,7 @@ fn single_input(ui: &mut egui::Ui, value: &mut Option<Value>, input: Input, id: 
             };
             let label = |n: usize| {
                 if n == 0 {
-                    "no stars".to_string()
+                    language.text("no stars").to_string()
                 } else {
                     "★".repeat(n)
                 }

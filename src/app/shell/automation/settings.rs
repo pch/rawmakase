@@ -46,6 +46,8 @@ impl Editor {
     /// Local access's switch and status, saved to `automation.json` as it is
     /// changed. `ready` says what it is ready for where it is shown.
     pub(in crate::app) fn local_access_rows(&mut self, ui: &mut egui::Ui, ready: &str) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         if let Some(error) = &self.controls.load_error {
             form_row(ui, "Local access", |ui| hint(ui, error));
             form_row(ui, "", |ui| {
@@ -58,7 +60,10 @@ impl Editor {
         }
         let mut settings = self.controls.settings.clone();
         form_row(ui, "Local access", |ui| {
-            ui.checkbox(&mut settings.socket, "Allow local scripts and applications");
+            ui.checkbox(
+                &mut settings.socket,
+                ui_language.text("Allow local scripts and applications"),
+            );
         });
         let status = match self.local_access() {
             LocalAccess::Ready => ready,
@@ -82,11 +87,13 @@ impl Editor {
 
     /// The MCP setup guide, opened in the browser.
     pub(in crate::app) fn mcp_guide_row(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         form_row(ui, "Setup", |ui| {
             let error_id = egui::Id::new("mcp-guide-error");
             if ui
-                .link("MCP setup · macOS, Linux and Windows")
-                .on_hover_text("Open the setup guide in your default browser")
+                .link(ui_language.text("MCP setup · macOS, Linux and Windows"))
+                .on_hover_text(ui_language.text("Open the setup guide in your default browser"))
                 .clicked()
             {
                 // This build omits eframe's links feature. Use the same platform

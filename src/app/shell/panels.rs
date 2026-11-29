@@ -389,6 +389,8 @@ impl Editor {
     /// The workspace bar's button that hides or shows `panel`: the panel's
     /// icon while it shows, its "open" icon while hidden.
     pub(in crate::app) fn panel_toggle(&mut self, ui: &mut egui::Ui, panel: WorkspacePanel) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         use crate::app::ui::icons::Icon;
         let shown = self.panel_shown(panel);
         let (icon, name, key) = match (panel, shown) {
@@ -418,7 +420,14 @@ impl Editor {
         });
         crate::app::ui::icons::paint_at(ui.painter(), icon, rect.center(), 15., color);
         if response
-            .on_hover_text(format!("{verb} {name}{key}"))
+            .on_hover_text(ui_language.format(
+                "{verb} {name}{key}",
+                &[
+                    ("{verb}", verb.to_string()),
+                    ("{name}", name.to_string()),
+                    ("{key}", key.to_string()),
+                ],
+            ))
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
         {

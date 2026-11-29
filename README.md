@@ -134,6 +134,11 @@ On macOS, `packaging/macos/app.sh` builds `target/release/RAWmakase.app`, which 
 
 ## Usage
 
+Choose **Preferences → General → Language** to switch between **English** and
+**简体中文**. The interface changes immediately and remembers the choice for the
+next launch. See [interface languages](docs/localization.md) for translation scope
+and contributing translations.
+
 ```sh
 rawmakase                     # reopen the last catalog
 rawmakase Photos.rawmakase    # open a catalog

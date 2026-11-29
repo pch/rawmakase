@@ -385,6 +385,8 @@ impl Library {
         Action::None
     }
     fn compare_toolbar(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         let button = |ui: &mut egui::Ui, text: &str, hover: &str, enabled: bool| {
             ui.add_enabled(
@@ -410,13 +412,15 @@ impl Library {
                 }
                 ui.label(filter_caption(
                     &palette,
-                    "Left / Right change the candidate",
+                    ui_language.text("Left / Right change the candidate"),
                 ));
             });
         });
     }
     /// One photo of the two, fitted to `rect` with its caption below.
     fn compare_pane(&mut self, ui: &mut egui::Ui, side: Side, rect: Rect) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let id = egui::Id::new(("library-compare", side.name()));
         let response = ui.interact(rect, id, egui::Sense::click());
         let photo = self.compare.id(side).and_then(|id| self.photo(id)).cloned();
@@ -424,7 +428,7 @@ impl Library {
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "No other photo to compare",
+                ui_language.text("No other photo to compare"),
                 egui::FontId::proportional(text::LABEL),
                 theme::palette(ui.ctx()).tone(Tone::FAINT),
             );

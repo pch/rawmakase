@@ -29,6 +29,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
     lensfun_view: &lensfun::View,
     palette: &theme::Palette,
 ) -> Vec<Action> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let mut actions = Vec::new();
     let mut switch = PanelSwitch::new(r, Panel::LensCorrections);
     if switched_section(
@@ -40,14 +42,14 @@ pub(in crate::app::develop::panels::inspector) fn show(
             let photo = metadata;
             subheading(ui, "Profile");
             checkbox_row(ui, |ui| {
-                ui.checkbox(&mut r.lens_ca, "Remove Chromatic Aberration")
-                .on_hover_text("Remove red/cyan and blue/yellow fringes toward the edges of the frame, measured from the photo itself.");
+                ui.checkbox(&mut r.lens_ca, ui_language.text("Remove Chromatic Aberration"))
+                .on_hover_text(ui_language.text("Remove red/cyan and blue/yellow fringes toward the edges of the frame, measured from the photo itself."));
             });
             checkbox_row(ui, |ui| {
                 let mut on = r.lens_profile;
                 if ui
-                .checkbox(&mut on, "Enable Profile Corrections")
-                .on_hover_text("Correct distortion and vignetting with an Adobe lens profile, or the lens data the camera stored in the RAW.")
+                .checkbox(&mut on, ui_language.text("Enable Profile Corrections"))
+                .on_hover_text(ui_language.text("Correct distortion and vignetting with an Adobe lens profile, or the lens data the camera stored in the RAW."))
                 .changed()
                 && let Some(m) = metadata
             {
@@ -117,15 +119,18 @@ pub(in crate::app::develop::panels::inspector) fn show(
             }
             control_row(ui, "", |ui| {
                 if ui
-                .small_button("Import Lens Profiles…")
-                .on_hover_text("Import Adobe .lcp lens profiles, e.g. from /Library/Application Support/Adobe/CameraRaw/LensProfiles")
+                .small_button(crate::app::ui::i18n::tr(ui.ctx(), "Import Lens Profiles…"))
+                .on_hover_text(ui_language.text("Import Adobe .lcp lens profiles, e.g. from /Library/Application Support/Adobe/CameraRaw/LensProfiles"))
                 .clicked()
             {
                 actions.push(Action::ImportLens);
             }
                 if ui
-                    .small_button("Import Folder…")
-                    .on_hover_text("Import every .lcp lens profile in a folder and its subfolders")
+                    .small_button(crate::app::ui::i18n::tr(ui.ctx(), "Import Folder…"))
+                    .on_hover_text(
+                        ui_language
+                            .text("Import every .lcp lens profile in a folder and its subfolders"),
+                    )
                     .clicked()
                 {
                     actions.push(Action::ImportFolder(ImportKind::LensProfiles));
@@ -154,7 +159,10 @@ pub(in crate::app::develop::panels::inspector) fn show(
             }
             eyedropper_icon(ui.painter(), rect.center(), picking || response.hovered());
             if response
-                .on_hover_text("Fringe color selector: click a purple or green fringe in the photo")
+                .on_hover_text(
+                    ui_language
+                        .text("Fringe color selector: click a purple or green fringe in the photo"),
+                )
                 .clicked()
             {
                 view.toggle(Tool::Defringe);

@@ -8,11 +8,16 @@ use eframe::egui;
 
 impl Editor {
     pub(super) fn map_rows(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         group(ui, "Map");
         let mut changed = false;
         form_row(ui, "Metadata panel", |ui| {
             changed |= ui
-                .checkbox(&mut self.map.on, "Show where photos were taken on a map")
+                .checkbox(
+                    &mut self.map.on,
+                    ui_language.text("Show where photos were taken on a map"),
+                )
                 .changed();
         });
         form_row(ui, "", |ui| {
@@ -47,7 +52,10 @@ impl Editor {
             let custom = self.map.tiles != default.tiles || self.map.credit != default.credit;
             form_row(ui, "", |ui| {
                 if ui
-                    .add_enabled(custom, egui::Button::new("Use OpenStreetMap"))
+                    .add_enabled(
+                        custom,
+                        egui::Button::new(ui_language.text("Use OpenStreetMap")),
+                    )
                     .clicked()
                 {
                     self.map = Settings { on, ..default };

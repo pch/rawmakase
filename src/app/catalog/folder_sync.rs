@@ -497,6 +497,8 @@ impl Editor {
     /// The top bar's part: the scan's progress and stop button, or the
     /// button that opens a review waiting, as the export's progress shows.
     pub(in crate::app) fn folder_sync_progress(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         if let Some(scan) = &self.folder_sync.scan {
             let files = scan.files.load(Ordering::Relaxed);
@@ -530,11 +532,11 @@ impl Editor {
                     ui.id().with("stop-folder-sync"),
                     egui::Sense::click(),
                 )
-                .on_hover_text(if scan.finding {
+                .on_hover_text(ui_language.text(if scan.finding {
                     "Stop Find on Disk"
                 } else {
                     "Stop synchronizing"
-                });
+                }));
             let tint = palette.tone(if stop.hovered() {
                 Tone::STRONG
             } else {
@@ -564,7 +566,7 @@ impl Editor {
             .frame(false);
             if ui
                 .add(button)
-                .on_hover_text("Open the changes found")
+                .on_hover_text(ui_language.text("Open the changes found"))
                 .clicked()
             {
                 self.folder_sync.showing = true;
@@ -634,6 +636,8 @@ impl Editor {
     /// The review dialog: one card for each kind of change, each saying
     /// what it does, with its photos below.
     pub(in crate::app) fn folder_sync_window(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         if !self.folder_sync.showing {
             return;
         }
@@ -673,7 +677,7 @@ impl Editor {
                     })
                     .show(ui, |ui| {
                         ui.label(
-                            egui::RichText::new(review.title())
+                            egui::RichText::new(ui_language.text(&review.title()))
                                 .size(text::TITLE)
                                 .color(palette.tone(Tone::STRONG)),
                         );
@@ -706,9 +710,9 @@ impl Editor {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(
-                                egui::RichText::new(
+                                egui::RichText::new(ui_language.text(
                                     "Only the catalog changes. Files on disk stay as they are.",
-                                )
+                                ))
                                 .size(text::LABEL)
                                 .color(palette.tone(Tone::MUTED)),
                             );
@@ -739,11 +743,13 @@ impl Editor {
                                         answer = Some(true);
                                     }
                                     if nothing {
-                                        confirm.response.on_hover_text("Nothing is ticked");
+                                        confirm
+                                            .response
+                                            .on_hover_text(ui_language.text("Nothing is ticked"));
                                     }
                                     if ui
                                         .add(
-                                            egui::Button::new("Cancel")
+                                            egui::Button::new(ui_language.text("Cancel"))
                                                 .min_size(egui::vec2(84., 30.)),
                                         )
                                         .clicked()
@@ -1847,6 +1853,8 @@ fn card_header(
     some: bool,
     open: bool,
 ) -> (bool, bool) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let mut toggled = false;
     let mut expand = false;
     card(ui, palette, |ui| {
@@ -1865,7 +1873,7 @@ fn card_header(
                 let text = if open { "Hide" } else { "Show" };
                 let link = ui.add(
                     egui::Button::new(
-                        egui::RichText::new(text)
+                        egui::RichText::new(ui_language.text(text))
                             .size(text::LABEL)
                             .color(palette.tone(Tone::LABEL)),
                     )

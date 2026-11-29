@@ -63,6 +63,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
     facts: &View,
     palette: &theme::Palette,
 ) -> Vec<Action> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let mut actions = Vec::new();
     if collapsed_adjustment_section(ui, step, "Negative", |ui, step| {
         ui.add_space(space::XS);
@@ -91,7 +93,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
         let new = NegativeConversion::new(n.film);
         let soft = |ui: &mut egui::Ui, words: &str, tone: Tone| {
             ui.label(
-                egui::RichText::new(words)
+                egui::RichText::new(ui_language.text(words))
                     .size(text::SMALL)
                     .color(palette.tone(tone)),
             );
@@ -146,7 +148,10 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     )
                 });
                 if response
-                    .on_hover_text("Film base picker: click the clear film edge, beside the frame")
+                    .on_hover_text(
+                        ui_language
+                            .text("Film base picker: click the clear film edge, beside the frame"),
+                    )
                     .clicked()
                 {
                     view.toggle(Tool::FilmBase);
@@ -176,7 +181,9 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 );
                 let auto = crate::app::ui::widgets::named(auto, "Auto levels");
                 if auto
-                    .on_hover_text("Level the frame inside the crop, leaving out its border")
+                    .on_hover_text(
+                        ui_language.text("Level the frame inside the crop, leaving out its border"),
+                    )
                     .clicked()
                 {
                     actions.push(Action::Auto(AutoKind::Negative));

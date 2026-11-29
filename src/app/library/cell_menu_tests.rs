@@ -230,7 +230,5 @@ fn shoot_photo_menu(name: &str, editors: &[String], submenu: Option<&str>) {
         harness.get_by_label(submenu).hover();
         harness.run_steps(4);
     }
-    let image = harness.render().expect("wgpu could not draw the shot");
-    std::fs::create_dir_all(&dir).expect("the shots folder");
-    image.save(dir.join(name)).expect("the shot");
+    crate::app::ui::shots::save_bilingual(&mut harness, &dir, name);
 }

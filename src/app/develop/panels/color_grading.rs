@@ -203,11 +203,13 @@ fn region_column(
     region: Region,
     diameter: f32,
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let grade = region.grade(r);
     ui.painter().text(
         Pos2::new(rect.center().x, rect.top() + CAPTION / 2.),
         egui::Align2::CENTER_CENTER,
-        region.title(),
+        ui_language.text(region.title()),
         egui::FontId::proportional(text::SMALL),
         theme::palette(ui.ctx()).tone(Tone::SOFT),
     );
@@ -432,6 +434,8 @@ struct WheelClick {
 
 /// A hue/saturation wheel filling `rect`.
 fn wheel(ui: &mut egui::Ui, step: &mut StepName, rect: Rect, grade: &mut [f32; 3], region: Region) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let id = ui.id().with(("grade-wheel", region));
     let response = ui.interact(rect, id, Sense::click_and_drag());
     let center = rect.center();
@@ -582,16 +586,11 @@ fn wheel(ui: &mut egui::Ui, step: &mut StepName, rect: Rect, grade: &mut [f32; 3
         hue_color(after.hue, after.saturation),
         Stroke::new(1.5, Color32::from_gray(240)),
     );
-    response.on_hover_text(format!(
-        "{}: drag to set hue and saturation · Shift for hue or saturation only · {} for fine \
-         adjustment · double-click to reset",
-        region.title(),
-        if cfg!(target_os = "macos") {
+    response.on_hover_text(ui_language.format("{0}: drag to set hue and saturation · Shift for hue or saturation only · {1} for fine adjustment · double-click to reset", &[("{0}", region.title().to_string()), ("{1}", (if cfg!(target_os = "macos") {
             "⌘"
         } else {
             "Ctrl"
-        },
-    ));
+        }).to_string())]));
 }
 
 /// History's name for a wheel edit from `start` to `end`: "Shadow Hue", "Shadow
@@ -682,6 +681,8 @@ fn luminance_rail(
     value: &mut f32,
     region: Region,
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     let field = Rect::from_min_size(
         Pos2::new(rect.right() - 40., rect.center().y - 9.),
@@ -696,9 +697,9 @@ fn luminance_rail(
     let id = ui.id().with(("grade-luminance", region));
     let response = ui
         .interact(area, id, Sense::click_and_drag())
-        .on_hover_text(format!(
-            "{} Luminance: drag · double-click to reset",
-            region.title()
+        .on_hover_text(ui_language.format(
+            "{0} Luminance: drag · double-click to reset",
+            &[("{0}", region.title().to_string())],
         ));
     // As with the wheel, wait out a possible double-click before applying a click.
     let memory = id.with("click");

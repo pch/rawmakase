@@ -532,6 +532,14 @@ belongs to `raw`; library browsing does not call into the preview renderer
 (`PreviewRenderer` and its state). Its edited previews use `develop::render_fitted`,
 Develop's Fit path on the CPU, keeping nothing between photos.
 
+`app::ui::i18n` owns desktop language selection and built-in interface translations.
+The choice belongs to the egui context, so windows and test editors do not share
+process-global language state, and `preferences::session` persists it as `en` or
+`zh-CN`. Translation happens when drawing: panel keys, command ids, saved edits,
+user names and file formats retain their original meaning. The native menu takes
+a translation callback from the app; `platform::menu` imports no app code. See
+[interface languages](localization.md).
+
 Some features span several owners; each module's docs describe its part:
 
 - `platform::menu` owns the macOS menu objects and queues typed actions, waking the

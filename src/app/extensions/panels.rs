@@ -10,9 +10,9 @@
 //! replaces every draft. A validation error comes back as the control's
 //! `help`, drawn under it.
 use super::PanelView;
-use crate::app::preferences::hint;
+use crate::app::preferences::hint_verbatim as hint;
 use crate::app::ui::theme;
-use crate::app::ui::widgets::form_row;
+use crate::app::ui::widgets::form_row_verbatim as form_row;
 use eframe::egui;
 use rawmakase_extensions::protocol::controls::{Control, ControlKind, validate};
 use serde_json::Value;
@@ -116,7 +116,7 @@ pub(in crate::app) enum Layout {
 fn row(ui: &mut egui::Ui, layout: Layout, label: &str, top: bool, add: impl FnOnce(&mut egui::Ui)) {
     match layout {
         Layout::Page => form_row(ui, label, add),
-        Layout::Drawer => crate::app::ui::widgets::drawer_row(ui, label, top, add),
+        Layout::Drawer => crate::app::ui::widgets::drawer_row_verbatim(ui, label, top, add),
     }
 }
 
@@ -169,7 +169,7 @@ fn draw_list(
         if let Some(help) = &control.help {
             match layout {
                 Layout::Page => form_row(ui, "", |ui| hint(ui, help)),
-                Layout::Drawer => crate::app::ui::widgets::drawer_help(ui, help),
+                Layout::Drawer => crate::app::ui::widgets::drawer_help_verbatim(ui, help),
             }
         }
     }
@@ -184,6 +184,8 @@ fn draw_one(
     drafts: &mut HashMap<String, Value>,
     actions: &mut Vec<Action>,
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let id = control.id.clone().unwrap_or_default();
     let label = control.label.as_deref().unwrap_or("");
     let changed = |actions: &mut Vec<Action>, value: Value| {
@@ -273,7 +275,7 @@ fn draw_one(
                     crate::app::ui::design::size::CONTROL,
                 ),
             };
-            crate::app::ui::widgets::named_menu(
+            crate::app::ui::widgets::named_menu_verbatim(
                 combo.selected_text(shown).show_ui(ui, |ui| {
                     for option in options {
                         if ui
@@ -297,7 +299,7 @@ fn draw_one(
                 .map(|(i, o)| (i, o.title.as_str()))
                 .collect();
             let width = ui.available_width();
-            if crate::app::ui::widgets::segmented(ui, &mut pick, &segments, width)
+            if crate::app::ui::widgets::segmented_verbatim(ui, &mut pick, &segments, width)
                 && let Some(option) = options.get(pick)
             {
                 changed(actions, Value::from(option.id.clone()));
@@ -337,9 +339,9 @@ fn draw_one(
         ControlKind::Curve { points } => row(ui, layout, label, false, |ui| {
             hint(
                 ui,
-                &format!(
-                    "A curve through {} points (shown, not edited, here)",
-                    points.len()
+                &ui_language.format(
+                    "A curve through {0} points (shown, not edited, here)",
+                    &[("{0}", format!("{}", points.len()))],
                 ),
             );
         }),
@@ -373,7 +375,7 @@ fn draw_one(
         }),
         ControlKind::File { value, extensions } => row(ui, layout, label, false, |ui| {
             path_value(ui, value.as_deref());
-            if ui.button("Choose…").clicked() {
+            if ui.button(ui_language.text("Choose…")).clicked() {
                 actions.push(Action::Choose {
                     control: id.clone(),
                     folder: false,
@@ -383,7 +385,7 @@ fn draw_one(
         }),
         ControlKind::Folder { value } => row(ui, layout, label, false, |ui| {
             path_value(ui, value.as_deref());
-            if ui.button("Choose…").clicked() {
+            if ui.button(ui_language.text("Choose…")).clicked() {
                 actions.push(Action::Choose {
                     control: id.clone(),
                     folder: true,
@@ -403,7 +405,7 @@ fn draw_one(
         }),
         // A drawer's line of its own, as wide as the drawer.
         ControlKind::Help { text } if layout == Layout::Drawer && label.is_empty() => {
-            crate::app::ui::widgets::drawer_note(ui, text);
+            crate::app::ui::widgets::drawer_note_verbatim(ui, text);
             ui.add_space(crate::app::ui::design::space::S);
         }
         ControlKind::Help { text } => row(ui, layout, label, false, |ui| hint(ui, text)),
@@ -437,6 +439,40 @@ mod tests {
     use super::*;
     use egui::accesskit::{Node, TreeUpdate};
     use serde_json::json;
+
+    #[test]
+    fn language_preserves_extension_option_and_accessibility_text() {
+        use crate::app::ui::i18n::{Language, set_language};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        set_language(&ctx, Language::SimplifiedChinese);
+        let mut view = PanelView {
+            controls: serde_json::from_value(json!([
+                {"id":"mode", "type":"segmented", "label":"Exposure", "value":"cancel",
+                 "options":[{"id":"cancel", "title":"Cancel"},{"id":"auto", "title":"Auto"}]},
+                {"id":"choice", "type":"choice", "label":"Name", "value":"cancel",
+                 "options":[{"id":"cancel", "title":"Cancel"}]}
+            ]))
+            .unwrap(),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            frame(&ctx, &mut view, Vec::new());
+        }
+        let (_, tree) = frame(&ctx, &mut view, Vec::new());
+        for label in ["Cancel", "Auto", "Name"] {
+            assert!(
+                tree.nodes.iter().any(|(_, n)| n.label() == Some(label)),
+                "missing {label}"
+            );
+        }
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(_, n)| matches!(n.label(), Some("取消" | "自动" | "名称")))
+        );
+    }
 
     /// Committing a panel left unseen sends only drafts that differ from what
     /// the program last has: no repeat of a value its field sent as it let go,

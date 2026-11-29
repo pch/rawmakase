@@ -148,7 +148,7 @@ fn caption_strip(
         let shown = painter.text(
             egui::pos2(x, y),
             egui::Align2::LEFT_CENTER,
-            role.to_uppercase(),
+            crate::app::ui::i18n::tr(painter.ctx(), role).to_uppercase(),
             egui::FontId::proportional(text::SMALL),
             palette.tone(if active { Tone::SOFT } else { Tone::FAINT }),
         );

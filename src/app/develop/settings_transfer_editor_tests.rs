@@ -200,3 +200,35 @@ fn shots_of_copy_settings() {
         |e, ctx| e.copy_dialog_window(ctx),
     );
 }
+
+#[test]
+fn language_filmstrip_accessibility_names_match_both_button_sizes() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    crate::app::ui::i18n::set_language(&ctx, crate::app::ui::i18n::Language::SimplifiedChinese);
+    let mut tree = None;
+    for _ in 0..3 {
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            super::bar_button_sized(ui, "Paste", "Paste", 100., 6, true);
+            super::bar_button_sized(ui, "", "Paste", 24., 6, true);
+            super::bar_button_sized(ui, "Auto Sync", "Auto Sync, sync now", 100., 7, true);
+            super::bar_button_sized(ui, "Sync…", "Sync…", 100., 7, true);
+        });
+        out.textures_delta.clear();
+        tree = out.platform_output.accesskit_update;
+    }
+    let tree = tree.unwrap();
+    for label in ["自动同步，立即同步", "同步…"] {
+        assert!(
+            tree.nodes.iter().any(|(_, n)| n.label() == Some(label)),
+            "{label}"
+        );
+    }
+    assert_eq!(
+        tree.nodes
+            .iter()
+            .filter(|(_, node)| node.label() == Some("粘贴"))
+            .count(),
+        2
+    );
+}

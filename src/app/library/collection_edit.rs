@@ -569,6 +569,8 @@ impl Library {
         &mut self,
         ctx: &egui::Context,
     ) -> Option<NewCollection> {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let mut dialog = self.collection_dialog.take()?;
         let palette = crate::app::ui::theme::palette(ctx);
         let mut done = false;
@@ -609,7 +611,7 @@ impl Library {
                         refusal = name_field(ui, name, focused, &names, &mut done);
                         ui.add_space(space::S);
                         crate::app::ui::widgets::dropdown_row(ui, |ui| {
-                            ui.label("Inside a Collection Set");
+                            ui.label(ui_language.text("Inside a Collection Set"));
                             let shown = parent
                                 .and_then(|p| parents.iter().find(|(id, _)| *id == p))
                                 .map_or("None", |(_, label)| label.as_str());
@@ -617,7 +619,7 @@ impl Library {
                                 crate::app::ui::widgets::dropdown(ui, "collection-parent")
                                     .selected_text(shown)
                                     .show_ui(ui, |ui| {
-                                        ui.selectable_value(parent, None, "None");
+                                        ui.selectable_value(parent, None, ui_language.text("None"));
                                         for (id, label) in &parents {
                                             ui.selectable_value(parent, Some(*id), label);
                                         }
@@ -629,18 +631,18 @@ impl Library {
                             ui.add_space(space::S);
                             ui.checkbox(
                                 include,
-                                format!(
-                                    "Include selected photos ({})",
-                                    plural(photos.len(), "photo", "photos")
+                                ui_language.format(
+                                    "Include selected photos ({0})",
+                                    &[("{0}", plural(photos.len(), "photo", "photos"))],
                                 ),
                             );
                             ui.add_enabled_ui(*include, |ui| {
-                                ui.checkbox(copies, "Make new virtual copies");
+                                ui.checkbox(copies, ui_language.text("Make new virtual copies"));
                             });
                         }
                         if !*set {
                             ui.add_space(space::S);
-                            ui.checkbox(target, "Set as target collection");
+                            ui.checkbox(target, ui_language.text("Set as target collection"));
                         }
                         ready = refusal.is_none();
                     }
@@ -651,7 +653,10 @@ impl Library {
                     } => {
                         refusal = name_field(ui, name, focused, &names, &mut done);
                         ui.add_space(space::S);
-                        ui.checkbox(clear, "Clear Quick Collection After Saving");
+                        ui.checkbox(
+                            clear,
+                            ui_language.text("Clear Quick Collection After Saving"),
+                        );
                         ready = refusal.is_none();
                     }
                     CollectionDialog::Rename { name, focused, .. } => {
@@ -660,9 +665,11 @@ impl Library {
                     }
                     CollectionDialog::Delete { .. } => {
                         ui.label(
-                            egui::RichText::new("Photos stay in the catalog. Undo puts it back.")
-                                .size(text::LABEL)
-                                .color(palette.tone(Tone::MUTED)),
+                            egui::RichText::new(
+                                ui_language.text("Photos stay in the catalog. Undo puts it back."),
+                            )
+                            .size(text::LABEL)
+                            .color(palette.tone(Tone::MUTED)),
                         );
                     }
                 }
@@ -677,7 +684,7 @@ impl Library {
                 ui.add_space(space::XL);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding = button::DIALOG;
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(ui_language.text("Cancel")).clicked() {
                         cancel = true;
                     }
                     let label = match &dialog {
@@ -829,10 +836,12 @@ fn name_field(
     taken: &[String],
     done: &mut bool,
 ) -> Option<String> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let field = crate::app::ui::widgets::named(
         ui.add(
             egui::TextEdit::singleline(name)
-                .hint_text("Name")
+                .hint_text(ui_language.text("Name"))
                 .desired_width(f32::INFINITY),
         ),
         "Name",

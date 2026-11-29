@@ -257,6 +257,8 @@ impl Editor {
 
     /// Merge to HDR's window: the photos, the options, Cancel and Merge.
     pub(in crate::app) fn merge_hdr_window(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         use crate::app::ui::design::{self, Tone, button, inset, space, text};
         use crate::app::ui::widgets;
         let Some(mut dialog) = self.merge_hdr.dialog.take() else {
@@ -271,7 +273,7 @@ impl Editor {
                 crate::app::ui::widgets::name_dialog(ui, "Merge to HDR");
                 ui.set_width(400.);
                 ui.label(
-                    egui::RichText::new("Merge to HDR")
+                    egui::RichText::new(ui_language.text("Merge to HDR"))
                         .size(text::TITLE)
                         .color(palette.tone(Tone::STRONG)),
                 );
@@ -295,9 +297,9 @@ impl Editor {
                     );
                 }
                 ui.add_space(space::M);
-                ui.checkbox(&mut dialog.align, "Auto Align");
+                ui.checkbox(&mut dialog.align, ui_language.text("Auto Align"));
                 crate::app::ui::widgets::dropdown_row(ui, |ui| {
-                    ui.label("Deghost");
+                    ui.label(ui_language.text("Deghost"));
                     crate::app::ui::widgets::named_menu(
                         crate::app::ui::widgets::dropdown(ui, "merge-hdr-deghost")
                             .selected_text(deghost_name(dialog.deghost))
@@ -315,8 +317,8 @@ impl Editor {
                         "Deghost",
                     );
                 });
-                ui.checkbox(&mut dialog.stack, "Create Stack");
-                ui.checkbox(&mut dialog.open, "Open after Merge");
+                ui.checkbox(&mut dialog.stack, ui_language.text("Create Stack"));
+                ui.checkbox(&mut dialog.open, ui_language.text("Open after Merge"));
                 ui.label(
                     egui::RichText::new(
                         "The merge is saved as a DNG beside the active photo, named after it, \
@@ -328,7 +330,7 @@ impl Editor {
                 ui.add_space(space::XL);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding = button::DIALOG;
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(ui_language.text("Cancel")).clicked() {
                         cancel = true;
                     }
                     merge = ui
@@ -451,6 +453,8 @@ impl Editor {
 
     /// The merge's progress and Cancel in the top bar.
     pub(in crate::app) fn merge_hdr_progress(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         use crate::app::ui::design::{Tone, radius, text};
         let Some(running) = &self.merge_hdr.running else {
             return;
@@ -511,7 +515,7 @@ impl Editor {
                 ui.id().with("cancel-merge-hdr"),
                 egui::Sense::click(),
             )
-            .on_hover_text("Stop merging");
+            .on_hover_text(ui_language.text("Stop merging"));
         let color = palette.tone(if cancel.hovered() {
             Tone::STRONG
         } else {

@@ -312,10 +312,12 @@ impl Library {
     /// The Keyword Set section, under the keyword field: the set's menu,
     /// then its nine keywords as a keypad of even tiles.
     pub(super) fn keyword_set_section(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         ui.add_space(space::M);
         ui.label(
-            egui::RichText::new("Keyword Set")
+            egui::RichText::new(ui_language.text("Keyword Set"))
                 .size(text::SMALL)
                 .color(palette.tone(Tone::SOFT)),
         );
@@ -354,6 +356,8 @@ impl Library {
     /// The section's menu: Recent Keywords, the sets, and what can be done
     /// with them, in Lightroom's order.
     fn keyword_set_menu(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let title = self.keyword_sets.title();
         let sets: Vec<KeywordSet> = self.keyword_sets.sets().sets.clone();
         let current = self.keyword_sets.set();
@@ -368,7 +372,7 @@ impl Library {
                     if ui
                         .selectable_label(
                             self.keyword_sets.shown == Shown::Recent,
-                            "Recent Keywords",
+                            ui_language.text("Recent Keywords"),
                         )
                         .clicked()
                     {
@@ -386,14 +390,17 @@ impl Library {
                         }
                     }
                     ui.separator();
-                    if ui.button("New Keyword Set…").clicked() {
+                    if ui.button(ui_language.text("New Keyword Set…")).clicked() {
                         self.keyword_sets.dialog = Some(Dialog::New {
                             name: String::new(),
                             focused: false,
                             slots: Box::default(),
                         });
                     }
-                    if ui.button("Save Current Settings as New Preset…").clicked() {
+                    if ui
+                        .button(ui_language.text("Save Current Settings as New Preset…"))
+                        .clicked()
+                    {
                         self.keyword_sets.dialog = Some(Dialog::SaveAs {
                             name: String::new(),
                             focused: false,
@@ -402,7 +409,13 @@ impl Library {
                     if let Some(set) = &current {
                         let lightroom = "Lightroom's own set: RAWmakase never changes it";
                         if edited {
-                            if ui.button(format!("Update Preset “{}”", set.name)).clicked() {
+                            if ui
+                                .button(ui_language.format(
+                                    "Update Preset “{0}”",
+                                    &[("{0}", set.name.to_string())],
+                                ))
+                                .clicked()
+                            {
                                 let typed = slot_texts(&slots);
                                 self.save_keyword_set(&set.name, &typed, true);
                             }
@@ -411,9 +424,12 @@ impl Library {
                             if ui
                                 .add_enabled(
                                     own,
-                                    egui::Button::new(format!("Delete preset “{}”…", set.name)),
+                                    egui::Button::new(ui_language.format(
+                                        "Delete preset “{0}”…",
+                                        &[("{0}", set.name.to_string())],
+                                    )),
                                 )
-                                .on_disabled_hover_text(lightroom)
+                                .on_disabled_hover_text(ui_language.text(lightroom))
                                 .clicked()
                             {
                                 self.keyword_sets.dialog = Some(Dialog::Delete(set.name.clone()));
@@ -421,9 +437,12 @@ impl Library {
                             if ui
                                 .add_enabled(
                                     own,
-                                    egui::Button::new(format!("Rename preset “{}”…", set.name)),
+                                    egui::Button::new(ui_language.format(
+                                        "Rename preset “{0}”…",
+                                        &[("{0}", set.name.to_string())],
+                                    )),
                                 )
-                                .on_disabled_hover_text(lightroom)
+                                .on_disabled_hover_text(ui_language.text(lightroom))
                                 .clicked()
                             {
                                 self.keyword_sets.dialog = Some(Dialog::Rename {
@@ -435,7 +454,7 @@ impl Library {
                         }
                     }
                     ui.separator();
-                    if ui.button("Edit Set…").clicked() {
+                    if ui.button(ui_language.text("Edit Set…")).clicked() {
                         self.keyword_sets.dialog = Some(Dialog::Edit(slot_texts(&slots)));
                     }
                 }),
@@ -457,6 +476,8 @@ impl Library {
     }
     /// The section's window, while one is open.
     pub(in crate::app) fn keyword_set_window(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let palette = theme::palette(ctx);
         let Some(dialog) = &mut self.keyword_sets.dialog else {
             return;
@@ -502,11 +523,16 @@ impl Library {
                         }
                     }
                     Dialog::Delete(name) => {
-                        ui.label(format!("Delete the preset named “{name}”?"));
+                        ui.label(ui_language.format(
+                            "Delete the preset named “{name}”?",
+                            &[("{name}", name.to_string())],
+                        ));
                         ui.label(
-                            egui::RichText::new("This operation cannot be undone.")
-                                .size(text::SMALL)
-                                .color(palette.tone(Tone::SECONDARY)),
+                            egui::RichText::new(
+                                ui_language.text("This operation cannot be undone."),
+                            )
+                            .size(text::SMALL)
+                            .color(palette.tone(Tone::SECONDARY)),
                         );
                     }
                     Dialog::Edit(slots) => {
@@ -538,7 +564,7 @@ impl Library {
                         {
                             done = Some(true);
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(ui_language.text("Cancel")).clicked() {
                             done = Some(false);
                         }
                     });
@@ -643,9 +669,13 @@ fn slot_fields(
     palette: &theme::Palette,
     slots: &mut [String; SLOTS],
 ) -> [egui::Rect; SLOTS] {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     ui.label(
         egui::RichText::new(
-            "One keyword in each slot, typed as in the Keywording panel: Child < Parent.",
+            ui_language.text(
+                "One keyword in each slot, typed as in the Keywording panel: Child < Parent.",
+            ),
         )
         .size(text::SMALL)
         .color(palette.tone(Tone::SECONDARY)),
@@ -700,6 +730,8 @@ fn keyword_tile(
     state: Option<bool>,
     enabled: bool,
 ) -> Option<egui::Response> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     let radius = crate::app::ui::design::radius::CONTROL;
     if label.is_empty() {
@@ -752,16 +784,27 @@ fn keyword_tile(
     );
     ui.painter()
         .galley(rect.center() - galley.size() / 2., galley, color);
-    Some(response.on_hover_text(format!(
-        "{label}{} · ⌥{}",
-        match state {
-            Some(true) => ": remove it from the selected photos",
-            Some(false) => ": some selected photos have it; add it to all",
-            None if enabled => "",
-            None => " (select photos to add it)",
-        },
-        slot + 1
-    )))
+    Some(
+        response.on_hover_text(
+            ui_language.format(
+                "{label}{0} · ⌥{1}",
+                &[
+                    ("{label}", label.to_string()),
+                    (
+                        "{0}",
+                        (match state {
+                            Some(true) => ": remove it from the selected photos",
+                            Some(false) => ": some selected photos have it; add it to all",
+                            None if enabled => "",
+                            None => " (select photos to add it)",
+                        })
+                        .to_string(),
+                    ),
+                    ("{1}", format!("{}", slot + 1)),
+                ],
+            ),
+        ),
+    )
 }
 
 #[cfg(test)]

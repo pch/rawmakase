@@ -37,7 +37,12 @@ impl Editor {
                     .enumerate()
                     .map(|(i, n)| (Some(i), *n))
                     .collect();
-                crate::app::ui::widgets::segmented(ui, &mut pick, &options, ui.available_width());
+                crate::app::ui::widgets::segmented_verbatim(
+                    ui,
+                    &mut pick,
+                    &options,
+                    ui.available_width(),
+                );
             } else {
                 ui.horizontal_wrapped(|ui| {
                     for (i, name) in names.iter().enumerate() {
@@ -56,7 +61,7 @@ impl Editor {
         // Under the tabs and as wide, not in the controls' column below.
         if let Some(description) = self.generator_tab_description() {
             ui.add_space(space::XS);
-            crate::app::ui::widgets::drawer_note(ui, &description);
+            crate::app::ui::widgets::drawer_note_verbatim(ui, &description);
         }
         ui.add_space(space::M);
     }
@@ -85,6 +90,8 @@ impl Editor {
 
     /// What made the selected AI spot, above the sliders that change it.
     pub(in crate::app) fn ai_spot_info(&mut self, ui: &mut egui::Ui, selected: Option<usize>) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let Some(patch) = selected
             .and_then(|i| self.document.edit.recipe().retouch.get(i))
             .and_then(|op| op.patch.clone())
@@ -98,7 +105,13 @@ impl Editor {
             .find(|(o, _)| o.provenance == patch.generator)
             .map_or(patch.generator.clone(), |(o, _)| o.name);
         // Under the panel's controls, where their help lines start.
-        drawer_help(ui, &format!("Made by {made_by} · {}", patch.model));
+        drawer_help(
+            ui,
+            &ui_language.format(
+                "Made by {made_by} · {0}",
+                &[("{made_by}", made_by), ("{0}", patch.model.to_string())],
+            ),
+        );
         // What its generator said it did, in the user's words.
         if let Some(summary) = &patch.summary {
             drawer_help(ui, &format!("\u{201c}{summary}\u{201d}"));
@@ -127,6 +140,8 @@ impl Editor {
     /// Reset and Close are drawn), the request running with Cancel in Send's
     /// place, the upload question, and what went wrong.
     pub(in crate::app) fn ai_send(&mut self, ui: &mut egui::Ui, offer: &Offer) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         hint(ui, "Paint over what to change, then Send.");
         let blocked = self.ai_send_blocked();
@@ -137,8 +152,8 @@ impl Editor {
             let size = Vec2::new(w, size::CONTROL);
             if working.is_some() {
                 if ui
-                    .add_sized(size, egui::Button::new("Cancel"))
-                    .on_hover_text("Stop; the photo is left as it was")
+                    .add_sized(size, egui::Button::new(ui_language.text("Cancel")))
+                    .on_hover_text(ui_language.text("Stop; the photo is left as it was"))
                     .clicked()
                 {
                     self.cancel_ai_remove();
@@ -146,13 +161,15 @@ impl Editor {
             } else {
                 let send = ui.add_enabled(
                     blocked.is_none(),
-                    egui::Button::new(egui::RichText::new("Send").color(palette.on_accent()))
-                        .fill(palette.accent())
-                        .min_size(size),
+                    egui::Button::new(
+                        egui::RichText::new(ui_language.text("Send")).color(palette.on_accent()),
+                    )
+                    .fill(palette.accent())
+                    .min_size(size),
                 );
                 let send = match &blocked {
                     Some(why) => send.on_disabled_hover_text(why),
-                    None => send.on_hover_text("Send the area painted · Enter"),
+                    None => send.on_hover_text(ui_language.text("Send the area painted · Enter")),
                 };
                 if send.clicked() {
                     self.send_ai_draft();
@@ -161,9 +178,9 @@ impl Editor {
             if ui
                 .add_enabled(
                     painted && working.is_none(),
-                    egui::Button::new("Clear").min_size(size),
+                    egui::Button::new(ui_language.text("Clear")).min_size(size),
                 )
-                .on_hover_text("Forget the area painted · Esc")
+                .on_hover_text(ui_language.text("Forget the area painted · Esc"))
                 .clicked()
             {
                 self.clear_ai_draft();
@@ -183,21 +200,17 @@ impl Editor {
             indented(ui, |ui| {
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(format!(
-                            "{} sends the painted area and its surroundings to the service set \
-                             up in {}. Send it?",
-                            consent.offer.name, consent.offer.extension_name
-                        ))
+                        egui::RichText::new(ui_language.format("{0} sends the painted area and its surroundings to the service set up in {1}. Send it?", &[("{0}", consent.offer.name.to_string()), ("{1}", consent.offer.extension_name.to_string())]))
                         .size(text::SMALL),
                     )
                     .wrap(),
                 );
             });
             indented(ui, |ui| {
-                if ui.button("Send").clicked() {
+                if ui.button(ui_language.text("Send")).clicked() {
                     self.answer_ai_remove_consent(true);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(ui_language.text("Cancel")).clicked() {
                     self.answer_ai_remove_consent(false);
                 }
             });
@@ -223,23 +236,33 @@ impl Editor {
                 Failure::NeedsInput(_) => {}
                 Failure::NeedsSetup(_) => indented(ui, |ui| {
                     if ui
-                        .small_button(format!("Set up {}…", failed.extension_name))
+                        .small_button(
+                            ui_language
+                                .format("Set up {0}…", &[("{0}", failed.extension_name.clone())]),
+                        )
                         .clicked()
                     {
                         self.open_extension_page(&failed.extension);
                     }
-                    if ui.small_button("Dismiss").clicked() {
+                    if ui
+                        .small_button(crate::app::ui::i18n::tr(ui.ctx(), "Dismiss"))
+                        .clicked()
+                    {
                         self.dismiss_ai_failure();
                     }
                 }),
                 _ => indented(ui, |ui| {
-                    if self.ai_remove.failed.is_some() && ui.button("Extension details…").clicked()
+                    if self.ai_remove.failed.is_some()
+                        && ui.button(ui_language.text("Extension details…")).clicked()
                     {
                         self.open_extension_page(&failed.extension);
                         self.extension_page
                             .show(crate::app::extensions::Section::About);
                     }
-                    if ui.small_button("Dismiss").clicked() {
+                    if ui
+                        .small_button(crate::app::ui::i18n::tr(ui.ctx(), "Dismiss"))
+                        .clicked()
+                    {
                         self.dismiss_ai_failure();
                     }
                 }),
@@ -247,11 +270,17 @@ impl Editor {
         } else if self.ai_setup_needed(offer) {
             hint(
                 ui,
-                &format!("{} needs setting up before you send", offer.extension_name),
+                &ui_language.format(
+                    "{0} needs setting up before you send",
+                    &[("{0}", offer.extension_name.to_string())],
+                ),
             );
             indented(ui, |ui| {
                 if ui
-                    .button(format!("Set up {}…", offer.extension_name))
+                    .button(
+                        ui_language
+                            .format("Set up {0}…", &[("{0}", offer.extension_name.to_string())]),
+                    )
                     .clicked()
                 {
                     self.open_extension_page(&offer.extension);

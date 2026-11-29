@@ -206,6 +206,8 @@ impl Library {
     }
     /// The left panel's catalog, folders and collections.
     pub(crate) fn sidebar(&mut self, ui: &mut egui::Ui) -> Action {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let mut action = Action::None;
         // The folder and collection trees built when the lists last changed.
         let trees = self.sidebar_trees();
@@ -225,7 +227,7 @@ impl Library {
                                 && self.filters.collection.is_none()
                                 && !self.filters.only_missing
                                 && !self.filters.previous_import;
-                            if source_row(ui, "All Photographs", self.session.photos().len(), all)
+                            if source_row(ui, ui_language.text("All Photographs"), self.session.photos().len(), all)
                                 .clicked()
                             {
                                 self.filters.folder_scope = None;
@@ -239,19 +241,19 @@ impl Library {
                             let quick_target = self.target().is_none();
                             let quick = source_row(
                                 ui,
-                                if quick_target {
+                                ui_language.text(if quick_target {
                                     "Quick Collection +"
                                 } else {
                                     "Quick Collection"
-                                },
+                                }),
                                 self.quick_count(),
                                 self.showing_quick(),
                             )
-                            .on_hover_text(if quick_target {
+                            .on_hover_text(ui_language.text(if quick_target {
                                 "B adds the selected photos · ⌘B shows them"
                             } else {
                                 "⌘B shows them · B adds to the target collection, marked +"
-                            });
+                            }));
                             if quick.clicked()
                                 && !crate::app::ui::widgets::context_clicked(&quick)
                                 && let Err(e) = self.show_quick()
@@ -270,7 +272,7 @@ impl Library {
                                     ("Clear Quick Collection", "⌘⇧B", QuickMenu::Clear),
                                 ] {
                                     let checked = choice == QuickMenu::Target && quick_target;
-                                    if menu_item(ui, title, key, true, checked) {
+                                    if menu_item(ui, ui_language.text(title), key, true, checked) {
                                         quick_action = Some(choice);
                                         ui.close();
                                     }
@@ -291,12 +293,12 @@ impl Library {
                             if imported > 0
                                 && source_row(
                                     ui,
-                                    "Previous Import",
+                                    ui_language.text("Previous Import"),
                                     imported,
                                     self.filters.previous_import,
                                 )
                                 .on_hover_text(
-                                    "The photos the last Add Photo Folder or Synchronize added",
+                                    ui_language.text("The photos the last Add Photo Folder or Synchronize added"),
                                 )
                                 .clicked()
                             {
@@ -305,7 +307,7 @@ impl Library {
                             if offline > 0
                                 && source_row(
                                     ui,
-                                    "Offline Photographs",
+                                    ui_language.text("Offline Photographs"),
                                     offline,
                                     self.filters.only_missing,
                                 )
@@ -527,7 +529,7 @@ impl Library {
                             ui.add_space(space::XL);
                             if add_row(ui, "Add Folder…")
                         .on_hover_text(
-                            "Add a folder of photos to this catalog. Photos stay where they are.",
+                            ui_language.text("Add a folder of photos to this catalog. Photos stay where they are."),
                         )
                         .clicked()
                     {
@@ -566,7 +568,7 @@ impl Library {
                             ui.add_space(space::XL);
                             if add_row(ui, "Create Collection…")
                         .on_hover_text(
-                            "A collection of the photos you choose; with photos selected, of those",
+                            ui_language.text("A collection of the photos you choose; with photos selected, of those"),
                         )
                         .clicked()
                     {
@@ -577,7 +579,7 @@ impl Library {
                     }
                             ui.add_space(space::S);
                             if add_row(ui, "Create Collection Set…")
-                                .on_hover_text("A set holds collections and other sets")
+                                .on_hover_text(ui_language.text("A set holds collections and other sets"))
                                 .clicked()
                             {
                                 asked = Some(collections::RowAction::Create {
@@ -588,7 +590,7 @@ impl Library {
                             ui.add_space(space::S);
                             if add_row(ui, "Create Smart Collection…")
                                 .on_hover_text(
-                                    "A collection of the photos its rules match, kept up to date",
+                                    ui_language.text("A collection of the photos its rules match, kept up to date"),
                                 )
                                 .clicked()
                             {
@@ -904,9 +906,16 @@ impl Library {
         }
     }
     /// The selected source's name, as Lightroom shows it above the filmstrip.
+    #[cfg(test)]
     pub(in crate::app) fn source_name(&self) -> String {
+        self.source_name_in(crate::app::ui::i18n::Language::English)
+    }
+    pub(in crate::app) fn source_name_in(
+        &self,
+        language: crate::app::ui::i18n::Language,
+    ) -> String {
         if self.filters.previous_import {
-            return "Previous Import".into();
+            return language.text("Previous Import").into();
         }
         if let Some(id) = self.filters.collection {
             return self
@@ -915,10 +924,10 @@ impl Library {
                 .iter()
                 .find(|c| c.id == id)
                 .map_or_else(
-                    || "Collection".into(),
+                    || language.text("Collection").into(),
                     |c| {
-                        if c.name == crate::catalog::QUICK_COLLECTION {
-                            "Quick Collection".into()
+                        if Some(c.id) == self.session.quick_collection() {
+                            language.text("Quick Collection").into()
                         } else {
                             c.name.clone()
                         }
@@ -926,9 +935,9 @@ impl Library {
                 );
         }
         let selected = match self.selected_folders.keys() {
-            [] => return "All Photographs".into(),
+            [] => return language.text("All Photographs").into(),
             [key] => key,
-            keys => return format!("{} folders", keys.len()),
+            keys => return language.plural(keys.len(), "folder", "folders"),
         };
         match selected.rsplit_once('/') {
             Some((_, name)) => name.into(),
@@ -1090,4 +1099,64 @@ enum QuickMenu {
     Target,
     Save,
     Clear,
+}
+
+#[cfg(test)]
+mod language_tests {
+    #[test]
+    fn language_localizes_fixed_sources_but_keeps_folder_and_collection_names() -> anyhow::Result<()>
+    {
+        use crate::app::ui::i18n::Language;
+        let (_dir, mut editor, _) = crate::app::testing::editor_with_catalog(&["a.RAF"])?;
+        let library = editor.library.as_mut().unwrap();
+        library.selected_folders.clear();
+        library.filters.collection = None;
+        library.filters.previous_import = false;
+        assert_eq!(library.source_name(), "All Photographs");
+        assert_eq!(
+            library.source_name_in(Language::SimplifiedChinese),
+            "所有照片"
+        );
+        library.filters.previous_import = true;
+        assert_eq!(library.source_name(), "Previous Import");
+        assert_eq!(
+            library.source_name_in(Language::SimplifiedChinese),
+            "上次导入"
+        );
+        library.filters.previous_import = false;
+        let made = library.create_collection(false, "All Photographs", None, &[], false)?;
+        library.filters.collection = Some(made);
+        assert_eq!(
+            library.source_name_in(Language::SimplifiedChinese),
+            "All Photographs"
+        );
+        library.filters.collection = None;
+        let imported =
+            library.create_collection(true, "imported-qc-collision", None, &[], false)?;
+        let crate::catalog::CatalogLocation::File(file) = library.session.catalog().location();
+        let connection = rusqlite::Connection::open(file)?;
+        connection.execute(
+            "UPDATE collections SET name = ?1 WHERE name = ?2",
+            rusqlite::params![crate::catalog::QUICK_COLLECTION, "imported-qc-collision"],
+        )?;
+        drop(connection);
+        library.session.reload()?;
+        library.filters.collection = Some(imported);
+        assert_eq!(
+            library.source_name_in(Language::SimplifiedChinese),
+            crate::catalog::QUICK_COLLECTION
+        );
+        assert_eq!(library.source_name(), crate::catalog::QUICK_COLLECTION);
+        library.filters.collection = None;
+        library.selected_folders.click(
+            "root:1/All Photographs",
+            super::super::folder_selection::Click::Replace,
+            &[],
+        );
+        assert_eq!(
+            library.source_name_in(Language::SimplifiedChinese),
+            "All Photographs"
+        );
+        Ok(())
+    }
 }

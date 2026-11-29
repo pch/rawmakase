@@ -280,6 +280,8 @@ impl Editor {
         panes: &Panes,
         pane: Pane,
     ) -> Option<Rect> {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         badge(ui, panes.after.clip, "Active");
         let rect = self.reference_rect(ui, pane);
@@ -291,7 +293,7 @@ impl Editor {
                 ui.painter().with_clip_rect(pane.clip).text(
                     pane.clip.center(),
                     egui::Align2::CENTER_CENTER,
-                    text,
+                    ui_language.text(text),
                     egui::FontId::proportional(text::BODY),
                     palette.tone(Tone::SECONDARY),
                 );

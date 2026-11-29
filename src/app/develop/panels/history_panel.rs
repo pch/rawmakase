@@ -11,6 +11,8 @@ impl Editor {
     /// the photo's imported Lightroom steps. Clicking a step of this session
     /// goes back (or forward) to it; later steps stay until the next edit.
     pub(in crate::app) fn history_section(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         if self.document.metadata.is_none() {
             return;
         }
@@ -31,7 +33,7 @@ impl Editor {
                 crate::app::ui::widgets::menu_width(ui, 270.);
                 if crate::app::ui::widgets::menu_item(
                     ui,
-                    "Copy History Step Settings to Before",
+                    ui_language.text("Copy History Step Settings to Before"),
                     "",
                     true,
                     false,
@@ -57,7 +59,7 @@ impl Editor {
             }
             ui.add_space(space::L);
             ui.label(
-                egui::RichText::new("From Lightroom")
+                egui::RichText::new(ui_language.text("From Lightroom"))
                     .size(text::SMALL)
                     .color(theme::palette(ui.ctx()).tone(Tone::FAINT)),
             );
@@ -71,8 +73,10 @@ impl Editor {
                 let response = history_row(ui, name, "", false, false);
                 let response = match step.created {
                     // Lightroom counts seconds from 2001-01-01 UTC.
-                    Some(s) => response
-                        .on_hover_text(format!("{} UTC", format_unix(s as i64 + 978_307_200))),
+                    Some(s) => response.on_hover_text(
+                        ui_language
+                            .format("{0} UTC", &[("{0}", format_unix(s as i64 + 978_307_200))]),
+                    ),
                     None => response,
                 };
                 if response.clicked() && !crate::app::ui::widgets::context_clicked(&response) {
@@ -82,7 +86,7 @@ impl Editor {
                     crate::app::ui::widgets::menu_width(ui, 270.);
                     if crate::app::ui::widgets::menu_item(
                         ui,
-                        "Copy History Step Settings to Before",
+                        ui_language.text("Copy History Step Settings to Before"),
                         "",
                         true,
                         false,

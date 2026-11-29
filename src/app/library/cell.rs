@@ -76,6 +76,8 @@ pub(super) fn photo_cell(
     shown: Shown,
     width: f32,
 ) -> (egui::Response, Option<PhotoAction>) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     let Shown {
         mark,
@@ -241,11 +243,11 @@ pub(super) fn photo_cell(
                 egui::Id::new(("catalog-stack-badge", photo.id)),
                 Sense::click(),
             )
-            .on_hover_text(if place.collapsed {
+            .on_hover_text(ui_language.text(if place.collapsed {
                 "Expand Stack (S)"
             } else {
                 "Collapse Stack (S)"
-            })
+            }))
             .clicked();
     }
     if texture.is_none() {
@@ -279,7 +281,7 @@ pub(super) fn photo_cell(
                     egui::Id::new(("catalog-collection-badge", photo.id)),
                     Sense::click(),
                 )
-                .on_hover_text("In collections: click to go to one");
+                .on_hover_text(ui_language.text("In collections: click to go to one"));
             egui::Popup::menu(&badge).show(|ui| {
                 if let Some(id) = go_to_menu(ui, &in_collections) {
                     went_to = Some(id);
@@ -744,7 +746,9 @@ pub(in crate::app) fn edit_in_submenu(
     enabled: bool,
     editors: &[String],
 ) -> Option<PhotoAction> {
-    crate::app::ui::widgets::submenu(ui, "Edit In", enabled, |ui| {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
+    crate::app::ui::widgets::submenu(ui, ui_language.text("Edit In"), enabled, |ui| {
         let chosen = edit_in_menu(ui, editors);
         if chosen.is_some() {
             ui.close();
@@ -756,20 +760,34 @@ pub(in crate::app) fn edit_in_submenu(
 /// Edit In's entries: each external editor, the first with its shortcut,
 /// then Configure External Editors….
 fn edit_in_menu(ui: &mut egui::Ui, editors: &[String]) -> Option<PhotoAction> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     use crate::app::ui::widgets::{menu_item, menu_separator};
     crate::app::ui::widgets::menu_width(ui, 230.);
     ui.spacing_mut().item_spacing.y = 0.;
     let mut action = None;
     for (i, name) in editors.iter().enumerate() {
         let shortcut = if i == 0 { EDIT_IN_SHORTCUT } else { "" };
-        if menu_item(ui, &format!("Edit in {name}"), shortcut, true, false) {
+        if menu_item(
+            ui,
+            &ui_language.format("Edit in {name}", &[("{name}", name.to_string())]),
+            shortcut,
+            true,
+            false,
+        ) {
             action = Some(PhotoAction::EditIn(i));
         }
     }
     if !editors.is_empty() {
         menu_separator(ui);
     }
-    if menu_item(ui, "Configure External Editors…", "", true, false) {
+    if menu_item(
+        ui,
+        ui_language.text("Configure External Editors…"),
+        "",
+        true,
+        false,
+    ) {
         action = Some(PhotoAction::ConfigureEditors);
     }
     action
@@ -834,6 +852,8 @@ pub(in crate::app) fn photo_menu(
             .data_mut(|d| d.remove::<Option<super::Refusal>>(key));
     }
     crate::app::ui::widgets::context_menu(response, |ui| {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         crate::app::ui::widgets::menu_width(ui, 210.);
         ui.spacing_mut().item_spacing.y = 0.;
         let refusal = ui.ctx().data_mut(|d| {
@@ -841,7 +861,13 @@ pub(in crate::app) fn photo_menu(
                 .clone()
         });
         if module == super::Module::Develop {
-            if menu_item(ui, "Set as Reference Photo", "", refusal.is_none(), false) {
+            if menu_item(
+                ui,
+                ui_language.text("Set as Reference Photo"),
+                "",
+                refusal.is_none(),
+                false,
+            ) {
                 action = Some(PhotoAction::SetReference);
                 ui.close();
             }
@@ -859,7 +885,7 @@ pub(in crate::app) fn photo_menu(
             .map_or("D".into(), super::Refusal::label);
         if menu_item(
             ui,
-            "Open in Develop",
+            ui_language.text("Open in Develop"),
             &shortcut,
             open_refusal.is_none(),
             false,
@@ -867,17 +893,23 @@ pub(in crate::app) fn photo_menu(
             action = Some(PhotoAction::Develop);
             ui.close();
         }
-        if menu_item(ui, crate::platform::reveal::LABEL, "", true, false) {
+        if menu_item(
+            ui,
+            ui_language.text(crate::platform::reveal::LABEL),
+            "",
+            true,
+            false,
+        ) {
             action = Some(PhotoAction::Reveal);
             ui.close();
         }
-        if menu_item(ui, "Copy File Path", "", true, false) {
+        if menu_item(ui, ui_language.text("Copy File Path"), "", true, false) {
             action = Some(PhotoAction::CopyPath);
             ui.close();
         }
         if menu_item(
             ui,
-            "Find on Disk…",
+            ui_language.text("Find on Disk…"),
             "",
             find_on_disk_enabled(available, target.single()),
             false,
@@ -908,13 +940,13 @@ pub(in crate::app) fn photo_menu(
                 CopyAction::Remove(photo.id),
             ),
         ] {
-            if menu_item(ui, title, shortcut, enabled, false) {
+            if menu_item(ui, ui_language.text(title), shortcut, enabled, false) {
                 action = Some(PhotoAction::Copy(choice));
                 ui.close();
             }
         }
         menu_separator(ui);
-        submenu(ui, "Photo Merge", target.merges(), |ui| {
+        submenu(ui, ui_language.text("Photo Merge"), target.merges(), |ui| {
             crate::app::ui::widgets::menu_width(ui, 120.);
             ui.spacing_mut().item_spacing.y = 0.;
             if menu_item(ui, "HDR…", "", true, false) {
@@ -923,7 +955,7 @@ pub(in crate::app) fn photo_menu(
             }
         });
         menu_separator(ui);
-        submenu(ui, "Stacking", stacks, |ui| {
+        submenu(ui, ui_language.text("Stacking"), stacks, |ui| {
             crate::app::ui::widgets::menu_width(ui, 250.);
             ui.spacing_mut().item_spacing.y = 0.;
             if let Some(choice) = stacking_menu(ui, photo, module) {
@@ -932,18 +964,28 @@ pub(in crate::app) fn photo_menu(
             }
         });
         menu_separator(ui);
-        submenu(ui, "Add to Collection", !collections.is_empty(), |ui| {
-            if let Some(id) = collection_menu(ui, collections) {
-                action = Some(PhotoAction::AddToCollection(id));
-                ui.close();
-            }
-        });
-        submenu(ui, "Go to Collection", !in_collections.is_empty(), |ui| {
-            if let Some(id) = go_to_menu(ui, in_collections) {
-                action = Some(PhotoAction::GoToCollection(id));
-                ui.close();
-            }
-        });
+        submenu(
+            ui,
+            ui_language.text("Add to Collection"),
+            !collections.is_empty(),
+            |ui| {
+                if let Some(id) = collection_menu(ui, collections) {
+                    action = Some(PhotoAction::AddToCollection(id));
+                    ui.close();
+                }
+            },
+        );
+        submenu(
+            ui,
+            ui_language.text("Go to Collection"),
+            !in_collections.is_empty(),
+            |ui| {
+                if let Some(id) = go_to_menu(ui, in_collections) {
+                    action = Some(PhotoAction::GoToCollection(id));
+                    ui.close();
+                }
+            },
+        );
         if let Some(label) = remove_from
             && menu_item(ui, label, REMOVE_FROM_COLLECTION_SHORTCUT, true, false)
         {
@@ -951,81 +993,135 @@ pub(in crate::app) fn photo_menu(
             ui.close();
         }
         menu_separator(ui);
-        if menu_item(ui, "Read Metadata from Files…", "", true, false) {
+        if menu_item(
+            ui,
+            ui_language.text("Read Metadata from Files…"),
+            "",
+            true,
+            false,
+        ) {
             action = Some(PhotoAction::ReadMetadata);
             ui.close();
         }
-        if menu_item(ui, "Rename…", "F2", true, false) {
+        if menu_item(ui, ui_language.text("Rename…"), "F2", true, false) {
             action = Some(PhotoAction::Rename);
             ui.close();
         }
-        if menu_item(ui, "Move to Folder…", "", true, false) {
+        if menu_item(ui, ui_language.text("Move to Folder…"), "", true, false) {
             action = Some(PhotoAction::MoveToFolder);
             ui.close();
         }
         menu_separator(ui);
         let (export, previous) = EXPORT_SHORTCUTS;
-        if menu_item(ui, "Export…", export, true, false) {
+        if menu_item(ui, ui_language.text("Export…"), export, true, false) {
             action = Some(PhotoAction::Export { previous: false });
             ui.close();
         }
-        if menu_item(ui, "Export with Previous", previous, true, false) {
+        if menu_item(
+            ui,
+            ui_language.text("Export with Previous"),
+            previous,
+            true,
+            false,
+        ) {
             action = Some(PhotoAction::Export { previous: true });
             ui.close();
         }
-        if menu_item(ui, "Export as Catalog…", "", true, false) {
+        if menu_item(ui, ui_language.text("Export as Catalog…"), "", true, false) {
             action = Some(PhotoAction::ExportCatalog);
             ui.close();
         }
         menu_separator(ui);
-        if menu_item(ui, "Remove from Catalog…", REMOVE_SHORTCUT, true, false) {
+        if menu_item(
+            ui,
+            ui_language.text("Remove from Catalog…"),
+            REMOVE_SHORTCUT,
+            true,
+            false,
+        ) {
             action = Some(PhotoAction::Remove);
             ui.close();
         }
-        if menu_item(ui, "Move to Trash…", TRASH_SHORTCUT, true, false) {
+        if menu_item(
+            ui,
+            ui_language.text("Move to Trash…"),
+            TRASH_SHORTCUT,
+            true,
+            false,
+        ) {
             action = Some(PhotoAction::Trash);
             ui.close();
         }
         menu_separator(ui);
-        submenu(ui, "Previews", true, |ui| {
+        submenu(ui, ui_language.text("Previews"), true, |ui| {
             crate::app::ui::widgets::menu_width(ui, 250.);
             ui.spacing_mut().item_spacing.y = 0.;
             use crate::catalog::preview_cache::PreviewKind;
-            if menu_item(ui, "Build Standard-Sized Previews", "", true, false) {
+            if menu_item(
+                ui,
+                ui_language.text("Build Standard-Sized Previews"),
+                "",
+                true,
+                false,
+            ) {
                 action = Some(PhotoAction::BuildPreviews(PreviewKind::Standard));
                 ui.close();
             }
-            if menu_item(ui, "Build 1:1 Previews", "", true, false) {
+            if menu_item(ui, ui_language.text("Build 1:1 Previews"), "", true, false) {
                 action = Some(PhotoAction::BuildPreviews(PreviewKind::OneToOne));
                 ui.close();
             }
             menu_separator(ui);
-            if menu_item(ui, "Discard 1:1 Previews", "", true, false) {
+            if menu_item(
+                ui,
+                ui_language.text("Discard 1:1 Previews"),
+                "",
+                true,
+                false,
+            ) {
                 action = Some(PhotoAction::DiscardPreviews(vec![PreviewKind::OneToOne]));
                 ui.close();
             }
-            if menu_item(ui, "Discard Standard and 1:1 Previews", "", true, false) {
+            if menu_item(
+                ui,
+                ui_language.text("Discard Standard and 1:1 Previews"),
+                "",
+                true,
+                false,
+            ) {
                 action = Some(PhotoAction::DiscardPreviews(PreviewKind::ALL.to_vec()));
                 ui.close();
             }
             menu_separator(ui);
-            if menu_item(ui, "Build Editable Previews", "", true, false) {
+            if menu_item(
+                ui,
+                ui_language.text("Build Editable Previews"),
+                "",
+                true,
+                false,
+            ) {
                 action = Some(PhotoAction::BuildEditablePreviews);
                 ui.close();
             }
-            if menu_item(ui, "Discard Editable Previews", "", true, false) {
+            if menu_item(
+                ui,
+                ui_language.text("Discard Editable Previews"),
+                "",
+                true,
+                false,
+            ) {
                 action = Some(PhotoAction::DiscardEditablePreviews);
                 ui.close();
             }
         });
         menu_separator(ui);
-        submenu(ui, "Set Flag", true, |ui| {
+        submenu(ui, ui_language.text("Set Flag"), true, |ui| {
             crate::app::ui::widgets::menu_width(ui, 170.);
             ui.spacing_mut().item_spacing.y = 0.;
             for (flag, title) in [(1, "Flagged"), (0, "Unflagged"), (-1, "Rejected")] {
                 if menu_item(
                     ui,
-                    title,
+                    ui_language.text(title),
                     ["X", "U", "P"][(flag + 1) as usize],
                     true,
                     photo.flag == flag,
@@ -1035,7 +1131,7 @@ pub(in crate::app) fn photo_menu(
                 }
             }
         });
-        submenu(ui, "Set Rating", true, |ui| {
+        submenu(ui, ui_language.text("Set Rating"), true, |ui| {
             crate::app::ui::widgets::menu_width(ui, 170.);
             ui.spacing_mut().item_spacing.y = 0.;
             for rating in 0..=5 {
@@ -1056,7 +1152,7 @@ pub(in crate::app) fn photo_menu(
                 }
             }
         });
-        submenu(ui, "Set Color Label", true, |ui| {
+        submenu(ui, ui_language.text("Set Color Label"), true, |ui| {
             let palette = theme::palette(ui.ctx());
             crate::app::ui::widgets::menu_width(ui, 170.);
             ui.spacing_mut().item_spacing.y = 0.;

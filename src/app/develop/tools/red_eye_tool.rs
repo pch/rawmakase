@@ -332,6 +332,8 @@ impl Editor {
     }
     /// The Red Eye drawer below the tool strip.
     pub(in crate::app) fn red_eye_panel(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         crate::app::ui::widgets::set_edit_context(ui, "Red Eye");
         let selected = self
@@ -390,8 +392,8 @@ impl Editor {
                     EyeKind::Pet { catchlight } => indented(ui, |ui| {
                         let mut on = catchlight.is_some();
                         if ui
-                            .checkbox(&mut on, "Add Catchlight")
-                            .on_hover_text("Drag the catchlight to place it")
+                            .checkbox(&mut on, ui_language.text("Add Catchlight"))
+                            .on_hover_text(ui_language.text("Drag the catchlight to place it"))
                             .changed()
                         {
                             *catchlight = on.then_some(crate::model::red_eye::DEFAULT_CATCHLIGHT);
@@ -418,8 +420,11 @@ impl Editor {
             let w = (ui.available_width() - 4.) / 2.;
             let any = !self.document.edit.recipe().red_eye.is_empty();
             if ui
-                .add_enabled(any, egui::Button::new("Reset").min_size(Vec2::new(w, 22.)))
-                .on_hover_text("Remove every red eye correction")
+                .add_enabled(
+                    any,
+                    egui::Button::new(ui_language.text("Reset")).min_size(Vec2::new(w, 22.)),
+                )
+                .on_hover_text(ui_language.text("Remove every red eye correction"))
                 .clicked()
             {
                 self.document.edit.recipe_mut().red_eye.clear();
@@ -428,10 +433,12 @@ impl Editor {
             if ui
                 .add_sized(
                     [w, 22.],
-                    egui::Button::new(egui::RichText::new("Close").color(palette.on_accent()))
-                        .fill(palette.accent()),
+                    egui::Button::new(
+                        egui::RichText::new(ui_language.text("Close")).color(palette.on_accent()),
+                    )
+                    .fill(palette.accent()),
                 )
-                .on_hover_text("Close the tool")
+                .on_hover_text(ui_language.text("Close the tool"))
                 .clicked()
             {
                 self.view.set_tool(crate::app::develop::state::Tool::None);

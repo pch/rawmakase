@@ -204,6 +204,8 @@ impl Map {
     /// the panel, with a row below it to open the place in the browser. Draws
     /// nothing while the map is off or there is no place.
     pub(in crate::app::library) fn show(&mut self, ui: &mut egui::Ui, places: &[(f64, f64)]) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let Some(source) = self.source.clone() else {
             return;
         };
@@ -316,13 +318,14 @@ impl Map {
                 egui::FontId::proportional(text::SMALL),
                 palette.tone(Tone::MUTED),
             );
-            response
-                .clone()
-                .on_hover_text(format!("The map could not be loaded: {error}"));
+            response.clone().on_hover_text(ui_language.format(
+                "The map could not be loaded: {error}",
+                &[("{error}", error)],
+            ));
         } else {
             response
                 .clone()
-                .on_hover_text("Drag to move, double-click or pinch to zoom");
+                .on_hover_text(ui_language.text("Drag to move, double-click or pinch to zoom"));
         }
         painter.rect_stroke(
             rect,
@@ -338,7 +341,7 @@ impl Map {
         let label = ui
             .painter()
             .layout_no_wrap(
-                "Open in Browser".into(),
+                ui_language.text("Open in Browser").into(),
                 egui::FontId::proportional(text::SMALL),
                 Color32::WHITE,
             )
@@ -350,10 +353,12 @@ impl Map {
                     egui::pos2(row.right() - label - 2. * space::S, row.top()),
                     row.max,
                 ),
-                egui::Button::new(egui::RichText::new("Open in Browser").size(text::SMALL))
-                    .frame(false),
+                egui::Button::new(
+                    egui::RichText::new(ui_language.text("Open in Browser")).size(text::SMALL),
+                )
+                .frame(false),
             )
-            .on_hover_text("Show this place on openstreetmap.org");
+            .on_hover_text(ui_language.text("Show this place on openstreetmap.org"));
         if open.clicked() {
             let (lat, lon) = self.view.as_ref().map_or((0., 0.), |v| v.centre.degrees());
             let url = browser_url(places, zoom, lat, lon);

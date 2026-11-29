@@ -714,6 +714,8 @@ impl Editor {
     /// While the photos' order is read: Cancel (or Escape) stops it and
     /// lets the catalog go.
     pub(super) fn ordering_window(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let palette = crate::app::ui::theme::palette(ctx);
         let mut cancel = false;
         let response = egui::Modal::new(egui::Id::new("rename-ordering"))
@@ -722,12 +724,12 @@ impl Editor {
                 crate::app::ui::widgets::name_dialog(ui, "Reading when the photos were taken…");
                 ui.set_width(360.);
                 ui.label(
-                    egui::RichText::new("Reading when the photos were taken…")
+                    egui::RichText::new(ui_language.text("Reading when the photos were taken…"))
                         .size(text::LARGE)
                         .color(palette.tone(Tone::TEXT)),
                 );
                 ui.add_space(space::XL);
-                if ui.button("Cancel").clicked() {
+                if ui.button(ui_language.text("Cancel")).clicked() {
                     cancel = true;
                 }
             });
@@ -748,6 +750,8 @@ impl Editor {
     /// Rename Photo / Rename Photos: the name or the template, each photo's
     /// new name with what is wrong with it, and Rename.
     pub(super) fn rename_window(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let (State::Renaming(r), Some(library)) = (&mut self.file_ops.state, &self.library) else {
             return;
         };
@@ -867,7 +871,7 @@ impl Editor {
                     });
                     if let Some(Status::Failed(why)) = &read {
                         ui.label(
-                            egui::RichText::new(format!("Photo info could not be read: {why}"))
+                            egui::RichText::new(ui_language.format("Photo info could not be read: {why}", &[("{why}", why.to_string())]))
                                 .size(text::LABEL)
                                 .color(palette.warning()),
                         );
@@ -892,7 +896,7 @@ impl Editor {
                 ui.add_space(space::M);
                 if checking {
                     ui.label(
-                        egui::RichText::new("Checking the names…")
+                        egui::RichText::new(ui_language.text("Checking the names…"))
                             .size(text::LABEL)
                             .color(palette.tone(Tone::MUTED)),
                     );
@@ -927,7 +931,7 @@ impl Editor {
                         ui.add_space(space::XS);
                         ui.label(
                             egui::RichText::new(
-                                "Numbered in the order the photos were taken; those without a capture time come last.",
+                                ui_language.text("Numbered in the order the photos were taken; those without a capture time come last."),
                             )
                             .size(text::LABEL)
                             .color(palette.tone(Tone::MUTED)),
@@ -938,14 +942,14 @@ impl Editor {
                 }
                 ui.add_space(space::XS);
                 ui.label(
-                    egui::RichText::new("Their sidecar files are renamed to match.")
+                    egui::RichText::new(ui_language.text("Their sidecar files are renamed to match."))
                         .size(text::LABEL)
                         .color(palette.tone(Tone::MUTED)),
                 );
                 ui.add_space(space::XL);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding = button::DIALOG;
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(ui_language.text("Cancel")).clicked() {
                         cancel = true;
                     }
                     if ui
@@ -1037,6 +1041,8 @@ impl Editor {
 
     /// Rename Folder…: its new name, checked as it is typed.
     pub(super) fn rename_folder_window(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let State::RenamingFolder(f) = &mut self.file_ops.state else {
             return;
         };
@@ -1090,16 +1096,16 @@ impl Editor {
                 }
                 ui.add_space(space::XS);
                 ui.label(
-                    egui::RichText::new(
+                    egui::RichText::new(ui_language.text(
                         "The folder is renamed on disk; its photos and the folders in it follow.",
-                    )
+                    ))
                     .size(text::LABEL)
                     .color(palette.tone(Tone::MUTED)),
                 );
                 ui.add_space(space::XL);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding = button::DIALOG;
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(ui_language.text("Cancel")).clicked() {
                         cancel = true;
                     }
                     if ui

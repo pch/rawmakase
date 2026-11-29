@@ -92,9 +92,11 @@ impl Library {
         self.filter();
     }
     fn search_field(&mut self, ui: &mut egui::Ui, compact: bool) -> bool {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let field = ui.add(
             egui::TextEdit::singleline(&mut self.filters.query)
-                .hint_text("Search")
+                .hint_text(ui_language.text("Search"))
                 .font(egui::FontId::proportional(text::LABEL))
                 .desired_width(if compact { 120. } else { 190. })
                 // As tall as the segmented controls in the bar.
@@ -102,21 +104,25 @@ impl Library {
                 .vertical_align(egui::Align::Center),
         );
         let changed = crate::app::ui::widgets::named(field, "Search")
-            .on_hover_text("Search filename, keyword, capture date, label, camera or lens")
+            .on_hover_text(
+                ui_language.text("Search filename, keyword, capture date, label, camera or lens"),
+            )
             .changed();
         self.turn_on(changed)
     }
     fn flag_filter(&mut self, ui: &mut egui::Ui, compact: bool) -> bool {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         if !compact {
-            ui.label(filter_caption(&palette, "Flag"));
+            ui.label(filter_caption(&palette, ui_language.text("Flag")));
         }
         let mut changed = false;
         for (flag, name) in [(1, "Picked"), (0, "Unflagged"), (-1, "Rejected")] {
             let on = self.filters.flags.contains(&flag);
             let (rect, response) = toggle_cell(ui, 22., on);
             flag_icon(ui.painter(), &palette, rect.center(), flag, on);
-            if response.on_hover_text(name).clicked() {
+            if response.on_hover_text(ui_language.text(name)).clicked() {
                 toggle(&mut self.filters.flags, flag);
                 changed = true;
             }
@@ -124,9 +130,11 @@ impl Library {
         self.turn_on(changed)
     }
     fn rating_filter(&mut self, ui: &mut egui::Ui, compact: bool) -> bool {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         if !compact {
-            ui.label(filter_caption(&palette, "Rating"));
+            ui.label(filter_caption(&palette, ui_language.text("Rating")));
         }
         let mut changed = false;
         let filters = &mut self.filters;
@@ -137,13 +145,14 @@ impl Library {
             filters.rating_op.symbol()
         };
         // A bar button, so it lines up with the bar's other controls.
-        let menu = bar_button(ui, shown, false).on_hover_text("How the rating compares");
+        let menu =
+            bar_button(ui, shown, false).on_hover_text(ui_language.text("How the rating compares"));
         egui::Popup::menu(&menu).show(|ui| {
             crate::app::ui::widgets::menu_width(ui, 250.);
             ui.spacing_mut().item_spacing.y = 0.;
             for op in RatingOp::ALL {
                 let on = !unrated && filters.rating_op == op;
-                if menu_item(ui, op.name(), "", true, on) {
+                if menu_item(ui, ui_language.text(op.name()), "", true, on) {
                     filters.rating_op = op;
                     if unrated {
                         filters.rating = None;
@@ -152,7 +161,13 @@ impl Library {
                 }
             }
             menu_separator(ui);
-            if menu_item(ui, "Unrated photos only", "", true, unrated) {
+            if menu_item(
+                ui,
+                ui_language.text("Unrated photos only"),
+                "",
+                true,
+                unrated,
+            ) {
                 filters.rating = Some(0);
                 filters.rating_op = RatingOp::Exactly;
                 changed = true;
@@ -172,9 +187,11 @@ impl Library {
         self.turn_on(changed)
     }
     fn label_filter(&mut self, ui: &mut egui::Ui, compact: bool) -> bool {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         if !compact {
-            ui.label(filter_caption(&palette, "Color"));
+            ui.label(filter_caption(&palette, ui_language.text("Color")));
         }
         let mut chips: Vec<(Label, &str)> = LABELS
             .iter()
@@ -214,9 +231,11 @@ impl Library {
         self.turn_on(changed)
     }
     fn kind_filter(&mut self, ui: &mut egui::Ui, compact: bool) -> bool {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         if !compact {
-            ui.label(filter_caption(&palette, "Kind"));
+            ui.label(filter_caption(&palette, ui_language.text("Kind")));
         }
         let changed = segmented(
             ui,
@@ -232,10 +251,15 @@ impl Library {
     }
     /// Clear when the bar applies; when Cmd+L turned it off, a way back on.
     fn filters_switch(&mut self, ui: &mut egui::Ui) -> bool {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let toggle_keys = keys_text("Cmd+L");
         if !self.filters.enabled {
-            let clicked = bar_button(ui, "Filters Off", true)
-                .on_hover_text(format!("Turn the filters back on ({toggle_keys})"))
+            let clicked = bar_button(ui, ui_language.text("Filters Off"), true)
+                .on_hover_text(ui_language.format(
+                    "Turn the filters back on ({toggle_keys})",
+                    &[("{toggle_keys}", toggle_keys)],
+                ))
                 .clicked();
             if clicked {
                 self.filters.enabled = true;
@@ -245,9 +269,10 @@ impl Library {
         if !self.filters.bar_set() {
             return false;
         }
-        let clicked = bar_button(ui, "Clear", false)
-            .on_hover_text(format!(
-                "Clear every filter in the bar · {toggle_keys} turns them off for now"
+        let clicked = bar_button(ui, ui_language.text("Clear"), false)
+            .on_hover_text(ui_language.format(
+                "Clear every filter in the bar · {toggle_keys} turns them off for now",
+                &[("{toggle_keys}", toggle_keys)],
             ))
             .clicked();
         if clicked {

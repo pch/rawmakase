@@ -1,11 +1,13 @@
 use super::{Action, KeyEquivalent};
+use objc2::runtime::Sel;
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, sel,
 };
 use objc2_app_kit::{
     NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem, NSMenuItemValidation,
 };
-use objc2_foundation::{NSObject, NSObjectProtocol, NSString, ns_string};
+use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
+use std::borrow::Cow;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 struct TargetState {
@@ -49,6 +51,20 @@ struct Menu {
     receive: Receiver<Action>,
     /// The key equivalents last set on the items that follow the key map.
     keys: Vec<(Action, Option<KeyEquivalent>)>,
+    titles: Vec<(Title, Retained<NSMenuItem>)>,
+}
+
+enum Title {
+    Message(&'static str),
+    Application { verb: &'static str, name: String },
+}
+impl Title {
+    fn translated(&self, translate: &impl Fn(&'static str) -> &'static str) -> Cow<'static, str> {
+        match self {
+            Self::Message(message) => Cow::Borrowed(translate(message)),
+            Self::Application { verb, name } => Cow::Owned(format!("{} {name}", translate(verb))),
+        }
+    }
 }
 
 impl Menu {
@@ -63,7 +79,7 @@ impl Menu {
         type Entry = (Action, &'static str);
         // A menu's entries, or a submenu's when it has a title, as Photo's
         // Stacking; a menu named again is the one made before.
-        let definitions: &[(&str, Option<&str>, &[Entry])] = &[
+        let definitions: &[(&'static str, Option<&'static str>, &[Entry])] = &[
             (
                 "File",
                 None,
@@ -140,6 +156,7 @@ impl Menu {
             items: Vec::new(),
             receive,
             keys: Vec::new(),
+            titles: Vec::new(),
         };
         let preferences = menu.item(Action::Preferences, "Preferences…");
         application.insertItem_atIndex(&preferences, 2);
@@ -196,6 +213,27 @@ impl Menu {
                 app.setHelpMenu(Some(&top));
             }
         }
+        let mut names = vec![
+            "Preferences…",
+            "Window",
+            "Minimize",
+            "Zoom",
+            "Bring All to Front",
+            "About RAWmakase",
+            "Hide RAWmakase",
+            "Hide Others",
+            "Show All",
+            "Quit RAWmakase",
+            "Services",
+        ];
+        for (title, nested, entries) in definitions {
+            names.push(title);
+            if let Some(nested) = nested {
+                names.push(nested);
+            }
+            names.extend(entries.iter().map(|(_, label)| *label));
+        }
+        collect_titles(&bar, &names, &mut menu.titles);
         Some(menu)
     }
 
@@ -245,18 +283,69 @@ impl Menu {
         self.receive.try_iter().collect()
     }
 
-    fn update(&self, state: impl Fn(Action) -> (bool, bool)) {
+    fn update(
+        &self,
+        state: impl Fn(Action) -> (bool, bool),
+        translate: impl Fn(&'static str) -> &'static str,
+    ) {
+        for (source, item) in &self.titles {
+            let title = source.translated(&translate);
+            if item.title().to_string() != title.as_ref() {
+                item.setTitle(&NSString::from_str(&title));
+            }
+            if let Some(submenu) = item.submenu()
+                && submenu.title().to_string() != title.as_ref()
+            {
+                submenu.setTitle(&NSString::from_str(&title));
+            }
+        }
         for (action, item) in &self.items {
             let (enabled, checked) = state(*action);
             item.setEnabled(enabled);
             item.setState(if checked { 1 } else { 0 });
             if *action == Action::Fullscreen {
-                item.setTitle(if checked {
-                    ns_string!("Exit Full Screen")
+                item.setTitle(&NSString::from_str(translate(if checked {
+                    "Exit Full Screen"
                 } else {
-                    ns_string!("Enter Full Screen")
-                });
+                    "Enter Full Screen"
+                })));
             }
+        }
+    }
+}
+
+fn application_title(action: Option<Sel>, title: &str) -> Option<Title> {
+    let (_, verb, prefix) = [
+        (sel!(orderFrontStandardAboutPanel:), "About", "About "),
+        (sel!(hide:), "Hide", "Hide "),
+        (sel!(terminate:), "Quit", "Quit "),
+        (sel!(performClose:), "Quit", "Quit "),
+    ]
+    .into_iter()
+    .find(|(selector, _, prefix)| action == Some(*selector) && title.starts_with(prefix))?;
+    Some(Title::Application {
+        verb,
+        name: title.strip_prefix(prefix)?.into(),
+    })
+}
+
+fn collect_titles(
+    menu: &NSMenu,
+    names: &[&'static str],
+    titles: &mut Vec<(Title, Retained<NSMenuItem>)>,
+) {
+    for index in 0..menu.numberOfItems() {
+        let Some(item) = menu.itemAtIndex(index) else {
+            continue;
+        };
+        let title = item.title().to_string();
+        if let Some(title) = application_title(item.action(), &title) {
+            titles.push((title, item.clone()));
+        } else if let Some(english) = names.iter().find(|name| **name == title) {
+            titles.push((Title::Message(english), item.clone()));
+        }
+        if let Some(submenu) = item.submenu() {
+            collect_titles(&submenu, names, titles);
         }
     }
 }
@@ -320,10 +409,13 @@ pub(crate) fn set_key_equivalents(keys: &[(Action, Option<KeyEquivalent>)]) {
         }
     });
 }
-pub(crate) fn update(state: impl Fn(Action) -> (bool, bool)) {
+pub(crate) fn update(
+    state: impl Fn(Action) -> (bool, bool),
+    translate: impl Fn(&'static str) -> &'static str,
+) {
     MENU.with_borrow(|menu| {
         if let Some(menu) = menu {
-            menu.update(state);
+            menu.update(state, translate);
         }
     });
 }
@@ -331,4 +423,34 @@ pub(crate) fn clear() {
     MENU.with_borrow_mut(|menu| {
         menu.take();
     });
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+    #[test]
+    fn language_menu_actions_keep_the_actual_process_display_name() {
+        assert!(application_title(Some(sel!(performClose:)), "Close Window").is_none());
+        for name in ["rawmakase", "RAWmakase", "Photo Editor"] {
+            for (selector, prefix, translated) in [
+                (sel!(orderFrontStandardAboutPanel:), "About", "关于"),
+                (sel!(hide:), "Hide", "隐藏"),
+                (sel!(terminate:), "Quit", "退出"),
+                (sel!(performClose:), "Quit", "退出"),
+            ] {
+                let original = format!("{prefix} {name}");
+                let title = application_title(Some(selector), &original).unwrap();
+                assert_eq!(title.translated(&|key| key), original);
+                assert_eq!(
+                    title.translated(&|key| match key {
+                        "About" => "关于",
+                        "Hide" => "隐藏",
+                        "Quit" => "退出",
+                        _ => key,
+                    }),
+                    format!("{translated} {name}")
+                );
+            }
+        }
+    }
 }

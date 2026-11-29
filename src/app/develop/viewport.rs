@@ -146,6 +146,8 @@ impl Editor {
     /// opened with a spinner, or without one if it could not be opened, or a
     /// hint when nothing is open.
     fn loading_placeholder(&self, ui: &mut egui::Ui, area: Rect) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         // A photo counts as opening until its first render arrives, even after
         // the decode has finished; only an empty document shows the hint.
@@ -161,11 +163,11 @@ impl Editor {
             ui.painter().text(
                 area.center(),
                 egui::Align2::CENTER_CENTER,
-                if empty {
+                ui_language.text(if empty {
                     "Add photos in the Library to start editing"
                 } else {
                     "Pick a photo in the Library to edit it"
-                },
+                }),
                 egui::FontId::proportional(text::TITLE),
                 self.view.backdrop.text(&palette, Tone::FAINT),
             );
@@ -222,7 +224,7 @@ impl Editor {
             ui.painter().text(
                 badge.center(),
                 egui::Align2::CENTER_CENTER,
-                "Couldn't open this photo",
+                ui_language.text("Couldn't open this photo"),
                 egui::FontId::proportional(text::LABEL),
                 palette.tone(Tone::TEXT),
             );
@@ -234,7 +236,7 @@ impl Editor {
         ui.painter().text(
             badge.left_center() + Vec2::new(36., 0.),
             egui::Align2::LEFT_CENTER,
-            "Loading photo…",
+            ui_language.text("Loading photo…"),
             egui::FontId::proportional(text::LABEL),
             palette.tone(Tone::TEXT),
         );

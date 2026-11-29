@@ -10,6 +10,8 @@ use eframe::egui::{self, Stroke, Vec2};
 
 impl Editor {
     pub(in crate::app) fn toolbar(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         let ctx = ui.ctx().clone();
         // The buttons follow the shared log, which also holds Library changes.
@@ -59,14 +61,14 @@ impl Editor {
                     );
                     if shown > 0
                         && toolbar_action(ui, "", 32., false, can_undo, 1)
-                            .on_hover_text("Undo · Ctrl+Z")
+                            .on_hover_text(ui_language.text("Undo · Ctrl+Z"))
                             .clicked()
                     {
                         self.undo();
                     }
                     if shown > 1
                         && toolbar_action(ui, "", 32., false, can_redo, 2)
-                            .on_hover_text("Redo · Ctrl+Shift+Z")
+                            .on_hover_text(ui_language.text("Redo · Ctrl+Shift+Z"))
                             .clicked()
                     {
                         self.redo();
@@ -76,7 +78,7 @@ impl Editor {
                     }
                     if shown > 3
                         && toolbar_action(ui, label, width, before_only, true, 3)
-                            .on_hover_text("Show Before · Backslash")
+                            .on_hover_text(ui_language.text("Show Before · Backslash"))
                             .clicked()
                     {
                         let view = self.view.compare.toggled(Compare::BeforeOnly);
@@ -97,7 +99,7 @@ impl Editor {
                             true,
                             0,
                         )
-                        .on_hover_text("Show clipped shadows and highlights · J")
+                        .on_hover_text(ui_language.text("Show clipped shadows and highlights · J"))
                         .clicked()
                     {
                         self.view.clipping.toggle_both();
@@ -127,7 +129,8 @@ impl Editor {
                             };
                             let copy = format!("{cmd}{shift}C");
                             let paste = format!("{cmd}{shift}V");
-                            if menu_item(ui, "Copy Settings…", &copy, true, false) {
+                            if menu_item(ui, ui_language.text("Copy Settings…"), &copy, true, false)
+                            {
                                 self.open_copy_dialog(
                                     crate::app::develop::settings_transfer::Transfer::Copy,
                                 );
@@ -135,7 +138,7 @@ impl Editor {
                             }
                             if menu_item(
                                 ui,
-                                "Paste Settings",
+                                ui_language.text("Paste Settings"),
                                 &paste,
                                 self.clipboard.is_some(),
                                 false,
@@ -153,7 +156,7 @@ impl Editor {
                             );
                             if menu_item(
                                 ui,
-                                "Paste Settings from Previous",
+                                ui_language.text("Paste Settings from Previous"),
                                 &previous,
                                 self.previous_settings.is_some(),
                                 false,
@@ -165,7 +168,7 @@ impl Editor {
                             let targets = self.sync_targets().len();
                             if menu_item(
                                 ui,
-                                "Sync Settings…",
+                                ui_language.text("Sync Settings…"),
                                 &sync,
                                 targets > 0 && !self.activity.is_busy(),
                                 false,
@@ -183,8 +186,13 @@ impl Editor {
                                     "Alt+"
                                 }
                             );
-                            if menu_item(ui, "Auto Sync", &auto_sync, true, self.session.auto_sync)
-                            {
+                            if menu_item(
+                                ui,
+                                ui_language.text("Auto Sync"),
+                                &auto_sync,
+                                true,
+                                self.session.auto_sync,
+                            ) {
                                 self.toggle_auto_sync();
                                 ui.close();
                             }
@@ -206,36 +214,61 @@ impl Editor {
                                     "Alt+"
                                 }
                             );
-                            if menu_item(ui, "Match Total Exposures", &match_keys, matchable, false)
-                            {
+                            if menu_item(
+                                ui,
+                                ui_language.text("Match Total Exposures"),
+                                &match_keys,
+                                matchable,
+                                false,
+                            ) {
                                 self.start_sync(
                                     crate::app::library::sync::BatchChange::MatchTotalExposures,
                                 );
                                 ui.close();
                             }
                             let reset = format!("{cmd}{shift}R");
-                            if menu_item(ui, "Reset All Settings", &reset, true, false) {
+                            if menu_item(
+                                ui,
+                                ui_language.text("Reset All Settings"),
+                                &reset,
+                                true,
+                                false,
+                            ) {
                                 self.reset_settings();
                                 ui.close();
                             }
                             let thumbnail = self.view.compare == Compare::CameraThumbnail;
-                            if menu_item(ui, "Camera Thumbnail", "Shift+\\", true, thumbnail) {
+                            if menu_item(
+                                ui,
+                                ui_language.text("Camera Thumbnail"),
+                                "Shift+\\",
+                                true,
+                                thumbnail,
+                            ) {
                                 self.toggle_camera_thumbnail();
                                 ui.close();
                             }
                             menu_separator(ui);
                             let new_preset = format!("{cmd}{shift}N");
-                            if menu_item(ui, "New Develop Preset…", &new_preset, true, false) {
+                            if menu_item(
+                                ui,
+                                ui_language.text("New Develop Preset…"),
+                                &new_preset,
+                                true,
+                                false,
+                            ) {
                                 self.open_copy_dialog(
                                     crate::app::develop::settings_transfer::Transfer::NewPreset,
                                 );
                                 ui.close();
                             }
-                            if menu_item(ui, "Save Preset File…", "", true, false) {
+                            if menu_item(ui, ui_language.text("Save Preset File…"), "", true, false)
+                            {
                                 self.dialog(FileDialog::SavePreset, &ctx);
                                 ui.close();
                             }
-                            if menu_item(ui, "Load Preset File…", "", true, false) {
+                            if menu_item(ui, ui_language.text("Load Preset File…"), "", true, false)
+                            {
                                 self.dialog(FileDialog::LoadPreset, &ctx);
                                 ui.close();
                             }
@@ -245,8 +278,13 @@ impl Editor {
                             let offline = self.document.catalog_photo.filter(|_| {
                                 self.document.path.as_ref().is_some_and(|p| !p.exists())
                             });
-                            if menu_item(ui, "Find on Disk…", "", offline.is_some(), false)
-                                && let Some(photo) = offline
+                            if menu_item(
+                                ui,
+                                ui_language.text("Find on Disk…"),
+                                "",
+                                offline.is_some(),
+                                false,
+                            ) && let Some(photo) = offline
                             {
                                 self.choose_file_on_disk(photo, &ctx);
                                 ui.close();
@@ -269,11 +307,17 @@ impl Editor {
                                 }
                                 _ => {}
                             }
-                            if menu_item(ui, "Export…", export, photo, false) {
+                            if menu_item(ui, ui_language.text("Export…"), export, photo, false) {
                                 self.open_export_dialog();
                                 ui.close();
                             }
-                            if menu_item(ui, "Export with Previous", previous, photo, false) {
+                            if menu_item(
+                                ui,
+                                ui_language.text("Export with Previous"),
+                                previous,
+                                photo,
+                                false,
+                            ) {
                                 self.export_with_previous();
                                 ui.close();
                             }
@@ -284,7 +328,8 @@ impl Editor {
                                 "Ctrl+,"
                             };
                             // Profiles, display and engine choices apply to every photo.
-                            if menu_item(ui, "Preferences…", prefs, true, false) {
+                            if menu_item(ui, ui_language.text("Preferences…"), prefs, true, false)
+                            {
                                 self.open_preferences(crate::app::preferences::Tab::General);
                                 ui.close();
                             }
@@ -342,9 +387,11 @@ impl Editor {
     /// Reference View's button, and while it shows, its layout and lock, as in
     /// Lightroom's toolbar.
     fn reference_controls(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let shown = self.reference_view();
         if toolbar_action(ui, "Reference", REFERENCE_WIDTH, shown, true, 0)
-            .on_hover_text("Reference View · Shift+R")
+            .on_hover_text(ui_language.text("Reference View · Shift+R"))
             .clicked()
         {
             self.toggle_reference_view();
@@ -367,11 +414,11 @@ impl Editor {
             self.reference.photo.is_some(),
             0,
         )
-        .on_hover_text(if locked {
+        .on_hover_text(ui_language.text(if locked {
             "The reference photo stays when you leave Develop"
         } else {
             "Keep the reference photo when you leave Develop"
-        })
+        }))
         .clicked()
         {
             self.reference.locked = !locked;
@@ -380,9 +427,11 @@ impl Editor {
     /// Lightroom's Before/After menu: the views, with their keys, and copying or
     /// swapping settings between the two sides.
     fn before_after_menu(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let two_up = self.view.compare.two_up() && self.view.compare.shows_before();
         let button = toolbar_action(ui, "Before / After", 104., two_up, true, 0)
-            .on_hover_text("Before/After views · Y, Option+Y, Shift+Y");
+            .on_hover_text(ui_language.text("Before/After views · Y, Option+Y, Shift+Y"));
         egui::Popup::menu(&button).show(|ui| {
             crate::app::ui::widgets::menu_width(ui, 300.);
             ui.spacing_mut().item_spacing.y = 0.;
@@ -391,6 +440,8 @@ impl Editor {
     }
     /// The Before/After menu's items: the views, and copying or swapping settings.
     fn before_after_items(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let mac = cfg!(target_os = "macos");
         let alt = if mac { "⌥ " } else { "Alt+" };
         let transfer = if mac { "⌥⇧⌘ " } else { "Ctrl+Alt+Shift+" };
@@ -427,7 +478,13 @@ impl Editor {
             (Transfer::Swap, "Swap Before and After Settings", "↑"),
         ] {
             let keys = format!("{transfer}{key}");
-            if menu_item(ui, name, &keys, self.document.full().is_some(), false) {
+            if menu_item(
+                ui,
+                ui_language.text(name),
+                &keys,
+                self.document.full().is_some(),
+                false,
+            ) {
                 self.transfer(transfer_kind);
                 ui.close();
             }
@@ -458,16 +515,34 @@ impl Editor {
         can_undo: bool,
         can_redo: bool,
     ) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let (cmd, shift) = if cfg!(target_os = "macos") {
             ("⌘ ", "Shift ")
         } else {
             ("Ctrl+", "Shift+")
         };
-        if shown < 1 && menu_item(ui, "Undo", &format!("{cmd}Z"), can_undo, false) {
+        if shown < 1
+            && menu_item(
+                ui,
+                ui_language.text("Undo"),
+                &format!("{cmd}Z"),
+                can_undo,
+                false,
+            )
+        {
             self.undo();
             ui.close();
         }
-        if shown < 2 && menu_item(ui, "Redo", &format!("{cmd}{shift}Z"), can_redo, false) {
+        if shown < 2
+            && menu_item(
+                ui,
+                ui_language.text("Redo"),
+                &format!("{cmd}{shift}Z"),
+                can_redo,
+                false,
+            )
+        {
             self.redo();
             ui.close();
         }
@@ -475,18 +550,24 @@ impl Editor {
             menu_separator(ui);
         }
         if shown <= 4 {
-            crate::app::ui::widgets::submenu(ui, "Before / After", true, |ui| {
+            crate::app::ui::widgets::submenu(ui, ui_language.text("Before / After"), true, |ui| {
                 crate::app::ui::widgets::menu_width(ui, 300.);
                 ui.spacing_mut().item_spacing.y = 0.;
                 self.before_after_items(ui);
             });
         }
         if shown <= 5 {
-            crate::app::ui::widgets::submenu(ui, "Reference", true, |ui| {
+            crate::app::ui::widgets::submenu(ui, ui_language.text("Reference"), true, |ui| {
                 crate::app::ui::widgets::menu_width(ui, 220.);
                 ui.spacing_mut().item_spacing.y = 0.;
                 let reference = self.reference_view();
-                if menu_item(ui, "Reference View", "Shift+R", true, reference) {
+                if menu_item(
+                    ui,
+                    ui_language.text("Reference View"),
+                    "Shift+R",
+                    true,
+                    reference,
+                ) {
                     self.toggle_reference_view();
                     ui.close();
                 }
@@ -499,14 +580,14 @@ impl Editor {
                 }
                 let locked = self.reference.locked;
                 let photo = reference && self.reference.photo.is_some();
-                if menu_item(ui, "Lock", "", photo, locked) {
+                if menu_item(ui, ui_language.text("Lock"), "", photo, locked) {
                     self.reference.locked = !locked;
                     ui.close();
                 }
             });
         }
         let clipping = self.view.clipping.both_on();
-        if menu_item(ui, "Show Clipping", "J", true, clipping) {
+        if menu_item(ui, ui_language.text("Show Clipping"), "J", true, clipping) {
             self.view.clipping.toggle_both();
             ui.close();
         }
@@ -586,10 +667,13 @@ fn shown_buttons<const N: usize>(widths: [f32; N], room: f32, gap: f32) -> usize
 
 /// The photo's menu button: "Photo" and a chevron, or `…` alone when not `wide`.
 fn photo_menu_button(ui: &mut egui::Ui, wide: bool) -> egui::Response {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     let width = if wide { PHOTO_MENU_WIDTH } else { 32. };
-    let response = toolbar_action(ui, "", width, false, true, 0)
-        .on_hover_text("Photo: copy, paste and sync settings, presets and export");
+    let response = toolbar_action(ui, "", width, false, true, 0).on_hover_text(
+        ui_language.text("Photo: copy, paste and sync settings, presets and export"),
+    );
     let color = palette.tone(if response.hovered() {
         Tone::STRONG
     } else {
@@ -603,7 +687,7 @@ fn photo_menu_button(ui: &mut egui::Ui, wide: bool) -> egui::Response {
     ui.painter().text(
         rect.left_center() + Vec2::new(14., 0.),
         egui::Align2::LEFT_CENTER,
-        "Photo",
+        ui_language.text("Photo"),
         egui::FontId::proportional(text::LABEL),
         color,
     );

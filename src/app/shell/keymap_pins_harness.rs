@@ -536,10 +536,12 @@ impl Fixture {
                 ..Default::default()
             },
             |ui| {
+let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
                 match surround {
                     Surround::Button => {
                         egui::Area::new(egui::Id::new("keymap-pins-focus"))
-                            .show(ui.ctx(), |ui| ui.button("focused").request_focus());
+                            .show(ui.ctx(), |ui| ui.button(ui_language.text("focused")).request_focus());
                     }
                     Surround::Typing => {
                         egui::Area::new(egui::Id::new("keymap-pins-field")).show(ui.ctx(), |ui| {
@@ -566,7 +568,7 @@ impl Fixture {
                         egui::LayerId::new(egui::Order::Foreground, popup_id()),
                     )
                     .open_memory(None)
-                    .show(|ui| ui.label("A menu"));
+                    .show(|ui| ui.label(ui_language.text("A menu")));
                 }
             },
         );

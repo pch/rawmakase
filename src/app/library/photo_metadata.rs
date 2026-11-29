@@ -133,6 +133,8 @@ pub(crate) fn controls_height(ui: &egui::Ui) -> f32 {
 /// Rating, flag and label as fixed-size painted controls, so hovering never
 /// changes the layout.
 pub(crate) fn controls(ui: &mut egui::Ui, photo: &Photo, labels: &[String]) -> Option<Edit> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     use egui::{Align2, FontId, Rect, Sense, Stroke, StrokeKind, Vec2};
     let mut edit = None;
@@ -147,8 +149,10 @@ pub(crate) fn controls(ui: &mut egui::Ui, photo: &Photo, labels: &[String]) -> O
                 .map(|star| {
                     let (rect, response) =
                         ui.allocate_exact_size(Vec2::new(17., CONTROLS_HEIGHT), Sense::click());
-                    let response = response
-                        .on_hover_text(format!("{star} stars · {star} key · click again to clear"));
+                    let response = response.on_hover_text(ui_language.format(
+                        "{star} stars · {star} key · click again to clear",
+                        &[("{star}", format!("{star}"))],
+                    ));
                     if response.clicked() {
                         edit = Some(Edit::Rating(if photo.rating == star { 0 } else { star }));
                     }
@@ -184,7 +188,7 @@ pub(crate) fn controls(ui: &mut egui::Ui, photo: &Photo, labels: &[String]) -> O
                     );
                 }
                 flag_icon(ui.painter(), &palette, rect.center(), flag, active);
-                if response.on_hover_text(tip).clicked() {
+                if response.on_hover_text(ui_language.text(tip)).clicked() {
                     edit = Some(Edit::Flag(if active { 0 } else { flag }));
                 }
             }
@@ -238,7 +242,7 @@ pub(crate) fn controls(ui: &mut egui::Ui, photo: &Photo, labels: &[String]) -> O
                             ui.close();
                         }
                     }
-                    if ui.button("No label").clicked() {
+                    if ui.button(ui_language.text("No label")).clicked() {
                         edit = Some(Edit::Label(String::new()));
                         ui.close();
                     }

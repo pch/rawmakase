@@ -404,7 +404,13 @@ impl FileOps {
                 verb,
                 ..
             } => {
-                let q = question(plan, trash.as_deref(), permanent.as_deref(), verb);
+                let q = question(
+                    plan,
+                    trash.as_deref(),
+                    permanent.as_deref(),
+                    verb,
+                    crate::app::ui::i18n::Language::English,
+                );
                 Some((q.title, q.lines, q.actions.iter().map(|a| a.0).collect()))
             }
             _ => None,
@@ -420,7 +426,16 @@ impl FileOps {
                 permanent,
                 verb,
                 ..
-            } => question(plan, trash.as_deref(), permanent.as_deref(), verb).warning,
+            } => {
+                question(
+                    plan,
+                    trash.as_deref(),
+                    permanent.as_deref(),
+                    verb,
+                    crate::app::ui::i18n::Language::English,
+                )
+                .warning
+            }
             _ => None,
         }
     }
@@ -455,11 +470,14 @@ impl FileOps {
 }
 
 /// `names`, the first 8 and how many more.
-fn names_line(names: &[String]) -> String {
+fn names_line(names: &[String], language: crate::app::ui::i18n::Language) -> String {
     let shown: Vec<&str> = names.iter().take(8).map(String::as_str).collect();
     let more = names.len().saturating_sub(shown.len());
     if more > 0 {
-        format!("{} and {more} more", shown.join(", "))
+        language.format(
+            "{0} and {more} more",
+            &[("{0}", shown.join(", ")), ("{more}", format!("{more}"))],
+        )
     } else {
         shown.join(", ")
     }
@@ -493,162 +511,222 @@ const PERMANENT_WARNING: &str = "This can't be undone. The files don't go to the
 /// Delete and Move to Trash offer Delete Permanently… when `permanent` has
 /// photos on a drive with no Trash, which asks again before anything is
 /// deleted.
-fn question(plan: &Plan, trash: Option<&Plan>, permanent: Option<&Plan>, verb: &Verb) -> Question {
-    let mut q = delete_or(plan, trash, permanent, verb);
+fn question(
+    plan: &Plan,
+    trash: Option<&Plan>,
+    permanent: Option<&Plan>,
+    verb: &Verb,
+    language: crate::app::ui::i18n::Language,
+) -> Question {
+    let mut q = delete_or(plan, trash, permanent, verb, language);
     if let (Some(p), Verb::Delete { .. } | Verb::Trash) = (permanent, verb) {
         let n = p.summary().files;
-        q.lines.push(format!(
-            "Delete Permanently… deletes the {} on a drive with no Trash for good, once you confirm.",
-            match n {
-                1 => "file of the 1 photo".to_string(),
-                n => format!("files of the {n} photos"),
-            }
-        ));
+        q.lines.push(language.format("Delete Permanently… deletes the {0} on a drive with no Trash for good, once you confirm.", &[("{0}", (match n {
+                1 => language.text("file of the 1 photo").to_string(),
+                n => language.format("files of the {n} photos", &[("{n}", n.to_string())]),
+            }))]));
         // Never the primary action.
         let at = q.actions.len().saturating_sub(1);
-        q.actions
-            .insert(at, ("Delete Permanently…", Choice::Permanent));
+        q.actions.insert(
+            at,
+            (language.text("Delete Permanently…"), Choice::Permanent),
+        );
     }
     q
 }
 
 /// [`question`] before Delete Permanently… is offered.
-fn delete_or(plan: &Plan, trash: Option<&Plan>, permanent: Option<&Plan>, verb: &Verb) -> Question {
-    let (title, lines, actions) = match (verb, trash) {
-        (Verb::Delete { rejected }, Some(trash)) => {
-            let (s, t) = (plan.summary(), trash.summary());
-            let mut lines = Vec::new();
-            if s.names.len() > 1 {
-                lines.push(names_line(&s.names));
-            }
-            lines.push(trash_line(t));
-            // What Remove takes and Move to Trash leaves: files that can't go.
-            let only_removed: Vec<&file_ops::Skipped> = trash
-                .skipped()
-                .iter()
-                .filter(|k| plan.skipped().iter().all(|r| r.photo != k.photo))
-                .collect();
-            if let Some(first) = only_removed.first() {
-                let n = only_removed.len();
-                lines.push(format!(
-                    "{} can only be removed from the catalog; Move to Trash leaves {}: {}",
-                    widgets::plural(n, "photo", "photos"),
-                    if n == 1 { "it" } else { "them" },
-                    first.reason
-                ));
-            }
-            // Either way, these go with the photos removed.
-            copies_line(&mut lines, s);
-            edits_line(&mut lines, s);
-            shared_line(&mut lines, t);
-            if t.other_computers {
-                lines.push(OTHER_COMPUTERS_TRASH.into());
-            }
-            if let Some(first) = plan.skipped().first() {
-                let n = plan.skipped().len();
-                lines.push(format!(
-                    "{} {}: {}",
-                    widgets::plural(n, "photo is", "photos are"),
-                    if n == 1 {
-                        "left as it is"
-                    } else {
-                        "left as they are"
-                    },
-                    first.reason
-                ));
-            }
-            let title = match s.names.as_slice() {
-                [one] if !rejected => {
-                    format!("Move “{one}” to the Trash, or just remove it from the catalog?")
+fn delete_or(
+    plan: &Plan,
+    trash: Option<&Plan>,
+    permanent: Option<&Plan>,
+    verb: &Verb,
+    language: crate::app::ui::i18n::Language,
+) -> Question {
+    let (title, lines, actions) =
+        match (verb, trash) {
+            (Verb::Delete { rejected }, Some(trash)) => {
+                let (s, t) = (plan.summary(), trash.summary());
+                let mut lines = Vec::new();
+                if s.names.len() > 1 {
+                    lines.push(names_line(&s.names, language));
                 }
-                names => format!(
-                    "Move the {} {} to the Trash, or just remove {} from the catalog?",
-                    names.len(),
-                    match (rejected, names.len()) {
-                        (true, 1) => "rejected photo",
-                        (true, _) => "rejected photos",
-                        (false, 1) => "selected photo",
-                        (false, _) => "selected photos",
-                    },
-                    if names.len() == 1 { "it" } else { "them" }
-                ),
-            };
-            (
-                title,
-                lines,
-                vec![
-                    ("Remove from Catalog", Choice::Plan),
-                    ("Move to Trash", Choice::Trash),
-                ],
-            )
-        }
-        // None of the files can go to the Trash, and some can only be
-        // deleted permanently.
-        (Verb::Delete { rejected }, None) if permanent.is_some() => {
-            let (_, lines, action) = question_of(plan, &Verb::Remove);
-            let s = plan.summary();
-            let title = match s.names.as_slice() {
-                [one] if !rejected => {
-                    format!("Remove “{one}” from the catalog, or delete it permanently?")
+                lines.push(trash_line(t, language));
+                // What Remove takes and Move to Trash leaves: files that can't go.
+                let only_removed: Vec<&file_ops::Skipped> = trash
+                    .skipped()
+                    .iter()
+                    .filter(|k| plan.skipped().iter().all(|r| r.photo != k.photo))
+                    .collect();
+                if let Some(first) = only_removed.first() {
+                    let n = only_removed.len();
+                    lines.push(language.format(
+                    "{0} can only be removed from the catalog; Move to Trash leaves {1}: {2}",
+                    &[
+                        ("{0}", language.plural(n, "photo", "photos")),
+                        (
+                            "{1}",
+                            (if n == 1 {
+                                    language.text("it")
+                                } else {
+                                    language.text("them")
+                                }).to_string(),
+                        ),
+                        ("{2}", format!("{}", first.reason)),
+                    ],
+                ));
                 }
-                names => format!(
-                    "Remove the {} {} from the catalog, or delete {} permanently?",
-                    names.len(),
-                    match (rejected, names.len()) {
-                        (true, 1) => "rejected photo",
-                        (true, _) => "rejected photos",
-                        (false, 1) => "selected photo",
-                        (false, _) => "selected photos",
-                    },
-                    if names.len() == 1 { "it" } else { "them" }
-                ),
-            };
-            (title, lines, vec![(action, Choice::Plan)])
-        }
-        (Verb::Delete { .. }, None) => {
-            let (title, lines, action) = question_of(plan, &Verb::Remove);
-            (title, lines, vec![(action, Choice::Plan)])
-        }
-        _ => {
-            let (title, lines, action) = question_of(plan, verb);
-            (title, lines, vec![(action, Choice::Plan)])
-        }
-    };
+                // Either way, these go with the photos removed.
+                copies_line(&mut lines, s, language);
+                edits_line(&mut lines, s, language);
+                shared_line(&mut lines, t, language);
+                if t.other_computers {
+                    lines.push(language.text(OTHER_COMPUTERS_TRASH).into());
+                }
+                if let Some(first) = plan.skipped().first() {
+                    let n = plan.skipped().len();
+                    lines.push(format!(
+                        "{} {}: {}",
+                        language.plural(n, "photo is", "photos are"),
+                        if n == 1 {
+                            language.text("left as it is")
+                        } else {
+                            language.text("left as they are")
+                        },
+                        first.reason
+                    ));
+                }
+                let title = match s.names.as_slice() {
+                    [one] if !rejected => language.format(
+                        "Move “{one}” to the Trash, or just remove it from the catalog?",
+                        &[("{one}", one.to_string())],
+                    ),
+                    names => language.format(
+                        "Move the {0} {1} to the Trash, or just remove {2} from the catalog?",
+                        &[
+                            ("{0}", format!("{}", names.len())),
+                            (
+                                "{1}",
+                                (match (rejected, names.len()) {
+                                    (true, 1) => language.text("rejected photo"),
+                                    (true, _) => language.text("rejected photos"),
+                                    (false, 1) => language.text("selected photo"),
+                                    (false, _) => language.text("selected photos"),
+                                })
+                                .to_string(),
+                            ),
+                            (
+                                "{2}",
+                                (if names.len() == 1 {
+                                    language.text("it")
+                                } else {
+                                    language.text("them")
+                                })
+                                .to_string(),
+                            ),
+                        ],
+                    ),
+                };
+                (
+                    title,
+                    lines,
+                    vec![
+                        (language.text("Remove from Catalog"), Choice::Plan),
+                        (language.text("Move to Trash"), Choice::Trash),
+                    ],
+                )
+            }
+            // None of the files can go to the Trash, and some can only be
+            // deleted permanently.
+            (Verb::Delete { rejected }, None) if permanent.is_some() => {
+                let (_, lines, action) = question_of(plan, &Verb::Remove, language);
+                let s = plan.summary();
+                let title = match s.names.as_slice() {
+                    [one] if !rejected => language.format(
+                        "Remove “{one}” from the catalog, or delete it permanently?",
+                        &[("{one}", one.to_string())],
+                    ),
+                    names => language.format(
+                        "Remove the {0} {1} from the catalog, or delete {2} permanently?",
+                        &[
+                            ("{0}", format!("{}", names.len())),
+                            (
+                                "{1}",
+                                (match (rejected, names.len()) {
+                                    (true, 1) => language.text("rejected photo"),
+                                    (true, _) => language.text("rejected photos"),
+                                    (false, 1) => language.text("selected photo"),
+                                    (false, _) => language.text("selected photos"),
+                                })
+                                .to_string(),
+                            ),
+                            (
+                                "{2}",
+                                (if names.len() == 1 {
+                                    language.text("it")
+                                } else {
+                                    language.text("them")
+                                })
+                                .to_string(),
+                            ),
+                        ],
+                    ),
+                };
+                (title, lines, vec![(action, Choice::Plan)])
+            }
+            (Verb::Delete { .. }, None) => {
+                let (title, lines, action) = question_of(plan, &Verb::Remove, language);
+                (title, lines, vec![(action, Choice::Plan)])
+            }
+            _ => {
+                let (title, lines, action) = question_of(plan, verb, language);
+                (title, lines, vec![(action, Choice::Plan)])
+            }
+        };
     Question {
         title,
-        warning: (*verb == Verb::DeletePermanently).then_some(PERMANENT_WARNING),
+        warning: (*verb == Verb::DeletePermanently).then_some(language.text(PERMANENT_WARNING)),
         lines,
         actions,
     }
 }
 
 /// `files` files, and `companions` sidecar files when there are any.
-fn files_and_sidecars(files: usize, companions: usize) -> String {
+fn files_and_sidecars(
+    files: usize,
+    companions: usize,
+    language: crate::app::ui::i18n::Language,
+) -> String {
     if companions > 0 {
-        format!(
-            "{} (and {})",
-            widgets::plural(files, "file", "files"),
-            widgets::plural(companions, "sidecar file", "sidecar files")
+        language.format(
+            "{0} (and {1})",
+            &[
+                ("{0}", language.plural(files, "file", "files")),
+                (
+                    "{1}",
+                    language.plural(companions, "sidecar file", "sidecar files"),
+                ),
+            ],
         )
     } else {
-        widgets::plural(files, "file", "files")
+        language.plural(files, "file", "files")
     }
 }
 
 /// What a move does on disk: copied to another drive, with the rest (on
 /// the destination's drive already) moved by renaming.
-fn move_lines(s: &file_ops::Summary) -> Vec<String> {
+fn move_lines(s: &file_ops::Summary, language: crate::app::ui::i18n::Language) -> Vec<String> {
     let mut lines = Vec::new();
     let (mut files, mut companions) = (s.files, s.companions);
     if let Some(across) = &s.across {
-        lines.push(across_line(across));
+        lines.push(across_line(across, language));
         files = files.saturating_sub(across.files);
         companions = companions.saturating_sub(across.companions);
     }
     if files > 0 || s.across.is_none() {
-        lines.push(format!(
-            "{} will be moved on disk.",
-            files_and_sidecars(files, companions)
+        lines.push(language.format(
+            "{0} will be moved on disk.",
+            &[("{0}", files_and_sidecars(files, companions, language))],
         ));
     }
     lines
@@ -657,33 +735,31 @@ fn move_lines(s: &file_ops::Summary) -> Vec<String> {
 /// What a move to another drive does: copies the files there, checks
 /// them, then puts their originals in the Trash; those on a network share,
 /// which has no Trash, stay there.
-fn across_line(across: &file_ops::Across) -> String {
+fn across_line(across: &file_ops::Across, language: crate::app::ui::i18n::Language) -> String {
     let (files, companions) = (across.files, across.companions);
-    let what = files_and_sidecars(files, companions);
+    let what = files_and_sidecars(files, companions, language);
     let drive = crate::platform::volume::name_of_mount(&across.volume);
     let (copied, free) = (size(across.bytes), size(across.available));
     if across.originals_stay > 0 && across.originals_stay >= files {
         let stay = match files + companions {
-            1 => "Its original stays",
-            _ => "Their originals stay",
+            1 => language.text("Its original stays"),
+            _ => language.text("Their originals stay"),
         };
-        return format!(
-            "{what} will be copied to “{drive}” ({copied} of {free} free) and checked. {stay} on the network share: it has no Trash."
-        );
+        return language.format("{what} will be copied to “{drive}” ({copied} of {free} free) and checked. {stay} on the network share: it has no Trash.", &[("{what}", what), ("{drive}", drive), ("{copied}", copied), ("{free}", free), ("{stay}", stay.to_string())]);
     }
-    let mut line = format!(
-        "{what} will be copied to “{drive}” ({copied} of {free} free), checked, and then {} put in the Trash.",
-        if files + companions == 1 {
-            "its original"
+    let mut line = language.format("{what} will be copied to “{drive}” ({copied} of {free} free), checked, and then {0} put in the Trash.", &[("{what}", what), ("{drive}", drive), ("{copied}", copied), ("{free}", free), ("{0}", (if files + companions == 1 {
+            language.text("its original")
         } else {
-            "their originals"
-        }
-    );
+            language.text("their originals")
+        }).to_string())]);
     match across.originals_stay {
         0 => {}
-        1 => line.push_str(" The original of 1 file stays on its network share: it has no Trash."),
-        n => line.push_str(&format!(
-            " The originals of {n} files stay on their network share: it has no Trash."
+        1 => line.push_str(
+            language.text(" The original of 1 file stays on its network share: it has no Trash."),
+        ),
+        n => line.push_str(&language.format(
+            " The originals of {n} files stay on their network share: it has no Trash.",
+            &[("{n}", format!("{n}"))],
         )),
     }
     line
@@ -692,26 +768,36 @@ fn across_line(across: &file_ops::Across) -> String {
 /// What moving a folder to another drive does: copies all of it there,
 /// checks it, then puts the folder in the Trash; one on a network share,
 /// which has no Trash, stays there.
-fn folder_across_line(across: &file_ops::Across) -> String {
+fn folder_across_line(
+    across: &file_ops::Across,
+    language: crate::app::ui::i18n::Language,
+) -> String {
     let drive = crate::platform::volume::name_of_mount(&across.volume);
     let stays = across.originals_stay > 0;
     let then = match stays {
-        true => ". The folder stays on the network share: it has no Trash.",
-        false => ", and then the folder put in the Trash.",
+        true => language.text(". The folder stays on the network share: it has no Trash."),
+        false => language.text(", and then the folder put in the Trash."),
     };
     if across.files == 0 {
-        return format!("Its folders will be made on “{drive}”{then}");
+        return language.format(
+            "Its folders will be made on “{drive}”{then}",
+            &[("{drive}", drive), ("{then}", then.to_string())],
+        );
     }
     let checked = match stays {
-        true => " and checked",
-        false => ", checked",
+        true => language.text(" and checked"),
+        false => language.text(", checked"),
     };
-    format!(
-        "Its {} will be copied to “{}” ({} of {} free){checked}{then}",
-        widgets::plural(across.files, "file", "files"),
-        drive,
-        size(across.bytes),
-        size(across.available),
+    language.format(
+        "Its {0} will be copied to “{1}” ({2} of {3} free){checked}{then}",
+        &[
+            ("{0}", language.plural(across.files, "file", "files")),
+            ("{1}", drive),
+            ("{2}", size(across.bytes)),
+            ("{3}", size(across.available)),
+            ("{checked}", checked.to_string()),
+            ("{then}", then.to_string()),
+        ],
     )
 }
 
@@ -744,18 +830,22 @@ fn kept_line(kept: &[file_ops::KeptOriginal]) -> Option<String> {
 }
 
 /// [`question`] for one plan and its one action.
-fn question_of(plan: &Plan, verb: &Verb) -> (String, Vec<String>, &'static str) {
+fn question_of(
+    plan: &Plan,
+    verb: &Verb,
+    language: crate::app::ui::i18n::Language,
+) -> (String, Vec<String>, &'static str) {
     let s = plan.summary();
     let mut lines = Vec::new();
     if s.names.len() > 1 {
-        lines.push(names_line(&s.names));
+        lines.push(names_line(&s.names, language));
     }
     let left = |lines: &mut Vec<String>, stay: (&str, &str)| {
         if !plan.skipped().is_empty() {
             let n = plan.skipped().len();
             lines.push(format!(
                 "{} {}: {}",
-                widgets::plural(n, "photo is", "photos are"),
+                language.plural(n, "photo is", "photos are"),
                 if n == 1 { stay.0 } else { stay.1 },
                 plan.skipped()
                     .first()
@@ -766,164 +856,259 @@ fn question_of(plan: &Plan, verb: &Verb) -> (String, Vec<String>, &'static str) 
     };
     let (title, action) = match verb {
         Verb::Remove | Verb::Delete { .. } => {
-            lines.push("Remove from Catalog leaves the files on disk.".into());
+            lines.push(
+                language
+                    .text("Remove from Catalog leaves the files on disk.")
+                    .into(),
+            );
             if s.copies > 0 {
-                lines.push(format!(
-                    "{} removed with {}.",
-                    widgets::plural(s.copies, "virtual copy is", "virtual copies are"),
-                    if s.copies == 1 {
-                        "its photo"
-                    } else {
-                        "their photos"
-                    }
-                ));
+                lines.push(
+                    language.format(
+                        "{0} removed with {1}.",
+                        &[
+                            (
+                                "{0}",
+                                language.plural(s.copies, "virtual copy is", "virtual copies are"),
+                            ),
+                            (
+                                "{1}",
+                                (if s.copies == 1 {
+                                    language.text("its photo")
+                                } else {
+                                    language.text("their photos")
+                                })
+                                .to_string(),
+                            ),
+                        ],
+                    ),
+                );
             }
             if s.edited > 0 {
-                lines.push(format!(
-                    "{} edits in RAWmakase; they are removed too. Adding the file again doesn't bring them back.",
-                    widgets::plural(s.edited, "photo has", "photos have")
-                ));
+                lines.push(language.format("{0} edits in RAWmakase; they are removed too. Adding the file again doesn't bring them back.", &[("{0}", language.plural(s.edited, "photo has", "photos have"))]));
             }
-            left(&mut lines, ("left as it is", "left as they are"));
+            left(
+                &mut lines,
+                (
+                    language.text("left as it is"),
+                    language.text("left as they are"),
+                ),
+            );
             let title = match s.names.as_slice() {
-                [one] if s.photos == 1 => format!("Remove “{one}” from the catalog?"),
-                _ => format!(
-                    "Remove {} from the catalog?",
-                    widgets::plural(s.photos, "photo", "photos")
+                [one] if s.photos == 1 => language.format(
+                    "Remove “{one}” from the catalog?",
+                    &[("{one}", one.to_string())],
+                ),
+                _ => language.format(
+                    "Remove {0} from the catalog?",
+                    &[("{0}", language.plural(s.photos, "photo", "photos"))],
                 ),
             };
-            (title, "Remove from Catalog")
+            (title, language.text("Remove from Catalog"))
         }
         Verb::Trash => {
-            lines.push(trash_line(s));
-            copies_line(&mut lines, s);
-            edits_line(&mut lines, s);
-            shared_line(&mut lines, s);
+            lines.push(trash_line(s, language));
+            copies_line(&mut lines, s, language);
+            edits_line(&mut lines, s, language);
+            shared_line(&mut lines, s, language);
             if s.other_computers {
-                lines.push(OTHER_COMPUTERS_TRASH.into());
+                lines.push(language.text(OTHER_COMPUTERS_TRASH).into());
             }
-            left(&mut lines, ("left as it is", "left as they are"));
+            left(
+                &mut lines,
+                (
+                    language.text("left as it is"),
+                    language.text("left as they are"),
+                ),
+            );
             let title = match s.names.as_slice() {
-                [one] => format!("Move “{one}” to the Trash?"),
-                names => format!(
-                    "Move {} to the Trash?",
-                    widgets::plural(names.len(), "photo", "photos")
+                [one] => {
+                    language.format("Move “{one}” to the Trash?", &[("{one}", one.to_string())])
+                }
+                names => language.format(
+                    "Move {0} to the Trash?",
+                    &[("{0}", language.plural(names.len(), "photo", "photos"))],
                 ),
             };
-            (title, "Move to Trash")
+            (title, language.text("Move to Trash"))
         }
         Verb::DeletePermanently => {
-            lines.push(format!(
-                "{} will be deleted from disk.",
-                files_and_sidecars(s.files, s.companions)
+            lines.push(language.format(
+                "{0} will be deleted from disk.",
+                &[("{0}", files_and_sidecars(s.files, s.companions, language))],
             ));
             if s.copies > 0 {
-                lines.push(format!(
-                    "{} removed with {}.",
-                    widgets::plural(s.copies, "virtual copy is", "virtual copies are"),
-                    if s.copies == 1 {
-                        "its photo"
-                    } else {
-                        "their photos"
-                    }
-                ));
+                lines.push(
+                    language.format(
+                        "{0} removed with {1}.",
+                        &[
+                            (
+                                "{0}",
+                                language.plural(s.copies, "virtual copy is", "virtual copies are"),
+                            ),
+                            (
+                                "{1}",
+                                (if s.copies == 1 {
+                                    language.text("its photo")
+                                } else {
+                                    language.text("their photos")
+                                })
+                                .to_string(),
+                            ),
+                        ],
+                    ),
+                );
             }
             if s.edited > 0 {
-                lines.push(format!(
-                    "{} edits in RAWmakase; they are deleted too.",
-                    widgets::plural(s.edited, "photo has", "photos have")
+                lines.push(language.format(
+                    "{0} edits in RAWmakase; they are deleted too.",
+                    &[("{0}", language.plural(s.edited, "photo has", "photos have"))],
                 ));
             }
-            shared_line(&mut lines, s);
+            shared_line(&mut lines, s, language);
             if s.other_computers {
-                lines.push("Other computers using this catalog lose these photos too.".into());
+                lines.push(
+                    language
+                        .text("Other computers using this catalog lose these photos too.")
+                        .into(),
+                );
             }
-            left(&mut lines, ("left as it is", "left as they are"));
+            left(
+                &mut lines,
+                (
+                    language.text("left as it is"),
+                    language.text("left as they are"),
+                ),
+            );
             let title = match s.names.as_slice() {
-                [one] => format!("Delete “{one}” permanently?"),
-                names => format!(
-                    "Delete {} permanently?",
-                    widgets::plural(names.len(), "photo", "photos")
+                [one] => {
+                    language.format("Delete “{one}” permanently?", &[("{one}", one.to_string())])
+                }
+                names => language.format(
+                    "Delete {0} permanently?",
+                    &[("{0}", language.plural(names.len(), "photo", "photos"))],
                 ),
             };
-            (title, "Delete Permanently")
+            (title, language.text("Delete Permanently"))
         }
         Verb::TrashFolder { name, .. } => {
             let tree = s.tree.clone().unwrap_or_default();
-            lines.extend(trash_folder_lines(s, &tree));
-            (trash_folder_title(name, &tree), "Move to Trash")
+            lines.extend(trash_folder_lines(s, &tree, language));
+            (
+                trash_folder_title(name, &tree, language),
+                language.text("Move to Trash"),
+            )
         }
         Verb::MoveFolder {
             name, into, joins, ..
         } => {
-            lines.push(format!(
-                "The folder moves on disk with the {} and the folders in it.",
-                widgets::plural(s.photos, "photo", "photos")
+            lines.push(language.format(
+                "The folder moves on disk with the {0} and the folders in it.",
+                &[("{0}", language.plural(s.photos, "photo", "photos"))],
             ));
             if let Some(joins) = joins {
-                lines.push(format!(
-                    "“{name}” is no longer a root folder: it becomes a folder of “{joins}”."
+                lines.push(language.format(
+                    "“{name}” is no longer a root folder: it becomes a folder of “{joins}”.",
+                    &[("{name}", name.to_string()), ("{joins}", joins.to_string())],
                 ));
             }
             if let Some(across) = &s.across {
-                lines.push(folder_across_line(across));
+                lines.push(folder_across_line(across, language));
             }
             if s.other_computers {
                 lines.push(
-                    "Other computers using this catalog find these photos missing until the folder moves there too."
+                    language.text("Other computers using this catalog find these photos missing until the folder moves there too.")
                         .into(),
                 );
             }
-            (format!("Move folder “{name}” into “{into}”?"), "Move")
+            (
+                language.format(
+                    "Move folder “{name}” into “{into}”?",
+                    &[("{name}", name.to_string()), ("{into}", into.to_string())],
+                ),
+                language.text("Move"),
+            )
         }
         // Their dialogs ask; this is what they planned.
         Verb::Rename { .. } | Verb::RenameFolder { .. } => {
             for (old, new) in s.renames.iter().take(8) {
                 lines.push(format!("{old} → {new}"));
             }
-            left(&mut lines, ("left as it is", "left as they are"));
-            (
-                format!(
-                    "Rename {}?",
-                    widgets::plural(s.renames.len(), "photo", "photos")
+            left(
+                &mut lines,
+                (
+                    language.text("left as it is"),
+                    language.text("left as they are"),
                 ),
-                "Rename",
+            );
+            (
+                language.format(
+                    "Rename {0}?",
+                    &[("{0}", language.plural(s.renames.len(), "photo", "photos"))],
+                ),
+                language.text("Rename"),
             )
         }
         Verb::Move { .. } | Verb::Create { .. } => {
-            lines.extend(move_lines(s));
+            lines.extend(move_lines(s, language));
             if s.copies > 0 {
-                lines.push(format!(
-                    "{} with {}.",
-                    widgets::plural(s.copies, "virtual copy goes", "virtual copies go"),
-                    if s.copies == 1 {
-                        "its photo"
-                    } else {
-                        "their photos"
-                    }
-                ));
+                lines.push(
+                    language.format(
+                        "{0} with {1}.",
+                        &[
+                            (
+                                "{0}",
+                                language.plural(s.copies, "virtual copy goes", "virtual copies go"),
+                            ),
+                            (
+                                "{1}",
+                                (if s.copies == 1 {
+                                    language.text("its photo")
+                                } else {
+                                    language.text("their photos")
+                                })
+                                .to_string(),
+                            ),
+                        ],
+                    ),
+                );
             }
-            shared_line(&mut lines, s);
+            shared_line(&mut lines, s, language);
             if s.other_computers {
                 lines.push(
-                    "Other computers using this catalog find these photos missing until the files move there too."
+                    language.text("Other computers using this catalog find these photos missing until the files move there too.")
                         .into(),
                 );
             }
             left(
                 &mut lines,
-                ("staying where it is", "staying where they are"),
+                (
+                    language.text("staying where it is"),
+                    language.text("staying where they are"),
+                ),
             );
             let photos = match s.names.as_slice() {
                 [one] => format!("“{one}”"),
-                _ => widgets::plural(s.files, "photo", "photos"),
+                _ => language.plural(s.files, "photo", "photos"),
             };
             match verb {
                 Verb::Create { name, parent, .. } => (
-                    format!("Make folder “{name}” in “{parent}” and move {photos} into it?"),
-                    "Make Folder and Move",
+                    language.format(
+                        "Make folder “{name}” in “{parent}” and move {photos} into it?",
+                        &[
+                            ("{name}", name.to_string()),
+                            ("{parent}", parent.to_string()),
+                            ("{photos}", photos),
+                        ],
+                    ),
+                    language.text("Make Folder and Move"),
                 ),
-                Verb::Move { to } => (format!("Move {photos} to “{to}”?"), "Move"),
+                Verb::Move { to } => (
+                    language.format(
+                        "Move {photos} to “{to}”?",
+                        &[("{photos}", photos), ("{to}", to.to_string())],
+                    ),
+                    language.text("Move"),
+                ),
                 Verb::Remove
                 | Verb::Delete { .. }
                 | Verb::Trash
@@ -940,22 +1125,40 @@ fn question_of(plan: &Plan, verb: &Verb) -> (String, Vec<String>, &'static str) 
 
 /// "Move folder “trip” and its 3 folders, 120 photos and 14 other files
 /// to the Trash?", each part left out when there is none.
-fn trash_folder_title(name: &str, t: &file_ops::TreeCounts) -> String {
+fn trash_folder_title(
+    name: &str,
+    t: &file_ops::TreeCounts,
+    language: crate::app::ui::i18n::Language,
+) -> String {
     let parts: Vec<String> = [
-        (t.folders, "folder", "folders"),
-        (t.photos, "photo", "photos"),
-        (t.other_files, "other file", "other files"),
+        (t.folders, language.text("folder"), language.text("folders")),
+        (t.photos, language.text("photo"), language.text("photos")),
+        (
+            t.other_files,
+            language.text("other file"),
+            language.text("other files"),
+        ),
     ]
     .into_iter()
     .filter(|(n, ..)| *n > 0)
-    .map(|(n, one, many)| widgets::plural(n, one, many))
+    .map(|(n, one, many)| language.plural(n, one, many))
     .collect();
     match parts.as_slice() {
-        [] => format!("Move empty folder “{name}” to the Trash?"),
-        [one] => format!("Move folder “{name}” and its {one} to the Trash?"),
-        [rest @ .., last] => format!(
-            "Move folder “{name}” and its {} and {last} to the Trash?",
-            rest.join(", ")
+        [] => language.format(
+            "Move empty folder “{name}” to the Trash?",
+            &[("{name}", name.to_string())],
+        ),
+        [one] => language.format(
+            "Move folder “{name}” and its {one} to the Trash?",
+            &[("{name}", name.to_string()), ("{one}", one.to_string())],
+        ),
+        [rest @ .., last] => language.format(
+            "Move folder “{name}” and its {0} and {last} to the Trash?",
+            &[
+                ("{name}", name.to_string()),
+                ("{0}", rest.join(", ")),
+                ("{last}", last.to_string()),
+            ],
         ),
     }
 }
@@ -963,14 +1166,21 @@ fn trash_folder_title(name: &str, t: &file_ops::TreeCounts) -> String {
 /// What a folder's question says below its title: its other files by name,
 /// the virtual copies and edits that go, and what the catalog has in it
 /// that isn't on disk.
-fn trash_folder_lines(s: &file_ops::Summary, t: &file_ops::TreeCounts) -> Vec<String> {
+fn trash_folder_lines(
+    s: &file_ops::Summary,
+    t: &file_ops::TreeCounts,
+    language: crate::app::ui::i18n::Language,
+) -> Vec<String> {
     let mut lines = Vec::new();
     if t.other_files > 0 {
         let more = t.other_files - t.other_names.len();
         let names = t.other_names.join(", ");
         lines.push(match more {
-            0 => format!("Other files: {names}."),
-            n => format!("Other files: {names} and {n} more."),
+            0 => language.format("Other files: {names}.", &[("{names}", names)]),
+            n => language.format(
+                "Other files: {names} and {n} more.",
+                &[("{names}", names), ("{n}", format!("{n}"))],
+            ),
         });
     }
     // Copies of photos elsewhere are said apart.
@@ -978,86 +1188,174 @@ fn trash_folder_lines(s: &file_ops::Summary, t: &file_ops::TreeCounts) -> Vec<St
         copies: s.copies.saturating_sub(t.stray_copies),
         ..s.clone()
     };
-    copies_line(&mut lines, &own);
+    copies_line(&mut lines, &own, language);
     if t.stray_copies > 0 {
-        lines.push(format!(
-            "{} in it, of {} elsewhere, {} removed too.",
-            widgets::plural(t.stray_copies, "virtual copy", "virtual copies"),
-            if t.stray_copies == 1 {
-                "a photo"
-            } else {
-                "photos"
-            },
-            if t.stray_copies == 1 { "is" } else { "are" }
-        ));
+        lines.push(
+            language.format(
+                "{0} in it, of {1} elsewhere, {2} removed too.",
+                &[
+                    (
+                        "{0}",
+                        language.plural(t.stray_copies, "virtual copy", "virtual copies"),
+                    ),
+                    (
+                        "{1}",
+                        (if t.stray_copies == 1 {
+                            language.text("a photo")
+                        } else {
+                            language.contextual("file-operation.photos", "photos")
+                        })
+                        .to_string(),
+                    ),
+                    (
+                        "{2}",
+                        (if t.stray_copies == 1 {
+                            language.contextual("file-operation.auxiliary", "is")
+                        } else {
+                            language.contextual("file-operation.auxiliary", "are")
+                        })
+                        .to_string(),
+                    ),
+                ],
+            ),
+        );
     }
-    edits_line(&mut lines, s);
+    edits_line(&mut lines, s, language);
     if t.missing_photos > 0 {
-        lines.push(format!(
-            "{} in the catalog whose {} missing {} removed from the catalog too.",
-            widgets::plural(t.missing_photos, "photo", "photos"),
-            if t.missing_photos == 1 {
-                "file is"
-            } else {
-                "files are"
-            },
-            if t.missing_photos == 1 { "is" } else { "are" }
-        ));
+        lines.push(
+            language.format(
+                "{0} in the catalog whose {1} missing {2} removed from the catalog too.",
+                &[
+                    ("{0}", language.plural(t.missing_photos, "photo", "photos")),
+                    (
+                        "{1}",
+                        (if t.missing_photos == 1 {
+                            language.text("file is")
+                        } else {
+                            language.text("files are")
+                        })
+                        .to_string(),
+                    ),
+                    (
+                        "{2}",
+                        (if t.missing_photos == 1 {
+                            language.contextual("file-operation.auxiliary", "is")
+                        } else {
+                            language.contextual("file-operation.auxiliary", "are")
+                        })
+                        .to_string(),
+                    ),
+                ],
+            ),
+        );
     }
     if t.missing_folders > 0 {
-        lines.push(format!(
-            "{} in the catalog that {} missing on disk {} removed from the catalog too.",
-            widgets::plural(t.missing_folders, "folder", "folders"),
-            if t.missing_folders == 1 { "is" } else { "are" },
-            if t.missing_folders == 1 { "is" } else { "are" }
-        ));
+        lines.push(
+            language.format(
+                "{0} in the catalog that {1} missing on disk {2} removed from the catalog too.",
+                &[
+                    (
+                        "{0}",
+                        language.plural(t.missing_folders, "folder", "folders"),
+                    ),
+                    (
+                        "{1}",
+                        (if t.missing_folders == 1 {
+                            language.contextual("file-operation.existing", "is")
+                        } else {
+                            language.contextual("file-operation.existing", "are")
+                        })
+                        .to_string(),
+                    ),
+                    (
+                        "{2}",
+                        (if t.missing_folders == 1 {
+                            language.contextual("file-operation.auxiliary", "is")
+                        } else {
+                            language.contextual("file-operation.auxiliary", "are")
+                        })
+                        .to_string(),
+                    ),
+                ],
+            ),
+        );
     }
     if s.other_computers {
-        lines.push(OTHER_COMPUTERS_TRASH.into());
+        lines.push(language.text(OTHER_COMPUTERS_TRASH).into());
     }
     lines
 }
 
 /// "2 files (and 1 sidecar file) go to the Trash."
-fn trash_line(s: &file_ops::Summary) -> String {
+fn trash_line(s: &file_ops::Summary, language: crate::app::ui::i18n::Language) -> String {
     let files = match (s.files, s.companions) {
-        (n, 0) => widgets::plural(n, "file", "files"),
-        (n, c) => format!(
-            "{} (and {})",
-            widgets::plural(n, "file", "files"),
-            widgets::plural(c, "sidecar file", "sidecar files")
+        (n, 0) => language.plural(n, "file", "files"),
+        (n, c) => language.format(
+            "{0} (and {1})",
+            &[
+                ("{0}", language.plural(n, "file", "files")),
+                ("{1}", language.plural(c, "sidecar file", "sidecar files")),
+            ],
         ),
     };
-    format!(
-        "{files} {} to the Trash.",
-        if s.files == 1 { "goes" } else { "go" }
+    language.format(
+        "{files} {0} to the Trash.",
+        &[
+            ("{files}", files),
+            (
+                "{0}",
+                (if s.files == 1 {
+                    language.text("goes")
+                } else {
+                    language.text("go")
+                })
+                .to_string(),
+            ),
+        ],
     )
 }
 
 /// "1 virtual copy is removed with its photo."
-fn copies_line(lines: &mut Vec<String>, s: &file_ops::Summary) {
+fn copies_line(
+    lines: &mut Vec<String>,
+    s: &file_ops::Summary,
+    language: crate::app::ui::i18n::Language,
+) {
     if s.copies > 0 {
-        lines.push(format!(
-            "{} removed with {}.",
-            widgets::plural(s.copies, "virtual copy is", "virtual copies are"),
-            if s.copies == 1 {
-                "its photo"
-            } else {
-                "their photos"
-            }
-        ));
+        lines.push(
+            language.format(
+                "{0} removed with {1}.",
+                &[
+                    (
+                        "{0}",
+                        language.plural(s.copies, "virtual copy is", "virtual copies are"),
+                    ),
+                    (
+                        "{1}",
+                        (if s.copies == 1 {
+                            language.text("its photo")
+                        } else {
+                            language.text("their photos")
+                        })
+                        .to_string(),
+                    ),
+                ],
+            ),
+        );
     }
 }
 
 /// That edits made in RAWmakase go with photos removed, and don't come
 /// back with a file put back from the Trash.
-fn edits_line(lines: &mut Vec<String>, s: &file_ops::Summary) {
+fn edits_line(
+    lines: &mut Vec<String>,
+    s: &file_ops::Summary,
+    language: crate::app::ui::i18n::Language,
+) {
     match s.edited {
         0 => {}
-        1 => lines.push("1 photo has edits in RAWmakase; they are removed with it. Putting the file back from the Trash brings back the file, not its edits.".into()),
-        n => lines.push(format!(
-            "{n} photos have edits in RAWmakase; they are removed with them. Putting the files back from the Trash brings back the files, not their edits."
-        )),
+        1 => lines.push(language.text("1 photo has edits in RAWmakase; they are removed with it. Putting the file back from the Trash brings back the file, not its edits.").into()),
+        n => lines.push(language.format("{n} photos have edits in RAWmakase; they are removed with them. Putting the files back from the Trash brings back the files, not their edits.", &[("{n}", format!("{n}"))])),
     }
 }
 
@@ -1066,15 +1364,42 @@ const OTHER_COMPUTERS_TRASH: &str =
     "Other computers using this catalog lose these photos too; their copies of the files stay.";
 
 /// "1 sidecar file stays where it is: other files read it too."
-fn shared_line(lines: &mut Vec<String>, s: &file_ops::Summary) {
+fn shared_line(
+    lines: &mut Vec<String>,
+    s: &file_ops::Summary,
+    language: crate::app::ui::i18n::Language,
+) {
     let n = s.shared_companions.len();
     if n > 0 {
-        lines.push(format!(
-            "{} where {}: other files read {} too.",
-            widgets::plural(n, "sidecar file stays", "sidecar files stay"),
-            if n == 1 { "it is" } else { "they are" },
-            if n == 1 { "it" } else { "them" }
-        ));
+        lines.push(
+            language.format(
+                "{0} where {1}: other files read {2} too.",
+                &[
+                    (
+                        "{0}",
+                        language.plural(n, "sidecar file stays", "sidecar files stay"),
+                    ),
+                    (
+                        "{1}",
+                        (if n == 1 {
+                            language.text("it is")
+                        } else {
+                            language.text("they are")
+                        })
+                        .to_string(),
+                    ),
+                    (
+                        "{2}",
+                        (if n == 1 {
+                            language.text("it")
+                        } else {
+                            language.text("them")
+                        })
+                        .to_string(),
+                    ),
+                ],
+            ),
+        );
     }
 }
 
@@ -1581,7 +1906,13 @@ impl Editor {
         else {
             return;
         };
-        let q = question(plan, trash.as_deref(), permanent.as_deref(), verb);
+        let q = question(
+            plan,
+            trash.as_deref(),
+            permanent.as_deref(),
+            verb,
+            crate::app::ui::i18n::language(ctx),
+        );
         let id = match verb {
             Verb::Remove => "remove-photos",
             Verb::Delete { .. } => "delete-photos",
@@ -1939,6 +2270,8 @@ impl Editor {
 
     /// The top bar's part while an operation runs: what it does, and Stop.
     pub(in crate::app) fn file_op_progress(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         if let Some((text, stoppable)) = self.import_progress() {
             let palette = crate::app::ui::theme::palette(ui.ctx());
             ui.label(
@@ -1948,8 +2281,8 @@ impl Editor {
             );
             if stoppable
                 && ui
-                    .small_button("Stop")
-                    .on_hover_text("Stop after the photo under way")
+                    .small_button(crate::app::ui::i18n::tr(ui.ctx(), "Stop"))
+                    .on_hover_text(ui_language.text("Stop after the photo under way"))
                     .clicked()
             {
                 self.file_ops.stop();
@@ -2038,8 +2371,8 @@ impl Editor {
         );
         if stoppable
             && ui
-                .small_button("Stop")
-                .on_hover_text("Stop after the photo under way")
+                .small_button(crate::app::ui::i18n::tr(ui.ctx(), "Stop"))
+                .on_hover_text(ui_language.text("Stop after the photo under way"))
                 .clicked()
         {
             self.file_ops.stop();

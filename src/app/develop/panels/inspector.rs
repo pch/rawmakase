@@ -61,6 +61,8 @@ impl Editor {
     /// cyan, magenta, yellow and gray, with clipping indicators in the corners.
     /// Dragging in it moves Blacks, Shadows, Exposure, Highlights or Whites.
     pub(in crate::app) fn histogram_ui(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         let (rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 96.), Sense::hover());
@@ -219,11 +221,11 @@ impl Editor {
             let left = side == ClipSide::Shadows;
             let response = ui
                 .interact(hit, ui.id().with(("clip", left)), Sense::click())
-                .on_hover_text(if left {
+                .on_hover_text(ui_language.text(if left {
                     "Show shadow clipping · J shows both"
                 } else {
                     "Show highlight clipping · J shows both"
-                });
+                }));
             if response.clicked() {
                 self.view.clipping.toggle(side);
             }
@@ -353,10 +355,17 @@ impl Editor {
     /// settings, or Remove's, Red Eye's or Masking's. Its tools are on the
     /// rail.
     pub(in crate::app) fn tool_drawer(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let Some(name) = self.drawer_caption() else {
             return;
         };
-        crate::app::ui::widgets::panel_caption(ui, &name);
+        let shown = if self.view.tool() == Tool::AiRetouch {
+            name.as_str()
+        } else {
+            ui_language.text(&name)
+        };
+        crate::app::ui::widgets::panel_caption(ui, shown);
         let drawer = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
             drawer_frame().show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::S);
@@ -466,21 +475,27 @@ impl Editor {
                 if ui
                     .add_sized(
                         [w, CROP_CONTROL],
-                        egui::Button::new("Ruler").selected(armed),
+                        egui::Button::new(ui_language.text("Ruler")).selected(armed),
                     )
-                    .on_hover_text(
+                    .on_hover_text(ui_language.text(
                         "Drag along a horizon or vertical to level it · or Cmd-drag on the photo",
-                    )
+                    ))
                     .clicked()
                 {
                     self.view.ruler = if armed { Ruler::Off } else { Ruler::Armed };
                 }
                 if ui
                     .add_enabled_ui(!analysing, |ui| {
-                        ui.add_sized([w, CROP_CONTROL], egui::Button::new("Auto"))
+                        ui.add_sized(
+                            [w, CROP_CONTROL],
+                            egui::Button::new(ui_language.text("Auto")),
+                        )
                     })
                     .inner
-                    .on_hover_text("Level the photo as Upright's Level would, by its angle alone")
+                    .on_hover_text(
+                        ui_language
+                            .text("Level the photo as Upright's Level would, by its angle alone"),
+                    )
                     .clicked()
                 {
                     action = Some(CropAction::AutoStraighten);
@@ -515,11 +530,14 @@ impl Editor {
                 crate::app::ui::widgets::named_menu(
                     crate::app::ui::widgets::dropdown_of_height(ui, "crop-guide", CROP_CONTROL)
                         .width(ui.available_width() - show - 4.)
-                        .selected_text(guides.guide.name())
+                        .selected_text(ui_language.text(guides.guide.name()))
                         .show_ui(ui, |ui| {
                             for guide in Guide::ALL {
                                 if ui
-                                    .selectable_label(guides.guide == guide, guide.name())
+                                    .selectable_label(
+                                        guides.guide == guide,
+                                        ui_language.text(guide.name()),
+                                    )
                                     .clicked()
                                 {
                                     guides.guide = guide;
@@ -530,7 +548,7 @@ impl Editor {
                     "Overlay",
                 )
                 .response
-                .on_hover_text("O cycles the overlays, Shift+O turns them");
+                .on_hover_text(ui_language.text("O cycles the overlays, Shift+O turns them"));
                 crate::app::ui::widgets::named_menu(
                     crate::app::ui::widgets::dropdown_of_height(
                         ui,
@@ -538,26 +556,32 @@ impl Editor {
                         CROP_CONTROL,
                     )
                     .width(show)
-                    .selected_text(guides.show.name())
+                    .selected_text(ui_language.text(guides.show.name()))
                     .show_ui(ui, |ui| {
                         for when in GuideShow::ALL {
-                            ui.selectable_value(&mut guides.show, when, when.name());
+                            ui.selectable_value(
+                                &mut guides.show,
+                                when,
+                                ui_language.text(when.name()),
+                            );
                         }
                     }),
                     "Show overlay",
                 )
                 .response
-                .on_hover_text(
+                .on_hover_text(ui_language.text(
                     "When the overlay shows: always, with the pointer over the photo, or never",
-                );
+                ));
             });
             ui.add_space(space::S);
             ui.horizontal(|ui| {
                 ui.add_space(control_left(ui));
                 let w = (ui.available_width() - 4.) / 2.;
                 if ui
-                    .add_sized([w, 24.], egui::Button::new("Reset"))
-                    .on_hover_text("Remove the crop, straightening, rotation and flips")
+                    .add_sized([w, 24.], egui::Button::new(ui_language.text("Reset")))
+                    .on_hover_text(
+                        ui_language.text("Remove the crop, straightening, rotation and flips"),
+                    )
                     .clicked()
                 {
                     r.crop = [0., 0., 1., 1.];
@@ -572,11 +596,12 @@ impl Editor {
                     .add_sized(
                         [w, 24.],
                         egui::Button::new(
-                            egui::RichText::new("Done").color(palette.on_accent_text(Tone::BRIGHT)),
+                            egui::RichText::new(ui_language.text("Done"))
+                                .color(palette.on_accent_text(Tone::BRIGHT)),
                         )
                         .fill(palette.accent()),
                     )
-                    .on_hover_text("Finish cropping · Enter or R")
+                    .on_hover_text(ui_language.text("Finish cropping · Enter or R"))
                     .clicked()
                 {
                     self.view.set_tool(Tool::None);
@@ -586,9 +611,11 @@ impl Editor {
                 ui.add_space(control_left(ui));
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new("Drag the frame or its corners on the photo.")
-                            .size(text::MICRO)
-                            .color(palette.tone(Tone::FAINT)),
+                        egui::RichText::new(
+                            ui_language.text("Drag the frame or its corners on the photo."),
+                        )
+                        .size(text::MICRO)
+                        .color(palette.tone(Tone::FAINT)),
                     )
                     .wrap(),
                 );
@@ -1082,6 +1109,7 @@ fn targeted_shortcut(key: &str) -> String {
 /// Group heading with space separating it from the previous adjustments.
 fn subheading(ui: &mut egui::Ui, text: &str) -> Rect {
     crate::app::ui::widgets::set_edit_context(ui, text);
+    let text = crate::app::ui::i18n::tr(ui.ctx(), text);
     ui.add_space(space::XXL);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.), Sense::hover());
     ui.painter().text(
@@ -1104,6 +1132,7 @@ fn subheading_tool_rect(row: Rect) -> Rect {
 }
 /// A caption above a full-width control, such as a drop-down, on the slider grid.
 fn stacked_control<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let label = crate::app::ui::i18n::tr(ui.ctx(), label);
     ui.add_space(space::M);
     let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 50.), Sense::hover());
     ui.painter().text(
@@ -1138,6 +1167,8 @@ const SWITCH_TRACK_INSET: f32 = 3.;
 
 /// An on/off option as a caption with a switch at the row's end.
 fn switch_row(ui: &mut egui::Ui, on: &mut bool, label: &str, tip: &str) {
+    let label = crate::app::ui::i18n::tr(ui.ctx(), label);
+    let tip = crate::app::ui::i18n::tr(ui.ctx(), tip);
     let (row, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.), Sense::click());
     ui.painter().text(
@@ -1161,6 +1192,7 @@ fn switch_row(ui: &mut egui::Ui, on: &mut bool, label: &str, tip: &str) {
 /// A labelled control row aligned with the adjustment labels. Long control
 /// text is truncated so profile and lens names cannot widen the panel.
 fn control_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let label = crate::app::ui::i18n::tr(ui.ctx(), label);
     let column = label_column(ui);
     let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.), Sense::hover());
     ui.painter().text(
@@ -1271,10 +1303,12 @@ const UNMEASURED: &str = "Not yet measured against Lightroom. Spots and masks ar
 const RED_EYE_NOTE: &str = "Fitted to Camera Raw on synthetic eyes. Corrections are saved apart \
      from the rest of the edit, so older RAWmakase releases open the photo without them.";
 fn experimental(ui: &mut egui::Ui, note: &str) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     ui.horizontal(|ui| {
         ui.add_space(label_column(ui));
         ui.label(
-            egui::RichText::new("Experimental · early version")
+            egui::RichText::new(ui_language.text("Experimental · early version"))
                 .size(text::MICRO)
                 .color(theme::palette(ui.ctx()).warning()),
         )
@@ -1495,6 +1529,75 @@ fn spread(
 #[cfg(test)]
 mod histogram_tests {
     use super::*;
+
+    #[test]
+    fn language_does_not_change_slider_history_names() {
+        use crate::app::ui::i18n::{Language, set_language};
+        fn edit(language: Language, heading: &str, defringe: bool) -> String {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut step = StepName::default();
+            let mut value = 0.5;
+            let mut effects = crate::model::effects::Effects::default();
+            let mut frame = |events| {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320., 800.))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        subheading(ui, heading);
+                        if defringe {
+                            defringe_sliders(ui, &mut step, &mut effects);
+                        } else {
+                            crate::app::ui::widgets::slider(
+                                ui,
+                                &mut step,
+                                "Amount",
+                                &mut value,
+                                0. ..=1.,
+                                0.,
+                            );
+                        }
+                    },
+                );
+                out.textures_delta.clear();
+                out.platform_output.accesskit_update.unwrap()
+            };
+            let label = if defringe { "Purple Amount" } else { "Amount" };
+            for _ in 0..2 {
+                frame(Vec::new());
+            }
+            let tree = frame(Vec::new());
+            let at =
+                crate::app::testing::centre(crate::app::testing::labelled(&tree, label).unwrap());
+            set_language(&ctx, language);
+            frame(vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::Key {
+                    key: egui::Key::ArrowUp,
+                    physical_key: Some(egui::Key::ArrowUp),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Default::default(),
+                },
+            ]);
+            step.given().expect("the key changed the slider").0
+        }
+        for (heading, defringe) in [
+            ("Sharpening", false),
+            ("Tone", false),
+            ("Presence", false),
+            ("Defringe", true),
+        ] {
+            assert_eq!(
+                edit(Language::English, heading, defringe),
+                edit(Language::SimplifiedChinese, heading, defringe),
+                "{heading}"
+            );
+        }
+    }
 
     /// The SDR histogram's bars are 256 across the histogram, each its bin's count
     /// smoothed with its neighbours'; the two at each end don't set the scale.

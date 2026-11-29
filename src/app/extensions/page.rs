@@ -391,6 +391,8 @@ impl Editor {
     /// The list: Check for Updates and Add Extension over a table of the
     /// extensions, and developer mode under it.
     fn extension_list(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let busy = self.extension_page.busy || self.activity.is_busy();
         let count = self.extensions.extensions().len();
         flush(ui, |ui| {
@@ -398,7 +400,10 @@ impl Editor {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     self.add_extension_menu(ui, busy);
                     if ui
-                        .add_enabled(!busy, egui::Button::new("Check for Updates"))
+                        .add_enabled(
+                            !busy,
+                            egui::Button::new(ui_language.text("Check for Updates")),
+                        )
                         .clicked()
                     {
                         self.check_extension_updates();
@@ -471,8 +476,10 @@ impl Editor {
             let developer = self.extension_page.developer;
             let toggled = crate::app::ui::widgets::switch(ui, developer, "Developer mode")
                 .clicked()
-                | ui.add(egui::Label::new("Developer mode").sense(Sense::click()))
-                    .clicked();
+                | ui.add(
+                    egui::Label::new(ui_language.text("Developer mode")).sense(Sense::click()),
+                )
+                .clicked();
             if toggled {
                 self.extension_page.developer = !developer;
             }
@@ -483,22 +490,26 @@ impl Editor {
     /// Add Extension: from GitHub, from a file and, in developer mode, from
     /// a folder.
     fn add_extension_menu(&mut self, ui: &mut egui::Ui, busy: bool) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
-        let add =
-            egui::Button::new(egui::RichText::new("Add Extension").color(palette.on_accent()))
-                .fill(palette.accent());
+        let add = egui::Button::new(
+            egui::RichText::new(ui_language.text("Add Extension")).color(palette.on_accent()),
+        )
+        .fill(palette.accent());
         ui.add_enabled_ui(!busy, |ui| {
             egui::containers::menu::MenuButton::from_button(add).ui(ui, |ui| {
                 crate::app::ui::widgets::menu_width(ui, 190.);
-                if menu_item(ui, "From GitHub…", "", true, false) {
+                if menu_item(ui, ui_language.text("From GitHub…"), "", true, false) {
                     self.extension_page.github = true;
                     ui.close();
                 }
-                if menu_item(ui, "From File…", "", true, false) {
+                if menu_item(ui, ui_language.text("From File…"), "", true, false) {
                     self.extension_dialog(PathTarget::Package);
                     ui.close();
                 }
-                if self.extension_page.developer && menu_item(ui, "From Folder…", "", true, false)
+                if self.extension_page.developer
+                    && menu_item(ui, ui_language.text("From Folder…"), "", true, false)
                 {
                     self.extension_dialog(PathTarget::Folder);
                     ui.close();
@@ -509,6 +520,8 @@ impl Editor {
 
     /// Install from GitHub…: the repository to look in.
     fn github_sheet(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let palette = theme::palette(ctx);
         let busy = self.extension_page.busy || self.activity.is_busy();
         let (mut find, mut cancel) = (false, false);
@@ -521,7 +534,7 @@ impl Editor {
                 crate::app::ui::widgets::name_dialog(ui, "Install from GitHub");
                 ui.set_width(440.);
                 ui.label(
-                    egui::RichText::new("Install from GitHub")
+                    egui::RichText::new(ui_language.text("Install from GitHub"))
                         .size(text::TITLE)
                         .color(palette.tone(Tone::STRONG)),
                 );
@@ -548,7 +561,7 @@ impl Editor {
                 ui.add_space(space::XXL);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding = button::DIALOG;
-                    cancel = ui.button("Cancel").clicked();
+                    cancel = ui.button(ui_language.text("Cancel")).clicked();
                     ui.add_enabled_ui(typed && !busy, |ui| {
                         find |= primary_button(ui, "Find").clicked();
                     });
@@ -602,6 +615,8 @@ impl Editor {
     /// finds its latest release as Install from GitHub… does and shows it
     /// for the user to confirm.
     fn extensions_available(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let missing: Vec<&Available> = AVAILABLE
             .iter()
             .filter(|a| self.extensions.get(a.id).is_none())
@@ -612,9 +627,9 @@ impl Editor {
         group(ui, "Available");
         let busy = self.extension_page.busy || self.activity.is_busy();
         for available in missing {
-            form_row(ui, available.name, |ui| {
+            crate::app::ui::widgets::form_row_verbatim(ui, available.name, |ui| {
                 if ui
-                    .add_enabled(!busy, egui::Button::new("Install…"))
+                    .add_enabled(!busy, egui::Button::new(ui_language.text("Install…")))
                     .on_hover_text(available.repository)
                     .clicked()
                 {
@@ -672,6 +687,8 @@ impl Editor {
     /// A downloaded or chosen package with its manifest and the trust
     /// warning, to install or drop.
     fn extension_offer(&mut self, ctx: &egui::Context, offer: Offered) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let palette = theme::palette(ctx);
         let (mut install, mut cancel) = (false, false);
         let response = egui::Modal::new(egui::Id::new("extension-offer"))
@@ -691,7 +708,7 @@ impl Editor {
                 );
                 if let Some(description) = &m.extension.description {
                     ui.add_space(space::S);
-                    hint(ui, description);
+                    crate::app::preferences::hint_verbatim(ui, description);
                 }
                 ui.add_space(space::L);
                 let from = match &offer {
@@ -726,7 +743,7 @@ impl Editor {
                 ui.add_space(space::XXL);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding = button::DIALOG;
-                    cancel = ui.button("Cancel").clicked();
+                    cancel = ui.button(ui_language.text("Cancel")).clicked();
                     install = primary_button(ui, "Install").clicked();
                 });
             });
@@ -780,6 +797,8 @@ impl Editor {
     /// One extension's own page: who it is, its switch and what it can be
     /// asked to do now over tabs for its settings, commands and the rest.
     fn extension_detail(&mut self, ui: &mut egui::Ui, id: &str) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let Some(e) = self.extensions.get(id) else {
             return;
         };
@@ -815,7 +834,10 @@ impl Editor {
                     {
                         self.set_extension_enabled(id, !enabled);
                     }
-                    ui.label(egui::RichText::new(label).color(palette.tone(Tone::SECONDARY)));
+                    ui.label(
+                        egui::RichText::new(ui_language.text(label))
+                            .color(palette.tone(Tone::SECONDARY)),
+                    );
                     ui.add_space(space::L);
                     if let Some(at) = update {
                         let version = self.extension_page.updates[at]
@@ -827,7 +849,13 @@ impl Editor {
                         let busy = self.extension_page.busy;
                         if ui
                             .add_enabled_ui(!busy, |ui| {
-                                primary_button(ui, &format!("Update to {version}"))
+                                primary_button(
+                                    ui,
+                                    &ui_language.format(
+                                        "Update to {version}",
+                                        &[("{version}", version.to_string())],
+                                    ),
+                                )
                             })
                             .inner
                             .clicked()
@@ -835,10 +863,10 @@ impl Editor {
                             self.update_extension(at);
                         }
                     }
-                    if failed && ui.button("Retry").clicked() {
+                    if failed && ui.button(ui_language.text("Retry")).clicked() {
                         self.extensions.retry(id);
                     }
-                    if running && ui.button("Stop").clicked() {
+                    if running && ui.button(ui_language.text("Stop")).clicked() {
                         // The editor's deliveries go first, so the outcomes of
                         // their cancelled requests start none in their place.
                         self.stop_deliveries_to(id);
@@ -875,10 +903,12 @@ impl Editor {
                 let u = &self.extension_page.updates[at];
                 if !u.more_access.is_empty() {
                     ui.label(
-                        egui::RichText::new(format!(
-                            "{} asks for more access: {}.",
-                            u.offer.manifest.extension.version,
-                            u.more_access.join(", ")
+                        egui::RichText::new(ui_language.format(
+                            "{0} asks for more access: {1}.",
+                            &[
+                                ("{0}", format!("{}", u.offer.manifest.extension.version)),
+                                ("{1}", u.more_access.join(", ")),
+                            ],
                         ))
                         .size(text::LABEL)
                         .color(palette.warning()),
@@ -924,6 +954,8 @@ impl Editor {
         m: &rawmakase_extensions::Manifest,
         runs: bool,
     ) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let Some(e) = self.extensions.get(id) else {
             return;
         };
@@ -944,7 +976,7 @@ impl Editor {
                 let value = settings.get(&s.id).cloned().unwrap_or(Value::Null);
                 let label = s.name.clone().unwrap_or_else(|| s.id.clone());
                 let mut set = None;
-                form_row(ui, &label, |ui| {
+                crate::app::ui::widgets::form_row_verbatim(ui, &label, |ui| {
                     set = self.setting_control(ui, FormOf::Page, id, s, &value);
                 });
                 if let Some(help) = &s.help {
@@ -966,13 +998,16 @@ impl Editor {
         }
         // A generator's panel is its tool's, in the drawer.
         for panel in m.panels.iter().filter(|p| p.place != PanelPlace::Generator) {
-            group(ui, &panel.title);
+            crate::app::preferences::group_verbatim(ui, &panel.title);
             if runs {
                 self.extension_panel_ui(ui, id, &panel.id, panels::Layout::Page);
             } else {
                 hint(
                     ui,
-                    &format!("Shown while {} is on and runs.", m.extension.name),
+                    &ui_language.format(
+                        "Shown while {0} is on and runs.",
+                        &[("{0}", m.extension.name.to_string())],
+                    ),
                 );
             }
             gap(ui);
@@ -985,7 +1020,7 @@ impl Editor {
                 .map(|l| l.session.catalog().location().name());
             for source in &m.sources {
                 let mut set = None;
-                form_row(ui, source.name(), |ui| {
+                crate::app::ui::widgets::form_row_verbatim(ui, source.name(), |ui| {
                     match (self.extensions.source_on(id, &source.id), &catalog) {
                         (Some(mut on), Some(catalog)) => {
                             let label = format!("Add its photos to {catalog}");
@@ -1017,6 +1052,8 @@ impl Editor {
         m: &rawmakase_extensions::Manifest,
         runs: bool,
     ) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         group(ui, "Commands");
         for c in &m.commands {
@@ -1026,10 +1063,12 @@ impl Editor {
             // longer than the form's label column.
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(&c.title).color(palette.tone(Tone::TEXT)));
-                hint(ui, &full);
+                crate::app::preferences::hint_verbatim(ui, &full);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let run =
-                        ui.add_enabled(runs && unsupported.is_none(), egui::Button::new("Run"));
+                    let run = ui.add_enabled(
+                        runs && unsupported.is_none(),
+                        egui::Button::new(ui_language.text("Run")),
+                    );
                     let run = match unsupported {
                         Some(why) => run.on_disabled_hover_text(why),
                         None => run,
@@ -1059,6 +1098,8 @@ impl Editor {
         m: &rawmakase_extensions::Manifest,
         origin: &Origin,
     ) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let Some(e) = self.extensions.get(id) else {
             return;
         };
@@ -1070,11 +1111,21 @@ impl Editor {
             .map(|s| s.extension_data_dir(id).join("log.txt"));
         group(ui, "Details");
         form_row(ui, "Version", |ui| {
-            ui.label(format!("{} · {source}", m.extension.version));
+            ui.label(ui_language.format(
+                "{0} · {source}",
+                &[
+                    ("{0}", format!("{}", m.extension.version)),
+                    ("{source}", source.to_string()),
+                ],
+            ));
         });
-        form_row(ui, "Identifier", |ui| hint(ui, id));
+        form_row(ui, "Identifier", |ui| {
+            crate::app::preferences::hint_verbatim(ui, id)
+        });
         if !m.extension.authors.is_empty() {
-            form_row(ui, "Author", |ui| hint(ui, &m.extension.authors.join(", ")));
+            form_row(ui, "Author", |ui| {
+                crate::app::preferences::hint_verbatim(ui, &m.extension.authors.join(", "))
+            });
         }
         if let Some(repository) = &m.extension.repository {
             form_row(ui, "Repository", |ui| {
@@ -1098,16 +1149,30 @@ impl Editor {
                 }
                 rawmakase_extensions::protocol::manifest::Launch::App => "",
             };
-            form_row(ui, a.name.as_deref().unwrap_or(&a.id), |ui| {
-                hint(ui, &format!("Control adapter {id}/{}{started}", a.id));
-            });
+            crate::app::ui::widgets::form_row_verbatim(
+                ui,
+                a.name.as_deref().unwrap_or(&a.id),
+                |ui| {
+                    hint(
+                        ui,
+                        &ui_language.format(
+                            "Control adapter {id}/{0}{started}",
+                            &[
+                                ("{id}", id.to_string()),
+                                ("{0}", a.id.to_string()),
+                                ("{started}", started.to_string()),
+                            ],
+                        ),
+                    );
+                },
+            );
         }
         if let Some(log) = &log {
             form_row(ui, "Log", |ui| {
                 if ui
                     .add_enabled(
                         log.exists(),
-                        egui::Button::new(crate::platform::reveal::LABEL),
+                        egui::Button::new(ui_language.text(crate::platform::reveal::LABEL)),
                     )
                     .clicked()
                 {
@@ -1118,7 +1183,7 @@ impl Editor {
         }
         if *origin != Origin::Bundled {
             form_row(ui, "", |ui| {
-                if ui.button("Uninstall…").clicked() {
+                if ui.button(ui_language.text("Uninstall…")).clicked() {
                     self.extension_page.uninstall = Some(id.to_string());
                 }
             });
@@ -1127,7 +1192,7 @@ impl Editor {
         if !errors.is_empty() {
             group(ui, "Last errors");
             for error in &errors {
-                hint(ui, error);
+                crate::app::preferences::hint_verbatim(ui, error);
             }
             gap(ui);
         }
@@ -1151,6 +1216,8 @@ impl Editor {
         s: &rawmakase_extensions::protocol::manifest::Setting,
         value: &Value,
     ) -> Option<Value> {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         match &s.control {
             SettingControl::Slider([min, max]) => number_control(
                 &mut self.setting_form(form).numbers,
@@ -1185,7 +1252,7 @@ impl Editor {
             }
             SettingControl::Choice(options) => {
                 let mut out = None;
-                crate::app::ui::widgets::named_menu(
+                crate::app::ui::widgets::named_menu_verbatim(
                     crate::app::ui::widgets::dropdown(ui, ("extension-setting", id, s.id.as_str()))
                         .selected_text(value.as_str().unwrap_or(""))
                         .show_ui(ui, |ui| {
@@ -1266,7 +1333,7 @@ impl Editor {
             SettingControl::File | SettingControl::Folder => {
                 let folder = matches!(s.control, SettingControl::Folder);
                 ui.add(egui::Label::new(value.as_str().unwrap_or("None chosen")).truncate());
-                if ui.button("Choose…").clicked() {
+                if ui.button(ui_language.text("Choose…")).clicked() {
                     self.extension_dialog(PathTarget::Setting {
                         extension: id.to_string(),
                         setting: s.id.clone(),
@@ -1282,6 +1349,8 @@ impl Editor {
     /// (shown as dots, never filled with what is kept), Save and Remove. It
     /// says Set only once the credential store has it.
     fn secret_control(&mut self, ui: &mut egui::Ui, id: &str, setting: &str) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         use super::secrets::{State, Writing};
         let Some(e) = self.extensions.get(id) else {
             return;
@@ -1304,10 +1373,10 @@ impl Editor {
                     !saving,
                     egui::TextEdit::singleline(&mut text)
                         .password(true)
-                        .hint_text(match state {
+                        .hint_text(ui_language.text(match state {
                             State::Set(_) => "Type a new one to replace it",
                             _ => "Paste it here",
-                        })
+                        }))
                         .desired_width(220.),
                 );
                 if field.changed() {
@@ -1317,12 +1386,15 @@ impl Editor {
                 }
                 let typed = !text.trim().is_empty();
                 save = ui
-                    .add_enabled(!saving && typed, egui::Button::new("Save"))
+                    .add_enabled(
+                        !saving && typed,
+                        egui::Button::new(ui_language.text("Save")),
+                    )
                     .clicked()
                     && typed;
                 if matches!(state, State::Set(_) | State::Unreadable(_)) {
                     remove = ui
-                        .add_enabled(!saving, egui::Button::new("Remove"))
+                        .add_enabled(!saving, egui::Button::new(ui_language.text("Remove")))
                         .clicked();
                 }
             });
@@ -1336,7 +1408,7 @@ impl Editor {
                 (None, State::Unset) => "Not set".into(),
                 (None, State::Unreadable(why)) => format!("Set, but it can't be read: {why}"),
             };
-            hint(ui, &status);
+            crate::app::preferences::hint_verbatim(ui, &status);
         });
         let result = if save {
             self.extension_page.secrets.remove(&key);
@@ -1363,14 +1435,14 @@ impl Editor {
     ) {
         let opened = self.extensions.panel(id, panel).is_some_and(|v| v.opened);
         if !opened && let Err(why) = self.extensions.open_panel(id, panel) {
-            hint(ui, &why);
+            crate::app::preferences::hint_verbatim(ui, &why);
             return;
         }
         let Some(view) = self.extensions.panel_mut(id, panel) else {
             return;
         };
         if let Some(error) = view.error.clone() {
-            hint(ui, &error);
+            crate::app::preferences::hint_verbatim(ui, &error);
         }
         if view.waiting && view.controls.is_empty() {
             ui.spinner();
@@ -1633,6 +1705,8 @@ impl Columns {
 
 /// The table's column titles.
 fn table_header(ui: &mut egui::Ui) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.), Sense::hover());
     let columns = Columns::of(rect);
@@ -1646,7 +1720,7 @@ fn table_header(ui: &mut egui::Ui) {
         ui.painter().text(
             egui::pos2(x, rect.center().y),
             egui::Align2::LEFT_CENTER,
-            title,
+            ui_language.text(title),
             font.clone(),
             color,
         );
@@ -1654,7 +1728,7 @@ fn table_header(ui: &mut egui::Ui) {
     ui.painter().text(
         egui::pos2(columns.switch.center().x, rect.center().y),
         egui::Align2::CENTER_CENTER,
-        "On",
+        ui_language.text("On"),
         font,
         color,
     );
@@ -1675,6 +1749,8 @@ fn separator(ui: &egui::Ui, row: egui::Rect) {
 /// version and any update, its state, its switch and a chevron to its page.
 /// The row opens the page; the switch turns it on or off.
 fn table_row(ui: &mut egui::Ui, row: &Row, last: bool) -> Option<RowClick> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::click());
@@ -1759,7 +1835,7 @@ fn table_row(ui: &mut egui::Ui, row: &Row, last: bool) -> Option<RowClick> {
         ui.painter().text(
             egui::pos2(columns.version, bottom),
             egui::Align2::LEFT_CENTER,
-            format!("{update} available"),
+            ui_language.format("{update} available", &[("{update}", update.to_string())]),
             egui::FontId::proportional(text::SMALL),
             palette.accent(),
         );
@@ -1877,7 +1953,7 @@ fn section_tabs(ui: &mut egui::Ui, sections: &[Section], current: Section) -> Op
 pub(in crate::app) fn setting_help(ui: &mut egui::Ui, text: &str) {
     let parts = help_parts(text);
     if let [(text, None)] = parts[..] {
-        return hint(ui, text);
+        return crate::app::preferences::hint_verbatim(ui, text);
     }
     let muted = crate::app::ui::theme::palette(ui.ctx()).tone(crate::app::ui::design::Tone::MUTED);
     let size = crate::app::ui::design::text::LABEL;
@@ -1986,6 +2062,83 @@ pub(in crate::app) fn same_value(a: &Value, b: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn language_keeps_extension_panel_diagnostic_codes_verbatim() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut editor = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        editor.extensions = super::super::Host::with_example_for_tests(dir.path());
+        let extension = editor.extensions.extensions.first_mut().unwrap();
+        let id = extension.id().to_string();
+        extension.panels.insert(
+            "language-error".into(),
+            super::super::PanelView {
+                opened: true,
+                error: Some("Offline".into()),
+                ..Default::default()
+            },
+        );
+        crate::app::ui::i18n::set_language(&ctx, crate::app::ui::i18n::Language::SimplifiedChinese);
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                editor.extension_panel_ui(ui, &id, "language-error", panels::Layout::Page);
+            });
+            out.textures_delta.clear();
+            texts = out
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect();
+        }
+        assert!(texts.iter().any(|text| text == "Offline"), "{texts:?}");
+        assert!(!texts.iter().any(|text| text == "离线"), "{texts:?}");
+    }
+
+    #[test]
+    fn language_keeps_manifest_choice_accessibility_names_verbatim() {
+        use crate::app::ui::i18n::{Language, set_language};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut editor = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        set_language(&ctx, Language::SimplifiedChinese);
+        let setting = serde_json::from_value(serde_json::json!({
+            "id": "mode", "name": "Name", "control": {"choice": ["Cancel"]}, "default": "Cancel"
+        }))
+        .unwrap();
+        let mut tree = None;
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                editor.setting_control(
+                    ui,
+                    FormOf::Page,
+                    "dev.test.language",
+                    &setting,
+                    &Value::from("Cancel"),
+                );
+            });
+            out.textures_delta.clear();
+            tree = out.platform_output.accesskit_update;
+        }
+        let tree = tree.unwrap();
+        assert!(tree.nodes.iter().any(|(_, n)| n.label() == Some("Name")));
+        assert!(!tree.nodes.iter().any(|(_, n)| n.label() == Some("名称")));
+    }
 
     /// A frame drawing a Number setting saved at 0.5 as the page draws it,
     /// given `events`; where the control is.

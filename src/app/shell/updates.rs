@@ -343,12 +343,16 @@ impl Editor {
     /// The version row's controls in Preferences > General: Check Now and
     /// what it found, or the update itself.
     pub(in crate::app) fn update_status(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         if self.updates.requests.is_none() {
             return;
         }
         if let Some(release) = self.updates.available.clone() {
             if ui
-                .button(format!("Update to {}", release.version))
+                .button(
+                    ui_language.format("Update to {0}", &[("{0}", release.version.to_string())]),
+                )
                 .clicked()
             {
                 if self.updates.unsupported.is_some() {
@@ -368,7 +372,7 @@ impl Editor {
         let updates = &mut self.updates;
         let checking = matches!(updates.manual, Some(None));
         if ui
-            .add_enabled(!checking, egui::Button::new("Check Now"))
+            .add_enabled(!checking, egui::Button::new(ui_language.text("Check Now")))
             .clicked()
         {
             updates.manual = Some(None);
@@ -390,9 +394,14 @@ impl Editor {
     }
 
     pub(in crate::app) fn automatic_updates_checkbox(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let updates = &mut self.updates;
         if ui
-            .checkbox(&mut updates.automatic, "Check for updates automatically")
+            .checkbox(
+                &mut updates.automatic,
+                ui_language.text("Check for updates automatically"),
+            )
             .changed()
         {
             updates
@@ -408,16 +417,21 @@ impl Editor {
 
 /// The notice's text and buttons for where the update is.
 fn notice_contents(ui: &mut egui::Ui, updates: &Updates, release: &Release) -> Option<Action> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     let mut action = None;
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new("Update available")
+            egui::RichText::new(ui_language.text("Update available"))
                 .size(text::LARGE)
                 .color(palette.tone(Tone::STRONG)),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if close_button(ui).on_hover_text("Remind me later").clicked() {
+            if close_button(ui)
+                .on_hover_text(ui_language.text("Remind me later"))
+                .clicked()
+            {
                 action = Some(Action::Dismiss);
             }
         });
@@ -479,7 +493,8 @@ fn notice_contents(ui: &mut egui::Ui, updates: &Updates, release: &Release) -> O
                 if primary_button(ui, label).clicked() {
                     action = Some(pressed);
                 }
-                let skip = egui::Button::new("Skip This Version").min_size(Vec2::new(0., 30.));
+                let skip = egui::Button::new(ui_language.text("Skip This Version"))
+                    .min_size(Vec2::new(0., 30.));
                 if ui.add(skip).clicked() {
                     action = Some(Action::Skip);
                 }

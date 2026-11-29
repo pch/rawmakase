@@ -82,6 +82,8 @@ impl WatermarkEditor {
 
 impl Editor {
     pub(super) fn watermark_editor(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let palette = theme::palette(ctx);
         let Some(mut state) = self.exports.watermark_editor.take() else {
             return;
@@ -107,7 +109,7 @@ impl Editor {
                 ui.painter().text(
                     rect.left_top() + Vec2::new(24., 26.),
                     egui::Align2::LEFT_CENTER,
-                    "Watermark Editor",
+                    ui_language.text("Watermark Editor"),
                     egui::FontId::proportional(text::TITLE),
                     palette.tone(Tone::STRONG),
                 );
@@ -141,7 +143,9 @@ impl Editor {
                     close = Some(true);
                 }
                 if bar
-                    .add(egui::Button::new("Cancel").min_size(Vec2::new(84., 30.)))
+                    .add(
+                        egui::Button::new(ui_language.text("Cancel")).min_size(Vec2::new(84., 30.)),
+                    )
                     .clicked()
                 {
                     close = Some(false);
@@ -150,19 +154,22 @@ impl Editor {
                 bar.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     if state.original.is_some()
                         && ui
-                            .add(egui::Button::new("Delete").frame(false))
-                            .on_hover_text("Delete this watermark and its image")
+                            .add(egui::Button::new(ui_language.text("Delete")).frame(false))
+                            .on_hover_text(ui_language.text("Delete this watermark and its image"))
                             .clicked()
                     {
                         close = Some(false);
                         delete = true;
                     }
-                    ui.label(egui::RichText::new("Name").color(palette.tone(Tone::SECONDARY)));
+                    ui.label(
+                        egui::RichText::new(ui_language.text("Name"))
+                            .color(palette.tone(Tone::SECONDARY)),
+                    );
                     crate::app::ui::widgets::named(
                         ui.add(
                             egui::TextEdit::singleline(&mut state.watermark.name)
                                 .desired_width(200.)
-                                .hint_text("Watermark name"),
+                                .hint_text(ui_language.text("Watermark name")),
                         ),
                         "Name",
                     );
@@ -271,6 +278,8 @@ fn draw_preview(
     area: egui::Rect,
     photo: Option<(egui::TextureId, Vec2)>,
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     ui.painter()
         .rect_filled(area, radius::SMALL, palette.tone(Tone::WINDOW));
@@ -278,7 +287,7 @@ fn draw_preview(
         ui.painter().text(
             area.center(),
             egui::Align2::CENTER_CENTER,
-            "Open a photo to preview the watermark",
+            ui_language.text("Open a photo to preview the watermark"),
             egui::FontId::proportional(text::LABEL),
             palette.tone(Tone::FAINT),
         );
@@ -396,6 +405,7 @@ const GAP: f32 = space::M;
 const VALUE: f32 = 48.;
 
 fn heading(ui: &mut egui::Ui, title: &str) {
+    let title = crate::app::ui::i18n::tr(ui.ctx(), title);
     ui.add_space(space::L);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.), Sense::hover());
     ui.painter().text(
@@ -418,6 +428,7 @@ fn row_of<R>(
     height: f32,
     contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
+    let label = crate::app::ui::i18n::tr(ui.ctx(), label);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
     ui.painter().text(
         egui::pos2(rect.left() + LABEL, rect.top() + ROW / 2.),
@@ -486,6 +497,8 @@ fn choices<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T,
 /// Style, image or text options, shadow and effects, as Lightroom's
 /// editor has them.
 fn controls(ui: &mut egui::Ui, state: &mut WatermarkEditor, ctx: &egui::Context) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     ui.spacing_mut().item_spacing.y = space::XS;
     let w = &mut state.watermark;
     heading(ui, "Watermark Style");
@@ -508,7 +521,7 @@ fn controls(ui: &mut egui::Ui, state: &mut WatermarkEditor, ctx: &egui::Context)
                     .or_else(|| w.image.clone())
                     .unwrap_or_else(|| format!("A {} image", watermark::image_formats_named()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Choose…").clicked() {
+                    if ui.button(ui_language.text("Choose…")).clicked() {
                         let picked = state.picked.clone();
                         let ctx = ctx.clone();
                         std::thread::spawn(move || {
@@ -609,7 +622,7 @@ fn controls(ui: &mut egui::Ui, state: &mut WatermarkEditor, ctx: &egui::Context)
             });
             heading(ui, "Shadow");
             row(ui, "", |ui| {
-                ui.checkbox(&mut w.shadow.enabled, "Drop shadow")
+                ui.checkbox(&mut w.shadow.enabled, ui_language.text("Drop shadow"))
             });
             ui.add_enabled_ui(w.shadow.enabled, |ui| {
                 percent_slider(ui, "Opacity", &mut w.shadow.opacity, 0.0..=100.);
@@ -624,11 +637,15 @@ fn controls(ui: &mut egui::Ui, state: &mut WatermarkEditor, ctx: &egui::Context)
     row(ui, "Size", |ui| {
         ui.spacing_mut().item_spacing.x = space::XS;
         let proportional = matches!(w.size, Size::Proportional(_));
-        if ui.selectable_label(proportional, "Proportional").clicked() && !proportional {
+        if ui
+            .selectable_label(proportional, ui_language.text("Proportional"))
+            .clicked()
+            && !proportional
+        {
             w.size = Size::default();
         }
-        ui.selectable_value(&mut w.size, Size::Fit, "Fit");
-        ui.selectable_value(&mut w.size, Size::Fill, "Fill");
+        ui.selectable_value(&mut w.size, Size::Fit, ui_language.text("Fit"));
+        ui.selectable_value(&mut w.size, Size::Fill, ui_language.text("Fill"));
     });
     // Always a row, so choosing Fit or Fill moves nothing below.
     let mut percent = match w.size {
@@ -673,7 +690,7 @@ fn controls(ui: &mut egui::Ui, state: &mut WatermarkEditor, ctx: &egui::Context)
             ui.add(egui::Button::new("⟲").frame(false)),
             "Rotate left",
         )
-        .on_hover_text("Rotate left")
+        .on_hover_text(ui_language.text("Rotate left"))
         .clicked()
         {
             w.rotation = (w.rotation + 1) % 4;
@@ -682,7 +699,7 @@ fn controls(ui: &mut egui::Ui, state: &mut WatermarkEditor, ctx: &egui::Context)
             ui.add(egui::Button::new("⟳").frame(false)),
             "Rotate right",
         )
-        .on_hover_text("Rotate right")
+        .on_hover_text(ui_language.text("Rotate right"))
         .clicked()
         {
             w.rotation = (w.rotation + 3) % 4;

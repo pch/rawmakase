@@ -1187,14 +1187,19 @@ pub(in crate::app) fn progress_bar(
     progress: &Progress,
     says: ProgressText,
 ) -> Option<Clicked> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     if !progress.running() {
         if progress.failed.is_empty() {
             return None;
         }
-        let line = egui::RichText::new(format!(
-            "{} could not be built",
-            plural(progress.failed.len(), says.failed.0, says.failed.1)
+        let line = egui::RichText::new(ui_language.format(
+            "{0} could not be built",
+            &[(
+                "{0}",
+                plural(progress.failed.len(), says.failed.0, says.failed.1),
+            )],
         ))
         .size(text::SMALL)
         .color(Color32::from_rgb(230, 170, 100));
@@ -1206,7 +1211,9 @@ pub(in crate::app) fn progress_bar(
             .join("\n");
         let dismissed = ui
             .add(egui::Button::new(line).frame(false))
-            .on_hover_text(format!("{reasons}\n\nClick to dismiss"))
+            .on_hover_text(
+                ui_language.format("{reasons}\n\nClick to dismiss", &[("{reasons}", reasons)]),
+            )
             .clicked();
         return dismissed.then_some(Clicked::Dismiss);
     }

@@ -783,6 +783,8 @@ impl Editor {
     /// The catalog menu under the catalog's name: where it is, adding photos,
     /// other catalogs, Lightroom, and its settings.
     pub(in crate::app) fn catalog_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         use crate::app::ui::icons::Icon;
         let palette = theme::palette(ctx);
         ui.set_width(268.);
@@ -800,7 +802,7 @@ impl Editor {
                 ui.set_width(ui.available_width());
                 let Some(library) = &self.library else {
                     ui.label(
-                        egui::RichText::new("No catalog open")
+                        egui::RichText::new(ui_language.text("No catalog open"))
                             .size(text::BODY)
                             .color(palette.tone(Tone::SOFT)),
                     );
@@ -838,7 +840,7 @@ impl Editor {
             ui.close();
         }
         if menu_row(ui, Icon::Export, "Import Photos…", location.is_some())
-            .on_hover_text("Copy photos from a card or folder into the library")
+            .on_hover_text(ui_language.text("Copy photos from a card or folder into the library"))
             .clicked()
         {
             self.request_import();
@@ -852,9 +854,9 @@ impl Editor {
             "Synchronize Folder…",
             selected.is_some() && !scanning,
         )
-        .on_hover_text(
+        .on_hover_text(ui_language.text(
             "Find photos added, deleted, moved or renamed outside RAWmakase in the selected folder",
-        )
+        ))
         .clicked()
             && let Some((scope, name)) = selected
         {
@@ -881,9 +883,9 @@ impl Editor {
             "Delete Rejected Photos…",
             self.library.is_some(),
         )
-        .on_hover_text(
+        .on_hover_text(ui_language.text(
             "Move the rejected photos shown here to the Trash, or remove them from the catalog",
-        )
+        ))
         .clicked()
         {
             self.request_rejected_delete();
@@ -895,7 +897,9 @@ impl Editor {
             "New Smart Collection…",
             self.library.is_some(),
         )
-        .on_hover_text("A collection of the photos that match rules, as Lightroom's")
+        .on_hover_text(
+            ui_language.text("A collection of the photos that match rules, as Lightroom's"),
+        )
         .clicked()
         {
             self.module = Module::Library;
@@ -915,7 +919,7 @@ impl Editor {
         }
         menu_separator(ui);
         if menu_row(ui, Icon::Collection, "Import from Lightroom", true)
-            .on_hover_text("Its catalog, camera and lens profiles and presets")
+            .on_hover_text(ui_language.text("Its catalog, camera and lens profiles and presets"))
             .clicked()
         {
             self.open_onboarding();
@@ -927,7 +931,7 @@ impl Editor {
             "Import from Another Catalog…",
             self.library.is_some(),
         )
-        .on_hover_text("Adds another RAWmakase catalog's photos to this one")
+        .on_hover_text(ui_language.text("Adds another RAWmakase catalog's photos to this one"))
         .clicked()
         {
             self.catalog_dialog(CatalogDialog::ImportCatalog, ctx);
@@ -943,13 +947,15 @@ impl Editor {
     /// sidebar (`width` given) it spans it, captioned "Catalog"; in the bar it
     /// is as wide as the name.
     fn catalog_switcher(&mut self, ui: &mut egui::Ui, width: Option<f32>) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         let ctx = ui.ctx().clone();
         let catalog = self
             .library
             .as_ref()
             .map(|library| library.session.catalog().location().name())
-            .unwrap_or_else(|| "No catalog".into());
+            .unwrap_or_else(|| ui_language.text("No catalog").into());
         let name = ui.painter().layout_no_wrap(
             catalog,
             egui::FontId::proportional(text::BODY),
@@ -1005,7 +1011,7 @@ impl Editor {
             ui.painter().with_clip_rect(clip).text(
                 Pos2::new(text_left, rect.center().y + 2.),
                 egui::Align2::LEFT_TOP,
-                "Catalog",
+                ui_language.text("Catalog"),
                 egui::FontId::proportional(text::MICRO),
                 palette.tone(Tone::FAINT),
             );
@@ -1018,7 +1024,7 @@ impl Editor {
             palette.tone(if lit { Tone::TEXT } else { Tone::FAINT }),
         );
         let response = response
-            .on_hover_text("Catalog: open, create or import")
+            .on_hover_text(ui_language.text("Catalog: open, create or import"))
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         egui::Popup::menu(&response).show(|ui| self.catalog_menu(ui, &ctx));
     }
@@ -1049,13 +1055,18 @@ impl Editor {
         }
     }
     fn gear_button(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let shortcut = if cfg!(target_os = "macos") {
             "⌘,"
         } else {
             "Ctrl+,"
         };
         if crate::app::preferences::gear_button(ui)
-            .on_hover_text(format!("Preferences · {shortcut}"))
+            .on_hover_text(ui_language.format(
+                "Preferences · {shortcut}",
+                &[("{shortcut}", shortcut.to_string())],
+            ))
             .clicked()
         {
             self.open_preferences(crate::app::preferences::Tab::General);
@@ -1064,6 +1075,8 @@ impl Editor {
     /// Lightroom's top panel: progress on the left, module picker on the
     /// right. On macOS it is also the title bar, beside the traffic lights.
     fn workspace_bar(&mut self, ui: &mut egui::Ui, sidebar: bool) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         // Its separator, as the side panels' edges are.
         egui::Panel::top("workspace-modes")
@@ -1132,7 +1145,10 @@ impl Editor {
                                 selected,
                                 &TOP_BAR_SEGMENTS,
                             );
-                            if develop.on_hover_text("Develop · D").clicked() {
+                            if develop
+                                .on_hover_text(ui_language.text("Develop · D"))
+                                .clicked()
+                            {
                                 self.onboarding.visible = false;
                                 if self.module == Module::Library
                                     && let Some(id) = self
@@ -1145,7 +1161,11 @@ impl Editor {
                                     self.module = Module::Develop;
                                 }
                             }
-                            if library.on_hover_text("Library · G").clicked() && self.flush() {
+                            if library
+                                .on_hover_text(ui_language.text("Library · G"))
+                                .clicked()
+                                && self.flush()
+                            {
                                 self.onboarding.visible = false;
                                 self.module = Module::Library;
                             }
@@ -1186,7 +1206,7 @@ impl Editor {
             crate::app::shell::lights::light(ui.ctx(), ui.available_rect_before_wrap());
             ui.centered_and_justified(|ui| {
                 ui.label(
-                    egui::RichText::new(self.messages.line())
+                    egui::RichText::new(crate::app::ui::i18n::tr(ui.ctx(), self.messages.line()))
                         .color(theme::palette(ui.ctx()).tone(Tone::SECONDARY)),
                 );
             });
@@ -1359,6 +1379,8 @@ impl Editor {
     /// The catalog's sidebar, on the left in both modules: its folders and
     /// collections, with the Library's Export… at the foot.
     fn library_left_panel(&mut self, ui: &mut egui::Ui) -> crate::app::library::Action {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         let mut action = crate::app::library::Action::None;
         egui::Panel::left("library-sidebar")
@@ -1404,11 +1426,11 @@ impl Editor {
                                             Some(crate::app::ui::icons::Icon::Export),
                                             true,
                                         )
-                                        .on_hover_text(if cfg!(target_os = "macos") {
+                                        .on_hover_text(ui_language.text(if cfg!(target_os = "macos") {
                                             "Export the selected photos · ⇧⌘E"
                                         } else {
                                             "Export the selected photos · Ctrl+Shift+E"
-                                        })
+                                        }))
                                         .clicked();
                                     },
                                 );
@@ -1460,7 +1482,7 @@ impl Editor {
                         .show(ui, |ui| {
                             ui.label(
                                 egui::RichText::new(
-                                    "Create a RAWmakase catalog or import a Lightroom catalog from the catalog menu above.",
+                                    ui_language.text("Create a RAWmakase catalog or import a Lightroom catalog from the catalog menu above."),
                                 )
                                 .size(text::LABEL)
                                 .color(palette.tone(Tone::SECONDARY)),
@@ -1613,6 +1635,8 @@ impl Editor {
         action
     }
     fn library_status_bar(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         egui::Panel::bottom("library-status")
             .exact_size(STATUS_HEIGHT)
             .frame(status_frame(ui))
@@ -1626,7 +1650,7 @@ impl Editor {
                 );
                     if let Some(library) = &mut self.library
                         && library.offer_previous_import
-                        && ui.small_button("Show").clicked()
+                        && ui.small_button(crate::app::ui::i18n::tr(ui.ctx(), "Show")).clicked()
                     {
                         library.show_previous_import();
                     }
@@ -1634,10 +1658,10 @@ impl Editor {
                     let toggle = ui
                         .checkbox(
                             &mut self.session.auto_advance,
-                            egui::RichText::new("Auto Advance").small(),
+                            egui::RichText::new(ui_language.text("Auto Advance")).small(),
                         )
                         .on_hover_text(
-                            "Photo > Auto Advance: a rating, flag or label moves on to the next photo",
+                            ui_language.text("Photo > Auto Advance: a rating, flag or label moves on to the next photo"),
                         );
                     if toggle.changed() {
                         let _ = self.save_session();
@@ -1972,6 +1996,8 @@ impl Editor {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         egui::Panel::bottom("status")
             .exact_size(STATUS_HEIGHT)
             .frame(status_frame(ui))
@@ -2025,7 +2051,7 @@ impl Editor {
                         ui.colored_label(
                         Color32::YELLOW,
                         egui::RichText::new(
-                            "Saved edits protected; editing is temporary. Export or save a preset.",
+                            ui_language.text("Saved edits protected; editing is temporary. Export or save a preset."),
                         )
                         .small(),
                     );
@@ -2217,6 +2243,8 @@ impl Editor {
         self.quit_confirmed = false;
     }
     pub(in crate::app) fn pending_work(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         // After this pass's edits, which `background` ran before.
         self.save_when_due(ctx);
         let closing = ctx.input(|i| i.viewport().close_requested());
@@ -2272,7 +2300,7 @@ impl Editor {
         }
         if self.close_confirm {
             let waits_for = self.closing_waits_for();
-            egui::Window::new("Work still pending").show(ctx, |ui| {
+            egui::Window::new(ui_language.text("Work still pending")).show(ctx, |ui| {
                 ui.label(if let Some(work) = &waits_for {
                     format!("Wait for {work} to finish before closing.")
                 } else if self.autosave.busy() {
@@ -2282,7 +2310,7 @@ impl Editor {
                 } else {
                     "Edits could not be saved. Retry or save a preset before closing.".into()
                 });
-                if ui.button("Keep editing").clicked() {
+                if ui.button(ui_language.text("Keep editing")).clicked() {
                     self.keep_editing();
                 }
                 // What only runs without its own way to stop it: closing anyway
@@ -2310,7 +2338,11 @@ impl Editor {
                     self.close_after_work = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                if waits_for.is_none() && ui.button("Close without saving").clicked() {
+                if waits_for.is_none()
+                    && ui
+                        .button(ui_language.text("Close without saving"))
+                        .clicked()
+                {
                     self.document.edit.forget_unsaved_changes();
                     if let Some(library) = &mut self.library {
                         library.discard_drafts();
@@ -2503,6 +2535,7 @@ fn menu_row(
     label: &str,
     enabled: bool,
 ) -> egui::Response {
+    let label = crate::app::ui::i18n::tr(ui.ctx(), label);
     let palette = theme::palette(ui.ctx());
     let sense = if enabled {
         egui::Sense::click()

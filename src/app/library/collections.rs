@@ -234,6 +234,8 @@ pub(super) fn collection_row(
     expanded: &mut HashSet<String>,
     selected: Option<CollectionId>,
 ) -> Option<RowAction> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     use egui::{Align2, FontId, Pos2, Rect, Sense};
     let (rect, response) = ui.allocate_exact_size(
@@ -416,32 +418,52 @@ pub(super) fn collection_row(
             ("Create Collection…", false),
             ("Create Collection Set…", true),
         ] {
-            if menu_item(ui, title, "", true, false) {
+            if menu_item(ui, ui_language.text(title), "", true, false) {
                 action = Some(RowAction::Create { set, parent });
                 ui.close();
             }
         }
-        if menu_item(ui, "Create Smart Collection…", "", true, false) {
+        if menu_item(
+            ui,
+            ui_language.text("Create Smart Collection…"),
+            "",
+            true,
+            false,
+        ) {
             action = Some(RowAction::CreateSmart(parent));
             ui.close();
         }
         menu_separator(ui);
-        if node.smart.is_some() && menu_item(ui, "Edit Smart Collection…", "", true, false) {
+        if node.smart.is_some()
+            && menu_item(
+                ui,
+                ui_language.text("Edit Smart Collection…"),
+                "",
+                true,
+                false,
+            )
+        {
             action = Some(RowAction::EditSmart(node.id));
             ui.close();
         }
         if !node.set
             && node.smart.is_none()
-            && menu_item(ui, "Set as Target Collection", "", true, node.target)
+            && menu_item(
+                ui,
+                ui_language.text("Set as Target Collection"),
+                "",
+                true,
+                node.target,
+            )
         {
             action = Some(RowAction::SetTarget((!node.target).then_some(node.id)));
             ui.close();
         }
-        if menu_item(ui, "Rename…", "", true, false) {
+        if menu_item(ui, ui_language.text("Rename…"), "", true, false) {
             action = Some(RowAction::Rename(node.id));
             ui.close();
         }
-        if menu_item(ui, "Delete…", "", true, false) {
+        if menu_item(ui, ui_language.text("Delete…"), "", true, false) {
             action = Some(RowAction::Delete(node.id));
             ui.close();
         }
@@ -459,6 +481,8 @@ pub(super) fn collection_row(
 /// Shown while a collection or set inside a set is dragged: dropped here,
 /// it goes to the top level.
 pub(super) fn top_level_drop(ui: &mut egui::Ui) -> Option<RowAction> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let dragged = egui::DragAndDrop::payload::<super::DraggedCollection>(ui.ctx())?;
     dragged.parent?;
     let palette = theme::palette(ui.ctx());
@@ -483,7 +507,7 @@ pub(super) fn top_level_drop(ui: &mut egui::Ui) -> Option<RowAction> {
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
-        "Move to the top level",
+        ui_language.text("Move to the top level"),
         egui::FontId::proportional(text::SMALL),
         palette.tone(Tone::MUTED),
     );

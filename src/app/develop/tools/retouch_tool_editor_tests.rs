@@ -326,3 +326,59 @@ fn the_draft_tint_keeps_its_proportions() {
     assert_eq!(tint_size(300.4, 20.), (301, 20));
     assert_eq!(tint_size(0.2, 0.2), (1, 1));
 }
+
+#[test]
+fn language_upload_card_uses_translated_host_actions() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    crate::app::ui::i18n::set_language(&ctx, crate::app::ui::i18n::Language::SimplifiedChinese);
+    let mut tree = None;
+    for _ in 0..3 {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 600.))),
+                ..Default::default()
+            },
+            |ui| {
+                super::consent_card(
+                    ui,
+                    Pos2::new(100., 100.),
+                    Rect::from_min_size(Pos2::ZERO, egui::vec2(800., 600.)),
+                    "测试上传问题",
+                );
+            },
+        );
+        out.textures_delta.clear();
+        tree = out.platform_output.accesskit_update;
+    }
+    let tree = tree.unwrap();
+    for label in ["发送", "取消"] {
+        assert!(
+            tree.nodes.iter().any(|(_, n)| n.label() == Some(label)),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn shots_language_upload_consent() {
+    crate::app::ui::shots::shot(
+        "language-upload-consent",
+        egui::vec2(600., 360.),
+        |_, _| {},
+        |_, ctx| {
+            crate::app::ui::shots::panel(ctx, 580., |ui| {
+                let question = super::upload_question(
+                    crate::app::ui::i18n::language(ui.ctx()),
+                    "Example Retouch",
+                );
+                super::consent_card(
+                    ui,
+                    Pos2::new(100., 100.),
+                    Rect::from_min_size(Pos2::ZERO, egui::vec2(580., 340.)),
+                    &question,
+                );
+            });
+        },
+    );
+}

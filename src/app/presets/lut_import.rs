@@ -26,6 +26,8 @@ impl Editor {
     /// The window itself, and the chooser it asks for: files or a folder of LUTs for
     /// the space chosen, or none, when cancelled or still open.
     pub(in crate::app) fn lut_import_ui(&mut self, ctx: &egui::Context) -> Option<FileDialog> {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let palette = theme::palette(ctx);
         let space = self.lut_import.as_mut()?;
         let mut choice = None;
@@ -36,7 +38,7 @@ impl Editor {
                 crate::app::ui::widgets::name_dialog(ui, "Import LUTs");
                 ui.set_width(400.);
                 ui.label(
-                    egui::RichText::new("Import LUTs")
+                    egui::RichText::new(ui_language.text("Import LUTs"))
                         .size(text::TITLE)
                         .color(palette.tone(Tone::STRONG)),
                 );
@@ -55,14 +57,18 @@ impl Editor {
                     egui::vec2(ui.available_width(), widgets::DROPDOWN_HEIGHT),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
-                        ui.label("Color space");
+                        ui.label(ui_language.text("Color space"));
                         crate::app::ui::widgets::named_menu(
                             widgets::dropdown(ui, "lut-space")
                                 .width(180.)
-                                .selected_text(space.name())
+                                .selected_text(ui_language.text(space.name()))
                                 .show_ui(ui, |ui| {
                                     for option in LutSpace::ALL {
-                                        ui.selectable_value(space, option, option.name());
+                                        ui.selectable_value(
+                                            space,
+                                            option,
+                                            ui_language.text(option.name()),
+                                        );
                                     }
                                 }),
                             "Color space",
@@ -76,10 +82,10 @@ impl Editor {
                         if primary_button(ui, "Choose Files…").clicked() {
                             choice = Some(Some(FileDialog::Luts(*space)));
                         }
-                        if ui.button("Choose Folder…").clicked() {
+                        if ui.button(ui_language.text("Choose Folder…")).clicked() {
                             choice = Some(Some(FileDialog::ImportFolder(ImportKind::Luts(*space))));
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(ui_language.text("Cancel")).clicked() {
                             choice = Some(None);
                         }
                     });

@@ -1,5 +1,6 @@
 use crate::app::develop::step_name::StepName;
 use crate::app::ui::design::{self, Tone, button, inset, radius, size, space, text};
+use crate::app::ui::i18n::tr;
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::develop::effects::EffectsRendering;
@@ -30,6 +31,18 @@ pub(in crate::app) fn toolbar_action(
 /// A toolbar button of `size`: Develop's are 32 points high, the Library's bars'
 /// 22.
 pub(in crate::app) fn toolbar_action_sized(
+    ui: &mut egui::Ui,
+    label: &str,
+    size: Vec2,
+    selected: bool,
+    enabled: bool,
+    icon: u8,
+) -> egui::Response {
+    let label = tr(ui.ctx(), label);
+    toolbar_action_sized_verbatim(ui, label, size, selected, enabled, icon)
+}
+/// Draws an already-formatted label, including user text, without message lookup.
+pub(in crate::app) fn toolbar_action_sized_verbatim(
     ui: &mut egui::Ui,
     label: &str,
     size: Vec2,
@@ -348,6 +361,8 @@ fn section_header(
     step: &mut StepName,
     contents: impl FnOnce(&mut egui::Ui, &mut StepName),
 ) -> bool {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     let resettable = button != HeaderButton::None;
     let id = ui.make_persistent_id(("adjustment-section-v3", title));
@@ -436,9 +451,13 @@ fn section_header(
     );
     let reset = match button {
         HeaderButton::Reset => {
-            named(reset, &format!("Reset {title}")).on_hover_text(format!("Reset {title}"))
+            let name = ui_language.format(
+                "Reset {title}",
+                &[("{title}", ui_language.text(title).into())],
+            );
+            named(reset, &name).on_hover_text(name)
         }
-        HeaderButton::Add(what) => reset.on_hover_text(what),
+        HeaderButton::Add(what) => reset.on_hover_text(ui_language.text(what)),
         HeaderButton::None => reset,
     };
     let enabled = switch.as_deref().is_none_or(|s| *s == PanelState::On);
@@ -463,7 +482,7 @@ fn section_header(
             rect.center().y,
         ),
         egui::Align2::LEFT_CENTER,
-        title.to_uppercase(),
+        tr(ui.ctx(), title).to_uppercase(),
         egui::FontId::proportional(text::SMALL),
         palette.tone(if enabled { Tone::TEXT } else { Tone::DISABLED }),
     );
@@ -502,8 +521,14 @@ fn section_header(
             .interact(switch_rect, id.with("switch"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(match state {
-                PanelState::On => format!("Turn {title} off"),
-                PanelState::Off => format!("Turn {title} on"),
+                PanelState::On => ui_language.format(
+                    "Turn {title} off",
+                    &[("{title}", ui_language.text(title).into())],
+                ),
+                PanelState::Off => ui_language.format(
+                    "Turn {title} on",
+                    &[("{title}", ui_language.text(title).into())],
+                ),
             });
         paint_switch(
             ui.painter(),
@@ -523,7 +548,7 @@ fn section_header(
             // Menu rows fill the width they are given, and an unsized popup gives
             // them all it can.
             menu_width(ui, 160.);
-            if menu_item(ui, "Solo Mode", "", true, solo(ui, group)) {
+            if menu_item(ui, ui_language.text("Solo Mode"), "", true, solo(ui, group)) {
                 toggle_solo(ui, group, key);
                 ui.close();
             }
@@ -589,6 +614,7 @@ fn switch_at(
     label: &str,
     response: egui::Response,
 ) -> egui::Response {
+    let label = tr(ui.ctx(), label);
     let enabled = ui.is_enabled();
     response
         .widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, on, label));
@@ -760,6 +786,8 @@ pub(in crate::app) const CURVE_CHANNELS_WIDTH: f32 = 4. * 22.;
 /// The point curve's channel picker: a dot in each channel's color, RGB's
 /// white, the selected one ringed. Returns whether the channel changed.
 pub(in crate::app) fn curve_channels(ui: &mut egui::Ui, channel: &mut usize) -> bool {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     let mut changed = false;
     for (index, name) in CURVE_CHANNEL_NAMES.into_iter().enumerate() {
@@ -770,7 +798,7 @@ pub(in crate::app) fn curve_channels(ui: &mut egui::Ui, channel: &mut usize) -> 
             egui::WidgetInfo::selected(egui::WidgetType::RadioButton, enabled, selected, name)
         });
         let response = response
-            .on_hover_text(format!("{name} curve"))
+            .on_hover_text(ui_language.format("{name} curve", &[("{name}", name.to_string())]))
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let color = curve_color(&palette, index);
         let center = rect.center();
@@ -1231,6 +1259,7 @@ pub(in crate::app) fn curve_menu_items(
 /// A curve point's Input or Output, 0–255: a quiet caption and a number field,
 /// blank and disabled while no point is selected. Returns whether it changed.
 fn point_field(ui: &mut egui::Ui, label: &str, value: Option<&mut f32>) -> bool {
+    let label = tr(ui.ctx(), label);
     let palette = theme::palette(ui.ctx());
     ui.label(
         egui::RichText::new(label)
@@ -1651,6 +1680,8 @@ pub(in crate::app) fn slider_styled(
     default: f32,
     style: SliderStyle<'_>,
 ) -> SliderEvent {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     let SliderStyle {
         name,
@@ -1706,9 +1737,11 @@ pub(in crate::app) fn slider_styled(
         let font = egui::FontId::proportional(text::SMALL);
         if selected {
             // A lit label marks the slider the keys step, as in Lightroom.
-            let galley =
-                ui.painter()
-                    .layout_no_wrap(label.to_string(), font, palette.tone(Tone::BRIGHT));
+            let galley = ui.painter().layout_no_wrap(
+                tr(ui.ctx(), label).to_string(),
+                font,
+                palette.tone(Tone::BRIGHT),
+            );
             let text = egui::Align2::LEFT_CENTER.anchor_size(label_pos, galley.size());
             ui.painter().rect_filled(
                 text.expand2(Vec2::new(3., 1.)),
@@ -1721,7 +1754,7 @@ pub(in crate::app) fn slider_styled(
             ui.painter().text(
                 label_pos,
                 egui::Align2::LEFT_CENTER,
-                label,
+                tr(ui.ctx(), label),
                 font,
                 palette.tone(Tone::SOFT),
             );
@@ -1956,12 +1989,12 @@ pub(in crate::app) fn slider_styled(
             SLIDER_KNOB,
             Stroke::new(1., palette.tone(Tone::BAR)),
         );
-        response.on_hover_text(if peek_allowed(ui) {
+        response.on_hover_text(ui_language.text(if peek_allowed(ui) {
             "Drag to adjust · double-click to reset · hold the name to see it at its default. \
              Drag or type the number for precise edits."
         } else {
             "Drag to adjust · double-click to reset. Drag or type the number for precise edits."
-        });
+        }));
     });
     if *value != before {
         let context = edit_context(ui);
@@ -2035,6 +2068,7 @@ pub(in crate::app) fn segment_bar<const N: usize>(
     selected: Option<usize>,
     style: &SegmentStyle,
 ) -> [egui::Response; N] {
+    let labels = labels.map(|label| tr(ui.ctx(), label));
     let width = segments_width(ui, &labels, style);
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(width, style.height.max(28.)), Sense::hover());
@@ -2260,6 +2294,7 @@ pub(in crate::app) fn action_button(
     icon: Option<Icon>,
     enabled: bool,
 ) -> egui::Response {
+    let label = tr(ui.ctx(), label);
     let palette = theme::palette(ui.ctx());
     let height = TOOLBAR_SEGMENTS.height;
     let (padding, icon_size, gap) = (12., 14., 6.);
@@ -2334,6 +2369,18 @@ pub(in crate::app) fn segments_fit(ui: &egui::Ui, labels: &[&str]) -> bool {
 /// there segments shrink to their labels, then the text a point, so labels
 /// stay whole with at least 8 px padding.
 pub(in crate::app) fn segmented<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    value: &mut T,
+    options: &[(T, &str)],
+    width: f32,
+) -> bool {
+    let options: Vec<(T, &str)> = options
+        .iter()
+        .map(|(value, label)| (*value, tr(ui.ctx(), label)))
+        .collect();
+    segmented_verbatim(ui, value, &options, width)
+}
+pub(in crate::app) fn segmented_verbatim<T: PartialEq + Copy>(
     ui: &mut egui::Ui,
     value: &mut T,
     options: &[(T, &str)],
@@ -2652,6 +2699,11 @@ pub(in crate::app) fn modal_frame(palette: &theme::Palette) -> egui::Frame {
 /// number or a drop-down only by a label it draws itself, which the panels'
 /// controls don't use.
 pub(in crate::app) fn named(response: egui::Response, name: &str) -> egui::Response {
+    let name = tr(&response.ctx, name);
+    named_verbatim(response, name)
+}
+/// Names user content and extension controls without treating it as a message key.
+pub(in crate::app) fn named_verbatim(response: egui::Response, name: &str) -> egui::Response {
     response
         .ctx
         .accesskit_node_builder(response.id, |node| node.set_label(name));
@@ -2659,6 +2711,13 @@ pub(in crate::app) fn named(response: egui::Response, name: &str) -> egui::Respo
 }
 /// A drop-down's [`egui::ComboBox::show_ui`] result, its button called `name`
 /// for screen readers, as [`named`] calls other controls.
+pub(in crate::app) fn named_menu_verbatim<R>(
+    menu: egui::InnerResponse<R>,
+    name: &str,
+) -> egui::InnerResponse<R> {
+    let egui::InnerResponse { inner, response } = menu;
+    egui::InnerResponse::new(inner, named_verbatim(response, name))
+}
 pub(in crate::app) fn named_menu<R>(
     menu: egui::InnerResponse<R>,
     name: &str,
@@ -2671,6 +2730,7 @@ pub(in crate::app) fn named_menu<R>(
 /// contents sit under the node of the area's move response, which egui keys
 /// on the area's layer as `"move"`, so that node is the dialog's.
 pub(in crate::app) fn name_dialog(ui: &egui::Ui, title: &str) {
+    let title = tr(ui.ctx(), title);
     ui.ctx()
         .accesskit_node_builder(ui.layer_id().id.with("move"), |node| {
             node.set_role(egui::accesskit::Role::Dialog);
@@ -2680,6 +2740,7 @@ pub(in crate::app) fn name_dialog(ui: &egui::Ui, title: &str) {
 }
 /// The button that confirms a modal window ("Done", "Export").
 pub(in crate::app) fn primary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let text = tr(ui.ctx(), text);
     let palette = theme::palette(ui.ctx());
     ui.add(
         egui::Button::new(egui::RichText::new(text).color(palette.on_accent()))
@@ -2702,6 +2763,7 @@ pub(in crate::app) fn confirm_modal<T: Copy>(
     buttons: &[(&str, T)],
     dismissed: T,
 ) -> Option<T> {
+    let title = tr(ctx, title);
     let palette = theme::palette(ctx);
     let mut choice = None;
     let response = egui::Modal::new(egui::Id::new(id))
@@ -2741,7 +2803,7 @@ pub(in crate::app) fn confirm_modal<T: Copy>(
                     let clicked = if i + 1 == buttons.len() {
                         primary_button(ui, text).clicked()
                     } else {
-                        ui.button(*text).clicked()
+                        ui.button(tr(ui.ctx(), text)).clicked()
                     };
                     if clicked {
                         choice = Some(*value);
@@ -2781,6 +2843,8 @@ pub(in crate::app) fn destructive_choice_warned(
     cancel: &str,
     actions: &[&str],
 ) -> Option<Option<usize>> {
+    let title = tr(ctx, title);
+    let warning = warning.map(|warning| tr(ctx, warning));
     /// The keys down when the dialog first showed, until all are released.
     #[derive(Clone, Default)]
     struct Opened {
@@ -2834,7 +2898,7 @@ pub(in crate::app) fn destructive_choice_warned(
             ui.add_space(space::XXL);
             ui.horizontal(|ui| {
                 ui.spacing_mut().button_padding = button::DIALOG;
-                let cancelled = ui.button(cancel);
+                let cancelled = ui.button(tr(ui.ctx(), cancel));
                 // Cancel has the focus at first, and keeps it while a key
                 // held from before is down (egui moves focus on Tab before
                 // anything here sees the key).
@@ -2849,7 +2913,7 @@ pub(in crate::app) fn destructive_choice_warned(
                     let clicked = if i + 1 == actions.len() {
                         primary_button(ui, action).clicked()
                     } else {
-                        ui.button(*action).clicked()
+                        ui.button(tr(ui.ctx(), action)).clicked()
                     };
                     if clicked {
                         choice = Some(Some(i));
@@ -2877,6 +2941,15 @@ pub(in crate::app) fn form_row(
     label: &str,
     contents: impl FnOnce(&mut egui::Ui),
 ) {
+    let label = tr(ui.ctx(), label);
+    form_row_verbatim(ui, label, contents);
+}
+/// A form row whose caption comes from an extension or user data.
+pub(in crate::app) fn form_row_verbatim(
+    ui: &mut egui::Ui,
+    label: &str,
+    contents: impl FnOnce(&mut egui::Ui),
+) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(150., 28.), Sense::hover());
         ui.painter().text(
@@ -2894,6 +2967,15 @@ pub(in crate::app) fn form_row(
 /// starting as far past it. With `top`, the label sits beside a tall
 /// control's first line (a [`text_box`]) instead of its middle.
 pub(in crate::app) fn drawer_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    top: bool,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    let label = tr(ui.ctx(), label);
+    drawer_row_verbatim(ui, label, top, add);
+}
+pub(in crate::app) fn drawer_row_verbatim(
     ui: &mut egui::Ui,
     label: &str,
     top: bool,
@@ -2933,6 +3015,10 @@ pub(in crate::app) fn drawer_row(
 /// A tool drawer's line of help under a control, starting where the
 /// control does.
 pub(in crate::app) fn drawer_help(ui: &mut egui::Ui, help: &str) {
+    let help = tr(ui.ctx(), help);
+    drawer_help_verbatim(ui, help);
+}
+pub(in crate::app) fn drawer_help_verbatim(ui: &mut egui::Ui, help: &str) {
     ui.horizontal(|ui| {
         ui.add_space(control_left(ui));
         ui.add(
@@ -2948,7 +3034,7 @@ pub(in crate::app) fn drawer_help(ui: &mut egui::Ui, help: &str) {
 /// A drawer's note of its own, as wide as the drawer: under its tabs, or a
 /// panel's Help without a label. [`drawer_help`] is a control's, in the
 /// controls' column.
-pub(in crate::app) fn drawer_note(ui: &mut egui::Ui, note: &str) {
+pub(in crate::app) fn drawer_note_verbatim(ui: &mut egui::Ui, note: &str) {
     ui.add(
         egui::Label::new(
             egui::RichText::new(note)
@@ -3620,6 +3706,9 @@ pub(in crate::app) fn search_field_with_id(
     hint: &str,
     id: Option<egui::Id>,
 ) -> egui::Response {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+    let hint = ui_language.text(hint);
+
     let palette = theme::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.), Sense::hover());
     let field = rect
@@ -3680,7 +3769,7 @@ pub(in crate::app) fn search_field_with_id(
         );
         let hit = ui
             .interact(clear, response.id.with("clear"), Sense::click())
-            .on_hover_text("Clear the search")
+            .on_hover_text(ui_language.text("Clear the search"))
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let tint = palette.tone(if hit.hovered() {
             Tone::TEXT

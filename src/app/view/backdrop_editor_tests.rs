@@ -304,9 +304,6 @@ fn shots_of_the_backdrop() {
             }
             harness.run_steps(4);
         }
-        let image = harness.render().expect("wgpu could not draw the shot");
-        image
-            .save(dir.join(format!("{name}.png")))
-            .expect("the shot");
+        crate::app::ui::shots::save_bilingual(&mut harness, &dir, name);
     }
 }

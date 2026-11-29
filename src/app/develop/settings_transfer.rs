@@ -118,6 +118,8 @@ impl Editor {
     }
     /// Lightroom's Copy Settings: a checkbox per group, under its section.
     pub(in crate::app) fn copy_dialog_window(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let palette = theme::palette(ctx);
         let Some(crate::app::Modal::CopySettings(dialog)) = &mut self.modal else {
             return;
@@ -135,7 +137,7 @@ impl Editor {
                 crate::app::ui::widgets::name_dialog(ui, dialog.purpose.title());
                 ui.set_width(COLUMN * 2. + GAP);
                 ui.label(
-                    egui::RichText::new(dialog.purpose.title())
+                    egui::RichText::new(ui_language.text(dialog.purpose.title()))
                         .size(text::TITLE)
                         .color(palette.tone(Tone::STRONG)),
                 );
@@ -174,17 +176,17 @@ impl Editor {
                 ui.add_space(space::XL);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding = button::DIALOG;
-                    if ui.button("Check All").clicked() {
+                    if ui.button(ui_language.text("Check All")).clicked() {
                         dialog.groups = GroupSelection::all();
                     }
-                    if ui.button("Check None").clicked() {
+                    if ui.button(ui_language.text("Check None")).clicked() {
                         dialog.groups = GroupSelection::none();
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if primary_button(ui, dialog.purpose.button()).clicked() {
                             choice = Some(CopyChoice::Confirm);
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(ui_language.text("Cancel")).clicked() {
                             choice = Some(CopyChoice::Cancel);
                         }
                     });
@@ -331,6 +333,8 @@ impl TransferButtons {
     /// Lightroom's Copy…, Paste and Sync… with its Auto Sync switch, on one row,
     /// with their labels or as icons. Each is named for screen readers by its label.
     pub(crate) fn show(self, ui: &mut egui::Ui, size: ButtonSize) -> Option<TransferClick> {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         use crate::app::shell::shortcuts::keys_text;
         let mut click = None;
         ui.spacing_mut().item_spacing.x = space::XS;
@@ -338,9 +342,16 @@ impl TransferButtons {
             "Copy the settings you choose · {}",
             keys_text("Cmd+Shift+C")
         );
-        if bar_button(ui, "Copy…", "Copy…", size, 5, self.can_copy)
-            .on_hover_text(copy)
-            .clicked()
+        if bar_button(
+            ui,
+            ui_language.text("Copy…"),
+            "Copy…",
+            size,
+            5,
+            self.can_copy,
+        )
+        .on_hover_text(copy)
+        .clicked()
         {
             click = Some(TransferClick::Copy);
         }
@@ -349,9 +360,16 @@ impl TransferButtons {
         } else {
             "Copy settings first, to paste them".into()
         };
-        if bar_button(ui, "Paste", "Paste", size, 6, self.can_paste)
-            .on_hover_text(paste)
-            .clicked()
+        if bar_button(
+            ui,
+            ui_language.text("Paste"),
+            "Paste",
+            size,
+            6,
+            self.can_paste,
+        )
+        .on_hover_text(paste)
+        .clicked()
         {
             click = Some(TransferClick::Paste);
         }
@@ -398,9 +416,9 @@ impl TransferButtons {
         }
         let switch = crate::app::ui::widgets::switch(ui, self.auto_sync, "Auto Sync");
         if switch
-            .on_hover_text(format!(
-                "Auto Sync: edits go to the selected photos too · {}",
-                keys_text("Cmd+Option+Shift+A")
+            .on_hover_text(ui_language.format(
+                "Auto Sync: edits go to the selected photos too · {0}",
+                &[("{0}", keys_text("Cmd+Option+Shift+A"))],
             ))
             .clicked()
         {
@@ -417,7 +435,7 @@ impl TransferButtons {
                 egui::Rect::from_center_size(rect.center(), Vec2::splat(SPINNER)),
                 None,
             );
-            response.on_hover_text("Auto Sync is writing the other photos");
+            response.on_hover_text(ui_language.text("Auto Sync is writing the other photos"));
         }
         click
     }
@@ -459,6 +477,7 @@ fn bar_button_sized(
     icon: u8,
     enabled: bool,
 ) -> egui::Response {
+    let name = crate::app::ui::i18n::tr(ui.ctx(), name);
     let icon = if label.is_empty() { icon } else { 0 };
     let response = crate::app::ui::widgets::toolbar_action_sized(
         ui,
@@ -486,6 +505,8 @@ fn section_checkboxes(
     groups: &mut GroupSelection,
     purpose: Transfer,
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     // A preset never carries one photo's Upright correction: it names the mode only.
     // Nor AI Denoise, nor a negative conversion, which Lightroom has no setting for and
     // an XMP preset can't hold: its section is left out.
@@ -524,7 +545,10 @@ fn section_checkboxes(
         ui.indent(section.title, |ui| {
             for group in &shown {
                 let mut on = groups.contains(*group);
-                if ui.checkbox(&mut on, group.label()).changed() {
+                if ui
+                    .checkbox(&mut on, ui_language.text(group.label()))
+                    .changed()
+                {
                     let inclusion = if on {
                         GroupInclusion::Included
                     } else {

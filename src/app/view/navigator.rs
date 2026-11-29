@@ -367,6 +367,8 @@ pub(in crate::app) fn zoom_slider(
     width: f32,
     height: f32,
 ) -> Option<ZoomChoice> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     const BUTTON: f32 = 20.;
     const LABEL: f32 = 52.;
     let palette = theme::palette(ui.ctx());
@@ -399,17 +401,23 @@ pub(in crate::app) fn zoom_slider(
         ui.interact(at, ui.id().with(id), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
     };
-    let out = button(ui, minus, "zoom-out").on_hover_text("Zoom out · Cmd+-");
-    let into = button(ui, plus, "zoom-in").on_hover_text("Zoom in · Cmd+=");
+    let out = button(ui, minus, "zoom-out").on_hover_text(ui_language.text("Zoom out · Cmd+-"));
+    let into = button(ui, plus, "zoom-in").on_hover_text(ui_language.text("Zoom in · Cmd+="));
     let menu = button(ui, label.with_max_x(outer.right()), "zoom-level");
-    menu.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Zoom level"));
+    menu.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            true,
+            ui_language.text("Zoom level"),
+        )
+    });
     let drag = ui
         .interact(
             track.expand2(Vec2::new(8., 10.)),
             ui.id().with("zoom-track"),
             Sense::click_and_drag(),
         )
-        .on_hover_text("Zoom · Cmd+1 fits, Cmd+0 is 100%");
+        .on_hover_text(ui_language.text("Zoom · Cmd+1 fits, Cmd+0 is 100%"));
     let mut chosen = None;
     if out.clicked() {
         chosen = Some(ZoomChoice::Moved(stepped(current, fit, false)));
@@ -444,13 +452,13 @@ pub(in crate::app) fn zoom_slider(
     let menu = if open {
         menu
     } else {
-        menu.on_hover_text("Zoom level")
+        menu.on_hover_text(ui_language.text("Zoom level"))
     };
     egui::Popup::menu(&menu).show(|ui| {
         crate::app::ui::widgets::menu_width(ui, 120.);
         ui.spacing_mut().item_spacing.y = 0.;
         let near = |level: f32| zoom.on && (zoom.level / level - 1.).abs() < 1e-3;
-        if crate::app::ui::widgets::menu_item(ui, "Fit", "", true, !zoom.on) {
+        if crate::app::ui::widgets::menu_item(ui, ui_language.text("Fit"), "", true, !zoom.on) {
             chosen = Some(ZoomChoice::Picked(0.));
             ui.close();
         }
@@ -511,7 +519,7 @@ pub(in crate::app) fn zoom_slider(
     }
     painter.circle_filled(Pos2::new(x, track.center().y), 6., Color32::WHITE);
     let text = if chosen_level.map_or(!zoom.on, |l| l == 0.) {
-        "Fit".to_owned()
+        ui_language.text("Fit").to_owned()
     } else {
         level_text(shown)
     };
@@ -784,11 +792,7 @@ mod tests {
                 harness.get_by_label("Zoom level").click();
                 harness.run_steps(4);
             }
-            let image = harness.render().expect("wgpu could not draw the shot");
-            std::fs::create_dir_all(&dir).expect("the shots folder");
-            image
-                .save(dir.join(format!("{name}.png")))
-                .expect("the shot");
+            crate::app::ui::shots::save_bilingual(&mut harness, &dir, name);
         }
     }
 

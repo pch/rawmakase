@@ -8,6 +8,8 @@ use eframe::egui::{self, Vec2};
 
 impl Library {
     pub(super) fn grid_toolbar(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         egui::Frame::new()
             .fill(palette.tone(Tone::FIELD))
@@ -39,7 +41,7 @@ impl Library {
                             ),
                             "Thumbnails",
                         );
-                        ui.label(filter_caption(&palette, "Thumbnails"));
+                        ui.label(filter_caption(&palette, ui_language.text("Thumbnails")));
                     });
                 });
             });
@@ -491,17 +493,19 @@ impl Library {
     }
     /// Lightroom's Sort: the order from a menu, its direction from the arrow.
     fn sort_menu(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
-        ui.label(filter_caption(&palette, "Sort"));
+        ui.label(filter_caption(&palette, ui_language.text("Sort")));
         let mut changed = false;
         ui.menu_button(
-            egui::RichText::new(self.filters.sort.name()).size(text::SMALL),
+            egui::RichText::new(ui_language.text(self.filters.sort.name())).size(text::SMALL),
             |ui| {
                 // A plain collection's own order first, as Lightroom lists it.
                 let custom = self.has_custom_order().then_some(super::sort::Sort::Custom);
                 for sort in custom.into_iter().chain(super::sort::Sort::ALL) {
                     if ui
-                        .selectable_label(self.filters.sort == sort, sort.name())
+                        .selectable_label(self.filters.sort == sort, ui_language.text(sort.name()))
                         .clicked()
                     {
                         self.filters.sort = sort;
@@ -512,7 +516,7 @@ impl Library {
             },
         )
         .response
-        .on_hover_text("Sort the photos by");
+        .on_hover_text(ui_language.text("Sort the photos by"));
         let arrow = if self.filters.reverse { "↓" } else { "↑" };
         if ui
             .add(
@@ -520,7 +524,7 @@ impl Library {
                     .small()
                     .frame(false),
             )
-            .on_hover_text("Reverse the sort order")
+            .on_hover_text(ui_language.text("Reverse the sort order"))
             .clicked()
         {
             self.filters.reverse = !self.filters.reverse;
@@ -534,15 +538,17 @@ impl Library {
     }
     /// The grid cell style, from a menu as well as J.
     fn cell_style_menu(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let keys = crate::app::shell::shortcuts::keys_text("J");
         ui.menu_button(
-            egui::RichText::new(self.cell_style.name())
+            egui::RichText::new(ui_language.text(self.cell_style.name()))
                 .size(text::SMALL)
                 .color(theme::palette(ui.ctx()).tone(Tone::SECONDARY)),
             |ui| {
                 for style in cell::Style::ALL {
                     if ui
-                        .selectable_label(self.cell_style == style, style.name())
+                        .selectable_label(self.cell_style == style, ui_language.text(style.name()))
                         .clicked()
                     {
                         self.cell_style = style;
@@ -552,7 +558,10 @@ impl Library {
             },
         )
         .response
-        .on_hover_text(format!("How grid cells show their photos ({keys} cycles)"));
+        .on_hover_text(ui_language.format(
+            "How grid cells show their photos ({keys} cycles)",
+            &[("{keys}", keys)],
+        ));
     }
 }
 pub(super) fn filter_caption(palette: &theme::Palette, text: &str) -> egui::RichText {

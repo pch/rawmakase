@@ -45,6 +45,8 @@ impl Editor {
     }
 
     fn export_dialog(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let palette = theme::palette(ctx);
         if let Some(folder) = self.exports.picked.lock().ok().and_then(|mut p| p.take()) {
             self.exports.draft.folder = Some(folder);
@@ -88,9 +90,9 @@ impl Editor {
             .show(ctx, |ui| {
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(WIDTH, HEIGHT), Sense::hover());
                 let title = if count == 1 {
-                    "Export One File".to_string()
+                    ui_language.text("Export One File").to_string()
                 } else {
-                    format!("Export {count} Files")
+                    ui_language.format("Export {count} Files", &[("{count}", count.to_string())])
                 };
                 crate::app::ui::widgets::name_dialog(ui, &title);
                 ui.painter().text(
@@ -179,7 +181,9 @@ impl Editor {
                     confirmed = Some(true);
                 }
                 if bar
-                    .add(egui::Button::new("Cancel").min_size(Vec2::new(84., 30.)))
+                    .add(
+                        egui::Button::new(ui_language.text("Cancel")).min_size(Vec2::new(84., 30.)),
+                    )
                     .clicked()
                 {
                     confirmed = Some(false);
@@ -193,9 +197,12 @@ impl Editor {
                     bar.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(format!("Saves to {}", pretty_path(&target)))
-                                    .size(text::LABEL)
-                                    .color(palette.tone(Tone::MUTED)),
+                                egui::RichText::new(
+                                    ui_language
+                                        .format("Saves to {0}", &[("{0}", pretty_path(&target))]),
+                                )
+                                .size(text::LABEL)
+                                .color(palette.tone(Tone::MUTED)),
                             )
                             .truncate(),
                         )
@@ -250,6 +257,8 @@ impl Editor {
         example: &NameContext,
         read: Option<&Status>,
     ) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         ui.spacing_mut().item_spacing = Vec2::new(space::M, space::M);
         ui.spacing_mut().interact_size.y = size::FIELD;
         let palette = theme::palette(ui.ctx());
@@ -261,10 +270,14 @@ impl Editor {
             crate::app::ui::widgets::named_menu(
                 crate::app::ui::widgets::dropdown(ui, "export-to")
                     .width(300.)
-                    .selected_text(destination_label(s.destination))
+                    .selected_text(ui_language.text(destination_label(s.destination)))
                     .show_ui(ui, |ui| {
                         for d in Destination::ALL {
-                            ui.selectable_value(&mut s.destination, d, destination_label(d));
+                            ui.selectable_value(
+                                &mut s.destination,
+                                d,
+                                ui_language.text(destination_label(d)),
+                            );
                         }
                     }),
                 "Export To",
@@ -273,7 +286,7 @@ impl Editor {
         let folder = s.base_folder(source, &Self::user_folders(s.destination));
         form_row(ui, "Folder", |ui| {
             choose = ui
-                .add_enabled(!picking, egui::Button::new("Choose…"))
+                .add_enabled(!picking, egui::Button::new(ui_language.text("Choose…")))
                 .clicked();
             let text = folder
                 .as_deref()
@@ -284,7 +297,7 @@ impl Editor {
             );
         });
         form_row(ui, "", |ui| {
-            ui.checkbox(&mut s.subfolder, "Put in Subfolder:");
+            ui.checkbox(&mut s.subfolder, ui_language.text("Put in Subfolder:"));
             crate::app::ui::widgets::named(
                 ui.add_enabled(
                     s.subfolder,
@@ -297,10 +310,14 @@ impl Editor {
             crate::app::ui::widgets::named_menu(
                 crate::app::ui::widgets::dropdown(ui, "export-existing")
                     .width(300.)
-                    .selected_text(existing_label(s.existing))
+                    .selected_text(ui_language.text(existing_label(s.existing)))
                     .show_ui(ui, |ui| {
                         for e in Existing::ALL {
-                            ui.selectable_value(&mut s.existing, e, existing_label(e));
+                            ui.selectable_value(
+                                &mut s.existing,
+                                e,
+                                ui_language.text(existing_label(e)),
+                            );
                         }
                     }),
                 "Existing Files",
@@ -351,15 +368,19 @@ impl Editor {
             let (name, notes) = s.file_name_for(source, example);
             match read {
                 Some(Status::Reading { .. }) => ui.label(
-                    egui::RichText::new("Reading photo info…").color(palette.tone(Tone::SECONDARY)),
+                    egui::RichText::new(ui_language.text("Reading photo info…"))
+                        .color(palette.tone(Tone::SECONDARY)),
                 ),
                 _ => ui.label(egui::RichText::new(name).color(palette.tone(Tone::TEXT))),
             };
             if let Some(Status::Failed(why)) = read {
                 ui.label(
-                    egui::RichText::new(format!("Photo info could not be read: {why}"))
-                        .size(text::LABEL)
-                        .color(Color32::from_rgb(230, 170, 100)),
+                    egui::RichText::new(ui_language.format(
+                        "Photo info could not be read: {why}",
+                        &[("{why}", why.to_string())],
+                    ))
+                    .size(text::LABEL)
+                    .color(Color32::from_rgb(230, 170, 100)),
                 );
             } else if !notes.is_empty() && !matches!(read, Some(Status::Reading { .. })) {
                 ui.add(
@@ -383,14 +404,14 @@ impl Editor {
             crate::app::ui::widgets::named_menu(
                 crate::app::ui::widgets::dropdown(ui, "export-case")
                     .width(140.)
-                    .selected_text(if s.uppercase {
+                    .selected_text(ui_language.text(if s.uppercase {
                         "Uppercase"
                     } else {
                         "Lowercase"
-                    })
+                    }))
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut s.uppercase, false, "Lowercase");
-                        ui.selectable_value(&mut s.uppercase, true, "Uppercase");
+                        ui.selectable_value(&mut s.uppercase, false, ui_language.text("Lowercase"));
+                        ui.selectable_value(&mut s.uppercase, true, ui_language.text("Uppercase"));
                     }),
                 "Extensions",
             );
@@ -427,7 +448,7 @@ impl Editor {
                     );
                 });
                 form_row(ui, "", |ui| {
-                    ui.checkbox(&mut s.limit_size, "Limit File Size To:");
+                    ui.checkbox(&mut s.limit_size, ui_language.text("Limit File Size To:"));
                     crate::app::ui::widgets::named(
                         ui.add_enabled(
                             s.limit_size,
@@ -448,10 +469,15 @@ impl Editor {
                 } else {
                     "16 bits/component, uncompressed"
                 };
-                ui.label(egui::RichText::new(depth).color(palette.tone(Tone::TEXT)));
+                ui.label(
+                    egui::RichText::new(ui_language.text(depth)).color(palette.tone(Tone::TEXT)),
+                );
             }),
             Format::Png => form_row(ui, "Bit Depth", |ui| {
-                ui.label(egui::RichText::new("8 bits/component").color(palette.tone(Tone::TEXT)));
+                ui.label(
+                    egui::RichText::new(ui_language.text("8 bits/component"))
+                        .color(palette.tone(Tone::TEXT)),
+                );
             }),
             // Lossy at the quality, as JPEG is, or lossless; 8 bits/component, 16 for HDR.
             Format::Jxl => form_row(ui, "Quality", |ui| {
@@ -462,8 +488,10 @@ impl Editor {
                 );
                 let mut lossless = !s.jxl_lossy;
                 if ui
-                    .checkbox(&mut lossless, "Lossless")
-                    .on_hover_text("8 bits/component, 16 for HDR; much larger files")
+                    .checkbox(&mut lossless, ui_language.text("Lossless"))
+                    .on_hover_text(
+                        ui_language.text("8 bits/component, 16 for HDR; much larger files"),
+                    )
                     .changed()
                 {
                     s.jxl_lossy = !lossless;
@@ -520,7 +548,7 @@ impl Editor {
 
         section(ui, "Image Sizing");
         form_row(ui, "", |ui| {
-            ui.checkbox(&mut s.resize, "Resize to Fit: Long Edge");
+            ui.checkbox(&mut s.resize, ui_language.text("Resize to Fit: Long Edge"));
             crate::app::ui::widgets::named(
                 ui.add_enabled(
                     s.resize,
@@ -548,9 +576,9 @@ impl Editor {
         let simple = crate::watermark::SIMPLE_COPYRIGHT;
         let mut edit = None;
         form_row(ui, "", |ui| {
-            ui.checkbox(&mut s.watermark, "Watermark:");
+            ui.checkbox(&mut s.watermark, ui_language.text("Watermark:"));
             let label = if s.watermark_name == simple {
-                SIMPLE_COPYRIGHT_LABEL.to_string()
+                ui_language.text(SIMPLE_COPYRIGHT_LABEL).to_string()
             } else {
                 s.watermark_name.clone()
             };
@@ -563,13 +591,16 @@ impl Editor {
                             ui.selectable_value(
                                 &mut s.watermark_name,
                                 simple.to_string(),
-                                SIMPLE_COPYRIGHT_LABEL,
+                                ui_language.text(SIMPLE_COPYRIGHT_LABEL),
                             );
                             for w in &presets {
                                 ui.selectable_value(&mut s.watermark_name, w.name.clone(), &w.name);
                             }
                             ui.separator();
-                            if ui.selectable_label(false, "Edit Watermarks…").clicked() {
+                            if ui
+                                .selectable_label(false, ui_language.text("Edit Watermarks…"))
+                                .clicked()
+                            {
                                 edit = Some(
                                     presets
                                         .iter()
@@ -591,7 +622,7 @@ impl Editor {
                     .is_some_and(|w| w.image_missing(&marks));
             if missing {
                 ui.label(
-                    egui::RichText::new("Watermark image not found")
+                    egui::RichText::new(ui_language.text("Watermark image not found"))
                         .size(text::LABEL)
                         .color(Color32::from_rgb(230, 120, 100)),
                 );
@@ -611,13 +642,17 @@ impl Editor {
             crate::app::ui::widgets::named_menu(
                 crate::app::ui::widgets::dropdown(ui, "export-include")
                     .width(260.)
-                    .selected_text(s.include.label())
+                    .selected_text(ui_language.text(s.include.label()))
                     .show_ui(ui, |ui| {
                         for include in Include::ALL {
                             if include == Include::Custom {
                                 ui.separator();
                             }
-                            ui.selectable_value(&mut s.include, include, include.label());
+                            ui.selectable_value(
+                                &mut s.include,
+                                include,
+                                ui_language.text(include.label()),
+                            );
                         }
                     }),
                 "Include",
@@ -626,7 +661,10 @@ impl Editor {
         // Four rows in every mode, so nothing below moves.
         if s.include == Include::Custom {
             form_row(ui, "", |ui| {
-                ui.checkbox(&mut s.capture, "Camera and capture info (EXIF)");
+                ui.checkbox(
+                    &mut s.capture,
+                    ui_language.text("Camera and capture info (EXIF)"),
+                );
             });
             form_row(ui, "", |ui| {
                 ui.add_space(space::XXL);
@@ -636,12 +674,16 @@ impl Editor {
                 );
             });
             form_row(ui, "", |ui| {
-                ui.checkbox(&mut s.develop, "Develop settings (Camera Raw XMP)");
+                ui.checkbox(
+                    &mut s.develop,
+                    ui_language.text("Develop settings (Camera Raw XMP)"),
+                );
             });
             form_row(ui, "", |ui| {
                 ui.checkbox(
                     &mut s.descriptive,
-                    "Title, caption, creator, copyright, rating, label and keywords",
+                    ui_language
+                        .text("Title, caption, creator, copyright, rating, label and keywords"),
                 );
             });
         } else {
@@ -667,10 +709,14 @@ impl Editor {
             crate::app::ui::widgets::named_menu(
                 crate::app::ui::widgets::dropdown(ui, "export-after")
                     .width(220.)
-                    .selected_text(s.after_export.label())
+                    .selected_text(ui_language.text(s.after_export.label()))
                     .show_ui(ui, |ui| {
                         for after in AfterExport::ALL {
-                            ui.selectable_value(&mut s.after_export, after, after.label());
+                            ui.selectable_value(
+                                &mut s.after_export,
+                                after,
+                                ui_language.text(after.label()),
+                            );
                         }
                     }),
                 "After Export",
@@ -721,7 +767,7 @@ impl Editor {
             let value = values.get(&option.id).cloned().unwrap_or_default();
             let label = option.name.clone().unwrap_or_else(|| option.id.clone());
             let mut set = None;
-            form_row(ui, &label, |ui| {
+            crate::app::ui::widgets::form_row_verbatim(ui, &label, |ui| {
                 set = self.setting_control(ui, FormOf::Export, key, option, &value);
             });
             if let Some(help) = &option.help {
@@ -828,6 +874,8 @@ pub(super) fn send_to_row(
     send_to: &mut Option<String>,
     destinations: &[crate::app::extensions::Destination],
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     const NOWHERE: &str = "Nowhere";
     let chosen = send_to
         .as_ref()
@@ -863,7 +911,7 @@ pub(super) fn send_to_row(
         );
         if let Some(why) = why {
             ui.label(
-                egui::RichText::new(format!("Not sent: {why}"))
+                egui::RichText::new(ui_language.format("Not sent: {why}", &[("{why}", why)]))
                     .size(text::SMALL)
                     .color(theme::palette(ui.ctx()).tone(Tone::SECONDARY)),
             );
@@ -893,6 +941,7 @@ pub(super) fn choose_option(
 
 /// A Lightroom section band.
 fn section(ui: &mut egui::Ui, title: &str) {
+    let title = crate::app::ui::i18n::tr(ui.ctx(), title);
     let palette = theme::palette(ui.ctx());
     ui.add_space(space::S);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.), Sense::hover());
@@ -912,6 +961,8 @@ fn section(ui: &mut egui::Ui, title: &str) {
 /// rendition (JPEG, JPEG XL). Edits with HDR off are refused when exported
 /// (`export::job::prepare`), so the choice is the user's to make per export.
 fn hdr_rows(ui: &mut egui::Ui, s: &mut crate::export_settings::ExportSettings) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     use crate::color::hdr_output::{HdrGamut, HdrOutput, HdrTransfer};
     // A JPEG holds a gain map over its sRGB base, TIFF and JPEG XL HDR pixels.
     let jpeg = s.format == Format::Jpeg;
@@ -959,11 +1010,14 @@ fn hdr_rows(ui: &mut egui::Ui, s: &mut crate::export_settings::ExportSettings) {
     }
     if s.format == Format::Jxl {
         form_row(ui, "", |ui| {
-            ui.checkbox(&mut output.gain_map, "As a gain map over the SDR rendition")
-                .on_hover_text(
-                    "An SDR JPEG XL that HDR displays show as the HDR master (ISO 21496-1), \
+            ui.checkbox(
+                &mut output.gain_map,
+                ui_language.text("As a gain map over the SDR rendition"),
+            )
+            .on_hover_text(
+                "An SDR JPEG XL that HDR displays show as the HDR master (ISO 21496-1), \
                      in place of HDR pixels",
-                );
+            );
         });
     } else {
         output.gain_map = false;
@@ -979,10 +1033,14 @@ fn hdr_rows(ui: &mut egui::Ui, s: &mut crate::export_settings::ExportSettings) {
         crate::app::ui::widgets::named_menu(
             crate::app::ui::widgets::dropdown(ui, "export-hdr-gamut")
                 .width(220.)
-                .selected_text(output.gamut.label())
+                .selected_text(ui_language.text(output.gamut.label()))
                 .show_ui(ui, |ui| {
                     for gamut in HdrGamut::ALL {
-                        ui.selectable_value(&mut output.gamut, gamut, gamut.label());
+                        ui.selectable_value(
+                            &mut output.gamut,
+                            gamut,
+                            ui_language.text(gamut.label()),
+                        );
                     }
                 }),
             "HDR Gamut",
@@ -992,10 +1050,14 @@ fn hdr_rows(ui: &mut egui::Ui, s: &mut crate::export_settings::ExportSettings) {
         crate::app::ui::widgets::named_menu(
             crate::app::ui::widgets::dropdown(ui, "export-hdr-transfer")
                 .width(220.)
-                .selected_text(output.transfer.label())
+                .selected_text(ui_language.text(output.transfer.label()))
                 .show_ui(ui, |ui| {
                     for transfer in HdrTransfer::ALL {
-                        ui.selectable_value(&mut output.transfer, transfer, transfer.label());
+                        ui.selectable_value(
+                            &mut output.transfer,
+                            transfer,
+                            ui_language.text(transfer.label()),
+                        );
                     }
                 }),
             "HDR Encoding",

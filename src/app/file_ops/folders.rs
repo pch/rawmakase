@@ -235,6 +235,8 @@ impl Editor {
     /// Move Folder…'s window: the roots and their folders it can go into,
     /// filtered by name.
     pub(super) fn choose_parent_window(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let (State::ChoosingParent(c), Some(library)) = (&mut self.file_ops.state, &self.library)
         else {
             self.file_ops.state = State::Idle;
@@ -264,7 +266,7 @@ impl Editor {
                 ui.add_space(space::M);
                 ui.add(
                     egui::TextEdit::singleline(&mut c.filter)
-                        .hint_text("Filter folders")
+                        .hint_text(ui_language.text("Filter folders"))
                         .desired_width(f32::INFINITY),
                 );
                 ui.add_space(space::S);
@@ -285,7 +287,7 @@ impl Editor {
                         }
                         if rows.is_empty() {
                             ui.label(
-                                egui::RichText::new("No folder is named so.")
+                                egui::RichText::new(ui_language.text("No folder is named so."))
                                     .size(text::LABEL)
                                     .color(palette.tone(Tone::MUTED)),
                             );
@@ -293,16 +295,16 @@ impl Editor {
                     });
                 ui.add_space(space::XS);
                 ui.label(
-                    egui::RichText::new(
+                    egui::RichText::new(ui_language.text(
                         "To another drive, a folder is copied, checked, and then put in the Trash.",
-                    )
+                    ))
                     .size(text::LABEL)
                     .color(palette.tone(Tone::MUTED)),
                 );
                 ui.add_space(space::XL);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding = button::DIALOG;
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(ui_language.text("Cancel")).clicked() {
                         cancel = true;
                     }
                     let chosen = c

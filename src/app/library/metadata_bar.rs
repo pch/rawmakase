@@ -12,7 +12,7 @@ use super::filter::toggle;
 use crate::app::ui::design::{Tone, radius, size, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::{menu_item, toolbar_action_sized};
+use crate::app::ui::widgets::{menu_item, toolbar_action_sized_verbatim as toolbar_action_sized};
 use eframe::egui::{self, Vec2};
 use std::collections::HashMap;
 
@@ -83,14 +83,16 @@ impl Library {
     /// The bar's part: Metadata, which opens and closes the strip, then a
     /// button per quick attribute and per other attribute with a choice.
     pub(super) fn metadata_buttons(&mut self, ui: &mut egui::Ui, compact: bool) -> bool {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let open = self.metadata_bar.open;
         // Filled while the strip is open, as the bar's other toggles are.
-        if bar_button(ui, "Metadata ▾", open)
-            .on_hover_text(if open {
+        if bar_button(ui, ui_language.text("Metadata ▾"), open)
+            .on_hover_text(ui_language.text(if open {
                 "Hide the metadata columns"
             } else {
                 "Show the metadata columns: camera, lens, settings, file type and keyword"
-            })
+            }))
             .clicked()
         {
             self.metadata_bar.open = !open;
@@ -184,6 +186,8 @@ impl Library {
     /// A strip column's header: its attribute, left-aligned with a chevron,
     /// opening a menu of the attributes.
     fn column_header(&mut self, ui: &mut egui::Ui, column: usize, width: f32) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         let shown = self.metadata_bar.columns[column];
         let (rect, response) =
@@ -199,7 +203,7 @@ impl Library {
             Tone::SECONDARY
         });
         let name = ui.painter().layout_no_wrap(
-            shown.name().to_string(),
+            ui_language.text(shown.name()).to_string(),
             egui::FontId::proportional(text::SMALL),
             ink,
         );
@@ -217,13 +221,19 @@ impl Library {
             ink,
         );
         let response = response
-            .on_hover_text("Choose what this column lists")
+            .on_hover_text(ui_language.text("Choose what this column lists"))
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         egui::Popup::menu(&response).show(|ui| {
             crate::app::ui::widgets::menu_width(ui, 170.);
             ui.spacing_mut().item_spacing.y = 0.;
             for attribute in Attribute::ALL {
-                if menu_item(ui, attribute.name(), "", true, attribute == shown) {
+                if menu_item(
+                    ui,
+                    ui_language.text(attribute.name()),
+                    "",
+                    true,
+                    attribute == shown,
+                ) {
                     self.metadata_bar.columns[column] = attribute;
                     ui.close();
                 }
@@ -233,18 +243,28 @@ impl Library {
     /// A bar button: the attribute's name, or the value chosen, or the name
     /// and how many, with a chevron; it opens the attribute's list.
     fn attribute_button(&mut self, ui: &mut egui::Ui, attribute: Attribute) -> bool {
+        let language = crate::app::ui::i18n::language(ui.ctx());
         let chosen = self.filters.metadata.get(&attribute);
         let label = match chosen.map(|c| c.iter().collect::<Vec<_>>()).as_deref() {
-            None | Some([]) => attribute.name().to_string(),
-            Some([one]) => one.as_deref().unwrap_or(attribute.unknown()).to_string(),
-            Some(more) => format!("{} ({})", attribute.name(), more.len()),
+            None | Some([]) => language.text(attribute.name()).to_string(),
+            Some([one]) => one
+                .as_deref()
+                .unwrap_or(language.text(attribute.unknown()))
+                .to_string(),
+            Some(more) => format!("{} ({})", language.text(attribute.name()), more.len()),
         };
         let on = chosen.is_some_and(|c| !c.is_empty());
         let response =
             bar_button(ui, &format!("{} ▾", elided(&label, 24)), on).on_hover_text(if on {
-                format!("{}: {label}", attribute.name())
+                format!("{}: {label}", language.text(attribute.name()))
             } else {
-                format!("Filter by {}", attribute.name().to_lowercase())
+                language.format(
+                    "Filter by {attribute}",
+                    &[(
+                        "{attribute}",
+                        language.text(attribute.name()).to_lowercase(),
+                    )],
+                )
             });
         if response.clicked() {
             self.metadata_bar.focus_find = Some(attribute);
@@ -303,7 +323,8 @@ impl Library {
             .map(|f| f.trim().to_lowercase())
             .filter(|f| !f.is_empty() && counts.values.len() > FIND_FROM);
         let all = chosen.get(&attribute).is_none_or(|c| c.is_empty());
-        if value_row(ui, width, "All", counts.total, Row::All(all)).clicked() {
+        let all_label = crate::app::ui::i18n::tr(ui.ctx(), "All");
+        if value_row(ui, width, all_label, counts.total, Row::All(all)).clicked() {
             chosen.remove(&attribute);
             changed = true;
         }
@@ -467,4 +488,30 @@ fn elided(text: &str, most: usize) -> String {
     }
     let kept: String = text.chars().take(most - 1).collect();
     format!("{kept}…")
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+    #[test]
+    fn language_keeps_formatted_keyword_buttons_verbatim() {
+        let ctx = egui::Context::default();
+        crate::app::ui::i18n::set_language(&ctx, crate::app::ui::i18n::Language::SimplifiedChinese);
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                bar_button(ui, "Metadata ▾", true);
+            });
+            out.textures_delta.clear();
+            texts = out
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect();
+        }
+        assert!(texts.iter().any(|text| text == "Metadata ▾"), "{texts:?}");
+    }
 }

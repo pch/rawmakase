@@ -96,12 +96,20 @@ impl Backdrop {
 pub(in crate::app) fn menu(response: &egui::Response, current: Backdrop) -> Option<Backdrop> {
     let mut chosen = None;
     context_menu(response, |ui| {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         menu_width(ui, 180.);
         ui.spacing_mut().item_spacing.y = 0.;
         // A heading, greyed out as Lightroom's is.
-        menu_item(ui, "Background Color", "", false, false);
+        menu_item(ui, ui_language.text("Background Color"), "", false, false);
         for backdrop in Backdrop::ALL {
-            if menu_item(ui, backdrop.label(), "", true, backdrop == current) {
+            if menu_item(
+                ui,
+                ui_language.text(backdrop.label()),
+                "",
+                true,
+                backdrop == current,
+            ) {
                 chosen = Some(backdrop);
                 ui.close();
             }

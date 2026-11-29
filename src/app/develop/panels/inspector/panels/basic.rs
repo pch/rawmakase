@@ -63,6 +63,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
     facts: &View<'_>,
     palette: &theme::Palette,
 ) -> Vec<Action> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let View {
         metadata,
         profiles,
@@ -152,12 +154,12 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 // Leave room for the import actions as well as the profiles.
                 .height(size::MENU * 12.)
                 .selected_text(r.profile.as_ref().map_or_else(
-                    || matrix.to_owned(),
+                    || ui_language.text(matrix).to_owned(),
                     |p| profile_groups.entry(p).title,
                 ))
                 .show_ui(ui, |ui| {
                     if !rendered {
-                        ui.selectable_value(&mut r.profile, None, matrix);
+                        ui.selectable_value(&mut r.profile, None, ui_language.text(matrix));
                     }
                     profile_menu::items(
                         ui,
@@ -172,8 +174,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     ui.separator();
                     if community_profiles
                         && ui
-                            .button("Show community profiles for this camera")
-                            .on_hover_text("Free camera profiles made for this camera by other projects, which you can download and apply")
+                            .button(ui_language.text("Show community profiles for this camera"))
+                            .on_hover_text(ui_language.text("Free camera profiles made for this camera by other projects, which you can download and apply"))
                             .clicked()
                     {
                         actions.push(Action::ShowCommunityProfiles);
@@ -181,43 +183,40 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     }
                     if !adobe.is_empty()
                         && ui
-                            .button("Import Adobe profiles for this camera")
-                            .on_hover_text(format!(
-                                "Adds Adobe Standard and the Camera Matching profiles from Lightroom's installation ({} files), which Adobe Color and the other Adobe looks build on.",
-                                adobe.len()
-                            ))
+                            .button(ui_language.text("Import Adobe profiles for this camera"))
+                            .on_hover_text(ui_language.format("Adds Adobe Standard and the Camera Matching profiles from Lightroom's installation ({0} files), which Adobe Color and the other Adobe looks build on.", &[("{0}", format!("{}", adobe.len()))]))
                             .clicked()
                     {
                         actions.push(Action::ImportAdobe);
                         ui.close();
                     }
                     if ui
-                        .button("Import profiles…")
-                        .on_hover_text("Import DCP camera profiles and XMP look profiles. Select the matching base DCP and XMP together.")
+                        .button(ui_language.text("Import profiles…"))
+                        .on_hover_text(ui_language.text("Import DCP camera profiles and XMP look profiles. Select the matching base DCP and XMP together."))
                         .clicked()
                     {
                         actions.push(Action::ImportProfiles);
                         ui.close();
                     }
                     if ui
-                        .button("Import profiles from folder…")
-                        .on_hover_text("Import every DCP profile and XMP look in a folder and its subfolders")
+                        .button(ui_language.text("Import profiles from folder…"))
+                        .on_hover_text(ui_language.text("Import every DCP profile and XMP look in a folder and its subfolders"))
                         .clicked()
                     {
                         actions.push(Action::ImportFolder(ImportKind::CameraProfiles));
                         ui.close();
                     }
                     if ui
-                        .button("Import LUTs…")
-                        .on_hover_text("Import .cube and HaldCLUT .png LUTs as looks, choosing the color space they expect first")
+                        .button(ui_language.text("Import LUTs…"))
+                        .on_hover_text(ui_language.text("Import .cube and HaldCLUT .png LUTs as looks, choosing the color space they expect first"))
                         .clicked()
                     {
                         actions.push(Action::ImportLuts);
                         ui.close();
                     }
                     if ui
-                        .button("Manage Profiles…")
-                        .on_hover_text("Rename, regroup or remove imported profiles and LUTs, hide groups from this menu and choose favorites")
+                        .button(ui_language.text("Manage Profiles…"))
+                        .on_hover_text(ui_language.text("Rename, regroup or remove imported profiles and LUTs, hide groups from this menu and choose favorites"))
                         .clicked()
                     {
                         actions.push(Action::ManageProfiles);
@@ -225,8 +224,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     }
                     ui.separator();
                     let mut fit = ui
-                        .add_enabled(can_fit_camera_look, egui::Button::new("Fit Camera Look"))
-                        .on_hover_text("Fits a look to this photo's own JPEG preview, the camera's rendering of it, and uses it as the profile: Camera Look (fitted). It is saved with the edit; fitting again makes a new one.");
+                        .add_enabled(can_fit_camera_look, egui::Button::new(ui_language.text("Fit Camera Look")))
+                        .on_hover_text(ui_language.text("Fits a look to this photo's own JPEG preview, the camera's rendering of it, and uses it as the profile: Camera Look (fitted). It is saved with the edit; fitting again makes a new one."));
                     if let Some(why) = fit_camera_look_unavailable {
                         fit = fit.on_disabled_hover_text(why);
                     }
@@ -265,12 +264,15 @@ pub(in crate::app::develop::panels::inspector) fn show(
             });
         })
         .response
-        .on_disabled_hover_text("This profile has no Amount");
+        .on_disabled_hover_text(ui_language.text("This profile has no Amount"));
         if !profile_errors.is_empty() {
             ui.horizontal(|ui| {
                 ui.add_space(control_left(ui));
-                ui.small(format!("{} profiles unavailable", profile_errors.len()))
-                    .on_hover_text(profile_errors.join("\n"));
+                ui.small(ui_language.format(
+                    "{0} profiles unavailable",
+                    &[("{0}", format!("{}", profile_errors.len()))],
+                ))
+                .on_hover_text(profile_errors.join("\n"));
             });
             // On a line of its own, so it never widens the panel.
             if !adobe.is_empty() {
@@ -353,7 +355,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 eyedropper_icon(ui.painter(), rect.center(), picking || response.hovered());
                 if response
                     .on_hover_text(
-                        "White balance selector (W): click a neutral area of the photo",
+                        ui_language.text("White balance selector (W): click a neutral area of the photo"),
                     )
                     .clicked()
                 {
@@ -361,10 +363,10 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 }
                 crate::app::ui::widgets::named_menu(crate::app::ui::widgets::dropdown(ui, "white-balance")
                     .width(ui.available_width())
-                    .selected_text(selected)
+                    .selected_text(ui_language.text(selected))
                     .show_ui(ui, |ui| {
                         if ui
-                            .selectable_label(selected == "As Shot", "As Shot")
+                            .selectable_label(selected == "As Shot", ui_language.text("As Shot"))
                             .clicked()
                             && let Some(m) = metadata
                         {
@@ -374,9 +376,9 @@ pub(in crate::app::develop::panels::inspector) fn show(
                         if ui
                             .add_enabled(
                                 auto_ready,
-                                egui::Button::selectable(selected == "Auto", "Auto"),
+                                egui::Button::selectable(selected == "Auto", ui_language.text("Auto")),
                             )
-                            .on_hover_text("Make the photo's near-neutral areas neutral")
+                            .on_hover_text(ui_language.text("Make the photo's near-neutral areas neutral"))
                             .clicked()
                         {
                             actions.push(Action::Auto(AutoKind::WhiteBalance));
@@ -398,9 +400,9 @@ pub(in crate::app::develop::panels::inspector) fn show(
                             if ui
                                 .add_enabled(
                                     !uncalibrated,
-                                    egui::Button::selectable(selected == named.name(), named.name()),
+                                    egui::Button::selectable(selected == named.name(), ui_language.text(named.name())),
                                 )
-                                .on_disabled_hover_text("This photo has no color data of its own: its Camera Look (fitted) knows the white as shot, not the light's temperature. As Shot, Auto, the selector and Temp and Tint still work.")
+                                .on_disabled_hover_text(ui_language.text("This photo has no color data of its own: its Camera Look (fitted) knows the white as shot, not the light's temperature. As Shot, Auto, the selector and Temp and Tint still work."))
                                 .clicked()
                                 && let Some(m) = metadata
                             {
@@ -413,7 +415,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
                         }
                         ui.add_enabled(
                             false,
-                            egui::Button::selectable(selected == "Custom", "Custom"),
+                            egui::Button::selectable(selected == "Custom", ui_language.text("Custom")),
                         );
                     }), "White balance");
             });
@@ -566,9 +568,11 @@ fn labelled_switch(
     label: &str,
     tip: &str,
 ) -> bool {
+    let shown = crate::app::ui::i18n::tr(ui.ctx(), label);
+    let tip = crate::app::ui::i18n::tr(ui.ctx(), tip);
     let palette = theme::palette(ui.ctx());
     let galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
+        shown.to_owned(),
         egui::FontId::proportional(crate::app::ui::design::text::SMALL),
         palette.tone(Tone::SOFT),
     );

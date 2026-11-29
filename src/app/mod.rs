@@ -318,6 +318,7 @@ impl Editor {
             crate::app::ui::theme::Palette::DEFAULT,
             &fastframe_text::TextRendering::platform_default(),
         );
+        crate::app::ui::i18n::set_language(ctx, session.language);
         // Cmd/Ctrl + and − zoom the photo, not the whole interface.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         ctx.data_mut(|d| {
@@ -667,6 +668,7 @@ impl Editor {
     fn save_session(&self) -> anyhow::Result<()> {
         self.session.write(
             crate::app::preferences::session::Session {
+                language: crate::app::ui::i18n::language(&self.context),
                 monitor: self.view.monitor.session_path(),
                 monitor_srgb: self.view.monitor.session_srgb(),
                 panels: self.panels,

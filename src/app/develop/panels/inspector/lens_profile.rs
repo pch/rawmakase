@@ -19,6 +19,8 @@ enum Pick<'a> {
 
 /// Draws the menus, or the profile in use as text when nothing fits.
 pub(super) fn profile_menus(ui: &mut egui::Ui, r: &mut Recipe, m: Option<&Metadata>, view: &View) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let lensfun: Vec<&Lens> = match (m, &view.db) {
         (Some(m), Some(db)) if !m.is_rendered() => choices(db, m),
         _ => Vec::new(),
@@ -154,7 +156,9 @@ pub(super) fn profile_menus(ui: &mut egui::Ui, r: &mut Recipe, m: Option<&Metada
                             let current = chosen_lens.is_some_and(|c| std::ptr::eq(c, *lens));
                             if ui
                                 .selectable_label(current, profile_label(lens, &lensfun))
-                                .on_hover_text("Lensfun community profile, CC BY-SA 3.0")
+                                .on_hover_text(
+                                    ui_language.text("Lensfun community profile, CC BY-SA 3.0"),
+                                )
                                 .clicked()
                             {
                                 picked = Some(Pick::Lensfun(lens));
@@ -182,15 +186,17 @@ fn setup_row(
     r: &mut Recipe,
     in_use: Option<&crate::optics::lcp::ImportedProfile>,
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     control_row(ui, "Setup", |ui| {
         let mut setup = r.lens_profile_choice.setup;
         crate::app::ui::widgets::named_menu(
             crate::app::ui::widgets::dropdown(ui, "lens-profile-setup")
                 .width(ui.available_width())
-                .selected_text(setup.label())
+                .selected_text(ui_language.text(setup.label()))
                 .show_ui(ui, |ui| {
                     for s in LensProfileSetup::ALL {
-                        ui.selectable_value(&mut setup, s, s.label());
+                        ui.selectable_value(&mut setup, s, ui_language.text(s.label()));
                     }
                 }),
             "Setup",

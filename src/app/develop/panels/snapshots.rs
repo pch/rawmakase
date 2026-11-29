@@ -53,6 +53,8 @@ impl Editor {
     /// The Snapshots panel, above History as in Lightroom. Only catalog photos keep
     /// snapshots.
     pub(in crate::app) fn snapshots_section(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         if self.document.metadata.is_none() || self.document.catalog_photo.is_none() {
             return;
         }
@@ -67,7 +69,7 @@ impl Editor {
                 ui.spacing_mut().item_spacing.y = 0.;
                 if panel.list.is_empty() {
                     ui.label(
-                        egui::RichText::new("+ saves the photo as it is now")
+                        egui::RichText::new(ui_language.text("+ saves the photo as it is now"))
                             .size(text::SMALL)
                             .color(theme::palette(ui.ctx()).tone(Tone::FAINT)),
                     );
@@ -101,16 +103,22 @@ impl Editor {
                         actions.push(SnapshotAction::Apply(snapshot.id));
                     }
                     crate::app::ui::widgets::context_menu(&row, |ui| {
-                        if ui.button("Update with Current Settings").clicked() {
+                        if ui
+                            .button(ui_language.text("Update with Current Settings"))
+                            .clicked()
+                        {
                             actions.push(SnapshotAction::Update(snapshot.id));
                         }
-                        if ui.button("Copy Snapshot Settings to Before").clicked() {
+                        if ui
+                            .button(ui_language.text("Copy Snapshot Settings to Before"))
+                            .clicked()
+                        {
                             actions.push(SnapshotAction::ToBefore(snapshot.id));
                         }
-                        if ui.button("Rename").clicked() {
+                        if ui.button(ui_language.text("Rename")).clicked() {
                             actions.push(SnapshotAction::StartRename(snapshot.id));
                         }
-                        if ui.button("Delete").clicked() {
+                        if ui.button(ui_language.text("Delete")).clicked() {
                             actions.push(SnapshotAction::Delete(snapshot.id));
                         }
                     });
@@ -242,6 +250,8 @@ impl Editor {
 
 /// A snapshot in the list, as History's rows look.
 fn snapshot_row(ui: &mut egui::Ui, name: &str) -> egui::Response {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.), Sense::click());
@@ -260,7 +270,7 @@ fn snapshot_row(ui: &mut egui::Ui, name: &str) -> egui::Response {
         );
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Click to apply · right-click to update, rename or delete")
+        .on_hover_text(ui_language.text("Click to apply · right-click to update, rename or delete"))
 }
 
 #[cfg(test)]

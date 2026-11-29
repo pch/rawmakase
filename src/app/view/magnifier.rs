@@ -342,6 +342,8 @@ impl Editor {
         wide: bool,
         height: f32,
     ) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         use crate::app::ui::widgets::{menu_item, toolbar_action_sized};
         let level = self.view.magnifier.level;
         let blocked = self.magnifier_blocked();
@@ -356,7 +358,7 @@ impl Editor {
             };
             let menu = toolbar_action_sized(ui, &label, Vec2::new(width, height), false, usable, 0);
             if usable {
-                let menu = menu.on_hover_text("Magnifier level");
+                let menu = menu.on_hover_text(ui_language.text("Magnifier level"));
                 egui::Popup::menu(&menu).show(|ui| {
                     crate::app::ui::widgets::menu_width(ui, 120.);
                     ui.spacing_mut().item_spacing.y = 0.;
@@ -384,7 +386,9 @@ impl Editor {
             if !usable {
                 button.on_hover_text(why);
             } else if button
-                .on_hover_text("Magnifier: enlarge the photo under the pointer · Shift+Z")
+                .on_hover_text(
+                    ui_language.text("Magnifier: enlarge the photo under the pointer · Shift+Z"),
+                )
                 .clicked()
             {
                 self.toggle_magnifier();

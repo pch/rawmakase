@@ -17,6 +17,8 @@ impl Library {
         ui: &mut egui::Ui,
         quick: impl FnOnce(&mut egui::Ui),
     ) -> Action {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let mut action = Action::None;
         ui.spacing_mut().item_spacing.y = 0.;
         let photo = self.selected().and_then(|id| self.photo(id)).cloned();
@@ -34,10 +36,10 @@ impl Library {
                     let open = ui
                         .add_enabled(
                             photo.is_some() && refusal.is_none(),
-                            egui::Button::new("Open in Develop")
+                            egui::Button::new(ui_language.text("Open in Develop"))
                                 .min_size(Vec2::new(ui.available_width(), 24.)),
                         )
-                        .on_hover_text("Develop · D")
+                        .on_hover_text(ui_language.text("Develop · D"))
                         .on_disabled_hover_text(
                             refusal
                                 .as_ref()

@@ -11,6 +11,8 @@ impl Editor {
     /// Edit In's window while it asks; Edit goes on as chosen, Cancel or
     /// Escape drops it.
     pub(in crate::app) fn edit_in_window(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let Some(mut asking) = self.edit_in.asking.take() else {
             return;
         };
@@ -75,7 +77,7 @@ impl Editor {
                         "Apply the RAWmakase adjustments to a 16-bit TIFF copy of the file and edit that one.".to_string(),
                     ),
                 ] {
-                    ui.radio_value(&mut asking.how, how, label);
+                    ui.radio_value(&mut asking.how, how, ui_language.text(label));
                     hint(ui, &about);
                     ui.add_space(space::S);
                 }
@@ -83,7 +85,7 @@ impl Editor {
                     ui.add_space(space::S);
                     ui.label(
                         egui::RichText::new(
-                            "RAW photos are always edited as a 16-bit TIFF copy with their adjustments.",
+                            ui_language.text("RAW photos are always edited as a 16-bit TIFF copy with their adjustments."),
                         )
                         .size(text::LABEL)
                         .color(palette.tone(Tone::MUTED)),
@@ -92,7 +94,7 @@ impl Editor {
                 ui.add_space(space::XL);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding = button::DIALOG;
-                    cancel = ui.button("Cancel").clicked();
+                    cancel = ui.button(ui_language.text("Cancel")).clicked();
                     edit = widgets::primary_button(ui, "Edit").clicked();
                 });
             });

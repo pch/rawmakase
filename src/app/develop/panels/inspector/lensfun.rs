@@ -93,6 +93,8 @@ pub(super) fn card(ui: &mut egui::Ui, r: &mut Recipe, m: &Metadata, view: &View)
     action
 }
 fn contents(ui: &mut egui::Ui, r: &mut Recipe, m: &Metadata, view: &View) -> Option<Action> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     if m.is_rendered() {
         return None;
     }
@@ -144,7 +146,9 @@ fn contents(ui: &mut egui::Ui, r: &mut Recipe, m: &Metadata, view: &View) -> Opt
             title(ui, &lens_name(lens, m));
             note(ui, &format!("Corrects {}.", gives.describe()));
             if accent_button(ui, "Use")
-                .on_hover_text("Correct this photo with Lensfun's profile of this lens")
+                .on_hover_text(
+                    ui_language.text("Correct this photo with Lensfun's profile of this lens"),
+                )
                 .clicked()
             {
                 choose(r, m, db, lens);
@@ -469,7 +473,9 @@ pub(super) fn progress(ui: &mut egui::Ui, done: u64, total: u64) -> bool {
     let mut cancel = false;
     ui.horizontal(|ui| {
         small(ui, &format!("{:.1} MB", done as f32 / 1e6));
-        cancel = ui.small_button("Cancel").clicked();
+        cancel = ui
+            .small_button(crate::app::ui::i18n::tr(ui.ctx(), "Cancel"))
+            .clicked();
     });
     cancel
 }

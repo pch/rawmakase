@@ -402,10 +402,12 @@ fn window(
     palette: &theme::Palette,
     asked: &mut Vec<Asked>,
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     ui.set_width(640.);
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new("Manage Profiles")
+            egui::RichText::new(ui_language.text("Manage Profiles"))
                 .size(text::TITLE)
                 .color(palette.tone(Tone::STRONG)),
         );
@@ -429,7 +431,7 @@ fn window(
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut manager.filter)
-                .hint_text("Filter by name or group")
+                .hint_text(ui_language.text("Filter by name or group"))
                 .desired_width(260.)
                 .min_size(egui::vec2(0., height))
                 .vertical_align(egui::Align::Center),
@@ -443,7 +445,9 @@ fn window(
             if !choices.hidden_groups.is_empty()
                 && ui
                     .add(button("Show All Groups"))
-                    .on_hover_text("Lists every hidden group in the Profile menu again")
+                    .on_hover_text(
+                        ui_language.text("Lists every hidden group in the Profile menu again"),
+                    )
                     .clicked()
             {
                 asked.push(Asked::ShowAll);
@@ -458,10 +462,10 @@ fn window(
         .auto_shrink([false, false])
         .show(ui, |ui| match &manager.entries {
             None => {
-                ui.label("Reading the profile library…");
+                ui.label(ui_language.text("Reading the profile library…"));
             }
             Some(entries) if entries.is_empty() => {
-                ui.label("No profiles are imported yet.");
+                ui.label(ui_language.text("No profiles are imported yet."));
             }
             Some(entries) => {
                 for (group, items) in by_group(entries, &manager.filter) {
@@ -528,6 +532,8 @@ fn group_rows(
     asked: &mut Vec<Asked>,
     rows: &mut Vec<Row>,
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     // A hairline between groups, then the group's name with its controls at
     // the row's far end, on the same height as the profile rows below.
     ui.add_space(space::M);
@@ -555,15 +561,15 @@ fn group_rows(
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if widgets::switch(ui, shown, &format!("Show {group} in menu"))
-                .on_hover_text(
+                .on_hover_text(ui_language.text(
                     "Lists this group in the Profile menu; a hidden group's looks stay installed",
-                )
+                ))
                 .clicked()
             {
                 asked.push(Asked::Hide(group.to_string()));
             }
             ui.label(
-                egui::RichText::new("Show in menu")
+                egui::RichText::new(ui_language.text("Show in menu"))
                     .size(text::SMALL)
                     .color(palette.tone(Tone::SOFT)),
             );
@@ -572,10 +578,14 @@ fn group_rows(
             if ui
                 .add_enabled(
                     view.idle && editable,
-                    egui::Button::new(egui::RichText::new("Rename…").size(text::SMALL)),
+                    egui::Button::new(
+                        egui::RichText::new(ui_language.text("Rename…")).size(text::SMALL),
+                    ),
                 )
-                .on_hover_text("Renames this group for every look in it")
-                .on_disabled_hover_text("Only groups of imported looks can be renamed")
+                .on_hover_text(ui_language.text("Renames this group for every look in it"))
+                .on_disabled_hover_text(
+                    ui_language.text("Only groups of imported looks can be renamed"),
+                )
                 .clicked()
             {
                 rows.push(Row::RenameGroup(group.to_string()));
@@ -599,11 +609,11 @@ fn group_rows(
                 let star = if favorite { "★" } else { "☆" };
                 if ui
                     .add_sized(slot, egui::Button::new(star).frame(false))
-                    .on_hover_text(if favorite {
+                    .on_hover_text(ui_language.text(if favorite {
                         "Remove from Favorites"
                     } else {
                         "Add to Favorites: listed first in the Profile menu"
-                    })
+                    }))
                     .clicked()
                 {
                     asked.push(Asked::Favorite(key));
@@ -627,7 +637,13 @@ fn group_rows(
             );
             let file = entry.file.file_name().unwrap_or_default().to_string_lossy();
             match &entry.error {
-                Some(error) => note.on_hover_text(format!("{file}: {error}")),
+                Some(error) => note.on_hover_text(ui_language.format(
+                    "{file}: {error}",
+                    &[
+                        ("{file}", format!("{file}")),
+                        ("{error}", error.to_string()),
+                    ],
+                )),
                 None => note.on_hover_text(file.into_owned()),
             };
         });
@@ -655,6 +671,8 @@ const STAR: f32 = 20.;
 
 /// The buttons for the selection.
 fn actions(ui: &mut egui::Ui, manager: &mut ProfileManager, idle: bool, asked: &mut Vec<Asked>) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let selected = manager.selected_entries();
     let editable = !selected.is_empty() && selected.iter().all(|e| e.editable());
     let one = (selected.len() == 1 && editable).then(|| selected[0].clone());
@@ -668,13 +686,13 @@ fn actions(ui: &mut egui::Ui, manager: &mut ProfileManager, idle: bool, asked: &
     if !selected.is_empty() && !editable {
         let unreadable = selected.iter().all(|e| e.kind == Kind::Unreadable);
         ui.label(
-            egui::RichText::new(if unreadable {
+            egui::RichText::new(ui_language.text(if unreadable {
                 "A file that can't be read can only be moved to the Trash."
             } else {
                 "Camera profiles and Adobe's looks keep their names and groups, because \
                  edits, presets and Lightroom find them by name. Only imported looks and \
                  LUTs can be renamed or moved."
-            })
+            }))
             .size(text::SMALL)
             .color(theme::palette(ui.ctx()).tone(Tone::SECONDARY)),
         );
@@ -684,9 +702,13 @@ fn actions(ui: &mut egui::Ui, manager: &mut ProfileManager, idle: bool, asked: &
     ui.horizontal(|ui| {
         ui.spacing_mut().button_padding = button::DIALOG;
         if ui
-            .add_enabled(idle && one.is_some(), egui::Button::new("Rename…"))
+            .add_enabled(
+                idle && one.is_some(),
+                egui::Button::new(ui_language.text("Rename…")),
+            )
             .on_disabled_hover_text(
-                "Select one look. Camera profiles and Adobe's looks keep their names.",
+                ui_language
+                    .text("Select one look. Camera profiles and Adobe's looks keep their names."),
             )
             .clicked()
             && let Some(entry) = &one
@@ -697,9 +719,13 @@ fn actions(ui: &mut egui::Ui, manager: &mut ProfileManager, idle: bool, asked: &
             });
         }
         if ui
-            .add_enabled(idle && editable, egui::Button::new("Move to Group…"))
+            .add_enabled(
+                idle && editable,
+                egui::Button::new(ui_language.text("Move to Group…")),
+            )
             .on_disabled_hover_text(
-                "Select looks. Camera profiles and Adobe's looks keep their places.",
+                ui_language
+                    .text("Select looks. Camera profiles and Adobe's looks keep their places."),
             )
             .clicked()
         {
@@ -711,7 +737,7 @@ fn actions(ui: &mut egui::Ui, manager: &mut ProfileManager, idle: bool, asked: &
         if ui
             .add_enabled(
                 idle && !files.is_empty(),
-                egui::Button::new("Move to Trash…"),
+                egui::Button::new(ui_language.text("Move to Trash…")),
             )
             .clicked()
         {
@@ -745,6 +771,8 @@ fn prompt_row(
     idle: bool,
     asked: &mut Vec<Asked>,
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let mut confirm = None;
     let cancel = match prompt {
         Prompt::Rename { file, mut name } => {
@@ -785,7 +813,7 @@ fn prompt_row(
                 ui.scope(|ui| {
                     crate::app::ui::widgets::named_menu(
                         widgets::dropdown(ui, "manage-profiles-groups")
-                            .selected_text("Existing groups")
+                            .selected_text(ui_language.text("Existing groups"))
                             .width(160.)
                             .show_ui(ui, |ui| {
                                 for g in &groups {
@@ -908,6 +936,8 @@ fn buttons<R>(
     idle: bool,
     leading: impl FnOnce(&mut egui::Ui) -> R,
 ) -> (R, bool, bool) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), widgets::DROPDOWN_HEIGHT),
         egui::Layout::left_to_right(egui::Align::Center),
@@ -919,7 +949,7 @@ fn buttons<R>(
                     let ok = ui
                         .add_enabled_ui(idle, |ui| primary_button(ui, action).clicked())
                         .inner;
-                    (ok, ui.button("Cancel").clicked())
+                    (ok, ui.button(ui_language.text("Cancel")).clicked())
                 })
                 .inner;
             (led, ok, no)

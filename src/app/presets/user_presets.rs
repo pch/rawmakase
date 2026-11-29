@@ -25,20 +25,28 @@ pub(in crate::app) fn preset_menu(
     p: &crate::xmp::Preset,
     i: usize,
 ) -> Option<PresetAction> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let mut action = None;
     if user.manages(p) {
-        if ui.button("Update with Current Settings").clicked() {
+        if ui
+            .button(ui_language.text("Update with Current Settings"))
+            .clicked()
+        {
             action = Some(PresetAction::Update(i));
         }
-        if ui.button("Rename…").clicked() {
+        if ui.button(ui_language.text("Rename…")).clicked() {
             action = Some(PresetAction::StartRename(i));
         }
-        if ui.button("Delete").clicked() {
+        if ui.button(ui_language.text("Delete")).clicked() {
             action = Some(PresetAction::Delete(i));
         }
         ui.separator();
     }
-    if ui.button(crate::platform::reveal::LABEL).clicked() {
+    if ui
+        .button(ui_language.text(crate::platform::reveal::LABEL))
+        .clicked()
+    {
         action = Some(PresetAction::Reveal(i));
     }
     action
@@ -169,6 +177,8 @@ impl Editor {
     }
     /// The Rename Preset window, while one is being renamed.
     pub(in crate::app) fn preset_rename_window(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let palette = theme::palette(ctx);
         let Some(crate::app::Modal::RenamePreset(rename)) = &mut self.modal else {
             return;
@@ -181,7 +191,7 @@ impl Editor {
                 crate::app::ui::widgets::name_dialog(ui, "Rename Preset");
                 ui.set_width(380.);
                 ui.label(
-                    egui::RichText::new("Rename Preset")
+                    egui::RichText::new(ui_language.text("Rename Preset"))
                         .size(text::TITLE)
                         .color(palette.tone(Tone::STRONG)),
                 );
@@ -198,7 +208,7 @@ impl Editor {
                         if primary_button(ui, "Rename").clicked() {
                             choice = Some(RenameChoice::Rename);
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(ui_language.text("Cancel")).clicked() {
                             choice = Some(RenameChoice::Cancel);
                         }
                     });

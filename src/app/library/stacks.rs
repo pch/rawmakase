@@ -552,6 +552,8 @@ impl Library {
     /// Auto-Stack by Capture Time's window: Time Between Stacks, Group
     /// Camera Bursts, what it would make, and Stack.
     pub(in crate::app) fn auto_stack_window(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let Some(mut dialog) = self.auto_stack.take() else {
             return;
         };
@@ -567,7 +569,7 @@ impl Library {
                 crate::app::ui::widgets::name_dialog(ui, "Auto-Stack by Capture Time");
                 ui.set_width(380.);
                 ui.label(
-                    egui::RichText::new("Auto-Stack by Capture Time")
+                    egui::RichText::new(ui_language.text("Auto-Stack by Capture Time"))
                         .size(text::TITLE)
                         .color(palette.tone(Tone::STRONG)),
                 );
@@ -582,7 +584,7 @@ impl Library {
                 );
                 ui.add_space(space::M);
                 ui.horizontal(|ui| {
-                    ui.label("Time Between Stacks");
+                    ui.label(ui_language.text("Time Between Stacks"));
                     crate::app::ui::widgets::named(
                         ui.add(
                             egui::Slider::new(&mut dialog.seconds, 0.0..=MOST_SECONDS)
@@ -595,7 +597,7 @@ impl Library {
                     );
                 });
                 ui.add_space(space::S);
-                ui.checkbox(&mut dialog.bursts, "Group camera bursts");
+                ui.checkbox(&mut dialog.bursts, ui_language.text("Group camera bursts"));
                 ui.label(
                     egui::RichText::new(
                         "Bursts and brackets stack as the camera numbered them, however long \
@@ -628,7 +630,7 @@ impl Library {
                 ui.add_space(space::XL);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding = button::DIALOG;
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(ui_language.text("Cancel")).clicked() {
                         cancel = true;
                     }
                     let ready = !stacks.is_empty() && dialog.can_stack();

@@ -126,6 +126,8 @@ impl Editor {
 
     /// Move to Folder…'s window: the catalog's folders, filtered by name.
     pub(super) fn choose_folder_window(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let (State::Choosing(c), Some(library)) = (&mut self.file_ops.state, &self.library) else {
             self.file_ops.state = State::Idle;
             return;
@@ -164,7 +166,7 @@ impl Editor {
                 ui.add_space(space::M);
                 ui.add(
                     egui::TextEdit::singleline(&mut c.filter)
-                        .hint_text("Filter folders")
+                        .hint_text(ui_language.text("Filter folders"))
                         .desired_width(f32::INFINITY),
                 );
                 ui.add_space(space::S);
@@ -183,16 +185,18 @@ impl Editor {
                         }
                         if rows.is_empty() {
                             ui.label(
-                                egui::RichText::new("No folder of the catalog is named so.")
-                                    .size(text::LABEL)
-                                    .color(palette.tone(Tone::MUTED)),
+                                egui::RichText::new(
+                                    ui_language.text("No folder of the catalog is named so."),
+                                )
+                                .size(text::LABEL)
+                                .color(palette.tone(Tone::MUTED)),
                             );
                         }
                     });
                 ui.add_space(space::XL);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding = button::DIALOG;
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(ui_language.text("Cancel")).clicked() {
                         cancel = true;
                     }
                     let chosen = c
@@ -226,6 +230,8 @@ impl Editor {
     /// New Folder Inside…'s window: the name, checked as it is typed, and
     /// whether the selection moves into it.
     pub(super) fn new_folder_window(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let State::Naming(n) = &mut self.file_ops.state else {
             return;
         };
@@ -250,7 +256,7 @@ impl Editor {
                 ui.add_space(space::L);
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut n.name)
-                        .hint_text("Folder name")
+                        .hint_text(ui_language.text("Folder name"))
                         .desired_width(f32::INFINITY),
                 );
                 if !n.focused {
@@ -272,22 +278,31 @@ impl Editor {
                     ui.add_space(space::M);
                     ui.checkbox(
                         &mut n.move_them,
-                        format!(
-                            "Move the {} into it",
-                            widgets::plural(n.photos.len(), "selected photo", "selected photos")
+                        ui_language.format(
+                            "Move the {0} into it",
+                            &[(
+                                "{0}",
+                                widgets::plural(
+                                    n.photos.len(),
+                                    "selected photo",
+                                    "selected photos",
+                                ),
+                            )],
                         ),
                     );
                 }
                 ui.add_space(space::XS);
                 ui.label(
-                    egui::RichText::new("The folder is made on disk, and added to the catalog.")
-                        .size(text::LABEL)
-                        .color(palette.tone(Tone::MUTED)),
+                    egui::RichText::new(
+                        ui_language.text("The folder is made on disk, and added to the catalog."),
+                    )
+                    .size(text::LABEL)
+                    .color(palette.tone(Tone::MUTED)),
                 );
                 ui.add_space(space::XL);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding = button::DIALOG;
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(ui_language.text("Cancel")).clicked() {
                         cancel = true;
                     }
                     let label = if n.move_them && !n.photos.is_empty() {
@@ -469,6 +484,8 @@ impl Editor {
     /// "Unfinished file operations": each item, why, its files, and what
     /// may be decided for it.
     pub(super) fn unfinished_window(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let State::Unfinished { catalog, items } = &self.file_ops.state else {
             return;
         };
@@ -511,14 +528,14 @@ impl Editor {
                 crate::app::ui::widgets::name_dialog(ui, "Unfinished file operations");
                 ui.set_width(560.);
                 ui.label(
-                    egui::RichText::new("Unfinished file operations")
+                    egui::RichText::new(ui_language.text("Unfinished file operations"))
                         .size(text::TITLE)
                         .color(palette.tone(Tone::STRONG)),
                 );
                 ui.add_space(space::S);
                 ui.label(
                     egui::RichText::new(
-                        "RAWmakase stopped while it was changing these files. Their photos stay as they are in the catalog until you decide.",
+                        ui_language.text("RAWmakase stopped while it was changing these files. Their photos stay as they are in the catalog until you decide."),
                     )
                     .size(text::LABEL)
                     .color(palette.tone(Tone::SECONDARY)),
@@ -558,10 +575,7 @@ impl Editor {
                             }
                             if item.members.len() > MEMBERS_SHOWN {
                                 ui.label(
-                                    egui::RichText::new(format!(
-                                        "and {} more",
-                                        item.members.len() - MEMBERS_SHOWN
-                                    ))
+                                    egui::RichText::new(ui_language.format("and {0} more", &[("{0}", format!("{}", item.members.len() - MEMBERS_SHOWN))]))
                                     .size(text::SMALL)
                                     .color(palette.tone(Tone::MUTED)),
                                 );
@@ -575,11 +589,11 @@ impl Editor {
                                         Resolution::AddFolder => "Add to Catalog",
                                         Resolution::RemoveFromCatalog => "Remove from Catalog",
                                     };
-                                    if ui.button(label).clicked() {
+                                    if ui.button(ui_language.text(label)).clicked() {
                                         decided = Some(Decided::Resolve(item.operation, *choice));
                                     }
                                 }
-                                if ui.button(crate::platform::reveal::LABEL).clicked() {
+                                if ui.button(ui_language.text(crate::platform::reveal::LABEL)).clicked() {
                                     decided = Some(Decided::Reveal(shown_path(item)));
                                 }
                             });
@@ -587,7 +601,7 @@ impl Editor {
                         }
                     });
                 ui.add_space(space::M);
-                if ui.button("Decide Later").clicked() {
+                if ui.button(ui_language.text("Decide Later")).clicked() {
                     decided = Some(Decided::Later);
                 }
             });

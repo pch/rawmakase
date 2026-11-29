@@ -585,3 +585,54 @@ fn shots_of_delete_permanently() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn language_confirms_edit_loss_without_interpreting_file_names() -> anyhow::Result<()> {
+    use crate::app::ui::i18n::Language;
+    let name = "Cancel{count}.RAF";
+    let (_dir, mut e, _trash) = editor(&[name])?;
+    let photo = id(&e, name);
+    let library = e.library.as_mut().unwrap();
+    let path = library.photo(photo).unwrap().path.clone();
+    library.session.save_edit(
+        photo,
+        &path,
+        &crate::storage::Identity::read(&path)?,
+        &crate::app::Recipe {
+            exposure: 1.,
+            ..Default::default()
+        },
+        &Default::default(),
+        crate::catalog::HistoryUpdate::Keep,
+    )?;
+    select(&mut e, &[photo]);
+    tap(&mut e, Key::Delete, TRASH_KEYS);
+    settle(&mut e);
+    let super::State::Confirming {
+        plan,
+        trash,
+        permanent,
+        verb,
+        ..
+    } = &e.file_ops.state
+    else {
+        panic!("a confirmation is open")
+    };
+    let q = super::question(
+        plan,
+        trash.as_deref(),
+        permanent.as_deref(),
+        verb,
+        Language::SimplifiedChinese,
+    );
+    assert!(q.title.contains(name), "{}", q.title);
+    assert!(
+        q.lines
+            .iter()
+            .any(|line| line.contains("编辑") && line.contains("无法恢复")),
+        "{:?}",
+        q.lines
+    );
+    assert!(path.is_file(), "asking must leave the photo on disk");
+    Ok(())
+}

@@ -421,3 +421,17 @@ fn leaving_the_window_stops_a_key_cap_waiting() {
     assert_eq!(page.keys("crop"), ["C", "R"]);
     assert!(!page.e.keymap.path().unwrap().exists(), "nothing written");
 }
+
+#[test]
+fn language_shows_unknown_keymap_identifiers_verbatim() {
+    let mut page = Page::new(Some("[bindings]\nUndo = [\"F9\"]\n"));
+    assert!(page.e.keymap.unknown().iter().any(|id| id == "Undo"));
+    crate::app::ui::i18n::set_language(
+        &page.ctx,
+        crate::app::ui::i18n::Language::SimplifiedChinese,
+    );
+    for _ in 0..3 {
+        page.frame(Vec::new());
+    }
+    assert!(page.shows("Undo"), "{:?}", page.labels());
+}

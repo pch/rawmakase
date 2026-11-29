@@ -184,6 +184,8 @@ impl Editor {
     }
     /// The Raw Defaults block of Preferences' Profiles & Presets page.
     pub(in crate::app) fn raw_defaults_block(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let mut settings = self.raw_defaults.settings().clone();
         let presets = self.presets.library.clone();
         let presets = &presets.presets;
@@ -200,7 +202,7 @@ impl Editor {
         form_row(ui, "", |ui| {
             ui.checkbox(
                 &mut settings.camera_overrides,
-                "Override global setting for specific camera",
+                ui_language.text("Override global setting for specific camera"),
             );
         });
         let form = &mut self.preferences.raw_defaults;
@@ -251,7 +253,7 @@ impl Editor {
                 create = ui
                     .add_enabled(
                         existing.as_ref() != Some(&form.choice),
-                        egui::Button::new(label),
+                        egui::Button::new(ui_language.text(label)),
                     )
                     .clicked();
             });
@@ -318,6 +320,8 @@ fn choice_text(choice: &DefaultChoice, presets: &[Preset]) -> String {
 }
 /// A small ✕ that removes a camera's row.
 fn remove_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     let sense = if enabled {
         egui::Sense::click()
@@ -342,7 +346,7 @@ fn remove_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
         13.,
         tint,
     );
-    response.on_hover_text("Remove this camera's default")
+    response.on_hover_text(ui_language.text("Remove this camera's default"))
 }
 /// Adobe Default, Camera Settings, RAWmakase Default or a Develop preset, by group.
 /// `name` names it for screen readers.

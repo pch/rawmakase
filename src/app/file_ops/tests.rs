@@ -620,7 +620,7 @@ fn a_move_to_another_drive_says_it_copies_there_and_trashes_the_originals() {
         originals_stay: 0,
     };
     assert_eq!(
-        across_line(&across),
+        across_line(&across, crate::app::ui::i18n::Language::English),
         format!(
             "2 files (and 1 sidecar file) will be copied to “{}” (1.5 GB of 26 GB free), \
          checked, and then their originals put in the Trash.",
@@ -634,7 +634,7 @@ fn a_move_to_another_drive_says_it_copies_there_and_trashes_the_originals() {
         ..across
     };
     assert_eq!(
-        across_line(&small),
+        across_line(&small, crate::app::ui::i18n::Language::English),
         format!(
             "1 file will be copied to “{}” (24 MB of 26 GB free), checked, \
          and then its original put in the Trash.",
@@ -647,9 +647,10 @@ fn a_move_to_another_drive_says_it_copies_there_and_trashes_the_originals() {
         ..small
     };
     assert!(
-        across_line(&nearly_full).contains("(24 MB of 400 MB free)"),
+        across_line(&nearly_full, crate::app::ui::i18n::Language::English)
+            .contains("(24 MB of 400 MB free)"),
         "{}",
-        across_line(&nearly_full)
+        across_line(&nearly_full, crate::app::ui::i18n::Language::English)
     );
 }
 
@@ -667,11 +668,15 @@ fn a_move_names_a_drive_mounted_anywhere() {
         originals_stay: 0,
     };
     assert!(
-        across_line(&across).contains("copied to “rmk590-mnt”"),
+        across_line(&across, crate::app::ui::i18n::Language::English)
+            .contains("copied to “rmk590-mnt”"),
         "{}",
-        across_line(&across)
+        across_line(&across, crate::app::ui::i18n::Language::English)
     );
-    assert!(folder_across_line(&across).contains("copied to “rmk590-mnt”"));
+    assert!(
+        folder_across_line(&across, crate::app::ui::i18n::Language::English)
+            .contains("copied to “rmk590-mnt”")
+    );
     // A separate partition holding the home folder (Linux's /home) is the
     // startup disk, as the Folders panel shows it.
     let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
@@ -681,9 +686,10 @@ fn a_move_names_a_drive_mounted_anywhere() {
     };
     let startup = crate::platform::volume::name_of_mount(std::path::Path::new("/"));
     assert!(
-        across_line(&above_home).contains(&format!("copied to “{startup}”")),
+        across_line(&above_home, crate::app::ui::i18n::Language::English)
+            .contains(&format!("copied to “{startup}”")),
         "{}",
-        across_line(&above_home)
+        across_line(&above_home, crate::app::ui::i18n::Language::English)
     );
 }
 
@@ -698,7 +704,7 @@ fn a_folder_moved_to_another_drive_says_it_copies_all_of_it_there() {
         originals_stay: 0,
     };
     assert_eq!(
-        folder_across_line(&across),
+        folder_across_line(&across, crate::app::ui::i18n::Language::English),
         format!(
             "Its 12 files will be copied to “{}” (1.5 GB of 26 GB free), checked, \
          and then the folder put in the Trash.",
@@ -712,7 +718,7 @@ fn a_folder_moved_to_another_drive_says_it_copies_all_of_it_there() {
         ..across
     };
     assert_eq!(
-        folder_across_line(&empty),
+        folder_across_line(&empty, crate::app::ui::i18n::Language::English),
         format!(
             "Its folders will be made on “{}”, and then the folder put in the Trash.",
             DRIVE.1
@@ -733,7 +739,7 @@ fn a_move_off_a_network_share_says_its_originals_stay_there() {
         originals_stay: 2,
     };
     assert_eq!(
-        across_line(&across),
+        across_line(&across, crate::app::ui::i18n::Language::English),
         format!(
             "2 files (and 1 sidecar file) will be copied to “{}” (1.5 GB of 26 GB free) \
          and checked. Their originals stay on the network share: it has no Trash.",
@@ -748,7 +754,7 @@ fn a_move_off_a_network_share_says_its_originals_stay_there() {
         ..across.clone()
     };
     assert_eq!(
-        across_line(&one),
+        across_line(&one, crate::app::ui::i18n::Language::English),
         format!(
             "1 file will be copied to “{}” (24 MB of 26 GB free) and checked. \
          Its original stays on the network share: it has no Trash.",
@@ -763,7 +769,7 @@ fn a_move_off_a_network_share_says_its_originals_stay_there() {
         ..across.clone()
     };
     assert_eq!(
-        across_line(&some),
+        across_line(&some, crate::app::ui::i18n::Language::English),
         format!(
             "3 files will be copied to “{}” (1.5 GB of 26 GB free), checked, \
          and then their originals put in the Trash. The original of 1 file stays \
@@ -778,7 +784,7 @@ fn a_move_off_a_network_share_says_its_originals_stay_there() {
         ..across
     };
     assert_eq!(
-        folder_across_line(&folder),
+        folder_across_line(&folder, crate::app::ui::i18n::Language::English),
         format!(
             "Its 12 files will be copied to “{}” (1.5 GB of 26 GB free) and checked. \
          The folder stays on the network share: it has no Trash.",
@@ -791,7 +797,7 @@ fn a_move_off_a_network_share_says_its_originals_stay_there() {
         ..folder
     };
     assert_eq!(
-        folder_across_line(&empty),
+        folder_across_line(&empty, crate::app::ui::i18n::Language::English),
         format!(
             "Its folders will be made on “{}”. The folder stays on the network share: it has no Trash.",
             DRIVE.1
@@ -837,7 +843,7 @@ fn a_move_from_two_drives_says_what_is_copied_and_what_is_moved() {
         ..Summary::default()
     };
     assert_eq!(
-        move_lines(&s),
+        move_lines(&s, crate::app::ui::i18n::Language::English),
         [
             format!(
                 "1 file will be copied to “{}” (24 MB of 26 GB free), checked, \
@@ -849,7 +855,7 @@ fn a_move_from_two_drives_says_what_is_copied_and_what_is_moved() {
     );
     let same_drive = Summary { across: None, ..s };
     assert_eq!(
-        move_lines(&same_drive),
+        move_lines(&same_drive, crate::app::ui::i18n::Language::English),
         ["3 files (and 1 sidecar file) will be moved on disk."]
     );
 }
@@ -933,4 +939,27 @@ fn delete_rejected_in_a_smart_collection_saves_before_it_chooses() -> anyhow::Re
     );
     assert!(!e.library.as_ref().unwrap().source_settled());
     Ok(())
+}
+
+#[test]
+fn language_distinguishes_already_missing_folders_and_photo_nouns() {
+    let summary = file_ops::Summary::default();
+    let tree = file_ops::TreeCounts {
+        missing_folders: 1,
+        stray_copies: 2,
+        ..Default::default()
+    };
+    let lines = super::trash_folder_lines(
+        &summary,
+        &tree,
+        crate::app::ui::i18n::Language::SimplifiedChinese,
+    );
+    assert!(
+        lines.iter().any(|line| line.contains("磁盘上已缺失")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("其他位置张照片")),
+        "{lines:?}"
+    );
 }

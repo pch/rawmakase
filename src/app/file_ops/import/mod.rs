@@ -981,6 +981,7 @@ const PREVIEW_HEIGHT: f32 = 150.;
 
 /// A section's caption in the settings column, as the sidebars' captions are.
 fn caption(ui: &mut egui::Ui, palette: &crate::app::ui::theme::Palette, text: &str) {
+    let text = crate::app::ui::i18n::tr(ui.ctx(), text);
     ui.label(
         egui::RichText::new(text.to_uppercase())
             .size(text::SMALL)
@@ -1016,6 +1017,7 @@ fn field<R>(
     label: &str,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
+    let label = crate::app::ui::i18n::tr(ui.ctx(), label);
     ui.add_space(space::S);
     ui.label(
         egui::RichText::new(label)
@@ -1031,6 +1033,7 @@ fn field<R>(
 /// A one-line text field as wide as the space left and as tall as a
 /// drop-down, called `name` for screen readers.
 fn text_field(ui: &mut egui::Ui, value: &mut String, name: &str, hint: &str) -> egui::Response {
+    let hint = crate::app::ui::i18n::tr(ui.ctx(), hint);
     widgets::named(
         ui.add(
             egui::TextEdit::singleline(value)
@@ -1046,6 +1049,7 @@ fn text_field(ui: &mut egui::Ui, value: &mut String, name: &str, hint: &str) -> 
 
 /// A button as tall as a drop-down.
 fn field_button(ui: &mut egui::Ui, text: &str, width: f32) -> egui::Response {
+    let text = crate::app::ui::i18n::tr(ui.ctx(), text);
     ui.add(egui::Button::new(text).min_size(Vec2::new(width, FIELD)))
 }
 
@@ -1058,6 +1062,11 @@ fn path_box(
     placeholder: bool,
     width: f32,
 ) {
+    let text = if placeholder {
+        crate::app::ui::i18n::tr(ui.ctx(), text)
+    } else {
+        text
+    };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, FIELD), egui::Sense::hover());
     ui.painter().rect(
         rect,
@@ -1092,13 +1101,15 @@ fn draw(
     palette: &crate::app::ui::theme::Palette,
     shown: &mut Shown,
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let screen = ui.ctx().content_rect();
     let width = (screen.width() - 2. * space::HUGE - 2. * inset::DIALOG).clamp(760., 1120.);
     let body = (screen.height() - 2. * space::HUGE - 200.).clamp(380., 640.);
     ui.set_width(width);
     crate::app::ui::widgets::name_dialog(ui, "Import Photos");
     ui.label(
-        egui::RichText::new("Import Photos")
+        egui::RichText::new(ui_language.text("Import Photos"))
             .size(text::TITLE)
             .color(palette.tone(Tone::STRONG)),
     );
@@ -1167,6 +1178,8 @@ fn source_section(
     palette: &crate::app::ui::theme::Palette,
     shown: &mut Shown,
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     field(ui, palette, "From", |ui| {
         ui.horizontal(|ui| {
             let current = d.settings.source.as_deref().map(|s| source_label(d, s));
@@ -1177,14 +1190,18 @@ fn source_section(
                 crate::app::ui::widgets::named_menu(
                     widgets::dropdown(ui, "import-source")
                         .width(menu_width)
-                        .selected_text(current.unwrap_or_else(|| "Choose a card or folder".into()))
+                        .selected_text(
+                            current.unwrap_or_else(|| {
+                                ui_language.text("Choose a card or folder").into()
+                            }),
+                        )
                         .show_ui(ui, |ui| {
                             match &d.drives {
                                 None => {
-                                    ui.label("Looking for cards and drives…");
+                                    ui.label(ui_language.text("Looking for cards and drives…"));
                                 }
                                 Some(drives) if drives.is_empty() => {
-                                    ui.label("No card or drive attached");
+                                    ui.label(ui_language.text("No card or drive attached"));
                                 }
                                 Some(drives) => {
                                     for drive in drives {
@@ -1198,7 +1215,10 @@ fn source_section(
                                 }
                             }
                             ui.separator();
-                            if ui.selectable_label(false, "Other Folder…").clicked() {
+                            if ui
+                                .selectable_label(false, ui_language.text("Other Folder…"))
+                                .clicked()
+                            {
                                 shown.choose_source = true;
                             }
                         }),
@@ -1215,7 +1235,10 @@ fn source_section(
     // the right, over the well they apply to.
     ui.horizontal(|ui| {
         if ui
-            .checkbox(&mut d.settings.subfolders, "Include Subfolders")
+            .checkbox(
+                &mut d.settings.subfolders,
+                ui_language.text("Include Subfolders"),
+            )
             .changed()
         {
             shown.subfolders_changed = true;
@@ -1224,10 +1247,16 @@ fn source_section(
             return;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("Uncheck All").clicked() {
+            if ui
+                .small_button(crate::app::ui::i18n::tr(ui.ctx(), "Uncheck All"))
+                .clicked()
+            {
                 d.rows.iter_mut().for_each(|r| r.checked = false);
             }
-            if ui.small_button("Check All").clicked() {
+            if ui
+                .small_button(crate::app::ui::i18n::tr(ui.ctx(), "Check All"))
+                .clicked()
+            {
                 d.rows.iter_mut().for_each(|r| r.checked = true);
             }
             let (count, bytes) = d.checked();
@@ -1343,6 +1372,8 @@ fn cell(
     row: &mut Row,
     skip_duplicates: bool,
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     const EDGE: f32 = 112.;
     let caption = size::ROW * 2.;
     let (cell, _) = ui.allocate_exact_size(
@@ -1429,7 +1460,9 @@ fn cell(
         let label = ui.label(text(mark, Tone::FAINT));
         if row.source.captured.is_none() && importable {
             label.on_hover_text(
-                "It has no capture time: its file's modification date files and names it",
+                ui_language.text(
+                    "It has no capture time: its file's modification date files and names it",
+                ),
             );
         }
     }
@@ -1444,6 +1477,8 @@ fn settings_section(
     palette: &crate::app::ui::theme::Palette,
     shown: &mut Shown,
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let before = (d.settings.clone(), d.choices.clone());
     let full = ui.available_width();
     caption(ui, palette, "Destination");
@@ -1461,7 +1496,10 @@ fn settings_section(
         });
     });
     ui.add_space(space::M);
-    ui.checkbox(&mut d.settings.into_subfolder, "Into Subfolder");
+    ui.checkbox(
+        &mut d.settings.into_subfolder,
+        ui_language.text("Into Subfolder"),
+    );
     if d.settings.into_subfolder {
         ui.add_space(space::XS);
         text_field(
@@ -1484,7 +1522,10 @@ fn settings_section(
         crate::app::ui::widgets::named_menu(
             widgets::dropdown(ui, "import-organize")
                 .width(full)
-                .selected_text(shown_organize(&d.settings.organize))
+                .selected_text(crate::app::ui::i18n::tr(
+                    ui.ctx(),
+                    shown_organize(&d.settings.organize),
+                ))
                 .show_ui(ui, |ui| {
                     for o in [
                         Organize::ByOriginalFolders,
@@ -1493,7 +1534,14 @@ fn settings_section(
                     ] {
                         let on = std::mem::discriminant(&o)
                             == std::mem::discriminant(&d.settings.organize);
-                        if ui.selectable_label(on, shown_organize(&o)).clicked() && !on {
+                        if ui
+                            .selectable_label(
+                                on,
+                                crate::app::ui::i18n::tr(ui.ctx(), shown_organize(&o)),
+                            )
+                            .clicked()
+                            && !on
+                        {
                             d.settings.organize = o;
                         }
                     }
@@ -1528,7 +1576,7 @@ fn settings_section(
     ui.add_space(space::S);
     ui.checkbox(
         &mut d.settings.skip_duplicates,
-        "Don't Import Suspected Duplicates",
+        ui_language.text("Don't Import Suspected Duplicates"),
     )
     .on_hover_text(
         "Photos already in the catalog (by their original name, capture time and size) \
@@ -1538,7 +1586,7 @@ fn settings_section(
     section_gap(ui, palette);
     caption(ui, palette, "File Renaming");
     ui.add_space(space::S);
-    ui.checkbox(&mut d.settings.rename, "Rename Files");
+    ui.checkbox(&mut d.settings.rename, ui_language.text("Rename Files"));
     if d.settings.rename {
         field(ui, palette, "Template", |ui| {
             let s = &mut d.settings.naming;
@@ -1831,6 +1879,8 @@ fn footer(
     palette: &crate::app::ui::theme::Palette,
     shown: &mut Shown,
 ) {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let can_import = d.runnable().is_some();
     let plan = d.current().and_then(|p| p.plan.as_ref().ok());
     let totals = plan.map(|plan| {
@@ -1862,7 +1912,10 @@ fn footer(
                 shown.import = true;
             }
             if ui
-                .add(egui::Button::new("Cancel").min_size(Vec2::new(CHOOSE_WIDTH, 30.)))
+                .add(
+                    egui::Button::new(ui_language.text("Cancel"))
+                        .min_size(Vec2::new(CHOOSE_WIDTH, 30.)),
+                )
                 .clicked()
             {
                 shown.cancel = true;

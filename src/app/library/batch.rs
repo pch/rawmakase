@@ -32,6 +32,8 @@ pub(in crate::app) fn quick_develop(
     presets: &mut PresetBrowser,
     count: usize,
 ) -> Option<QuickRequest> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let mut request = None;
     let width = ui.available_width();
     let photos = crate::app::ui::widgets::plural(count, "selected photo", "selected photos");
@@ -39,14 +41,17 @@ pub(in crate::app) fn quick_develop(
     let chooser = ui
         .add_enabled(
             count > 0 && !presets.library.presets.is_empty(),
-            egui::Button::new("Saved Preset…").min_size(Vec2::new(width, 24.)),
+            egui::Button::new(ui_language.text("Saved Preset…")).min_size(Vec2::new(width, 24.)),
         )
-        .on_hover_text(format!("Apply a Develop preset to the {photos}"))
-        .on_disabled_hover_text(if count == 0 {
+        .on_hover_text(ui_language.format(
+            "Apply a Develop preset to the {photos}",
+            &[("{photos}", photos.to_string())],
+        ))
+        .on_disabled_hover_text(ui_language.text(if count == 0 {
             "Select the photos to apply a preset to"
         } else {
             "No presets yet: import them in Develop's Presets panel"
-        });
+        }));
     egui::Popup::menu(&chooser)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
@@ -65,12 +70,13 @@ pub(in crate::app) fn quick_develop(
     if ui
         .add_enabled(
             count > 0,
-            egui::Button::new("Auto Settings").min_size(Vec2::new(width, 24.)),
+            egui::Button::new(ui_language.text("Auto Settings")).min_size(Vec2::new(width, 24.)),
         )
-        .on_hover_text(format!(
-            "Set Auto's tone, Vibrance and Saturation on each of the {photos} · {keys}"
+        .on_hover_text(ui_language.format(
+            "Set Auto's tone, Vibrance and Saturation on each of the {photos} · {keys}",
+            &[("{photos}", photos), ("{keys}", keys.to_string())],
         ))
-        .on_disabled_hover_text("Select the photos to apply Auto Settings to")
+        .on_disabled_hover_text(ui_language.text("Select the photos to apply Auto Settings to"))
         .clicked()
     {
         request = Some(QuickRequest::AutoSettings);
@@ -81,6 +87,8 @@ pub(in crate::app) fn quick_develop(
 /// The chooser's list: a search, then favorites, then every group as the Presets
 /// panel orders them. Returns the preset clicked.
 fn preset_chooser(ui: &mut egui::Ui, presets: &mut PresetBrowser) -> Option<usize> {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     crate::app::ui::widgets::search_field(ui, &mut presets.chooser_filter, "Search presets");
     let library = presets.library.clone();
@@ -104,7 +112,7 @@ fn preset_chooser(ui: &mut egui::Ui, presets: &mut PresetBrowser) -> Option<usiz
         .show(ui, |ui| {
             if groups.is_empty() {
                 ui.label(
-                    egui::RichText::new("No presets match")
+                    egui::RichText::new(ui_language.text("No presets match"))
                         .size(text::SMALL)
                         .color(palette.tone(Tone::FAINT)),
                 );
@@ -156,6 +164,8 @@ impl Editor {
     /// rest of the window waits for the batch. Cancel is refused once the batch is
     /// saving; the batch ends when its worker reports back either way.
     pub(in crate::app) fn batch_window(&mut self, ctx: &egui::Context) {
+        let ui_language = crate::app::ui::i18n::language(ctx);
+
         let Some(progress) = self.activity.batch() else {
             return;
         };
@@ -199,8 +209,13 @@ impl Editor {
                 );
                 ui.add_space(space::XL);
                 cancel = ui
-                    .add_enabled(stage == BatchStage::Preparing, egui::Button::new("Cancel"))
-                    .on_disabled_hover_text("Saving: it can no longer be cancelled")
+                    .add_enabled(
+                        stage == BatchStage::Preparing,
+                        egui::Button::new(ui_language.text("Cancel")),
+                    )
+                    .on_disabled_hover_text(
+                        ui_language.text("Saving: it can no longer be cancelled"),
+                    )
                     .clicked();
             });
         if cancel {

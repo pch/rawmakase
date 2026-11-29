@@ -94,6 +94,8 @@ impl Editor {
             .collect();
     }
     pub(in crate::app) fn presets_ui(&mut self, ui: &mut egui::Ui) {
+        let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
         let palette = theme::palette(ui.ctx());
         let library = self.presets.library.clone();
         let mut clicked = None;
@@ -111,7 +113,8 @@ impl Editor {
                     ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::M);
                     // The caption names the tab, with how many presets fit
                     // this camera and the import menu at its right.
-                    let caption = crate::app::ui::widgets::panel_caption(ui, "Presets");
+                    let title = crate::app::ui::i18n::tr(ui.ctx(), "Presets");
+                    let caption = crate::app::ui::widgets::panel_caption(ui, title);
                     let add = egui::Rect::from_center_size(
                         egui::pos2(caption.right() - 14., caption.center().y),
                         Vec2::splat(22.),
@@ -134,7 +137,9 @@ impl Editor {
                         tint,
                     );
                     if response
-                        .on_hover_text("Manage presets: order, hide, delete and import")
+                        .on_hover_text(
+                            ui_language.text("Manage presets: order, hide, delete and import"),
+                        )
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                     {
@@ -179,10 +184,10 @@ impl Editor {
                             tint,
                         );
                         let response = crate::app::ui::widgets::named(response, tip)
-                            .on_hover_text(match view {
+                            .on_hover_text(ui_language.text(match view {
                                 PresetView::Grid => "Show presets as thumbnails of this photo",
                                 PresetView::List => "Show presets as a list",
-                            })
+                            }))
                             .on_hover_cursor(egui::CursorIcon::PointingHand);
                         if response.clicked() && !on {
                             view_chosen = Some(view);
@@ -245,9 +250,9 @@ impl Editor {
                             self.preset_amount_ui(ui);
                             if !library.errors.is_empty() {
                                 ui.label(
-                                    egui::RichText::new(format!(
-                                        "{} unreadable files",
-                                        library.errors.len()
+                                    egui::RichText::new(ui_language.format(
+                                        "{0} unreadable files",
+                                        &[("{0}", format!("{}", library.errors.len()))],
                                     ))
                                     .size(text::MICRO)
                                     .color(ui.visuals().warn_fg_color),
@@ -315,7 +320,7 @@ impl Editor {
                                     false,
                                     true,
                                 );
-                                if crate::app::ui::widgets::named(row, group).clicked()
+                                if crate::app::ui::widgets::named_verbatim(row, group).clicked()
                                     && !force_open
                                 {
                                     ui.ctx().data_mut(|d| d.insert_temp(id, !open));
@@ -422,7 +427,7 @@ impl Editor {
                                             Sense::click(),
                                         );
                                         let response =
-                                            crate::app::ui::widgets::named(response, name);
+                                            crate::app::ui::widgets::named_verbatim(response, name);
                                         if !ui.is_rect_visible(rect) {
                                             continue;
                                         }
@@ -1179,6 +1184,8 @@ impl EmptyList {
 /// The empty list's message, centred, with its action as a button; returns
 /// whether the button was clicked.
 fn empty_state(ui: &mut egui::Ui, empty: &EmptyList) -> bool {
+    let ui_language = crate::app::ui::i18n::language(ui.ctx());
+
     let palette = theme::palette(ui.ctx());
     let mut clicked = false;
     ui.add_space(space::XXL);
@@ -1201,7 +1208,7 @@ fn empty_state(ui: &mut egui::Ui, empty: &EmptyList) -> bool {
         };
         clicked = ui
             .add(
-                egui::Button::new(egui::RichText::new(label).size(text::LABEL))
+                egui::Button::new(egui::RichText::new(ui_language.text(label)).size(text::LABEL))
                     .corner_radius(radius::CARD)
                     .min_size(Vec2::new(140., 26.)),
             )
