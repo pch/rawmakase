@@ -368,8 +368,8 @@ fn a_presets_upright_is_measured_on_a_full_decode() {
     // beside two that are) are measured here, so a render shows them.
     let guide = |a, b| rawmakase_model::model::transform::UprightGuide { a, b };
     guided.0.upright.guides = vec![
-        guide([0.2, 0.1], [0.2, 0.9]),
-        guide([0.8, 0.1], [0.8, 0.9]),
+        guide([0.2, 0.1], [0.27, 0.9]),
+        guide([0.8, 0.1], [0.73, 0.9]),
         guide([0.5, 0.5], [0.5, 0.505]),
     ];
     let applied = photo
@@ -378,16 +378,22 @@ fn a_presets_upright_is_measured_on_a_full_decode() {
         .recipe;
     assert!(!applied.0.upright.needs_analysis());
     // One usable guide beside one too short corrects nothing: left for the
-    // export, which says why.
+    // export, which says why. A Straighten Auto still to measure beside it is
+    // measured all the same.
     guided.0.upright.guides = vec![
         guide([0.2, 0.1], [0.2, 0.9]),
         guide([0.5, 0.5], [0.5, 0.505]),
     ];
+    guided.0.straighten_auto = Some(rawmakase_model::model::transform::AutoStraighten::Pending(
+        0.,
+    ));
+    assert!(guided.0.straighten_pending());
     let applied = photo
         .apply_preset(&guided, &brighter, Some(&full))
         .unwrap()
         .recipe;
     assert!(applied.0.upright.needs_analysis());
+    assert!(!applied.0.straighten_pending());
     #[cfg(feature = "export")]
     {
         let out = dir.path().join("short.tif");

@@ -276,7 +276,8 @@ impl Photo {
     /// needs; without it they leave the settings as they are, as
     /// [`Photo::apply_preset`]'s do. An Upright mode recorded without its
     /// corrections is measured on a full decode, as `apply_preset` measures
-    /// one.
+    /// one; settings that change a lens setting drop the photo's own
+    /// corrections too, so pass the full decode whenever the app holds one.
     ///
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
     /// not this photo's decode; settings that can't be applied whole (a
