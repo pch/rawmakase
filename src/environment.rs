@@ -44,7 +44,8 @@ pub fn onnx_runtime() -> Option<std::path::PathBuf> {
     static RUNTIME: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     RUNTIME
         .get_or_init(|| {
-            let local = crate::storage::local_data_dir().join("runtime");
+            let local =
+                crate::storage::local_data_dir().join(rawmakase_inference::runtime::LOCAL_RUNTIME);
             let local = find_runtime(None, None, &[local]);
             find_runtime(
                 local.as_deref(),

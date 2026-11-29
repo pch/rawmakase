@@ -36,7 +36,9 @@ pub fn dir(local_data: &Path) -> PathBuf {
         rawmakase_inference::RAWNIND.id,
         rawmakase_inference::RAWNIND.version,
     );
-    local_data.join("models").join(format!("{id}-v{version}"))
+    local_data
+        .join(pinned::MODELS)
+        .join(format!("{id}-v{version}"))
 }
 /// Whether every file is in place and verified in `dir`, a folder of the pack's
 /// own (its [`dir`] or another the caller chose).

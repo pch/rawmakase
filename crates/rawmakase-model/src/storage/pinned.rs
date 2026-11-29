@@ -22,6 +22,10 @@ pub struct PinnedFile {
     pub fallback: Option<&'static str>,
 }
 
+/// The folder of a local data folder that holds every installed pack, each in
+/// a folder of its own: AI Denoise's and the selection models'.
+pub const MODELS: &str = "models";
+
 /// The receipt's file name in an installed folder.
 pub const RECEIPT: &str = "verified.txt";
 

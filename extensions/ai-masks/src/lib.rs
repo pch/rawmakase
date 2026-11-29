@@ -131,7 +131,10 @@ struct Masks {
 impl Masks {
     /// The packs, in `<local data>/models`.
     fn models(&self) -> Models {
-        Models::new(self.local_data.join("models"))
+        Models::new(
+            self.local_data
+                .join(rawmakase_model::storage::pinned::MODELS),
+        )
     }
 }
 

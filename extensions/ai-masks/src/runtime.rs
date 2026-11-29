@@ -24,7 +24,8 @@ pub(crate) fn load_options() -> LoadOptions {
         .map(|exe| dirs_beside(&exe))
         .unwrap_or_default();
     options_from(
-        &rawmakase_protocol::paths::local_data_dir().join("runtime"),
+        &rawmakase_protocol::paths::local_data_dir()
+            .join(rawmakase_inference::runtime::LOCAL_RUNTIME),
         std::env::var_os(rawmakase_inference::RUNTIME_ENV),
         std::env::var_os(HOST_RUNTIME_DIRS),
         &ours,

@@ -38,6 +38,11 @@ pub const RUNTIME_ENV: &str = "RAWMAKASE_ORT_LIB";
 /// [`RUNTIME_ENV`], so AI masks and AI Denoise share the app's copy.
 pub const HOST_RUNTIME_DIRS: &str = "RAWMAKASE_HOST_RUNTIME_DIRS";
 
+/// The folder of a computer's own data folder where the app keeps an ONNX
+/// Runtime it didn't come with, which the app and the AI masks extension
+/// both look in first.
+pub const LOCAL_RUNTIME: &str = "runtime";
+
 /// How often a running inference polls the caller's cancel flag.
 const CANCEL_POLL: Duration = Duration::from_millis(15);
 
