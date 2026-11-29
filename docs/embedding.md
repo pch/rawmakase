@@ -129,8 +129,9 @@ let exported = photo.export(&recipe, &ExportRequest::new("out.jpg"), cancel, |_|
   never replaces a file unless the request says `Existing::Replace`, and
   never the photo's own. It returns what it wrote (`Exported`: the size,
   an HDR export's peak) and what it has to say of the file as a `Notice` (a
-  JPEG over its size limit), which prints in the desktop's words. With a
-  `gpu-*` feature it renders on the context's GPU unless that is off.
+  JPEG over its size limit), which prints in the desktop's words. It
+  renders on the CPU, the reference, unless the context was built with
+  `gpu_exports(true)` (a `gpu-*` feature): faster, with the GPU's pixels.
 - **A recipe's saved form** (`Recipe::to_json`, `Recipe::from_json`) is the
   whole edit, spots, masks and profile with it, in the versioned form
   RAWmakase saves edits in, which later releases read. A preset
@@ -382,8 +383,8 @@ the surface is promised (the plan's stage 6).
   library): `Photo::starting_recipe` returns `Started`, the recipe and the
   note the desktop shows when a photo's raw defaults could not be used;
   `Photo::export` returns `Exported` (the size written, an HDR export's
-  peak and the `Notice`) and renders on the context's GPU with a `gpu-*`
-  feature; `Photo::load_profile` reads a profile file for the photo, and
+  peak and the `Notice`), and with `ContextBuilder::gpu_exports` renders
+  on the context's GPU; `Photo::load_profile` reads a profile file for the photo, and
   `Photo::set_profile` takes one, as it refuses only another camera's;
   `Recipe::to_json` and `Recipe::from_json`, the whole edit as RAWmakase
   saves one; `ContextBuilder::cache_folder`, a folder chosen for the

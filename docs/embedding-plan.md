@@ -1711,7 +1711,8 @@ follows each item.
     library, the library changed: `Started` (the raw defaults' note,
     which it dropped), `Exported` (what was written, and an HDR export's
     peak), `Photo::load_profile` (with `set_profile` taking any profile of
-    the photo's camera), exports on the context's GPU,
+    the photo's camera), exports on the context's GPU when it is asked to
+    (`ContextBuilder::gpu_exports`, which `--gpu` turns on),
     `ContextBuilder::cache_folder`, and `Recipe::to_json` and `from_json`,
     the whole edit in RAWmakase's saved form. What stays on the crates, and
     why:

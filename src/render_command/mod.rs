@@ -249,7 +249,8 @@ pub fn context(
             Gpu::Open(library_gpu())
         } else {
             Gpu::Off
-        });
+        })
+        .gpu_exports(gpu && !off);
     if let Some(folder) = folder {
         builder = builder.cache_folder(folder);
     }

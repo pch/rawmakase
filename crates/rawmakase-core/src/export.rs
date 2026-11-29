@@ -220,9 +220,9 @@ impl Photo {
     /// `request` asks, encoded beside its target first and then put in
     /// place, so a failed export leaves the destination as it was. Returns
     /// what was written, with anything the export has to say about the file,
-    /// and reports progress from 0 to 1. With a `gpu-*` feature it renders on
-    /// the context's GPU, unless that is off, as the desktop's export does,
-    /// and on the CPU what the GPU doesn't cover.
+    /// and reports progress from 0 to 1. It renders on the CPU, the
+    /// reference, unless the context was asked to export on its GPU
+    /// (`ContextBuilder::gpu_exports`, with a `gpu-*` feature).
     ///
     /// The photo's full decode is the one an [`Image`](crate::Image) the app
     /// holds of it, else the context's cache's copy, else decoded here and

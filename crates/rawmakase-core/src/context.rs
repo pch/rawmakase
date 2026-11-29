@@ -43,6 +43,9 @@ struct Inner {
     onnx_runtime: Option<PathBuf>,
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
     gpu: crate::gpu::GpuState,
+    /// Whether exports render on the GPU too.
+    #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+    gpu_exports: bool,
     /// What exports render with, made when the first one starts.
     #[cfg(feature = "export")]
     export: std::sync::OnceLock<rawmakase_engine::develop::ExportBackend>,
@@ -61,6 +64,8 @@ pub struct ContextBuilder {
     onnx_runtime: Option<PathBuf>,
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
     gpu: Option<crate::Gpu>,
+    #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+    gpu_exports: bool,
 }
 
 impl ContextBuilder {
@@ -132,6 +137,18 @@ impl ContextBuilder {
         self
     }
 
+    /// Whether exports render on the context's GPU too, where they are the
+    /// CPU's otherwise: faster, as the desktop's exports are, with the CPU
+    /// for what the GPU port doesn't cover, but their pixels are the GPU's,
+    /// within its tolerances of the CPU's, not the reference's
+    /// (`rawmakase render` without `--gpu`). Off by default. Only with a
+    /// `gpu-*` feature.
+    #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+    pub fn gpu_exports(mut self, on: bool) -> Self {
+        self.gpu_exports = on;
+        self
+    }
+
     /// The context, or [`ErrorKind::Invalid`] for an empty build id.
     pub fn build(self) -> Result<Context> {
         if let Some((_, _, build_id)) = &self.cache
@@ -161,6 +178,8 @@ impl ContextBuilder {
                 onnx_runtime: self.onnx_runtime,
                 #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
                 gpu: crate::gpu::GpuState::new(self.gpu.unwrap_or_default()),
+                #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+                gpu_exports: self.gpu_exports,
                 #[cfg(feature = "export")]
                 export: std::sync::OnceLock::new(),
             }),
@@ -229,15 +248,18 @@ impl Context {
     pub(crate) fn gpu_device(&self) -> Option<crate::gpu::Device> {
         self.inner.gpu.device()
     }
-    /// What the context's exports render with: on the CPU without a GPU;
-    /// with one, on the backend the context's device opened on, through a
+    /// What the context's exports render with: on the CPU, unless it was
+    /// asked to export on its GPU (`ContextBuilder::gpu_exports`) and has
+    /// one; then on the backend the context's device opened on, through a
     /// headless device of the export's own, falling back to the CPU for what
     /// it doesn't cover, as the desktop's export does.
     #[cfg(feature = "export")]
     pub(crate) fn export_backend(&self) -> &rawmakase_engine::develop::ExportBackend {
         self.inner.export.get_or_init(|| {
             #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
-            if let Some(options) = self.inner.gpu.export_options() {
+            if self.inner.gpu_exports
+                && let Some(options) = self.inner.gpu.export_options()
+            {
                 use rawmakase_engine::develop::{ExportBackend, ExportBackendPolicy};
                 return ExportBackend::with_switch(ExportBackendPolicy::Auto, None, false)
                     .with_gpu(move || options.clone());

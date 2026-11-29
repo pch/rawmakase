@@ -39,7 +39,8 @@ fn context(dir: &Path) -> Context {
 fn start(ctx: &Context, photo: &rawmakase_core::Photo) -> Recipe {
     photo
         .starting_recipe(&ctx.raw_defaults(&RawDefaults::default()))
-        .unwrap().recipe
+        .unwrap()
+        .recipe
 }
 
 /// The edit the tests make: a slider, white balance and a curve point.
