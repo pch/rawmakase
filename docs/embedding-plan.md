@@ -1456,8 +1456,8 @@ so the design is proved on one path before it is spread.
    (`make check-examples` runs all three). Measures: one RAWmakase crate,
    checked from its lock file; no environment variable set and no
    `unsafe` written, in Rust (`deny`, as UniFFI's expansion allows it) or
-   in Swift; 449 lines of Rust glue (the Electron example's, for the same
-   editor, 531 now) and 192 of Swift that talk to the binding, the views
+   in Swift; 471 lines of Rust glue (the Electron example's, for the same
+   editor, 531 now) and 206 of Swift that talk to the binding, the views
    185; and the ninth: the chart renders in the iOS simulator. There is no
    Xcode project, so no app bundle for an iPad or iPhone: the simulator
    runs the tests, not the window. With step 7 the example turns on

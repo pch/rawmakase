@@ -269,6 +269,8 @@ struct Document {
     recipe: Recipe,
     /// The recipe the photo opened with, which a control resets to.
     start: Recipe,
+    /// The edit that asked for this photo, which Swift knows it by.
+    asked: u32,
 }
 
 struct Inner {
@@ -393,6 +395,7 @@ impl Editor {
             image,
             start: recipe.clone(),
             recipe,
+            asked: edit,
         });
         // Edits made while this photo was opening went to the one before it. Its
         // first frame is numbered after them (by `submit`), so it is never taken
@@ -477,24 +480,53 @@ impl Editor {
         state(&self.inner())
     }
 
-    /// Exports the photo with its recipe as it is now to `path`, in the format
-    /// its extension names, replacing a file there: the user chose it in the
-    /// save panel, which asked. Returns a warning, if the export had one. Takes
-    /// as long as a full-size render: call it off the main thread.
-    pub fn export(&self, path: String) -> Result<Option<String>> {
-        let (photo, recipe) = self.document()?;
-        let request = ExportRequest {
-            existing: Existing::Replace,
-            ..ExportRequest::new(path)
-        };
-        let notice = photo.export(&recipe, &request, Cancel::NEVER, |_| {})?;
-        Ok(notice.map(|n| n.to_string()))
+    /// The photo opened as edit `photo`, with its recipe as it is now, for an
+    /// export that runs later, off the main thread and after the user chose
+    /// where. Refused as [`EditorError::Superseded`] when another photo has
+    /// taken its place, so the interface never exports a photo it isn't
+    /// showing yet.
+    pub fn snapshot(&self, photo: u32) -> Result<Arc<Snapshot>> {
+        let inner = self.inner();
+        let document = inner.document.as_ref().ok_or(EditorError::NoPhoto)?;
+        if document.asked != photo {
+            return Err(EditorError::Superseded);
+        }
+        Ok(Arc::new(Snapshot {
+            photo: document.photo.clone(),
+            recipe: document.recipe.clone(),
+        }))
     }
 
     /// Saves the recipe as it is now as a RAWmakase preset at `path`.
     pub fn save_recipe(&self, path: String) -> Result<()> {
         let (photo, recipe) = self.document()?;
         Ok(photo.save_recipe(&recipe, Path::new(&path))?)
+    }
+}
+
+/// A photo and its recipe as [`Editor::snapshot`] took them: what an export
+/// writes, whatever is opened or changed before it runs.
+#[derive(uniffi::Object)]
+pub struct Snapshot {
+    photo: Arc<Photo>,
+    recipe: Recipe,
+}
+
+#[uniffi::export]
+impl Snapshot {
+    /// Exports the photo to `path`, in the format its extension names,
+    /// replacing a file there: the user chose it in the save panel, which
+    /// asked. Returns a warning, if the export had one. Takes as long as a
+    /// full-size render: call it off the main thread.
+    pub fn export(&self, path: String) -> Result<Option<String>> {
+        let request = ExportRequest {
+            existing: Existing::Replace,
+            ..ExportRequest::new(path)
+        };
+        let notice = self
+            .photo
+            .export(&self.recipe, &request, Cancel::NEVER, |_| {})?;
+        Ok(notice.map(|n| n.to_string()))
     }
 }
 

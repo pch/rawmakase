@@ -85,8 +85,24 @@ final class RenderTests: XCTestCase {
         let model = try model()
         await model.open(chart)
         let out = home.appending(path: "chart.tiff")
-        await model.export(to: out)
+        let capture = try XCTUnwrap(model.capture())
+        await model.export(capture, to: out)
         XCTAssertEqual(model.message, "Exported chart.tiff")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: out.path))
+    }
+
+    /// What Export took when it was pressed can still be written after
+    /// another photo has opened. That the file holds the first photo and its
+    /// recipe is the Rust side's test (`an_export_writes_what_its_snapshot_took`).
+    func testAnExportWritesThePhotoItWasPressedFor() async throws {
+        let model = try model()
+        await model.open(chart)
+        let capture = try XCTUnwrap(model.capture())
+        await model.open(chart)
+        XCTAssertNotNil(model.capture())
+        let out = home.appending(path: "first.png")
+        await model.export(capture, to: out)
+        XCTAssertEqual(model.message, "Exported first.png")
         XCTAssertTrue(FileManager.default.fileExists(atPath: out.path))
     }
 }

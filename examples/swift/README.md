@@ -18,7 +18,8 @@ or removed, the controls' state as records and frames as RGBA.
 
 ## Build and run
 
-Rust (stable, with the `aarch64-apple-ios-sim` target, and
+Rust (stable, with the simulator's target for the Mac's processor,
+`aarch64-apple-ios-sim` on Apple Silicon or `x86_64-apple-ios` on Intel, and
 `aarch64-apple-ios` for a device) and Xcode are needed.
 
 ```sh
@@ -29,7 +30,8 @@ scripts/build.sh --device    # also for an iPhone or iPad
 ```
 
 `scripts/build.sh` builds the Rust side as a static library for macOS and the
-iOS simulator (and, with `--device`, for a device), generates the binding's
+iOS simulator, for the Mac's own processor (and, with `--device`, for a
+device; only Apple Silicon has been run), generates the binding's
 Swift into `Sources/RawmakaseBinding/` with UniFFI's generator (built from
 this package with its `bindgen` feature), and puts the libraries and the C
 header in `build/RawmakaseFFI.xcframework`, which `Package.swift` names.
@@ -49,7 +51,7 @@ sRGB); on iPadOS and iOS a JPEG goes into the app's Documents folder.
 | File | What it is |
 | --- | --- |
 | [`src/editor.rs`](src/editor.rs) | The editor: the photo, its recipe and the render thread, which runs the library's `RenderLoop` (the newest edit replaces the one waiting, the running render finishes and shows, a draft shows first when the library says one is due, and a render is cancelled only when its photo or view is gone), all on the Rust side, with the records, the error and the frame callback UniFFI writes the Swift side from. A slider's position maps to its value through the library's `Scale` (`slider_position`, `slider_value`). |
-| [`Sources/Editor/EditorModel.swift`](Sources/Editor/EditorModel.swift) | The model the views and the tests use: it holds the binding's `Editor`, numbers the edits, opens and exports off the main thread, and turns frames into `CGImage`s. |
+| [`Sources/Editor/EditorModel.swift`](Sources/Editor/EditorModel.swift) | The model the views and the tests use: it holds the binding's `Editor`, numbers the edits, opens and exports off the main thread (an export writes the photo and recipe taken when Export was pressed), and turns frames into `CGImage`s. |
 | [`Sources/Editor/EditorView.swift`](Sources/Editor/EditorView.swift), [`CurveView.swift`](Sources/Editor/CurveView.swift) | The views. Sliders are built from what the library says of each control (range, step, scale, text); nothing about a control is written in Swift. |
 | [`Sources/EditorApp/`](Sources/EditorApp/EditorApp.swift) | The app. |
 | [`SwiftTests/EditorTests/`](SwiftTests/EditorTests/RenderTests.swift) | The Swift tests, which open a color chart, render it, change Exposure and export, through the model the window uses. |
@@ -85,8 +87,8 @@ The library plan's measures, as this example takes them:
 - **One dependency.** `Cargo.toml` names `rawmakase-core` and UniFFI;
   `scripts/crate-closures.sh` checks its tree from its lock file.
 - **No environment, no `unsafe`.** As above.
-- **Small glue.** 449 lines of Rust (`src/lib.rs` and `src/editor.rs`, lines
-  that are neither blank nor comments), and 192 of Swift that talk to the
+- **Small glue.** 473 lines of Rust (`src/lib.rs` and `src/editor.rs`, lines
+  that are neither blank nor comments), and 206 of Swift that talk to the
   binding (`EditorModel.swift`); the views are 185. The Electron example's
   Rust for the same editor is 531, its binding included.
 - **iOS.** The Swift tests render the chart in the iOS simulator.

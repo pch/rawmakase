@@ -6,7 +6,8 @@
 //! frames took, so these tests skip drafts and wait for frames; the render
 //! loop's handling of a draft is tested in the library (`RenderLoop`).
 use rawmakase_swift::editor::{
-    Config, Editor, EditorError, Frame, FrameSink, Kind, SliderScale, slider_position, slider_value,
+    Config, Editor, EditorError, Frame, FrameSink, Kind, SliderScale, Snapshot, slider_position,
+    slider_value,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -183,16 +184,43 @@ fn a_slider_maps_its_position_by_the_librarys_scale() {
 fn an_export_writes_the_file_it_is_given() {
     let home = tempfile::tempdir().unwrap();
     let (editor, _frames) = editor(home.path());
-    assert!(matches!(
-        editor.export(home.path().join("none.png").to_string_lossy().into()),
-        Err(EditorError::NoPhoto)
-    ));
+    assert!(matches!(editor.snapshot(1), Err(EditorError::NoPhoto)));
     editor.open(chart(), 1).unwrap();
     editor.set_parameter("exposure".into(), 0.5, 2).unwrap();
     let out = home.path().join("out.tiff");
-    editor.export(out.to_string_lossy().into()).unwrap();
+    let taken = editor.snapshot(1).unwrap();
+    taken.export(out.to_string_lossy().into()).unwrap();
     let image = image::open(&out).unwrap();
     assert_eq!((image.width(), image.height()), (970, 742));
+}
+
+/// An export writes the photo and the recipe its snapshot took, not what the
+/// editor holds by the time it runs: an edit made and a photo opened in
+/// between change nothing in the file, and the photo that was replaced can no
+/// longer be asked for.
+#[test]
+fn an_export_writes_what_its_snapshot_took() {
+    let home = tempfile::tempdir().unwrap();
+    let (editor, _frames) = editor(home.path());
+    let export = |snapshot: &Snapshot, name: &str| {
+        let out = home.path().join(name);
+        snapshot.export(out.to_string_lossy().into()).unwrap();
+        let pixels = image::open(&out).unwrap().into_rgb8();
+        pixels.iter().map(|&v| f64::from(v)).sum::<f64>() / pixels.len() as f64
+    };
+    editor.open(chart(), 1).unwrap();
+    let taken = editor.snapshot(1).unwrap();
+    let before = export(&taken, "before.png");
+
+    editor.set_parameter("exposure".into(), -3., 2).unwrap();
+    let darker = export(&editor.snapshot(1).unwrap(), "darker.png");
+    assert!(darker < before - 10., "{darker} against {before}");
+    assert_eq!(export(&taken, "edited.png"), before);
+
+    editor.open(chart(), 3).unwrap();
+    assert!(matches!(editor.snapshot(1), Err(EditorError::Superseded)));
+    assert_eq!(export(&taken, "replaced.png"), before);
+    assert_eq!(export(&editor.snapshot(3).unwrap(), "new.png"), before);
 }
 
 /// An open older than the newest one asked for is dropped, failed or not, so
