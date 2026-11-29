@@ -213,8 +213,10 @@ pub fn check_output(output: &Path, space: OutputSpace) -> Result<()> {
 /// What the commands run in: the library's context, made from the desktop's
 /// folders, caches and GPU, and what else the desktop keeps that they use.
 pub struct Desktop<'a> {
-    /// What every photo is opened, edited, rendered and exported in.
-    pub ctx: &'a Context,
+    /// Makes the context every photo is opened, edited, rendered and exported
+    /// in, with the GPU (opened, and its exports on it) when the command's
+    /// `--gpu` asks: the one input that decides where a command renders.
+    pub context: &'a dyn Fn(bool) -> Result<Context>,
     /// The same folders and caches as the crates' handles, for what the
     /// library doesn't do: reading a catalog's or a legacy sidecar's edit,
     /// and the developer's outputs (`--tap`, `--hdr`, `--fast`), which are
@@ -347,7 +349,7 @@ pub fn render(
     cancel: Cancel<'_>,
     console: &mut Console<'_>,
 ) -> Result<()> {
-    let ctx = desktop.ctx;
+    let ctx = &(desktop.context)(o.gpu)?;
     let input = &o.input;
     let output = &o.output;
     ensure!(
@@ -810,7 +812,7 @@ pub fn render_batch(
     cancel: Cancel<'_>,
     console: &mut Console<'_>,
 ) -> Result<()> {
-    let ctx = desktop.ctx;
+    let ctx = &(desktop.context)(o.gpu)?;
     let input = &o.input;
     let jobs: Vec<Job> = serde_json::from_str(&std::fs::read_to_string(&o.jobs)?)?;
     let photo = ctx.open(input, cancel)?;

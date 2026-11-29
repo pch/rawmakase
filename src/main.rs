@@ -566,10 +566,14 @@ fn main() -> Result<()> {
             );
         }
         Some(Command::RenderBatch(options)) => {
-            let ctx = command_line_context(libraries, options.gpu)?;
+            let context = |gpu| command_line_context(libraries, gpu);
             rawmakase::render_command::render_batch(
                 &options,
-                &command_line_desktop(&ctx, libraries),
+                &rawmakase::render_command::Desktop {
+                    context: &context,
+                    libraries,
+                    raw_defaults: &command_line_raw_defaults,
+                },
                 Cancel::NEVER,
                 &mut rawmakase::render_command::Console {
                     out: &mut std::io::stdout(),
@@ -587,10 +591,14 @@ fn main() -> Result<()> {
             f.write_all(&data)?;
         }
         Some(Command::Render(options)) => {
-            let ctx = command_line_context(libraries, options.gpu)?;
+            let context = |gpu| command_line_context(libraries, gpu);
             rawmakase::render_command::render(
                 &options,
-                &command_line_desktop(&ctx, libraries),
+                &rawmakase::render_command::Desktop {
+                    context: &context,
+                    libraries,
+                    raw_defaults: &command_line_raw_defaults,
+                },
                 Cancel::NEVER,
                 &mut rawmakase::render_command::Console {
                     out: &mut std::io::stdout(),
@@ -779,20 +787,9 @@ fn command_line_context(
     rawmakase::render_command::context(folder.as_deref(), limits, gpu)
 }
 
-/// What the desktop keeps that `render` and `render-batch` use, with `ctx`.
-fn command_line_desktop<'a>(
-    ctx: &'a rawmakase::library::Context,
-    libraries: &'a rawmakase::libraries::Libraries,
-) -> rawmakase::render_command::Desktop<'a> {
-    rawmakase::render_command::Desktop {
-        ctx,
-        libraries,
-        raw_defaults: &|| {
-            rawmakase::render_command::library_raw_defaults(
-                &rawmakase::app::user_raw_default_choices(),
-            )
-        },
-    }
+/// The raw defaults chosen in Preferences, as the library's choices.
+fn command_line_raw_defaults() -> rawmakase::library::RawDefaults {
+    rawmakase::render_command::library_raw_defaults(&rawmakase::app::user_raw_default_choices())
 }
 
 /// `rawmakase sync-folder`: scans, prints the plan, and applies it with
