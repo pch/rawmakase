@@ -641,8 +641,8 @@ mod tests {
         assert!(why.contains(&*loaded.to_string_lossy()), "{why}");
     }
 
-    /// No runtime to try says so, whether or not one has loaded: it is
-    /// answered before the loaded one is looked at.
+    /// No runtime to try says so (with one loaded too, which the ignored
+    /// `real_runtime` test checks).
     #[test]
     fn no_runtime_to_try_says_none_was_given() {
         let Err(InferenceError::RuntimeUnavailable(why)) = load_runtime(&[]) else {
