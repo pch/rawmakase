@@ -2,14 +2,16 @@
 //! downloaded from where the release pins it (or, in tests, copied from a folder).
 //! Nothing is published until its size and SHA-256 match the manifest, and the
 //! pack counts as installed only once a receipt naming exactly those files is
-//! written. Downloads resume where they stopped, in this session or a later
+//! written ([`rawmakase_model::storage::pinned`], which owns the record of a
+//! pinned file and the receipt's format, and answers whether a pack is
+//! installed without this crate's HTTP client). Downloads resume where they stopped, in this session or a later
 //! one, and one install at a time runs across the app's running instances.
 //!
 //! Which packs exist, and which folder each has, is the caller's:
 //! `rawmakase_denoise::model_install` for AI Denoise's model, and an extension
 //! for its own.
 #![forbid(unsafe_code)]
-use rawmakase_inference::ModelFile;
+use rawmakase_model::storage::pinned::{PinnedFile, RECEIPT, has, receipt};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -77,22 +79,8 @@ pub fn models_dir() -> PathBuf {
 pub fn runtime_dir() -> PathBuf {
     rawmakase_model::storage::local_data_dir().join("runtime")
 }
-/// Installed: every file there with its size, and the receipt the installer wrote
-/// after checking each one's SHA-256 says so for exactly these files.
-pub fn is_installed(dir: &Path, files: &[ModelFile]) -> bool {
-    files.iter().all(|f| has(dir, f))
-        && std::fs::read_to_string(dir.join(RECEIPT)).is_ok_and(|r| r == receipt(files))
-}
-/// The file recording which files were checked, and against which digests.
-pub const RECEIPT: &str = "verified.txt";
 /// The file an install holds locked while it runs.
 const LOCK: &str = ".install.lock";
-pub fn receipt(files: &[ModelFile]) -> String {
-    files
-        .iter()
-        .map(|f| format!("{} {} {}\n", f.sha256, f.size_bytes, f.name))
-        .collect()
-}
 /// The SHA-256 of the file at `path`, read in chunks.
 fn digest_of(path: &Path) -> Option<String> {
     let mut file = std::fs::File::open(path).ok()?;
@@ -107,9 +95,6 @@ fn digest_of(path: &Path) -> Option<String> {
     }
     Some(sha.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
-fn has(dir: &Path, file: &ModelFile) -> bool {
-    std::fs::metadata(dir.join(file.name)).is_ok_and(|m| m.is_file() && m.len() == file.size_bytes)
-}
 /// Fetches or copies each file of the model into a temporary file beside its final
 /// place, checks it and publishes it by renaming. `import` is a folder holding the
 /// files. A file already in place is kept if its SHA-256 matches, so a retry fetches
@@ -118,7 +103,7 @@ fn has(dir: &Path, file: &ModelFile) -> bool {
 /// checked. One install at a time across running instances: see [`lock`].
 pub fn install(
     dir: &Path,
-    files: &[ModelFile],
+    files: &[PinnedFile],
     import: Option<&Path>,
     progress: &Progress,
 ) -> Result<(), InstallError> {
@@ -250,7 +235,7 @@ fn copy_checked(
     source: impl Read,
     out: &mut impl Write,
     progress: &Progress,
-    file: &ModelFile,
+    file: &PinnedFile,
     before: u64,
 ) -> Result<String, InstallError> {
     let mut sha = Sha256::new();
@@ -273,7 +258,7 @@ fn append(
     sha: &mut Sha256,
     total: &mut u64,
     progress: &Progress,
-    file: &ModelFile,
+    file: &PinnedFile,
     before: u64,
 ) -> Result<(), InstallError> {
     let mut buffer = vec![0u8; 256 << 10];
@@ -318,7 +303,7 @@ impl Partial {
     /// it, up to `file`'s size. Reading them back stops at a cancel, keeping them.
     fn open(
         path: &Path,
-        file: &ModelFile,
+        file: &PinnedFile,
         progress: &Progress,
         before: u64,
     ) -> Result<Self, InstallError> {
@@ -386,7 +371,7 @@ const BODY_BUDGET: Duration = Duration::from_secs(60);
 fn download(
     part: &Path,
     progress: &Progress,
-    file: &ModelFile,
+    file: &PinnedFile,
     before: u64,
     body: Duration,
 ) -> Result<(), InstallError> {
@@ -443,7 +428,7 @@ fn fetch(
     url: &str,
     partial: &mut Partial,
     progress: &Progress,
-    file: &ModelFile,
+    file: &PinnedFile,
     before: u64,
 ) -> Result<(), InstallError> {
     let mut last = format!("the download of {} stopped", file.name);
@@ -508,7 +493,7 @@ fn request(
     url: &str,
     partial: &mut Partial,
     progress: &Progress,
-    file: &ModelFile,
+    file: &PinnedFile,
     before: u64,
 ) -> Result<(), Failed> {
     partial.rewind()?;

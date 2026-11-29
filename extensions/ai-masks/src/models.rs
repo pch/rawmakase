@@ -10,8 +10,8 @@
 //! before this extension counts as installed, and older versions of the app
 //! still find it.
 use rawmakase_extension::protocol::message::NeedsSetup;
-use rawmakase_inference::ModelFile;
-use rawmakase_model_install::{InstallError, Progress, is_installed};
+use rawmakase_model::storage::pinned::{PinnedFile, is_installed};
+use rawmakase_model_install::{InstallError, Progress};
 use rawmakase_selection::manifest::{all_files, sky_files};
 use rawmakase_selection::{SKY, SUBJECT};
 use std::path::{Path, PathBuf};
@@ -26,11 +26,21 @@ pub(crate) enum Pack {
 impl Pack {
     pub(crate) const ALL: [Self; 2] = [Self::Subject, Self::Sky];
 
-    pub(crate) fn files(self) -> Vec<ModelFile> {
-        match self {
+    pub(crate) fn files(self) -> Vec<PinnedFile> {
+        let files = match self {
             Self::Subject => all_files(),
             Self::Sky => sky_files(),
-        }
+        };
+        files
+            .into_iter()
+            .map(|f| PinnedFile {
+                name: f.name,
+                size_bytes: f.size_bytes,
+                sha256: f.sha256,
+                url: f.url,
+                fallback: f.fallback,
+            })
+            .collect()
     }
     /// The folder it is kept in, named for the model and its contract version,
     /// so a replacement model sits beside it.
@@ -57,11 +67,11 @@ impl Pack {
 /// How a pack's files are fetched into its folder: [`download`] in the
 /// program, a stand-in in tests.
 pub type Install =
-    Box<dyn Fn(&Path, &[ModelFile], &Progress) -> Result<(), InstallError> + Send + Sync>;
+    Box<dyn Fn(&Path, &[PinnedFile], &Progress) -> Result<(), InstallError> + Send + Sync>;
 
 /// Fetches the files from where the release pins them and checks them
 /// ([`rawmakase_model_install::install`]).
-pub fn download(dir: &Path, files: &[ModelFile], progress: &Progress) -> Result<(), InstallError> {
+pub fn download(dir: &Path, files: &[PinnedFile], progress: &Progress) -> Result<(), InstallError> {
     rawmakase_model_install::install(dir, files, None, progress)
 }
 
@@ -116,7 +126,7 @@ impl Models {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rawmakase_model_install::{RECEIPT, receipt};
+    use rawmakase_model::storage::pinned::{RECEIPT, receipt};
 
     /// `pack`'s files at their sizes in `dir`, with its receipt when `receipt`.
     fn fake_install(dir: &Path, pack: Pack, with_receipt: bool) {

@@ -62,8 +62,9 @@ rawmakase-inference never rawmakase-tiff rawmakase-model rawmakase-raw rawmakase
 rawmakase-selection never rawmakase-tiff rawmakase-model rawmakase-raw rawmakase-interop rawmakase-catalog rawmakase-engine rawmakase-decode rawmakase-export rawmakase-protocol rawmakase-remote rawmakase-fs rawmakase-mcp rawmakase-extension-protocol rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-model-install rawmakase-midi rawmakase-ai-masks rawmakase-denoise rawmakase-hdr-merge rawmakase-core rawmakase-editing
 rawmakase-remote never rawmakase-tiff rawmakase-model rawmakase-raw rawmakase-interop rawmakase-catalog rawmakase-engine rawmakase-decode rawmakase-export rawmakase-protocol rawmakase-fs rawmakase-mcp rawmakase-extension-protocol rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-model-install rawmakase-midi rawmakase-ai-masks rawmakase-denoise rawmakase-hdr-merge rawmakase-core rawmakase-editing
 # Installing a model pack downloads and checks files into a folder: it knows
-# no edit, catalog, renderer or decoder, and runs no model.
-rawmakase-model-install never rawmakase-raw rawmakase-interop rawmakase-catalog rawmakase-engine rawmakase-decode rawmakase-export rawmakase-selection rawmakase-remote rawmakase-fs rawmakase-mcp rawmakase-ctl rawmakase-extension-protocol rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-midi rawmakase-ai-masks rawmakase-denoise rawmakase-hdr-merge rawmakase-core rawmakase-editing
+# no edit, catalog, renderer or decoder, and runs no model: a pinned file's
+# record and its receipt are the model's.
+rawmakase-model-install never rawmakase-inference rawmakase-raw rawmakase-interop rawmakase-catalog rawmakase-engine rawmakase-decode rawmakase-export rawmakase-selection rawmakase-remote rawmakase-fs rawmakase-mcp rawmakase-ctl rawmakase-extension-protocol rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-midi rawmakase-ai-masks rawmakase-denoise rawmakase-hdr-merge rawmakase-core rawmakase-editing
 # AI Denoise's service runs its model on decoded photos for the app and the
 # command line: it knows no catalog, export, selection model or extension, and
 # Cargo keeps it from the app.

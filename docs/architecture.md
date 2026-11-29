@@ -63,7 +63,7 @@ flowchart TD
     remote --> selection
     selection --> inference
     inference --> cancel
-    modelinstall --> inference & model
+    modelinstall --> model
     aimasks --> sdk & remote & modelinstall & protocol
     exthost --> extprotocol & fs
     sdk --> extprotocol
@@ -96,7 +96,7 @@ the app, runs them, and `scripts/deps-crates.txt` keeps them out.)
 | `rawmakase-inference` | The lazily loaded ONNX Runtime, the provider choice and the session helpers every model shares, `InferenceError`, the `ModelFile` record, and AI Denoise's model: its contract, tiler and gain fit, packed mosaic in, denoised camera RGB out; on Apple platforms its Neural Engine form, run through Core ML by the converted-model loader (`core_ml`) that Sky's GPU form shares | Every workspace crate but `rawmakase-cancel` |
 | `rawmakase-selection` | The selection models (Subject, Background and Sky): their pinned contracts, the image and coverage mappings, automatic selection, edge refinement and their sessions, run through inference's runtime, and on Apple platforms Sky's network converted for Core ML, run through inference's converted-model loader: pixels in, coverage out. The AI masks extension's program runs them; the app never links them | Everything but inference |
 | `rawmakase-denoise` | AI Denoise's service, shared by the app and the command line (re-exported as `rawmakase::ai_denoise`): the queue, the worker and its ONNX session, job keys, the finished-result lookup, `AiBase` for export, `CommandLine` for `render` and `render-batch`, the `rawmakase denoise` development command, and the model pack it runs (`model_install`). Its callers pass the cache, the model's and the runtime's folders and the cancel in | The app, the catalog, export, the selection models and the GUI; it reaches wgpu only through the renderer, whose `AiSource` it hands on |
-| `rawmakase-model-install` | Installing a model pack: a folder and its files, downloaded resumably or copied from a folder, each checked against its size and SHA-256, the receipt that makes a pack installed, the lock across instances, and the models and runtime folders in the local data folder. Which packs exist is its caller's | Everything but inference and the model |
+| `rawmakase-model-install` | Installing a model pack: a folder and its files (the model's `storage::pinned` records), downloaded resumably or copied from a folder, each checked against its size and SHA-256, the receipt that makes a pack installed (whose format and reading are `storage::pinned`'s), the lock across instances, and the models and runtime folders in the local data folder. Which packs exist is its caller's | Everything but the model |
 | `rawmakase-remote` | The optional worker binary that runs the same selection models on another computer, and the AI masks extension's client for it, over a bounded TCP protocol | Everything but the selection models and inference |
 | `rawmakase-protocol` | What the app and its control clients agree on: protocol version, `control.json` endpoint, data folder | Everything |
 | `rawmakase-ctl` (`tools/`) | The control client, used by `rawmakase control`, the MCP program and the standalone `rawmakase-ctl` | The app |

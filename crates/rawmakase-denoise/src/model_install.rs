@@ -6,16 +6,25 @@
 //! `models` folder, installed by the AI masks extension (`extensions/ai-masks`)
 //! there, as the app installed them before; nothing here lists or cleans that
 //! folder, so neither is taken for an orphan.
-use rawmakase_inference::ModelFile;
 use rawmakase_inference::manifest::denoise_files;
+use rawmakase_model::storage::pinned::{self, PinnedFile};
 use std::path::{Path, PathBuf};
 
 pub use rawmakase_model_install::{InstallError, Progress, runtime_dir};
 
 /// AI Denoise's model, with its `LICENSE` and `NOTICE`: an install without them
 /// is not one.
-fn files() -> Vec<ModelFile> {
+fn files() -> Vec<PinnedFile> {
     denoise_files()
+        .into_iter()
+        .map(|f| PinnedFile {
+            name: f.name,
+            size_bytes: f.size_bytes,
+            sha256: f.sha256,
+            url: f.url,
+            fallback: f.fallback,
+        })
+        .collect()
 }
 /// The pack's size in bytes.
 pub fn bytes() -> u64 {
@@ -33,7 +42,7 @@ pub fn dir() -> PathBuf {
 /// Whether every file is in place and verified in `dir`, a folder of the pack's
 /// own (its [`dir`] or another the caller chose).
 pub fn is_installed_in(dir: &Path) -> bool {
-    rawmakase_model_install::is_installed(dir, &files())
+    pinned::is_installed(dir, &files())
 }
 /// The megabytes the drawer quotes.
 pub fn megabytes() -> u64 {

@@ -4024,6 +4024,7 @@ dependencies = [
  "rawmakase-cancel",
  "rawmakase-extension",
  "rawmakase-inference",
+ "rawmakase-model",
  "rawmakase-model-install",
  "rawmakase-protocol",
  "rawmakase-remote",
@@ -4347,7 +4348,6 @@ dependencies = [
 name = "rawmakase-model-install"
 version = "0.1.0"
 dependencies = [
- "rawmakase-inference",
  "rawmakase-model",
  "sha2",
  "tempfile",

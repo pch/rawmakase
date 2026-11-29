@@ -11,7 +11,7 @@ use rawmakase_extension::protocol::message::NeedsSetup;
 use rawmakase_extension::protocol::method::{Hello, MaskGenerate};
 use rawmakase_extension::protocol::viewer::{Bounds, Click};
 use rawmakase_inference::InferenceError;
-use rawmakase_model_install::{RECEIPT, receipt};
+use rawmakase_model::storage::pinned::{RECEIPT, receipt};
 use std::path::Path;
 
 const W: u32 = 8;

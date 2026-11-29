@@ -1,6 +1,6 @@
 use super::*;
 
-const FILE: ModelFile = ModelFile {
+const FILE: PinnedFile = PinnedFile {
     name: "x.onnx",
     size_bytes: 3,
     sha256: "",
@@ -77,7 +77,7 @@ fn body() -> Vec<u8> {
 /// The host is never joined: if the client stops early, its test fails on what
 /// the host saw instead of waiting in `accept`. Reads time out for the same
 /// reason, and the thread ends with the test process.
-fn host(answers: Vec<Answer>) -> (ModelFile, std::sync::mpsc::Receiver<Option<u64>>) {
+fn host(answers: Vec<Answer>) -> (PinnedFile, std::sync::mpsc::Receiver<Option<u64>>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/x.onnx", listener.local_addr().unwrap());
     let (asked, requests) = std::sync::mpsc::channel();
@@ -91,7 +91,7 @@ fn host(answers: Vec<Answer>) -> (ModelFile, std::sync::mpsc::Receiver<Option<u6
             let _ = answer_one(stream, &body, answer, &asked);
         }
     });
-    let file = ModelFile {
+    let file = PinnedFile {
         name: "x.onnx",
         size_bytes: LEN as u64,
         sha256: Box::leak(hex(Sha256::new_with_prefix(body())).into_boxed_str()),
@@ -99,7 +99,7 @@ fn host(answers: Vec<Answer>) -> (ModelFile, std::sync::mpsc::Receiver<Option<u6
         fallback: None,
     };
     (
-        ModelFile {
+        PinnedFile {
             fallback: Some(file.url),
             ..file
         },
