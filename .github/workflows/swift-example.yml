@@ -1,12 +1,13 @@
 name: Swift example
 
 # examples/swift, the SwiftUI editor on the library (docs/embedding-plan.md,
-# "Reference apps"): its Rust side formatted, linted and tested, and the Swift
+# "Reference apps"): its Rust side formatted, linted and tested, the Swift
 # tests run on macOS and in the iOS simulator, which shows the library runs on
-# iOS and not only that it compiles. Not every pull request's: those that
-# change the example, the library crate or this workflow, and the pushes to
-# main that do; weekly against main for what changes under the library; and
-# on demand. CI's macOS job checks the library for iOS on every pull request.
+# iOS and not only that it compiles, and its iPad and iPhone app built. Not
+# every pull request's: those that change the example, the library crate or
+# this workflow, and the pushes to main that do; weekly against main for what
+# changes under the library; and on demand. CI's macOS job checks the
+# library for iOS on every pull request.
 on:
   # On main too, which keeps the cache the pull requests read warm.
   push:
@@ -88,3 +89,18 @@ jobs:
         run: swift test
       - name: The Swift tests in the iOS simulator
         run: scripts/test-simulator.sh -quiet
+      # The app bundle and its UI tests, built for the simulator of the
+      # runner's processor, which scripts/build.sh built the Rust side for,
+      # and the app walked through its states on an iPhone held upright. A
+      # UI test whose runner a loaded machine kills before it connects runs
+      # once more.
+      # scripts/screenshots.sh runs the whole walk, for its pictures.
+      - name: The iPad and iPhone app
+        run: |
+          picked=$(python3 scripts/simulator.py iPhone)
+          device=$(echo "$picked" | cut -f1)
+          xcodebuild test -project App/RAWmakase.xcodeproj -scheme RAWmakase \
+            -destination "platform=iOS Simulator,id=$device" -derivedDataPath build/DerivedData \
+            -only-testing:RAWmakaseUITests/ScreensTests/testPortrait \
+            -only-testing:RAWmakaseUITests/ScreensTests/testEachDragIsOneStep \
+            -retry-tests-on-failure -test-iterations 2 CODE_SIGNING_ALLOWED=NO -quiet

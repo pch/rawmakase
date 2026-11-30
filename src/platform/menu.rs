@@ -27,6 +27,10 @@ pub(crate) enum Action {
     Sidebar,
     Inspector,
     Filmstrip,
+    /// View › Show Histogram, in Develop.
+    Histogram,
+    /// View › Show Vectorscope, in Develop.
+    Vectorscope,
     /// View › Lights Out, which cycles dim, off and on.
     LightsOut,
     Fullscreen,
@@ -49,7 +53,7 @@ pub(crate) struct KeyEquivalent {
 
 impl Action {
     /// Every item, in the menus' order.
-    pub(crate) const ALL: [Self; 25] = [
+    pub(crate) const ALL: [Self; 27] = [
         Self::Preferences,
         Self::NewCatalog,
         Self::OpenCatalog,
@@ -71,6 +75,8 @@ impl Action {
         Self::Sidebar,
         Self::Inspector,
         Self::Filmstrip,
+        Self::Histogram,
+        Self::Vectorscope,
         Self::LightsOut,
         Self::Fullscreen,
         Self::Shortcuts,

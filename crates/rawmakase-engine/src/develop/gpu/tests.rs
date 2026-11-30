@@ -1377,6 +1377,7 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
                 monitor: None,
                 navigator: Some(20),
                 thumbnail: Some(30),
+                scope: Some(25),
                 samples: true,
                 pixels: true,
                 drawn: Vec::new(),
@@ -1499,6 +1500,19 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
             assert_eq!(navigator.width().max(navigator.height()), 20);
             let (tw, th, bytes) = frame.thumbnail.as_ref().unwrap();
             assert_eq!(((*tw).max(*th), bytes.len()), (30, (tw * th * 3) as usize));
+            // The vectorscope's copy is the plain photo reduced as the CPU reduces
+            // its pixels (`quality::reduced`): from 8-bit values, so within a
+            // level or two.
+            let (vw, vh, scope) = frame.scope.as_ref().unwrap();
+            let reduced = crate::develop::quality::reduced(&expected, 25);
+            assert_eq!((*vw, *vh), (reduced.width, reduced.height), "{label}");
+            let worst = scope
+                .iter()
+                .zip(reduced.rgb8())
+                .map(|(a, b)| a.abs_diff(b))
+                .max()
+                .unwrap();
+            assert!(worst <= 2, "{label}: vectorscope copy differs by {worst}");
             // The loupe's samples are the photo without the clipping overlay.
             let (sw, sh, samples) = frame.samples.as_ref().unwrap();
             assert_eq!((*sw, *sh), (frame.width, frame.height));
@@ -1556,6 +1570,7 @@ fn panning_never_writes_the_drawn_region() -> Result<()> {
             monitor: None,
             navigator: None,
             thumbnail: None,
+            scope: None,
             samples: false,
             pixels: false,
             drawn: drawn.iter().map(|(t, _)| t.clone()).collect(),
@@ -1874,6 +1889,7 @@ fn the_device_lets_go_of_a_photo_left_when_the_next_render_uploads_none() -> Res
         monitor: None,
         navigator: None,
         thumbnail: None,
+        scope: None,
         samples: false,
         pixels: false,
         drawn: Vec::new(),
@@ -1966,6 +1982,7 @@ fn kept_stages_present_the_frames_of_a_fresh_renderer() -> Result<()> {
         monitor: None,
         navigator: None,
         thumbnail: None,
+        scope: None,
         samples: false,
         pixels: false,
         drawn: Vec::new(),
@@ -2395,6 +2412,7 @@ fn check_lens_render(
             monitor: None,
             navigator: None,
             thumbnail: None,
+            scope: None,
             samples: false,
             pixels: false,
             drawn: Vec::new(),
@@ -2937,6 +2955,7 @@ fn presented_hdr_previews_match_the_cpu_master() -> Result<()> {
         monitor: None,
         navigator: None,
         thumbnail: None,
+        scope: None,
         samples: false,
         pixels: false,
         drawn: Vec::new(),
@@ -3135,6 +3154,7 @@ fn presented_hdr_files_match_the_cpu_master() -> Result<()> {
         monitor: None,
         navigator: None,
         thumbnail: None,
+        scope: None,
         samples: false,
         pixels: false,
         drawn: Vec::new(),
@@ -3512,6 +3532,7 @@ fn preview_renderer_uses_shared_gpu_pyramids_for_nr_and_texture_with_cpu_and_exp
         monitor: None,
         navigator: None,
         thumbnail: None,
+        scope: None,
         samples: true,
         pixels: false,
         drawn: Vec::new(),
