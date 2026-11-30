@@ -32,7 +32,14 @@ package also holds the bundled extensions' programs, `rawmakase-mcp`,
 `Contents/MacOS`, beside `rawmakase.exe`), where `rawmakase mcp` and the app
 find them; `packaging/check_programs.py` checks them in each payload. Do not copy just its executable (a symlink to `usr/bin/rawmakase` works). The
 AppImage packs that same payload, built by native-packages with its pinned
-type2-runtime; its `AppRun` links to `usr/bin/rawmakase`. Linux still needs
+type2-runtime; its `AppRun` links to `usr/bin/rawmakase`. The Linux
+payload, and `make install` for the Arch packages, also carry the desktop
+entry, the icon and `usr/share/thumbnailers/rawmakase.thumbnailer`
+(`packaging/linux/rawmakase.thumbnailer`), which lets file managers make
+RAW thumbnails with `rawmakase thumbnail --size %s %i %o`; its MIME types
+are checked against the RAW extensions RAWmakase opens by
+`the_thumbnailer_lists_every_raw_type_it_opens` (rawmakase-model), and
+`packaging/linux/verify.sh` checks it is installed. Linux still needs
 system Vulkan/graphics drivers, window-system libraries and a working
 file-dialog portal.
 

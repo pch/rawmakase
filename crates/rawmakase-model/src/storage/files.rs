@@ -217,6 +217,80 @@ pub fn parent_dir(path: &Path) -> &Path {
 
 #[cfg(test)]
 mod tests {
+    /// The file managers' thumbnailer (packaging/linux/rawmakase.thumbnailer)
+    /// lists, by shared-mime-info's names, every RAW the decoders open, and
+    /// nothing else: a RAW extension added here without its MIME type, or one
+    /// listed there that RAWmakase doesn't open, fails.
+    #[test]
+    fn the_thumbnailer_lists_every_raw_type_it_opens() {
+        // shared-mime-info's type for each extension (freedesktop.org.xml),
+        // `None` for the RAWs left out: Sigma's Foveon X3Fs, which RAWmakase
+        // doesn't decode (README), and GoPro's GPRs, which it doesn't decode
+        // either and have no type.
+        const TYPES: [(&str, Option<&str>); 28] = [
+            ("3fr", Some("image/x-hasselblad-3fr")),
+            ("arw", Some("image/x-sony-arw")),
+            ("cr2", Some("image/x-canon-cr2")),
+            ("cr3", Some("image/x-canon-cr3")),
+            ("crw", Some("image/x-canon-crw")),
+            ("dcr", Some("image/x-kodak-dcr")),
+            ("dng", Some("image/x-adobe-dng")),
+            ("erf", Some("image/x-epson-erf")),
+            ("fff", Some("image/x-hasselblad-fff")),
+            ("gpr", None),
+            ("iiq", Some("image/x-phaseone-iiq")),
+            ("k25", Some("image/x-kodak-k25")),
+            ("kdc", Some("image/x-kodak-kdc")),
+            ("mef", Some("image/x-mamiya-mef")),
+            ("mos", Some("image/x-leaf-mos")),
+            ("mrw", Some("image/x-minolta-mrw")),
+            ("nef", Some("image/x-nikon-nef")),
+            ("nrw", Some("image/x-nikon-nrw")),
+            ("orf", Some("image/x-olympus-orf")),
+            ("pef", Some("image/x-pentax-pef")),
+            ("raf", Some("image/x-fuji-raf")),
+            ("raw", Some("image/x-panasonic-rw")),
+            ("rw2", Some("image/x-panasonic-rw2")),
+            // Leica's RWL is a Panasonic RW2 by another name.
+            ("rwl", Some("image/x-panasonic-rw2")),
+            ("sr2", Some("image/x-sony-sr2")),
+            ("srf", Some("image/x-sony-srf")),
+            ("srw", Some("image/x-samsung-srw")),
+            ("x3f", None),
+        ];
+        let mut extensions: Vec<&str> = TYPES.iter().map(|(e, _)| *e).collect();
+        extensions.sort_unstable();
+        let mut raws = super::RAW_EXTENSIONS.to_vec();
+        raws.sort_unstable();
+        assert_eq!(
+            extensions, raws,
+            "a RAW extension without its MIME type here"
+        );
+        let mut wanted: Vec<&str> = TYPES.iter().filter_map(|(_, t)| *t).collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let entry = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../packaging/linux/rawmakase.thumbnailer"),
+        )
+        .unwrap();
+        let mut listed: Vec<&str> = entry
+            .lines()
+            .find_map(|l| l.strip_prefix("MimeType="))
+            .expect("a MimeType line")
+            .split(';')
+            .filter(|t| !t.is_empty())
+            .collect();
+        listed.sort_unstable();
+        assert_eq!(listed, wanted);
+        assert!(entry.starts_with("[Thumbnailer Entry]\n"), "{entry}");
+        assert!(
+            entry
+                .lines()
+                .any(|l| l == "Exec=rawmakase thumbnail --size %s %i %o"),
+            "{entry}"
+        );
+    }
     use super::*;
     /// A file another writer put at the name before a staged one is kept is
     /// left alone, and the refusal says the destination exists.

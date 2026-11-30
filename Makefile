@@ -161,6 +161,7 @@ ifneq ($(shell uname -s),Darwin)
 	install -Dm644 licenses/Inter-OFL.txt $(DESTDIR)$(PREFIX)/share/licenses/$(PKGNAME)/Inter-OFL.txt
 	install -Dm644 packaging/applications/rawmakase.desktop $(DESTDIR)$(PREFIX)/share/applications/rawmakase.desktop
 	install -Dm644 packaging/icons/rawmakase.svg $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/rawmakase.svg
+	install -Dm644 packaging/linux/rawmakase.thumbnailer $(DESTDIR)$(PREFIX)/share/thumbnailers/rawmakase.thumbnailer
 endif
 
 uninstall:
@@ -171,4 +172,5 @@ uninstall:
 	-rmdir $(DESTDIR)$(PREFIX)/lib/rawmakase 2>/dev/null
 	rm -f $(DESTDIR)$(PREFIX)/share/applications/rawmakase.desktop
 	rm -f $(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/rawmakase.svg
+	rm -f $(DESTDIR)$(PREFIX)/share/thumbnailers/rawmakase.thumbnailer
 	rm -rf $(DESTDIR)$(PREFIX)/share/licenses/$(PKGNAME)

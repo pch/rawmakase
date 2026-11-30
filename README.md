@@ -90,6 +90,8 @@ Download the package for your architecture (`amd64`/`x86_64` or `arm64`/`aarch64
 
 Arch packages use system dependencies. A working graphics driver is required; install your desktop's `xdg-desktop-portal` backend for native file dialogs.
 
+The DEB, RPM and Arch packages also install a thumbnailer (`/usr/share/thumbnailers/rawmakase.thumbnailer`), so file managers that use freedesktop thumbnailers (Nautilus, Folio, Nemo, Thunar through tumbler) show RAW files by their embedded previews, upright, from `rawmakase thumbnail`. A file manager may keep the generic icons it already cached; clear `~/.cache/thumbnails` to make them again. `make install` installs it too; the tarball and AppImage carry it but install nothing.
+
 **AUR publication is paused.** Install the Arch package directly, or (on Arch Linux ARM too) download and extract `rawmakase-<version>-arch-recipe.tar.gz` into an empty folder and build as a normal user:
 
 ```sh
@@ -123,7 +125,7 @@ You need Rust 1.98 or newer and a C compiler (a few Rust crates, such as the cat
 
 ```sh
 make                                  # cargo build --release --locked
-make install PREFIX="$HOME/.local"    # binary, desktop entry, icon and licenses
+make install PREFIX="$HOME/.local"    # binary, desktop entry, icon, thumbnailer and licenses
 ```
 
 `make install` never builds, so `make && sudo make install PREFIX=/usr` does not compile as root. `make uninstall` removes the installed files.
