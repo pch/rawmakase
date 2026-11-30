@@ -13,10 +13,14 @@ editor as [`examples/electron`](../electron/README.md).
 Its Rust side is a Cargo workspace of its own, with its own `Cargo.lock`,
 and `rawmakase-core` is the only RAWmakase crate it depends on. It is shown
 to Swift through [UniFFI](https://mozilla.github.io/uniffi-rs/)'s proc
-macros. The photo, its edit session and the renderer stay on the Rust side;
-what crosses into Swift is a control's name and value, a curve point added,
-moved or removed, Undo and Redo, the controls' state and the session's history
-as records, and frames as RGBA.
+macros. The photo, its edit session and its renders are the library's
+`Editor`, on the Rust side, which also keeps the order between photos: an
+open superseded by a later one is cancelled, a change or a save naming a
+photo another has replaced changes nothing, and saves land in the order
+they were taken. What crosses into Swift is the key of the photo asked for,
+a control's name and value, a curve point added, moved or removed, Undo and
+Redo, the controls' state and the session's history as records, and frames
+as RGBA.
 
 ## Build and run
 
@@ -80,8 +84,8 @@ Save and Export are buttons as well as ⌘O, ⌘Z, ⇧⌘Z, ⌘S and ⌘E.
 
 | File | What it is |
 | --- | --- |
-| [`src/editor.rs`](src/editor.rs) | The editor: the photo, its recipe and the render thread, which runs the library's `RenderLoop` (the newest edit replaces the one waiting, the running render finishes and shows, a draft shows first when the library says one is due, and a render is cancelled only when its photo or view is gone), all on the Rust side, with the records, the error and the frame callback UniFFI writes the Swift side from. A slider's position maps to its value through the library's `Scale` (`slider_position`, `slider_value`). |
-| [`Sources/Editor/EditorModel.swift`](Sources/Editor/EditorModel.swift) | The model the views and the tests use: it holds the binding's `Editor`, numbers the edits, opens and exports off the main thread (an export writes the photo and recipe taken when Export was pressed), and turns frames into `CGImage`s. |
+| [`src/editor.rs`](src/editor.rs) | The binding of the library's `Editor`: the records, the error and the frame callback UniFFI writes the Swift side from, the render thread, which runs the editor's renders (the newest change replaces the one waiting, the running render finishes and shows, a draft shows first when the library says one is due, and a render is cancelled only when its photo or view is gone), and one call for each thing the window does. It keeps no state of its own. A slider's position maps to its value through the library's `Scale` (`slider_position`, `slider_value`). |
+| [`Sources/Editor/EditorModel.swift`](Sources/Editor/EditorModel.swift) | The model the views and the tests use: it holds the binding's `Editor`, asks it for a key on the main actor when the user picks a photo and names the photo by that key in every edit, Save and Export, opens, saves and exports off the main thread (an export writes the photo and recipe taken when Export was pressed), drops without a word a change that came too late for its photo, and turns frames into `CGImage`s, showing none older than the open photo's first. |
 | [`Sources/Editor/EditorView.swift`](Sources/Editor/EditorView.swift), [`CurveView.swift`](Sources/Editor/CurveView.swift) | The views. Sliders are built from what the library says of each control (range, step, scale, text); nothing about a control is written in Swift. |
 | [`Sources/EditorApp/`](Sources/EditorApp/EditorApp.swift) | The app, for macOS and, through `App/`, iPadOS and iOS. |
 | [`App/`](App/RAWmakase.xcodeproj) | The Xcode project for the iPad and iPhone app, its `Info.plist` additions, and [`UITests/`](App/UITests/ScreensTests.swift), which walks the app through each state a user meets in both orientations and keeps a screenshot of each. |
@@ -121,10 +125,14 @@ The library plan's measures, as this example takes them:
 - **One dependency.** `Cargo.toml` names `rawmakase-core` and UniFFI;
   `scripts/crate-closures.sh` checks its tree from its lock file.
 - **No environment, no `unsafe`.** As above.
-- **Small glue.** 562 lines of Rust (`src/lib.rs` and `src/editor.rs`, lines
-  that are neither blank nor comments), and 266 of Swift that talk to the
+- **Small glue.** 426 lines of Rust (`src/lib.rs` and `src/editor.rs`, lines
+  that are neither blank nor comments), and 263 of Swift that talk to the
   binding (`EditorModel.swift`); the views, which fit a Mac window, an iPad
-  and an iPhone, are 417. The Electron example's
+  and an iPhone, are 417. They were 562 and 266 before the library's
+  `Editor` took over the photo, its session and renders, superseding opens
+  and ordered saves; what is left of the Rust is the binding's records and
+  one forwarding call for each operation, with no lock, flag or counter of
+  its own, and Swift no longer numbers its edits. The Electron example's
   Rust for the same editor is 646, its binding included. Undo, Redo, Save
   and the history each answer carries added 73 lines of Rust here and 106
   there (stage 3).

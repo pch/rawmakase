@@ -1,25 +1,23 @@
-//! The editor behind the window: one photo, its edit session and the render
-//! thread, all on the Rust side. What Swift sends is small (a control's name
-//! and value, a curve point added, moved or removed, Undo and Redo) and what
-//! it gets back is the controls' state and the session's history as records,
-//! and frames as RGBA.
+//! The binding of the library's [`rawmakase_core::Editor`] to Swift: the
+//! records UniFFI writes the Swift side from, the render thread that sends
+//! frames to Swift, and one call for each thing the window does. What Swift
+//! sends is small (the photo it asks for, a control's name and value, a curve
+//! point added, moved or removed, Undo and Redo) and what it gets back is the
+//! controls' state and the session's history as records, and frames as RGBA.
 //!
-//! Every edit carries a number Swift chose, and the frame it gives carries it
-//! back, so the interface knows which edit a frame shows. The editor keeps the
-//! numbers rising in the order edits reach it: an edit numbered at or below
-//! one already made takes the next number instead, as when Swift numbered it
-//! before it knew of a photo opened meanwhile. The render thread
-//! runs the library's [`RenderLoop`]: the newest edit renders next, a draft
-//! first when one is due, and a frame older than the one shown never reaches
-//! Swift.
+//! The library's editor holds the photo, its decode, its edit session and its
+//! renders, and keeps the order between photos: Swift asks for a photo with
+//! [`Editor::ask`] where the user picks it, and every later call names the
+//! photo by the key that returns. A call naming a photo another has replaced
+//! is refused as [`Kind::NotOpen`] and changes nothing. Each frame carries the
+//! revision the library numbered it with, which only rises.
 use rawmakase_core::{
-    CacheLimits, Cancel, Context, Decode, Defaults, EditSession, ErrorKind, Existing,
-    ExportRequest, Gesture, Gpu, Image, Inserted, Parameter, Photo, RawDefaults, Recipe, RenderJob,
-    RenderLoop, Rendered, Scale, ToneCurve, View,
+    CacheLimits, Cancel, Context, Current, Defaults, EditSession, ErrorKind, Existing,
+    ExportRequest, Gesture, Gpu, Inserted, Parameter, Photo, PhotoKey, RawDefaults, Recipe,
+    Rendered, Scale, ToneCurve, View,
 };
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 /// The sliders the editor shows, by the library's names, in the panel's order.
@@ -57,6 +55,9 @@ pub enum Kind {
     Changed,
     Exists,
     Invalid,
+    /// The photo a call names is no longer the one shown: another took its
+    /// place. The call came too late and changed nothing.
+    NotOpen,
     Other,
 }
 
@@ -69,6 +70,7 @@ impl From<ErrorKind> for Kind {
             ErrorKind::Changed => Self::Changed,
             ErrorKind::Exists => Self::Exists,
             ErrorKind::Invalid => Self::Invalid,
+            ErrorKind::NotOpen => Self::NotOpen,
             _ => Self::Other,
         }
     }
@@ -82,15 +84,12 @@ pub enum EditorError {
         kind: Kind,
         message: String,
     },
-    NoPhoto,
     UnknownControl {
         name: String,
     },
     NoSuchPoint {
         index: u32,
     },
-    /// Another photo was asked for while this one was opening.
-    Superseded,
     /// The render thread could not be started.
     Thread {
         message: String,
@@ -101,10 +100,8 @@ impl std::fmt::Display for EditorError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Library { message, .. } => f.write_str(message),
-            Self::NoPhoto => f.write_str("No photo is open"),
             Self::UnknownControl { name } => write!(f, "No control is named {name:?}"),
             Self::NoSuchPoint { index } => write!(f, "The curve has no point {index}"),
-            Self::Superseded => f.write_str("Another photo was opened meanwhile"),
             Self::Thread { message } => write!(f, "The render thread could not start: {message}"),
         }
     }
@@ -251,22 +248,31 @@ impl From<&EditSession> for History {
     }
 }
 
-/// The editor's state: the photo, its controls, its curve, its edit session's
-/// history and the number of the newest edit; no photo, controls, curve or
-/// history while none is open.
+/// The editor's state: the photo, its controls, its curve and its edit
+/// session's history; no photo, controls, curve or history while none is
+/// open.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct EditorState {
     pub photo: Option<PhotoInfo>,
     pub controls: Vec<Control>,
     pub curve: Option<Curve>,
     pub history: Option<History>,
-    pub edit: u32,
+}
+
+/// A photo [`Editor::open`] opened.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Opened {
+    /// The revision of its first frame: a frame of a lower one is of the photo
+    /// before.
+    pub revision: u64,
+    pub state: EditorState,
 }
 
 /// A rendered frame on its way to the window, as RGBA.
 #[derive(Debug, uniffi::Record)]
 pub struct Frame {
-    pub edit: u32,
+    /// The revision the library numbered the change it shows with.
+    pub revision: u64,
     pub draft: bool,
     pub width: u32,
     pub height: u32,
@@ -282,68 +288,22 @@ pub struct Frame {
 #[uniffi::export(callback_interface)]
 pub trait FrameSink: Send + Sync {
     fn frame(&self, frame: Frame);
-    fn failed(&self, edit: u32, message: String);
-}
-
-struct Document {
-    photo: Arc<Photo>,
-    image: Image,
-    /// The recipe, its History and whether it has changes not yet saved.
-    session: EditSession,
-    /// The recipe the photo opened with, which a control resets to.
-    start: Recipe,
-    /// The edit that asked for this photo, which Swift knows it by.
-    asked: u32,
-}
-
-struct Inner {
-    document: Option<Document>,
-    /// The long edge the view shows the photo at; `None` until the window
-    /// says, and nothing renders before.
-    max_edge: Option<u32>,
-    last_edit: u32,
-    /// The flag of the renders of the current photo and view.
-    cancel: Arc<AtomicBool>,
-    /// The number of the newest edit that asked for a photo, so an older open
-    /// is dropped however the opens' threads reach the editor and finish.
-    opening: u32,
-}
-
-impl Inner {
-    /// Stops the renders made for the photo and view that are going away, and
-    /// gives the next ones a flag of their own.
-    fn retire_renders(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
-        self.cancel = Arc::default();
-    }
+    fn failed(&self, revision: u64, message: String);
 }
 
 /// The editor. Swift holds it as a reference; every reference is the same
 /// editor.
 #[derive(uniffi::Object)]
 pub struct Editor {
-    ctx: Context,
+    editor: rawmakase_core::Editor,
     /// What a photo opened without an edit starts from: Adobe Default.
     defaults: Defaults,
-    inner: Mutex<Inner>,
-    /// Held through each save, from its snapshot to its result: writes to one
-    /// file land in the order their recipes were taken, so an older one never
-    /// finishes last and leaves the file behind the edit.
-    saves: Mutex<()>,
-    /// The render thread's loop, which the library runs.
-    renders: RenderLoop,
-}
-
-/// The render thread ends after the render it is in; nothing waits for it.
-impl Drop for Editor {
-    fn drop(&mut self) {
-        self.renders.close();
-    }
 }
 
 #[uniffi::export]
 impl Editor {
-    /// An editor that sends its frames to `sink`, on its render thread.
+    /// An editor that sends its frames to `sink`, on its render thread, which
+    /// ends once Swift lets go of the editor.
     #[uniffi::constructor]
     pub fn new(config: Config, sink: Box<dyn FrameSink>) -> Result<Arc<Self>> {
         let ctx = Context::builder()
@@ -352,19 +312,18 @@ impl Editor {
             // The GPU as the library opens it by default, Metal's here.
             .gpu(if config.gpu { Gpu::default() } else { Gpu::Off })
             .build()?;
-        let renders = RenderLoop::new();
-        let (running, renderers) = (renders.clone(), ctx.clone());
+        let (editor, renders) = rawmakase_core::Editor::new(&ctx);
         std::thread::Builder::new()
             .name("render".into())
             .spawn(move || {
-                running.run(&renderers, |rendered| match rendered {
+                renders.run(|rendered| match rendered {
                     Rendered::Frame { tag, frame, took } => {
                         let started = Instant::now();
-                        let (edit, draft, gpu) = (tag as u32, frame.is_draft(), frame.on_gpu());
+                        let (draft, gpu) = (frame.is_draft(), frame.on_gpu());
                         let (width, height) = (frame.width(), frame.height());
                         let rgba = frame.into_rgba8();
                         sink.frame(Frame {
-                            edit,
+                            revision: tag,
                             draft,
                             width,
                             height,
@@ -373,111 +332,72 @@ impl Editor {
                             render_ms: (took + started.elapsed()).as_secs_f64() * 1000.,
                         });
                     }
-                    Rendered::Failed { tag, error } => {
-                        sink.failed(tag as u32, format!("{error:#}"))
-                    }
-                });
+                    Rendered::Failed { tag, error } => sink.failed(tag, format!("{error:#}")),
+                })
             })
             .map_err(|e| EditorError::Thread {
                 message: e.to_string(),
             })?;
         Ok(Arc::new(Self {
             defaults: ctx.raw_defaults(&RawDefaults::default()),
-            ctx,
-            inner: Mutex::new(Inner {
-                document: None,
-                max_edge: None,
-                last_edit: 0,
-                cancel: Arc::default(),
-                opening: 0,
-            }),
-            saves: Mutex::default(),
-            renders,
+            editor,
         }))
     }
 
-    /// Opens and decodes the photo at `path` and makes it the editor's, as edit
-    /// `edit`. Takes as long as the decode: call it off the main thread. The
-    /// photo already open stays, and keeps rendering, until this one is ready;
-    /// if it cannot be opened, nothing changes.
-    pub fn open(&self, path: String, edit: u32) -> Result<EditorState> {
-        {
-            let mut inner = self.inner();
-            inner.opening = inner.opening.max(edit);
-        }
-        let loaded = (|| {
-            let photo = self.ctx.open(&path, Cancel::NEVER)?;
-            let image = photo.decode(Decode::Full, Cancel::NEVER)?;
-            let recipe = photo.starting_recipe(&self.defaults)?.recipe;
-            Ok::<_, rawmakase_core::Error>((photo, image, recipe))
-        })();
-        let mut inner = self.inner();
-        // A newer photo was asked for: this one is dropped, failed or not.
-        if inner.opening > edit {
-            return Err(EditorError::Superseded);
-        }
-        let (photo, image, recipe) = loaded?;
-        inner.retire_renders();
-        inner.document = Some(Document {
-            photo: Arc::new(photo),
-            image,
-            start: recipe.clone(),
-            session: EditSession::new(recipe),
-            asked: edit,
-        });
-        // Edits made while this photo was opening went to the one before it. Its
-        // first frame is numbered after them (by `submit`), so it is never taken
-        // for an older one.
-        self.submit(&mut inner, edit);
-        Ok(state(&inner))
+    /// Names the photo about to be opened, for [`Editor::open`] and every call
+    /// about it after: call it where the user picks the photo, on the main
+    /// thread, so opens land in the order they were asked. An open still
+    /// under way is cancelled.
+    pub fn ask(&self) -> u64 {
+        self.editor.ask().get()
+    }
+
+    /// Opens and decodes the photo at `path` as photo `key`, which
+    /// [`Editor::ask`] gave. Takes as long as the decode: call it off the main
+    /// thread. The photo already open stays, and keeps rendering, until this
+    /// one is ready; if it cannot be opened, nothing changes. A photo asked
+    /// for later supersedes it: [`Kind::Cancelled`].
+    pub fn open(&self, key: u64, path: String) -> Result<Opened> {
+        let opened = self
+            .editor
+            .open(PhotoKey::from_u64(key), path, &self.defaults, None)?;
+        Ok(Opened {
+            revision: opened.revision,
+            state: self.read(key, state)?,
+        })
     }
 
     /// The long edge, in pixels, the view shows the photo at (0 for its full
     /// size). A new size cancels the renders of the old one.
-    pub fn set_view(&self, max_edge: u32, edit: u32) {
-        let mut inner = self.inner();
-        if inner.max_edge == Some(max_edge) {
-            return;
-        }
-        inner.max_edge = Some(max_edge);
-        inner.retire_renders();
-        self.submit(&mut inner, edit);
+    pub fn set_view(&self, max_edge: u32) {
+        self.editor.set_view(match max_edge {
+            0 => View::Full,
+            edge => View::Fit(edge),
+        });
     }
 
-    /// Sets the control named `name` to `value`, in the recipe's units, while
-    /// it is `held` or as it is let go, and returns its new state.
-    pub fn set_parameter(
-        &self,
-        name: String,
-        value: f32,
-        held: bool,
-        edit: u32,
-    ) -> Result<Control> {
-        let id = Parameter::named(&name).ok_or(EditorError::UnknownControl { name })?;
-        self.edit(edit, held, |photo, recipe| {
+    /// Sets photo `key`'s control named `name` to `value`, in the recipe's
+    /// units, while it is `held` or as it is let go, and returns its new state.
+    pub fn set_parameter(&self, key: u64, name: String, value: f32, held: bool) -> Result<Control> {
+        let id = parameter(name)?;
+        self.edit(key, held, |photo, recipe| {
             photo.set(recipe, id, value)?;
             Ok(photo.control(recipe, id).into())
         })
     }
 
-    /// Sets the control named `name` back to what the photo opened with.
-    pub fn reset_parameter(&self, name: String, edit: u32) -> Result<Control> {
-        let id = Parameter::named(&name).ok_or(EditorError::UnknownControl { name })?;
-        let start = {
-            let inner = self.inner();
-            let document = inner.document.as_ref().ok_or(EditorError::NoPhoto)?;
-            document.start.clone()
-        };
-        self.edit(edit, false, |photo, recipe| {
-            photo.set(recipe, id, photo.value(&start, id))?;
-            Ok(photo.control(recipe, id).into())
-        })
+    /// Sets photo `key`'s control named `name` back to what the photo opened
+    /// with.
+    pub fn reset_parameter(&self, key: u64, name: String) -> Result<Control> {
+        let id = parameter(name)?;
+        self.editor.reset(PhotoKey::from_u64(key), id)?;
+        self.read(key, |c| c.photo().control(c.session().recipe(), id).into())
     }
 
-    /// Adds a point to the tone curve at `x`, `y` (0 to 1), as a drag of it
-    /// begins.
-    pub fn curve_insert(&self, x: f32, y: f32, edit: u32) -> Result<CurveInsert> {
-        self.edit(edit, true, |_, recipe| {
+    /// Adds a point to photo `key`'s tone curve at `x`, `y` (0 to 1), as a
+    /// drag of it begins.
+    pub fn curve_insert(&self, key: u64, x: f32, y: f32) -> Result<CurveInsert> {
+        self.edit(key, true, |_, recipe| {
             let inserted = recipe.curve_mut().insert([x, y]);
             Ok(CurveInsert {
                 index: inserted.index() as u32,
@@ -487,10 +407,10 @@ impl Editor {
         })
     }
 
-    /// Moves the curve's point `index` to `x`, `y`, kept between its neighbours,
-    /// while the drag is `held`.
-    pub fn curve_move(&self, index: u32, x: f32, y: f32, held: bool, edit: u32) -> Result<Curve> {
-        self.edit(edit, held, |_, recipe| {
+    /// Moves the curve's point `index` to `x`, `y`, kept between its
+    /// neighbours, while the drag is `held`.
+    pub fn curve_move(&self, key: u64, index: u32, x: f32, y: f32, held: bool) -> Result<Curve> {
+        self.edit(key, held, |_, recipe| {
             let mut points = recipe.curve_mut();
             if !points.move_point(index as usize, [x, y]) {
                 return Err(EditorError::NoSuchPoint { index });
@@ -500,172 +420,108 @@ impl Editor {
     }
 
     /// Removes the curve's point `index`; its ends stay.
-    pub fn curve_remove(&self, index: u32, edit: u32) -> Result<Curve> {
-        self.edit(edit, false, |_, recipe| {
+    pub fn curve_remove(&self, key: u64, index: u32) -> Result<Curve> {
+        self.edit(key, false, |_, recipe| {
             recipe.curve_mut().remove(index as usize);
             Ok(curve(recipe.curve()))
         })
     }
 
     /// Puts the whole curve back to the straight line, its ends too.
-    pub fn curve_reset(&self, edit: u32) -> Result<Curve> {
-        self.edit(edit, false, |_, recipe| {
+    pub fn curve_reset(&self, key: u64) -> Result<Curve> {
+        self.edit(key, false, |_, recipe| {
             *recipe.curve_mut() = ToneCurve::default();
             Ok(curve(recipe.curve()))
         })
     }
 
-    /// Ends a drag let go without a last change as its History step.
-    pub fn release(&self) {
-        if let Some(document) = self.inner().document.as_mut() {
-            document.session.release();
-        }
+    /// Ends a drag of photo `key` let go without a last change as its History
+    /// step.
+    pub fn release(&self, key: u64) {
+        self.editor.release(PhotoKey::from_u64(key));
     }
 
-    /// Undoes the latest step and renders the recipe as `edit`.
-    pub fn undo(&self, edit: u32) -> Result<EditorState> {
-        self.step(edit, EditSession::undo)
+    /// Undoes photo `key`'s latest step.
+    pub fn undo(&self, key: u64) -> Result<EditorState> {
+        self.editor.undo(PhotoKey::from_u64(key))?;
+        self.read(key, state)
     }
 
-    /// Redoes the step undone last and renders the recipe as `edit`.
-    pub fn redo(&self, edit: u32) -> Result<EditorState> {
-        self.step(edit, EditSession::redo)
+    /// Redoes photo `key`'s step undone last.
+    pub fn redo(&self, key: u64) -> Result<EditorState> {
+        self.editor.redo(PhotoKey::from_u64(key))?;
+        self.read(key, state)
     }
 
     /// The edit session's history, while a photo is open.
     pub fn history(&self) -> Option<History> {
-        let inner = self.inner();
-        inner.document.as_ref().map(|d| History::from(&d.session))
+        self.editor.read(|c| c.session().into())
     }
 
     /// The editor's state.
     pub fn state(&self) -> EditorState {
-        state(&self.inner())
+        self.editor.read(state).unwrap_or(EditorState {
+            photo: None,
+            controls: Vec::new(),
+            curve: None,
+            history: None,
+        })
     }
 
-    /// The photo opened as edit `photo`, with its recipe as it is now, for an
-    /// export that runs later, off the main thread and after the user chose
-    /// where. Refused as [`EditorError::Superseded`] when another photo has
-    /// taken its place, so the interface never exports a photo it isn't
-    /// showing yet.
-    pub fn snapshot(&self, photo: u32) -> Result<Arc<Snapshot>> {
-        let inner = self.inner();
-        let document = inner.document.as_ref().ok_or(EditorError::NoPhoto)?;
-        if document.asked != photo {
-            return Err(EditorError::Superseded);
-        }
-        Ok(Arc::new(Snapshot {
-            photo: document.photo.clone(),
-            recipe: document.session.recipe().clone(),
-        }))
+    /// Photo `key` with its recipe as it is now, for an export that runs
+    /// later, off the main thread and after the user chose where. Refused as
+    /// [`Kind::NotOpen`] once another photo has taken its place.
+    pub fn snapshot(&self, key: u64) -> Result<Arc<Snapshot>> {
+        Ok(Arc::new(Snapshot(
+            self.editor.snapshot(PhotoKey::from_u64(key))?,
+        )))
     }
 
-    /// Saves the edit of the photo opened as edit `photo`, as it is when the
-    /// write's turn comes, at `path`: the whole recipe in RAWmakase's saved
-    /// form ([`Recipe::save_to`], written whole or not at all), which leaves
-    /// no unsaved changes unless the
-    /// recipe changes while it is written. The
-    /// photo is named when Save is pressed, before its panel, as
-    /// [`Editor::snapshot`]'s is: once another has taken its place, the save
-    /// is refused as [`EditorError::Superseded`] and writes nothing. A save
-    /// waits for one already writing. Takes as long as the write: call it off
-    /// the main thread.
-    pub fn save_edit(&self, path: String, photo: u32) -> Result<History> {
-        self.save_with(photo, Path::new(&path), |recipe, path| recipe.save_to(path))
+    /// Saves photo `key`'s edit, as it is when the write's turn comes, at
+    /// `path`: the whole recipe in RAWmakase's saved form
+    /// ([`Recipe::save_to`], written whole or not at all), which leaves no
+    /// unsaved changes unless the recipe changes while it is written. Saves
+    /// land in the order they were asked for. Refused as [`Kind::NotOpen`],
+    /// writing nothing, once another photo has taken its place. Takes as long
+    /// as the write: call it off the main thread.
+    pub fn save_edit(&self, key: u64, path: String) -> Result<()> {
+        Ok(self
+            .editor
+            .save(PhotoKey::from_u64(key), |recipe| recipe.save_to(&path))??)
     }
 }
 
 /// A photo and its recipe as [`Editor::snapshot`] took them: what an export
 /// writes, whatever is opened or changed before it runs.
 #[derive(uniffi::Object)]
-pub struct Snapshot {
-    photo: Arc<Photo>,
-    recipe: Recipe,
-}
+pub struct Snapshot(rawmakase_core::Snapshot);
 
 #[uniffi::export]
 impl Snapshot {
     /// Exports the photo to `path`, in the format its extension names,
     /// replacing a file there: the user chose it in the save panel, which
-    /// asked. Returns its warnings, if the export had any, one to a line. Takes as long as a
-    /// full-size render: call it off the main thread.
+    /// asked. Returns its warnings, if the export had any, one to a line.
+    /// Takes as long as a full-size render: call it off the main thread.
     pub fn export(&self, path: String) -> Result<Option<String>> {
         let request = ExportRequest {
             existing: Existing::Replace,
             ..ExportRequest::new(path)
         };
         let exported = self
-            .photo
-            .export(&self.recipe, &request, Cancel::NEVER, |_| {})?;
+            .0
+            .photo()
+            .export(self.0.recipe(), &request, Cancel::NEVER, |_| {})?;
         let notices: Vec<String> = exported.notices.iter().map(ToString::to_string).collect();
         Ok((!notices.is_empty()).then(|| notices.join("\n")))
     }
 }
 
 impl Editor {
-    /// [`Editor::save_edit`], writing with `write`: for a test to hold a
-    /// write while another save begins.
-    #[doc(hidden)]
-    pub fn save_with(
-        &self,
-        asked: u32,
-        path: &Path,
-        write: impl FnOnce(&Recipe, &Path) -> rawmakase_core::Result<()>,
-    ) -> Result<History> {
-        let _ordered = self.saves.lock().unwrap_or_else(|e| e.into_inner());
-        let (save, recipe) = {
-            let mut inner = self.inner();
-            let document = inner.document.as_mut().ok_or(EditorError::NoPhoto)?;
-            if document.asked != asked {
-                return Err(EditorError::Superseded);
-            }
-            let save = document.session.begin_save();
-            // Saved as asked even with nothing unsaved: it is another file.
-            let recipe = save
-                .as_ref()
-                .map_or_else(|| document.session.recipe().clone(), |s| s.recipe().clone());
-            (save, recipe)
-        };
-        let written = write(&recipe, path);
-        let mut inner = self.inner();
-        let document = inner.document.as_mut().ok_or(EditorError::NoPhoto)?;
-        // A save of a photo since replaced counts for nothing in the new one's
-        // session.
-        if let Some(save) = save {
-            let result = written.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"));
-            document.session.finish_save(save, result);
-        }
-        written?;
-        Ok(History::from(&document.session))
-    }
-
-    fn inner(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Renders the current recipe as edit `edit`, or as the next number when
-    /// `edit` is not above the last; the render thread decides whether a draft
-    /// comes first.
-    fn submit(&self, inner: &mut Inner, edit: u32) {
-        let edit = edit.max(inner.last_edit.saturating_add(1));
-        inner.last_edit = edit;
-        let (Some(document), Some(max_edge)) = (&inner.document, inner.max_edge) else {
-            return;
-        };
-        self.renders.submit(RenderJob {
-            tag: edit.into(),
-            image: document.image.clone(),
-            recipe: document.session.recipe().clone(),
-            view: view_at(max_edge),
-            cancel: inner.cancel.clone(),
-        });
-    }
-
-    /// Changes the open photo's recipe with `change`, one History step once
-    /// `held` is false, and renders it as `edit`.
+    /// Changes photo `key`'s recipe with `change`, one History step once
+    /// `held` is false.
     fn edit<T>(
         &self,
-        edit: u32,
+        key: u64,
         held: bool,
         change: impl FnOnce(&Photo, &mut Recipe) -> Result<T>,
     ) -> Result<T> {
@@ -674,41 +530,33 @@ impl Editor {
         } else {
             Gesture::Released
         };
-        let mut inner = self.inner();
-        let document = inner.document.as_mut().ok_or(EditorError::NoPhoto)?;
-        let photo = document.photo.clone();
-        let out = document
-            .session
-            .edit(gesture, |recipe| change(&photo, recipe))?;
-        self.submit(&mut inner, edit);
-        Ok(out)
+        self.editor
+            .edit(PhotoKey::from_u64(key), gesture, change)?
+            .0
     }
 
-    /// Undoes or redoes with `step`, rendering the recipe as `edit` if it moved.
-    fn step(&self, edit: u32, step: fn(&mut EditSession) -> bool) -> Result<EditorState> {
-        let mut inner = self.inner();
-        let document = inner.document.as_mut().ok_or(EditorError::NoPhoto)?;
-        if step(&mut document.session) {
-            self.submit(&mut inner, edit);
-        }
-        Ok(state(&inner))
+    /// Reads photo `key` while it is the one shown, as an edit or Undo just
+    /// left it.
+    fn read<T>(&self, key: u64, read: impl FnOnce(&Current<'_>) -> T) -> Result<T> {
+        self.editor
+            .read(|c| (c.key() == PhotoKey::from_u64(key)).then(|| read(c)))
+            .flatten()
+            .ok_or_else(|| EditorError::Library {
+                kind: Kind::NotOpen,
+                message: format!("photo {key} is no longer the one open"),
+            })
     }
 }
 
-fn state(inner: &Inner) -> EditorState {
-    let Some(document) = &inner.document else {
-        return EditorState {
-            photo: None,
-            controls: Vec::new(),
-            curve: None,
-            history: None,
-            edit: inner.last_edit,
-        };
-    };
-    let photo = &document.photo;
-    let recipe = document.session.recipe();
+fn parameter(name: String) -> Result<Parameter> {
+    Parameter::named(&name).ok_or(EditorError::UnknownControl { name })
+}
+
+fn state(current: &Current<'_>) -> EditorState {
+    let photo = current.photo();
+    let recipe = current.session().recipe();
     let metadata = photo.metadata();
-    let (width, height) = document.image.output_size(recipe).unwrap_or_default();
+    let (width, height) = current.image().output_size(recipe).unwrap_or_default();
     EditorState {
         photo: Some(PhotoInfo {
             name: photo
@@ -728,16 +576,6 @@ fn state(inner: &Inner) -> EditorState {
             .map(|id| photo.control(recipe, id).into())
             .collect(),
         curve: Some(curve(recipe.curve())),
-        history: Some(History::from(&document.session)),
-        edit: inner.last_edit,
-    }
-}
-
-/// The library's view of the whole photo within `max_edge` pixels, as the
-/// interface sends it: 0 for its full size.
-pub fn view_at(max_edge: u32) -> View {
-    match max_edge {
-        0 => View::Full,
-        edge => View::Fit(edge),
+        history: Some(current.session().into()),
     }
 }
