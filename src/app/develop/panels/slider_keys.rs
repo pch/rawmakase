@@ -15,9 +15,10 @@
 //! The keys and the wheel are read in `raw_input_hook`, before egui
 //! ([`Editor::slider_key_input`]), and matched with the key map's chords
 //! ([`FrameKeys::has_chord`]); what is taken never reaches egui. That relies on
-//! two things of egui, to check on an upgrade: the hook runs before egui reads
-//! the frame's input, and the raw events come in order, each key's release
-//! among them. Repeats are worked out here from the keys down by their place,
+//! two things of eframe and egui-winit, which a test reads in their source so an
+//! upgrade that changes either fails it: the hook runs before egui reads the
+//! frame's input, and the raw events come in order, each key's release among
+//! them. Repeats are worked out here from the keys down by their place,
 //! not from egui's own record, which goes by the key typed.
 use crate::app::Editor;
 use crate::app::develop::panels::basic_keys;
@@ -60,6 +61,9 @@ pub(in crate::app) struct SliderKeys {
     /// The places of the keys down, from their press to their release: a
     /// press of one of them is its repeat.
     down: Vec<Key>,
+    /// The places of the arrows pressed while a key was held: their repeats
+    /// are the mode's until they are let go, though the key is let go first.
+    arrows: Vec<Key>,
     /// The steps the arrows and wheel asked for, in order: what they move, the
     /// step's size, and up. A step waits for the next frame when another
     /// target's step is ahead of it.
@@ -101,6 +105,7 @@ impl SliderKeys {
                 let repeat = self.down.contains(&at);
                 if !pressed {
                     self.down.retain(|k| *k != at);
+                    self.arrows.retain(|k| *k != at);
                 } else if !repeat {
                     self.down.push(at);
                 }
@@ -108,6 +113,7 @@ impl SliderKeys {
             }
             egui::Event::WindowFocused(false) => {
                 self.down.clear();
+                self.arrows.clear();
                 false
             }
             _ => false,
@@ -168,15 +174,6 @@ fn size(modifiers: egui::Modifiers) -> KeyStep {
     }
 }
 
-/// A mask slider's steps, as the slider shows it: Exposure's are the photo's,
-/// the rest go by one, five and twenty of their hundred.
-fn mask_steps(id: ParameterId) -> [f32; 3] {
-    match id {
-        ParameterId::Exposure => id.key_steps().unwrap_or([0.02, 0.1, 0.33]),
-        _ => [1., 5., 20.],
-    }
-}
-
 impl Editor {
     /// What a step of `id` in the hold `hold` moves now: the selected mask's
     /// slider in Masking.
@@ -219,6 +216,8 @@ impl Editor {
             keys.scrolled = 0.;
             keys.steps.clear();
             keys.wait = false;
+            // The arrows' repeats are their commands' again.
+            keys.arrows.clear();
             return;
         }
         let frame = FrameKeys::before_frame(ctx, self.keymap.effective());
@@ -316,7 +315,15 @@ impl Editor {
                 && !tools
                 && (!chord || h.chord)
             {
+                if !keys.arrows.contains(&at) {
+                    keys.arrows.push(at);
+                }
                 keys.steps.push((target(h.id), size(press.modifiers), up));
+                return false;
+            }
+            // An arrow pressed for a step, the key let go first: its repeats
+            // move nothing, rather than reach the arrow's command (Next photo).
+            if up.is_some() && repeat && keys.arrows.contains(&at) {
                 return false;
             }
             // The held key's repeats are the mode's, but for the open tool's key
@@ -494,25 +501,19 @@ impl Editor {
                 crate::app::develop::tools::mask_tool::mask_name(mask, index),
                 id.descriptor().label
             );
-            let sizes = mask_steps(id);
-            let mut adjust = mask.adjust;
             // A mask has no Vibrance.
-            let Ok(mut text) = param.local_set(&mut adjust, None, 0) else {
+            let Some(local) = local(id) else {
                 return;
             };
+            let mut adjust = mask.adjust;
             // Each step within the slider's ends, as the photo's are.
             for (size, up) in &steps {
-                let step = match size {
-                    KeyStep::Fine => sizes[0],
-                    KeyStep::Normal => sizes[1],
-                    KeyStep::Large => sizes[2],
-                };
-                let value = param.local_shown(&adjust).unwrap_or_default();
-                let value = value + if *up { step } else { -step };
-                if let Ok(t) = param.local_set(&mut adjust, Some(value), 0) {
-                    text = t;
-                }
+                let value = local.value_mut(&mut adjust);
+                *value = local.key_stepped(*value, *size, *up);
             }
+            let Ok(text) = param.local_set(&mut adjust, None, 0) else {
+                return;
+            };
             if adjust != mask.adjust {
                 self.document.edit.recipe_mut().masks[index].adjust = adjust;
                 self.step_name.name(label.clone(), text.clone());

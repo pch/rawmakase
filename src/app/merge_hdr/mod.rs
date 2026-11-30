@@ -451,7 +451,6 @@ impl Editor {
 
     /// The merge's progress and Cancel in the top bar.
     pub(in crate::app) fn merge_hdr_progress(&mut self, ui: &mut egui::Ui) {
-        use crate::app::ui::design::{Tone, radius, text};
         let Some(running) = &self.merge_hdr.running else {
             return;
         };
@@ -473,58 +472,13 @@ impl Editor {
                 ("Merge to HDR: adding to the catalog".to_string(), 1.)
             }
         };
-        let palette = crate::app::ui::theme::palette(ui.ctx());
-        let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(230., 28.), egui::Sense::hover());
-        let painter = ui.painter();
-        painter.text(
-            egui::pos2(rect.left(), rect.top() + 7.),
-            egui::Align2::LEFT_CENTER,
-            line,
-            egui::FontId::proportional(text::SMALL),
-            palette.tone(Tone::SOFT),
-        );
-        let bar = egui::Rect::from_min_size(
-            egui::pos2(rect.left(), rect.top() + 17.),
-            egui::Vec2::new(rect.width() - 26., 4.),
-        );
-        painter.rect_filled(bar, radius::SMALL, palette.tone(Tone::OUTLINE));
-        painter.rect_filled(
-            egui::Rect::from_min_size(
-                bar.min,
-                egui::Vec2::new(bar.width() * fraction.clamp(0., 1.), 4.),
-            ),
-            2.,
-            egui::Color32::from_rgb(110, 150, 190),
-        );
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(200));
-        if !self.merge_hdr.running() {
-            return;
-        }
-        let close = egui::Rect::from_center_size(
-            egui::pos2(rect.right() - 9., rect.center().y),
-            egui::Vec2::splat(18.),
-        );
-        let cancel = ui
-            .interact(
-                close,
-                ui.id().with("cancel-merge-hdr"),
-                egui::Sense::click(),
-            )
-            .on_hover_text("Stop merging");
-        let color = palette.tone(if cancel.hovered() {
-            Tone::STRONG
-        } else {
-            Tone::SECONDARY
-        });
-        crate::app::ui::icons::paint_at(
-            ui.painter(),
-            crate::app::ui::icons::Icon::Close,
-            close.center(),
-            13.,
-            color,
-        );
-        if cancel.clicked() {
+        let stoppable = self.merge_hdr.running();
+        if crate::app::ui::widgets::bar_progress(
+            ui,
+            &line,
+            fraction,
+            stoppable.then_some(("cancel-merge-hdr", "Stop merging")),
+        ) {
             self.cancel_merge_hdr();
         }
     }

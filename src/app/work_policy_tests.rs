@@ -175,6 +175,7 @@ fn quitting_stops_the_workers_in_order() {
             Export,
             AutoSync,
             MergeHdr,
+            MergePano,
             PreviewBuilds,
             EditableBuilds,
             StandIns,

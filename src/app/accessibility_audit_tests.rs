@@ -577,6 +577,9 @@ fn dialogs_name_every_control_and_their_window() {
     check("Merge to HDR", "HDR", &|e, ids| {
         e.open_merge_hdr(ids.to_vec())
     });
+    check("Merge to Panorama", "Panorama", &|e, ids| {
+        e.open_merge_pano(ids.to_vec())
+    });
     check("Manage Presets", "Manage Presets", &|e, _| {
         e.modal = Some(Modal::ManagePresets(Default::default()));
     });

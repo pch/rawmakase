@@ -362,6 +362,12 @@ impl Library {
                     self.ask(super::outbox::Request::MergeHdr(ids));
                 }
             }
+            PhotoAction::MergePano => {
+                if self.menu_target(photo.id, whole_selection).merges() {
+                    let ids = self.selected_ids();
+                    self.ask(super::outbox::Request::MergePano(ids));
+                }
+            }
             PhotoAction::MoveToFolder => {
                 let ids = if whole_selection && self.selection.selected.contains(&photo.id) {
                     self.selected_ids()
