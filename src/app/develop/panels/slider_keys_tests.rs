@@ -1220,3 +1220,31 @@ fn steps_that_waited_for_a_drag_are_a_step_of_their_own() {
     let steps = steps(&e);
     assert_eq!(steps.len(), 2, "{steps:?}");
 }
+
+#[test]
+fn on_a_monochrome_photo_a_masks_temp_and_tint_move_and_the_photos_do_not() {
+    let mut e = develop();
+    if let Some(m) = e.document.metadata.as_mut() {
+        m.monochrome = true;
+    }
+    e.view.slider_keys.on = true;
+    frame(&mut e, vec![press(Key::T, Modifiers::NONE)]);
+    frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
+    frame(&mut e, vec![release(Key::T)]);
+    assert!(steps(&e).is_empty(), "{:?}", steps(&e));
+    // The mask's Temp and Tint are on in its panel, as on a color photo.
+    e.document
+        .edit
+        .change(None, |r| r.masks.push(Default::default()));
+    e.view.set_tool(Tool::Mask);
+    e.view.masking.selected = Some(0);
+    for (k, label) in [(Key::T, "Mask 1 Temp  +5"), (Key::G, "Mask 1 Tint  +5")] {
+        frame(&mut e, vec![press(k, Modifiers::NONE)]);
+        let texts = frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
+        assert!(drawn(&texts, label), "{texts:?}");
+        frame(&mut e, vec![release(k)]);
+    }
+    let adjust = e.document.edit.recipe().masks[0].adjust;
+    assert!(adjust.temperature > 0., "{adjust:?}");
+    assert!(adjust.tint > 0., "{adjust:?}");
+}

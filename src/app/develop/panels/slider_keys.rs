@@ -404,7 +404,8 @@ impl Editor {
     fn slider_shown(&self, target: Target) -> Option<(String, String)> {
         let id = target.id;
         let photo = self.document.metadata.as_ref();
-        if !basic_keys::enabled(id, photo) {
+        // A mask's Temp and Tint stay on for a monochrome photo, as in its panel.
+        if target.mask.is_none() && !basic_keys::enabled(id, photo) {
             return None;
         }
         let recipe = self.document.edit.recipe();
@@ -480,7 +481,7 @@ impl Editor {
         }
         let id = target.id;
         let photo = self.document.metadata.clone();
-        if !basic_keys::enabled(id, photo.as_ref()) {
+        if target.mask.is_none() && !basic_keys::enabled(id, photo.as_ref()) {
             return;
         }
         let shown = if let Some(index) = target.mask {
