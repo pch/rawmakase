@@ -27,8 +27,11 @@ pub struct DecodeStats {
     pub width: u32,
     /// Its height in pixels, before orientation and crop.
     pub height: u32,
-    /// Whether this is a reduced decode ([`Decode::Half`](crate::Decode::Half)
-    /// of a mosaic), not every pixel of the photo.
+    /// Whether this is a RAW's reduced decode ([`Decode::Half`](crate::Decode::Half)),
+    /// a draft that a full decode follows: half size for a mosaic and for a DNG
+    /// beyond 100 megapixels, full size for a smaller RAW that is not a mosaic
+    /// (the size is [`DecodeStats::width`] and [`DecodeStats::height`]). Always
+    /// false for a rendered file (a JPEG, a PNG…), which has one decode.
     pub reduced: bool,
     /// What the decoder multiplied the samples by to bring them to scale. Always
     /// 1 with RAWmakase's own decoders; here because the command line prints it.

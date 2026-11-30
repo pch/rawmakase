@@ -17,7 +17,9 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 pub enum Decode {
     /// A half-size draft, each pixel a 2 × 2 block of the sensor's mosaic: a
     /// first image to show while the full one decodes. A photo that is not a
-    /// mosaic (a JPEG, a small RAW) decodes at full size either way.
+    /// mosaic (a JPEG, a small RAW, a linear or monochrome DNG) decodes at full
+    /// size either way, unless it is a linear or monochrome DNG larger than 100
+    /// megapixels (a merged panorama), whose draft is half size too.
     Half,
     /// Every pixel, with highlights recovered, from the context's cache when
     /// it holds this file as it is now.

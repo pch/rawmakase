@@ -557,6 +557,108 @@ mod tests {
         dng_file(entries, data, "monochrome.dng")
     }
 
+    /// A little-endian linear raw DNG of 16-bit camera RGB `samples` (three a
+    /// pixel), `width` × `height`, white 4095, black 0, an identity matrix.
+    fn linear_rgb_dng(
+        width: u32,
+        height: u32,
+        samples: &[u16],
+    ) -> (tempfile::TempDir, std::path::PathBuf) {
+        let short = |v: u16| v.to_le_bytes().to_vec();
+        let shorts = |v: &[u16]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+        let long = |v: u32| v.to_le_bytes().to_vec();
+        let srationals = |v: &[i32]| {
+            v.iter()
+                .flat_map(|n| [n.to_le_bytes(), 10000i32.to_le_bytes()].concat())
+                .collect::<Vec<u8>>()
+        };
+        let entries = vec![
+            (254, 4, 1, long(0)),
+            (256, 4, 1, long(width)),
+            (257, 4, 1, long(height)),
+            (258, 3, 3, shorts(&[16; 3])),
+            (259, 3, 1, short(1)),
+            (262, 3, 1, short(34892)),
+            (271, 2, 6, b"Maker\0".to_vec()),
+            (272, 2, 6, b"Model\0".to_vec()),
+            (273, 4, 1, Vec::new()),
+            (277, 3, 1, short(3)),
+            (278, 4, 1, long(height)),
+            (279, 4, 1, long(samples.len() as u32 * 2)),
+            (50706, 1, 4, vec![1, 4, 0, 0]),
+            (50717, 3, 3, shorts(&[4095; 3])),
+            (
+                50721,
+                10,
+                9,
+                srationals(&[10000, 0, 0, 0, 10000, 0, 0, 0, 10000]),
+            ),
+            (50778, 3, 1, short(21)),
+        ];
+        let data: Vec<u8> = samples.iter().flat_map(|v| v.to_le_bytes()).collect();
+        dng_file(entries, data, "linear.dng")
+    }
+
+    /// An image that is not a mosaic develops at full size in the reduced mode
+    /// while it is within the limit, and beyond it (here a limit of 0) at half
+    /// size through `Raw::develop`, laid out as every draft is
+    /// (`demosaic::half_block`): ⌈W/2⌉ × ⌈H/2⌉, each pixel the mean of its block
+    /// of the full development, odd sides reaching one pixel back. Linear RGB of
+    /// 16-bit samples and a monochrome DNG's grey.
+    #[test]
+    fn an_image_not_a_mosaic_beyond_the_limit_develops_at_half_size() {
+        use rawmakase_model::camera_data::Decode;
+        let rgb: Vec<u16> = (0..5 * 3 * 3).map(|i| (i * 97 % 4096) as u16).collect();
+        let grey: Vec<u16> = (0..5 * 3)
+            .map(|i| (220 + i * 1013 % 16000) as u16)
+            .collect();
+        let files = [linear_rgb_dng(5, 3, &rgb), monochrome_dng(5, &grey)];
+        for (_dir, path) in &files {
+            let open = || super::open(path, &crate::photo::LensProfiles::none()).unwrap();
+            let full = open()
+                .develop(Decode::Full(Default::default()), Cancel::NEVER)
+                .unwrap();
+            assert_eq!((full.width, full.height), (5, 3));
+            let within = open().develop(Decode::Half, Cancel::NEVER).unwrap();
+            assert_eq!((within.width, within.height), (5, 3));
+            assert_eq!(within.pixels[..], full.pixels[..]);
+            // The full mode never halves, whatever the limit.
+            let unhalved = open()
+                .develop_halving(Decode::Full(Default::default()), 0, Cancel::NEVER)
+                .unwrap();
+            assert!(!unhalved.fast);
+            assert_eq!((unhalved.width, unhalved.height), (5, 3));
+            assert_eq!(unhalved.pixels[..], full.pixels[..]);
+            let half = open()
+                .develop_halving(Decode::Half, 0, Cancel::NEVER)
+                .unwrap();
+            assert!(half.fast);
+            assert_eq!((half.width, half.height), (3, 2));
+            for j in 0..2 {
+                for i in 0..3 {
+                    let (xs, ys) = (
+                        crate::demosaic::half_block(i, 5),
+                        crate::demosaic::half_block(j, 3),
+                    );
+                    let n = (xs.len() * ys.len()) as f32;
+                    for c in 0..3 {
+                        let mean = ys
+                            .clone()
+                            .flat_map(|y| xs.clone().map(move |x| (x, y)))
+                            .map(|(x, y)| full.pixels[y * 5 + x][c])
+                            .sum::<f32>()
+                            / n;
+                        let got = half.pixels[j * 3 + i][c];
+                        assert!(
+                            (got - mean).abs() < 1e-6,
+                            "{path:?} ({i}, {j}) {c}: {got} {mean}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// A little-endian DNG of IFD0's `entries` (tag, type, count, value;
     /// sorted by tag) and the one strip `data`, its offset written into
     /// entry 273, in a closed file named `name`.

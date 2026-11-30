@@ -123,14 +123,14 @@ impl Raw {
 /// block reaching one pixel back where an odd side leaves a single row or
 /// column.
 fn blocks(marks: &[bool], width: usize, height: usize) -> Vec<bool> {
-    let (w, h) = (width.div_ceil(2), height.div_ceil(2));
-    let start = |i: usize, n: usize| (2 * i).min(n.saturating_sub(2));
-    let span = |n: usize| if n < 2 { 1 } else { 2 };
-    (0..w * h)
+    use crate::demosaic::half_block;
+    let w = width.div_ceil(2);
+    (0..w * height.div_ceil(2))
         .into_par_iter()
         .map(|k| {
-            let (x0, y0) = (start(k % w, width), start(k / w, height));
-            (y0..y0 + span(height)).any(|y| (x0..x0 + span(width)).any(|x| marks[y * width + x]))
+            let (xs, ys) = (half_block(k % w, width), half_block(k / w, height));
+            ys.into_iter()
+                .any(|y| xs.clone().any(|x| marks[y * width + x]))
         })
         .collect()
 }

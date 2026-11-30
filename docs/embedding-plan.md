@@ -1932,8 +1932,6 @@ to be worth it.
 - **The default system font.** An app passes it. Whether the library should
   also offer the lookup the desktop does, as a function an app calls, is
   undecided; called from inside, it would break the rule.
-- **Linear raw beyond 100 megapixels at half size** (the fork's `3210cfe3`,
-  `283a9b68`): a decoding change to decide on its own merits.
 - **The catalog session** (`src/catalog_session/`): no window in it, but it
   depends on `platform` and nobody has asked for it.
 - **The desktop's pixel readers on the GPU's 8-bit readback**, behind a

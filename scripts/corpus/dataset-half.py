@@ -16,7 +16,8 @@ $RAWMAKASE_DATASET/baselines/half/<source>.json. A file without one is held
 to absolute limits (colour mean 0.3, p95 1, detail 0.8 to 1.25, and a time
 ratio of 1). X-Trans files and small RAWs take a time ratio of 1: an X-Trans
 draft is the full demosaic reduced, which keeps it free of moiré, and a
-small RAW develops at full size in both modes.
+small RAW or a linear DNG up to 100 megapixels develops at full size in both
+modes (beyond, its draft is halved and judged as a mosaic's is).
 
 `dataset-develop.py` checks that the drafts do not change; this checks what
 they are.

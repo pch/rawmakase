@@ -65,15 +65,55 @@ impl Cfa<'_> {
     }
 }
 
+/// The source pixels of half-size pixel `i` on a side of `n` pixels, the layout
+/// of every half-size draft ([`half()`], and an image that is not a mosaic beyond
+/// [`crate::raw::HALF_BEYOND_PIXELS`]): ⌈n/2⌉ pixels, pixel `i` the two at `2i`, reaching
+/// one pixel back where an odd side leaves a single one; a side of one pixel is
+/// that pixel.
+pub(crate) fn half_block(i: usize, n: usize) -> std::ops::Range<usize> {
+    let start = (2 * i).min(n.saturating_sub(2));
+    start..(start + 2).min(n)
+}
+
+/// An image of `width` x `height` at half size, laid out as every half-size
+/// draft is ([`half_block`]): each pixel the mean of its block's, which `pixel`
+/// gives by position. It makes no full-size image of its own; what `pixel`
+/// reads from is the caller's.
+pub(crate) fn halve(
+    width: usize,
+    height: usize,
+    pixel: impl Fn(usize, usize) -> [f32; 3] + Sync,
+) -> (usize, usize, Vec<[f32; 3]>) {
+    let (w, h) = (width.div_ceil(2), height.div_ceil(2));
+    let pixels = (0..w * h)
+        .into_par_iter()
+        .map(|k| {
+            let (xs, ys) = (half_block(k % w, width), half_block(k / w, height));
+            let n = (xs.len() * ys.len()) as f32;
+            let mut sum = [0f32; 3];
+            for y in ys {
+                for x in xs.clone() {
+                    let p = pixel(x, y);
+                    for c in 0..3 {
+                        sum[c] += p[c];
+                    }
+                }
+            }
+            sum.map(|v| v / n)
+        })
+        .collect();
+    (w, h, pixels)
+}
+
 /// A half-size image of ⌈W/2⌉ × ⌈H/2⌉ pixels, for drafts: pixel (i, j) is
 /// the 2 × 2 block of the mosaic at (2i, 2j), reaching one pixel back where
-/// an odd side leaves a single row or column. A Bayer block gives its red,
-/// its blue and the mean of its greens; another pattern is demosaiced in full
-/// and the block's pixels averaged.
+/// an odd side leaves a single row or column ([`half_block`]). A Bayer block
+/// gives its red, its blue and the mean of its greens; another pattern is
+/// demosaiced in full and the block's pixels averaged.
 pub(crate) fn half(cfa: &Cfa) -> (usize, usize, Vec<[f32; 3]>) {
     let (w, h) = (cfa.width.div_ceil(2), cfa.height.div_ceil(2));
     // The block's corner, inside the image.
-    let start = |i: usize, n: usize| (2 * i).min(n.saturating_sub(2));
+    let start = |i: usize, n: usize| half_block(i, n).start;
     let one = |n: usize| n < 2;
     let pixels = if cfa.is_bayer() && !one(cfa.width) && !one(cfa.height) {
         (0..w * h)
@@ -91,30 +131,14 @@ pub(crate) fn half(cfa: &Cfa) -> (usize, usize, Vec<[f32; 3]>) {
             .collect()
     } else {
         let full = demosaic(cfa);
-        let span = |n: usize| if n < 2 { 1 } else { 2 };
-        let (sx, sy) = (span(cfa.width), span(cfa.height));
-        (0..w * h)
-            .into_par_iter()
-            .map(|k| {
-                let (x0, y0) = (start(k % w, cfa.width), start(k / w, cfa.height));
-                let mut sum = [0f32; 3];
-                for y in y0..y0 + sy {
-                    for x in x0..x0 + sx {
-                        // Clip signed below-black noise before averaging so X-Trans
-                        // half-size drafts, Library previews and Camera Look fits
-                        // match Fit view and export shadow brightness without
-                        // introducing a magenta cast.
-                        let p = rawmakase_engine::develop::color_noise::clip_at_black(
-                            full[y * cfa.width + x],
-                        );
-                        for c in 0..3 {
-                            sum[c] += p[c];
-                        }
-                    }
-                }
-                sum.map(|v| v / (sx * sy) as f32)
-            })
-            .collect()
+        // Signed below-black noise is clipped before averaging, so X-Trans
+        // half-size drafts, Library previews and Camera Look fits match Fit
+        // view and export shadow brightness without a magenta cast.
+        let width = cfa.width;
+        halve(width, cfa.height, |x, y| {
+            rawmakase_engine::develop::color_noise::clip_at_black(full[y * width + x])
+        })
+        .2
     };
     (w, h, pixels)
 }
