@@ -143,7 +143,12 @@ the preview, for the photo info of RAWs on every volume (`rawmakase-decode`'s
 whole-file reads is `photo_info_from_the_header_is_the_whole_file_s`, as photo
 info can come from parts a preview doesn't need.
 `largest_preview_from_file(file)` reads the largest preview, as `preview`
-chooses it, the same way, for Develop's placeholder on network volumes.
+chooses it, the same way. Develop's placeholder on network volumes reads its
+previews through `placeholder_previews_from_file(file)`, from one read of the
+header: first the smaller one it shows before the largest
+(`smaller_preview_reaching`: `preview_reaching`'s choice when it isn't the
+largest, as a Canon's 1620 × 1080 preview beside its full-size JPEG), then the
+largest, so a camera without a smaller preview waits no longer for it.
 Thumbnails and photo info were read this way on network volumes only until
 2026-11-18, when a 100,000-photo catalog on a local disk was measured reading
 3.2 TB in fifteen minutes for its photo info, and a folder of 60 RAWs taking

@@ -40,7 +40,8 @@ pub use error::{Error, Result};
 pub use exif_tiffs::ExifTiffs;
 pub use info::{Cfa, MatrixSource, Presets, PreviewSpace, RawInfo, SuperCcd, UNSET};
 pub use partial::{
-    PartialHeader, PartialPreview, header_from_file, largest_preview_from_file, preview_from_file,
+    PartialHeader, PartialPreview, PlaceholderPreviews, header_from_file,
+    largest_preview_from_file, placeholder_previews_from_file, preview_from_file,
 };
 pub use preview::{NoPreview, is_jpeg_xl};
 pub use saved_as_rendered::{is_raspberry_pi_raw, may_be_raw_tiff};
@@ -197,6 +198,18 @@ pub fn preview_reaching<'a>(
     edge: u32,
 ) -> std::result::Result<std::borrow::Cow<'a, [u8]>, NoPreview> {
     embedded(bytes, preview::find_reaching(info, bytes, edge)?)
+}
+
+/// [`preview_reaching`]'s preview when it isn't the largest, [`preview`](fn@preview)'s:
+/// a smaller one that still reaches `edge`, which decodes in a fraction of
+/// the time, to show first. `None` when the largest is the only one that
+/// reaches `edge`, or the file has none.
+pub fn smaller_preview_reaching<'a>(
+    info: &RawInfo,
+    bytes: &'a [u8],
+    edge: u32,
+) -> Option<std::borrow::Cow<'a, [u8]>> {
+    embedded(bytes, preview::find_smaller_reaching(info, bytes, edge)?).ok()
 }
 
 fn embedded(

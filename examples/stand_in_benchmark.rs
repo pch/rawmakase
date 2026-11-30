@@ -28,11 +28,24 @@ fn main() -> Result<()> {
     let path = Path::new(&path);
     let cancel = AtomicBool::new(false);
 
-    // What the loader shows first without a stored preview: the camera's JPEG
-    // within Develop's placeholder edge, once the file is open.
+    // What the loader shows first without a stored preview, once the file is
+    // open: a smaller camera JPEG where there is one, then the largest within
+    // Develop's placeholder edge.
     let t = Instant::now();
     let mut raw = rawmakase::photo::open(path, &rawmakase::photo::LensProfiles::none())?;
     println!("RAW opened: {:.1} ms", ms(t));
+    let t = Instant::now();
+    if let Some(smaller) =
+        rawmakase::raw::smaller_thumbnail_within(&mut raw, PLACEHOLDER / 2, PLACEHOLDER)
+    {
+        let smaller = smaller?;
+        println!(
+            "Smaller embedded JPEG shown first, {}x{}: {:.1} ms",
+            smaller.width(),
+            smaller.height(),
+            ms(t)
+        );
+    }
     let t = Instant::now();
     let embedded = rawmakase::raw::thumbnail_within(&mut raw, PLACEHOLDER)?;
     println!(
