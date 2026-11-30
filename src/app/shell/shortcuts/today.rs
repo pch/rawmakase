@@ -106,7 +106,7 @@ pub(super) const GENERAL: [Shortcut; 16] = [
     ("Cmd+,", "Preferences"),
     ("Cmd+/", "These shortcuts"),
 ];
-pub(super) const DEVELOP: [Shortcut; 76] = [
+pub(super) const DEVELOP: [Shortcut; 77] = [
     ("R", "Crop & Straighten"),
     ("Return", "Finish the crop"),
     ("X", "Swap the crop's orientation"),
