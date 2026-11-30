@@ -139,7 +139,9 @@ hold a slider's letter and press the arrows or turn the wheel to move it, Shift
 by more and Option by less. Up and Right raise it. While the mode is on, the
 status bar at the bottom says "Slider Keys On". The slider is lit in its panel
 while it moves, and the change is one History step once the letter is let go.
-With a mask selected in Masking, the mask's slider moves.
+An arrow still held after its letter is let go moves nothing, rather than move
+on to the next photo, until it is let go or another letter is held. With a mask
+selected in Masking, the mask's slider moves.
 
 | Letter | Slider | Letter | Slider |
 | --- | --- | --- | --- |
