@@ -6,7 +6,7 @@
 //! crisp object masks and answers clicks, and [`PANOPTIC`] (DETR) says where the photo's
 //! people and animals are. Sky is a model of its own, [`SKY`] (UperNet), installed apart.
 
-use rawmakase_inference::ModelFile;
+use rawmakase_pack::PinnedFile;
 
 /// RAWmakase's mirror of the model files on Hugging Face, and the commit they are
 /// pinned to (see its README and NOTICE for provenance and licence).
@@ -22,7 +22,7 @@ pub struct ModelSpec {
     pub version: u32,
     /// Every file the model needs. A graph's weights sit in the `_data` file beside it
     /// and are read from there by name.
-    pub files: &'static [ModelFile],
+    pub files: &'static [PinnedFile],
     pub encoder_file: &'static str,
     pub decoder_file: &'static str,
     /// Square side the image encoder is fed: the photo is stretched to it.
@@ -44,7 +44,7 @@ pub struct ModelSpec {
 #[derive(Debug, Clone, Copy)]
 pub struct PanopticSpec {
     pub id: &'static str,
-    pub file: ModelFile,
+    pub file: PinnedFile,
     /// The photo is scaled to this long edge, keeping its proportions.
     pub long_edge: usize,
     pub mean: [f32; 3],
@@ -69,7 +69,7 @@ pub const SUBJECT: ModelSpec = ModelSpec {
     id: "sam2.1-hiera-small",
     version: 1,
     files: &[
-        ModelFile {
+        PinnedFile {
             name: "vision_encoder.onnx",
             size_bytes: 467_440,
             sha256: "aacf1f7137bb6fffcf6bf166abcfabe28f57a76059254f3fb611c4a64a208119",
@@ -81,7 +81,7 @@ pub const SUBJECT: ModelSpec = ModelSpec {
                 "https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX/resolve/a7df49d8de14b9d2e4504d1687b0d568f905fd8d/onnx/vision_encoder.onnx",
             ),
         },
-        ModelFile {
+        PinnedFile {
             name: "vision_encoder.onnx_data",
             size_bytes: 162_476_288,
             sha256: "260fd1f0a34e72a3dc79a739e563b4facc0ba75504818b433a1f808e66637456",
@@ -93,7 +93,7 @@ pub const SUBJECT: ModelSpec = ModelSpec {
                 "https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX/resolve/a7df49d8de14b9d2e4504d1687b0d568f905fd8d/onnx/vision_encoder.onnx_data",
             ),
         },
-        ModelFile {
+        PinnedFile {
             name: "prompt_encoder_mask_decoder.onnx",
             size_bytes: 213_114,
             sha256: "079c59b261f723ff5c6a125e69b0170a957b21c58738c28d2b0394ecd0587d7f",
@@ -105,7 +105,7 @@ pub const SUBJECT: ModelSpec = ModelSpec {
                 "https://huggingface.co/onnx-community/sam2.1-hiera-small-ONNX/resolve/a7df49d8de14b9d2e4504d1687b0d568f905fd8d/onnx/prompt_encoder_mask_decoder.onnx",
             ),
         },
-        ModelFile {
+        PinnedFile {
             name: "prompt_encoder_mask_decoder.onnx_data",
             size_bytes: 20_958_208,
             sha256: "f9e59a584ab8ced21fa812c211bc01084204db1c9e92a5ef4fb3a49972b4e864",
@@ -146,7 +146,7 @@ impl PanopticSpec {
 /// animals are; SAM 2 draws their outlines.
 pub const PANOPTIC: PanopticSpec = PanopticSpec {
     id: "detr-resnet-50-panoptic",
-    file: ModelFile {
+    file: PinnedFile {
         name: "detr-panoptic-fp16.onnx",
         size_bytes: 86_559_030,
         sha256: "afd9f02d864302d690356fd4bfcb2feed2397a1190bf46a7306cb430464d734a",
@@ -179,7 +179,7 @@ pub struct SkySpec {
     pub id: &'static str,
     /// Version of this contract, as [`ModelSpec::version`].
     pub version: u32,
-    pub file: ModelFile,
+    pub file: PinnedFile,
     /// The internal tensor made a second output when the model is loaded (`onnx_patch`):
     /// the class scores at a quarter of the input. The name is the export's and holds only
     /// for the file `file.sha256` pins; a re-export must keep it or update it here.
@@ -203,7 +203,7 @@ pub struct SkySpec {
 pub const SKY: SkySpec = SkySpec {
     id: "upernet-convnext-base",
     version: 1,
-    file: ModelFile {
+    file: PinnedFile {
         name: "upernet-convnext-base-sky-fp16.onnx",
         size_bytes: 242_162_020,
         sha256: "ed75b2ad81ad209949c9580071ed486a72a423037822a49faa4e98991a43b891",
@@ -227,7 +227,7 @@ pub const SKY: SkySpec = SkySpec {
 const SKY_URL: &str = "https://huggingface.co/pch/rawmakase-models/resolve/b727de8d854f7d5c50396323abe1a3b12e743954/upernet-convnext-base/upernet-convnext-base-sky-fp16.onnx";
 
 /// Every file Subject and Background need, in one folder.
-pub fn all_files() -> Vec<ModelFile> {
+pub fn all_files() -> Vec<PinnedFile> {
     SUBJECT
         .files
         .iter()
@@ -316,13 +316,13 @@ impl SkySpec {
 
 /// Every file Sky needs, in a folder of its own: having Subject's models does not oblige
 /// anyone to fetch this one, nor the other way round.
-pub fn sky_files() -> Vec<ModelFile> {
+pub fn sky_files() -> Vec<PinnedFile> {
     vec![SKY.file]
 }
 
 /// The files of SAM 2's prompt encoder and mask decoder alone, which
 /// [`Subject::load_decoder`](crate::Subject::load_decoder) loads.
-pub fn decoder_files() -> Vec<ModelFile> {
+pub fn decoder_files() -> Vec<PinnedFile> {
     SUBJECT
         .files
         .iter()

@@ -1,5 +1,5 @@
 //! AI Denoise's model pack: which files it holds and the folder it is kept in.
-//! Whether a folder holds it is the model's `storage::pinned`, so asking needs
+//! Whether a folder holds it is `rawmakase-pack`'s to answer, so asking needs
 //! no installer: installing it is the app's (`app/develop/model_installer.rs`,
 //! through `rawmakase-install`), on its own thread and only on the
 //! user's choice. Select Subject's and Sky's packs sit beside it in the same
@@ -14,15 +14,6 @@ use std::path::{Path, PathBuf};
 /// is not one.
 pub fn files() -> Vec<PinnedFile> {
     denoise_files()
-        .into_iter()
-        .map(|f| PinnedFile {
-            name: f.name,
-            size_bytes: f.size_bytes,
-            sha256: f.sha256,
-            url: f.url,
-            fallback: f.fallback,
-        })
-        .collect()
 }
 /// The pack's size in bytes.
 pub fn bytes() -> u64 {

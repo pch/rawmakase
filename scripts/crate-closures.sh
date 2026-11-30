@@ -99,7 +99,8 @@ check rawmakase-hdr-merge "rawmakase|rawmakase-catalog|rawmakase-export|rawmakas
 # window, GUI, C imaging library or inference.
 check rawmakase-pano "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-denoise|$gui|$c_imaging|$inference"
 # Inference itself is a leaf: it runs the ONNX Runtime and AI Denoise's model, and
-# knows no workspace crate but the cancellation token (not the selection models or
+# knows no workspace crate but the cancellation token and the pinned-file record
+# (not the selection models or
 # the remote worker built on it), and no window, GPU or imaging library.
 check rawmakase-inference "rawmakase|rawmakase-model|rawmakase-catalog|rawmakase-engine|rawmakase-export|rawmakase-interop|rawmakase-decode|rawmakase-protocol|rawmakase-selection|rawmakase-remote|wgpu.*|naga|$gui|$native"
 # AI Denoise's service sits on inference and decoding: no app, catalog,
@@ -113,7 +114,7 @@ check rawmakase-denoise "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-
 # decoding's trees must not share).
 check rawmakase-install "rawmakase|rawmakase-inference|rawmakase-selection|rawmakase-engine|rawmakase-decode|rawmakase-raw|rawmakase-interop|rawmakase-catalog|wgpu.*|naga|$gui|$native|$inference"
 # The selection models take pixels and return coverage: no workspace crate but
-# inference and the cancellation token, and no edit, catalog, renderer, decoder,
+# inference, the cancellation token and the pinned-file record, and no edit, catalog, renderer, decoder,
 # extension host, window, GPU or imaging library.
 check rawmakase-selection "rawmakase|rawmakase-model|rawmakase-catalog|rawmakase-engine|rawmakase-export|rawmakase-interop|rawmakase-decode|rawmakase-protocol|rawmakase-remote|rawmakase-extension.*|wgpu.*|naga|$gui|$native"
 # The remote worker and its client sit on top of the selection models and inference (and the cancellation token) alone: the protocol

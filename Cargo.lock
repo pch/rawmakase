@@ -4253,6 +4253,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "ort",
  "rawmakase-cancel",
+ "rawmakase-pack",
  "sha2",
  "tempfile",
 ]
@@ -4402,6 +4403,7 @@ dependencies = [
  "ort",
  "rawmakase-cancel",
  "rawmakase-inference",
+ "rawmakase-pack",
  "tempfile",
 ]
 

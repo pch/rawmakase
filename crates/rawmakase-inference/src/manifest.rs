@@ -5,20 +5,7 @@
 //! lives here; nothing else in the crate hard-codes a size, a tensor name or a file.
 //! The selection models' contracts are `rawmakase-selection`'s.
 
-/// One file of the models, as stored under their folder.
-#[derive(Debug, Clone, Copy)]
-pub struct ModelFile {
-    pub name: &'static str,
-    pub size_bytes: u64,
-    pub sha256: &'static str,
-    /// Where it is fetched from: RAWmakase's own mirror, pinned to an immutable commit,
-    /// and checked against `sha256` whatever the host sends.
-    pub url: &'static str,
-    /// A second source for the same bytes, pinned the same way and checked against the
-    /// same checksum, tried when `url` cannot be reached. `None` when the mirror is the
-    /// only source.
-    pub fallback: Option<&'static str>,
-}
+use rawmakase_pack::PinnedFile;
 
 /// AI Denoise's model contract: RawNIND UtNet2 (Bayer), which denoises and demosaics a
 /// Bayer mosaic in one pass. Everything the tiler, the gain fit and the installer need.
@@ -29,11 +16,11 @@ pub struct DenoiseSpec {
     /// rule and assembly. Part of every cache key, so a change here recomputes results.
     pub version: u32,
     /// The ONNX graph.
-    pub model: ModelFile,
+    pub model: PinnedFile,
     /// The licence, the credit (`NOTICE`, the bytes of [`DenoiseSpec::attribution`] and a
     /// line feed) and the model card, installed and verified with the model: an installed
     /// model always carries its credit.
-    pub notices: [ModelFile; 3],
+    pub notices: [PinnedFile; 3],
     pub input: &'static str,
     pub output: &'static str,
     /// Packed side of a tile: the graph's input is `[1, 4, tile, tile]` (R, G1, G2, B
@@ -58,7 +45,7 @@ pub const DENOISE_MIRROR: &str =
 
 macro_rules! denoise_file {
     ($name:literal, $size:expr, $sha:expr) => {
-        ModelFile {
+        PinnedFile {
             name: $name,
             size_bytes: $size,
             sha256: $sha,
@@ -130,7 +117,7 @@ const MODEL_CARD_BYTES: u64 = 3_670;
 const MODEL_CARD_SHA256: &str = "3c2d3d55e8bb0d6b4d0b1e5e357ce2cb4aa0e5f0dd6383cd6bf46c44f755ddf6";
 
 /// Every file AI Denoise needs, in a folder of its own.
-pub fn denoise_files() -> Vec<ModelFile> {
+pub fn denoise_files() -> Vec<PinnedFile> {
     std::iter::once(RAWNIND.model)
         .chain(RAWNIND.notices)
         .collect()
