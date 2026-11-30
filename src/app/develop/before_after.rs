@@ -10,7 +10,8 @@
 //! does not render it again.
 //!
 //! Reference View (see `reference`) is laid out as a side-by-side view, with the
-//! reference photo in Before's place, rendered in the same lane.
+//! reference photo in Before's place, rendered in the same lane. It keeps tools open,
+//! where Before beside the edit closes them (see [`Compare::before_beside`]).
 use crate::app::Editor;
 use crate::app::develop::state::{Picture, TextureMode};
 use crate::app::ui::design::{radius, space, text};
@@ -79,6 +80,12 @@ impl Compare {
             self,
             Self::SideBySide(_) | Self::Split(_) | Self::Reference(_)
         )
+    }
+    /// Before beside the edit, where a tool's marks and clicks could be taken for
+    /// Before's: tools close, as in Lightroom. Not Reference View, where the other
+    /// photo is never edited and tools work on the edit beside it.
+    pub(in crate::app) fn before_beside(self) -> bool {
+        matches!(self, Self::SideBySide(_) | Self::Split(_))
     }
     /// `view`, or back to the edit alone when `view` is already shown: what its key
     /// does, as Y, Alt+Y, Shift+Y and \ do in Lightroom.
@@ -250,10 +257,10 @@ impl Editor {
             .clone()
             .unwrap_or_else(|| self.photo_defaults().map(|d| d.recipe).unwrap_or_default())
     }
-    /// Shows `view`, closing any tool when Before goes beside the edit: tools work on
-    /// the edit alone, as in Lightroom.
+    /// Shows `view`, closing any tool when Before goes beside the edit (see
+    /// [`Compare::before_beside`]).
     pub(in crate::app) fn set_compare(&mut self, view: Compare) {
-        if view.two_up() {
+        if view.before_beside() {
             self.view.set_tool(crate::app::develop::state::Tool::None);
         }
         // Before and the reference share a lane: neither shows the other's render.
@@ -270,7 +277,8 @@ impl Editor {
     }
     /// A tool opened while Before is beside the edit goes back to the edit alone.
     pub(in crate::app) fn leave_compare_for_tools(&mut self) {
-        if self.view.compare.two_up() && self.view.tool() != crate::app::develop::state::Tool::None
+        if self.view.compare.before_beside()
+            && self.view.tool() != crate::app::develop::state::Tool::None
         {
             self.view.compare = Compare::Off;
         }
@@ -863,6 +871,24 @@ mod tests {
         e.set_compare(Compare::BeforeOnly);
         e.leave_compare_for_tools();
         assert_eq!(e.view.compare, Compare::BeforeOnly);
+    }
+
+    /// Reference View is for matching the edit to another photo: tools stay open
+    /// going into it, and opening one keeps it.
+    #[test]
+    fn reference_view_keeps_the_tools() {
+        use crate::app::develop::state::Tool;
+        let mut e = editor();
+        e.view.set_tool(Tool::Mask);
+        e.set_compare(Compare::Reference(Axis::LeftRight));
+        assert_eq!(e.view.tool(), Tool::Mask);
+        e.view.toggle(Tool::Crop);
+        e.leave_compare_for_tools();
+        assert_eq!(e.view.compare, Compare::Reference(Axis::LeftRight));
+        assert_eq!(e.view.tool(), Tool::Crop);
+        // Before beside the edit still closes it.
+        e.set_compare(Compare::SideBySide(Axis::LeftRight));
+        assert_eq!(e.view.tool(), Tool::None);
     }
 }
 

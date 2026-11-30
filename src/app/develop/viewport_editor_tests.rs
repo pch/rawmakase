@@ -1208,3 +1208,129 @@ fn turns_between_orientations_count_as_shown() {
         assert_eq!(then.turns_to(Orientation::of(&r)), None, "{flips:?}");
     }
 }
+
+/// An editor in Develop with a 400 × 400 photo shown, and a frame drawing its
+/// viewport `size` points large with `events`.
+fn editor_in_develop(ctx: &egui::Context) -> Editor {
+    let mut e = Editor::with_context(
+        ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.module = Module::Develop;
+    let (_, image) = photo_of(400, 400, false);
+    e.document.set_image(image);
+    e.preview.texture = Some(
+        ctx.load_texture(
+            "photo",
+            egui::ColorImage::filled([200, 200], egui::Color32::GRAY),
+            egui::TextureOptions::LINEAR,
+        )
+        .into(),
+    );
+    e
+}
+fn viewport_frame(ctx: &egui::Context, e: &mut Editor, size: Vec2, events: Vec<egui::Event>) {
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            e.viewport_ui(ui);
+        },
+    );
+    output.textures_delta.clear();
+}
+fn primary(pos: Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// [`viewport_frame`] inside an editor frame, as the app draws it, so tools can edit.
+fn editing_frame(ctx: &egui::Context, e: &mut Editor, size: Vec2, events: Vec<egui::Event>) {
+    let frame = e.document.edit.begin();
+    viewport_frame(ctx, e, size, events);
+    e.document
+        .edit
+        .finish(frame, crate::edit_session::Gesture::Released);
+}
+fn edit_click(ctx: &egui::Context, e: &mut Editor, size: Vec2, at: Pos2) {
+    editing_frame(
+        ctx,
+        e,
+        size,
+        vec![egui::Event::PointerMoved(at), primary(at, true)],
+    );
+    editing_frame(ctx, e, size, vec![primary(at, false)]);
+}
+
+/// In Reference View the tools stay open and act on the edit alone: a crop drag
+/// begun on the reference pans it and leaves the crop, one on the edit moves it.
+#[test]
+fn in_reference_view_crop_acts_on_the_edit_alone() {
+    use crate::app::develop::state::Tool;
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    let (_, reference) = photo_of(300, 200, false);
+    e.show_reference(crate::catalog::PhotoId(9), reference, Default::default());
+    e.document.edit.setup_mut().crop = [0.25, 0.25, 0.75, 0.75];
+    e.view.toggle(Tool::Crop);
+    let size = Vec2::new(400., 200.);
+    editing_frame(&ctx, &mut e, size, vec![]);
+    let edit = e.view.shown_rect.expect("the edit drawn");
+    let drag = |e: &mut Editor, from: Pos2, by: Vec2| {
+        editing_frame(
+            &ctx,
+            e,
+            size,
+            vec![egui::Event::PointerMoved(from), primary(from, true)],
+        );
+        editing_frame(
+            &ctx,
+            e,
+            size,
+            vec![egui::Event::PointerMoved(from + by / 2.)],
+        );
+        editing_frame(&ctx, e, size, vec![egui::Event::PointerMoved(from + by)]);
+        editing_frame(&ctx, e, size, vec![primary(from + by, false)]);
+    };
+    drag(&mut e, Pos2::new(100., 100.), Vec2::new(30., 0.));
+    assert_eq!(e.document.edit.recipe().crop, [0.25, 0.25, 0.75, 0.75]);
+    assert!(e.view.is(Tool::Crop));
+    drag(&mut e, edit.center(), Vec2::new(10., 0.));
+    assert_ne!(e.document.edit.recipe().crop, [0.25, 0.25, 0.75, 0.75]);
+}
+
+/// Zoomed in, the edit runs on under the reference; the White Balance dropper
+/// picks only where the edit shows.
+#[test]
+fn in_reference_view_the_dropper_picks_only_on_the_edit() {
+    use crate::app::develop::state::Tool;
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    let (_, reference) = photo_of(300, 200, false);
+    e.show_reference(crate::catalog::PhotoId(9), reference, Default::default());
+    e.view.zoom.on = true;
+    e.view.toggle(Tool::WhiteBalance);
+    let size = Vec2::new(400., 200.);
+    editing_frame(&ctx, &mut e, size, vec![]);
+    let edit = e.view.shown_rect.expect("the edit drawn");
+    let on_reference = Pos2::new(150., 100.);
+    assert!(edit.contains(on_reference), "{edit:?}");
+    let before = e.document.edit.recipe().clone();
+    edit_click(&ctx, &mut e, size, on_reference);
+    assert!(
+        *e.document.edit.recipe() == before,
+        "picked under the reference"
+    );
+    assert!(e.view.is(Tool::WhiteBalance));
+    edit_click(&ctx, &mut e, size, Pos2::new(300., 100.));
+    assert!(!e.view.is(Tool::WhiteBalance), "picked on the edit");
+}

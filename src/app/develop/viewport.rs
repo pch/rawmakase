@@ -581,6 +581,7 @@ impl Editor {
             crate::app::shell::lights::light(ui.ctx(), before.intersect(pane.clip));
         }
         let on_reference = self.reference_pointer(ui, &response, &panes, before_rect);
+        let tools = self.edit_response(ui, &response, &panes);
         let mirrored = before_rect.filter(|_| !self.reference_view());
         let on_after = |pos: Pos2| match (mirrored, panes.before) {
             (Some(before), Some(pane))
@@ -598,7 +599,7 @@ impl Editor {
         let hand_held = ui.input(|i| i.key_down(egui::Key::Space));
         if !self.view.compare.shows_before()
             && !hand_held
-            && response.hovered()
+            && tools.hovered()
             && ui.rect_contains_pointer(rect)
             && self.tool_has_size()
         {
@@ -613,7 +614,12 @@ impl Editor {
         }
         // Zoomed in, the minimap shows where, as Lightroom's Navigator does.
         let on_minimap = self.view.zoom.on && self.develop_minimap(ui, panes.after.clip);
-        let tool_owns_pointer = self.tool_overlay(ui, &response, rect, area);
+        // Tools draw on the edit's side only: zoomed in, the edit runs on under
+        // the reference's.
+        let clip = ui.clip_rect();
+        ui.set_clip_rect(clip.intersect(panes.after.clip));
+        let tool_owns_pointer = self.tool_overlay(ui, &tools, rect, area);
+        ui.set_clip_rect(clip);
         let zoomed_in = self.view.zoom.on
             && (rect.width() > area.width() + 0.5 || rect.height() > area.height() + 0.5);
         // Holding Space pans while an eyedropper is open, as in Lightroom.
@@ -710,15 +716,15 @@ impl Editor {
             self.preview.stop_asking_for_samples();
         }
         if self.view.picks_color()
-            && let Some(pos) = response.hover_pos()
+            && let Some(pos) = tools.hover_pos()
             && rect.contains(pos)
         {
             self.white_balance_loupe(ui, pos, rect, region_rect, area, fit);
         }
         if self.view.is(Tool::WhiteBalance)
             && picking
-            && response.clicked()
-            && let Some(pos) = response.interact_pointer_pos()
+            && tools.clicked()
+            && let Some(pos) = tools.interact_pointer_pos()
             && rect.contains(pos)
             && let Some(im) = self.document.full().cloned()
         {
@@ -733,8 +739,8 @@ impl Editor {
         // The film base picker reads the decoded scan, which every photo shown has.
         if self.view.is(Tool::FilmBase)
             && picking
-            && response.clicked()
-            && let Some(pos) = response.interact_pointer_pos()
+            && tools.clicked()
+            && let Some(pos) = tools.interact_pointer_pos()
             && rect.contains(pos)
         {
             let u = (pos.x - rect.left()) / rect.width();
@@ -746,8 +752,8 @@ impl Editor {
         // settings the sample is taken with, or the clicked color isn't the one sampled.
         if self.view.is(Tool::PointColor)
             && picking
-            && response.clicked()
-            && let Some(pos) = response.interact_pointer_pos()
+            && tools.clicked()
+            && let Some(pos) = tools.interact_pointer_pos()
             && rect.contains(pos)
         {
             // And the final render, not a reduced draft of it.
@@ -765,8 +771,8 @@ impl Editor {
         // Before shows the unedited photo, so picking there would edit what is not shown.
         if self.view.is(Tool::Defringe)
             && picking
-            && response.clicked()
-            && let Some(pos) = response.interact_pointer_pos()
+            && tools.clicked()
+            && let Some(pos) = tools.interact_pointer_pos()
             && rect.contains(pos)
         {
             // The samples must come from the settings the pick is mapped through.
@@ -829,23 +835,23 @@ impl Editor {
                     Color32::WHITE,
                 );
             }
-            let ruling = self.straighten_ruler(ui, &response, rect);
+            let ruling = self.straighten_ruler(ui, &tools, rect);
             let alt = ui.input(|i| i.modifiers.alt);
             if !ruling
-                && response.drag_started()
+                && tools.drag_started()
                 && let Some(p) = ui
                     .input(|i| i.pointer.press_origin())
-                    .or_else(|| response.interact_pointer_pos())
+                    .or_else(|| tools.interact_pointer_pos())
             {
                 // The handle under the press, not under the pointer once it has moved far
                 // enough to start a drag: a quick flick would otherwise miss it.
                 self.view.crop_drag = Some(CropDrag::new(c, Handle::pressed(cr, p), alt));
             }
             if !ruling
-                && response.dragged()
+                && tools.dragged()
                 && let Some(drag) = self.view.crop_drag.as_mut()
             {
-                let moved = response.total_drag_delta().unwrap_or_default();
+                let moved = tools.total_drag_delta().unwrap_or_default();
                 drag.follow_alt(alt, c, moved);
                 let drag = *drag;
                 let d = (moved - drag.from) / rect.size();
@@ -873,7 +879,7 @@ impl Editor {
                     }
                 }
             }
-            if response.drag_stopped() {
+            if tools.drag_stopped() {
                 self.view.crop_drag = None;
             }
         }
