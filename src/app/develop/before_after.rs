@@ -301,13 +301,13 @@ impl Editor {
         }
         self.schedule();
     }
-    /// History's Copy History Step Settings to Before: the state with `applied` steps.
-    pub(in crate::app) fn before_from_history(&mut self, applied: usize) {
+    /// History's Copy History Step Settings to Before: History state `at`.
+    pub(in crate::app) fn before_from_history(&mut self, at: crate::edit_session::history::Mark) {
         if let Some(state) = self
             .document
             .edit
             .history()
-            .state(applied, self.document.edit.recipe())
+            .state(at, self.document.edit.recipe())
         {
             self.set_before(state);
         }
@@ -790,7 +790,7 @@ mod tests {
         );
         // Copy History Step Settings to Before, from the first step.
         let edit = e.document.edit.recipe().clone();
-        e.before_from_history(1);
+        e.before_from_history(e.document.edit.history().steps().0[0].at());
         assert_eq!(e.before_settings().exposure, 0.5);
         // The edit and History stay where they were.
         assert_eq!(*e.document.edit.recipe(), edit);

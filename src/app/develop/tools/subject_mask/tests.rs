@@ -494,7 +494,11 @@ fn an_obsolete_result_is_dropped_and_cannot_finish_a_newer_request() {
     assert!(e.document.edit.undo());
     e.discard_raster(&taken_id);
     assert!(mask_assets::is_held(&taken_id));
-    assert!(e.document.edit.jump(1));
+    assert!(
+        e.document
+            .edit
+            .jump(e.document.edit.history().steps().0[0].at())
+    );
 
     // A result for another photo is dropped.
     let g = begin(e, subject(e));

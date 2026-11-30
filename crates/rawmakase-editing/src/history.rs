@@ -25,11 +25,38 @@ impl Step {
     }
 }
 
+/// A step as [`History::steps`] lists it, with the state it leaves; it reads
+/// as the [`Step`] it lists.
+#[derive(Clone, Copy, Debug)]
+pub struct Row<'a> {
+    step: &'a Step,
+    at: Mark,
+}
+impl<'a> Row<'a> {
+    /// The History state this step leaves, as [`crate::EditSession::jump`]
+    /// and [`History::state`] take it.
+    pub fn at(&self) -> Mark {
+        self.at
+    }
+    /// The step listed, borrowed for as long as History is, where reading
+    /// it through the row borrows it only as long as the row.
+    pub fn step(&self) -> &'a Step {
+        self.step
+    }
+}
+impl std::ops::Deref for Row<'_> {
+    type Target = Step;
+    fn deref(&self) -> &Step {
+        self.step
+    }
+}
+
 /// A state in History: how many steps are applied, counted from the first
 /// step ever recorded so it holds when old steps are dropped, and which
 /// state that is, since after undoing and editing the same count can name
-/// another branch.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// another branch. A listed step gives the state it leaves ([`Row::at`]),
+/// and [`History::start`] the one before the first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Mark {
     applied: usize,
     state: u64,
@@ -208,8 +235,17 @@ impl History {
         self.id
     }
     /// How many of the oldest steps were dropped to stay within the limit.
-    pub fn dropped(&self) -> usize {
+    #[cfg(test)]
+    fn dropped(&self) -> usize {
         self.dropped
+    }
+    /// The state before the oldest step kept: the row a History listing
+    /// shows below its steps.
+    pub fn start(&self) -> Mark {
+        Mark {
+            applied: self.dropped,
+            state: self.origin,
+        }
     }
     /// The state applied now.
     pub fn mark(&self) -> Mark {
@@ -233,10 +269,14 @@ impl History {
             log.recorded.push(change(sequence));
         }
     }
-    /// A click on a History step: `go_to`, recorded as one change.
-    pub fn jump(&mut self, applied: usize, current: &mut Recipe) -> bool {
+    /// A click on a History step: goes to state `to`, recorded as one
+    /// change. False when `to` is no longer in History, or is where it is.
+    pub fn jump(&mut self, to: Mark, current: &mut Recipe) -> bool {
+        let Some(index) = self.index_of(to) else {
+            return false;
+        };
         let (before, at_before) = (current.clone(), self.mark());
-        if !self.go_to(applied, current) {
+        if !self.go_to(index, current) {
             return false;
         }
         let at_after = self.mark();
@@ -259,25 +299,28 @@ impl History {
         // analysis), so they win over the copy in the log.
         // Moves only when that state is still in History, so a miss leaves
         // History as it was and records the fallback from the state shown.
-        if self.state_at(at.applied) == Some(at.state) {
-            self.go_to(at.applied - self.dropped, current);
+        if let Some(index) = self.index_of(at) {
+            self.go_to(index, current);
         } else {
             self.set(target, current, step);
         }
     }
-    /// The state with `applied` steps applied, among the steps History has,
-    /// done and undone.
-    fn state_at(&self, applied: usize) -> Option<u64> {
-        let index = applied.checked_sub(self.dropped)?;
-        if index == 0 {
-            return Some(self.origin);
-        }
-        self.undo
-            .iter()
-            .map(|(_, s)| s)
-            .chain(self.redo.iter().rev().map(|(_, s)| s))
-            .nth(index - 1)
-            .map(|s| s.state)
+    /// Where state `at` is among the states History has, done and undone,
+    /// counted as [`Self::steps`] lists them (0 is the oldest state kept),
+    /// if History still has it.
+    fn index_of(&self, at: Mark) -> Option<usize> {
+        let index = at.applied.checked_sub(self.dropped)?;
+        let state = if index == 0 {
+            self.origin
+        } else {
+            self.undo
+                .iter()
+                .map(|(_, s)| s)
+                .chain(self.redo.iter().rev().map(|(_, s)| s))
+                .nth(index - 1)?
+                .state
+        };
+        (state == at.state).then_some(index)
     }
     /// Sets `target` as a new step named `step`, without handing it to the
     /// shared undo log.
@@ -291,20 +334,30 @@ impl History {
     pub fn label(&mut self, step: Step) {
         self.label = Some(step);
     }
-    /// Every step, oldest first, and how many of them are applied.
-    pub fn steps(&self) -> (Vec<&Step>, usize) {
+    /// Every step, oldest first, each with the state it leaves, and how many
+    /// of them are applied.
+    pub fn steps(&self) -> (Vec<Row<'_>>, usize) {
         let steps = self
             .undo
             .iter()
             .map(|(_, s)| s)
             .chain(self.redo.iter().rev().map(|(_, s)| s))
+            .enumerate()
+            .map(|(i, step)| Row {
+                step,
+                at: Mark {
+                    applied: self.dropped + i + 1,
+                    state: step.state,
+                },
+            })
             .collect();
         (steps, self.undo.len())
     }
-    /// The edit at a History state, done or undone: `applied` steps applied, counted
-    /// as `steps` lists them (0 is the oldest state kept), with `current` the state
-    /// applied now. For Copy History Step Settings to Before.
-    pub fn state(&self, applied: usize, current: &Recipe) -> Option<Recipe> {
+    /// The edit at History state `at`, done or undone, with `current` the
+    /// state applied now; `None` when History no longer has it. For Copy
+    /// History Step Settings to Before.
+    pub fn state(&self, at: Mark, current: &Recipe) -> Option<Recipe> {
+        let applied = self.index_of(at)?;
         let now = self.undo.len();
         match applied.cmp(&now) {
             std::cmp::Ordering::Less => Some(self.undo[applied].0.clone()),
@@ -319,7 +372,7 @@ impl History {
     }
     /// Undoes or redoes until `applied` steps are applied, as clicking a
     /// History step in Lightroom does. Later steps stay until a new edit.
-    pub fn go_to(&mut self, applied: usize, current: &mut Recipe) -> bool {
+    fn go_to(&mut self, applied: usize, current: &mut Recipe) -> bool {
         let mut moved = false;
         while self.undo.len() > applied && self.undo(current) {
             moved = true;
@@ -859,13 +912,105 @@ mod tests {
         }
         history.undo(&mut recipe);
         let shown = recipe.clone();
-        for (applied, state) in states.iter().enumerate() {
-            assert_eq!(history.state(applied, &recipe).as_ref(), Some(state));
+        let (steps, _) = history.steps();
+        let marks: Vec<Mark> = std::iter::once(history.start())
+            .chain(steps.iter().map(|s| s.at()))
+            .collect();
+        for (at, state) in marks.iter().zip(&states) {
+            assert_eq!(history.state(*at, &recipe).as_ref(), Some(state));
         }
-        assert_eq!(history.state(4, &recipe), None);
+        assert_eq!(history.state(Mark::default(), &recipe), None);
         // Reading a state changes neither the edit nor where History is.
         assert_eq!(recipe, shown);
         assert_eq!(history.steps().1, 2);
+        // A state History no longer has, from an undone step a new one
+        // replaced, reads as none, not as the state now at its count.
+        let undone = marks[3];
+        let before = recipe.clone();
+        recipe.exposure = 3.;
+        history.record(before, &recipe);
+        assert_eq!(history.state(undone, &recipe), None);
+    }
+    /// A listed step keeps naming its state as the oldest are dropped at the
+    /// limit, for reading it and for going to it.
+    #[test]
+    fn a_step_names_its_state_after_the_oldest_are_dropped() {
+        let mut history = History::default();
+        let mut recipe = Recipe::default();
+        for i in 1..=LIMIT {
+            let before = recipe.clone();
+            recipe.exposure = i as f32;
+            history.record(before, &recipe);
+        }
+        let tenth = history.steps().0[9].at();
+        let first = history.steps().0[0].at();
+        let start = history.start();
+        let before = recipe.clone();
+        recipe.contrast = 1.;
+        history.record(before, &recipe);
+        assert_eq!(history.dropped(), 1);
+        assert_eq!(history.state(tenth, &recipe).unwrap().exposure, 10.);
+        assert_eq!(history.steps().0[8].at(), tenth);
+        // The oldest step's state is where History now starts.
+        assert_eq!(history.start(), first);
+        assert_eq!(history.state(first, &recipe).unwrap().exposure, 1.);
+        // The state before the dropped step is gone.
+        assert_eq!(history.state(start, &recipe), None);
+        assert!(!history.jump(start, &mut recipe));
+        assert!(history.jump(tenth, &mut recipe));
+        assert_eq!(recipe.exposure, 10.);
+    }
+    /// The rows of a History opened again name its states: done and undone,
+    /// with its oldest steps skipped at the limit, and with a change made
+    /// elsewhere since it was saved.
+    #[test]
+    fn a_reopened_historys_rows_name_their_states() {
+        let saved = |steps: usize, applied: usize| SavedHistory {
+            origin: Recipe::default(),
+            steps: (1..=steps)
+                .map(|n| SavedStep {
+                    name: "Exposure".into(),
+                    value: n.to_string(),
+                    recipe: Recipe {
+                        exposure: n as f32,
+                        ..Recipe::default()
+                    },
+                })
+                .collect(),
+            applied,
+        };
+        let changed = Recipe {
+            contrast: 10.,
+            ..Recipe::default()
+        };
+        for (steps, applied) in [(3, 2), (130, 130), (130, 120)] {
+            let current = Recipe {
+                exposure: applied as f32,
+                ..Recipe::default()
+            };
+            for elsewhere in [false, true] {
+                let mut recipe = if elsewhere {
+                    changed.clone()
+                } else {
+                    current.clone()
+                };
+                let mut history = History::restored(saved(steps, applied), &recipe);
+                let (rows, _) = history.steps();
+                let rows: Vec<(Mark, Recipe)> = rows
+                    .iter()
+                    .map(|row| (row.at(), history.state(row.at(), &recipe).unwrap()))
+                    .collect();
+                assert!(!rows.is_empty());
+                for (at, state) in rows.iter().rev().chain(rows.iter()) {
+                    history.jump(*at, &mut recipe);
+                    assert_eq!(history.mark(), *at, "{steps} {applied} {elsewhere}");
+                    assert_eq!(recipe, *state);
+                }
+                let start = history.start();
+                assert!(history.jump(start, &mut recipe));
+                assert_eq!(history.mark(), start);
+            }
+        }
     }
     #[test]
     fn steps_are_named_and_go_to_moves_between_them() {

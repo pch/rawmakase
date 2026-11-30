@@ -17,15 +17,16 @@ impl Editor {
         let mut go_to = None;
         let mut to_before = None;
         let mut lightroom = None;
-        let (steps, applied) = self.document.edit.history().steps();
-        // The rows as drawn: a step pushed before the click is acted on (a
-        // resize ending) may drop the oldest, and the click still names its row.
-        let dropped = self.document.edit.history().dropped();
-        // A click goes to the step; its menu copies it to Before, as in Lightroom.
-        let mut row = |ui: &mut egui::Ui, n: usize, name: &str, value: &str| {
+        let history = self.document.edit.history();
+        let (steps, applied) = history.steps();
+        let start = history.start();
+        // A click goes to the step's state; its menu copies it to Before, as in
+        // Lightroom. The state names the row as drawn, even when a step pushed
+        // before the click is acted on (a resize ending) drops the oldest.
+        let mut row = |ui: &mut egui::Ui, n: usize, at, name: &str, value: &str| {
             let response = history_row(ui, name, value, n == applied, n > applied);
             if response.clicked() && !crate::app::ui::widgets::context_clicked(&response) {
-                go_to = Some(n);
+                go_to = Some(at);
             }
             crate::app::ui::widgets::context_menu(&response, |ui| {
                 crate::app::ui::widgets::menu_width(ui, 270.);
@@ -36,7 +37,7 @@ impl Editor {
                     true,
                     false,
                 ) {
-                    to_before = Some(n);
+                    to_before = Some(at);
                     ui.close();
                 }
             });
@@ -44,14 +45,14 @@ impl Editor {
         section(ui, "History", |ui| {
             ui.spacing_mut().item_spacing.y = 0.;
             for (i, step) in steps.iter().enumerate().rev() {
-                row(ui, i + 1, &step.name, &step.value);
+                row(ui, i + 1, step.at(), &step.name, &step.value);
             }
             let opened = if self.document.lightroom_history.is_empty() {
                 "Opened"
             } else {
                 "Opened with Lightroom edit"
             };
-            row(ui, 0, opened, "");
+            row(ui, 0, start, opened, "");
             if self.document.lightroom_history.is_empty() {
                 return;
             }
@@ -93,13 +94,13 @@ impl Editor {
                 });
             }
         });
-        if let Some(n) = to_before {
-            self.before_from_history(n);
+        if let Some(at) = to_before {
+            self.before_from_history(at);
         }
-        if let Some(n) = go_to {
+        if let Some(at) = go_to {
             // A resize still being grouped is a step before the jump, so it isn't lost.
             self.finish_wheel_gesture();
-            if self.document.edit.jump(dropped + n) {
+            if self.document.edit.jump(at) {
                 self.ensure_analysis();
             }
         }
