@@ -99,25 +99,18 @@ pub fn base(m: &Metadata) -> Option<CameraProfile> {
     Some(p)
 }
 
-/// The body's offset, on top of the camera table's baseline exposure it was measured
-/// against: a DNG that carries a BaselineExposure of its own takes the difference too,
-/// so it renders as its raw file does.
+/// The body's offset. It was measured on raw files, over the camera table's baseline
+/// exposure; a DNG keeps its own BaselineExposure under it, as it does under
+/// RAWmakase Standard, since that tag can describe how the DNG's samples are scaled
+/// (an HDR merge's or a panorama's).
 fn exposure(m: &Metadata) -> f32 {
     if !m.make.eq_ignore_ascii_case("Fujifilm") {
         return 0.;
     }
-    let Some(ev) = EXPOSURE
+    EXPOSURE
         .iter()
         .find(|(model, _)| model.eq_ignore_ascii_case(m.model.trim()))
-        .map(|(_, ev)| *ev)
-    else {
-        return 0.;
-    };
-    let table = Metadata {
-        baseline_exposure: None,
-        ..m.clone()
-    };
-    ev + super::reference::baseline_exposure(&table) - super::reference::baseline_exposure(m)
+        .map_or(0., |(_, ev)| *ev)
 }
 
 /// Every film look over the photo's [`base`]; none without a color matrix.
@@ -214,19 +207,20 @@ mod tests {
         assert_eq!(base(&camera("Canon", "X-T5")).unwrap().exposure, standard);
     }
 
-    /// A DNG's own BaselineExposure replaces the camera table's the offset was
-    /// measured on top of, so the look takes the difference: the DNG and its raw
-    /// file render alike.
+    /// A DNG keeps its own BaselineExposure under the offset, which may describe its
+    /// samples (an HDR merge's): the look moves it as much as for the raw file.
     #[test]
-    fn a_dng_with_its_own_baseline_renders_as_its_raw_file() {
+    fn a_dng_keeps_its_own_baseline_under_the_offset() {
         let raw = camera("Fujifilm", "X-T5");
-        let total = |m: &Metadata| {
-            super::super::reference::baseline_exposure(m) + base(m).unwrap().exposure
-        };
-        let dng = Metadata {
-            baseline_exposure: Some(super::super::reference::baseline_exposure(&raw) + 0.3),
+        let merged = Metadata {
+            baseline_exposure: Some(2.),
             ..raw.clone()
         };
-        assert!((total(&dng) - total(&raw)).abs() < 1e-6);
+        let standard = open::standard(&raw).unwrap().exposure;
+        assert_eq!(
+            base(&merged).unwrap().exposure,
+            base(&raw).unwrap().exposure
+        );
+        assert!(base(&merged).unwrap().exposure > standard);
     }
 }
