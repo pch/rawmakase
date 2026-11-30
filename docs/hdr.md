@@ -937,9 +937,15 @@ lossless; new ones start lossy.
   HLG. The 45 MP Z 8 photo is about 9.1 MB at quality 92; libjxl's decoder gives back
   its light to a median 0.006 stop above white (p95 0.03) for PQ and 0.002 stop for
   HLG ([record](records/hdr-stage1-results.md#codecs)).
-- **Lossless:** `zune-jpegxl` encodes the frame and RAWmakase writes the image header in
-  place of zune's sRGB one. Lossless files are large (193 MB for the same photo, as
-  large as its 16-bit TIFF).
+- **Lossless:** jixel's port of libjxl's fast lossless encoder encodes the frame, and
+  RAWmakase writes the image header in place of jixel's, which has no tone mapping,
+  checked first as the lossy one is. Lossless files are large (193 MB for the same
+  photo, as large as its 16-bit TIFF). Releases up to 0.9.0 encoded lossless frames
+  with `zune-jpegxl` 0.5.2, which loses bits in a long run of identical samples after
+  noisy content ([etemesi254/zune-image#511](https://github.com/etemesi254/zune-image/issues/511)):
+  a lossless export of a grainy photo with a flat area, such as a black border, could
+  be written as a file no decoder reads, at 16 bits with ordinary grain. Such files
+  can't be repaired; they need exporting again.
 
 JPEG XL also exports SDR, in 8-bit sRGB only, lossy or lossless as HDR is.
 
@@ -1054,7 +1060,7 @@ sRGB SDR JPEG XL, and a `jhgm` box (libjxl's gain-map bundle) holds version 0, t
 ISO 21496-1 metadata, no alternate color encoding or ICC profile (the map applies in
 the base's color space), and the map's grayscale codestream. Both are lossy, at the
 same distance, as a gain-map JPEG's map has its quality, or both lossless. RAWmakase
-writes the bundle itself around jixel's or zune's codestreams. For the Z 8 photo at
+writes the bundle itself around jixel's codestreams. For the Z 8 photo at
 quality 92 the file is 10.3 MB (74 MB lossless), and the lossy map is within 2 of its
 256 codes at p95 (0.03 stop). libjxl 0.12's `jxlinfo` reads the box as a version 0
 bundle with its 61-byte metadata and the map's codestream, and `djxl` decodes the base

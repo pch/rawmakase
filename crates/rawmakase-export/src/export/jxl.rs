@@ -1,19 +1,22 @@
 //! JPEG XL exports (docs/hdr.md#hdr-export), lossless or lossy.
 //!
-//! Lossless exports: `zune-jpegxl` encodes the frame; RAWmakase writes the image
-//! header in its place, because zune's always says sRGB: ours names the color
-//! encoding (sRGB, or an HDR export's primaries and PQ or HLG) and, for HDR, the tone
-//! mapping's intensity target. The frame begins at a byte boundary after the header
-//! (ISO/IEC 18181-1, the header ends with ZeroPadToByte), so zune's header is
-//! replaced whole: its length is found by writing the same bits zune writes and
-//! checked against zune's own bytes before anything is spliced.
+//! Lossless exports: `jixel`'s fast lossless encoder (a port of libjxl's) encodes
+//! the frame; RAWmakase writes the image header in its place, because jixel's has no
+//! tone mapping: ours names the color encoding (sRGB, or an HDR export's primaries
+//! and PQ or HLG) and, for HDR, the tone mapping's intensity target. The frame
+//! begins at a byte boundary after the header (ISO/IEC 18181-1, the header ends with
+//! ZeroPadToByte), so jixel's header is replaced whole: its length is found by
+//! writing the same bits jixel writes and checked against jixel's own bytes before
+//! anything is spliced. (Releases up to 0.9.0 encoded lossless frames with
+//! `zune-jpegxl` 0.5.2, which loses bits in long runs after noisy content,
+//! etemesi254/zune-image#511, and so wrote some files no decoder could read.)
 //!
 //! Lossy exports: `jixel` encodes a VarDCT frame in XYB. XYB holds absolute display
 //! light, so the header's color encoding only tells a decoder which signal to give
 //! back. jixel reads PQ input as that light correctly, but takes HLG input for
 //! normalised scene light (no OOTF, no intensity target), which decodes about two
 //! stops dark. An HLG export is therefore given to jixel as the PQ of its display
-//! light on HLG's reference display, and its header, checked the same way as zune's,
+//! light on HLG's reference display, and its header, checked the same way,
 //! is replaced with one that says HLG.
 //!
 //! The codestream goes in a container (ISO/IEC 18181-2) with `Exif` and `xml ` boxes
@@ -182,46 +185,38 @@ pub(super) fn codestream(
             level: level(width, height, modular_16_bit_buffers(8, true)),
         });
     }
-    use zune_core::{bit_depth::BitDepth, colorspace::ColorSpace, options::EncoderOptions};
-    let (bytes, depth, bits) = match samples {
-        Samples::Eight(v) => (std::borrow::Cow::Borrowed(v), BitDepth::Eight, 8),
+    let (w, h) = (width as usize, height as usize);
+    let rgb = jixel::ColorSpace::Rgb;
+    // jixel's header names sRGB; it is checked against `Writer::JixelLossless`'s and
+    // replaced with ours.
+    let meta = jixel::FlMeta::srgb();
+    let (encoded, bits) = match samples {
+        Samples::Eight(v) => (jixel::encode_fast_lossless(v, w, h, rgb, false, &meta), 8),
         Samples::Sixteen(v) => (
-            std::borrow::Cow::Owned(v.iter().flat_map(|s| s.to_ne_bytes()).collect()),
-            BitDepth::Sixteen,
+            jixel::encode_fast_lossless_u16(v, w, h, rgb, false, 16, &meta),
             16,
         ),
     };
-    ensure!(
-        bytes.len() == width as usize * height as usize * 3 * (bits / 8),
-        "JPEG XL export has the wrong size"
-    );
-    let options = EncoderOptions::new(width as usize, height as usize, ColorSpace::RGB, depth);
-    let mut encoded = Vec::new();
-    zune_jpegxl::JxlSimpleEncoder::new(&bytes, options)
-        .encode(&mut encoded)
-        .map_err(|e| anyhow::anyhow!("JPEG XL encoding failed: {e:?}"))?;
-    let theirs = header(width, height, bits as u32, Colour::Srgb, Writer::Zune);
-    ensure!(
-        encoded.starts_with(&theirs),
-        "The JPEG XL encoder's header is not the one RAWmakase replaces"
-    );
-    let mut out = header(width, height, bits as u32, colour, Writer::Ours);
-    out.extend_from_slice(&encoded[theirs.len()..]);
+    let encoded = encoded.map_err(|e| anyhow::anyhow!("JPEG XL encoding failed: {e:?}"))?;
+    let bytes = replace_header(
+        &encoded,
+        &header(width, height, bits, Colour::Srgb, Writer::JixelLossless),
+        header(width, height, bits, colour, Writer::Ours),
+    )?;
     Ok(Codestream {
-        bytes: out,
-        level: level(width, height, modular_16_bit_buffers(bits as u32, false)),
+        bytes,
+        level: level(width, height, modular_16_bit_buffers(bits, false)),
     })
 }
 
 /// An 8-bit grayscale codestream of `samples` (its header names gray with the sRGB
-/// transfer): a gain map's. Lossless as zune writes it, or lossy at `distance`.
+/// transfer): a gain map's. Lossless as jixel writes it, or lossy at `distance`.
 pub(super) fn gray_codestream(
     width: u32,
     height: u32,
     samples: &[u8],
     distance: Option<f32>,
 ) -> Result<Vec<u8>> {
-    use zune_core::{bit_depth::BitDepth, colorspace::ColorSpace, options::EncoderOptions};
     ensure!(
         samples.len() == width as usize * height as usize,
         "JPEG XL gain map has the wrong size"
@@ -231,17 +226,15 @@ pub(super) fn gray_codestream(
         return jixel::encode_image_gray(samples, width as usize, height as usize, &config)
             .map_err(|e| anyhow::anyhow!("JPEG XL encoding failed: {e:?}"));
     }
-    let options = EncoderOptions::new(
+    jixel::encode_fast_lossless(
+        samples,
         width as usize,
         height as usize,
-        ColorSpace::Luma,
-        BitDepth::Eight,
-    );
-    let mut encoded = Vec::new();
-    zune_jpegxl::JxlSimpleEncoder::new(samples, options)
-        .encode(&mut encoded)
-        .map_err(|e| anyhow::anyhow!("JPEG XL encoding failed: {e:?}"))?;
-    Ok(encoded)
+        jixel::ColorSpace::Gray,
+        false,
+        &jixel::FlMeta::srgb(),
+    )
+    .map_err(|e| anyhow::anyhow!("JPEG XL encoding failed: {e:?}"))
 }
 
 /// A `jhgm` box's payload (libjxl's gain-map bundle): version 0, the ISO 21496-1
@@ -268,9 +261,10 @@ pub(super) enum Samples<'a> {
 /// Whose image header [`header`] writes.
 #[derive(Clone, Copy, PartialEq)]
 enum Writer {
-    /// zune's lossless one: sRGB, no extra fields, whatever `colour` says.
-    Zune,
-    /// RAWmakase's for zune's lossless frame: `colour` and, for HDR, tone mapping.
+    /// jixel's fast lossless one: no extra fields, so no tone mapping, and `colour`
+    /// always enumerated, sRGB too.
+    JixelLossless,
+    /// RAWmakase's for a lossless frame: `colour` and, for HDR, tone mapping.
     Ours,
     /// jixel's for a lossy 16-bit HDR frame, as [`Writer::Ours`] but XYB-encoded and
     /// with the modular 16-bit buffer flag jixel sets.
@@ -279,7 +273,7 @@ enum Writer {
 
 /// The signature and image header, padded to a byte, as `writer` writes it.
 fn header(width: u32, height: u32, bits: u32, colour: Colour, writer: Writer) -> Vec<u8> {
-    let ours = writer != Writer::Zune;
+    let ours = writer != Writer::JixelLossless;
     let xyb = writer == Writer::Jixel;
     let mut w = Bits::default();
     w.put(16, 0x0AFF);
@@ -316,15 +310,17 @@ fn header(width: u32, height: u32, bits: u32, colour: Colour, writer: Writer) ->
     w.put(1, u64::from(modular_16_bit_buffers(bits, xyb)));
     w.put(2, 0); // no extra channels
     w.put(1, u64::from(xyb));
-    match (ours, colour) {
-        (
-            true,
-            Colour::Hdr {
-                primaries,
-                transfer,
-                ..
-            },
-        ) => {
+    let enumerated = match colour {
+        Colour::Hdr {
+            primaries,
+            transfer,
+            ..
+        } => Some((primaries, transfer)),
+        // sRGB's primaries (1) and transfer (13), as jixel's lossless header names them.
+        Colour::Srgb => (writer == Writer::JixelLossless).then_some((1, 13)),
+    };
+    match enumerated {
+        Some((primaries, transfer)) => {
             w.put(1, 0); // color encoding not all default
             w.put(1, 0); // no ICC
             enumeration(&mut w, 0); // RGB
@@ -334,7 +330,7 @@ fn header(width: u32, height: u32, bits: u32, colour: Colour, writer: Writer) ->
             enumeration(&mut w, u32::from(transfer));
             enumeration(&mut w, 1); // relative colorimetric
         }
-        _ => w.put(1, 1), // all default: sRGB
+        None => w.put(1, 1), // all default: sRGB
     }
     if hdr
         && let Colour::Hdr {
@@ -477,7 +473,7 @@ mod tests {
         assert_eq!(w.bytes(), [0b11]);
     }
 
-    /// The header RAWmakase writes in zune's place is read back by jxl-oxide, an
+    /// The header RAWmakase writes in jixel's place is read back by jxl-oxide, an
     /// independent decoder, with its color encoding and tone mapping; the samples are
     /// lossless.
     #[test]
@@ -548,9 +544,80 @@ mod tests {
         Ok(())
     }
 
+    /// `busy` rows of noise around mid-grey (± `amplitude`, or the whole range when it
+    /// is `None`), then mid-grey to the bottom, as `channels` interleaved samples of
+    /// `bits` each.
+    fn noise_then_flat(
+        (w, h, busy): (u32, u32, u32),
+        channels: u32,
+        bits: u32,
+        amplitude: Option<u32>,
+    ) -> Vec<u16> {
+        let max = (1u32 << bits) - 1;
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        (0..w * h * channels)
+            .map(|i| {
+                if i / channels / w >= busy {
+                    return (max / 2) as u16;
+                }
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                let r = (state >> 32) as u32;
+                match amplitude {
+                    Some(a) => (max / 2 - a + r % (2 * a + 1)) as u16,
+                    None => (r & max) as u16,
+                }
+            })
+            .collect()
+    }
+
+    /// Noise followed by a long flat run (about 8,000 identical samples or more) is
+    /// lossless and readable. zune-jpegxl 0.5.2 wrote such runs' codes with their top
+    /// bits lost (etemesi254/zune-image#511), so no decoder could read the file: at 16
+    /// bits ordinary grain (±64) was enough, at 8 bits full-range noise. Each case here
+    /// was unreadable from zune-jpegxl 0.5.2.
+    #[test]
+    fn noise_beside_a_flat_area_is_lossless() -> Result<()> {
+        let hdr = Colour::Hdr {
+            primaries: 9,
+            transfer: 16,
+            intensity_target: 1000.,
+        };
+        let pq = noise_then_flat((192, 96, 54), 3, 16, Some(64));
+        let (_, back) = decode(&codestream(192, 96, Samples::Sixteen(&pq), hdr, None)?.bytes)?;
+        let back: Vec<u16> = back.iter().map(|v| (v * 65535.).round() as u16).collect();
+        assert!(back == pq, "16-bit RGB");
+        let to_u8 = |v: &[u16]| v.iter().map(|s| *s as u8).collect::<Vec<u8>>();
+        let rgb = to_u8(&noise_then_flat((192, 192, 112), 3, 8, None));
+        let (_, back) =
+            decode(&codestream(192, 192, Samples::Eight(&rgb), Colour::Srgb, None)?.bytes)?;
+        assert!(
+            to_u8(
+                &back
+                    .iter()
+                    .map(|v| (v * 255.).round() as u16)
+                    .collect::<Vec<_>>()
+            ) == rgb,
+            "8-bit RGB"
+        );
+        let gray = to_u8(&noise_then_flat((128, 128, 66), 1, 8, None));
+        let (_, back) = decode(&gray_codestream(128, 128, &gray, None)?)?;
+        assert!(
+            to_u8(
+                &back
+                    .iter()
+                    .map(|v| (v * 255.).round() as u16)
+                    .collect::<Vec<_>>()
+            ) == gray,
+            "8-bit gray"
+        );
+        Ok(())
+    }
+
     /// Level 5's limits that exports can reach raise the level to 10: 16-bit lossless
     /// samples, a side longer than 2^18 and more than 2^28 pixels. A codestream that
-    /// long, as zune encodes it, declares Level 10 in its container.
+    /// long, as jixel encodes it, declares Level 10 in its container.
     #[test]
     fn a_codestream_beyond_level_5_declares_level_10() -> Result<()> {
         assert_eq!(level(8256, 5504, true), 5);
@@ -800,8 +867,9 @@ mod tests {
         Ok(())
     }
 
+    /// An sRGB lossless codestream says sRGB, under RAWmakase's header as an HDR one is.
     #[test]
-    fn an_srgb_codestream_keeps_zunes_header() -> Result<()> {
+    fn an_srgb_codestream_says_srgb() -> Result<()> {
         let samples: Vec<u8> = (0..4 * 3 * 3).map(|i| i as u8).collect();
         let bytes = codestream(4, 3, Samples::Eight(&samples), Colour::Srgb, None)?.bytes;
         let image = jxl_oxide::JxlImage::builder()
