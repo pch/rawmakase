@@ -197,7 +197,11 @@ fn nearest(points: &[f32; 4], t: f32) -> usize {
 }
 
 /// Moves point `k` to `t`, between its neighbours, keeping what `hold` asks of the
-/// inner points.
+/// inner points as far as the neighbours allow.
+///
+/// The neighbours win: Camera Raw accepts an inner hue span under the 0.01 a drag
+/// keeps, and a sampled value up to 1e-4 outside the inner points, so on such a
+/// swatch the hold alone would put the points out of order.
 fn move_point(points: &mut [f32; 4], k: usize, t: f32, hold: Hold) {
     let lo = if k == 0 { 0. } else { points[k - 1] };
     let hi = if k == 3 { 1. } else { points[k + 1] };
@@ -209,7 +213,7 @@ fn move_point(points: &mut [f32; 4], k: usize, t: f32, hold: Hold) {
         (Hold::Value(v), 2) => t = t.max(v),
         _ => {}
     }
-    points[k] = t.clamp(0., 1.);
+    points[k] = t.clamp(lo, hi);
 }
 
 /// Separates swatches (and variances) in the text form of `crs:PointColors` and
@@ -393,6 +397,32 @@ mod tests {
             p.reset_range(range);
         }
         assert_eq!(p, q);
+    }
+
+    #[test]
+    fn a_handle_on_a_narrow_range_keeps_the_swatch_valid() {
+        // Camera Raw accepts an inner hue span under the 0.01 a drag keeps, and a
+        // sampled value up to 1e-4 outside the inner points; moving a handle of
+        // such a swatch must not put its points out of order.
+        let mut p = PointColor::sampled([1., 0.5, 0.3]);
+        p.hue_range = [0.3, 0.3, 0.305, 1.];
+        p.saturation_range = [0., 0.4, 0.49995, 0.49995];
+        p.luminance_range = [0.6, 0.6, 0.8, 1.];
+        p.source[2] = crate::color::srgb_decode(0.59995);
+        assert!(p.is_valid());
+        for (range, k, t) in [
+            (Range::Hue, 1, 0.4),
+            (Range::Saturation, 2, 0.45),
+            (Range::Luminance, 1, 0.7),
+        ] {
+            let mut q = p;
+            q.move_handle(range, k, t);
+            assert!(q.is_valid(), "{range:?} {:?}", q.range_points(range));
+        }
+        let mut q = p;
+        q.hue_range = [0., 0.695, 0.7, 0.7];
+        q.move_handle(Range::Hue, 2, 0.);
+        assert!(q.is_valid(), "{:?}", q.hue_range);
     }
 
     #[test]
