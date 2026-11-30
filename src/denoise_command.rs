@@ -138,7 +138,6 @@ pub fn run(c: Command) -> Result<()> {
     };
     let service = Service::on(cache, c.provider, c.runtime.clone());
     service.set_model(Some(c.model.clone()));
-    service.set_neural_engine(c.provider == Provider::NeuralEngine);
     let t = Instant::now();
     let entry = service.entry(&c.input, &file, Cancel::NEVER)?;
     let inferred = t.elapsed();

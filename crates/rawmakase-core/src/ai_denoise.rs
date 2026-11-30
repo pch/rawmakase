@@ -71,6 +71,44 @@ impl AiDenoise {
             .is_some_and(pack::is_installed_in)
     }
 
+    /// Whether the app chose the Neural Engine ([`AiDenoise::set_neural_engine`]),
+    /// off until it does, as the desktop's Preferences > Performance is. Whether
+    /// the model runs there also depends on the device
+    /// ([`AiDenoise::neural_engine_available`]) and on its not having been given
+    /// up ([`AiDenoise::neural_engine_failure`]).
+    pub fn neural_engine(&self) -> bool {
+        self.owner.service.neural_engine()
+    }
+
+    /// Chooses the Neural Engine, or not, for AI Denoise's runs from now on. Where
+    /// the device has one ([`AiDenoise::neural_engine_available`]) the model runs
+    /// there, converted for it, in half precision, its results kept apart from
+    /// the others', with no ONNX Runtime library needed; elsewhere it runs on the
+    /// GPU or the CPU. If the Neural Engine fails to load or run the model, this
+    /// service gives it up and runs the model on CoreML's GPU instead, through the
+    /// context's ONNX Runtime library, and says why
+    /// ([`AiDenoise::neural_engine_failure`]); choosing it again tries it again,
+    /// unless a load of it never finished, which no service tries again until the
+    /// app restarts. Requests made before keep the processor they were made for.
+    pub fn set_neural_engine(&self, on: bool) {
+        self.owner.service.set_neural_engine(on);
+    }
+
+    /// Why the Neural Engine, chosen, runs none of this service's exports: its
+    /// model failed here (until it is chosen again), or a load of it never
+    /// finished in this process (until the app restarts). `None` while it runs,
+    /// and while it isn't chosen.
+    pub fn neural_engine_failure(&self) -> Option<String> {
+        self.owner.service.neural_engine_failure()
+    }
+
+    /// Whether this device can run AI Denoise on the Neural Engine: Apple
+    /// Silicon (a Mac's, an iPad's, an iPhone's) on macOS 14, iOS 17 or iPadOS
+    /// 17 or later, and not the iOS simulator.
+    pub fn neural_engine_available() -> bool {
+        rawmakase_denoise::neural_engine_offered()
+    }
+
     /// Stops the worker for good: the run in progress is cancelled, and the
     /// call returns once the worker has ended or `deadline` has passed,
     /// whichever is first, without joining it. Whether the worker ended,
@@ -83,8 +121,9 @@ impl AiDenoise {
 
     /// The service, for an export by `ctx` of an edit with AI Denoise on.
     /// Refused before anything is decoded: as [`ErrorKind::Invalid`] when it
-    /// is another context's or its context was given no local data folder or
-    /// no ONNX Runtime library, as `Other` once stopped, and as
+    /// is another context's or its context was given no local data folder, or
+    /// no ONNX Runtime library and the model wouldn't run on the Neural Engine,
+    /// as `Other` once stopped, and as
     /// [`Missing::Model`](crate::Missing::Model) when the model isn't
     /// installed where the context keeps it. Libraries given none of which
     /// loads are found out when the model loads, and are `Invalid` as well.
@@ -111,7 +150,19 @@ impl AiDenoise {
                 "AI Denoise needs a local data folder to find its model in, and none was given",
             );
         }
-        if ctx.onnx_runtimes().is_empty() {
+        // The Neural Engine needs no runtime while it can run: not where the device
+        // has none, nor once it has failed or stalled.
+        if ctx.onnx_runtimes().is_empty() && !owner.service.runs_on_neural_engine() {
+            // A reason only while the Neural Engine is chosen: the service's to say.
+            if let Some(why) = owner.service.neural_engine_failure() {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    format!(
+                        "AI Denoise gave up the Neural Engine ({why}) and needs an ONNX \
+                         Runtime library to run elsewhere, and none was given"
+                    ),
+                ));
+            }
             return refused(
                 ErrorKind::Invalid,
                 "AI Denoise needs an ONNX Runtime library, and none was given",

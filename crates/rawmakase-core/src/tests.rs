@@ -82,6 +82,45 @@ fn a_file_that_is_not_there_is_missing_and_one_not_a_photo_unsupported() {
     assert_eq!(e.kind(), ErrorKind::Unsupported, "{e:#}");
 }
 
+/// A RAW saved under a rendered file's name, as a Kodak DCS's TIFF and a
+/// Raspberry Pi's JPEG are, opens as the RAW it is and decodes, and an open
+/// of one cancelled before it starts is cancelled; a TIFF and a JPEG that are
+/// rendered files open as rendered files.
+#[test]
+fn a_raw_saved_as_a_tiff_or_a_jpeg_opens_as_a_raw() {
+    use rawmakase_decode::raw::saved_as_rendered_test_support as saved;
+    let dir = tempfile::tempdir().unwrap();
+    for (name, bytes, make) in [
+        ("scan.tif", saved::kodak_dcs_tiff(), "Kodak"),
+        ("pi.jpg", saved::raspberry_pi_jpeg(), "Broadcom"),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let stop = AtomicBool::new(true);
+        let e = context().open(&path, Cancel::new(&stop)).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Cancelled, "{name}: {e:#}");
+        let photo = context().open(&path, Cancel::NEVER).unwrap();
+        let m = photo.metadata();
+        assert!(!m.rendered && m.make == make, "{name}: {m:?}");
+        let image = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
+        assert_eq!(
+            (
+                image.camera().metadata.width,
+                image.camera().metadata.height
+            ),
+            (m.width, m.height),
+            "{name}"
+        );
+    }
+    let rgb = ::image::RgbImage::from_pixel(4, 2, ::image::Rgb([200, 100, 50]));
+    for name in ["export.tif", "export.jpg"] {
+        let path = dir.path().join(name);
+        rgb.save(&path).unwrap();
+        let photo = context().open(&path, Cancel::NEVER).unwrap();
+        assert!(photo.metadata().rendered, "{name}");
+    }
+}
+
 /// A file of a kind the readers know but don't read, an AVIF that needs a
 /// crop applied here, is unsupported: an app says so and moves on.
 #[test]
@@ -1335,6 +1374,74 @@ mod ai_denoise {
         assert!(out.exists());
         // Stopping a worker that never started ends at once.
         assert!(ai.stop(Duration::from_secs(1)));
+    }
+
+    /// The Neural Engine is the app's to choose, and spares the context an ONNX
+    /// Runtime library only where the device has one and while it runs. One that
+    /// fails is given up, and says so: in the export that met it, and in the
+    /// refusal of the next.
+    #[test]
+    fn the_neural_engine_is_the_apps_choice_and_needs_no_onnx_runtime_while_it_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("local");
+        let pack = rawmakase_denoise::pack::dir(&local);
+        std::fs::create_dir_all(&pack).unwrap();
+        // The pack's files are empty stand-ins of their sizes: no model loads.
+        for file in rawmakase_denoise::pack::files() {
+            std::fs::File::create(pack.join(file.name))
+                .unwrap()
+                .set_len(file.size_bytes)
+                .unwrap();
+        }
+        std::fs::write(
+            pack.join(rawmakase_model::storage::pinned::RECEIPT),
+            rawmakase_model::storage::pinned::receipt(&rawmakase_denoise::pack::files()),
+        )
+        .unwrap();
+        let ctx = Context::builder().local_data_dir(&local).build().unwrap();
+        let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+        let ai = ctx.ai_denoise();
+        let no_runtime = |e: Error| {
+            assert_eq!(e.kind(), ErrorKind::Invalid, "{e:#}");
+            assert!(e.to_string().contains("ONNX Runtime library"), "{e}");
+            e
+        };
+        assert!(!ai.neural_engine());
+        no_runtime(ai.ready(&ctx).err().expect("refused"));
+        ai.set_neural_engine(true);
+        assert!(ai.neural_engine());
+        if !AiDenoise::neural_engine_available() {
+            no_runtime(ai.ready(&ctx).err().expect("refused"));
+            return;
+        }
+        ai.ready(&ctx).unwrap();
+        let export = |name: &str| {
+            let request = ExportRequest {
+                ai_denoise: Some(ai.clone()),
+                ..ExportRequest::new(dir.path().join(name))
+            };
+            photo
+                .export(&denoised(&photo), &request, Cancel::NEVER, |_| {})
+                .unwrap_err()
+        };
+        // The stand-in model doesn't load on the Neural Engine, which is given up;
+        // the GPU has no runtime, and the error says why the Neural Engine went.
+        let first = no_runtime(export("first.jpg"));
+        assert!(
+            first.to_string().contains("Neural Engine was given up"),
+            "{first}"
+        );
+        assert!(ai.neural_engine_failure().is_some());
+        let next = no_runtime(ai.ready(&ctx).err().expect("refused"));
+        assert!(
+            next.to_string().contains("gave up the Neural Engine"),
+            "{next}"
+        );
+        // Chosen again, it is tried again.
+        ai.set_neural_engine(true);
+        assert!(ai.neural_engine_failure().is_none());
+        ai.ready(&ctx).unwrap();
+        assert!(ai.stop(Duration::from_secs(5)));
     }
 
     /// Without a local data folder there is no model to find.

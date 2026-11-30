@@ -129,9 +129,9 @@ fn the_functions_are_the_long_edge_with_each_proportions_short_side_and_its_neig
     }
     assert!(CoreMlSky::fits(1024, 1024) && CoreMlSky::fits(1023, 1024));
     // What Select Sky feeds a 3:2 photo has a function; a panorama's doesn't.
-    let fed = crate::runtime::sky_input_size(6000, 4000);
+    let fed = crate::networks::sky_input_size(6000, 4000);
     assert!(CoreMlSky::fits(fed.0, fed.1), "{fed:?}");
-    let fed = crate::runtime::sky_input_size(12000, 3000);
+    let fed = crate::networks::sky_input_size(12000, 3000);
     assert!(!CoreMlSky::fits(fed.0, fed.1), "{fed:?}");
 }
 

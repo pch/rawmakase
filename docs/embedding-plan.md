@@ -1786,7 +1786,12 @@ follows each item.
     coverage is *deferred* with the selection crate's surface: no app on the
     library makes a selection; until one does, a render or export of a
     recipe with a selection mask whose pixels the process hasn't been given
-    is `Missing(Raster)`.
+    is `Missing(Raster)`. *Built* (2026-11-30), when an embedder asked: the
+    seam itself, `rawmakase_selection::networks` (each network's input and
+    answer as values, which the sessions go through too), the networks' names
+    in `manifest::names`, and SAM 2's decoder loading alone
+    (`Subject::load_decoder`). The re-exports and the library taking coverage
+    are still deferred.
 
 ### 6. Finishing
 
@@ -1898,8 +1903,8 @@ to be worth it.
 - **Catalogs through the library** (step 13's handle and feature), **Merge
   to HDR** (step 19) and the **`install` feature**: no embedder has asked.
   The crates are explicit already, so each is a layer, not a refactor.
-- **The selection crate's documented surface and the library taking
-  coverage** (step 21): no app on the library makes a selection.
+- **The library taking coverage, and the selection crate's re-exports**
+  (step 21): the seam is built; no app on the library makes a selection.
 - **Presets finished, and measuring after the fact.** A RAWmakase preset
   is read back only as a recipe to render as it stands
   (`recipe_from_preset`), not applied over a photo's own edit as Develop

@@ -54,6 +54,9 @@ pub struct PanopticSpec {
     pub animals: (usize, usize),
     /// A query counts as an object when the model is at least this sure of its class.
     pub confidence: f32,
+    /// The side of the pixel mask the model takes beside the photo
+    /// ([`names::PIXEL_MASK`]), whatever the photo's size.
+    pub pixel_mask_side: usize,
     pub license: &'static str,
     pub attribution: &'static str,
 }
@@ -161,6 +164,7 @@ pub const PANOPTIC: PanopticSpec = PanopticSpec {
     people: (1, 1),
     animals: (16, 25),
     confidence: 0.85,
+    pixel_mask_side: 64,
     license: "Apache-2.0 (facebook/detr-resnet-50-panoptic, trained on COCO). The ONNX export \
               is Xenova's conversion of those weights; its card declares no license of its own.",
     attribution: "End-to-End Object Detection with Transformers (DETR), Carion et al., Facebook \
@@ -314,6 +318,56 @@ impl SkySpec {
 /// anyone to fetch this one, nor the other way round.
 pub fn sky_files() -> Vec<ModelFile> {
     vec![SKY.file]
+}
+
+/// The files of SAM 2's prompt encoder and mask decoder alone, which
+/// [`Subject::load_decoder`](crate::Subject::load_decoder) loads.
+pub fn decoder_files() -> Vec<ModelFile> {
+    SUBJECT
+        .files
+        .iter()
+        .copied()
+        .filter(|f| f.name.strip_suffix("_data").unwrap_or(f.name) == SUBJECT.decoder_file)
+        .collect()
+}
+
+/// The networks' input and output names, as their ONNX files name them and the
+/// sessions feed and read them.
+pub mod names {
+    /// Every network's image: a [`networks::Input`](crate::networks::Input)'s
+    /// tensor.
+    pub const PIXEL_VALUES: &str = "pixel_values";
+    /// The panoptic model's second input: `[1, side, side]` 64-bit integers, all
+    /// ones ([`PanopticSpec::pixel_mask_side`](super::PanopticSpec::pixel_mask_side)).
+    pub const PIXEL_MASK: &str = "pixel_mask";
+    /// The sky model's probability (`[1, height, width]`).
+    pub const SKY: &str = "sky";
+    /// The sky model's class scores, as its converted copy names them. The ONNX
+    /// file keeps them in an inner node ([`SkySpec::logits`](super::SkySpec::logits)),
+    /// which the session makes an output when it loads the model.
+    pub const SKY_SCORES: &str = "logits";
+    /// The panoptic model's class logits (`[1, queries, classes]`).
+    pub const PANOPTIC_LOGITS: &str = "logits";
+    /// The panoptic model's mask logits (`[1, queries, height, width]`).
+    pub const PANOPTIC_MASKS: &str = "pred_masks";
+    /// SAM 2's image encoder's three outputs, in the order
+    /// [`Embedding::from_outputs`](crate::Embedding::from_outputs) takes them,
+    /// and its mask decoder's inputs of the same names.
+    pub const ENCODER_OUTPUTS: [&str; 3] = [
+        "image_embeddings.0",
+        "image_embeddings.1",
+        "image_embeddings.2",
+    ];
+    /// The mask decoder's prompt: its points (`[1, 1, n, 2]`), their labels
+    /// (`[1, 1, n]`) and its boxes (`[1, boxes, 4]`).
+    pub const DECODER_POINTS: &str = "input_points";
+    pub const DECODER_LABELS: &str = "input_labels";
+    pub const DECODER_BOXES: &str = "input_boxes";
+    /// The mask decoder's three candidate masks' logits, their scores and how
+    /// sure it is there is an object.
+    pub const DECODER_MASKS: &str = "pred_masks";
+    pub const DECODER_SCORES: &str = "iou_scores";
+    pub const DECODER_OBJECT: &str = "object_score_logits";
 }
 
 #[cfg(test)]

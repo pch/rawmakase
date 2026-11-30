@@ -189,7 +189,7 @@ pub(crate) fn decode(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::container::test_tiff::{ascii, tiff};
     use std::sync::atomic::AtomicBool;
@@ -197,7 +197,7 @@ mod tests {
     /// A little-endian IIQ by `model` of 4 × 2 samples in `format`: rows of
     /// literal 16-bit values (rows narrower than eight columns are all
     /// literals), the image area from column 1, and a quarter turn.
-    fn iiq(model: &str, format: u32, rows: [[u16; 4]; 2]) -> Vec<u8> {
+    pub(crate) fn iiq(model: &str, format: u32, rows: [[u16; 4]; 2]) -> Vec<u8> {
         let mut data = Vec::new();
         for r in rows {
             for pair in r.chunks(2) {

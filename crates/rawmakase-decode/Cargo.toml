@@ -8,8 +8,13 @@ license.workspace = true
 publish = false
 
 [features]
-# The model's fixtures, for tests that share them.
-test-support = ["rawmakase-model/test-support", "rawmakase-engine/test-support"]
+# The model's fixtures, and the RAW decoders' RAWs saved under a rendered
+# file's name, for tests that share them.
+test-support = [
+    "rawmakase-model/test-support",
+    "rawmakase-engine/test-support",
+    "rawmakase-raw/test-support",
+]
 
 [dependencies]
 rawmakase-cancel = { path = "../rawmakase-cancel", version = "0.1.0" }

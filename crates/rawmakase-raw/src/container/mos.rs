@@ -19,7 +19,7 @@ use crate::vendor::leaf;
 use rawmakase_cancel::Cancel;
 
 /// Leaf's private data.
-const LEAF_DATA: u16 = 0x8606;
+pub(crate) const LEAF_DATA: u16 = 0x8606;
 /// The white level of Leaf's 14-bit backs.
 const WHITE: u32 = 16383;
 
@@ -223,7 +223,7 @@ pub(crate) fn decode(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::container::test_tiff::{E, long, offsets, short, tiff};
     use crate::vendor::leaf::tests::packet;
@@ -233,7 +233,7 @@ mod tests {
 
     /// A little-endian MOS of 4 × 4 samples: one tile `tile` (compression
     /// `compression`) and Leaf's data with `rows` as Rows_data.
-    fn mos(compression: u16, tile: &[u8], rows: u32) -> Vec<u8> {
+    pub(crate) fn mos(compression: u16, tile: &[u8], rows: u32) -> Vec<u8> {
         let leaf = [
             packet(
                 "camera_profile",

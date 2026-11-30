@@ -181,6 +181,7 @@ pub(in crate::app) static COMMANDS: &[Command] = &[
     command("match_exposures", "Match total exposures"),
     command("auto_sync", "Toggle Auto Sync"),
     command("new_preset", "New Develop Preset"),
+    command("new_snapshot", "New Snapshot"),
     command("targeted:tone_curve", "Targeted adjustment: Tone Curve"),
     command("targeted:hue", "Targeted adjustment: Hue"),
     command("targeted:saturation", "Targeted adjustment: Saturation"),
@@ -706,6 +707,9 @@ pub(in crate::app) mod bindings {
         ]);
         AUTO_SYNC = b("auto_sync", Develop, &[d(&[Key::A], CMD_ALT_SHIFT).once_per_press()]);
         NEW_PRESET = b("new_preset", Develop, &[d(&[Key::N], CMD_SHIFT)]);
+        // Lightroom's New Snapshot.
+        NEW_SNAPSHOT = b("new_snapshot", Develop, &[d(&[Key::N], CMD).once_per_press()])
+            .guarded(NO_POPUP);
         TARGETED_TONE_CURVE = b("targeted:tone_curve", Develop, &[
             d(&[Key::T], CMD_ALT_SHIFT).once_per_press(),
         ]);

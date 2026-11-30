@@ -271,6 +271,15 @@ pub(crate) enum Plan {
 /// Reads the header facts of the RAW file in `bytes`.
 pub(crate) fn open(bytes: &[u8]) -> Result<RawInfo> {
     let mut info = probe(bytes)?;
+    // A container saved as a TIFF is one a file named as a TIFF is asked
+    // about by its mark: one opened without the mark would be shown as its
+    // thumbnail under a `.tif` name.
+    debug_assert!(
+        !crate::saved_as_rendered::saved_as_tiff(&info)
+            || crate::may_be_raw_tiff(std::io::Cursor::new(bytes)),
+        "a {:?} without the mark `may_be_raw_tiff` looks for",
+        info.variant
+    );
     crate::names::apply(&mut info);
     if let Plan::Cr2(plan) = &info.plan {
         info.levels = crate::container::cr2::levels(&info, plan, bytes);

@@ -283,10 +283,11 @@ impl Editor {
             library.selection_keys(ctx);
         }
     }
-    /// How fast the Library renders edited previews: at full pace only with
-    /// the Library in front and nothing else rendering, neither an export, a
-    /// preview build, Develop's load, an output a command started, nor AI
-    /// Denoise.
+    /// How fast the Library renders edited previews and builds editable
+    /// previews: at full pace only with the Library in front and nothing else
+    /// rendering, neither an export, a preview build, Develop's load, an
+    /// output a command started, nor AI Denoise. An editable build itself
+    /// doesn't count.
     pub(in crate::app) fn preview_pace(&self) -> crate::app::library::Pace {
         if self.module == Module::Library && !self.work_slows_previews() {
             crate::app::library::Pace::Full
@@ -315,6 +316,16 @@ impl Editor {
         if let Some(after) = self.freed.poll() {
             ctx.request_repaint_after(after);
         }
+        // Work a request started (a command's output) slows the next photo,
+        // whether or not the window is drawn.
+        self.pace_editable_builds();
+    }
+    /// The editable builds' pace from now on: the edited previews'. Set after
+    /// whatever can start or end work, so the next photo never starts at a
+    /// pace the frame already changed.
+    fn pace_editable_builds(&mut self) {
+        let pace = self.preview_pace();
+        self.editable_builds.set_pace(pace);
     }
     pub(in crate::app) fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -582,6 +593,9 @@ impl Editor {
         if !busy {
             self.remember_zoom_level();
         }
+        // After the frame's clicks and keys: Develop opened or an export
+        // started slows the next photo, not one after the next pass.
+        self.pace_editable_builds();
         // Last, so a message from anything above shows this frame, over it all.
         self.take_library_messages();
         crate::app::shell::lights::paint(
@@ -1725,7 +1739,7 @@ impl Editor {
             self.command_input_escape(ctx);
             use bindings as b;
             let (copy, paste, previous, treatment, reset, sync, match_exposures, auto_sync);
-            let (new_preset, auto, export, transfer);
+            let (new_preset, new_snapshot, auto, export, transfer);
             let mut targeted = None;
             // Lightroom's Copy After's Settings to Before (←), Copy Before's to
             // After (→) and Swap (↑), with Cmd+Option+Shift.
@@ -1776,6 +1790,8 @@ impl Editor {
             auto_sync = self.keys(ctx).take(&b::AUTO_SYNC).is_some();
             // Lightroom's New Develop Preset.
             new_preset = self.keys(ctx).take(&b::NEW_PRESET).is_some();
+            // Lightroom's New Snapshot.
+            new_snapshot = self.keys(ctx).take(&b::NEW_SNAPSHOT).is_some();
             // Lightroom's Targeted Adjustment Tools: Cmd+Option+Shift and T (Tone
             // Curve), H, S, L (the Color Mixer's Hue, Saturation, Luminance) or G
             // (B&W).
@@ -1976,6 +1992,10 @@ impl Editor {
             }
             if new_preset && !self.activity.is_busy() {
                 self.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::NewPreset);
+            }
+            // Not with a menu open, as Delete: a snapshot's menu acts on the list.
+            if new_snapshot && !egui::Popup::is_any_open(ctx) {
+                self.new_snapshot();
             }
             if sync && !self.sync_targets().is_empty() && !self.activity.is_busy() {
                 self.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::Sync);

@@ -28,6 +28,8 @@ rayon.workspace = true
 [dev-dependencies]
 # Reads exported files back.
 image.workspace = true
+# RAWs saved under a rendered file's name.
+rawmakase-decode = { path = "../rawmakase-decode", version = "0.1.0", features = ["test-support"] }
 tempfile.workspace = true
 
 [features]

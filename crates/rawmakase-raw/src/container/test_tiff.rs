@@ -1,5 +1,7 @@
 //! Small TIFF files for tests: data blobs first (at known offsets), then
 //! IFD0 and an EXIF directory; and lone directories for maker notes.
+// Other crates' tests use a few of them (`test-support`).
+#![cfg_attr(not(test), allow(dead_code))]
 use crate::io::Order;
 
 /// A directory entry: tag, type and its value's bytes (in the file's order).

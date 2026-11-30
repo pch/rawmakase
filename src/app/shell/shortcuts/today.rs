@@ -105,7 +105,7 @@ pub(super) const GENERAL: [Shortcut; 16] = [
     ("Cmd+,", "Preferences"),
     ("Cmd+/", "These shortcuts"),
 ];
-pub(super) const DEVELOP: [Shortcut; 75] = [
+pub(super) const DEVELOP: [Shortcut; 76] = [
     ("R", "Crop & Straighten"),
     ("Return", "Finish the crop"),
     ("X", "Swap the crop's orientation"),
@@ -176,6 +176,7 @@ pub(super) const DEVELOP: [Shortcut; 75] = [
     ("Cmd+Option+Shift+M", "Match total exposures"),
     ("Cmd+Option+Shift+A", "Turn Auto Sync on / off"),
     ("Cmd+Shift+N", "New Develop Preset"),
+    ("Cmd+N", "New Snapshot"),
     ("Cmd+Shift+R", "Reset all settings"),
     ("Cmd+Shift+U", "Auto tone"),
     ("V", "Convert to black & white or back to color"),

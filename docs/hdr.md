@@ -930,11 +930,12 @@ lossless; new ones start lossy.
 - **Lossy:** `jixel` encodes a VarDCT frame in XYB at libjxl's distance for the quality
   (`cjxl`'s mapping: 90 is distance 1, the default 92 is 0.82), at its fast effort.
   XYB holds absolute display light and the header only says which signal to decode
-  it to. jixel reads PQ input correctly but takes HLG input for normalised scene
-  light, which decodes about two stops dark, so an HLG export is given to it as the PQ
-  of its light on HLG's 1,000 cd/m² reference display, and its header, checked
-  against the one RAWmakase writes for that frame, is replaced with one that says
-  HLG. The 45 MP Z 8 photo is about 9.1 MB at quality 92; libjxl's decoder gives back
+  it to. jixel reads PQ input correctly. Its 0.5.7 release took HLG input for
+  normalised scene light, which decoded about two stops dark; 0.5.13 applies the
+  OOTF, but its HLG is not yet checked against libjxl's. So an HLG export is given
+  to it as the PQ of its light on HLG's 1,000 cd/m² reference display, and its
+  header, checked against the one RAWmakase writes for that frame, is replaced with
+  one that says HLG. The 45 MP Z 8 photo is about 9.1 MB at quality 92; libjxl's decoder gives back
   its light to a median 0.006 stop above white (p95 0.03) for PQ and 0.002 stop for
   HLG ([record](records/hdr-stage1-results.md#codecs)).
 - **Lossless:** jixel's port of libjxl's fast lossless encoder encodes the frame, and

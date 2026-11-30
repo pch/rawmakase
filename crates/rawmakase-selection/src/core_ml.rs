@@ -19,6 +19,7 @@
 //! share one copy of the weights. A photo of another shape is selected on the CPU.
 //! Functions need macOS 15 ([`supported`]).
 use crate::manifest::SKY;
+use crate::networks::{SkyAnswer, Tensor, names};
 use rawmakase_inference::InferenceError;
 use rawmakase_inference::core_ml::{self, Converted, Model, Units, onnx};
 use std::path::{Path, PathBuf};
@@ -106,16 +107,6 @@ pub fn tag() -> &'static str {
     TAG.get_or_init(|| format!("{}{}", CONVERTED.program_digest(6), &WEIGHTS_SHA256[..12]))
 }
 
-/// The network's two answers for one input.
-pub struct Answer {
-    /// The sky's probability at each pixel of the input.
-    pub probability: Vec<f32>,
-    /// The class scores' shape: one image, ADE20K's classes, and a grid a quarter of the
-    /// input's sides.
-    pub scores_shape: [usize; 4],
-    pub scores: Vec<f32>,
-}
-
 /// Select Sky's network on the GPU, one input size's function loaded at a time.
 pub struct CoreMlSky {
     dir: PathBuf,
@@ -137,7 +128,7 @@ impl CoreMlSky {
         functions().contains(&(width, height))
     }
 
-    /// The network's [`Answer`] for `tensor`, an input of `width` x `height` normalized as
+    /// The network's [`SkyAnswer`] for `tensor`, an input of `width` x `height` normalized as
     /// [`SKY`] asks. The function for that size is made, compiled and loaded the first
     /// time; refused when the program has none ([`CoreMlSky::fits`]).
     pub fn run(
@@ -145,7 +136,7 @@ impl CoreMlSky {
         tensor: &[f32],
         width: usize,
         height: usize,
-    ) -> Result<Answer, InferenceError> {
+    ) -> Result<SkyAnswer, InferenceError> {
         if !Self::fits(width, height) {
             return Err(InferenceError::Failed(format!(
                 "the converted sky model has no function for {width}x{height}"
@@ -171,12 +162,12 @@ impl CoreMlSky {
         let (_, model) = self.loaded.as_mut().expect("loaded above");
         let scores_shape = [1, CLASSES, height / 4, width / 4];
         let mut answers = model.predict(
-            "pixel_values",
+            names::PIXEL_VALUES,
             &[1, 3, height, width],
             |data| data.copy_from_slice(tensor),
             &[
-                ("sky", &[1, height, width], 1.),
-                ("logits", &scores_shape, 1.),
+                (names::SKY, &[1, height, width], 1.),
+                (names::SKY_SCORES, &scores_shape, 1.),
             ],
         )?;
         let scores = answers.pop().expect("two outputs asked for");
@@ -186,10 +177,15 @@ impl CoreMlSky {
                 "the converted sky model's answer is not finite".into(),
             ));
         }
-        Ok(Answer {
-            probability,
-            scores_shape,
-            scores,
+        Ok(SkyAnswer {
+            probability: Tensor {
+                shape: vec![1, height, width],
+                data: probability,
+            },
+            scores: Tensor {
+                shape: scores_shape.to_vec(),
+                data: scores,
+            },
         })
     }
 

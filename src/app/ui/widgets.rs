@@ -299,6 +299,15 @@ fn set_open(ui: &egui::Ui, title: &str, open: bool) {
         }
     });
 }
+/// Opens the section `title`, as a click on its header does: in Solo Mode the
+/// others on its side close.
+pub(in crate::app) fn open_section(ui: &egui::Ui, title: &str) {
+    let key = section_key(title);
+    set_open(ui, key, true);
+    if let Some(group) = current_group(ui).filter(|g| solo(ui, g)) {
+        close_others(ui, group, key);
+    }
+}
 /// Closes every other section on `group`'s side, as opening one in Solo Mode does.
 fn close_others(ui: &egui::Ui, group: &str, title: &str) {
     let others: Vec<String> = ui.ctx().data(|d| {

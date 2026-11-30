@@ -243,7 +243,8 @@ pub(crate) fn sky_with_modes(
     Ok((coverage, modes))
 }
 
-fn check(len: usize) -> Result<(), InferenceError> {
+/// Whether a label map has a value for each cell of the [`SIDE`] grid.
+pub(crate) fn check(len: usize) -> Result<(), InferenceError> {
     if len == SIDE * SIDE {
         Ok(())
     } else {

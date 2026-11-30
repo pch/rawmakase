@@ -21,14 +21,14 @@ use crate::sensor::Sensor;
 use crate::variant::{Plan, Variant};
 use rawmakase_cancel::Cancel;
 
-const KODAK_IFD: u16 = 0x8290;
+pub(crate) const KODAK_IFD: u16 = 0x8290;
 /// BlackLevelTop and BlackLevelBottom.
 const BLACK_LEVELS: [u16; 2] = [0x03ef, 0x03f0];
 /// WhiteBalance (the setting as shot), and the neutral levels of each
 /// setting from WB_RGBLevelsDaylight on (red, green, blue).
 const WHITE_BALANCE: u16 = 0x03fc;
 const DAYLIGHT: u16 = 0x0848;
-const GRAY_RESPONSE_CURVE: u16 = 0x0123;
+pub(crate) const GRAY_RESPONSE_CURVE: u16 = 0x0123;
 /// ImageExpansionTable: the KodakIFD's curve, the one the codes are on.
 const EXPANSION_TABLE: u16 = 0x090d;
 const BORDERS: [u16; 4] = [0x03eb, 0x03ec, 0x03ed, 0x03ee];
@@ -204,11 +204,14 @@ fn eight_bit_ifd<'a>(t: &'a TiffFile) -> Option<&'a Ifd> {
         })
 }
 
+/// How much of an older DCS's make is read to tell it by.
+pub(crate) const EIGHT_BIT_MAKE_MAX: usize = 16;
+
 /// Whether the TIFF `t` is an older Kodak DCS TIFF of 8-bit codes on a
 /// curve: Kodak's make, IFD0's curve and an 8-bit image of a sensor's size.
 pub(crate) fn is_dcs_eight_bit(t: &TiffFile) -> bool {
     let ifd0 = &t.ifds[0];
-    t.text_upto(ifd0, 271, 16)
+    t.text_upto(ifd0, 271, EIGHT_BIT_MAKE_MAX)
         .is_some_and(|m| m.trim().eq_ignore_ascii_case("KODAK"))
         && t.shape(ifd0, GRAY_RESPONSE_CURVE)
             .is_some_and(|(_, n)| n == 256)
@@ -350,8 +353,49 @@ pub(crate) fn decode(
     })
 }
 
+/// An older big-endian DCS TIFF: IFD0 a 2 × 1 RGB thumbnail with the curve
+/// (code times 3), and a SubIFD of 1024 × 2 8-bit codes `codes`, for tests
+/// here and in other crates.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn eight_bit_test_file(codes: &[u8]) -> Vec<u8> {
+    use crate::container::test_tiff::{E, ascii, dir, long, offsets, short, shorts, tiff};
+    const BE: Order = Order::Big;
+    let curve: Vec<u16> = (0..256u16).map(|v| v * 3).collect();
+    let thumbnail = [200u8, 100, 50, 10, 20, 30];
+    let at = offsets(&[codes, &thumbnail, &[]]);
+    let (thumbnail_at, raw_at) = (at[1], at[2]);
+    let raw = dir(
+        &[
+            long(BE, 256, &[1024]),
+            long(BE, 257, &[2]),
+            short(BE, 258, &[8]),
+            short(BE, 262, &[1]),
+            long(BE, 273, &[8]),
+            long(BE, 279, &[codes.len() as u32]),
+        ],
+        raw_at,
+        BE,
+    );
+    let ifd0 = vec![
+        long(BE, 256, &[2]),
+        long(BE, 257, &[1]),
+        short(BE, 258, &[8, 8, 8]),
+        short(BE, 259, &[1]),
+        short(BE, 262, &[2]),
+        ascii(271, "KODAK           "),
+        ascii(272, "DCS460D         FILE VERSION 3  "),
+        long(BE, 273, &[thumbnail_at]),
+        short(BE, 277, &[3]),
+        long(BE, 278, &[1]),
+        long(BE, 279, &[thumbnail.len() as u32]),
+        E(GRAY_RESPONSE_CURVE, 3, shorts(BE, &curve)),
+        long(BE, 330, &[raw_at]),
+    ];
+    tiff(b"MM\0*", BE, ifd0, vec![], &[codes, &thumbnail, &raw])
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::container::test_tiff::{E, ascii, dir, long, offsets, short, shorts, tiff};
     use std::sync::atomic::AtomicBool;
@@ -367,7 +411,7 @@ mod tests {
     /// A big-endian DCS TIFF of 4 × 2 samples coded as `jpeg`, the curve
     /// doubling codes, and a KodakIFD with black levels 10 and 13, the
     /// Daylight levels and WhiteBalance 0.
-    fn dcs(jpeg: &[u8]) -> Vec<u8> {
+    pub(crate) fn dcs(jpeg: &[u8]) -> Vec<u8> {
         dcs_coded(jpeg, 7, 4096)
     }
 
@@ -458,36 +502,10 @@ mod tests {
         }
     }
 
-    /// An older big-endian DCS TIFF: IFD0's curve (code times 3) and a
-    /// SubIFD of 1024 × 2 8-bit codes `codes`.
-    fn eight_bit(codes: &[u8]) -> Vec<u8> {
-        let curve: Vec<u16> = (0..256u16).map(|v| v * 3).collect();
-        let raw_at = offsets(&[codes, &[]])[1];
-        let raw = dir(
-            &[
-                long(BE, 256, &[1024]),
-                long(BE, 257, &[2]),
-                short(BE, 258, &[8]),
-                short(BE, 262, &[1]),
-                long(BE, 273, &[8]),
-                long(BE, 279, &[codes.len() as u32]),
-            ],
-            raw_at,
-            BE,
-        );
-        let ifd0 = vec![
-            ascii(271, "KODAK           "),
-            ascii(272, "DCS460D         FILE VERSION 3  "),
-            E(GRAY_RESPONSE_CURVE, 3, shorts(BE, &curve)),
-            long(BE, 330, &[raw_at]),
-        ];
-        tiff(b"MM\0*", BE, ifd0, vec![], &[codes, &raw])
-    }
-
     #[test]
     fn older_dcs_tiffs_are_8_bit_codes_on_a_curve() {
         let codes: Vec<u8> = (0..2048).map(|i| (i % 256) as u8).collect();
-        let file = eight_bit(&codes);
+        let file = super::eight_bit_test_file(&codes);
         let info = crate::open(&file).unwrap();
         assert_eq!(info.variant, Variant::DcsEightBit);
         assert_eq!(
