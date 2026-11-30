@@ -505,6 +505,7 @@ impl Editor {
                 }
                 Event::Extensions(done) => self.extension_done(*done),
                 Event::MergeHdr(done) => self.merge_hdr_done(*done),
+                Event::MergePano(done) => self.merge_pano_done(*done),
                 Event::EditIn(added) => self.edit_added(*added),
                 Event::EditInLooked(looked) => self.sent_looked(*looked),
                 Event::EditInChanged(paths) => self.sent_changed(paths),
