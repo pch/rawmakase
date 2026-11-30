@@ -2512,7 +2512,7 @@ mod tests {
 
     /// The smoothing averages the cells it sums, so a cell on the grid's edge,
     /// where the most saturated reds and blues land, is not dimmed for having
-    /// fewer neighbours.
+    /// fewer neighbors.
     #[test]
     fn the_trace_is_as_bright_along_the_rim() {
         let n = VECTORSCOPE_CELLS;

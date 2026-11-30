@@ -614,7 +614,7 @@ impl crate::app::Editor {
     ///
     /// The mask's index is into the edit's masks. A frame rendered before a mask
     /// was added or deleted lists them differently, and the same index there
-    /// may be a neighbouring mask, or none. Until a frame with as many masks as
+    /// may be a neighboring mask, or none. Until a frame with as many masks as
     /// the settings on screen render arrives, the scope already asked for stays
     /// due, or without one, the whole photo's.
     pub(in crate::app) fn vectorscope_due(&self) -> Option<(Key, Arc<CameraImage>)> {
