@@ -348,7 +348,7 @@ fn range_points(
         let response = ui.interact(area, ui.id().with("rail"), Sense::click_and_drag());
         let active = ui.id().with("active");
         if response.double_clicked() {
-            swatch.reset_range(range);
+            swatch.reset_points(range);
         } else if let Some(p) = response.interact_pointer_pos() {
             let t = egui::remap_clamp(p.x, rail.left()..=rail.right(), 0. ..=1.);
             if response.drag_started() || response.clicked() {

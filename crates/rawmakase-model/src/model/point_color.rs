@@ -196,13 +196,13 @@ impl PointColor {
         }
     }
     /// The range's points as a new sample of this color has them.
-    fn default_range(&self, range: Range) -> [f32; 4] {
+    fn default_points(&self, range: Range) -> [f32; 4] {
         Self::sampled(self.source).range_points(range)
     }
     /// Puts the range's points back as a new sample of this color has them
     /// (Lightroom's double-click reset).
-    pub fn reset_range(&mut self, range: Range) {
-        *self.range_points_mut(range) = self.default_range(range);
+    pub fn reset_points(&mut self, range: Range) {
+        *self.range_points_mut(range) = self.default_points(range);
     }
     /// The handle a press at `t` on the range takes. None when `t` isn't finite, or
     /// the range's points can't move (see [`PointColor::move_handle`]).
@@ -426,7 +426,7 @@ mod tests {
         assert_eq!(p.hold(Range::Saturation), Hold::Value(0.6));
         assert_eq!(p.hold(Range::Luminance), Hold::Value(srgb_encode(0.2)));
         for range in Range::ALL {
-            assert_eq!(p.default_range(range), p.range_points(range));
+            assert_eq!(p.default_points(range), p.range_points(range));
         }
     }
 
@@ -464,7 +464,7 @@ mod tests {
             Some(Handle::InnerHigh)
         );
         for range in Range::ALL {
-            p.reset_range(range);
+            p.reset_points(range);
         }
         assert_eq!(p, q);
     }
