@@ -146,14 +146,15 @@ pub enum Handle {
 
 impl Handle {
     /// The handles in the order of a range's points, from 0 to 1, so the handle of
-    /// point `i` is `Handle::ALL.get(i)`.
+    /// point `i` is `Handle::ALL.get(i)` and [`Handle::index`] goes back.
     pub const ALL: [Self; 4] = [
         Self::OuterLow,
         Self::InnerLow,
         Self::InnerHigh,
         Self::OuterHigh,
     ];
-    fn index(self) -> usize {
+    /// The index of this handle's point among the range's points.
+    pub fn index(self) -> usize {
         self as usize
     }
 }
@@ -215,8 +216,10 @@ impl PointColor {
     }
     /// Moves the range's `handle` towards `t`, as far as its neighbours let it go
     /// and keeping what Camera Raw asks of the inner points: some span between
-    /// the hue range's, and the sampled value between the others'. A `t` that isn't finite moves nothing, and
-    /// neither does any `t` on a range whose points aren't in order within 0–1.
+    /// the hue range's, and the sampled value between the others'.
+    ///
+    /// A `t` that isn't finite moves nothing, and neither does any `t` on a range
+    /// whose points aren't in order within 0–1.
     ///
     /// The rest of the swatch may be invalid: a drag can put right a range that
     /// misses the sampled value, and moves one range while another is broken.
@@ -268,7 +271,8 @@ fn move_point(points: &mut [f32; 4], k: usize, t: f32, hold: Hold) {
         (Hold::Value(v), 2) => t = t.max(v),
         _ => {}
     }
-    points[k] = t.clamp(lo, hi);
+    // Adding 0 turns a press at −0 into 0 and leaves every other value as it is.
+    points[k] = t.clamp(lo, hi) + 0.;
 }
 
 /// Separates swatches (and variances) in the text form of `crs:PointColors` and
@@ -538,6 +542,22 @@ mod tests {
                     assert_eq!(q, p, "{range:?} {handle:?} {t}");
                 }
             }
+        }
+    }
+
+    /// A press at −0 moves a handle to 0, not −0, which History and the text form
+    /// would show as "-0".
+    #[test]
+    fn a_drag_to_negative_zero_stores_zero() {
+        let mut p = PointColor::sampled([1., 0.5, 0.5]);
+        p.move_handle(Range::Hue, Handle::OuterLow, -0.0);
+        assert!(p.hue_range[0].is_sign_positive(), "{:?}", p.hue_range);
+    }
+
+    #[test]
+    fn a_handle_gives_back_its_index() {
+        for (i, handle) in Handle::ALL.into_iter().enumerate() {
+            assert_eq!(handle.index(), i);
         }
     }
 
