@@ -776,7 +776,7 @@ fn the_selection_input_keeps_switched_off_spots_off() {
     );
 }
 
-/// Saved masks are matched by these texts: a change to how they are made
+/// Saved masks record these texts: a change to how they are made
 /// makes every raster saved before it look made from another input.
 #[test]
 fn a_selections_input_is_known_by_the_texts_saved_masks_record() {
@@ -785,7 +785,77 @@ fn a_selections_input_is_known_by_the_texts_saved_masks_record() {
         "3baabbb886c3e450a7e92a45f5b07c09"
     );
     assert_eq!(
-        super::selection_input_identity("k", "v1", "blob", "auto"),
+        super::selection_input_identity("k", "v1", "blob", super::SelectionAsked::Auto),
         "110ee2145f5b7f57"
     );
+    use super::{PromptClick, SelectionAsked, selection_input_text};
+    assert_eq!(selection_input_text(SelectionAsked::Auto), "auto");
+    let clicks = [
+        PromptClick {
+            x: 0.25,
+            y: 0.75,
+            positive: true,
+        },
+        PromptClick {
+            x: 0.5,
+            y: 0.125,
+            positive: false,
+        },
+    ];
+    let prompt = selection_input_text(SelectionAsked::Prompt {
+        clicks: &clicks,
+        bounds: Some([0.1, 0.2, 0.3, 0.4]),
+    });
+    assert_eq!(
+        prompt,
+        "prompt|0.2500,0.7500,true|0.5000,0.1250,false|[0.1000, 0.2000, 0.3000, 0.4000]"
+    );
+    // As the desktop's rasters record it, from before the text had an owner.
+    assert_eq!(
+        super::selection_input_identity(
+            "k",
+            "v1",
+            "blob",
+            SelectionAsked::Prompt {
+                clicks: &clicks,
+                bounds: Some([0.1, 0.2, 0.3, 0.4]),
+            }
+        ),
+        "49e4bdcb46b415bb"
+    );
+    assert_eq!(
+        selection_input_text(SelectionAsked::Prompt {
+            clicks: &clicks[..1],
+            bounds: None,
+        }),
+        "prompt|0.2500,0.7500,true"
+    );
+    assert_eq!(
+        selection_input_text(SelectionAsked::Prompt {
+            clicks: &[],
+            bounds: Some([0., 0., 1., 1.]),
+        }),
+        "prompt|[0.0000, 0.0000, 1.0000, 1.0000]"
+    );
+    // Each value is rounded to four places, not cut.
+    assert_eq!(
+        selection_input_text(SelectionAsked::Prompt {
+            clicks: &[PromptClick {
+                x: 0.12345,
+                y: 0.99996,
+                positive: true,
+            }],
+            bounds: Some([-0., 0.00006, 0.99995, 1.]),
+        }),
+        "prompt|0.1235,1.0000,true|[-0.0000, 0.0001, 0.9999, 1.0000]"
+    );
+    assert_eq!(
+        selection_input_text(SelectionAsked::Prompt {
+            clicks: &[],
+            bounds: None,
+        }),
+        "prompt"
+    );
+    // The image a selection model is given is this long on its long edge.
+    assert_eq!(super::SELECTION_INPUT_EDGE, 1280);
 }

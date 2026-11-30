@@ -494,7 +494,11 @@ fn an_obsolete_result_is_dropped_and_cannot_finish_a_newer_request() {
     assert!(e.document.edit.undo());
     e.discard_raster(&taken_id);
     assert!(mask_assets::is_held(&taken_id));
-    assert!(e.document.edit.jump(1));
+    assert!(
+        e.document
+            .edit
+            .jump(e.document.edit.history().steps().0[0].at())
+    );
 
     // A result for another photo is dropped.
     let g = begin(e, subject(e));
@@ -1004,14 +1008,17 @@ fn rasters_saved_before_extensions_find_the_bundled_generators() {
     };
     assert_eq!(
         found(Some(FEATURE_SUBJECT), false),
-        of("subject", "Subject", false)
+        of(FEATURE_SUBJECT, "Subject", false)
     );
     assert_eq!(
         found(Some(FEATURE_SUBJECT), true),
-        of("subject", "Background", true)
+        of(FEATURE_SUBJECT, "Background", true)
     );
-    assert_eq!(found(Some(FEATURE_SKY), false), of("sky", "Sky", false));
-    assert_eq!(found(None, false), of("subject", "Subject", false));
+    assert_eq!(
+        found(Some(FEATURE_SKY), false),
+        of(FEATURE_SKY, "Sky", false)
+    );
+    assert_eq!(found(None, false), of(FEATURE_SUBJECT, "Subject", false));
     assert!(
         e.raster_generator(&saved(Some(FEATURE_SUBJECT)), false)
             .unwrap()
@@ -1051,10 +1058,12 @@ fn each_tile_asks_its_generator_and_records_what_made_the_mask() {
             "{}",
             e.messages.line()
         );
+        // The bundled generators' ids are the built-in selections' features,
+        // which their rasters' input identities are made from.
         let generator = if request.generator.name == "Sky" {
-            "sky"
+            FEATURE_SKY
         } else {
-            "subject"
+            FEATURE_SUBJECT
         };
         assert_eq!(asked(e)[n], (generator.to_string(), None));
     }

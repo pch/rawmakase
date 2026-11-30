@@ -22,10 +22,6 @@ use std::sync::{
     mpsc::{self, Sender},
 };
 
-/// The longest side of the photo rendered for the model. The network looks at
-/// 1024 pixels; more only makes the stored raster larger.
-const INPUT_EDGE: u32 = 1280;
-
 /// Work of a request to run here, and the event to send in its place if it
 /// panics or the thread is gone.
 type Call = Box<dyn FnOnce() -> Event + Send>;
@@ -125,8 +121,9 @@ fn run(inbox: mpsc::Receiver<Message>) {
 }
 
 /// The photo as a mask generator sees it ([`crate::develop::masks::selection_input`]):
-/// its width, height and 8-bit sRGB pixels, at most [`INPUT_EDGE`] on the long
-/// side. Fails with [`Failure::Cancelled`] once `cancel` is raised.
+/// its width, height and 8-bit sRGB pixels, at most
+/// [`SELECTION_INPUT_EDGE`](crate::develop::masks::SELECTION_INPUT_EDGE) on the
+/// long side. Fails with [`Failure::Cancelled`] once `cancel` is raised.
 pub(in crate::app) fn render_input(
     image: &CameraImage,
     recipe: &Recipe,
@@ -136,15 +133,14 @@ pub(in crate::app) fn render_input(
     if cancelled() {
         return Err(Failure::Cancelled);
     }
-    let input =
-        crate::develop::masks::selection_input(image, recipe, INPUT_EDGE, Cancel::new(cancel))
-            .map_err(|e| {
-                if cancelled() {
-                    Failure::Cancelled
-                } else {
-                    Failure::Failed(format!("{e:#}"))
-                }
-            })?;
+    let input = crate::develop::masks::selection_input(image, recipe, Cancel::new(cancel))
+        .map_err(|e| {
+            if cancelled() {
+                Failure::Cancelled
+            } else {
+                Failure::Failed(format!("{e:#}"))
+            }
+        })?;
     Ok((input.width, input.height, input.rgb8()))
 }
 

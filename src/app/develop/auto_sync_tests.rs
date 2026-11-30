@@ -566,7 +566,7 @@ fn a_history_click_is_not_synced() -> anyhow::Result<()> {
     settle(&mut e);
     let ctx = e.context.clone();
     crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
-        e.document.edit.jump(0);
+        e.document.edit.jump(e.document.edit.history().start());
     });
     panel_frame(&mut e, Vec::new(), FocusedButton::No);
     assert_eq!(e.document.edit.recipe().exposure, 0.);

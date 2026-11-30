@@ -433,15 +433,16 @@ impl EditSession {
         }
         moved
     }
-    /// Shows the History state with `at` steps applied, counted from the first
-    /// step ever recorded ([`History::dropped`] plus the row as listed), as a
-    /// History click does, to be saved. Counted so, it names the same state
-    /// when the oldest step is dropped before the click is acted on, as the
-    /// step of a gesture still held may.
-    pub fn jump(&mut self, at: usize) -> bool {
+    /// Shows History state `to`, as a History click does, to be saved: a
+    /// listed step's ([`history::Row::at`]) or the one before them
+    /// ([`History::start`]). A gesture still held ends as its step first, and
+    /// `to` still names the same state when that step drops the oldest. A state
+    /// History no longer has is not shown: steps undone that a later edit
+    /// replaced, or the start once the step after it was dropped. Returns
+    /// whether the settings or History moved.
+    pub fn jump(&mut self, to: history::Mark) -> bool {
         self.finish_gesture();
-        let applied = at.saturating_sub(self.history.dropped());
-        let moved = self.set_whole(|s| s.history.jump(applied, &mut s.recipe));
+        let moved = self.set_whole(|s| s.history.jump(to, &mut s.recipe));
         if moved {
             self.save.mark_changed();
         }
@@ -573,7 +574,7 @@ mod tests {
         }
         let mut logged = EditSession::with_undo_log(clock);
         logged.change(None, |r| r.contrast = 10.);
-        assert!(logged.jump(0));
+        assert!(logged.jump(logged.history().start()));
         let recorded = logged.take_recorded();
         assert_eq!(recorded.len(), 2);
         assert!(recorded[0].sequence < recorded[1].sequence);
@@ -718,7 +719,7 @@ mod tests {
         assert!(session.undo());
         assert_eq!(session.mask_lists(), 2);
         // Back to the step that added the first mask.
-        assert!(session.jump(1));
+        assert!(session.jump(session.history().steps().0[0].at()));
         assert_eq!(session.mask_lists(), 3);
     }
 
@@ -780,7 +781,7 @@ mod tests {
         assert!(session.save_state().needs_save());
         assert!(session.undo());
         assert!(session.recipe().lens_file_correction);
-        assert!(session.jump(1));
+        assert!(session.jump(session.history().steps().0[0].at()));
         assert!(!session.recipe().lens_file_correction);
     }
 
@@ -840,7 +841,7 @@ mod tests {
         let mut session = EditSession::default();
         session.change(None, |r| r.exposure = 1.);
         session.save_state_mut().saved();
-        assert!(session.jump(0));
+        assert!(session.jump(session.history().start()));
         assert!(session.save_state().needs_save());
         session.save_state_mut().saved();
         let target = Recipe {
@@ -887,7 +888,7 @@ mod tests {
         assert_eq!(shown, [true, false]);
         assert_eq!(session.history().steps().1, 1);
         assert!(session.save_state().needs_save());
-        assert!(session.jump(0));
+        assert!(session.jump(session.history().start()));
         assert_eq!(session.recipe().upright.corrections.len(), 1);
         // Nothing stored, nothing to save.
         session.save_state_mut().saved();
@@ -949,15 +950,16 @@ mod tests {
         );
         // A History click mid-drag keeps the drag as a step to come back to.
         held(&mut session, 4.);
-        assert!(session.jump(1));
-        assert!(session.jump(3));
+        let row = |session: &EditSession, n: usize| session.history().steps().0[n].at();
+        assert!(session.jump(row(&session, 0)));
+        assert!(session.jump(row(&session, 2)));
         assert_eq!(session.recipe().exposure, 4.);
         // An Undo from the shared log, and its fallback, likewise.
         let start = session.history().mark();
         held(&mut session, 5.);
         session.restore(start, &Recipe::default(), Step::new("Undo", ""));
         assert_eq!(session.recipe().exposure, 4.);
-        assert!(session.jump(4));
+        assert!(session.jump(row(&session, 3)));
         assert_eq!(session.recipe().exposure, 5.);
         held(&mut session, 6.);
         session.set(&Recipe::default(), Step::new("Undo", ""));
@@ -983,13 +985,57 @@ mod tests {
         // click ends the gesture or something before it does (a resize ending).
         for ended_first in [false, true] {
             let mut session = full_and_held();
-            let row = session.history().dropped() + 50;
+            let row = session.history().steps().0[49].at();
             if ended_first {
                 session.finish_gesture();
             }
             assert!(session.jump(row));
             assert_eq!(session.recipe().exposure, 0.50, "{ended_first}");
         }
+    }
+
+    /// A row kept by a front end names its own state, not a count: once the
+    /// step it lists is undone and replaced, a click on it goes nowhere,
+    /// where its count now names a step of the new branch.
+    #[test]
+    fn a_kept_row_whose_step_was_replaced_goes_nowhere() {
+        let mut session = EditSession::default();
+        for exposure in [1., 2., 3.] {
+            session.change(None, |r| r.exposure = exposure);
+        }
+        let third = session.history().steps().0[2].at();
+        assert!(session.undo() && session.undo());
+        for exposure in [4., 5.] {
+            session.change(None, |r| r.exposure = exposure);
+        }
+        assert!(session.undo() && session.undo());
+        assert_eq!(session.recipe().exposure, 1.);
+        // The state three steps in is now the one at 5.
+        assert!(!session.jump(third));
+        assert_eq!(session.recipe().exposure, 1.);
+        let fifth = session.history().steps().0[2].at();
+        assert!(session.jump(fifth));
+        assert_eq!(session.recipe().exposure, 5.);
+    }
+
+    /// A click on a step undone while a drag is held goes nowhere: the drag's
+    /// step, recorded first, replaces it.
+    #[test]
+    fn a_click_on_a_step_undone_mid_drag_goes_nowhere() {
+        let mut session = EditSession::default();
+        session.change(None, |r| r.exposure = 1.);
+        session.change(None, |r| r.exposure = 2.);
+        assert!(session.undo());
+        let undone = session.history().steps().0[1].at();
+        let frame = session.begin();
+        session.recipe_mut().contrast = 10.;
+        session.finish(frame, Gesture::Held);
+        assert!(!session.jump(undone));
+        assert_eq!(
+            (session.recipe().exposure, session.recipe().contrast),
+            (1., 10.)
+        );
+        assert_eq!(session.history().steps().0.len(), 2);
     }
 
     /// A drag held while the edit is saved is saved as the step it will

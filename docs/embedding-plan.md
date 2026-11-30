@@ -541,7 +541,7 @@ What a saved mask records of its model and its input has one owner: the
 model's identity in the selection crate's manifest, the input's beside
 `SELECTION_INPUT_VERSION` in the engine as functions of plain values, with
 the app turning an extension's request into them. The texts are pinned by
-tests before the move, since saved masks are matched by them.
+tests before the move, since saved masks record them.
 
 ### Platform checks say what they mean
 
@@ -1797,7 +1797,13 @@ follows each item.
     place in the list. Its input identity is the engine's, beside
     `SELECTION_INPUT_VERSION`, as functions of plain values
     (`selection_image_key`, `selection_input_identity`), and the desktop
-    writes what the viewer collected as the input's text. The library taking
+    writes what the viewer collected as the input's text. (*Corrected*
+    2026-11-30, from Safelight's report: the text and the input image's
+    1280-pixel edge are the engine's too, `SelectionAsked` and
+    `SELECTION_INPUT_EDGE`, so the identity is made from what was asked and
+    no program writes the text by hand. For callers: `selection_input` takes
+    no edge, and `selection_input_identity` takes a `SelectionAsked` in
+    place of the text.) The library taking
     coverage is *deferred* with the selection crate's surface: no app on the
     library makes a selection; until one does, a render or export of a
     recipe with a selection mask whose pixels the process hasn't been given
@@ -1955,6 +1961,24 @@ the crates directly has to change.
   `Saving::history` is no longer public (the History to write is in
   `history_update()`'s `Replace`), and `Saving` is made only by
   `begin_save`.
+- *One way to name a History state.* `EditSession::jump` counted from the
+  first step ever recorded, so a click still named its state when a
+  held gesture's step dropped the oldest, while `History::steps` listed the
+  steps kept, and `History::state` (Copy History Step Settings to Before)
+  counted as listed: a caller added `dropped()` for one and not the other.
+  The listing now gives each step with the state it leaves
+  (`history::Row::at`), and `History::start` the one before them, as a
+  `history::Mark`, the value `jump` and `state` take. A `Mark` names the
+  state itself, not its count, so a row a front end keeps between updates
+  stays right: once its step is undone and replaced, a click on it goes
+  nowhere, where its count would name a step of the new branch. The
+  desktop's History panel takes its rows' marks. *Changed for callers:*
+  `EditSession::jump`, `History::jump` and `History::state` take a `Mark`
+  (`row.at()` or `history().start()`), not a count; `History::steps` lists
+  `Row`s, which read as the `Step` they list; `History::dropped` and
+  `History::go_to` are no longer public. A click on the start row at the
+  limit, when a held gesture's step drops the oldest as the click ends it,
+  now goes nowhere, where the count went to the new oldest state.
 
 ### What changed for callers
 
@@ -2052,6 +2076,27 @@ Additions are left out unless they replace something.
 - [#1386](https://github.com/pch/rawmakase/pull/1386),
   [#1390](https://github.com/pch/rawmakase/pull/1390): a RAW under a name
   the Library doesn't list, or saved as a TIFF or JPEG, opens as its RAW.
+- [#1419](https://github.com/pch/rawmakase/pull/1419): `Catalog::load_history`
+  returns `StoredHistory` (none, saved, `Newer`, `Unreadable` with why), not
+  `Result<Option<SavedHistory>>`; pass it to `Stored::Edit` as it is;
+  `has_history` is gone; `StoredHistory::readable` says what a save may
+  replace.
+- [#1420](https://github.com/pch/rawmakase/pull/1420):
+  `EditSession::clear_history`; save with `saving.history_update()` (the
+  model's `HistoryUpdate`, re-exported by the catalog and the editing
+  crate); `HistoryUpdate::of` is gone and `Saving::history` private.
+- [#1421](https://github.com/pch/rawmakase/pull/1421): `EditSession::jump`,
+  `History::jump` and `History::state` take a `history::Mark`
+  (`row.at()` from `History::steps`, or `History::start`), not a count;
+  `steps` lists `Row`s, which read as their `Step`; `dropped` and `go_to`
+  are no longer public.
+- [#1422](https://github.com/pch/rawmakase/pull/1422):
+  `rawmakase_inference::ModelFile` is gone, use `rawmakase_pack::PinnedFile`;
+  `rawmakase_model::storage::pinned::*` is `rawmakase_pack::*`.
+- [#1424](https://github.com/pch/rawmakase/pull/1424):
+  `masks::selection_input_identity` takes a `SelectionAsked` where it took
+  the input's text; `masks::selection_input` no longer takes the edge
+  (`SELECTION_INPUT_EDGE`).
 
 **Outside the library's stages**, from the desktop's own work in the same
 weeks: `gpu::Display::scope` and `Frame::scope` (the vectorscope,
