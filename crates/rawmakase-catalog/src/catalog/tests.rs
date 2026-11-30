@@ -1251,7 +1251,7 @@ fn lightroom_root_keyword_is_left_out_and_holds_the_top_level() -> Result<()> {
 }
 #[test]
 fn develop_history_saves_with_the_edit_and_goes_with_the_photo() -> Result<()> {
-    use crate::catalog::{HistoryUpdate, SavedHistory, SavedStep};
+    use crate::catalog::{HistoryUpdate, SavedHistory, SavedStep, StoredHistory};
     use crate::export_settings::ExportOptions;
     let d = tempfile::tempdir()?;
     let photos = d.path().join("photos");
@@ -1283,7 +1283,10 @@ fn develop_history_saves_with_the_edit_and_goes_with_the_photo() -> Result<()> {
         &export,
         HistoryUpdate::Replace(&history),
     )?;
-    assert_eq!(c.load_history(id)?, Some(history.clone()));
+    assert_eq!(
+        c.load_history(id).readable().unwrap(),
+        Some(history.clone())
+    );
     // Saving from outside Develop keeps it.
     c.save_edit(
         id,
@@ -1293,7 +1296,10 @@ fn develop_history_saves_with_the_edit_and_goes_with_the_photo() -> Result<()> {
         &export,
         HistoryUpdate::Keep,
     )?;
-    assert_eq!(c.load_history(id)?, Some(history.clone()));
+    assert_eq!(
+        c.load_history(id).readable().unwrap(),
+        Some(history.clone())
+    );
     // A History from a newer release is left unread, not misread.
     c.db_for_tests().execute(
         "UPDATE develop_history SET data=? WHERE photo=?",
@@ -1307,7 +1313,35 @@ fn develop_history_saves_with_the_edit_and_goes_with_the_photo() -> Result<()> {
             id.0
         ],
     )?;
-    assert_eq!(c.load_history(id)?, None);
+    assert_eq!(c.load_history(id), StoredHistory::Newer);
+    // A damaged one is reported as unreadable, with why, not as a newer release's.
+    let stored = |c: &Catalog| -> Result<Vec<u8>> {
+        Ok(c.db_for_tests().query_row(
+            "SELECT data FROM develop_history WHERE photo=?",
+            [id.0],
+            |r| r.get(0),
+        )?)
+    };
+    let later = stored(&c)?;
+    for damaged in [b"not zlib".to_vec(), {
+        use std::io::Write;
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), Default::default());
+        z.write_all(br#"{"version": 1, "pool": []}"#)?;
+        z.finish()?
+    }] {
+        c.db_for_tests().execute(
+            "UPDATE develop_history SET data=? WHERE photo=?",
+            rusqlite::params![damaged, id.0],
+        )?;
+        let StoredHistory::Unreadable(why) = c.load_history(id) else {
+            panic!("a damaged History read as {:?}", c.load_history(id));
+        };
+        assert!(!why.is_empty());
+    }
+    c.db_for_tests().execute(
+        "UPDATE develop_history SET data=? WHERE photo=?",
+        rusqlite::params![later, id.0],
+    )?;
     // Saving with nothing recorded (an export-only change) keeps that History.
     let empty = SavedHistory {
         origin: edited.clone(),
@@ -1338,7 +1372,7 @@ fn develop_history_saves_with_the_edit_and_goes_with_the_photo() -> Result<()> {
     // A virtual copy starts with the History of the edit it copies, and takes its
     // own with it when removed.
     let copy = c.create_virtual_copy(id)?;
-    assert_eq!(c.load_history(copy)?, Some(history));
+    assert_eq!(c.load_history(copy).readable().unwrap(), Some(history));
     assert_eq!(count(&c)?, 2);
     c.remove_virtual_copy(copy)?;
     assert_eq!(count(&c)?, 1);
@@ -1346,6 +1380,9 @@ fn develop_history_saves_with_the_edit_and_goes_with_the_photo() -> Result<()> {
     c.db_for_tests()
         .execute("DELETE FROM photos WHERE id=?", [id.0])?;
     assert_eq!(count(&c)?, 0);
+    // A catalog that can't be read just then says so, as a History not read.
+    c.db_for_tests().execute("DROP TABLE develop_history", [])?;
+    assert!(matches!(c.load_history(id), StoredHistory::Unreadable(_)));
     Ok(())
 }
 #[test]

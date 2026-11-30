@@ -249,7 +249,7 @@ fn the_upgrade_keeps_every_stored_recipe() -> Result<()> {
         cat.load_edit(*copy_id, copy_file)?.unwrap().recipe,
         read_inline(&edits[0])
     );
-    let read = cat.load_history(f.photos[0].0)?.unwrap();
+    let read = cat.load_history(f.photos[0].0).readable().unwrap().unwrap();
     let expected: Vec<Recipe> = states.iter().map(read_inline).collect();
     assert_eq!(read.origin, expected[0]);
     assert_eq!(
@@ -483,7 +483,7 @@ fn the_upgrade_keeps_what_it_does_not_know_in_a_history() -> Result<()> {
     crate::model::saved_format::drop_obsolete_settings(fields);
     expected["pool"] = serde_json::json!([{"long": "value"}, reference]);
     assert_eq!(after, reparsed(&expected));
-    let read = cat.load_history(id)?.unwrap();
+    let read = cat.load_history(id).readable().unwrap().unwrap();
     assert_eq!(read.origin.profile.as_deref(), Some(profile.as_ref()));
     assert_eq!(
         read.origin.unknown.keys().collect::<Vec<_>>(),
@@ -536,7 +536,7 @@ fn a_pool_entry_shared_with_an_unknown_setting_stays_for_it() -> Result<()> {
     assert_eq!(at("profile"), Value::String(Asset::profile(&profile).id));
     assert!(at("lens_profile_choice")["id"]["lensfun"]["calibration"].is_string());
     assert_eq!(pool.len(), 4);
-    let read = cat.load_history(id)?.unwrap();
+    let read = cat.load_history(id).readable().unwrap().unwrap();
     assert_eq!(read.origin.profile.as_deref(), Some(profile.as_ref()));
     assert_eq!(
         read.origin.unknown["my_profile_copy"],
@@ -623,7 +623,7 @@ fn a_lensfun_calibration_is_stored_once_and_named() -> Result<()> {
         read_inline(&lens)
     );
     assert_eq!(
-        cat.load_history(id)?.unwrap().steps[0].recipe,
+        cat.load_history(id).readable().unwrap().unwrap().steps[0].recipe,
         read_inline(&lens)
     );
     // A save of the same lens on another photo adds nothing.
@@ -665,7 +665,15 @@ fn catalogs_of_the_first_formats_upgrade() -> Result<()> {
             cat.load_edit(*id, file)?.unwrap().recipe,
             read_inline(&edit(&large_profile(0.09), 0.5))
         );
-        assert_eq!(cat.load_history(*id)?.unwrap().steps.len(), 1);
+        assert_eq!(
+            cat.load_history(*id)
+                .readable()
+                .unwrap()
+                .unwrap()
+                .steps
+                .len(),
+            1
+        );
         let snapshot: String = column(
             &f.path,
             "SELECT recipe FROM develop_snapshots WHERE name='Obsolete' AND photo=?1",
@@ -797,7 +805,7 @@ fn stored_references_resolve_through_the_public_reads() -> Result<()> {
         read_inline(&edit(&profile, 0.5))
     );
     assert_eq!(
-        cat_a.load_history(id)?.unwrap().steps[0].recipe,
+        cat_a.load_history(id).readable().unwrap().unwrap().steps[0].recipe,
         read_inline(&edit(&profile, 0.5))
     );
     assert_eq!(
@@ -1074,7 +1082,10 @@ fn an_hdr_edit_survives_reopening_wherever_it_is_stored() -> Result<()> {
     let cat = Catalog::open(&f.path)?;
     assert_eq!(cat.load_edit(id, &file)?.unwrap().recipe, hdr);
     assert_eq!(cat.load_edit(copy, &file)?.unwrap().recipe, hdr);
-    assert_eq!(cat.load_history(id)?.unwrap().steps[0].recipe, hdr);
+    assert_eq!(
+        cat.load_history(id).readable().unwrap().unwrap().steps[0].recipe,
+        hdr
+    );
     assert_eq!(snapshot_recipes(&cat, f.photos[1].0)?, [hdr]);
     Ok(())
 }
@@ -1122,7 +1133,12 @@ fn a_row_left_as_it_was_leaves_nothing_behind() -> Result<()> {
     let cat = f.open()?;
     assert_eq!(cat.upgraded().unwrap().unreadable, 1);
     assert_eq!(
-        cat.load_history(f.photos[1].0)?.unwrap().steps[0].recipe,
+        cat.load_history(f.photos[1].0)
+            .readable()
+            .unwrap()
+            .unwrap()
+            .steps[0]
+            .recipe,
         read_inline(&edit(&profile, 0.5))
     );
     let data: Vec<u8> = column(

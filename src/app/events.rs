@@ -699,7 +699,7 @@ impl Editor {
                     self.document.export = saved.export;
                     Opening {
                         recipe: saved.recipe,
-                        stored: Stored::Edit(stored_history(l.session.catalog(), photo)),
+                        stored: Stored::Edit(l.session.catalog().load_history(photo)),
                     }
                 }
                 Ok(start) => {
@@ -742,23 +742,6 @@ impl Editor {
         self.preview.library_thumbnail = Some(self.document.edit.recipe().clone());
         self.document.path = Some(p);
         let _ = self.save_session();
-    }
-}
-/// The History stored with catalog photo `photo`'s edit. One that can't be
-/// read (a newer release's, or one holding HDR states this release refuses)
-/// leaves the edit protected: saving would replace that History for good.
-fn stored_history(
-    catalog: &crate::catalog::Catalog,
-    photo: crate::catalog::PhotoId,
-) -> crate::edit_session::StoredHistory {
-    use crate::edit_session::StoredHistory;
-    match catalog.load_history(photo) {
-        Ok(Some(history)) => StoredHistory::Saved(Box::new(history)),
-        Ok(None) if catalog.has_history(photo).unwrap_or(true) => {
-            StoredHistory::Unreadable("Its History is from a newer RAWmakase".into())
-        }
-        Ok(None) => StoredHistory::None,
-        Err(e) => StoredHistory::Unreadable(format!("{e:#}")),
     }
 }
 impl Editor {

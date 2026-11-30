@@ -446,7 +446,7 @@ front end cannot get their order wrong:
 
 - **Opening a stored edit.** The recipe, its History, then clean; or
   protected, in each of the four cases the editor protects today: an edit
-  that can't be read, a History that can't be read or is a later release's,
+  that can't be read, a History that can't be read or is a newer release's,
   a mask whose raster is missing or the wrong size
   (`mask_assets::ensure_shaped`), and an AI Remove patch that is
   (`ensure_patches`).
@@ -1897,6 +1897,31 @@ stages 5 and 6.
   edit now, through `Recipe::save_to`, which writes it beside the file and
   puts it in place, as the preset path did (`Recipe::load_from` reads it).
 
+### Safelight's move
+
+Recorded from Safelight's move onto `rawmakase-editing` and the catalog's
+`Opener` ([#1287](https://github.com/pch/rawmakase/pull/1287#issuecomment-7275437836)),
+each its own pull request. *Changed for callers* lists what a program using
+the crates directly has to change.
+
+- *A stored History opens by the catalog's answer.* `Catalog::load_history`
+  threw away why a History couldn't be read, so the desktop told none from
+  unreadable with a second read and called a damaged History a newer
+  release's; every app copied that rule. The catalog now answers in one
+  read with a `StoredHistory` (none, saved, a newer release's, or
+  unreadable and why), which `EditSession::open` takes as it is, and
+  `StoredHistory::readable` is the one rule for which of them a save may
+  replace (the session and Library sync both use it). A History that can't
+  be read, a catalog that can't be read just then included, still leaves
+  the edit protected. *Changed for callers:* `load_history` returns
+  `StoredHistory` rather than `Result<Option<SavedHistory>>`; `has_history`
+  is removed;
+  `rawmakase_editing::StoredHistory` is the model's
+  (`model::saved_history::StoredHistory`), and a newer release's History
+  is its own variant, `Newer`, rather than an `Unreadable` reason; the
+  reason a protected edit gives reads "Its History is from a newer
+  release" or "Its History can't be read (…)", and no longer names
+  RAWmakase.
 ### What changed for callers
 
 For a program that uses the crates under the library directly, as

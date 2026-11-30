@@ -59,13 +59,7 @@ pub enum Stored {
     Unreadable(String),
 }
 
-/// The History stored with an edit.
-pub enum StoredHistory {
-    None,
-    Saved(Box<model::saved_history::SavedHistory>),
-    /// One that can't be read, for this reason: a later release's, or damaged.
-    Unreadable(String),
-}
+pub use model::saved_history::{HistoryNotRead, StoredHistory};
 
 /// The edit as a save found it, to be written in one transaction: from
 /// [`EditSession::begin_save`], and finished with its [`Saving::ticket`].
@@ -325,13 +319,13 @@ impl EditSession {
             Stored::Nothing => None,
             Stored::Unreadable(why) => Some(why),
             Stored::Edit(history) => {
-                let unreadable = match history {
-                    StoredHistory::None => None,
-                    StoredHistory::Saved(saved) => {
-                        self.history = self.new_history().with_saved(*saved, &self.recipe);
+                let unreadable = match history.readable() {
+                    Ok(None) => None,
+                    Ok(Some(saved)) => {
+                        self.history = self.new_history().with_saved(saved, &self.recipe);
                         None
                     }
-                    StoredHistory::Unreadable(why) => Some(format!("{why}; edit protected")),
+                    Err(why) => Some(format!("{why}; edit protected")),
                 };
                 // Read from where they are stored now, not decoded: that waits for the
                 // first render, off this thread. A missing or damaged one leaves
@@ -618,8 +612,13 @@ mod tests {
             (edited(), Stored::Unreadable("damaged".into()), "damaged"),
             (
                 edited(),
-                Stored::Edit(StoredHistory::Unreadable("a later release's".into())),
-                "a later release's; edit protected",
+                Stored::Edit(StoredHistory::Newer),
+                "Its History is from a newer release; edit protected",
+            ),
+            (
+                edited(),
+                Stored::Edit(StoredHistory::Unreadable("damaged".into())),
+                "Its History can't be read (damaged); edit protected",
             ),
             (with(&bitmap), Stored::Edit(StoredHistory::None), ""),
             (with(&patch), Stored::Edit(StoredHistory::None), ""),

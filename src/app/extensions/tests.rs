@@ -462,6 +462,7 @@ fn a_proposal_applies_to_the_photos_still_as_read_and_refuses_the_rest() {
         .session
         .catalog()
         .load_history(ids[0])
+        .readable()
         .unwrap()
         .unwrap();
     assert_eq!(history.steps.len(), 1);
