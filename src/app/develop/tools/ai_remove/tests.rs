@@ -870,13 +870,17 @@ fn failures_say_why_and_a_secret_setting_sets_the_extension_up() {
     e.set_extension_enabled(ID, false);
     e.set_extension_enabled(ID, true);
     assert!(!e.ai_setup_needed(&offer(e, "setup")));
-    // A request that fails after the settings changed under it blocks
-    // nothing: what it was sent with is gone.
+    // A request that fails while the settings change under it blocks nothing
+    // once the change has landed: what it was sent with is gone. The key is
+    // written off the UI thread, and the refusal may arrive before or after
+    // that write, so both are waited for.
     remove_with(e, "setup");
     e.extensions
         .set_secret(ID, "key", Some("sk-SENTINEL-other-key".into()))
         .unwrap();
-    pump(e, "the request to end", settled);
+    pump(e, "the request to end and the key to be saved", |e| {
+        settled(e) && e.extensions.get(ID).unwrap().secret_writes.is_empty()
+    });
     assert!(!e.ai_setup_needed(&offer(e, "setup")));
     e.extensions.set_secret(ID, "key", None).unwrap();
     pump(e, "the key to be removed", |e| {
