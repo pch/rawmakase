@@ -30,6 +30,7 @@
 //! every ending, a panic included, clears what was running and the
 //! folder-change activity.
 use crate::app::{Editor, Module, task, worker::Event};
+use crate::camera_data::Demosaic;
 use crate::catalog::{CatalogLocation, PhotoId};
 use crate::edits::EditRecord;
 use crate::merge_hdr::{ActiveEdit, Published};
@@ -121,11 +122,15 @@ enum Solve {
         generation: u64,
         /// Asked for with HDR on.
         hdr: bool,
+        /// The demosaic it decodes with.
+        demosaic: Demosaic,
         progress: Arc<Mutex<Option<Stage>>>,
     },
     Done {
         /// Solved with HDR on.
         hdr: bool,
+        /// The demosaic it decoded with, which the stitch decodes with too.
+        demosaic: Demosaic,
         solved: Box<Solved>,
         /// Each place's thumbnail ([`thumbnails`]), which the picture is
         /// stitched from.
@@ -418,15 +423,19 @@ impl Editor {
             return;
         }
         let (generation, cancel) = self.merge_pano.solving.start();
+        // The picture of the solve this one replaces is no longer wanted.
+        self.merge_pano.drawing.invalidate();
         let progress = Arc::new(Mutex::new(None));
+        let demosaic = self.session.demosaic;
         dialog.solve = Solve::Solving {
             generation,
             hdr: dialog.hdr,
+            demosaic,
             progress: progress.clone(),
         };
         let sources = dialog.sources.clone();
         let options = Options {
-            demosaic: self.session.demosaic,
+            demosaic,
             projection: None,
             hdr: dialog.hdr,
         };
@@ -619,12 +628,14 @@ impl Editor {
     }
 
     /// Starts stitching what `dialog` shows, once the open edit is saved:
-    /// the active photo's edit is read from the catalog.
+    /// the active photo's edit is read from the catalog. When the edit can't
+    /// be saved or read, the window stays open with its solve, so Merge can
+    /// be tried again without solving again.
     fn start_merge_pano(&mut self, dialog: Dialog) {
-        self.merge_pano.solving.invalidate();
         if !self.flush() {
             self.messages
                 .warn("Merge to Panorama didn't start: the open edit couldn't be saved first.");
+            self.merge_pano.dialog = Some(dialog);
             return;
         }
         let Some(library) = &self.library else {
@@ -657,11 +668,17 @@ impl Editor {
                     "Merge to Panorama didn't start: the active photo's edit couldn't be read: \
                      {e:#}"
                 ));
+                self.merge_pano.dialog = Some(dialog);
                 return;
             }
         };
+        // The window is gone from here on: neither its solve nor its picture
+        // is wanted.
+        self.merge_pano.solving.invalidate();
+        self.merge_pano.drawing.invalidate();
         let Solve::Done {
             solved,
+            demosaic,
             shown: Ok(shown),
             ..
         } = dialog.solve
@@ -676,7 +693,7 @@ impl Editor {
                 solution: shown.solution,
             },
             options: Options {
-                demosaic: self.session.demosaic,
+                demosaic,
                 projection: dialog.projection,
                 hdr: dialog.hdr,
             },
@@ -819,7 +836,10 @@ impl Editor {
             return;
         };
         let Solve::Solving {
-            generation: g, hdr, ..
+            generation: g,
+            hdr,
+            demosaic,
+            ..
         } = dialog.solve
         else {
             return;
@@ -834,6 +854,7 @@ impl Editor {
                 dialog.brackets = brackets(&solved.solution);
                 Solve::Done {
                     hdr,
+                    demosaic,
                     solved: Box::new(solved),
                     frames: Arc::new(frames),
                     shown,

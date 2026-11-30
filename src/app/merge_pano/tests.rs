@@ -4,6 +4,7 @@
 //! and the busy state.
 use super::*;
 use crate::app::testing::editor_with_catalog;
+use crate::camera_data::Demosaic;
 use crate::model::recipe::Recipe;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -195,6 +196,62 @@ fn a_projection_redraws_without_solving_again() -> Result<()> {
     assert_eq!(dialog.solution().unwrap().projection, other);
     assert!(dialog.can_merge());
     assert_eq!(solves.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+/// A Merge refused because the open edit can't be saved leaves the window
+/// open with its solve: Merge works once the catalog is free, without
+/// solving again.
+#[test]
+fn a_merge_refused_before_it_starts_keeps_the_window_and_its_solve() -> Result<()> {
+    let (_dir, mut e, ids) = editor_with_catalog(&NAMES)?;
+    let solves = Arc::new(AtomicUsize::new(0));
+    let counted = solves.clone();
+    open(
+        &mut e,
+        &ids,
+        solving(move |_, _| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }),
+    );
+    // A file operation holds the catalog's writes, so nothing can be saved.
+    assert!(e.activity.begin_file_change());
+    let dialog = e.merge_pano.dialog.take().expect("the window is open");
+    e.start_merge_pano(dialog);
+    assert!(e.merge_pano.running.is_none());
+    assert!(
+        e.messages.line().contains("couldn't be saved first"),
+        "{}",
+        e.messages.line()
+    );
+    assert!(e.merge_pano.dialog_open(), "the window stays open");
+    assert!(e.merge_pano.can_merge(), "with its solve");
+    e.activity.finish_file_change();
+    merge(&mut e, false, false, publishing(|_| Ok(())));
+    settle(&mut e);
+    assert_eq!(solves.load(Ordering::SeqCst), 1);
+    assert!(listed(&e, "IMG_1-Pano.dng").is_some());
+    Ok(())
+}
+
+/// The window's picture is stopped once it can't be shown: when HDR solves
+/// again, and when Merge closes the window.
+#[test]
+fn a_new_solve_or_merge_stops_the_picture() -> Result<()> {
+    let (_dir, mut e, ids) = editor_with_catalog(&NAMES)?;
+    e.merge_pano.thumbnail_stub = Some(grey(Arc::new(Mutex::new(Vec::new()))));
+    open(&mut e, &ids, solving(|_, _| Ok(())));
+    // The solve's event started the picture, which hasn't reported yet.
+    assert!(e.merge_pano.drawing.is_running());
+    e.merge_pano.dialog.as_mut().unwrap().hdr = true;
+    e.solve_pano();
+    assert!(!e.merge_pano.drawing.is_running(), "a new solve stops it");
+    pump(&mut e, "the HDR solve", solved);
+    assert!(e.merge_pano.drawing.is_running());
+    merge(&mut e, false, false, publishing(|_| Ok(())));
+    assert!(!e.merge_pano.drawing.is_running(), "Merge stops it");
+    settle(&mut e);
     Ok(())
 }
 
@@ -659,6 +716,7 @@ fn shot_solved(names: &[String], brackets: bool, hdr: bool) -> Solve {
     }
     Solve::Done {
         hdr,
+        demosaic: Demosaic::default(),
         shown,
         frames: Arc::new(frames),
         solved: Box::new(Solved {
@@ -699,6 +757,7 @@ fn shots_of_merge_to_panorama() {
                 shot_dialog(61, |_| Solve::Solving {
                     generation: 1,
                     hdr: false,
+                    demosaic: Demosaic::default(),
                     progress: Arc::new(Mutex::new(Some(Stage::Decode(27)))),
                 })
             }),
