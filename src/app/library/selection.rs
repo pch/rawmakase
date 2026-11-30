@@ -213,6 +213,31 @@ impl Library {
         }
         self.selection.anchor = self.selection.active;
     }
+    /// Lightroom's Select Flagged Photos: the shown photos flagged as picks,
+    /// and only those; the active photo stays if it is one, else the first.
+    pub(super) fn select_flagged(&mut self) {
+        if !self.source_settled() {
+            self.messages
+                .note("This smart collection is still updating; try again in a moment");
+            return;
+        }
+        let photos = self.session.photos();
+        let picks: Vec<_> = self
+            .visible
+            .iter()
+            .map(|i| &photos[*i])
+            .filter(|p| p.flag == 1)
+            .map(|p| p.id)
+            .collect();
+        let active = self
+            .selection
+            .active
+            .filter(|id| picks.contains(id))
+            .or(picks.first().copied());
+        self.selection.selected = picks.into_iter().collect();
+        self.selection.active = active;
+        self.selection.anchor = active;
+    }
     /// Lightroom's `/`: deselects the active photo; the next selected one
     /// becomes active.
     pub(super) fn deselect_active(&mut self) {
@@ -373,6 +398,8 @@ impl Library {
                 self.select(None)
             } else if keys.is(press, &b::GRID_DESELECT_ACTIVE) {
                 self.deselect_active()
+            } else if keys.is(press, &b::GRID_SELECT_FLAGGED) {
+                self.select_flagged()
             } else if keys.is(press, &b::GRID_PREVIOUS) {
                 self.step(Step::By(-1), shift)
             } else if keys.is(press, &b::GRID_NEXT) {

@@ -156,6 +156,7 @@ pub(in crate::app) static COMMANDS: &[Command] = &[
     fixed("select_all", "Select all"),
     command("select_none", "Select none"),
     command("deselect_active", "Deselect the active photo"),
+    command("select_flagged", "Select the flagged photos"),
     command("info", "Cycle photo info"),
     command("compare_view:previous_candidate", "Previous candidate"),
     command("compare_view:next_candidate", "Next candidate"),
@@ -467,6 +468,7 @@ pub(in crate::app) mod bindings {
         GRID_SELECT_ALL = b("select_all", Grid, &[d(&[Key::A], CMD)]);
         GRID_SELECT_NONE = b("select_none", Grid, &[d(&[Key::D], CMD)]);
         GRID_DESELECT_ACTIVE = b("deselect_active", Grid, &[d(&[Key::Slash], NONE)]);
+        GRID_SELECT_FLAGGED = b("select_flagged", Grid, &[d(&[Key::A], CMD_ALT)]);
         // Shift extends the selection.
         GRID_PREVIOUS = b("previous", Grid, &[d(&[Key::ArrowLeft], NONE)]).variant(SHIFT);
         GRID_NEXT = b("next", Grid, &[d(&[Key::ArrowRight], NONE)]).variant(SHIFT);
@@ -734,6 +736,7 @@ pub(in crate::app) mod bindings {
         ]);
         DEVELOP_SELECT_ALL = b("select_all", Develop, &[d(&[Key::A], CMD)]);
         DEVELOP_SELECT_NONE = b("select_none", Develop, &[d(&[Key::D], CMD)]);
+        DEVELOP_SELECT_FLAGGED = b("select_flagged", Develop, &[d(&[Key::A], CMD_ALT)]);
         DEVELOP_UNDO = b("undo", Develop, &[d(&[Key::Z], CMD).off_card()]);
         DEVELOP_REDO = b("redo", Develop, &[d(&[Key::Z], CMD_SHIFT).off_card()]);
         /// Ctrl+Y, read apart from Cmd+Z: both in one frame undo and redo.
