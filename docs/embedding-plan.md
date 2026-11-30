@@ -541,7 +541,7 @@ What a saved mask records of its model and its input has one owner: the
 model's identity in the selection crate's manifest, the input's beside
 `SELECTION_INPUT_VERSION` in the engine as functions of plain values, with
 the app turning an extension's request into them. The texts are pinned by
-tests before the move, since saved masks are matched by them.
+tests before the move, since saved masks record them.
 
 ### Platform checks say what they mean
 
@@ -1797,7 +1797,13 @@ follows each item.
     place in the list. Its input identity is the engine's, beside
     `SELECTION_INPUT_VERSION`, as functions of plain values
     (`selection_image_key`, `selection_input_identity`), and the desktop
-    writes what the viewer collected as the input's text. The library taking
+    writes what the viewer collected as the input's text. (*Corrected*
+    2026-11-30, from Safelight's report: the text and the input image's
+    1280-pixel edge are the engine's too, `SelectionAsked` and
+    `SELECTION_INPUT_EDGE`, so the identity is made from what was asked and
+    no program writes the text by hand. For callers: `selection_input` takes
+    no edge, and `selection_input_identity` takes a `SelectionAsked` in
+    place of the text.) The library taking
     coverage is *deferred* with the selection crate's surface: no app on the
     library makes a selection; until one does, a render or export of a
     recipe with a selection mask whose pixels the process hasn't been given

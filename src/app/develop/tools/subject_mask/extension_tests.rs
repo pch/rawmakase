@@ -260,7 +260,7 @@ fn an_extensions_tiles_make_masks_as_select_subject_does() {
     assert_eq!((b.width, b.height), (asked.image.width, asked.image.height));
     assert_eq!(
         source.input,
-        mask_generator::input_identity(asked, "example-blob/1")
+        mask_generator::input_identity(asked, "example-blob/1").unwrap()
     );
     let pixels = mask_assets::resolve(&b.id).unwrap();
     let w = b.width as usize;
@@ -421,6 +421,33 @@ fn aiming_an_extensions_generator_sends_what_the_gestures_made() {
     // Done ends aiming.
     e.selection.end_prompting();
     assert!(e.selection.prompting.is_none());
+    pump(e, "the buffers", |e| leased(e) == 0);
+}
+
+/// An input a mask generator doesn't take (only a prompt or none) is refused
+/// before anything is sent to the extension, and the request ends.
+#[test]
+fn an_input_a_mask_generator_doesnt_take_is_refused_before_it_is_sent() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    let request = tile(e, "Nothing");
+    e.start_selection(
+        request,
+        Some(ViewerInput::Box {
+            x0: 0.1,
+            y0: 0.2,
+            x1: 0.3,
+            y1: 0.4,
+        }),
+    );
+    pump(e, "the refusal", settled);
+    assert!(
+        matches!(&e.selection.failure, Some((_, Failure::Failed(why))) if why.contains("box")),
+        "{:?}",
+        e.selection.failure
+    );
+    assert!(e.extensions.masks_sent().is_empty());
+    assert!(e.document.edit.recipe().masks.is_empty() && !busy_row(e));
     pump(e, "the buffers", |e| leased(e) == 0);
 }
 

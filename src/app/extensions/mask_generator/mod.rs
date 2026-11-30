@@ -479,6 +479,10 @@ pub(in crate::app) fn prepare(job: Prepare) -> Event {
             image_key,
         };
         params.validate().map_err(refused)?;
+        // Refused before the model runs, not once its answer is recorded.
+        if let Some(refusal) = params.input.as_ref().and_then(unsupported) {
+            return Err(refusal);
+        }
         Ok(Ready { params, buffers })
     })();
     Event::MaskPrepared(Box::new(Prepared {
@@ -522,7 +526,7 @@ pub(in crate::app) fn finish(job: Finish) -> Event {
         if job.answer.empty.is_some() {
             return Err(empty);
         }
-        let input = input_identity(&job.asked, &job.answer.model_key);
+        let input = input_identity(&job.asked, &job.answer.model_key)?;
         keep(
             width,
             height,
@@ -583,31 +587,54 @@ pub(in crate::app) fn image_key(width: u32, height: u32, rgb: &[u8]) -> String {
 }
 
 /// What a raster records as made from: the image, the model's `model_key`,
-/// the generator and the input
+/// the generator and what it was asked
 /// ([`selection_input_identity`](crate::develop::masks::selection_input_identity)),
-/// with what the viewer collected written as its text.
-pub(in crate::app) fn input_identity(asked: &MaskGenerate, model_key: &str) -> String {
-    let input = match &asked.input {
-        None => "auto".to_owned(),
+/// with what the viewer collected as the engine names it. A mask generator
+/// takes no input but a prompt (the manifest refuses others), so another kind
+/// is refused here too rather than recorded in a form nobody chose.
+pub(in crate::app) fn input_identity(
+    asked: &MaskGenerate,
+    model_key: &str,
+) -> Result<String, Failure> {
+    use crate::develop::masks::{PromptClick, SelectionAsked, selection_input_identity};
+    let identity =
+        |input| selection_input_identity(&asked.image_key, model_key, &asked.generator, input);
+    match &asked.input {
+        None => Ok(identity(SelectionAsked::Auto)),
         Some(ViewerInput::Prompt { clicks, bounds }) => {
-            let mut text = "prompt".to_owned();
-            for c in clicks {
-                text.push_str(&format!("|{:.4},{:.4},{}", c.x, c.y, c.positive));
-            }
-            if let Some(b) = bounds {
-                text.push_str(&format!("|{:.4?}", [b.x0, b.y0, b.x1, b.y1]));
-            }
-            text
+            let clicks: Vec<PromptClick> = clicks
+                .iter()
+                .map(|c| PromptClick {
+                    x: c.x,
+                    y: c.y,
+                    positive: c.positive,
+                })
+                .collect();
+            Ok(identity(SelectionAsked::Prompt {
+                clicks: &clicks,
+                bounds: bounds.map(|b| [b.x0, b.y0, b.x1, b.y1]),
+            }))
         }
-        // Only `prompt` is collected for mask generators so far.
-        Some(other) => serde_json::json!(other).to_string(),
+        Some(
+            other @ (ViewerInput::Point { .. }
+            | ViewerInput::Points { .. }
+            | ViewerInput::Box { .. }),
+        ) => Err(unsupported(other).expect("not a prompt")),
+    }
+}
+
+/// Why a mask generator can't be given `input`, if it can't: it takes a
+/// prompt or nothing, as its manifest says.
+fn unsupported(input: &ViewerInput) -> Option<Failure> {
+    let kind = match input {
+        ViewerInput::Prompt { .. } => return None,
+        ViewerInput::Point { .. } => "point",
+        ViewerInput::Points { .. } => "points",
+        ViewerInput::Box { .. } => "box",
     };
-    crate::develop::masks::selection_input_identity(
-        &asked.image_key,
-        model_key,
-        &asked.generator,
-        &input,
-    )
+    Some(Failure::Failed(format!(
+        "a mask generator takes no {kind} input"
+    )))
 }
 
 #[cfg(test)]

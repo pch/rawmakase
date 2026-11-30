@@ -81,13 +81,13 @@ fn the_input_identity_covers_the_model_the_generator_and_the_input() {
         image,
         image_key: "k".into(),
     };
-    let identity = input_identity(&asked, "v1");
-    assert_ne!(identity, input_identity(&asked, "v2"));
+    let identity = input_identity(&asked, "v1").unwrap();
+    assert_ne!(identity, input_identity(&asked, "v2").unwrap());
     let other = MaskGenerate {
         generator: "other".into(),
         ..asked.clone()
     };
-    assert_ne!(identity, input_identity(&other, "v1"));
+    assert_ne!(identity, input_identity(&other, "v1").unwrap());
     let clicked = MaskGenerate {
         input: Some(ViewerInput::Prompt {
             clicks: vec![Click {
@@ -99,9 +99,9 @@ fn the_input_identity_covers_the_model_the_generator_and_the_input() {
         }),
         ..asked.clone()
     };
-    assert_ne!(identity, input_identity(&clicked, "v1"));
-    assert_eq!(identity, input_identity(&asked, "v1"));
-    // Saved masks are matched by these texts: a change to how they are made
+    assert_ne!(identity, input_identity(&clicked, "v1").unwrap());
+    assert_eq!(identity, input_identity(&asked, "v1").unwrap());
+    // Saved masks record these texts: a change to how they are made
     // makes every raster saved before it look made from another input.
     assert_eq!(
         image_key(2, 1, &[1, 2, 3, 4, 5, 6]),
@@ -131,7 +131,22 @@ fn the_input_identity_covers_the_model_the_generator_and_the_input() {
         }),
         ..asked
     };
-    assert_eq!(input_identity(&bounded, "v1"), "49e4bdcb46b415bb");
+    assert_eq!(input_identity(&bounded, "v1").unwrap(), "49e4bdcb46b415bb");
+    // A kind of input mask generators don't take is refused, not recorded in
+    // a form nobody chose.
+    let boxed = MaskGenerate {
+        input: Some(ViewerInput::Box {
+            x0: 0.1,
+            y0: 0.2,
+            x1: 0.3,
+            y1: 0.4,
+        }),
+        ..bounded
+    };
+    assert!(matches!(
+        input_identity(&boxed, "v1"),
+        Err(Failure::Failed(why)) if why.contains("box")
+    ));
 }
 
 #[test]

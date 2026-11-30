@@ -49,9 +49,60 @@ pub fn overlay_weights(
 /// Version of [`selection_input`]'s policy; part of what a generated selection records.
 pub const SELECTION_INPUT_VERSION: u32 = 1;
 
+/// The longest side, in pixels, of the image [`selection_input`] gives a
+/// selection model. The networks look at about 1024; more only makes the
+/// stored raster larger. Two programs record the same identity for one
+/// request only when they render the photo alike, at this size and
+/// [`SELECTION_INPUT_VERSION`].
+pub const SELECTION_INPUT_EDGE: u32 = 1280;
+
+/// What a selection was asked to find, part of its raster's identity
+/// ([`selection_input_identity`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SelectionAsked<'a> {
+    /// Found from the photo alone, as Select Subject and Select Sky do.
+    Auto,
+    /// A prompt: clicks in the order they were made, and a box
+    /// (`[left, top, right, bottom]`), as fractions of the image frame.
+    Prompt {
+        clicks: &'a [PromptClick],
+        bounds: Option<[f32; 4]>,
+    },
+}
+
+/// One click of a [`SelectionAsked::Prompt`]: where, as fractions of the
+/// image frame's width and height, and whether it adds what is under it
+/// (`true`) or takes it away.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PromptClick {
+    pub x: f32,
+    pub y: f32,
+    pub positive: bool,
+}
+
+/// What a selection was asked, as the text its raster's identity is made
+/// from: `auto`, or `prompt` and each click and the box, each value rounded
+/// to four places (`-0.0` reads `-0.0000`). Saved masks record identities made
+/// from it, so it never changes form.
+fn selection_input_text(asked: SelectionAsked<'_>) -> String {
+    match asked {
+        SelectionAsked::Auto => "auto".to_owned(),
+        SelectionAsked::Prompt { clicks, bounds } => {
+            let mut text = "prompt".to_owned();
+            for c in clicks {
+                text.push_str(&format!("|{:.4},{:.4},{}", c.x, c.y, c.positive));
+            }
+            if let Some([left, top, right, bottom]) = bounds {
+                text.push_str(&format!("|[{left:.4}, {top:.4}, {right:.4}, {bottom:.4}]"));
+            }
+            text
+        }
+    }
+}
+
 /// The digest a selection's input image is known by: its size, its pixels
 /// (8-bit RGB, rows packed, as [`selection_input_recipe`] renders them) and
-/// [`SELECTION_INPUT_VERSION`]; 32 hex digits. Saved masks are matched by it.
+/// [`SELECTION_INPUT_VERSION`]; 32 hex digits. Saved masks record it.
 pub fn selection_image_key(width: u32, height: u32, rgb: &[u8]) -> String {
     use rawmakase_model::storage::{FNV_OFFSET, fnv1a};
     let header = [
@@ -67,15 +118,17 @@ pub fn selection_image_key(width: u32, height: u32, rgb: &[u8]) -> String {
 /// What a selection's raster records as made from, so its provenance names
 /// exactly what made it: the image ([`selection_image_key`]), what the
 /// answer depends on besides the pixels (`model_key`, the model's and its
-/// processing's identity), the `generator` asked, and the `input` it was
-/// given as text (`auto`, or a prompt's clicks and bounds); 16 hex digits.
-/// Saved values are only read, never computed again.
+/// processing's identity), the `generator` asked (for the built-in
+/// selections, [`FEATURE_SUBJECT`](crate::model::masks::FEATURE_SUBJECT) and
+/// [`FEATURE_SKY`](crate::model::masks::FEATURE_SKY)), and what it was
+/// `asked`; 16 hex digits. Saved values are only read, never computed again.
 pub fn selection_input_identity(
     image_key: &str,
     model_key: &str,
     generator: &str,
-    input: &str,
+    asked: SelectionAsked<'_>,
 ) -> String {
+    let input = selection_input_text(asked);
     use rawmakase_model::storage::{FNV_OFFSET, fnv1a};
     let source = fnv1a(
         fnv1a(FNV_OFFSET, image_key.as_bytes()),
@@ -110,13 +163,13 @@ pub fn selection_input_recipe(user: &crate::model::recipe::Recipe) -> crate::mod
 }
 
 /// The photo as a selection model takes it: sRGB, oriented, over the camera's default
-/// crop (the image frame), at most `max_edge` pixels on the long side.
+/// crop (the image frame), at most [`SELECTION_INPUT_EDGE`] pixels on the long side.
 pub fn selection_input(
     image: &crate::camera_data::CameraImage,
     user: &crate::model::recipe::Recipe,
-    max_edge: u32,
     cancel: Cancel<'_>,
 ) -> anyhow::Result<crate::rendered::Rendered> {
+    let max_edge = SELECTION_INPUT_EDGE;
     let recipe = selection_input_recipe(user);
     // The model looks at about a megapixel: reduce the sensor image first, as Fit
     // does, instead of developing every pixel only to throw most of them away.
