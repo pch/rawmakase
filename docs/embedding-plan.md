@@ -1961,6 +1961,109 @@ the crates directly has to change.
   limit, when a held gesture's step drops the oldest as the click ends it,
   now goes nowhere, where the count went to the new oldest state.
 
+### What changed for callers
+
+For a program that uses the crates under the library directly, as
+Safelight does, and not only `rawmakase-core`: what each stage changed that
+its build or behaviour notices, from the merged diffs (base `9d6dc2f7d`).
+The library's own changes are in [the guide's list](embedding.md#changes).
+Additions are left out unless they replace something.
+
+**Stage 1** ([#1318](https://github.com/pch/rawmakase/pull/1318)):
+- `rawmakase-model`: typed causes (`error::{Invalid, Missing, Changed,
+  Exists}`, and `Cancelled` in `rawmakase-cancel`): tell a cancelled job by
+  `downcast_ref`, not its message.
+- Folders and caches are values: `DecodeCache::new` and `AiCache::new`
+  take the build id, `DecodeCache::key` takes `&self`; every opener in
+  `rawmakase-decode` (`photo::open`, `open_source`, `editable_preview::open`,
+  `camera_look`'s) takes the lens profiles; `lens::lcp::Profiles`,
+  `camera_profiles::ProfileLibrary`, `lensfun::installed::Handle`,
+  `interop::presets::PresetLibrary`, `export::watermark::Watermarks` and
+  `export::fonts::Fonts` replace the free functions and process-wide caches
+  they had (`library_dirs`, `load`, `installed`, …), and the functions that
+  used them take the handle.
+- `interop::export_settings`: `UserFolders` is a new argument of
+  `base_folder`, `target`, `target_for` and `export_folder`.
+- `rawmakase-export`: `Batch` gains `watermarks`, `lenses`, `profiles` and
+  `fits`; `job::Job` gains `watermarks` and `lenses`.
+- `rawmakase-engine`: `ExportBackend::from_env` is `with_switch`; no
+  environment variable is read.
+- `model::color::curve`: `ToneCurve::insert` returns `Inserted` (its
+  `index()` is the old value), `move_point` returns `bool`.
+
+**Stage 2** ([#1359](https://github.com/pch/rawmakase/pull/1359)):
+- `rawmakase-engine`: the GPU backends are features (`metal`, `vulkan`,
+  `dx12`), none on by default: without one a direct dependent renders on
+  the CPU. `Processor::new` and `PreviewRenderer::with_gpu` take a
+  `gpu::Options`; `gpu::backends` and `backend_options` are gone, and the
+  DirectX compiler's folder is a value.
+- `gpu::Display` gains `pixels`, and `Frame` its `pixels`: a struct literal
+  needs it, or `..Default::default()`.
+
+**Stage 3** ([#1368](https://github.com/pch/rawmakase/pull/1368),
+[#1372](https://github.com/pch/rawmakase/pull/1372)):
+- `rawmakase-editing` is new, the desktop's edit session moved out:
+  `EditSession`, `History`, `Opening`/`Stored`, `begin_save` and
+  `finish_save` with a ticket.
+- `before_after::transfer` takes Before unframed, as copied or as the
+  photo starts. It is new here, with that contract from the start; what
+  changed was the desktop code it replaced, which framed Before first, so a
+  copy of that code must stop framing it.
+- `rawmakase-export`: `job::run` returns `Noted` (its `text()` is the old
+  message), and an over-limit export reports `OverLimit`.
+
+**Stage 4** ([#1375](https://github.com/pch/rawmakase/pull/1375)):
+- `rawmakase-model-install` is `rawmakase-install`, with Lensfun's
+  installer; `models::install` takes `PinnedFile` (then the model's).
+- `rawmakase-denoise`: the installer, `bench`, `model_dir` and the
+  command line are gone, replaced by `pack`; `Service::new` and `on` take
+  ONNX Runtime's candidate paths; the loader returns `InferenceError`
+  rather than a `String`; failures keep their kinds.
+- `rawmakase-inference`: `LoadOptions` takes `runtime: Vec<PathBuf>`;
+  `runtime_search_dirs` is gone, and a second, different runtime is
+  refused.
+- `rawmakase-selection`: `Subject::load` is `load_with`.
+- `rawmakase-catalog`: catalogs open through `catalog::Opener` (the
+  computer, its folders, Trash, the legacy store and the file readers);
+  `Catalog::create`/`open` are left to tests; `install_file_readers` and
+  `Computer::this` are gone; the thumbnail budget is the `Previews`
+  handle's.
+- `rawmakase-export`: `Batch` gains `in_flight` (an `InFlight`, `Default`),
+  and `job::run` takes it; `export::remove_unfinished` is
+  `InFlight::remove_unfinished`.
+- `rawmakase-interop`: `ExportSettings::load`/`save` are `load_from`/
+  `save_to`; rename settings and templates take their folder.
+- `rawmakase-decode`: `decode_cache::cache_dir` is gone; `file_info` is new
+  in its place for photo info.
+
+**Stages 5 and 6** ([#1381](https://github.com/pch/rawmakase/pull/1381)):
+- `rawmakase-engine`: `quality::Output` loses `pixels()` and `Hdr`: an HDR
+  master asked of an SDR entry point is an error.
+- `rawmakase-model::storage`: `data_dir`, `local_data_dir` and
+  `asset_dirs` are gone: the caller gives its folders.
+- `rawmakase-editing`: the whole-recipe step is `replace_as_step`
+  (`replace` and `commit` are left to tests); the undo log is opt-in
+  (`EditSession::with_undo_log`), and `editing::sequence` is gone.
+- `rawmakase-catalog`: `NewPhotoDefaults::new` takes the metadata only.
+- `rawmakase-export`: `Watermarks::in_dir` is `in_data_dir`.
+
+**After the stages, 30 November:**
+- [#1397](https://github.com/pch/rawmakase/pull/1397): AI Denoise's
+  `Loader` is a struct (`Loader::new(load, name)`, `onnx_runtime`), and
+  naming `Provider::NeuralEngine` is enough to run there.
+- [#1402](https://github.com/pch/rawmakase/pull/1402): beyond 100
+  megapixels an image that isn't a mosaic develops at half size in the
+  reduced mode.
+- [#1386](https://github.com/pch/rawmakase/pull/1386),
+  [#1390](https://github.com/pch/rawmakase/pull/1390): a RAW under a name
+  the Library doesn't list, or saved as a TIFF or JPEG, opens as its RAW.
+
+**Outside the library's stages**, from the desktop's own work in the same
+weeks: `gpu::Display::scope` and `Frame::scope` (the vectorscope,
+[#1374](https://github.com/pch/rawmakase/pull/1374)); `Recipe::negative`
+and `Recipe::lens_file_correction` (new fields, so struct literals need
+them).
+
 ## Deferred
 
 Each is left until a user asks for it, or until what it would cost is shown

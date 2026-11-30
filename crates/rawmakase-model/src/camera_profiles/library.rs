@@ -327,6 +327,12 @@ fn listed_in(dirs: &[PathBuf], m: &Metadata, cameras: &Cameras) -> Listed {
             .flatten()
             .map(Arc::new),
     );
+    for p in super::film_looks::listed(m) {
+        if let Some(look) = &p.enhanced {
+            groups.insert(&p.name, &look.uuid, super::film_looks::GROUP);
+        }
+        profiles.push(Arc::new(p));
+    }
     let mut files = Vec::new();
     for dir in dirs {
         collect(dir, 0, &mut files);
@@ -655,7 +661,10 @@ pub(super) fn import_into(
         super::fitted::MATRIX_BASE,
         "Adobe Standard",
         "Adobe Color",
-    ] {
+    ]
+    .into_iter()
+    .chain(super::film_looks::names())
+    {
         names.profile(name);
     }
     let mut existing = Vec::new();

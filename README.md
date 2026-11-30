@@ -26,7 +26,7 @@ It is a personal project in active development. It develops photos from almost e
 - **AI masks**: one-click Select Subject, Sky and Background, made by models running on this computer or on a [remote worker](docs/remote-inference.md), and refined with brushes, ranges and gradients; see [masking](docs/masking.md#select-subject-sky-and-background).
 - **AI object removal (experimental)**: AI Remove and AI Replace regenerate what you paint over, with a prompt, through the AI Retouch extension and your own API key; see [AI Retouch](docs/retouching.md#ai-remove-and-ai-replace-experimental).
 - **Library**: SQLite catalogs, folders, ratings, flags, color labels, filtering, and non-destructive Lightroom `.lrcat` import with folder relinking.
-- **Presets and profiles**: 26 built-in presets and your Lightroom XMP presets; RAWmakase's own Standard and Color profiles for every camera with a usable color matrix, plus DCP and XMP camera profiles you import yourself, and `.cube` LUTs imported as looks, as Camera Raw makes them.
+- **Presets and profiles**: 28 built-in presets and your Lightroom XMP presets; RAWmakase's own Standard and Color profiles and the measured [Fuji-ish film looks](docs/lightroom-profiles.md#fuji-ish-film-looks) for every camera with a usable color matrix, plus DCP and XMP camera profiles you import yourself, and `.cube` LUTs imported as looks, as Camera Raw makes them.
 - **Non-destructive**: the contents of your originals are never modified. Edits live in the catalog, and all writes are atomic.
 - **Fast previews**: every change renders at viewport size, with the color and tone stage on the GPU (Metal on macOS, Vulkan on Linux, DirectX 12 on Windows) and a CPU fallback.
 - **Command line and headless rendering**: inspect, render, export thumbnails, import catalogs and profiles, and benchmark without the GUI; render on a server or in a container with no display or GPU.
@@ -90,6 +90,8 @@ Download the package for your architecture (`amd64`/`x86_64` or `arm64`/`aarch64
 
 Arch packages use system dependencies. A working graphics driver is required; install your desktop's `xdg-desktop-portal` backend for native file dialogs.
 
+The DEB, RPM and Arch packages also install a thumbnailer (`/usr/share/thumbnailers/rawmakase.thumbnailer`), so file managers that use freedesktop thumbnailers (Nautilus, Folio, Thunar through tumbler) can show RAW files by their embedded previews, upright, with `rawmakase thumbnail`. Where another thumbnailer handles the same RAW types, the file manager picks one: tumbler prefers its own RAW thumbnailer when it has one. Nemo makes thumbnails only of files smaller than 1 MB unless Preferences › Preview allows larger ones. A file manager may keep the icons it already cached for RAW files; clear `~/.cache/thumbnails` to make them again. `make install` installs the thumbnailer only with a prefix under `/usr` (GNOME's thumbnailer sandbox sees `/usr` alone); the tarball and AppImage carry it but install nothing.
+
 **AUR publication is paused.** Install the Arch package directly, or (on Arch Linux ARM too) download and extract `rawmakase-<version>-arch-recipe.tar.gz` into an empty folder and build as a normal user:
 
 ```sh
@@ -123,7 +125,7 @@ You need Rust 1.98 or newer and a C compiler (a few Rust crates, such as the cat
 
 ```sh
 make                                  # cargo build --release --locked
-make install PREFIX="$HOME/.local"    # binary, desktop entry, icon and licenses
+make install PREFIX="$HOME/.local"    # binary, desktop entry, icon and licenses (the thumbnailer only under /usr)
 ```
 
 `make install` never builds, so `make && sudo make install PREFIX=/usr` does not compile as root. `make uninstall` removes the installed files.
@@ -181,7 +183,7 @@ Every camera with a usable color matrix gets two profiles of RAWmakase's own: **
 
 ```sh
 rawmakase inspect photo.dng
-rawmakase thumbnail photo.dng embedded.jpg
+rawmakase thumbnail --size 512 photo.dng thumbnail.png   # embedded preview, upright
 rawmakase render photo.dng edited.jpg --exposure 0.7 --max-edge 2400
 rawmakase render photo.dng small.jpg --max-edge 1600 --quality 80
 rawmakase render photo.dng edited.tiff --xmp preset.xmp
@@ -193,6 +195,8 @@ rawmakase help
 ```
 
 `render` starts where the app would. With `--catalog Photos.rawmakase` it uses the photo's edit in that catalog: its saved edit, else its Lightroom edit, else the raw defaults. A path names the master, not a virtual copy, and a photo the catalog doesn't have is an error. Without a catalog it uses the raw defaults chosen in Preferences. `--recipe` replaces that starting point with a saved RAWmakase preset; `--xmp` applies an XMP preset on top of it, so settings the XMP leaves out keep the starting point's values. For a render that depends on nothing saved, pass `--recipe`. The catalog's export settings don't apply: the output is what the command line asks for. It needs `--overwrite` to replace an existing file. `--quality 1–100` sets a JPEG's quality, as the Export dialog's slider does (92 without it); a `.jxl` output is lossless unless `--jxl-quality` gives it one. `render-batch --quality` applies to the jobs it writes as JPEG.
+
+`thumbnail` writes the photo's embedded preview (a JPEG, PNG, TIFF or HEIC is decoded instead), turned upright, without developing it. `--size` gives the long edge in pixels, never enlarged; without it the preview keeps its own size. The output's extension picks its format (`.png`, `.jpg`, `.webp`; PNG for any other), and an existing file is replaced. It reads no lens profiles, so a file manager can run it for each file as a thumbnailer (`rawmakase thumbnail --size %s %i %o`).
 
 ### Headless rendering
 

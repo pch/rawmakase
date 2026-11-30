@@ -37,6 +37,8 @@ pub(super) const FILES: &[(&str, &str)] = files![
     "Grain/Light.xmp",
     "Grain/Medium.xmp",
     "Grain/Heavy.xmp",
+    "Grain/Fuji-ish Weak.xmp",
+    "Grain/Fuji-ish Strong.xmp",
     "Vignetting/Subtle.xmp",
     "Vignetting/Strong.xmp",
     "Vignetting/Light.xmp",

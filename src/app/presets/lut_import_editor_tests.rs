@@ -30,7 +30,9 @@ fn import_cube_luts_asks_the_space_before_the_files() {
     };
     // Keep the menu independent of the user's installed look packs: enough
     // real looks would put the import action below the popup's scroll clip.
-    let profiles = crate::camera_profiles::listed_from(&[], &m).profiles;
+    // With their groups, as the library lists them: the built-in film looks go in a
+    // submenu, not above the menu's actions.
+    let listed = crate::camera_profiles::listed_from(&[], &m);
     editor.document.reset(None);
     let (generation, _) = editor.document.start_load();
     for event in [
@@ -46,9 +48,9 @@ fn import_cube_luts_asks_the_space_before_the_files() {
         })),
         Event::Profiles {
             id: generation,
-            profiles,
+            profiles: listed.profiles,
             errors: Vec::new(),
-            groups: Default::default(),
+            groups: listed.groups,
             imported: false,
         },
     ] {

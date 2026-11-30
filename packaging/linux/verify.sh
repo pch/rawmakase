@@ -14,6 +14,12 @@ rawmakase --version
 test -f /usr/share/applications/rawmakase.desktop
 test -f /usr/share/icons/hicolor/scalable/apps/rawmakase.svg
 test -f /usr/share/licenses/rawmakase/LICENSE
+# The file managers' thumbnailer, from the first release that ships it, and
+# the command it runs.
+if [ "$(printf '%s\n' 0.9.1 "$(rawmakase --version | awk '{print $2}')" | sort -V | head -n1)" = 0.9.1 ]; then
+  test -f /usr/share/thumbnailers/rawmakase.thumbnailer
+  grep -q '^Exec=rawmakase thumbnail --size %s %i %o$' /usr/share/thumbnailers/rawmakase.thumbnailer
+fi
 if ldd /usr/lib/rawmakase/rawmakase | grep -q 'not found'; then exit 1; fi
 # The runtime the subject selection model needs is opened lazily, so only loading it
 # shows it works on a clean system. Pull requests install the published 0.1.8
