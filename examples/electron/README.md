@@ -47,7 +47,7 @@ would ship it, and Windows' FXC compiles without it.
 
 | File | What it is |
 | --- | --- |
-| [`src/editor.rs`](src/editor.rs) | The editor: the photo, its edit session (the recipe, its History and its unsaved changes) and the render thread, which runs the library's `RenderLoop` (the newest edit replaces the one waiting, the running render finishes and shows, a draft shows first when the library says one is due, and a render is cancelled only when its photo or view is gone), all on the Rust side. An edit arrives as a control's name and a value, or a curve point added, moved or removed, held while the control is dragged; the controls' state and the session's history go back as JSON and frames as RGBA. No Node in it. |
+| [`src/editor.rs`](src/editor.rs) | The library's `Editor` with what this app adds: the context built from the app's folders, the render thread running the editor's `Renders`, and each operation in the interface's terms. The library holds the photo, its decode and its edit session (the recipe, its History and its unsaved changes), renders what is shown (the newest edit replaces the one waiting, a draft shows first when it says one is due, and a photo or view that goes away cancels its renders), numbers the revisions frames carry, and keeps opens and saves in order. An edit arrives as a control's name and a value, or a curve point added, moved or removed, held while the control is dragged, naming the photo by its key; the controls' state, the session's history and the revision go back as JSON, and frames as RGBA. A call naming a photo another has replaced, or an open superseded by a later one, changes nothing, and the page hears nothing of it. No Node in it. |
 | [`src/binding.rs`](src/binding.rs) | The Node addon (napi-rs) over the editor, built with the `addon` feature. Opening and exporting return promises and run on Node's thread pool; frames come back through a thread-safe function. |
 | [`main.js`](main.js), [`preload.js`](preload.js) | Electron's main process, which loads the addon and passes edits and frames over IPC, and the small API the page gets. Context isolation and the sandbox are on; the page has no Node. |
 | [`renderer/`](renderer/app.js) | The page. Sliders are built from what the library says of each control (range, step, scale, text); nothing about a control is written in JavaScript. |
@@ -57,8 +57,9 @@ Where the app keeps RAWmakase's data (`main.js`, `folders`) is given to the
 library as values: a data folder, and a cache folder with the addon's build
 as the cache's build id. The app sets no environment variable and writes no
 `unsafe`; its root denies it, since what `#[napi]` expands to allows it for
-itself, and the editor forbids it. The render loop's scheduling is the
-library's, and tested there (`rawmakase-core`'s `render_loop` tests).
+itself, and the editor forbids it. The render loop's scheduling and the
+order of opens and saves are the library's, and tested there
+(`rawmakase-core`'s `render_loop` and `editor` tests).
 
 ## Tests and measures
 
@@ -73,7 +74,8 @@ cargo run --release --bin headless -- bench --home <dir> <photo> --edge <pixels>
 
 - **The editor** ([`tests/editor.rs`](tests/editor.rs)): on the color-chart
   DNG, as the addon drives it: controls by name, the curve, Undo, Redo and
-  unsaved changes, a new view or photo.
+  unsaved changes, a new view or photo, and calls naming a photo another has
+  replaced.
 - **The desktop's pixels** ([`tests/pixels.rs`](tests/pixels.rs)): the
   example's 16-bit TIFF and `rawmakase render --recipe` of the same photo with
   the recipe the example saved as a preset (`headless --recipe`) decode to
