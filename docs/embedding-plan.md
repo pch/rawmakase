@@ -2112,6 +2112,32 @@ weeks: `gpu::Display::scope` and `Frame::scope` (the vectorscope,
 and `Recipe::lens_file_correction` (new fields, so struct literals need
 them).
 
+### The editor lifted into the library
+
+The examples each carried the glue around one open photo (its decode, its
+edit session, the render loop, opens superseding one another, saves in
+order, an export naming its photo), and every bug outside reviewers found
+in them was there; the two copies already disagreed on how a superseded
+open is told apart. `rawmakase_core::Editor` owns it (the `edit` feature),
+designed with an architectural review before any code: every call names
+its photo by a `PhotoKey` from `ask` (on the interface's thread, which
+orders opens), a call naming a photo no longer shown is `NotOpen`, a
+superseded open is cancelled, a photo is handed back with its edit
+(`Closed`, saved with `Closed::save`) between saves and never in the middle
+of one, saves land in order with the app's own store, each change returns
+its revision, and the render thread stays the app's (`Renders`). Measure 3
+(small glue), in lines that are neither blank nor comments: the Swift
+example's Rust went from 562 to 421 and the Electron example's from 678 to
+574, and neither holds a lock, flag or counter of its own; what is left is
+each binding's records and one forwarding call for each operation. The
+interface sides kept their size (263 lines of Swift, 416 of the page's
+JavaScript): the frame floor and the silence on a late call are theirs.
+Left for later: a staged open (Half, then Full); the photo replaced saved
+by an example (neither has a store of its own: Save writes where the user
+chooses); and frames while the view changes (a window resized, a region
+panned), which each change cancels now: showing them would need a frame to
+say which view it is of.
+
 ## Deferred
 
 Each is left until a user asks for it, or until what it would cost is shown

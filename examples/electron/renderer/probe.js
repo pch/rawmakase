@@ -35,20 +35,22 @@ editor.onProbe(async () => {
         return true
       })
     })
-  const frameOf = (edit, draft) =>
-    frameWhere((frame) => frame.edit === edit && frame.draft === draft)
-  // The newest edit's frame, which may be on screen already.
+  const frameOf = (revision, draft) =>
+    frameWhere((frame) => frame.revision === revision && frame.draft === draft)
+  // The frame of the newest change, or a later one (a change of view), which
+  // may be on screen already.
   const latestFrame = async () => {
-    while (app.shown.edit !== app.edit || app.shown.draft) await sleep(20)
+    while (app.shown.revision < app.revision || app.shown.draft) await sleep(20)
     await nextPaint()
   }
 
-  // Moves a slider as dragging its thumb does.
+  // Moves a slider as dragging its thumb does. Resolves with the revision the
+  // editor answered with, before its frame can arrive.
   const slide = (id, value) => {
     const { control, range } = app.controls.get(id)
     range.value = toPosition(control, value)
     range.dispatchEvent(new Event('input', { bubbles: true }))
-    return app.edit
+    return app.changing
   }
   const pointer = (target, type, x = 0, y = 0) =>
     target.dispatchEvent(
@@ -95,9 +97,8 @@ editor.onProbe(async () => {
     await sleep(400)
     await shot('1-empty')
 
-    const openEdit = nextEdit()
     const first = frameWhere((frame) => !frame.draft)
-    app.opened(JSON.parse(await editor.probe('open', openEdit)))
+    app.opened(JSON.parse(await editor.probe('open')))
     await first
     await shot('2-photo-open')
     report.photo = app.photo
@@ -110,9 +111,9 @@ editor.onProbe(async () => {
     const fullFrames = []
     const firstPixels = []
     for (let step = 1; step <= 40; step += 1) {
-      const edit = slide('exposure', exposureAt(step))
-      const first = frameWhere((frame) => frame.edit === edit)
-      const full = frameOf(edit, false)
+      const revision = await slide('exposure', exposureAt(step))
+      const first = frameWhere((frame) => frame.revision === revision)
+      const full = frameOf(revision, false)
       firstPixels.push(journey(await first))
       fullFrames.push(journey(await full))
     }
@@ -125,16 +126,16 @@ editor.onProbe(async () => {
     const drag = async () => {
       const before = frames.length
       const started = clock()
-      let edit = 0
+      let last = null
       const edits = 300
       for (let step = 0; step < edits; step += 1) {
-        edit = slide('exposure', -1 + (2 * step) / (edits - 1))
+        last = slide('exposure', -1 + (2 * step) / (edits - 1))
         if (step % 4 === 3) await sleep(0)
       }
       const sent = clock() - started
-      const lastFrame = await frameOf(edit, false)
+      const lastFrame = await frameOf(await last, false)
       const shown = frames.slice(before).map((entry) => entry.frame)
-      const inOrder = shown.every((frame, i) => i === 0 || frame.edit >= shown[i - 1].edit)
+      const inOrder = shown.every((frame, i) => i === 0 || frame.revision >= shown[i - 1].revision)
       return {
         edits,
         sentInMs: sent,

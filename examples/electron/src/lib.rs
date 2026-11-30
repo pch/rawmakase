@@ -2,8 +2,8 @@
 //! RAWmakase's library, `rawmakase-core`, which is the only RAWmakase crate it
 //! depends on.
 //!
-//! - [`editor`] is the editor itself: one photo, its recipe and the render
-//!   thread, which runs the library's render loop, with no Node in it.
+//! - [`editor`] is the library's editor with what this app adds: its
+//!   context, its render thread and its answers as JSON, with no Node in it.
 //! - `binding` (with the `addon` feature) is the Node addon over the editor.
 // No `unsafe` is written here. The editor forbids it; the root can
 // only deny it, because what `#[napi]` expands to in `binding` allows it for
