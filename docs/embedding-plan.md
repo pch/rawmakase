@@ -1351,7 +1351,10 @@ so the design is proved on one path before it is spread.
    editor, 531 now) and 206 of Swift that talk to the binding, the views
    185; and the ninth: the chart renders in the iOS simulator. There is no
    Xcode project, so no app bundle for an iPad or iPhone: the simulator
-   runs the tests, not the window. With step 7 the example turns on
+   runs the tests, not the window. (*Corrected* after the plan: the
+   example has an iPad and iPhone app now, `App/RAWmakase.xcodeproj`, which
+   CI builds for the simulator and `scripts/run-simulator.sh` runs there;
+   it has still never run on a device.) With step 7 the example turns on
    `gpu-metal`, as the other two turn on their target's backend: Metal is
    the only one Apple's systems have, and the simulator test then renders on
    it (the iOS simulator's Metal on a Mac) where the system gives one, and
