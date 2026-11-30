@@ -142,6 +142,13 @@ pub(crate) fn camera_exif(path: &Path) -> Option<rawmakase_interop::exif::Camera
 pub(crate) fn embedded_xmp(path: &Path) -> Option<Vec<u8>> {
     rawmakase_raw::embedded_xmp(&mut std::fs::File::open(path).ok()?)
 }
+/// Whether the file at `path` starts as a TIFF does, or as the RAWs whose
+/// container is a TIFF with a header of its own (Olympus's ORF and ORI,
+/// Panasonic's RW2), as the TIFF reader knows them; `false` when it can't be
+/// read. Reads its first eight bytes.
+pub(crate) fn starts_as_tiff(path: &Path) -> bool {
+    std::fs::File::open(path).is_ok_and(|file| rawmakase_model::tiff::Tiff::open(file, 0).is_some())
+}
 /// Whether the file at `path` is a JPEG or a PNG and not a RAW, whatever its
 /// name says ([`rawmakase_raw::is_rendered`]). `false` when it can't be read.
 pub(crate) fn is_rendered(path: &Path) -> bool {

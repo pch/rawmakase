@@ -50,8 +50,11 @@ pub struct Photo {
 }
 
 impl Context {
-    /// Opens the photo at `path`: a RAW by its extension, anything else as a
-    /// rendered file (JPEG, PNG, TIFF, WebP, AVIF, HEIF, JPEG XL).
+    /// Opens the photo at `path`: a RAW by its extension, unless its content
+    /// is a JPEG or a PNG, and anything else as a rendered file (JPEG, PNG,
+    /// TIFF, WebP, AVIF, HEIF, JPEG XL). A TIFF under a name listed neither
+    /// way (an Olympus ORI, a Sinarback STI) opens as the RAW it is when the
+    /// RAW decoders read it.
     ///
     /// A RAW's header and metadata are read, and its pixels are left for
     /// [`Photo::decode`]. A rendered file is decoded here, which is why opening
