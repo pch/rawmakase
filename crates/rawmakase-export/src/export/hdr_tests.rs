@@ -729,6 +729,7 @@ fn a_lossless_hdr_jpeg_xl_of_grain_beside_black_opens() -> Result<()> {
             &s,
             &target,
             Replace::NoClobber,
+            None,
             Cancel::NEVER,
             |_| {},
         )?;
