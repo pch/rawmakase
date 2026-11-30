@@ -237,6 +237,10 @@ impl core::marker::StructuralPartialEq for rawmakase_core::View
 pub struct rawmakase_core::AiDenoise
 impl rawmakase_core::AiDenoise
 pub fn rawmakase_core::AiDenoise::is_installed(&self) -> bool
+pub fn rawmakase_core::AiDenoise::neural_engine(&self) -> bool
+pub fn rawmakase_core::AiDenoise::neural_engine_available() -> bool
+pub fn rawmakase_core::AiDenoise::neural_engine_failure(&self) -> core::option::Option<alloc::string::String>
+pub fn rawmakase_core::AiDenoise::set_neural_engine(&self, bool)
 pub fn rawmakase_core::AiDenoise::stop(&self, core::time::Duration) -> bool
 impl core::clone::Clone for rawmakase_core::AiDenoise
 pub fn rawmakase_core::AiDenoise::clone(&self) -> Self

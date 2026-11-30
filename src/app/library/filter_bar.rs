@@ -86,6 +86,11 @@ impl Library {
                 });
             });
     }
+    /// Lightroom's Cmd+F: the grid, with its Search field taking the keyboard.
+    pub(in crate::app) fn find(&mut self) {
+        self.show_grid();
+        self.focus_search = Some(self.ctx.cumulative_pass_nr());
+    }
     /// Cmd+L: turns the filter bar off or back on, keeping what is set.
     pub(super) fn toggle_filters(&mut self) {
         self.filters.enabled = !self.filters.enabled;
@@ -101,6 +106,9 @@ impl Library {
                 .min_size(Vec2::new(0., COMPACT_SEGMENT_HEIGHT))
                 .vertical_align(egui::Align::Center),
         );
+        if self.focus_search.take() == Some(ui.ctx().cumulative_pass_nr()) {
+            field.request_focus();
+        }
         let changed = crate::app::ui::widgets::named(field, "Search")
             .on_hover_text("Search filename, keyword, capture date, label, camera or lens")
             .changed();

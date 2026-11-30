@@ -13,8 +13,9 @@
 //! covering the 100% view, and the final result as [`Update`]s.
 //!
 //! A job's inputs are captured once, as its [`key`]: the file's identity, the model's
-//! digest, the adapter version, the provider and the build, which name its cache entry
-//! too. A request for a key already queued or running waits for that job. Shutdown
+//! digest, the adapter version, the provider, the model the loader runs there (the
+//! Neural Engine's converted one, or an app's own) and the build, which name its cache
+//! entry too. A request for a key already queued or running waits for that job. Shutdown
 //! follows docs/shutdown.md: [`Service::stop`] raises the stop flag and the running
 //! run's cancel flag (ONNX Runtime terminates the run within one poll), and hands back
 //! the thread for the caller's deadline; the thread owns its ONNX session.
@@ -80,11 +81,84 @@ pub type Sink = Arc<dyn Fn(Update) + Send + Sync>;
 pub type Stored = Arc<dyn Fn(&Path) + Send + Sync>;
 /// Opens a photo's mosaic for the model (the RAW decoders in the app, a stand-in in tests).
 pub type Source = Arc<dyn Fn(&Path, Cancel<'_>) -> Result<PackedBayer> + Send + Sync>;
-/// Loads the model on a provider (ONNX Runtime in the app, a stand-in in tests),
-/// or says why it can't: no runtime that loads is the service's configuration
-/// at fault, not the model.
-pub type Loader =
-    Arc<dyn Fn(&Path, Provider) -> Result<Box<dyn TileModel + Send>, InferenceError> + Send + Sync>;
+/// Loads the model on a provider, or says why it can't (no runtime that loads is
+/// the service's configuration at fault, not the model), and names the model it
+/// loads on each: a result's cache key is named for it, so results of different
+/// models never stand in for each other. The app's is [`Loader::onnx_runtime`];
+/// an app that runs a model of its own, or a stand-in in tests, makes one with
+/// [`Loader::new`].
+#[derive(Clone)]
+pub struct Loader {
+    load: Arc<LoadFn>,
+    /// The model's name on each provider, asked once ([`Loader::new`]).
+    names: Arc<[(Provider, Option<String>)]>,
+}
+
+type LoadFn =
+    dyn Fn(&Path, Provider) -> Result<Box<dyn TileModel + Send>, InferenceError> + Send + Sync;
+
+impl Loader {
+    /// A loader that loads with `load` and names the model it loads on each
+    /// provider with `name`, asked once for each, here. `None` is the installed
+    /// ONNX model, which every key names already; a loader that loads anything
+    /// else on a provider (another conversion of RAWNIND) names it there, as
+    /// [`Loader::onnx_runtime`] names the Neural Engine's converted model, so its
+    /// results and others' are never taken for each other.
+    pub fn new(
+        load: impl Fn(&Path, Provider) -> Result<Box<dyn TileModel + Send>, InferenceError>
+        + Send
+        + Sync
+        + 'static,
+        name: impl Fn(Provider) -> Option<String>,
+    ) -> Self {
+        Self {
+            load: Arc::new(load),
+            names: every_provider().map(|p| (p, name(p))).into(),
+        }
+    }
+
+    /// The name of the model it loads on `provider`; `None` for the installed one.
+    fn name(&self, provider: Provider) -> Option<&str> {
+        self.names
+            .iter()
+            .find(|(p, _)| *p == provider)
+            .and_then(|(_, name)| name.as_deref())
+    }
+
+    /// The app's: the installed ONNX model on the first of the ONNX Runtime
+    /// libraries `runtime` that loads, and on the Neural Engine the model
+    /// converted for it, through Core ML.
+    pub fn onnx_runtime(runtime: Vec<PathBuf>) -> Self {
+        Self::new(
+            move |dir: &Path, provider: Provider| load_model(&runtime, dir, provider),
+            converted_model,
+        )
+    }
+}
+
+/// The name [`Loader::onnx_runtime`] gives the model it loads on `provider`: the
+/// converted model's on the Neural Engine, the installed model's (none) elsewhere.
+fn converted_model(provider: Provider) -> Option<String> {
+    match provider {
+        #[cfg(target_vendor = "apple")]
+        Provider::NeuralEngine => Some(rawmakase_inference::neural_engine::tag().to_owned()),
+        _ => None,
+    }
+}
+
+/// Every provider a loader may be asked for.
+fn every_provider() -> [Provider; 4] {
+    // A provider added to the runtime is added here: the match fails to build until it is.
+    match Provider::Cpu {
+        Provider::Cpu | Provider::Cuda | Provider::CoreML | Provider::NeuralEngine => {}
+    }
+    [
+        Provider::Cpu,
+        Provider::Cuda,
+        Provider::CoreML,
+        Provider::NeuralEngine,
+    ]
+}
 
 /// One Develop request: the photo, its plain image, the 100% region shown (sensor
 /// pixels) and whether Develop still wants it (cleared when the switch goes off or the
@@ -100,16 +174,23 @@ pub struct Request {
     pub sink: Sink,
 }
 
-/// The cache key of the file whose identity is `id`, run on `provider`, in
-/// `cache`, whose build it names: everything the result depends on, captured once.
+/// The cache key of the file whose identity is `id`, run on `provider` by the
+/// app's loader ([`Loader::onnx_runtime`]), in `cache`, whose build it names:
+/// everything the result depends on, captured once.
 pub fn key(cache: &AiCache, id: &crate::storage::Identity, provider: Provider) -> String {
-    // The Neural Engine runs a model of its own, converted from RAWNIND: its results are
-    // named for it too.
-    let converted = match provider {
-        #[cfg(target_vendor = "apple")]
-        Provider::NeuralEngine => format!("-{}", rawmakase_inference::neural_engine::tag()),
-        _ => String::new(),
-    };
+    key_named(cache, id, provider, converted_model(provider).as_deref())
+}
+
+/// [`key`] of a result of the model `model` names ([`Loader::new`]): a model other
+/// than the installed ONNX one, as the Neural Engine runs one converted from
+/// RAWNIND, names its results too.
+fn key_named(
+    cache: &AiCache,
+    id: &crate::storage::Identity,
+    provider: Provider,
+    model: Option<&str>,
+) -> String {
+    let converted = model.map(|m| format!("-{m}")).unwrap_or_default();
     rawmakase_decode::decode_cache::source_key(
         id,
         format_args!(
@@ -131,6 +212,11 @@ pub fn model_tag() -> String {
 /// The key of a finished result of the installed model for the file `file` names, run
 /// on any provider, when `cache` has one: what a Library preview of the photo shows.
 pub fn finished(cache: &AiCache, file: &crate::storage::Identity) -> Option<String> {
+    finished_with(cache, |provider| key(cache, file, provider))
+}
+
+/// The first of the keys `key` gives each provider whose result `cache` has.
+fn finished_with(cache: &AiCache, key: impl Fn(Provider) -> String) -> Option<String> {
     // The Neural Engine runs on Apple platforms alone: elsewhere it has no results to
     // look for.
     let providers: &[Provider] = if cfg!(target_vendor = "apple") {
@@ -145,7 +231,7 @@ pub fn finished(cache: &AiCache, file: &crate::storage::Identity) -> Option<Stri
     };
     providers
         .iter()
-        .map(|provider| key(cache, file, *provider))
+        .map(|provider| key(*provider))
         .find(|key| cache.contains(key))
 }
 
@@ -269,6 +355,9 @@ struct Job {
     /// Develop's requests for this job: each gets the updates while it wants them.
     /// Export's are counted in [`Queue::waiting`].
     develop: Vec<(Arc<CameraImage>, Arc<AtomicBool>, Sink)>,
+    /// Why the Neural Engine, chosen, doesn't run this job (it failed, or a load of it
+    /// stalled): told with the job's own failure, should it fail too.
+    after_neural_engine: Option<String>,
 }
 
 /// How a job ended, for the waiters of its key.
@@ -298,9 +387,9 @@ struct Queue {
     waiting: HashMap<String, usize>,
     /// The GPU produced a non-finite value: not used again in this session.
     gpu_off: bool,
-    /// The Neural Engine's model would not load, or produced a non-finite value: not
-    /// used again in this session.
-    neural_engine_off: bool,
+    /// Why the Neural Engine was given up: its model would not load, or produced a
+    /// non-finite value. Not used again by this service until it is chosen again.
+    neural_engine_failed: Option<String>,
     /// The worker is to drop its loaded models (the model is being removed).
     unload: bool,
     /// A worker thread serves the queue. Cleared by a worker leaving it, under the
@@ -318,7 +407,8 @@ struct Shared {
     stored: Mutex<Option<Stored>>,
     /// The installed model's folder, `None` when it is not installed.
     model: Mutex<Option<PathBuf>>,
-    /// Whether the user chose the Neural Engine ([`Service::set_neural_engine`]).
+    /// Whether the Neural Engine is chosen: by naming it ([`Service::on`]) or by the
+    /// user ([`Service::set_neural_engine`]).
     neural_engine: AtomicBool,
     provider: Provider,
     source: Source,
@@ -341,7 +431,9 @@ pub struct Service {
 }
 
 /// The provider AI Denoise asks for: on Apple Silicon (a Mac's, an iPad's or an
-/// iPhone's) the Neural Engine, where the user chose it ([`Service::set_neural_engine`],
+/// iPhone's) the Neural Engine, where the user chose it ([`Service::set_neural_engine`];
+/// [`Service::new`] waits for that choice, while [`Service::on`] given this provider
+/// has made it),
 /// docs/rendering-quality.md#ai-denoise-on-the-neural-engine), otherwise CoreML's GPU
 /// (measured equal to the CPU, docs/rendering-quality.md#ai-denoise); the CPU elsewhere,
 /// the iOS simulator among them, which runs on a Mac's CPU and has no Neural Engine.
@@ -433,23 +525,34 @@ fn load_model(
     .map(|d| Box::new(d) as Box<dyn TileModel + Send>)
 }
 
-/// [`load_model`] on the first of the runtimes `runtime` that loads.
-fn loader(runtime: Vec<PathBuf>) -> Loader {
-    Arc::new(move |dir: &Path, provider: Provider| load_model(&runtime, dir, provider))
-}
-
 impl Service {
     /// The app's service: the RAW decoders, the first of the ONNX Runtime
     /// libraries `runtime` that loads (which the program found, in the order to
-    /// try them; without one, a job fails saying so) and `cache`.
+    /// try them; without one, a job fails saying so) and `cache`, on the
+    /// [`preferred_provider`]. Where that is the Neural Engine, it runs there once
+    /// the user chooses it ([`Service::set_neural_engine`]) and on CoreML's GPU
+    /// until then.
     pub fn new(cache: AiCache, runtime: Vec<PathBuf>) -> Self {
-        Self::on(cache, preferred_provider(), runtime)
+        let service = Self::on(cache, preferred_provider(), runtime);
+        service.set_neural_engine(false);
+        service
     }
-    /// [`Service::new`] on `provider` rather than the [`preferred_provider`]: for
-    /// the `rawmakase denoise` development command, which compares them.
+    /// A service on `provider`. Unlike [`Service::new`], which waits for the user to
+    /// choose the Neural Engine, naming it here chooses it: the model runs there
+    /// where the computer has one ([`neural_engine_offered`]), with no call to
+    /// [`Service::set_neural_engine`].
+    /// For an app that runs AI Denoise where it chooses, and the `rawmakase
+    /// denoise` development command, which compares providers.
     pub fn on(cache: AiCache, provider: Provider, runtime: Vec<PathBuf>) -> Self {
-        Self::with(cache, provider, Arc::new(open_mosaic), loader(runtime))
+        Self::with(
+            cache,
+            provider,
+            Arc::new(open_mosaic),
+            Loader::onnx_runtime(runtime),
+        )
     }
+    /// [`Service::on`] with the photos' mosaics read by `source` and the model
+    /// loaded, and named, by `loader`.
     pub fn with(cache: AiCache, provider: Provider, source: Source, loader: Loader) -> Self {
         Self {
             shared: Arc::new(Shared {
@@ -458,7 +561,7 @@ impl Service {
                 cache,
                 stored: Mutex::new(None),
                 model: Mutex::new(None),
-                neural_engine: AtomicBool::new(false),
+                neural_engine: AtomicBool::new(provider == Provider::NeuralEngine),
                 provider,
                 source,
                 loader,
@@ -470,8 +573,9 @@ impl Service {
     pub fn set_model(&self, dir: Option<PathBuf>) {
         *self.shared.model.lock().unwrap_or_else(|e| e.into_inner()) = dir;
     }
-    /// Whether AI Denoise runs on the Neural Engine where the service would: the user's
-    /// choice (Preferences > Performance). Off, it runs on CoreML's GPU there. Turning it
+    /// Whether AI Denoise runs on the Neural Engine where the service would: chosen
+    /// by naming it ([`Service::on`]), or the user's choice (Preferences >
+    /// Performance) for [`Service::new`]'s. Off, it runs on CoreML's GPU there. Turning it
     /// on tries the Neural Engine again after it failed in this session, unless a load of
     /// it never finished (`rawmakase_inference::neural_engine::stalled`, a module built on
     /// Apple platforms only, so not linked here: the compiler service stays stuck until the
@@ -484,7 +588,7 @@ impl Service {
         let mut queue = self.queue();
         self.shared.neural_engine.store(on, Ordering::Relaxed);
         if on {
-            queue.neural_engine_off = false;
+            queue.neural_engine_failed = None;
         }
     }
     pub fn cache(&self) -> &AiCache {
@@ -508,13 +612,62 @@ impl Service {
     /// CPU) while it is switched off.
     fn usable(&self, queue: &Queue, provider: Provider) -> Provider {
         match provider {
-            Provider::NeuralEngine if queue.neural_engine_off || !self.neural_engine_ready() => {
+            Provider::NeuralEngine
+                if queue.neural_engine_failed.is_some() || !self.neural_engine_ready() =>
+            {
                 self.usable(queue, Provider::CoreML)
             }
             Provider::Cpu | Provider::NeuralEngine => provider,
             Provider::Cuda | Provider::CoreML if queue.gpu_off => Provider::Cpu,
             Provider::Cuda | Provider::CoreML => provider,
         }
+    }
+    /// The cache key of the file `id` names run on `provider` by this service's loader.
+    fn key(&self, id: &crate::storage::Identity, provider: Provider) -> String {
+        key_named(
+            self.cache(),
+            id,
+            provider,
+            self.shared.loader.name(provider),
+        )
+    }
+    /// [`finished`] for this service's loader: the key of a finished result of its
+    /// models for the file `file` names, run on any provider.
+    pub fn finished(&self, file: &crate::storage::Identity) -> Option<String> {
+        finished_with(self.cache(), |provider| self.key(file, provider))
+    }
+    /// Why the Neural Engine, chosen, runs none of this service's requests: its model
+    /// failed here (until it is chosen again, [`Service::set_neural_engine`]), or a load
+    /// of it never finished in this process (until the app restarts).
+    pub fn neural_engine_failure(&self) -> Option<String> {
+        self.given_up(&self.queue())
+    }
+    /// Why this service's requests don't run on the Neural Engine though it is chosen:
+    /// its model failed here, or a load of it never finished in this process.
+    fn given_up(&self, queue: &Queue) -> Option<String> {
+        if self.shared.provider != Provider::NeuralEngine || !self.neural_engine() {
+            return None;
+        }
+        queue.neural_engine_failed.clone().or_else(|| {
+            neural_engine_stalled().then(|| {
+                "a load of its model never finished; it is tried again once the app restarts"
+                    .to_string()
+            })
+        })
+    }
+    /// Why a job made now on `provider` isn't on the chosen Neural Engine
+    /// ([`Service::given_up`]); `None` for a job on the Neural Engine itself.
+    fn reason_off_the_neural_engine(&self, queue: &Queue, provider: Provider) -> Option<String> {
+        (provider != Provider::NeuralEngine)
+            .then(|| self.given_up(queue))
+            .flatten()
+    }
+    /// Whether a request made now would run on the Neural Engine: it is the service's
+    /// provider, chosen, on a computer that has one, not given up by this service, and
+    /// no load of it stalled in this process.
+    pub fn runs_on_neural_engine(&self) -> bool {
+        let queue = self.queue();
+        self.provider(&queue) == Provider::NeuralEngine
     }
     fn neural_engine_ready(&self) -> bool {
         self.shared.neural_engine.load(Ordering::Relaxed)
@@ -531,7 +684,7 @@ impl Service {
         let queue = self.queue();
         ensure_running(&queue)?;
         let provider = self.provider(&queue);
-        let key = key(self.cache(), &identity, provider);
+        let key = self.key(&identity, provider);
         Ok((
             Keyed {
                 key,
@@ -703,6 +856,7 @@ impl Service {
                 queue.pending.push_front(job);
             }
         } else {
+            let after_neural_engine = self.reason_off_the_neural_engine(&queue, provider);
             queue.pending.push_front(Job {
                 key,
                 provider,
@@ -710,6 +864,7 @@ impl Service {
                 path,
                 region,
                 develop: vec![(plain.clone(), wanted, sink.clone())],
+                after_neural_engine,
             });
         }
         let running = queue.running.is_some();
@@ -838,7 +993,7 @@ impl Service {
         let model = match models.entry((model_dir.clone(), job.provider)) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
-                let model = (self.shared.loader)(&model_dir, job.provider).map_err(|why| {
+                let model = (self.shared.loader.load)(&model_dir, job.provider).map_err(|why| {
                     // The Neural Engine's model is converted for it: the GPU runs the
                     // installed one instead. A load that failed while the job was being
                     // cancelled (the model removed, the app quitting) says nothing of the
@@ -999,23 +1154,33 @@ impl Service {
                 // is not used again.
                 let mut queue = self.queue();
                 if job.provider == Provider::NeuralEngine {
-                    queue.neural_engine_off = true;
+                    // The reason alone: what the sentinel wraps, not its own wording.
+                    let why = e
+                        .downcast_ref::<AcceleratorFailed>()
+                        .map_or_else(|| format!("{e:#}"), |failed| failed.0.clone());
+                    queue.neural_engine_failed = Some(why);
                 } else {
                     queue.gpu_off = true;
                 }
+                let after_neural_engine = queue.neural_engine_failed.clone();
                 let joined = std::mem::take(&mut queue.joined);
                 queue.running = None;
                 let next = self.usable(&queue, job.provider);
-                let moved = key(self.cache(), &job.identity, next);
+                let moved = self.key(&job.identity, next);
                 queue
                     .outcomes
                     .insert(job.key.clone(), Outcome::Moved(moved.clone(), next));
                 let mut develop = job.develop;
                 develop.extend(joined);
+                let carried = match job.provider {
+                    Provider::NeuralEngine => after_neural_engine.clone(),
+                    _ => job.after_neural_engine.clone(),
+                };
                 queue.pending.push_front(Job {
                     key: moved,
                     provider: next,
                     develop,
+                    after_neural_engine: carried,
                     ..job
                 });
                 // Queued jobs on a provider now off move too, under their new keys (their
@@ -1024,16 +1189,23 @@ impl Service {
                 for mut job in pending {
                     let next = self.usable(&queue, job.provider);
                     if next != job.provider {
-                        let moved = key(self.cache(), &job.identity, next);
+                        let moved = self.key(&job.identity, next);
                         queue
                             .outcomes
                             .insert(job.key.clone(), Outcome::Moved(moved.clone(), next));
+                        if job.provider == Provider::NeuralEngine {
+                            job.after_neural_engine = after_neural_engine.clone();
+                        }
                         job.key = moved;
                         job.provider = next;
                     }
                     if let Some(same) = queue.pending.iter_mut().find(|j| j.key == job.key) {
                         same.develop.extend(job.develop);
                         same.region = same.region.or(job.region);
+                        // Merged into a job that didn't come off the Neural Engine, it
+                        // still says why it did.
+                        same.after_neural_engine =
+                            same.after_neural_engine.take().or(job.after_neural_engine);
                     } else {
                         queue.pending.push_back(job);
                     }
@@ -1042,7 +1214,11 @@ impl Service {
                 self.shared.changed.notify_all();
                 return;
             }
-            Err(e) => Outcome::Failed(Failure::of(&e)),
+            // A job moved off the Neural Engine says why it was, with why it failed here.
+            Err(e) => Outcome::Failed(Failure::of(&match &job.after_neural_engine {
+                Some(why) => e.context(format!("The Neural Engine was given up ({why})")),
+                None => e,
+            })),
         };
         // The job ends here, in one step: every request accepted for it so far gets its
         // outcome below; a request after this starts a job of its own (a cache hit).
@@ -1194,7 +1370,7 @@ impl Service {
             keyed
         } else {
             Keyed {
-                key: key(self.cache(), &keyed.identity, provider),
+                key: self.key(&keyed.identity, provider),
                 provider,
                 identity: keyed.identity,
             }
@@ -1210,6 +1386,7 @@ impl Service {
             queue.outcomes.remove(&key);
         }
         let mut waiting = Waiting::new(self, &mut queue, key.clone());
+        let after_neural_engine = self.reason_off_the_neural_engine(&queue, keyed.provider);
         let job = |key: &str| Job {
             key: key.to_string(),
             provider: keyed.provider,
@@ -1217,6 +1394,7 @@ impl Service {
             path: path.to_path_buf(),
             region: None,
             develop: Vec::new(),
+            after_neural_engine: after_neural_engine.clone(),
         };
         let running = queue.running.as_ref().is_some_and(|(k, _)| *k == key);
         if !running && !queue.pending.iter().any(|j| j.key == key) {

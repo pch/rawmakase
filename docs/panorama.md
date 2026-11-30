@@ -20,10 +20,12 @@ as an ordinary raw, as Lightroom's panoramas do. It lives in
   stitched (`--hdr`).
 - Auto Crop, and the DNG's starting edit, XMP and preview.
 - `--catalog` and `--stack`, as `merge-hdr`'s.
+- Photo Merge › Panorama… in the app: a window that shows the solve before
+  anything is stitched.
 
 Still to come: seams that go around what moved or stands near (after a
 patent check; today a seam that crosses such a thing still blends it),
-multiband blending, lens profiles for vignetting, and the Photo Merge window.
+multiband blending, and lens profiles for vignetting.
 
 ## The solve
 
@@ -290,3 +292,82 @@ is where RAWmakase takes a DNG's develop settings from (not from its XMP).
 catalog. A test does this with real panorama RAWs, which can't be committed
 (`a_panorama_is_added_and_stacked`, run with `RAWMAKASE_PANORAMA` set to their
 folder and `--ignored`).
+
+## In the app
+
+Photo › Photo Merge › Panorama… (the macOS menu), the thumbnail and filmstrip
+menu's Photo Merge › Panorama…, or the `merge_panorama` command, which has no
+key by default (Lightroom's Ctrl+M minimizes the app on a Mac), take the
+selected photos. The window puts them in the order they were taken (by
+capture time, then name), since the solve matches each photo with the ones
+after it, and says when the catalog already tells they can't be a panorama:
+fewer than two photos, a file chosen twice (a photo and its virtual copy), or
+more than one camera.
+
+It starts solving at once, on a thread of its own (`merge_pano::solve`, the
+photos' identities read first), and shows how far it is. Then it draws the
+panorama and Auto Crop dashed over it, what the crop leaves out dimmed, with
+a line for the photos and places, the field and the canvas.
+
+The picture is stitched from each place's thumbnail as the Library has it
+(its preview cache's, else the RAW's embedded preview, within 640 pixels),
+its reference photo's, so an HDR place shows one exposure. The solve's
+thread reads them once it has solved: the cache's through one connection,
+the others side by side, and a preview that can't be read or makes its
+decoder panic is left out rather than failing the solve. The picture is
+stitched with the DNG's geometry (`Solution::picture`: the solve's cameras
+and lens, the seams, the gains over the median place's) into at most 1200
+pixels on the long side, on the CPU, on a thread of its own, again for each
+projection; the outlines show until it is done. So it shows where the
+frames land and how they join, but:
+
+- it looks like the thumbnails, not like the DNG with its starting edit;
+- its seams blend over the same number of pixels as the DNG's, so over a
+  wider part of the panorama;
+- a thumbnail whose shape isn't its frame's (an in-camera crop to another
+  aspect, a letterboxed preview) is left out, and one the camera corrected
+  for its lens is drawn through the solve's distortion all the same, a
+  little out of place at its edges.
+
+Where a place has no thumbnail it has a hole, and where none has one the
+frames' outlines stand in.
+
+The crop is worked out from the solve's cameras alone
+(`Solution::outlines`, `Solution::crop_estimate`): frames are the
+rectangles the canvas is measured by, without the lens's distortion, and the
+crop is the largest rectangle they cover on a grid at most 512 cells
+across, so it can differ from the stitch's, which is measured on what the
+frames cover, by a little at its edges. A solve that fails says
+why, in the drawing's place, and so does a canvas too large for a DNG. A
+frame that crosses the longitude behind the camera (a full 360° panorama) is
+drawn across the whole canvas: the projections don't wrap yet, here or in the
+stitch's canvas.
+
+- **Projection** is Auto (which says what it chose) or one of the three.
+  Changing it changes only the canvas (`Solution::reprojected`), so the
+  picture is stitched again from the same thumbnails at once; a projection too narrow for the photos says so.
+- **Merge exposures (HDR)** is offered when the solve found places with more
+  than one exposure, and says how many, and stays while it is on, so a
+  failed HDR solve can be turned off again. It solves again: an HDR place is
+  solved with the photo its bracket is aligned to.
+- **Auto Crop** is the starting edit's crop, or none when off.
+- **Create Stack** and **Open after Merge** are Merge to HDR's.
+
+Merge waits for the solve the window shows. Its thread first checks that no
+photo changed since the window solved it, and refuses, saying which, before
+stitching anything. It saves the open edit, then
+captures what the stitch reads once: the photos' files as the solve read
+them, the solve in the window's projection (`stitch_solved` doesn't solve
+again), the active photo's edit as the catalog has it, and the raw defaults.
+The panorama is published beside the first photo as `merge-pano` publishes
+it (`merge_pano::stitch_and_publish`), starting from the active photo's white
+balance and profile, and stitches on the GPU the app opens previews with. Its notes (highlights
+that had to clip) are told before it is published.
+From there it is Merge to HDR's lifecycle: progress and Cancel in the top bar
+(the bar's `widgets::bar_progress`, shared with it), the DNG added under the
+catalog's folder-change activity on a worker of its own, stacked and
+selected or opened. Closing the window cancels its solve, and a new solve
+cancels the one it replaces; quitting cancels the solves and the stitch and
+waits for every thread still running under the exit's deadline
+([shutdown](shutdown.md)); a cancel publishes nothing.
+

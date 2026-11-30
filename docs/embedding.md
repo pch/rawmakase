@@ -260,6 +260,20 @@ own download and the one it was installed with, gives each
 until one loads. A renderer does not
 run AI Denoise: a frame of an edit with it on renders as if it were off.
 
+On Apple Silicon (a Mac on macOS 14, an iPad or an iPhone on iPadOS or iOS 17,
+or later; not the iOS simulator: `AiDenoise::neural_engine_available`), the
+model can run on the Neural Engine instead, which the app chooses with
+`AiDenoise::set_neural_engine(true)`, as the desktop's Preferences > Performance
+does. It runs a model converted for the Neural Engine, in half precision, and
+needs no ONNX Runtime library; its results are kept apart from the GPU's and the
+CPU's. If it fails to load or run the model, the service gives it up and the
+photo runs on CoreML's GPU through the context's ONNX Runtime library; why is
+kept (`AiDenoise::neural_engine_failure`) and told with the export's error should
+that run fail too, and an export the service can then run nowhere is refused
+before the photo decodes. Choosing it again tries it again, unless a load of its
+model never finished, which nothing tries again until the app restarts. An app
+that may meet a failure gives a runtime too.
+
 A process runs one ONNX Runtime, loaded the first time a model runs: a
 second context none of whose libraries is the one loaded is refused, naming
 them and the one loaded, when it first runs one.
@@ -587,7 +601,9 @@ change to the listing comes with a line here.
   `apply_preset` applies what fits the photo, as Develop does.
 - **AI Denoise**: the `ai-denoise` feature, with `ContextBuilder::local_data_dir`
   and `onnx_runtimes`, `Context::ai_denoise`, `AiDenoise` (`is_installed`,
-  `stop`) and `ExportRequest::ai_denoise`; `Missing::Model`. An export of an
+  `stop`, and the Neural Engine: `set_neural_engine`, `neural_engine`,
+  `neural_engine_available`, `neural_engine_failure`) and
+  `ExportRequest::ai_denoise`; `Missing::Model`. An export of an
   edit with AI Denoise on runs it with the request's service, where it was
   refused as `Unsupported`; without the feature it still is. AI Denoise is
   switched on with `Recipe::set_ai_denoise` (read with `ai_denoise`), which

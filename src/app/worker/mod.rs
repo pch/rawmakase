@@ -72,6 +72,8 @@ pub(crate) enum Event {
     Extensions(Box<crate::app::extensions::Done>),
     /// Merge to HDR's merge, or its import, reported back.
     MergeHdr(Box<crate::app::merge_hdr::Done>),
+    /// Merge to Panorama's solve, stitch or import reported back.
+    MergePano(Box<crate::app::merge_pano::Done>),
     /// Edit In's import of a TIFF reported back.
     EditIn(Box<crate::app::edit_in::Added>),
     /// Files sent to an editor may have changed: the system said so, or the

@@ -127,9 +127,12 @@ model's; removing the sky model removes it.
   **Shift+M** (Radial Gradient), **Shift+J** (Color Range). Gradients are drawn by
   dragging on the photo; Color Range samples the color you click; Luminance Range
   starts at the brightest half and has Range and Falloff sliders (or click a tone).
-- **Mask list:** click to select, double-click to rename, the eye hides a mask's
-  effect. The selected mask shows its components with **Add**, **Subtract** and
-  **Intersect** menus, **Invert**, **Duplicate** and **Delete**.
+- **Mask list:** click to select, click the selected mask again to select none
+  (a clear view of the photo without leaving Masking), double-click to rename, the
+  eye hides a mask's effect. The selected mask shows its components with **Add**,
+  **Subtract** and **Intersect** menus, **Invert**, **Duplicate** and **Delete**;
+  a shape waiting to be added to it is dropped when another mask, or none, is
+  selected.
 - **Brush:** drag to paint; hold **Option/Alt** (or pick Erase) to erase. Size,
   Feather, Flow and Density per brush, brushes **A** and **B** (**/** switches),
   **Auto Mask** keeps the brush to colors like the one under its centre, **[ ]**

@@ -178,9 +178,15 @@ impl Own {
     /// The visible area of sensor data that is not a mosaic (small RAWs'
     /// RGB, linear raw DNGs), developed: each channel (raw − black) / (white − black), white
     /// balanced by `wb` unless the camera stored it balanced. A monochrome
-    /// DNG's one sample is every channel's, not white balanced. `None` for a
-    /// mosaic.
-    pub(super) fn rgb(&self, wb: [f32; 3], cancel: Cancel<'_>) -> Result<Option<Developed>> {
+    /// DNG's one sample is every channel's, not white balanced. In the reduced
+    /// mode, an image larger than `beyond` pixels ([`super::halves`]) develops
+    /// at half size ([`crate::demosaic::halve`]). `None` for a mosaic.
+    pub(super) fn rgb(
+        &self,
+        wb: [f32; 3],
+        beyond: Option<u64>,
+        cancel: Cancel<'_>,
+    ) -> Result<Option<Developed>> {
         if self.info.cfa.is_some() {
             return Ok(None);
         }
@@ -194,9 +200,15 @@ impl Own {
             let [_, _, w, h] = s.area;
             let grey = visible(&s, |_, _| 0);
             // Nothing interpolates a monochrome sample, so it is clipped here.
+            let (w, h) = (w as usize, h as usize);
+            if super::halves(w, h, beyond) {
+                let (hw, hh, pixels) =
+                    crate::demosaic::halve(w, h, |x, y| [grey[y * w + x].max(0.); 3]);
+                return Ok(Some((hw as u32, hh as u32, pixels)));
+            }
             return Ok(Some((
-                w,
-                h,
+                w as u32,
+                h as u32,
                 grey.into_iter().map(|v| [v.max(0.); 3]).collect(),
             )));
         }
@@ -207,6 +219,19 @@ impl Own {
         let [left, top, w, h] = s.area.map(|v| v as usize);
         let wb = if self.info.balanced { [1.; 3] } else { wb };
         let channels = s.channels as usize;
+        if super::halves(w, h, beyond) {
+            let (hw, hh, pixels) = match &s.data {
+                SensorData::U16(d) => {
+                    let rows = visible_rows(d, &s, [left, top, w, h]);
+                    super::develop_rgb_half(&rows, channels, s.black, s.white, wb)
+                }
+                SensorData::F32(d) => {
+                    let rows = visible_rows(d, &s, [left, top, w, h]);
+                    super::develop_rgb_half(&rows, channels, s.black, s.white, wb)
+                }
+            };
+            return Ok(Some((hw as u32, hh as u32, pixels)));
+        }
         let pixels = match &s.data {
             SensorData::U16(d) => {
                 let rows = visible_rows(d, &s, [left, top, w, h]);

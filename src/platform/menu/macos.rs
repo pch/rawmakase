@@ -93,7 +93,11 @@ impl Menu {
                 None,
                 &[(Action::EditIn, "Edit in External Editor")],
             ),
-            ("Photo", Some("Photo Merge"), &[(Action::MergeHdr, "HDR…")]),
+            (
+                "Photo",
+                Some("Photo Merge"),
+                &[(Action::MergeHdr, "HDR…"), (Action::MergePano, "Panorama…")],
+            ),
             (
                 "Photo",
                 Some("Stacking"),
