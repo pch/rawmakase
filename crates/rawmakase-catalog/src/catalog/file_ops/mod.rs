@@ -153,11 +153,11 @@ pub enum FileOp {
     /// Moves several folders, each at its root and logical path, into
     /// logical folder `parent` of `to_root` in one run, each as
     /// [`Self::MoveFolder`] moves one and journalled as its own item. The
-    /// set is checked whole first: a folder inside another of them, two
-    /// that would have one name there, and anything one folder's move
-    /// refuses refuse them all, and a root folder moves only on its own.
-    /// A folder that doesn't move stops the run: those before it stay
-    /// moved, those after it untouched.
+    /// set is checked whole first: a folder inside another of them, a root
+    /// folder (which moves only on its own) or a destination that is gone
+    /// refuse them all. A folder whose own move is refused stays where it
+    /// is, the others going without it; one that turns out not to move when
+    /// its turn comes stays too, and the run goes on with the next.
     MoveFolders {
         folders: Vec<(RootId, String)>,
         to_root: RootId,
@@ -362,6 +362,9 @@ pub struct Summary {
     /// How many of [`Self::folders`] are copied to another drive (see
     /// [`Self::across`]); the others are renamed on their own.
     pub folders_across: usize,
+    /// Of several folders moved together, those that stay where they are,
+    /// by name, with why: the others move without them.
+    pub stays: Vec<(String, String)>,
     /// The photos' file names and the names they are given, in order.
     pub renames: Vec<(String, String)>,
     /// What it copies to another drive, when the destination is on one.

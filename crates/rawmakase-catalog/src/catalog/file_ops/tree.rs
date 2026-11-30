@@ -329,21 +329,30 @@ pub(super) fn relocate(
 /// Why a root folder isn't moved with other folders.
 const ROOT_WITH_OTHERS: &str = "A root folder is moved on its own, with Move Folder… in its menu. Choose only folders inside root folders to move several at once.";
 
+/// A folder of several moved together that stays where it is, and why.
+#[derive(Clone, Debug)]
+pub(super) struct Stay {
+    pub folder: String,
+    pub why: String,
+}
+
 /// Plans moving several folders, each of its root at its logical path,
 /// into logical folder `parent` of `to_root`, on this computer: each as
-/// [`relocate`] plans one, in the order given (a folder given twice once),
-/// and then the set as a whole. Nothing is planned unless every folder can
-/// go: a folder inside another of them, two that would have one name
-/// there, a root folder, or any refusal of one folder's move (said with its
-/// name) refuses them all. Copied to another drive, they must fit there
-/// together.
+/// [`relocate`] plans one, in the order given (a folder given twice once).
+/// A folder whose own move is refused (its name taken there, a folder in
+/// it located on its own…) stays where it is, with why, and the others
+/// still go; of two that would have one name there, the first goes. What
+/// concerns the whole set refuses them all: a folder inside another of
+/// them, a root folder, a destination that is gone, too little room on its
+/// drive for them together, or no folder that can go (said with the first
+/// one's name and why).
 pub(super) fn relocate_several(
     catalog: &Catalog,
     disk: &dyn Disk,
     folders: &[(RootId, String)],
     to_root: RootId,
     parent: &str,
-) -> Result<Vec<TreeMove>, FileOpError> {
+) -> Result<(Vec<TreeMove>, Vec<Stay>), FileOpError> {
     let refuse = |why: String| FileOpError::Destination(why);
     let name_of = |logical: &str| names(logical).last().unwrap_or_default().to_string();
     let mut chosen: Vec<&(RootId, String)> = Vec::new();
@@ -372,26 +381,45 @@ pub(super) fn relocate_several(
             )));
         }
     }
+    destination_folder(catalog, disk, to_root, parent)?;
     let mut trees: Vec<TreeMove> = Vec::new();
+    let mut stays: Vec<Stay> = Vec::new();
     for (root, folder) in chosen {
-        let tree =
-            relocate(catalog, disk, *root, folder, to_root, parent).map_err(|e| match e {
-                FileOpError::Destination(why) => refuse(format!("“{}”: {why}", name_of(folder))),
-                e => e,
-            })?;
+        let stay = |why: String| Stay {
+            folder: folder.clone(),
+            why,
+        };
+        let tree = match relocate(catalog, disk, *root, folder, to_root, parent) {
+            Ok(tree) => tree,
+            Err(FileOpError::Destination(why)) => {
+                stays.push(stay(why));
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         let name = tree.destination.file_name().unwrap_or_default();
         if let Some(twin) = trees.iter().find(|t| {
             t.rules.key(t.destination.file_name().unwrap_or_default()) == t.rules.key(name)
         }) {
-            return Err(refuse(format!(
-                "Two of the folders are named {}: only one of them can go there.",
+            stays.push(stay(format!(
+                "Another of the folders is named {} too, and only one of them can go there.",
                 twin.destination
                     .file_name()
                     .unwrap_or_default()
                     .to_string_lossy()
             )));
+            continue;
         }
         trees.push(tree);
+    }
+    if trees.is_empty()
+        && let Some(first) = stays.first()
+    {
+        return Err(refuse(format!(
+            "“{}”: {}",
+            name_of(&first.folder),
+            first.why
+        )));
     }
     // Each fits there on its own; together they must too.
     let copies: Vec<&super::tree_copy::TreeCopy> =
@@ -404,7 +432,31 @@ pub(super) fn relocate_several(
             return Err(FileOpError::NoSpace { needed, available });
         }
     }
-    Ok(trees)
+    Ok((trees, stays))
+}
+
+/// Refuses logical folder `logical` of `root` as where folders go unless
+/// it resolves here to a folder on disk: a destination gone refuses every
+/// folder moved there, not each on its own.
+fn destination_folder(
+    catalog: &Catalog,
+    disk: &dyn Disk,
+    root: RootId,
+    logical: &str,
+) -> Result<(), FileOpError> {
+    let refuse = |why: &str| FileOpError::Destination(why.to_string());
+    let computer = &catalog.opener.computer.id;
+    let (anchor, path) = logical_anchored(&catalog.db, computer, root, logical)?
+        .ok_or_else(|| refuse("The destination is offline or missing."))?;
+    if let Err(FsError::NotFound) = disk.entry(&path) {
+        return Err(refuse("The destination is offline or missing."));
+    }
+    let dir = plain(&anchor, &path)?;
+    match disk.entry(&dir) {
+        Ok(e) if e.kind == EntryKind::Directory => Ok(()),
+        Ok(_) => Err(refuse("The destination is not a folder on disk.")),
+        Err(e) => Err(refuse(&e.to_string())),
+    }
 }
 
 /// Plans moving root `root` into logical folder `parent` of another root,

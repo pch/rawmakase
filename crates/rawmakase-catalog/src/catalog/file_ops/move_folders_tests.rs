@@ -1,8 +1,8 @@
 //! Moving several folders in one run: each folder journalled as its own
 //! item, as one folder's move is, under one hold of the lock; the set
-//! checked whole before anything moves; a folder that doesn't move stops
-//! the run, the folders before it moved and those after it untouched; and
-//! what a fault at any step of any folder leaves.
+//! checked whole before anything moves; a folder that can't go stays, at
+//! the plan or when its turn comes, and the others go; and what a fault at
+//! any step of any folder leaves.
 use super::copy_tests::{Far, far_as, put_back};
 use super::recover_tests::{before, check};
 use super::tests::{
@@ -187,7 +187,7 @@ fn several_folders_move_within_their_root() -> Result<()> {
 
 #[test]
 fn the_whole_set_is_checked_before_anything_moves() -> Result<()> {
-    let (mut fx, other, there) = days();
+    let (fx, other, _) = days();
     let mine = fx.root_id();
     let was = fx.files();
     // A folder and one inside it: Lightroom-like, neither is guessed at.
@@ -195,37 +195,19 @@ fn the_whole_set_is_checked_before_anything_moves() -> Result<()> {
     assert!(why.contains("“sub” is inside “d2”"), "{why}");
     let why = refusal(&fx, several(&fx, &["2023/d1", "2023"], other, ""));
     assert!(why.contains("“d1” is inside “2023”"), "{why}");
-    // Two of the same name, which would both go there.
-    let why = refusal(&fx, several(&fx, &["2023/d1", "2022/d1"], other, ""));
-    assert!(why.contains("Two of the folders are named d1"), "{why}");
-    // Into one of them, or a folder in one.
-    let why = refusal(
-        &fx,
-        several(&fx, &["2023/d1", "2023/d2"], mine, "2023/d2/sub"),
-    );
-    assert!(why.contains("“d2”") && why.contains("into itself"), "{why}");
-    // One whose name is taken there refuses them all, by its name.
-    std::fs::create_dir(there.join("d2"))?;
-    let why = refusal(&fx, several(&fx, &["2023/d1", "2023/d2"], other, ""));
-    assert!(
-        why.starts_with("“d2”: ") && why.contains("already there"),
-        "{why}"
-    );
-    std::fs::remove_dir(there.join("d2"))?;
-    // One no longer in the catalog, or already where it would go.
-    let why = refusal(&fx, several(&fx, &["2023/d1", "d9"], mine, ""));
-    assert!(why.starts_with("“d9”: "), "{why}");
+    // Into one of them, or a folder in one: that one stays, and says why.
+    let plan = fx.plan(several(&fx, &["2023/d1", "2023/d2"], mine, "2023/d2/sub"));
+    assert_eq!(plan.summary().folders, ["d1"]);
+    let [(name, why)] = &plan.summary().stays[..] else {
+        panic!("{:?}", plan.summary())
+    };
+    assert!(name == "d2" && why.contains("into itself"), "{why}");
+    // Already where they would go.
     let why = refusal(&fx, several(&fx, &["2023/d1", "2023/d2"], mine, "2023"));
     assert!(why.contains("in that folder already"), "{why}");
-    // One with a folder located on its own, which one folder's move
-    // refuses too.
-    let sub = fx.folder("2023/d2/sub");
-    fx.cat.relink_folder(sub, &fx.root.join("2023/d2/sub"))?;
-    let why = refusal(&fx, several(&fx, &["2023/d1", "2023/d2"], other, ""));
-    assert!(
-        why.starts_with("“d2”: ") && why.contains("located on its own"),
-        "{why}"
-    );
+    // A destination that is gone refuses them all.
+    let why = refusal(&fx, several(&fx, &["2023/d1", "2023/d2"], mine, "d9"));
+    assert!(why.contains("destination"), "{why}");
     // A root folder moves on its own.
     let set = FileOp::MoveFolders {
         folders: vec![(mine, "2023/d1".into()), (other, String::new())],
@@ -236,6 +218,54 @@ fn the_whole_set_is_checked_before_anything_moves() -> Result<()> {
     // None at all.
     assert!(!refusal(&fx, several(&fx, &[], other, "")).is_empty());
     assert_eq!(fx.files(), was, "nothing moved");
+    Ok(())
+}
+
+#[test]
+fn a_folder_that_can_t_go_stays_and_the_others_are_planned() -> Result<()> {
+    let (mut fx, other, there) = days();
+    let mine = fx.root_id();
+    let stays = |fx: &Fx, op| {
+        let plan = fx.plan(op);
+        let moving = plan.summary().folders.clone();
+        (moving, plan.summary().stays.clone())
+    };
+    // Two of the same name: the first goes.
+    let (moving, stayed) = stays(&fx, several(&fx, &["2023/d1", "2022/d1"], other, ""));
+    assert_eq!(moving, ["d1"]);
+    let [(name, why)] = &stayed[..] else {
+        panic!("{stayed:?}")
+    };
+    assert_eq!(name, "d1");
+    assert!(why.contains("named d1 too"), "{why}");
+    // One whose name a file takes there stays, by its name and why.
+    std::fs::write(there.join("d2"), b"a file")?;
+    let (moving, stayed) = stays(&fx, several(&fx, &["2023/d1", "2023/d2"], other, ""));
+    assert_eq!(moving, ["d1"]);
+    assert_eq!(stayed.len(), 1);
+    assert_eq!(stayed[0].0, "d2");
+    assert!(stayed[0].1.contains("already there"), "{stayed:?}");
+    std::fs::remove_file(there.join("d2"))?;
+    // One no longer in the catalog.
+    let (moving, stayed) = stays(&fx, several(&fx, &["2023/d1", "d9"], mine, ""));
+    assert_eq!(moving, ["d1"]);
+    assert_eq!(stayed[0].0, "d9");
+    // One with a folder located on its own, which one folder's move
+    // refuses too.
+    let sub = fx.folder("2023/d2/sub");
+    fx.cat.relink_folder(sub, &fx.root.join("2023/d2/sub"))?;
+    let (moving, stayed) = stays(&fx, several(&fx, &["2023/d1", "2023/d2"], other, ""));
+    assert_eq!(moving, ["d1"]);
+    assert!(stayed[0].1.contains("located on its own"), "{stayed:?}");
+    // The one that can go moves; the other stays as it was.
+    let outcome = fx.run(
+        several(&fx, &["2023/d1", "2023/d2"], other, ""),
+        &NoTrash,
+        &Faulty::default(),
+    );
+    assert_eq!(results(&outcome), [ItemResult::FolderMoved]);
+    assert!(there.join("d1/a.NEF").is_file());
+    assert!(fx.root.join("2023/d2/b.NEF").is_file());
     Ok(())
 }
 
@@ -256,7 +286,7 @@ fn the_same_folder_chosen_twice_moves_once() -> Result<()> {
 }
 
 #[test]
-fn a_folder_that_doesn_t_move_stops_the_run_and_leaves_the_rest() -> Result<()> {
+fn a_folder_that_doesn_t_move_when_its_turn_comes_stays_and_the_rest_go() -> Result<()> {
     let (mut fx, other, there) = days();
     let mine = fx.root_id();
     let (d1, d2, d3) = (
@@ -275,7 +305,12 @@ fn a_folder_that_doesn_t_move_stops_the_run_and_leaves_the_rest() -> Result<()> 
         Cancel::NEVER,
         &Faulty::default(),
     )?;
-    let [ItemResult::FolderMoved, ItemResult::Unchanged(Some(why))] = &results(&outcome)[..] else {
+    let [
+        ItemResult::FolderMoved,
+        ItemResult::Unchanged(Some(why)),
+        ItemResult::FolderMoved,
+    ] = &results(&outcome)[..]
+    else {
         panic!("{outcome:?}")
     };
     assert!(why.contains("already there"), "{why}");
@@ -283,10 +318,9 @@ fn a_folder_that_doesn_t_move_stops_the_run_and_leaves_the_rest() -> Result<()> 
     assert!(outcome.stopped.is_none());
     assert_eq!(place(&fx, d1), (other, "d1".into()));
     assert_eq!(place(&fx, d2), (mine, "2023/d2".into()));
-    assert_eq!(place(&fx, d3), (mine, "2023/d3".into()));
+    assert_eq!(place(&fx, d3), (other, "d3".into()));
     assert!(fx.root.join("2023/d2/b.NEF").is_file());
-    assert!(fx.root.join("2023/d3/d.NEF").is_file());
-    assert!(!there.join("d3").exists());
+    assert!(there.join("d3/d.NEF").is_file());
     assert_eq!(std::fs::read(there.join("d2/theirs.txt"))?, b"theirs");
     Ok(())
 }
@@ -415,12 +449,14 @@ fn every_fault_at_every_step_of_any_folder_of_several_ends_proven() {
                 let at_fault = nth / per;
                 let moved = where_they_are(&fx, &folders, &there, &recovery, &case);
                 for (i, moved) in moved.iter().enumerate() {
-                    // Those before the fault moved; those after it untouched.
-                    if i < at_fault {
+                    // Those before the fault moved. After a failure the
+                    // run goes on with the next; after a crash those after
+                    // it are untouched.
+                    if i < at_fault || (i > at_fault && fault == Fault::Fail) {
                         assert!(moved, "{case}: folder {i} not moved");
                     }
-                    if i > at_fault {
-                        assert!(!moved, "{case}: folder {i} moved after the fault");
+                    if i > at_fault && fault != Fault::Fail {
+                        assert!(!moved, "{case}: folder {i} moved after the crash");
                     }
                 }
                 for u in &recovery.unfinished {
@@ -547,11 +583,12 @@ fn each_where_it_says(
         }
         results.push(item.map(|i| i.result.clone()));
     }
-    if let [first, Some(_)] = &results[..] {
-        assert_eq!(
-            first,
-            &Some(ItemResult::FolderMoved),
-            "{what}: begun after a failure"
+    // After a failure the next folder goes; beside an unfinished one, it
+    // isn't begun.
+    if let [Some(first), Some(_)] = &results[..] {
+        assert!(
+            matches!(first, ItemResult::FolderMoved | ItemResult::Unchanged(_)),
+            "{what}: begun beside an unfinished one: {first:?}"
         );
     }
     if !undecided {

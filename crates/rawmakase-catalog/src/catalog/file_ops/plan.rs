@@ -179,8 +179,22 @@ fn plan_on(
             to_root,
             parent,
         } => {
-            let trees = super::tree::relocate_several(catalog, disk, &folders, to_root, &parent)?;
-            return trees_plan(catalog, Kind::MoveFolder, trees, batch);
+            let (trees, stays) =
+                super::tree::relocate_several(catalog, disk, &folders, to_root, &parent)?;
+            let mut plan = trees_plan(catalog, Kind::MoveFolder, trees, batch)?;
+            plan.summary.stays = stays
+                .into_iter()
+                .map(|s| {
+                    (
+                        super::super::locations::names(&s.folder)
+                            .last()
+                            .unwrap_or_default()
+                            .to_string(),
+                        s.why,
+                    )
+                })
+                .collect();
+            return Ok(plan);
         }
         FileOp::MoveRoot {
             root,

@@ -103,38 +103,54 @@ fn several_folders_move_into_another_root_with_one_question() -> anyhow::Result<
 }
 
 #[test]
-fn a_folder_that_can_t_go_refuses_them_all_and_says_which() -> anyhow::Result<()> {
+fn a_folder_that_can_t_go_stays_and_the_others_move() -> anyhow::Result<()> {
     let (d, mut e, mine, other) = days()?;
-    std::fs::create_dir(d.path().join("elsewhere/2023-04-21"))?;
+    // A file has the second one's name there.
+    std::fs::write(d.path().join("elsewhere/2023-04-21"), b"notes")?;
     e.request_folders_move(
         chosen(mine, &["2023/2023-04-20", "2023/2023-04-21"]),
         other,
         String::new(),
     );
     settle(&mut e);
+    let (title, lines, _) = e.file_ops.question().expect("it asks");
+    assert_eq!(title, "Move 1 folder into “elsewhere”?");
+    assert!(
+        lines.iter().any(|l| l
+            == "“2023-04-21” stays where it is: A file or folder named 2023-04-21 is already there."),
+        "{lines:?}"
+    );
+    confirm(&mut e);
+    assert!(!e.activity.is_busy());
+    assert!(d.path().join("elsewhere/2023-04-20/a.RAF").is_file());
+    assert!(d.path().join("photos/2023/2023-04-21/b.RAF").is_file());
+    assert_eq!(
+        e.messages.line(),
+        "Moved 1 of 2 folders into elsewhere · 2023-04-21 stayed: \
+         A file or folder named 2023-04-21 is already there."
+    );
+    // When none can go, nothing is asked, and the first says why.
+    e.request_folders_move(chosen(mine, &["2023/2023-04-21"]), other, String::new());
+    settle(&mut e);
     assert!(!e.file_ops.confirming());
     assert!(!e.activity.is_busy());
     let line = e.messages.line();
-    assert!(
-        line.starts_with("Folders not moved: “2023-04-21”: "),
-        "{line}"
-    );
+    assert!(line.starts_with("Folder not moved: "), "{line}");
     assert!(line.contains("already there"), "{line}");
-    assert!(d.path().join("photos/2023/2023-04-20/a.RAF").is_file());
-    // A folder and one inside it.
+    // A folder and one inside it refuse them all.
     e.request_folders_move(
-        chosen(mine, &["2023", "2023/2023-04-20"]),
+        chosen(mine, &["2023", "2023/2023-04-21"]),
         other,
         String::new(),
     );
     settle(&mut e);
     let line = e.messages.line();
-    assert!(line.contains("“2023-04-20” is inside “2023”"), "{line}");
+    assert!(line.contains("“2023-04-21” is inside “2023”"), "{line}");
     Ok(())
 }
 
 #[test]
-fn a_folder_that_doesn_t_move_stops_the_rest_and_the_top_bar_names_them() -> anyhow::Result<()> {
+fn a_folder_that_doesn_t_move_when_its_turn_comes_stays_and_the_rest_go() -> anyhow::Result<()> {
     let (d, mut e, mine, other) = days()?;
     e.request_folders_move(
         chosen(
@@ -147,17 +163,16 @@ fn a_folder_that_doesn_t_move_stops_the_rest_and_the_top_bar_names_them() -> any
     settle(&mut e);
     assert!(e.file_ops.confirming());
     // The second's name is taken there while the question is open.
-    std::fs::create_dir(d.path().join("elsewhere/2023-04-21"))?;
+    std::fs::write(d.path().join("elsewhere/2023-04-21"), b"notes")?;
     confirm(&mut e);
     assert!(!e.activity.is_busy());
     assert!(d.path().join("elsewhere/2023-04-20/a.RAF").is_file());
     assert!(d.path().join("photos/2023/2023-04-21/b.RAF").is_file());
-    assert!(d.path().join("photos/2023/2023-04-22/d.RAF").is_file());
+    assert!(d.path().join("elsewhere/2023-04-22/d.RAF").is_file());
     assert_eq!(
         e.messages.line(),
-        "Moved 1 of 3 folders into elsewhere · 2023-04-21 not moved: \
-         A file or folder named 2023-04-21 is already there. · \
-         Left as they are: 2023-04-22"
+        "Moved 2 of 3 folders into elsewhere · 2023-04-21 not moved: \
+         A file or folder named 2023-04-21 is already there."
     );
     Ok(())
 }
