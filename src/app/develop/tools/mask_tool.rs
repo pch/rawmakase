@@ -326,12 +326,8 @@ impl Editor {
     /// Puts a copy of mask `i` after it and selects the copy, keeping the
     /// vectorscope's pin on its own mask.
     fn duplicate_mask(&mut self, i: usize) {
-        let mut copy = self.document.edit.recipe().masks[i].clone();
-        if !copy.name.is_empty() {
-            copy.name.push_str(" copy");
-        }
-        self.document.edit.recipe_mut().masks.insert(i + 1, copy);
-        self.view.masking.select(Some(i + 1), Some(0));
+        let copy = crate::model::masks::duplicate(&mut self.document.edit.recipe_mut().masks, i);
+        self.view.masking.select(Some(copy), Some(0));
         if let Some(pin) = &mut self.view.masking.scope_pin
             && pin.mask > i
         {
@@ -1091,7 +1087,7 @@ impl Editor {
                         egui::WidgetType::SelectableLabel,
                         true,
                         active,
-                        mask_name(mask, i),
+                        mask.display_name(i),
                     )
                 });
                 ui.painter().rect_filled(
@@ -1133,7 +1129,7 @@ impl Editor {
                     ui.painter().text(
                         rect.left_center() + Vec2::new(26., 0.),
                         egui::Align2::LEFT_CENTER,
-                        mask_name(mask, i),
+                        mask.display_name(i),
                         egui::FontId::proportional(text::LABEL),
                         palette.tone(if mask.hidden { Tone::FAINT } else { Tone::TEXT }),
                     );
@@ -1292,7 +1288,7 @@ impl Editor {
         let Some((_, c)) = self.selected_component() else {
             return;
         };
-        let context = format!("{}:", mask_name(&self.document.edit.recipe().masks[m], m));
+        let context = format!("{}:", self.document.edit.recipe().masks[m].display_name(m));
         set_edit_context(ui, &context);
         let is_brush = matches!(
             self.document.edit.recipe().masks[m].components[c].shape,
@@ -1490,7 +1486,7 @@ impl Editor {
             return;
         };
         let before = (mask.amount, mask.adjust);
-        set_edit_context(ui, &format!("{}:", mask_name(mask, m)));
+        set_edit_context(ui, &format!("{}:", mask.display_name(m)));
         slider_with(
             ui,
             &mut self.step_name,
@@ -1561,14 +1557,6 @@ fn drawn_live(recipe: &crate::model::recipe::Recipe, (m, ..): StrokeAt, s: &Brus
             .components
             .iter()
             .all(|c| c.op == MaskOp::Add && !c.invert)
-}
-/// "Mask 2", or the name the user gave it.
-pub(in crate::app) fn mask_name(m: &MaskGroup, i: usize) -> String {
-    if m.name.is_empty() {
-        format!("Mask {}", i + 1)
-    } else {
-        m.name.clone()
-    }
 }
 fn kind_of(component: &MaskComponent) -> Kind {
     match &component.shape {

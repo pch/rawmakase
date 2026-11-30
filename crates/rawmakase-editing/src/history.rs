@@ -683,11 +683,7 @@ fn mask_step(before: &Recipe, after: &Recipe) -> Step {
         return Step::new("Masking", "");
     };
     let (m, old) = (&a[i], &b[i]);
-    let name = if m.name.is_empty() {
-        format!("Mask {}", i + 1)
-    } else {
-        m.name.clone()
-    };
+    let name = m.display_name(i);
     if m.components.len() != old.components.len() {
         let what = if m.components.len() > old.components.len() {
             m.components.last().map_or("Add", |c| c.shape.kind())

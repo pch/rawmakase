@@ -332,6 +332,31 @@ impl MaskGroup {
     pub fn is_active(&self) -> bool {
         !self.hidden && !self.components.is_empty() && self.amount > 0. && !self.adjust.is_neutral()
     }
+    /// The name the mask list and History show for the mask at `index`
+    /// (counting from 0): the name the user gave it, or "Mask 2" for the
+    /// second mask when it has none.
+    pub fn display_name(&self, index: usize) -> String {
+        if self.name.is_empty() {
+            format!("Mask {}", index + 1)
+        } else {
+            self.name.clone()
+        }
+    }
+}
+/// Puts a copy of mask `index` right after it and returns the copy's index.
+/// A named mask's copy is named with " copy" appended; an unnamed mask's copy
+/// stays unnamed, so it shows by its place ([`MaskGroup::display_name`]).
+///
+/// # Panics
+///
+/// When `index` is not a mask of `groups`.
+pub fn duplicate(groups: &mut Vec<MaskGroup>, index: usize) -> usize {
+    let mut copy = groups[index].clone();
+    if !copy.name.is_empty() {
+        copy.name.push_str(" copy");
+    }
+    groups.insert(index + 1, copy);
+    index + 1
 }
 /// The content IDs of the rasters `groups` refer to, in order, with repeats.
 pub fn bitmap_ids(groups: &[MaskGroup]) -> impl Iterator<Item = &str> {
@@ -370,6 +395,38 @@ pub fn validate(groups: &[MaskGroup]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn named(name: &str) -> MaskGroup {
+        MaskGroup {
+            name: name.into(),
+            ..Default::default()
+        }
+    }
+    fn names(groups: &[MaskGroup]) -> Vec<String> {
+        groups
+            .iter()
+            .enumerate()
+            .map(|(i, g)| g.display_name(i))
+            .collect()
+    }
+
+    #[test]
+    fn an_unnamed_mask_shows_by_its_place() {
+        assert_eq!(named("").display_name(1), "Mask 2");
+        assert_eq!(named("Sky").display_name(1), "Sky");
+    }
+    #[test]
+    fn a_duplicate_goes_after_its_mask_named_as_a_copy() {
+        let mut groups = vec![named("A"), named(""), named("C")];
+        groups[0].adjust.exposure = 0.5;
+        assert_eq!(duplicate(&mut groups, 0), 1);
+        assert_eq!(groups[1].adjust.exposure, 0.5);
+        assert_eq!(names(&groups), ["A", "A copy", "Mask 3", "C"]);
+        // An unnamed copy keeps no name, and shows by its own place.
+        assert_eq!(duplicate(&mut groups, 2), 3);
+        assert_eq!(names(&groups), ["A", "A copy", "Mask 3", "Mask 4", "C"]);
+        assert_eq!(groups[3].name, "");
+    }
 
     #[test]
     fn masks_keep_their_stored_form() {
