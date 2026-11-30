@@ -689,7 +689,7 @@ impl ParameterId {
             | Self::Clarity
             | Self::Dehaze
             | Self::Vibrance
-            | Self::Saturation => Some([0.01, 0.05, 0.2]),
+            | Self::Saturation => Some(PERCENT_KEY_STEPS),
             Self::Temperature => Some([5., 50., 200.]),
             Self::Tint | Self::IncrementalTemperature | Self::IncrementalTint => {
                 Some([1., 5., 20.])
@@ -704,14 +704,25 @@ impl ParameterId {
         let Some(steps) = self.key_steps() else {
             return value;
         };
-        let step = match size {
-            KeyStep::Fine => steps[0],
-            KeyStep::Normal => steps[1],
-            KeyStep::Large => steps[2],
-        };
-        let delta = if up { step } else { -step };
-        nudged(value, delta, self.descriptor().interactive.clone())
+        nudged(
+            value,
+            key_delta(steps, size, up),
+            self.descriptor().interactive.clone(),
+        )
     }
+}
+
+/// Lightroom's key steps for a slider from −100 to 100: one, five and twenty.
+const PERCENT_KEY_STEPS: [f32; 3] = [0.01, 0.05, 0.2];
+
+/// One `size` step of `steps` (fine, normal, large), up or down.
+fn key_delta(steps: [f32; 3], size: KeyStep, up: bool) -> f32 {
+    let step = match size {
+        KeyStep::Fine => steps[0],
+        KeyStep::Normal => steps[1],
+        KeyStep::Large => steps[2],
+    };
+    if up { step } else { -step }
 }
 
 /// A number as sliders show it: `decimals` places, and a `+` on positive values
@@ -866,6 +877,39 @@ impl LocalParameterId {
             Self::ColorHue => &mut a.color[0],
             Self::ColorSaturation => &mut a.color[1],
         }
+    }
+    /// How far a key step moves this mask slider, in the mask's units, as
+    /// [`ParameterId::key_steps`] for the photo's: Exposure's are the photo's,
+    /// the sliders from −100 to 100 (Temp and Tint too) go by one, five and
+    /// twenty; `None` for the rest.
+    pub fn key_steps(self) -> Option<[f32; 3]> {
+        match self {
+            Self::Exposure => ParameterId::Exposure.key_steps(),
+            Self::Temperature
+            | Self::Tint
+            | Self::Contrast
+            | Self::Highlights
+            | Self::Shadows
+            | Self::Whites
+            | Self::Blacks
+            | Self::Texture
+            | Self::Clarity
+            | Self::Dehaze
+            | Self::Saturation => Some(PERCENT_KEY_STEPS),
+            _ => None,
+        }
+    }
+    /// `value` moved one `size` key step, up or down, as
+    /// [`ParameterId::key_stepped`].
+    pub fn key_stepped(self, value: f32, size: KeyStep, up: bool) -> f32 {
+        let Some(steps) = self.key_steps() else {
+            return value;
+        };
+        nudged(
+            value,
+            key_delta(steps, size, up),
+            self.descriptor().interactive.clone(),
+        )
     }
 }
 
@@ -1076,6 +1120,33 @@ mod tests {
                 "{id:?} {start} {size:?} {up}: {result}"
             );
         }
+    }
+
+    #[test]
+    fn a_masks_key_steps_are_its_sliders_in_shown_units() {
+        use KeyStep::{Fine, Large, Normal};
+        use LocalParameterId as L;
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        // (slider, start, size, up, result in the mask's units): Exposure goes by
+        // the photo's steps, the rest by one, five and twenty of their hundred.
+        for (id, start, size, up, result) in [
+            (L::Exposure, 0., Normal, true, 0.1),
+            (L::Exposure, 0., Large, false, -0.33),
+            (L::Exposure, 3.9, Large, true, 4.),
+            (L::Contrast, 0., Fine, true, 0.01),
+            (L::Temperature, 0., Normal, true, 0.05),
+            (L::Tint, 0.5, Large, false, 0.3),
+            (L::Saturation, 0.95, Large, true, 1.),
+            (L::Hue, 10., Large, true, 10.),
+        ] {
+            let stepped = id.key_stepped(start, size, up);
+            assert!(
+                close(stepped, result),
+                "{id:?} {start} {size:?} {up}: {stepped}"
+            );
+        }
+        assert_eq!(L::Exposure.key_steps(), ParameterId::Exposure.key_steps());
+        assert_eq!(L::Contrast.key_steps(), ParameterId::Contrast.key_steps());
     }
 
     #[test]

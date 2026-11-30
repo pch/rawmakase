@@ -683,6 +683,8 @@ fn grid_keys_open_views_cycle_cells_and_act_on_the_selection() {
         (Key::Home, SHIFT, "selected", "0,1"),
         (Key::A, cmd(), "selected", "0,1,2,3,4,5,6,7"),
         (Key::D, cmd(), "selected", ""),
+        // Select Flagged: the first photo is the one pick.
+        (Key::A, cmd_alt(), "selected", "0"),
         (Key::F2, NONE, "dialog", "File Ordering"),
         (
             Key::Delete,
@@ -767,8 +769,11 @@ fn grid_keys_open_views_cycle_cells_and_act_on_the_selection() {
             assert!(tap(Place::Grid, key, m).nothing(), "{key:?} {m:?}");
         }
     }
+    assert!(
+        tap(Place::Grid, Key::A, cmd_shift()).nothing(),
+        "Cmd+Shift+A"
+    );
     for m in [cmd_shift(), cmd_alt()] {
-        assert!(tap(Place::Grid, Key::A, m).nothing(), "Cmd+A {m:?}");
         assert!(tap(Place::Grid, Key::D, m).nothing(), "Cmd+D {m:?}");
     }
     assert!(tap(Place::Grid, Key::C, SHIFT).get("view").is_none());
@@ -779,6 +784,64 @@ fn grid_keys_open_views_cycle_cells_and_act_on_the_selection() {
             .get("active")
             .is_none()
     );
+}
+
+/// Lightroom's Find: Cmd+F gives the grid's Search field the keyboard from any
+/// Library view, bringing back the bars and the lights that hide it, and does
+/// nothing with a menu open.
+#[test]
+fn cmd_f_types_into_the_librarys_search() {
+    let typed = |f: &mut Fixture| {
+        f.frame(vec![egui::Event::Text("DSC".into())]);
+        let layout = f.library().layout();
+        (layout.view, layout.query)
+    };
+    for place in [Place::Grid, Place::Loupe, Place::Compare, Place::Survey] {
+        let mut f = Fixture::new(place);
+        tap_in(&mut f, Key::F, cmd());
+        assert_eq!(typed(&mut f), ("grid".into(), "DSC".into()), "{place:?}");
+    }
+    // Without it, the text goes nowhere.
+    let mut f = Fixture::new(Place::Grid);
+    assert_eq!(typed(&mut f).1, "");
+    // The whole-window mode ends and the lights come on.
+    let mut f = Fixture::new(Place::Grid);
+    f.tap(Key::F, NONE);
+    f.e.lights = crate::app::shell::lights::Lights::Dim;
+    assert!(f.e.chrome.hidden(Module::Library));
+    tap_in(&mut f, Key::F, cmd());
+    assert!(f.e.chrome.shown(Module::Library));
+    assert_eq!(f.e.lights, crate::app::shell::lights::Lights::On);
+    assert_eq!(typed(&mut f).1, "DSC");
+    let mut f = Fixture::new(Place::LoupePopup);
+    tap_in(&mut f, Key::F, cmd());
+    assert_eq!(typed(&mut f), ("loupe".into(), "".into()));
+    // Nor while work holds the window, as a system file dialog does.
+    let mut f = Fixture::new(Place::Loupe);
+    assert!(f.e.activity.begin_dialog());
+    tap_in(&mut f, Key::F, cmd());
+    assert_eq!(f.library().layout().view, "loupe");
+    // Taken after the frame's other keys, which act in the view they were
+    // pressed in: E or F then Cmd+F ends in the grid's Search, and J in the
+    // Loupe does not cycle the grid's cells.
+    for key in [Key::E, Key::F] {
+        let mut f = Fixture::new(Place::Grid);
+        f.taps(&[(key, NONE), (Key::F, cmd())]);
+        assert_eq!(typed(&mut f), ("grid".into(), "DSC".into()), "{key:?}");
+    }
+    let mut f = Fixture::new(Place::Loupe);
+    let cells = f.library().layout().cell_style;
+    f.taps(&[(Key::J, NONE), (Key::F, cmd())]);
+    assert_eq!(f.library().layout().cell_style, cells);
+    // A request the bar is not drawn for lapses, rather than take the keyboard
+    // once the bar is back.
+    let mut f = Fixture::new(Place::Grid);
+    f.tap(Key::F, NONE);
+    f.library().find();
+    f.frame(Vec::new());
+    f.tap(Key::Escape, NONE);
+    assert!(f.e.chrome.shown(Module::Library));
+    assert_eq!(typed(&mut f).1, "");
 }
 
 #[test]
@@ -1287,6 +1350,8 @@ fn develop_keys_change_the_view() {
         (Key::ArrowLeft, NONE, "open", "2"),
         (Key::A, cmd(), "selected", "0,1,2,3,4,5,6,7"),
         (Key::D, cmd(), "selected", ""),
+        // Select Flagged: the one pick, with the open photo kept for Sync.
+        (Key::A, cmd_alt(), "selected", "0,3"),
         (
             Key::Delete,
             NONE,
@@ -2373,4 +2438,120 @@ fn every_arrow_repeat_of_a_frame_is_a_slider_keys_step() {
     assert_eq!(f.e.document.catalog_photo, photo, "stayed");
     // Each is a step: the press and both repeats.
     assert!((f.e.document.edit.recipe().exposure - before - 0.3).abs() < 1e-4);
+}
+
+/// Slider Keys: E let go a moment before a held Right leaves Right's repeats to
+/// the mode until Right is let go, so they don't move on to the next photo.
+#[test]
+fn an_arrows_repeats_after_its_letter_is_let_go_stay_on_the_photo() {
+    let mut f = Fixture::new(Place::Develop);
+    f.e.view.slider_keys.on = true;
+    let photo = f.e.document.catalog_photo;
+    let before = f.e.document.edit.recipe().exposure;
+    let repeat = egui::Event::Key {
+        key: Key::ArrowRight,
+        physical_key: Some(Key::ArrowRight),
+        pressed: true,
+        repeat: true,
+        modifiers: NONE,
+    };
+    f.frame(vec![key_event(Key::E, Key::E, true, NONE)]);
+    f.hold(Key::ArrowRight, NONE);
+    f.frame(vec![repeat.clone()]);
+    f.frame(vec![key_event(Key::E, Key::E, false, NONE)]);
+    f.frame(vec![repeat.clone()]);
+    f.frame(vec![repeat.clone(), repeat.clone()]);
+    assert_eq!(f.e.document.catalog_photo, photo, "stayed");
+    // The press and the repeat while E was held; none after.
+    assert!((f.e.document.edit.recipe().exposure - before - 0.2).abs() < 1e-4);
+    // Another letter taken up while Right is still held: Right steps it.
+    f.frame(vec![key_event(Key::C, Key::C, true, NONE)]);
+    f.frame(vec![repeat]);
+    f.frame(vec![key_event(Key::C, Key::C, false, NONE)]);
+    assert!((f.e.document.edit.recipe().contrast - 0.05).abs() < 1e-4);
+    // Once Right is let go, its next press is Next photo again.
+    f.frame(vec![key_event(
+        Key::ArrowRight,
+        Key::ArrowRight,
+        false,
+        NONE,
+    )]);
+    f.frame(vec![
+        key_event(Key::ArrowRight, Key::ArrowRight, true, NONE),
+        key_event(Key::ArrowRight, Key::ArrowRight, false, NONE),
+    ]);
+    assert_ne!(f.e.document.catalog_photo, photo, "moved on");
+}
+
+/// Lightroom's New Snapshot: Cmd+N in Develop saves the edit as the Snapshots
+/// panel's + does, and shows the History tab with the Snapshots panel open, so
+/// the new snapshot's name can be typed, even when the tab panel was folded on
+/// Presets and the Snapshots panel closed.
+#[test]
+fn cmd_n_makes_a_snapshot_and_shows_it_to_be_named() {
+    use crate::app::shell::panels::{DevelopTab, PanelChange, WorkspacePanel};
+    use std::collections::BTreeSet;
+    let collapsed = crate::app::ui::widgets::collapsed_sections_id();
+    let mut f = Fixture::new(Place::Develop);
+    f.e.set_develop_tab(DevelopTab::Presets);
+    if f.e.panel_shown(WorkspacePanel::Presets) {
+        f.e.change_panels(PanelChange::Toggle(WorkspacePanel::Presets));
+    }
+    f.e.context.data_mut(|d| {
+        d.get_temp_mut_or_default::<BTreeSet<String>>(collapsed)
+            .insert("Snapshots".into());
+    });
+    tap_in(&mut f, Key::N, cmd());
+    let names: Vec<_> =
+        f.e.document
+            .snapshots
+            .list
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
+    assert_eq!(names, ["Snapshot 1"]);
+    assert_eq!(f.e.panels.develop_tab, DevelopTab::History);
+    assert!(f.e.panel_shown(WorkspacePanel::Presets));
+    f.frame(Vec::new());
+    let closed = f.e.context.data(|d| {
+        d.get_temp::<BTreeSet<String>>(collapsed)
+            .is_some_and(|set| set.contains("Snapshots"))
+    });
+    assert!(!closed, "the Snapshots panel opens");
+    // In the Library Cmd+N is still New Collection.
+    let o = tap(Place::Grid, Key::N, cmd());
+    assert!(o.get("snapshots").is_none(), "{o:?}");
+}
+
+/// Cmd+N brings back what hides the new snapshot's name, the right panel (F8),
+/// the whole-window mode and Lights Out, and makes no snapshot with a menu open.
+#[test]
+fn cmd_n_shows_the_hidden_panels_and_waits_for_a_menu() {
+    use crate::app::shell::panels::WorkspacePanel;
+    let mut f = Fixture::new(Place::Develop);
+    f.tap(Key::F8, NONE);
+    assert!(!f.e.panel_shown(WorkspacePanel::Right));
+    tap_in(&mut f, Key::N, cmd());
+    assert_eq!(f.e.document.snapshots.list.len(), 1);
+    assert!(f.e.panel_shown(WorkspacePanel::Right));
+    assert!(f.e.panel_shown(WorkspacePanel::Presets));
+    // Return names it, and the keys reach the window again.
+    f.tap(Key::Enter, NONE);
+    f.tap(Key::F, NONE);
+    assert!(f.e.chrome.hidden(Module::Develop));
+    tap_in(&mut f, Key::N, cmd());
+    assert_eq!(f.e.document.snapshots.list.len(), 2);
+    assert!(f.e.chrome.shown(Module::Develop));
+    assert!(f.e.panel_shown(WorkspacePanel::Presets));
+    // Lights Out comes off.
+    f.tap(Key::Enter, NONE);
+    f.tap(Key::L, NONE);
+    f.tap(Key::L, NONE);
+    assert_ne!(f.e.lights, crate::app::shell::lights::Lights::On);
+    tap_in(&mut f, Key::N, cmd());
+    assert_eq!(f.e.document.snapshots.list.len(), 3);
+    assert_eq!(f.e.lights, crate::app::shell::lights::Lights::On);
+    let mut f = Fixture::new(Place::DevelopPopup);
+    tap_in(&mut f, Key::N, cmd());
+    assert!(f.e.document.snapshots.list.is_empty());
 }

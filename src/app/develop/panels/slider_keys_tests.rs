@@ -1014,6 +1014,27 @@ fn a_window_opened_before_the_steps_apply_leaves_the_photo_alone() {
     assert!(close(e.document.edit.recipe().exposure, 0.));
 }
 
+#[test]
+fn an_arrow_held_past_its_letter_is_its_commands_again_once_the_mode_is_off() {
+    let mut e = develop();
+    e.view.slider_keys.on = true;
+    frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
+    frame(&mut e, vec![press(Key::ArrowRight, Modifiers::NONE)]);
+    frame(&mut e, vec![release(Key::E)]);
+    assert!(
+        !e.view.slider_keys.arrows.is_empty(),
+        "the mode keeps Right"
+    );
+    e.view.slider_keys.on = false;
+    frame(
+        &mut e,
+        vec![key(Key::ArrowRight, true, true, Modifiers::NONE)],
+    );
+    e.view.slider_keys.on = true;
+    // Right's repeats reached Next photo while the mode was off: they still do.
+    assert!(e.view.slider_keys.arrows.is_empty());
+}
+
 /// Develop with a photo and Slider Keys on, as the app draws it.
 fn shot_window(e: &mut Editor, ctx: &egui::Context) {
     let mut ui = egui::Ui::new(
@@ -1247,4 +1268,105 @@ fn on_a_monochrome_photo_a_masks_temp_and_tint_move_and_the_photos_do_not() {
     let adjust = e.document.edit.recipe().masks[0].adjust;
     assert!(adjust.temperature > 0., "{adjust:?}");
     assert!(adjust.tint > 0., "{adjust:?}");
+}
+
+/// The source of `file` in the dependency `package` this build uses, found with
+/// `cargo metadata`.
+fn dependency_source(package: &str, file: &str) -> String {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let out = std::process::Command::new(cargo)
+        // Only this platform's packages, which the build has already fetched,
+        // so it works offline, as in a `cargo test --frozen` package build.
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--locked",
+            "--offline",
+            "--filter-platform",
+            "host-tuple",
+        ])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("cargo metadata runs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let metadata: serde_json::Value = serde_json::from_slice(&out.stdout).expect("its JSON");
+    let manifest = metadata["packages"]
+        .as_array()
+        .expect("its packages")
+        .iter()
+        .find(|p| p["name"] == package)
+        .and_then(|p| p["manifest_path"].as_str())
+        .unwrap_or_else(|| panic!("{package} is a dependency"));
+    let path = std::path::Path::new(manifest).with_file_name(file);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// The part of `source` from `start` to the first `end` after it.
+fn between<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
+    let from = source
+        .find(start)
+        .unwrap_or_else(|| panic!("{start:?} is there"));
+    let rest = &source[from..];
+    &rest[..rest[start.len()..]
+        .find(end)
+        .map_or(rest.len(), |at| at + start.len())]
+}
+
+/// Slider Keys reads the keys in `raw_input_hook` (see the module's docs), which
+/// relies on two things of eframe and egui-winit. This fails when an upgrade
+/// changes either, so it is checked again rather than quietly broken:
+/// eframe runs the hook on a frame's input before egui reads it, and egui-winit
+/// gives every press and release of a key as a `Key` event, in the order they
+/// came.
+#[test]
+fn eframe_runs_the_hook_before_egui_reads_a_frame_and_winit_gives_each_key_event() {
+    let eframe = dependency_source("eframe", "src/native/epi_integration.rs");
+    for (frame, run) in [
+        (
+            between(&eframe, "pub fn update(", "\n    }\n"),
+            "self.egui_ctx.run_ui(raw_input",
+        ),
+        (
+            between(&eframe, "pub fn update_logic_only(", "\n    }\n"),
+            "self.egui_ctx.run_logic(&raw_input",
+        ),
+    ] {
+        let hook = frame
+            .find("self.prepare_raw_input(app, raw_input)")
+            .unwrap_or_else(|| panic!("the frame runs the hook: {frame}"));
+        let run = frame
+            .find(run)
+            .unwrap_or_else(|| panic!("egui reads the hooked input: {frame}"));
+        assert!(hook < run, "the hook comes first: {frame}");
+    }
+    let prepare = between(&eframe, "fn prepare_raw_input(", "\n    }\n");
+    assert!(
+        prepare.contains("app.raw_input_hook(&self.egui_ctx, &mut raw_input);"),
+        "{prepare}"
+    );
+    let winit = dependency_source("egui-winit", "src/lib.rs");
+    let keyboard = between(&winit, "fn on_keyboard_input(", "\n    }\n");
+    let push = "self.egui_input.events.push(egui::Event::Key {";
+    assert!(
+        between(keyboard, push, "});").contains("pressed,"),
+        "{keyboard}"
+    );
+    let before = between(
+        keyboard,
+        "let pressed = *state == winit::event::ElementState::Pressed;",
+        push,
+    );
+    // Only a press can end early, as a clipboard shortcut: a release always
+    // comes as a Key event.
+    let press_only = between(before, "if pressed {", "\n            }\n");
+    let rest = before.replacen(press_only, "", 1);
+    assert!(
+        !rest.contains("return") && !rest.contains("!pressed"),
+        "a press and a release are each a Key event: {keyboard}"
+    );
 }

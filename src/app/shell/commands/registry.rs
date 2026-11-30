@@ -122,6 +122,7 @@ pub(in crate::app) static COMMANDS: &[Command] = &[
     command("rating:lower", "Lower the rating"),
     command("rating:raise", "Raise the rating"),
     command("filters", "Turn the filters off / on"),
+    command("library:find", "Search in the Library"),
     command("library:compare", "Compare the active photo with the next"),
     command("library:survey", "Survey the selected photos"),
     command("close_view", "Back to the grid"),
@@ -150,12 +151,14 @@ pub(in crate::app) static COMMANDS: &[Command] = &[
     command("stack:toggle", "Collapse / expand the stack"),
     command("stack:to_top", "Move to the top of the stack"),
     command("merge_hdr", "Merge the selected photos to HDR"),
+    command("merge_panorama", "Merge the selected photos to a panorama"),
     command("edit_in", "Edit in the first external editor"),
     command("rotate_left", "Rotate left"),
     command("rotate_right", "Rotate right"),
     fixed("select_all", "Select all"),
     command("select_none", "Select none"),
     command("deselect_active", "Deselect the active photo"),
+    command("select_flagged", "Select the flagged photos"),
     command("info", "Cycle photo info"),
     command("compare_view:previous_candidate", "Previous candidate"),
     command("compare_view:next_candidate", "Next candidate"),
@@ -180,6 +183,7 @@ pub(in crate::app) static COMMANDS: &[Command] = &[
     command("match_exposures", "Match total exposures"),
     command("auto_sync", "Toggle Auto Sync"),
     command("new_preset", "New Develop Preset"),
+    command("new_snapshot", "New Snapshot"),
     command("targeted:tone_curve", "Targeted adjustment: Tone Curve"),
     command("targeted:hue", "Targeted adjustment: Hue"),
     command("targeted:saturation", "Targeted adjustment: Saturation"),
@@ -439,6 +443,9 @@ pub(in crate::app) mod bindings {
         // From the search field too, but not with a menu open.
         FILTERS = b("filters", Library, &[d(&[Key::L], CMD).once_per_press()])
             .guarded(Guards::POPUP.with(Guards::BUSY).with(Guards::MODAL));
+        // Lightroom's Find: the grid's Search field, from any Library view.
+        LIBRARY_FIND = b("library:find", Library, &[d(&[Key::F], CMD).once_per_press()])
+            .guarded(Guards::POPUP.with(Guards::BUSY).with(Guards::MODAL));
         // Create Collection…, as Lightroom's Library has it.
         NEW_COLLECTION = b("collection:new", Library, &[d(&[Key::N], CMD).once_per_press()])
             .guarded(Guards::POPUP.with(Guards::BUSY).with(Guards::MODAL));
@@ -466,6 +473,7 @@ pub(in crate::app) mod bindings {
         GRID_SELECT_ALL = b("select_all", Grid, &[d(&[Key::A], CMD)]);
         GRID_SELECT_NONE = b("select_none", Grid, &[d(&[Key::D], CMD)]);
         GRID_DESELECT_ACTIVE = b("deselect_active", Grid, &[d(&[Key::Slash], NONE)]);
+        GRID_SELECT_FLAGGED = b("select_flagged", Grid, &[d(&[Key::A], CMD_ALT)]);
         // Shift extends the selection.
         GRID_PREVIOUS = b("previous", Grid, &[d(&[Key::ArrowLeft], NONE)]).variant(SHIFT);
         GRID_NEXT = b("next", Grid, &[d(&[Key::ArrowRight], NONE)]).variant(SHIFT);
@@ -581,6 +589,8 @@ pub(in crate::app) mod bindings {
         IMPORT_PHOTOS = b("import_photos", Everywhere, &[d(&[Key::I], CMD_SHIFT).once_per_press()]);
         // Lightroom's Ctrl+H is Hide on a Mac: no key by default.
         MERGE_HDR = b("merge_hdr", Everywhere, &[]);
+        // Lightroom's Ctrl+M is Minimize on a Mac: no key by default.
+        MERGE_PANO = b("merge_panorama", Everywhere, &[]);
         // Lightroom's Edit in Photoshop.
         EDIT_IN = b("edit_in", Everywhere, &[d(&[Key::E], CMD).once_per_press()]);
         CHROME = b("chrome", Everywhere, &[d(&[Key::F], NONE).once_per_press()]).once();
@@ -703,6 +713,9 @@ pub(in crate::app) mod bindings {
         ]);
         AUTO_SYNC = b("auto_sync", Develop, &[d(&[Key::A], CMD_ALT_SHIFT).once_per_press()]);
         NEW_PRESET = b("new_preset", Develop, &[d(&[Key::N], CMD_SHIFT)]);
+        // Lightroom's New Snapshot.
+        NEW_SNAPSHOT = b("new_snapshot", Develop, &[d(&[Key::N], CMD).once_per_press()])
+            .guarded(NO_POPUP);
         TARGETED_TONE_CURVE = b("targeted:tone_curve", Develop, &[
             d(&[Key::T], CMD_ALT_SHIFT).once_per_press(),
         ]);
@@ -730,6 +743,7 @@ pub(in crate::app) mod bindings {
         ]);
         DEVELOP_SELECT_ALL = b("select_all", Develop, &[d(&[Key::A], CMD)]);
         DEVELOP_SELECT_NONE = b("select_none", Develop, &[d(&[Key::D], CMD)]);
+        DEVELOP_SELECT_FLAGGED = b("select_flagged", Develop, &[d(&[Key::A], CMD_ALT)]);
         DEVELOP_UNDO = b("undo", Develop, &[d(&[Key::Z], CMD).off_card()]);
         DEVELOP_REDO = b("redo", Develop, &[d(&[Key::Z], CMD_SHIFT).off_card()]);
         /// Ctrl+Y, read apart from Cmd+Z: both in one frame undo and redo.
@@ -928,6 +942,7 @@ pub(in crate::app) mod bindings {
             || std::ptr::eq(binding, &HISTOGRAM)
             || std::ptr::eq(binding, &VECTORSCOPE)
             || std::ptr::eq(binding, &VECTORSCOPE_SAMPLE_POINTS)
+            || std::ptr::eq(binding, &MERGE_PANO)
             || METADATA
                 .iter()
                 .any(|b| std::ptr::eq(*b, binding) && b.defaults.is_empty())

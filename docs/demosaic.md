@@ -30,7 +30,7 @@ Directional distances are precomputed for the shared 144-row color layout.
 
 Bands of 144 rows with a mirrored margin keep the working set small.
 
-Borders are mirrored, which keeps the Bayer color parity. Half-size drafts are ⌈W/2⌉ × ⌈H/2⌉: on Bayer data each pixel is a 2 × 2 block's red, blue and mean green; other mosaics (X-Trans) are demosaiced in full and averaged over 2 × 2 blocks. Small RAWs and linear DNGs, which are not mosaics, develop at full size in both modes. Files that are neither (Foveon, four-color filters) are not developed.
+Borders are mirrored, which keeps the Bayer color parity. Half-size drafts are ⌈W/2⌉ × ⌈H/2⌉: on Bayer data each pixel is a 2 × 2 block's red, blue and mean green; other mosaics (X-Trans) are demosaiced in full and averaged over 2 × 2 blocks. Small RAWs and linear DNGs, which are not mosaics, develop at full size in both modes, up to 100 megapixels; beyond, the reduced mode develops them at half size in the same layout (`half_block`, `halve`), each pixel the mean of its 2 × 2 block of developed pixels. Files that are neither (Foveon, four-color filters) are not developed.
 
 LibRaw's AHD and Markesteijn, once offered under Preferences > Performance, are no longer offered; a session that chose them reads as RAWmakase's demosaic.
 

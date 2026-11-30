@@ -242,6 +242,9 @@ pub(crate) struct Library {
     thumb_size: f32,
     /// How grid cells show their photos (J).
     cell_style: cell::Style,
+    /// The pass Cmd+F was pressed in: the Search field takes the keyboard if
+    /// the bar is drawn in that pass, and the request lapses otherwise.
+    focus_search: Option<u64>,
     /// The sort order's keys from the catalog (see `Sort::keys`), kept until
     /// edits or sizes change them.
     sort_keys: Option<(sort::Sort, sort::Keys)>,
@@ -411,6 +414,7 @@ impl Library {
             new_folder_in: None,
             thumb_size: 190.,
             cell_style: Default::default(),
+            focus_search: None,
             drawn_style: Default::default(),
             drawn_pass: 0,
             sort_keys: None,

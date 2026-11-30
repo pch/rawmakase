@@ -87,6 +87,49 @@ fn a_click_selects_the_object_under_it_and_a_click_elsewhere_does_not() {
     );
 }
 
+/// SAM 2's decoder loaded alone answers a click as the whole session's does.
+#[test]
+#[ignore = "needs the model and an ONNX Runtime"]
+fn the_decoder_alone_answers_as_the_session_does() {
+    use rawmakase_selection::Embedding;
+    let mut session = Subject::load_with(&model(), &options()).unwrap();
+    let mut decoder = Subject::load_decoder(&model(), &options()).unwrap();
+    let embedding: Embedding = session.embed(&scene(), Cancel::NEVER).unwrap();
+    let click = Prompt {
+        points: vec![Point {
+            x: 200. / 320.,
+            y: 120. / 240.,
+            positive: true,
+        }],
+        bounds: None,
+    };
+    let by_session = session.segment(&embedding, &click, Cancel::NEVER).unwrap();
+    let alone = decoder.segment(&embedding, &click, Cancel::NEVER).unwrap();
+    assert_eq!(by_session.data, alone.data);
+    assert!(alone.data.iter().any(|&c| c > 127));
+}
+
+/// Labels an app made itself are checked before the decoder reads them: a mask off
+/// the model's grid is refused, not read past its end.
+#[test]
+#[ignore = "needs the model and an ONNX Runtime"]
+fn labels_from_elsewhere_must_be_on_the_models_grid() {
+    use rawmakase_selection::panoptic::{Instance, Labels};
+    let mut session = Subject::load_with(&model(), &options()).unwrap();
+    let embedding = session.embed(&scene(), Cancel::NEVER).unwrap();
+    let labels = Labels {
+        instances: vec![Instance {
+            class: 0,
+            score: 1.,
+            mask: vec![1.; 10],
+        }],
+    };
+    assert!(matches!(
+        session.analyze_from(embedding, labels, Cancel::NEVER),
+        Err(InferenceError::OutputInvalid(_))
+    ));
+}
+
 #[test]
 #[ignore = "needs the model and an ONNX Runtime"]
 fn automatic_selection_runs_and_a_disc_is_neither_a_person_nor_sky() {

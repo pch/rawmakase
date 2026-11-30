@@ -1,8 +1,10 @@
 //! Where the stitch keeps its decoded frames while it renders: one file of
 //! half-precision camera RGB, a frame after another, row by row, so the
-//! stitch holds only the part of a frame a band needs. The file is removed
-//! when the store is dropped, whether the stitch succeeded, failed, was
-//! cancelled or panicked.
+//! stitch holds only the part of a frame a band needs. On Unix the file is
+//! unlinked as soon as it is created, so it never outlives the process,
+//! even when quitting leaves a stitch's thread running past the exit
+//! deadline; elsewhere it is removed when the store is dropped, whether the
+//! stitch succeeded, failed, was cancelled or panicked.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -36,6 +38,10 @@ impl Scratch {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let file = options.open(&path)?;
+        // The open handle keeps the data until it is closed. Should removing
+        // the name fail, `Drop` tries again.
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&path);
         Ok(Self {
             path,
             file: Mutex::new(file),
@@ -144,7 +150,9 @@ mod tests {
             vec![a[5], a[6], a[9], a[10]]
         );
         assert_eq!(scratch.read(1, 0, 1, 3, 1).unwrap(), b[3..6].to_vec());
-        assert!(path.exists());
+        // Unlinked at once on Unix, so a process that exits without dropping
+        // it leaves nothing behind.
+        assert_eq!(path.exists(), cfg!(not(unix)));
         drop(scratch);
         assert!(!path.exists());
     }

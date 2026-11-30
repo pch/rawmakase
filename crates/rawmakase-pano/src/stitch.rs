@@ -118,10 +118,27 @@ pub fn stitch(
         &|s| progress(StitchStage::Solve(s)),
         cancel,
     )?;
-    let [w, h] = solution.canvas;
-    if !fits([w, h]) {
-        return Err(Error::TooLarge([w, h]));
+    stitch_solved(paths, solution, options, progress, cancel)
+}
+
+/// Stitches the photos at `paths` as `solution`, their solve with
+/// `options.solve` (perhaps [`Solution::reprojected`]), says: for a caller
+/// that showed the solve first. The photos must be the ones solved, in the
+/// same order.
+pub fn stitch_solved(
+    paths: &[PathBuf],
+    solution: Solution,
+    options: &StitchOptions,
+    progress: &(dyn Fn(StitchStage) + Sync),
+    cancel: Cancel<'_>,
+) -> Result<Stitched, Error> {
+    if paths.len() != solution.shots.len() {
+        return Err(Error::Unsolved(
+            "the photos aren't the ones the panorama was solved with".into(),
+        ));
     }
+    solution.fits()?;
+    let [w, h] = solution.canvas;
     let size = [w as u32, h as u32];
     let scratch_error = |e: std::io::Error| Error::Write {
         path: options.scratch.clone(),
@@ -387,6 +404,17 @@ pub fn stitch(
         facts,
         small,
     })
+}
+
+impl Solution {
+    /// Whether its canvas fits a DNG the stitch can write: an error naming
+    /// its size when it is larger, for a caller to say before stitching.
+    pub fn fits(&self) -> Result<(), Error> {
+        if !fits(self.canvas) {
+            return Err(Error::TooLarge(self.canvas));
+        }
+        Ok(())
+    }
 }
 
 /// How the stitch's samples are scaled and which place it renders as.

@@ -3,7 +3,7 @@
 //! exactly so.
 type Shortcut = (&'static str, &'static str);
 
-pub(super) const LIBRARY: [Shortcut; 20] = [
+pub(super) const LIBRARY: &[Shortcut] = &[
     ("Arrows", "Move the active photo"),
     (
         "Page Up / Page Down",
@@ -15,7 +15,9 @@ pub(super) const LIBRARY: [Shortcut; 20] = [
     ("Cmd+A", "Select all"),
     ("Cmd+D", "Select none"),
     ("/", "Deselect the active photo"),
+    ("Cmd+Alt+A", "Select the flagged photos"),
     ("Cmd+L", "Turn the filters off / on"),
+    ("Cmd+F", "Search in the Library"),
     ("J", "Cycle the grid cell style"),
     ("Delete", "Move to Trash, or remove from the catalog"),
     ("Alt+Delete", "Remove from the catalog"),
@@ -37,7 +39,7 @@ pub(super) const LIBRARY: [Shortcut; 20] = [
     ),
     ("Alt+0 / Alt+Shift+0", "Next or previous Keyword Set"),
 ];
-pub(super) const LOUPE: [Shortcut; 7] = [
+pub(super) const LOUPE: &[Shortcut] = &[
     ("E / Return / Space / double-click", "Open the Loupe"),
     ("G / Esc / double-click", "Back to the grid"),
     ("Z / Space / click", "Fit or the last zoom"),
@@ -46,7 +48,7 @@ pub(super) const LOUPE: [Shortcut; 7] = [
     ("drag", "Pan"),
     ("I", "Cycle photo info"),
 ];
-pub(super) const COMPARE: [Shortcut; 6] = [
+pub(super) const COMPARE: &[Shortcut] = &[
     ("C", "Compare the active photo with the next"),
     ("Left / Right", "Change the candidate"),
     ("Up", "Make the candidate the select"),
@@ -54,14 +56,14 @@ pub(super) const COMPARE: [Shortcut; 6] = [
     ("click", "Make a photo active for rating keys"),
     ("G / Esc", "Back to the grid"),
 ];
-pub(super) const SURVEY: [Shortcut; 5] = [
+pub(super) const SURVEY: &[Shortcut] = &[
     ("N", "Survey the selected photos"),
     ("Arrows", "Move the active photo"),
     ("click", "Make a photo active for rating keys"),
     ("Cmd+click", "Take a photo out"),
     ("G / Esc", "Back to the grid"),
 ];
-pub(super) const RATING: [Shortcut; 8] = [
+pub(super) const RATING: &[Shortcut] = &[
     ("0 / 1 / 2 / 3 / 4 / 5", "Star rating"),
     ("[ / ]", "Lower / raise the rating"),
     ("6 / 7 / 8 / 9", "Red, yellow, green, blue"),
@@ -71,20 +73,20 @@ pub(super) const RATING: [Shortcut; 8] = [
     ("Shift+key", "Apply and go to the next photo"),
     ("Cmd+Z / Cmd+Shift+Z", "Undo / redo, anywhere"),
 ];
-pub(super) const QUICK: [Shortcut; 5] = [
+pub(super) const QUICK: &[Shortcut] = &[
     ("B", "Add to or take out of the target collection"),
     ("Cmd+B", "Show it"),
     ("Cmd+Shift+B", "Clear it"),
     ("Cmd+Alt+B", "Save it as a collection"),
     ("Cmd+N", "Create a collection"),
 ];
-pub(super) const STACKS: [Shortcut; 4] = [
+pub(super) const STACKS: &[Shortcut] = &[
     ("Cmd+G", "Group into stack"),
     ("Cmd+Shift+G", "Unstack"),
     ("S", "Collapse / expand the stack"),
     ("Shift+S", "Move to the top of the stack"),
 ];
-pub(super) const GENERAL: [Shortcut; 16] = [
+pub(super) const GENERAL: &[Shortcut] = &[
     ("G", "Library"),
     ("D", "Develop"),
     ("Tab", "Hide / show the side panels"),
@@ -105,7 +107,7 @@ pub(super) const GENERAL: [Shortcut; 16] = [
     ("Cmd+,", "Preferences"),
     ("Cmd+/", "These shortcuts"),
 ];
-pub(super) const DEVELOP: [Shortcut; 75] = [
+pub(super) const DEVELOP: &[Shortcut] = &[
     ("R", "Crop & Straighten"),
     ("Return", "Finish the crop"),
     ("X", "Swap the crop's orientation"),
@@ -170,12 +172,17 @@ pub(super) const DEVELOP: [Shortcut; 75] = [
     ("Left / Right", "Previous / next photo"),
     ("Cmd+A", "Select all in the filmstrip, for Sync"),
     ("Cmd+D", "Select none in the filmstrip"),
+    (
+        "Cmd+Alt+A",
+        "Select the flagged photos in the filmstrip, for Sync",
+    ),
     ("Cmd+Shift+C / Cmd+Shift+V", "Copy / paste settings"),
     ("Cmd+Option+V", "Paste settings from previous photo"),
     ("Cmd+Shift+S", "Sync settings to the selected photos"),
     ("Cmd+Option+Shift+M", "Match total exposures"),
     ("Cmd+Option+Shift+A", "Turn Auto Sync on / off"),
     ("Cmd+Shift+N", "New Develop Preset"),
+    ("Cmd+N", "New Snapshot"),
     ("Cmd+Shift+R", "Reset all settings"),
     ("Cmd+Shift+U", "Auto tone"),
     ("V", "Convert to black & white or back to color"),

@@ -76,6 +76,8 @@ impl Editor {
         self.neighbour_prefetch.cancel();
         self.automation.cancel_outputs();
         self.merge_hdr.cancel();
+        self.merge_pano.close_dialog();
+        self.merge_pano.cancel();
         self.extensions.cancel_requests();
     }
     /// Drops the channel ends workers wait on, so none waits for the interface.

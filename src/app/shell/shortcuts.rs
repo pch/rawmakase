@@ -100,7 +100,10 @@ const fn option_short(parts: &'static [Part], action: &'static str) -> Row {
 use crate::app::shell::commands::registry::bindings as b;
 use Part::{EveryKey, Keys, Text};
 
-static LIBRARY: [Row; 20] = [
+// The tables are slices, not arrays of a stated length: two changes that each
+// add a row would both raise the length and merge into a build that fails.
+// `today.rs` pins every row, so a lost or extra one still fails a test.
+static LIBRARY: &[Row] = &[
     row(
         &[
             Keys(&b::GRID_PREVIOUS),
@@ -129,7 +132,12 @@ static LIBRARY: [Row; 20] = [
         &[Keys(&b::GRID_DESELECT_ACTIVE)],
         "Deselect the active photo",
     ),
+    row(
+        &[Keys(&b::GRID_SELECT_FLAGGED)],
+        "Select the flagged photos",
+    ),
     row(&[Keys(&b::FILTERS)], "Turn the filters off / on"),
+    row(&[Keys(&b::LIBRARY_FIND)], "Search in the Library"),
     row(&[Keys(&b::GRID_CELL_STYLE)], "Cycle the grid cell style"),
     row(
         &[Keys(&b::GRID_DELETE)],
@@ -172,7 +180,7 @@ static LIBRARY: [Row; 20] = [
         "Next or previous Keyword Set",
     ),
 ];
-static LOUPE: [Row; 7] = [
+static LOUPE: &[Row] = &[
     row(
         &[Keys(&b::GRID_LOUPE), Text("Space"), Text("double-click")],
         "Open the Loupe",
@@ -194,7 +202,7 @@ static LOUPE: [Row; 7] = [
     row(&[Text("drag")], "Pan"),
     row(&[Keys(&b::LOUPE_INFO)], "Cycle photo info"),
 ];
-static COMPARE: [Row; 6] = [
+static COMPARE: &[Row] = &[
     row(
         &[Keys(&b::GRID_COMPARE)],
         "Compare the active photo with the next",
@@ -214,7 +222,7 @@ static COMPARE: [Row; 6] = [
         "Back to the grid",
     ),
 ];
-static SURVEY: [Row; 5] = [
+static SURVEY: &[Row] = &[
     row(&[Keys(&b::GRID_SURVEY)], "Survey the selected photos"),
     row(
         &[EveryKey(&b::SURVEY_PREVIOUS), EveryKey(&b::SURVEY_NEXT)],
@@ -227,7 +235,7 @@ static SURVEY: [Row; 5] = [
         "Back to the grid",
     ),
 ];
-static RATING: [Row; 8] = [
+static RATING: &[Row] = &[
     row(
         &[
             Keys(&b::RATING_0),
@@ -267,7 +275,7 @@ static RATING: [Row; 8] = [
         "Undo / redo, anywhere",
     ),
 ];
-static QUICK: [Row; 5] = [
+static QUICK: &[Row] = &[
     row(
         &[Keys(&b::GRID_QUICK_TOGGLE)],
         "Add to or take out of the target collection",
@@ -277,7 +285,7 @@ static QUICK: [Row; 5] = [
     row(&[Keys(&b::GRID_QUICK_SAVE)], "Save it as a collection"),
     row(&[Keys(&b::NEW_COLLECTION)], "Create a collection"),
 ];
-static STACKS: [Row; 4] = [
+static STACKS: &[Row] = &[
     row(&[Keys(&b::STACK_GROUP)], "Group into stack"),
     row(&[Keys(&b::STACK_UNSTACK)], "Unstack"),
     row(
@@ -289,7 +297,7 @@ static STACKS: [Row; 4] = [
         "Move to the top of the stack",
     ),
 ];
-static GENERAL: [Row; 16] = [
+static GENERAL: &[Row] = &[
     row(&[Keys(&b::LIBRARY)], "Library"),
     row(&[Keys(&b::DEVELOP)], "Develop"),
     row(&[Keys(&b::PANELS_SIDES)], "Hide / show the side panels"),
@@ -335,7 +343,7 @@ static GENERAL: [Row; 16] = [
     row(&[Keys(&b::PREFERENCES)], "Preferences"),
     row(&[Keys(&b::SHORTCUTS)], "These shortcuts"),
 ];
-static DEVELOP: [Row; 75] = [
+static DEVELOP: &[Row] = &[
     row(&[Keys(&b::CROP)], "Crop & Straighten"),
     row(&[Keys(&b::FINISH_CROP)], "Finish the crop"),
     row(
@@ -500,6 +508,10 @@ static DEVELOP: [Row; 75] = [
         "Select none in the filmstrip",
     ),
     row(
+        &[Keys(&b::DEVELOP_SELECT_FLAGGED)],
+        "Select the flagged photos in the filmstrip, for Sync",
+    ),
+    row(
         &[Keys(&b::COPY_SETTINGS), Keys(&b::PASTE_SETTINGS)],
         "Copy / paste settings",
     ),
@@ -514,6 +526,7 @@ static DEVELOP: [Row; 75] = [
     option(&[Keys(&b::MATCH_EXPOSURES)], "Match total exposures"),
     option(&[Keys(&b::AUTO_SYNC)], "Turn Auto Sync on / off"),
     row(&[Keys(&b::NEW_PRESET)], "New Develop Preset"),
+    row(&[Keys(&b::NEW_SNAPSHOT)], "New Snapshot"),
     row(&[Keys(&b::RESET)], "Reset all settings"),
     row(&[Keys(&b::DEVELOP_AUTO)], "Auto tone"),
     row(
@@ -630,7 +643,7 @@ fn row_keys(row: &Row, map: &Effective) -> String {
 
 /// Every table of the card.
 const TABLES: [&[Row]; 9] = [
-    &LIBRARY, &STACKS, &LOUPE, &COMPARE, &SURVEY, &RATING, &QUICK, &GENERAL, &DEVELOP,
+    LIBRARY, STACKS, LOUPE, COMPARE, SURVEY, RATING, QUICK, GENERAL, DEVELOP,
 ];
 
 /// The commands the user gave keys that no row of the card shows: a row
@@ -724,15 +737,7 @@ impl Editor {
             general,
             develop,
         ] = [
-            &LIBRARY[..],
-            &STACKS,
-            &LOUPE,
-            &COMPARE,
-            &SURVEY,
-            &RATING,
-            &QUICK,
-            &GENERAL,
-            &DEVELOP,
+            LIBRARY, STACKS, LOUPE, COMPARE, SURVEY, RATING, QUICK, GENERAL, DEVELOP,
         ]
         .map(|rows| shortcuts(rows, &map));
         let views: [Group; 5] = [
@@ -1212,7 +1217,7 @@ mod tests {
         shortcuts(rows, &Effective::default())
     }
     fn found(query: &str) -> Vec<Shortcut> {
-        let (library, loupe, develop) = (defaults(&LIBRARY), defaults(&LOUPE), defaults(&DEVELOP));
+        let (library, loupe, develop) = (defaults(LIBRARY), defaults(LOUPE), defaults(DEVELOP));
         let groups: [Group; 3] = [
             ("Library grid", &library),
             ("Loupe", &loupe),
@@ -1236,15 +1241,15 @@ mod tests {
                 .collect()
         };
         for (name, generated, written) in [
-            ("library", defaults(&LIBRARY), today(&today::LIBRARY)),
-            ("loupe", defaults(&LOUPE), today(&today::LOUPE)),
-            ("compare", defaults(&COMPARE), today(&today::COMPARE)),
-            ("survey", defaults(&SURVEY), today(&today::SURVEY)),
-            ("rating", defaults(&RATING), today(&today::RATING)),
-            ("quick", defaults(&QUICK), today(&today::QUICK)),
-            ("stacks", defaults(&STACKS), today(&today::STACKS)),
-            ("general", defaults(&GENERAL), today(&today::GENERAL)),
-            ("develop", defaults(&DEVELOP), today(&today::DEVELOP)),
+            ("library", defaults(LIBRARY), today(today::LIBRARY)),
+            ("loupe", defaults(LOUPE), today(today::LOUPE)),
+            ("compare", defaults(COMPARE), today(today::COMPARE)),
+            ("survey", defaults(SURVEY), today(today::SURVEY)),
+            ("rating", defaults(RATING), today(today::RATING)),
+            ("quick", defaults(QUICK), today(today::QUICK)),
+            ("stacks", defaults(STACKS), today(today::STACKS)),
+            ("general", defaults(GENERAL), today(today::GENERAL)),
+            ("develop", defaults(DEVELOP), today(today::DEVELOP)),
         ] {
             assert_eq!(generated, written, "{name}");
         }
@@ -1263,11 +1268,11 @@ mod tests {
             .into_iter()
             .collect(),
         );
-        let develop = shortcuts(&DEVELOP, &map);
+        let develop = shortcuts(DEVELOP, &map);
         assert!(has(&develop, "F9", "Crop & Straighten"));
         assert!(has(&develop, "", "Before alone"), "no key");
         assert!(has(&develop, "F10 / Right", "Previous / next photo"));
-        let library = shortcuts(&LIBRARY, &map);
+        let library = shortcuts(LIBRARY, &map);
         assert!(has(
             &library,
             "Cmd+Backspace / X",
@@ -1279,7 +1284,7 @@ mod tests {
             "F10 / Right / Up / Down",
             "Move the active photo"
         ));
-        let survey = shortcuts(&SURVEY, &map);
+        let survey = shortcuts(SURVEY, &map);
         assert!(has(&survey, "F10 / Right / Down", "Move the active photo"));
     }
 
@@ -1366,7 +1371,7 @@ mod tests {
 
     #[test]
     fn a_search_shares_the_groups_between_both_columns() {
-        let (library, loupe) = (defaults(&LIBRARY), defaults(&LOUPE));
+        let (library, loupe) = (defaults(LIBRARY), defaults(LOUPE));
         let groups: [Group; 2] = [("Library grid", &library), ("Loupe", &loupe)];
         let (left, right) = filtered(&tokens("photo"), &groups, &[]);
         assert_eq!((left.len(), right.len()), (1, 1));
@@ -1380,7 +1385,7 @@ mod tests {
         assert!(!digit_run(&["1", "3", "4"]));
         assert!(!digit_run(&["P", "X", "U"]));
         // The keys inside a range are still found.
-        let rating = defaults(&RATING);
+        let rating = defaults(RATING);
         let (left, _) = filtered(&tokens("3"), &[("Rating", &rating)], &[]);
         let found: Vec<Shortcut> = left.into_iter().flat_map(|(_, s)| s).collect();
         assert!(has(&found, "0 / 1 / 2 / 3 / 4 / 5", "Star rating"));

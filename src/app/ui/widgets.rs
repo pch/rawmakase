@@ -299,6 +299,15 @@ fn set_open(ui: &egui::Ui, title: &str, open: bool) {
         }
     });
 }
+/// Opens the section `title`, as a click on its header does: in Solo Mode the
+/// others on its side close.
+pub(in crate::app) fn open_section(ui: &egui::Ui, title: &str) {
+    let key = section_key(title);
+    set_open(ui, key, true);
+    if let Some(group) = current_group(ui).filter(|g| solo(ui, g)) {
+        close_others(ui, group, key);
+    }
+}
 /// Closes every other section on `group`'s side, as opening one in Solo Mode does.
 fn close_others(ui: &egui::Ui, group: &str, title: &str) {
     let others: Vec<String> = ui.ctx().data(|d| {
@@ -3767,4 +3776,54 @@ mod dropdown_layout_tests {
             assert!(near(height(button), plain), "{after}: {button:?}");
         }
     }
+}
+
+/// A long job's progress in the top bar: `line` above a bar `fraction` full
+/// (0 to 1), and with `cancel` (an id salt and its hover text) a close
+/// button beside it. Whether that button was clicked.
+pub(in crate::app) fn bar_progress(
+    ui: &mut egui::Ui,
+    line: &str,
+    fraction: f32,
+    cancel: Option<(&str, &str)>,
+) -> bool {
+    let palette = theme::palette(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(230., 28.), Sense::hover());
+    let painter = ui.painter();
+    painter.text(
+        egui::pos2(rect.left(), rect.top() + 7.),
+        egui::Align2::LEFT_CENTER,
+        line,
+        egui::FontId::proportional(text::SMALL),
+        palette.tone(Tone::SOFT),
+    );
+    let bar = Rect::from_min_size(
+        egui::pos2(rect.left(), rect.top() + 17.),
+        Vec2::new(rect.width() - 26., 4.),
+    );
+    painter.rect_filled(bar, radius::SMALL, palette.tone(Tone::OUTLINE));
+    painter.rect_filled(
+        Rect::from_min_size(bar.min, Vec2::new(bar.width() * fraction.clamp(0., 1.), 4.)),
+        2.,
+        Color32::from_rgb(110, 150, 190),
+    );
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(200));
+    let Some((salt, hover)) = cancel else {
+        return false;
+    };
+    let close = Rect::from_center_size(
+        egui::pos2(rect.right() - 9., rect.center().y),
+        Vec2::splat(18.),
+    );
+    let response = ui
+        .interact(close, ui.id().with(salt), Sense::click())
+        .on_hover_text(hover);
+    let color = palette.tone(if response.hovered() {
+        Tone::STRONG
+    } else {
+        Tone::SECONDARY
+    });
+    icons::paint_at(ui.painter(), Icon::Close, close.center(), 13., color);
+    response.clicked()
 }

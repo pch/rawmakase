@@ -9,6 +9,10 @@
 //! straightened and the panorama's projection and canvas chosen
 //! (`projection`).
 //!
+//! A window shows a solve before it is stitched (`preview`, `picture`): the
+//! frames' outlines, Auto Crop as near as they tell, and a picture stitched
+//! from small copies of the frames.
+//!
 //! It never depends on the catalog, export, the app, the GUI or inference
 //! (`scripts/deps-crates.txt`).
 #![forbid(unsafe_code)]
@@ -17,6 +21,8 @@ mod crop;
 mod gpu;
 mod linalg;
 mod matching;
+mod picture;
+mod preview;
 mod projection;
 mod proxy;
 mod random;
@@ -27,9 +33,14 @@ mod seams;
 mod sift;
 mod solve;
 mod stitch;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 
+pub use picture::{Picture, Thumbnail};
 pub use projection::Projection;
-pub use stitch::{SMALL_EDGE, SmallImage, StitchOptions, StitchStage, Stitched, stitch};
+pub use stitch::{
+    SMALL_EDGE, SmallImage, StitchOptions, StitchStage, Stitched, stitch, stitch_solved,
+};
 
 use linalg::M3;
 use proxy::Proxy;
@@ -144,6 +155,8 @@ pub struct Solution {
     pub(crate) rotations: Vec<M3>,
     pub(crate) lens: solve::Lens,
     pub(crate) origin: [f64; 2],
+    /// Each place's frame size, upright, in full-frame pixels.
+    pub(crate) sizes: Vec<[u32; 2]>,
     /// For each place, the homography from its reference photo's positions
     /// to each of its photos' (as [`Position::shots`] lists them; centred
     /// upright full-frame pixels), from the matches between photos taken
@@ -242,7 +255,7 @@ struct Input {
 }
 
 /// Solves the panorama of the photos at `paths`, reporting each [`Stage`]
-/// to `progress`. Decodes one photo at a time.
+/// to `progress`. Decodes four photos at a time, at half size.
 pub fn solve(
     paths: &[PathBuf],
     options: &Options,
@@ -730,16 +743,8 @@ fn solve_inputs(
     let g = projection::straighten(&cameras.rotations);
     let rotations = projection::straightened(&cameras.rotations, &g);
     let sizes: Vec<[u32; 2]> = reference.iter().map(|&r| inputs[r].proxy.full).collect();
-    let extent = projection::extent(&rotations, cameras.lens.focal, &sizes);
-    let projection = projection.unwrap_or_else(|| projection::choose(extent));
     let gains = gains(&inputs, &reference, &links, fixed);
-    let (canvas, origin) = projection::canvas(projection, &rotations, cameras.lens.focal, &sizes)
-        .ok_or_else(|| {
-        Error::Unsolved(format!(
-            "the photos span too wide a field for the {} projection",
-            projection.name()
-        ))
-    })?;
+    let layout = lay_out(projection, &rotations, cameras.lens.focal, &sizes)?;
     let positions = places
         .iter()
         .zip(&reference)
@@ -777,14 +782,51 @@ fn solve_inputs(
         rms: cameras.rms,
         median: cameras.median,
         worst,
+        projection: layout.projection,
+        extent: layout.extent,
+        canvas: layout.canvas,
+        rotations,
+        lens: cameras.lens,
+        origin: layout.origin,
+        sizes,
+        within,
+        exposures,
+    })
+}
+
+/// Where straightened frames fall in a projection: the one asked for, or
+/// the one chosen by their field of view.
+pub(crate) struct Layout {
+    pub(crate) projection: Projection,
+    /// In degrees, as [`Solution::extent`].
+    pub(crate) extent: [[f64; 2]; 2],
+    pub(crate) canvas: [u64; 2],
+    pub(crate) origin: [f64; 2],
+}
+
+/// The layout of frames turned by `rotations`, `sizes` pixels at focal
+/// length `f`, in `projection` (`None` chooses one); an error when they span
+/// too wide a field for it.
+pub(crate) fn lay_out(
+    projection: Option<Projection>,
+    rotations: &[M3],
+    f: f64,
+    sizes: &[[u32; 2]],
+) -> Result<Layout, Error> {
+    let extent = projection::extent(rotations, f, sizes);
+    let projection = projection.unwrap_or_else(|| projection::choose(extent));
+    let (canvas, origin) =
+        projection::canvas(projection, rotations, f, sizes).ok_or_else(|| {
+            Error::Unsolved(format!(
+                "the photos span too wide a field for the {} projection",
+                projection.name()
+            ))
+        })?;
+    Ok(Layout {
         projection,
         extent: extent.map(|r| r.map(f64::to_degrees)),
         canvas,
-        rotations,
-        lens: cameras.lens,
         origin,
-        within,
-        exposures,
     })
 }
 

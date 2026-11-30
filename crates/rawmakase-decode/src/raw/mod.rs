@@ -528,9 +528,22 @@ impl Raw {
         cancel.check("Development cancelled")?;
         Ok(crate::ai::denoise::PackedBayer::pack(w, h, &data, [0, 0]))
     }
-    pub fn develop(mut self, decode: Decode, cancel: Cancel<'_>) -> Result<CameraImage> {
-        // Small RAWs develop at full size in either mode, as they always have.
-        if let Some((width, height, pixels)) = self.own.rgb(self.metadata.wb, cancel)? {
+    pub fn develop(self, decode: Decode, cancel: Cancel<'_>) -> Result<CameraImage> {
+        self.develop_halving(decode, HALF_BEYOND_PIXELS, cancel)
+    }
+    /// [`Raw::develop`], an image that is not a mosaic halving in the reduced mode
+    /// beyond `beyond` pixels rather than [`HALF_BEYOND_PIXELS`]: for tests, which
+    /// can't make a file of that size.
+    pub(crate) fn develop_halving(
+        mut self,
+        decode: Decode,
+        beyond: u64,
+        cancel: Cancel<'_>,
+    ) -> Result<CameraImage> {
+        // An image that is not a mosaic develops at full size in either mode,
+        // unless it is larger than `beyond`.
+        let beyond = (decode == Decode::Half).then_some(beyond);
+        if let Some((width, height, pixels)) = self.own.rgb(self.metadata.wb, beyond, cancel)? {
             cancel.check("Development cancelled")?;
             return Ok(CameraImage {
                 recovered: Default::default(),
@@ -633,6 +646,39 @@ pub(crate) fn develop_rgb<T: Copy + Into<f32> + Sync>(
         })
         .collect()
 }
+/// An image that is not a mosaic (small RAWs' RGB, linear raw DNGs, a
+/// monochrome DNG's grey) beyond this many pixels develops at half size in the
+/// reduced mode ([`Decode::Half`]), as a mosaic always does: 100 megapixels,
+/// 1.2 GB of developed floats. Merged panoramas pass it, as an HDR merge of a
+/// 100-megapixel camera does, whose draft then halves as its frames' would.
+/// Smaller ones develop at full size in both modes, as they always have.
+pub(crate) const HALF_BEYOND_PIXELS: u64 = 100_000_000;
+
+/// Whether an image of `width` x `height` that is not a mosaic develops at
+/// half size: in the reduced mode, when it is larger than `beyond` pixels
+/// ([`HALF_BEYOND_PIXELS`]); `beyond` is `None` in the full mode.
+pub(crate) fn halves(width: usize, height: usize, beyond: Option<u64>) -> bool {
+    beyond.is_some_and(|beyond| width as u64 * height as u64 > beyond)
+}
+
+/// [`develop_rgb`] at half size ([`crate::demosaic::halve`]): each pixel the mean
+/// of its block's developed pixels, as the half-size check reduces the full
+/// development.
+pub(crate) fn develop_rgb_half<T: Copy + Into<f32> + Sync>(
+    rows: &[&[T]],
+    channels: usize,
+    black: [u32; 4],
+    white: u32,
+    wb: [f32; 3],
+) -> (usize, usize, Vec<[f32; 3]>) {
+    let scale: [f32; 3] = std::array::from_fn(|c| wb[c] / (white as f32 - black[c] as f32).max(1.));
+    let width = rows.first().map_or(0, |row| row.len() / channels.max(1));
+    crate::demosaic::halve(width, rows.len(), |x, y| {
+        let p = &rows[y][x * channels..];
+        std::array::from_fn(|c| ((p[c].into() - black[c] as f32) * scale[c]).max(0.))
+    })
+}
+
 /// The frame of a header: its default crop in the decoded image
 /// (`[left, top, width, height]`, as [`Metadata`]'s `crop_*`, before a RAF
 /// header's recommended crop) and the camera's aspect-ratio crop in it.
@@ -1040,6 +1086,73 @@ mod tests {
             "{names:?}"
         );
     }
+    /// An image that is not a mosaic halves as a mosaic's draft is laid out and
+    /// as the half-size check reduces the full development: ⌈W/2⌉ × ⌈H/2⌉, each
+    /// pixel the mean of its 2 × 2 block of developed pixels, the last block of an
+    /// odd side reaching one pixel back. Leon Bergmann's example among them: the
+    /// one whole block of a 3 × 3 image averages pixels 0, 1, 3 and 4.
+    #[test]
+    fn an_image_not_a_mosaic_halves_as_the_half_check_reduces_it() {
+        for (w, h) in [(3usize, 3usize), (4, 2), (5, 3), (1, 1), (6, 1)] {
+            // Three channels: black 0, white 1000, red rising across the image,
+            // green negative where a level would be below black.
+            let rows: Vec<Vec<u16>> = (0..h)
+                .map(|y| {
+                    (0..w)
+                        .flat_map(|x| [(100 * (x + w * y)) as u16, 0, 1000])
+                        .collect()
+                })
+                .collect();
+            let rows: Vec<&[u16]> = rows.iter().map(Vec::as_slice).collect();
+            let full = super::develop_rgb(&rows, 3, [0, 10, 0, 0], 1000, [1.; 3]);
+            let (hw, hh, half) = super::develop_rgb_half(&rows, 3, [0, 10, 0, 0], 1000, [1.; 3]);
+            assert_eq!((hw, hh), (w.div_ceil(2), h.div_ceil(2)), "{w}x{h}");
+            for j in 0..hh {
+                for i in 0..hw {
+                    let corner = |k: usize, n: usize| (2 * k).min(n.saturating_sub(2));
+                    let (x0, y0) = (corner(i, w), corner(j, h));
+                    let (x1, y1) = ((x0 + 2).min(w), (y0 + 2).min(h));
+                    let n = ((x1 - x0) * (y1 - y0)) as f32;
+                    for c in 0..3 {
+                        let mean = (y0..y1)
+                            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+                            .map(|(x, y)| full[y * w + x][c])
+                            .sum::<f32>()
+                            / n;
+                        let got = half[j * hw + i][c];
+                        assert!(
+                            (got - mean).abs() < 1e-6,
+                            "{w}x{h} ({i}, {j}) {c}: {got} {mean}"
+                        );
+                    }
+                }
+            }
+        }
+        let rows: Vec<Vec<u16>> = (0..3u16)
+            .map(|y| {
+                (0..3u16)
+                    .flat_map(|x| [100 * (x + 3 * y), 0, 1000])
+                    .collect()
+            })
+            .collect();
+        let rows: Vec<&[u16]> = rows.iter().map(Vec::as_slice).collect();
+        let (_, _, half) = super::develop_rgb_half(&rows, 3, [0; 4], 1000, [1.; 3]);
+        assert!((half[0][0] - (0. + 100. + 300. + 400.) / 4. / 1000.).abs() < 1e-6);
+    }
+
+    /// Only the reduced mode halves, and only an image beyond 100 megapixels: a
+    /// merged panorama, not a 61-megapixel camera's RAW.
+    #[test]
+    fn only_a_reduced_image_beyond_100_megapixels_halves() {
+        let reduced = Some(super::HALF_BEYOND_PIXELS);
+        assert!(!super::halves(10_000, 10_000, reduced));
+        assert!(super::halves(10_001, 10_000, reduced));
+        assert!(!super::halves(30_000, 10_000, None));
+        // A 61-megapixel camera's RAW and a 271-megapixel panorama.
+        assert!(!super::halves(9_504, 6_336, reduced));
+        assert!(super::halves(23_000, 11_800, reduced));
+    }
+
     #[test]
     fn small_raws_develop_by_their_levels_and_white_balance() {
         let row: &[u16] = &[100, 1100, 2100, 0, 16383, 16383, 16383, 0];
