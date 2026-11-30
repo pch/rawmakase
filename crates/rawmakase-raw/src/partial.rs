@@ -272,12 +272,16 @@ fn header_in_pieces<R: Read + Seek>(
     Some(info)
 }
 
-/// A buffer the size of the file, filled where the file has been read. It
-/// is filled with zeros first, so it takes the file's size in memory while
-/// it is read, as the file read whole does: what reading in pieces saves is
-/// the reading (measured 2026-11-18 on macOS: a 100 MB RAF's preview peaks at
-/// 111 MB either way). A buffer the allocator zeroes instead is no smaller
-/// there, as a freed block of the size is taken again and written with zeros.
+/// A buffer the size of the file, filled where the file has been read, and
+/// zeroed by the allocator rather than by writing zeros. Where the allocator
+/// maps a block that large afresh (glibc above its mmap threshold, at most
+/// 32 MB), the parts never read stay the system's shared zero pages and cost
+/// no memory: a 49 MB ARW's thumbnail peaked at 13 MB, against 59 MB written
+/// with zeros by hand, and eight side by side at 56 MB, against 384 MB.
+/// Smaller files, and allocators that hand a freed block back and zero it
+/// (measured 2026-11-18 on macOS: a 100 MB RAF's preview peaks at 111 MB
+/// either way), take the file's size, as the file read whole does: what
+/// reading in pieces saves there is the reading.
 struct Sparse<'r, R: Read + Seek> {
     file: &'r mut R,
     bytes: Vec<u8>,
@@ -292,11 +296,12 @@ impl<'r, R: Read + Seek> Sparse<'r, R> {
         if len == 0 || len > MAX_FILE {
             return None;
         }
-        // Zeroed by the allocator, not written: the system's zero pages
-        // stand in for the parts never read. Filled with zeros by hand, a
-        // 74 MB RAW's thumbnail touched all 74 MB, page by page, for the
-        // few hundred KB of its preview.
-        let bytes = vec![0; usize::try_from(len).ok()?];
+        let len = usize::try_from(len).ok()?;
+        // Asked for first, so a file too large for memory is read whole (and
+        // refused there) rather than ending the process: `vec!` aborts when
+        // it can't allocate.
+        Vec::<u8>::new().try_reserve_exact(len).ok()?;
+        let bytes = vec![0; len];
         Some(Self {
             file,
             bytes,

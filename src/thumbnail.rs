@@ -24,7 +24,7 @@ pub(crate) fn within(path: &Path, edge: u32) -> Result<RgbImage> {
     {
         return Ok(image);
     }
-    let mut raw = crate::raw::Raw::open_file(path)?;
+    let mut raw = open_whole(path)?;
     crate::raw::thumbnail_reaching(&mut raw, edge)
         .or_else(|_| crate::raw::thumbnail_within(&mut raw, edge))
 }
@@ -41,7 +41,26 @@ pub(crate) fn whole(path: &Path) -> Result<RgbImage> {
     {
         return Ok(image);
     }
-    crate::raw::thumbnail(&mut crate::raw::Raw::open_file(path)?)
+    crate::raw::thumbnail(&mut open_whole(path)?)
+}
+
+/// The most a RAW read whole for its thumbnail may be. The largest photos
+/// are about 300 MB (a 150 MP medium-format camera's, uncompressed), and a
+/// file named as a RAW can be something else: a disk image named `*.raw`,
+/// which shared-mime-info calls a Panasonic RAW, was read whole into memory
+/// for a file manager's thumbnail, 2 GB in 3.7 s, before it failed.
+const MAX_READ_WHOLE: u64 = 512 << 20;
+
+/// The RAW at `path`, read whole: refused above [`MAX_READ_WHOLE`].
+fn open_whole(path: &Path) -> Result<crate::raw::Raw> {
+    let len = std::fs::metadata(path)?.len();
+    anyhow::ensure!(
+        len <= MAX_READ_WHOLE,
+        "{} is {} MB, too large for a RAW",
+        path.display(),
+        len >> 20
+    );
+    crate::raw::Raw::open_file(path)
 }
 
 /// `image` within `edge`×`edge`; never enlarged.
@@ -50,7 +69,7 @@ pub(crate) fn downscale(image: &RgbImage, edge: u32) -> RgbImage {
     if (width, height) == image.dimensions() {
         return image.clone();
     }
-    image::imageops::thumbnail(image, width, height)
+    crate::raw::shrink(image, width, height)
 }
 
 /// Largest size within `edge`×`edge` that keeps the source aspect ratio.
@@ -200,6 +219,22 @@ mod tests {
         let same = dir.path().join(".").join(input.file_name().unwrap());
         assert!(super::command(&input, &same, Some(256)).is_err());
         assert_eq!(std::fs::read(&input)?, before);
+        Ok(())
+    }
+
+    /// A large file named as a RAW that isn't one (a disk image named
+    /// `*.raw`) is refused without being read whole.
+    #[test]
+    fn a_file_too_large_for_a_raw_is_not_read_whole() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("disk.raw");
+        // Sparse: no space taken, and read whole it would be 600 MB of zeros.
+        std::fs::File::create(&path)?.set_len(600 << 20)?;
+        let before = crate::raw::whole_file_reads();
+        let error = super::within(&path, 256).expect_err("not a RAW");
+        assert!(format!("{error:#}").contains("too large"), "{error:#}");
+        assert!(super::whole(&path).is_err());
+        assert_eq!(crate::raw::whole_file_reads(), before, "read whole");
         Ok(())
     }
 

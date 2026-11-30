@@ -957,25 +957,115 @@ fn preview_image_within(
 }
 /// `im` within `edge` pixels on its long side; never enlarged. Rounded, so
 /// the long side is `edge`: truncated, a 7952 × 5304 preview asked for 256
-/// came out 255 × 170. Averaged over each output pixel's area
-/// (`imageops::thumbnail`): a 1616 × 1080 preview shrank to 256 in 4.4 ms,
-/// where a triangle filter took 5.8 ms.
+/// came out 255 × 170.
 fn shrunk(im: image::RgbImage, edge: u32) -> image::RgbImage {
     let long = im.width().max(im.height());
     if long <= edge {
         return im;
     }
     let k = edge as f32 / long as f32;
-    image::imageops::thumbnail(
+    shrink(
         &im,
         ((im.width() as f32 * k).round() as u32).max(1),
         ((im.height() as f32 * k).round() as u32).max(1),
     )
 }
 
+/// `image` shrunk to `width` × `height`, each pixel the rounded mean of the
+/// whole source pixels its area starts in: `imageops::thumbnail`'s boxes
+/// and rounding, sample for sample, summed a row of bytes at a time instead
+/// of a pixel at a time. A 1616 × 1080 preview took 2.0 ms to 256 pixels,
+/// against `imageops::thumbnail`'s 6.6 ms, and 7.3 ms to 1024, against 26.
+/// Never enlarges: a size larger than `image`'s is taken as its own.
+pub fn shrink(image: &image::RgbImage, width: u32, height: u32) -> image::RgbImage {
+    let (w, h) = image.dimensions();
+    let (width, height) = (width.clamp(1, w.max(1)), height.clamp(1, h.max(1)));
+    if (width, height) == (w, h) || w == 0 || h == 0 {
+        return image.clone();
+    }
+    // As `imageops::thumbnail` places them, in f32, so the boxes are its.
+    let boxes = |from: u32, to: u32| -> Vec<(usize, usize)> {
+        let ratio = from as f32 / to as f32;
+        (0..to)
+            .map(|i| {
+                let low = i as f32 * ratio;
+                let start = (low.ceil() as u32).min(from - 1);
+                let end = ((low + ratio).ceil() as u32).clamp(start, from);
+                (start as usize, end as usize)
+            })
+            .collect()
+    };
+    // Neighbouring boxes can share a pixel: f32 rounds one's end and the
+    // next one's start apart.
+    let (columns, rows) = (boxes(w, width), boxes(h, height));
+    let source = image.as_raw();
+    let stride = w as usize * 3;
+    let mut out = Vec::with_capacity(width as usize * height as usize * 3);
+    let mut sums = vec![[0u32; 3]; width as usize];
+    for &(top, bottom) in &rows {
+        sums.fill([0; 3]);
+        for row in source[top * stride..bottom * stride].chunks_exact(stride) {
+            let (row, _) = row.as_chunks::<3>();
+            for (sum, &(left, right)) in sums.iter_mut().zip(&columns) {
+                for pixel in &row[left..right] {
+                    for c in 0..3 {
+                        sum[c] += u32::from(pixel[c]);
+                    }
+                }
+            }
+        }
+        for (sum, &(left, right)) in sums.iter().zip(&columns) {
+            let n = ((right - left) * (bottom - top)) as u32;
+            for &v in sum {
+                // A box is never empty when shrinking: its end is past its start.
+                out.push(((v + n / 2) / n.max(1)) as u8);
+            }
+        }
+    }
+    image::RgbImage::from_raw(width, height, out).expect("the size it was made for")
+}
+
 #[cfg(test)]
 mod tests {
     use rawmakase_cancel::Cancel;
+
+    /// `shrink` gives `imageops::thumbnail`'s pixels, sample for sample, for
+    /// every shape of image and shrink.
+    #[test]
+    fn shrink_is_imageops_thumbnail() {
+        let mut seed = 7u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        };
+        for (w, h) in [
+            (1616, 1080),
+            (1080, 1616),
+            (720, 480),
+            (31, 17),
+            (5, 3),
+            (1, 9),
+        ] {
+            let im = image::RgbImage::from_fn(w, h, |_, _| image::Rgb([noise(), noise(), noise()]));
+            for (to_w, to_h) in [
+                (256, 171),
+                (171, 256),
+                (640, 427),
+                (1023, 683),
+                (16, 11),
+                (3, 2),
+                (1, 1),
+                (w, h / 2 + 1),
+            ] {
+                let (to_w, to_h) = (to_w.min(w).max(1), to_h.min(h).max(1));
+                assert_eq!(
+                    super::shrink(&im, to_w, to_h),
+                    image::imageops::thumbnail(&im, to_w, to_h),
+                    "{w}×{h} to {to_w}×{to_h}"
+                );
+            }
+        }
+    }
 
     /// A preview shrunk to an edge has that edge on its long side, its other
     /// side rounded.

@@ -219,6 +219,10 @@ mod tests {
         let mut raw = crate::raw::Raw::open_file(&path)?;
         assert_eq!(pieces, crate::raw::thumbnail_reaching(&mut raw, 720)?);
         assert_eq!(pieces.dimensions(), super::fixture::PREVIEW.into());
+        // Shrunk to an edge below the preview's, read either way.
+        let small = crate::raw::thumbnail_reaching_from_file(&path, 240)?;
+        assert_eq!(small.dimensions(), (240, 160));
+        assert_eq!(small, crate::raw::thumbnail_reaching(&mut raw, 240)?);
         Ok(())
     }
 }
