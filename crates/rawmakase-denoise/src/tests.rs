@@ -29,6 +29,8 @@ pub struct Behaviour {
     poisoned: Option<Provider>,
     /// The Neural Engine's model does not load.
     neural_engine_load_fails: bool,
+    /// The model does not load on CoreML's GPU.
+    gpu_load_fails: bool,
     /// The Neural Engine's model does not load the first time.
     neural_engine_load_fails_once: AtomicBool,
     /// Core ML fails each prediction on the Neural Engine.
@@ -119,6 +121,15 @@ pub fn mosaic() -> Vec<f32> {
 }
 
 pub fn fixture(provider: Provider, behaviour: Behaviour) -> Fixture {
+    named_fixture(provider, behaviour, converted_model)
+}
+
+/// [`fixture`] whose stand-in loader names its model on each provider with `name`.
+pub fn named_fixture(
+    provider: Provider,
+    behaviour: Behaviour,
+    name: fn(Provider) -> Option<String>,
+) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let behaviour = Arc::new(behaviour);
     let source: Source = Arc::new(|path: &Path, _: Cancel<'_>| {
@@ -129,7 +140,7 @@ pub fn fixture(provider: Provider, behaviour: Behaviour) -> Fixture {
         Ok(PackedBayer::pack(W, H, &mosaic(), [0, 0]))
     });
     let b = behaviour.clone();
-    let loader: Loader = Arc::new(move |_: &Path, provider: Provider| {
+    let load = move |_: &Path, provider: Provider| {
         b.loads.lock().unwrap().push(provider);
         if provider == Provider::NeuralEngine
             && b.neural_engine_load_fails_once
@@ -146,11 +157,17 @@ pub fn fixture(provider: Provider, behaviour: Behaviour) -> Fixture {
                 "the Neural Engine's model would not compile".into(),
             ));
         }
+        if provider == Provider::CoreML && b.gpu_load_fails {
+            return Err(InferenceError::Failed(
+                "the GPU's model would not load".into(),
+            ));
+        }
         Ok(Box::new(Fake {
             provider,
             behaviour: b.clone(),
         }) as Box<dyn TileModel + Send>)
-    });
+    };
+    let loader = Loader::new(load, name);
     let service = Service::with(
         AiCache::new(dir.path().join("cache"), 1 << 30, "test"),
         provider,
@@ -1023,6 +1040,7 @@ fn queued_jobs_fail_when_the_worker_dies_and_the_next_request_restarts_it() {
                     let _ = tx.lock().unwrap().send(u.state);
                 }),
             )],
+            after_neural_engine: None,
         });
         queue.unload = true;
     }
@@ -1077,6 +1095,7 @@ fn a_request_while_the_dying_worker_reports_its_failures_starts_a_new_worker() {
                     }
                 }),
             )],
+            after_neural_engine: None,
         });
         queue.unload = true;
     }
@@ -1126,6 +1145,8 @@ mod neural_engine {
     #[test]
     fn unless_the_user_chose_it_the_neural_engine_leaves_the_photo_to_the_gpu() {
         let f = fixture(Provider::NeuralEngine, Behaviour::default());
+        // As the app's service starts, until its preference turns it on.
+        f.service.set_neural_engine(false);
         let photo = f.photo("a.raw");
         let (rx, _wanted) = f.request(&photo, &f.plain(), None);
         assert!(matches!(until_final(&rx).last(), Some(State::Ready(_))));
@@ -1135,6 +1156,104 @@ mod neural_engine {
                 .cache()
                 .contains(&key_at(&testing(), &photo, Provider::CoreML).unwrap())
         );
+    }
+
+    /// A loader of its own whose Neural Engine fails: the photo moves to the GPU, and
+    /// its result is kept under the name the loader gives its GPU model.
+    #[test]
+    fn a_loader_of_its_own_moving_off_the_neural_engine_keeps_its_names() {
+        fn own(provider: Provider) -> Option<String> {
+            Some(format!("own-{}", provider.name()))
+        }
+        let f = named_fixture(
+            Provider::NeuralEngine,
+            Behaviour {
+                neural_engine_load_fails: true,
+                ..Behaviour::default()
+            },
+            own,
+        );
+        let photo = f.photo("a.raw");
+        let (rx, _wanted) = f.request(&photo, &f.plain(), None);
+        assert!(matches!(until_final(&rx).last(), Some(State::Ready(_))));
+        let identity = crate::storage::Identity::read(&photo).unwrap();
+        let cache = f.service.cache();
+        assert!(cache.contains(&key_named(
+            cache,
+            &identity,
+            Provider::CoreML,
+            Some("own-CoreML")
+        )));
+        assert_eq!(
+            f.service.finished(&identity),
+            Some(key_named(
+                cache,
+                &identity,
+                Provider::CoreML,
+                Some("own-CoreML")
+            ))
+        );
+        assert!(
+            finished(cache, &identity).is_none(),
+            "not the app's loader's"
+        );
+        // The reason as the Neural Engine gave it, not the move's own wording.
+        let why = f.service.neural_engine_failure().unwrap();
+        assert!(why.starts_with("its model could not be loaded"), "{why}");
+        // Chosen off, nothing is given up; chosen again, it is tried again.
+        f.service.set_neural_engine(false);
+        assert!(f.service.neural_engine_failure().is_none());
+        f.service.set_neural_engine(true);
+        assert!(f.service.neural_engine_failure().is_none());
+        assert!(!cache.contains(&key(cache, &identity, Provider::CoreML)));
+    }
+
+    /// Once the Neural Engine is given up, every job it would have run says why when it
+    /// fails too: the one moved off it, a photo asked for in Develop after, and an export.
+    #[test]
+    fn every_job_the_given_up_neural_engine_would_have_run_says_why() {
+        let f = fixture(
+            Provider::NeuralEngine,
+            Behaviour {
+                neural_engine_load_fails: true,
+                gpu_load_fails: true,
+                ..Behaviour::default()
+            },
+        );
+        let failed = |name: &str| {
+            let photo = f.photo(name);
+            let (rx, _wanted) = f.request(&photo, &f.plain(), None);
+            match until_final(&rx).last() {
+                Some(State::Failed(why)) => why.clone(),
+                states => panic!("{states:?}"),
+            }
+        };
+        for why in [failed("moved.raw"), failed("after.raw")] {
+            assert!(why.contains("The Neural Engine was given up"), "{why}");
+            assert!(why.contains("would not compile"), "{why}");
+        }
+        let photo = f.photo("exported.raw");
+        let Err(e) = export(&f.service, &photo, &f.plain(), Cancel::NEVER) else {
+            panic!("exported without a model that loads");
+        };
+        assert!(
+            format!("{e:#}").contains("The Neural Engine was given up"),
+            "{e:#}"
+        );
+        // Chosen off, a failure is the GPU's alone.
+        f.service.set_neural_engine(false);
+        assert!(!failed("off.raw").contains("Neural Engine"));
+    }
+
+    /// Naming the Neural Engine chooses it: no other call is needed for it to run there.
+    #[test]
+    fn a_service_on_the_neural_engine_runs_there_unasked() {
+        let f = fixture(Provider::NeuralEngine, Behaviour::default());
+        assert!(f.service.neural_engine());
+        let photo = f.photo("a.raw");
+        let (rx, _wanted) = f.request(&photo, &f.plain(), None);
+        assert!(matches!(until_final(&rx).last(), Some(State::Ready(_))));
+        assert_eq!(*f.behaviour.loads.lock().unwrap(), [Provider::NeuralEngine]);
     }
 
     #[test]
@@ -1328,7 +1447,7 @@ mod neural_engine {
         }
         // A cancelled job's failure is nobody's to hear.
         assert!(!matches!(rx.try_recv(), Ok(State::Ready(_))));
-        assert!(!f.service.queue().neural_engine_off);
+        assert!(f.service.queue().neural_engine_failed.is_none());
         assert_eq!(*f.behaviour.loads.lock().unwrap(), [Provider::NeuralEngine]);
         // Installed again, the next photo goes to the Neural Engine.
         f.service.set_model(Some(f.dir.path().join("model")));
@@ -1352,7 +1471,7 @@ mod neural_engine {
         choose_neural_engine(&f);
         let (rx, _wanted) = f.request(&f.photo("a.raw"), &f.plain(), None);
         assert!(matches!(until_final(&rx).last(), Some(State::Ready(_))));
-        assert!(f.service.queue().neural_engine_off);
+        assert!(f.service.queue().neural_engine_failed.is_some());
         let provider = |f: &Fixture| {
             let identity = crate::storage::Identity::read(&f.photo("b.raw")).unwrap();
             f.service.keyed(identity).unwrap().0.provider
@@ -1361,7 +1480,7 @@ mod neural_engine {
         f.service.set_neural_engine(false);
         assert_eq!(provider(&f), Provider::CoreML);
         f.service.set_neural_engine(true);
-        assert!(!f.service.queue().neural_engine_off);
+        assert!(f.service.queue().neural_engine_failed.is_none());
         assert_eq!(provider(&f), Provider::NeuralEngine);
     }
 
@@ -1474,4 +1593,47 @@ fn a_photo_opened_as_a_rendered_file_is_refused_before_anything_runs() {
     assert!(!f.service.cache().contains(&key));
     export(&f.service, &photo, &raw, Cancel::NEVER).unwrap();
     assert_eq!(f.behaviour.runs.load(Ordering::SeqCst), tiles());
+}
+
+/// The app's service leaves the Neural Engine to the user's choice; a service that
+/// names it has chosen it, and one that names another provider has not.
+#[test]
+fn naming_the_neural_engine_chooses_it_and_the_apps_service_waits_for_the_user() {
+    let cache = || AiCache::new(tempfile::tempdir().unwrap().keep(), 1 << 20, "test");
+    assert!(!Service::new(cache(), Vec::new()).neural_engine());
+    assert!(Service::on(cache(), Provider::NeuralEngine, Vec::new()).neural_engine());
+    assert!(!Service::on(cache(), Provider::Cpu, Vec::new()).neural_engine());
+}
+
+/// A loader of its own names its model, and its results are kept under that name:
+/// never taken for the app's loader's results, nor theirs for its.
+#[test]
+fn a_loader_of_its_own_keeps_its_results_under_its_models_name() {
+    fn own(_: Provider) -> Option<String> {
+        Some("own-model".into())
+    }
+    let f = named_fixture(Provider::Cpu, Behaviour::default(), own);
+    let photo = f.photo("a.raw");
+    let plain = f.plain();
+    export(&f.service, &photo, &plain, Cancel::NEVER).unwrap();
+    let identity = crate::storage::Identity::read(&photo).unwrap();
+    let own = key_named(
+        f.service.cache(),
+        &identity,
+        Provider::Cpu,
+        Some("own-model"),
+    );
+    assert!(own.contains("-own-model"));
+    assert!(f.service.cache().contains(&own));
+    assert!(
+        !f.service
+            .cache()
+            .contains(&key(f.service.cache(), &identity, Provider::Cpu))
+    );
+    // The app's loader names nothing beyond the installed model off the Neural Engine,
+    // so its keys are what they were.
+    assert_eq!(
+        key(f.service.cache(), &identity, Provider::Cpu),
+        key_named(f.service.cache(), &identity, Provider::Cpu, None)
+    );
 }
