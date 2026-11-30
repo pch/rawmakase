@@ -1252,10 +1252,50 @@ fn editor_placing_sample_points(ctx: &egui::Context) -> Editor {
     e
 }
 fn viewport_frame(ctx: &egui::Context, e: &mut Editor, size: Vec2, events: Vec<egui::Event>) {
+    viewport_frame_holding(ctx, e, size, events, egui::Modifiers::NONE);
+}
+/// [`viewport_frame`], returning whether the sample points asked for the
+/// frame to be drawn again; other parts of the viewport may ask anyway.
+fn viewport_frame_repaints(
+    ctx: &egui::Context,
+    e: &mut Editor,
+    size: Vec2,
+    events: Vec<egui::Event>,
+) -> bool {
+    viewport_frame(ctx, e, size, events);
+    // egui hands a pass the requests the pass before it made; this one draws
+    // the viewport too, so the next frame's hit test still finds it.
+    let mut causes = Vec::new();
     let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
-            events,
+            ..Default::default()
+        },
+        |ui| {
+            causes = ui.ctx().repaint_causes();
+            e.viewport_ui(ui);
+        },
+    );
+    output.textures_delta.clear();
+    causes
+        .iter()
+        .any(|cause| cause.file.ends_with("sample_points.rs"))
+}
+/// [`viewport_frame`] with `modifiers` held.
+fn viewport_frame_holding(
+    ctx: &egui::Context,
+    e: &mut Editor,
+    size: Vec2,
+    events: Vec<egui::Event>,
+    modifiers: egui::Modifiers,
+) {
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            events: [egui::Event::ModifiersChanged(modifiers)]
+                .into_iter()
+                .chain(events)
+                .collect(),
             ..Default::default()
         },
         |ui| {
@@ -1294,9 +1334,7 @@ fn a_click_places_the_photos_one_sample_point() {
     viewport_frame(&ctx, &mut e, size, vec![]);
     let photo = e.view.shown_rect.expect("the photo drawn");
     let at = |u: f32, v: f32| photo.min + Vec2::new(u * photo.width(), v * photo.height());
-    let near = |a: Option<[f32; 2]>, b: [f32; 2]| {
-        a.is_some_and(|a| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01)
-    };
+    let near = |a: &[[f32; 2]], b: [f32; 2]| matches!(a, [a] if (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01);
 
     click_at(&ctx, &mut e, size, at(0.25, 0.5));
     assert!(near(e.view.sample_points.edit(), [0.25, 0.5]));
@@ -1338,8 +1376,176 @@ fn a_click_places_the_photos_one_sample_point() {
     );
 
     e.view.next_document(true);
-    assert_eq!(e.view.sample_points.edit(), None);
+    assert!(e.view.sample_points.edit().is_empty());
     assert!(e.view.sample_points.on());
+}
+
+/// [`click_at`] with `modifiers` held.
+fn click_holding(
+    ctx: &egui::Context,
+    e: &mut Editor,
+    size: Vec2,
+    at: Pos2,
+    modifiers: egui::Modifiers,
+) {
+    let events = vec![egui::Event::PointerMoved(at), primary(at, true)];
+    viewport_frame_holding(ctx, e, size, events, modifiers);
+    viewport_frame_holding(ctx, e, size, vec![primary(at, false)], modifiers);
+}
+
+/// Shift-click adds a point after the others; the pointer over one's ring
+/// fades the others back; a plain drag begun
+/// on one moves that one alone, by where it was grabbed; Option-click on one
+/// removes it; and a plain click elsewhere leaves a single point again.
+#[test]
+fn shift_click_adds_sample_points_and_a_plain_click_leaves_one() {
+    let ctx = egui::Context::default();
+    let mut e = editor_placing_sample_points(&ctx);
+    let size = Vec2::splat(200.);
+    viewport_frame(&ctx, &mut e, size, vec![]);
+    let photo = e.view.shown_rect.expect("the photo drawn");
+    let at = |u: f32, v: f32| photo.min + Vec2::new(u * photo.width(), v * photo.height());
+    let close = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
+    let shift = egui::Modifiers::SHIFT;
+
+    click_at(&ctx, &mut e, size, at(0.2, 0.2));
+    click_holding(&ctx, &mut e, size, at(0.5, 0.5), shift);
+    click_holding(&ctx, &mut e, size, at(0.8, 0.3), shift);
+    let points = e.view.sample_points.edit().to_vec();
+    assert_eq!(points.len(), 3, "{points:?}");
+    assert!(close(points[2], [0.8, 0.3]), "added last: {points:?}");
+    assert!(!e.view.zoom.on);
+
+    // The pointer over a ring focuses that point alone, for its cross too.
+    viewport_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved(at(0.8, 0.3))],
+    );
+    let focused = |e: &Editor| {
+        (0..3)
+            .map(|i| e.view.sample_points.focused(false, i))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(focused(&e), [false, false, true]);
+    let shown = &e.view.sample_points;
+    assert!(
+        (0..3).all(|i| !shown.faded(false, i)),
+        "nothing fades for a point under the pointer on the photo"
+    );
+    viewport_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved(at(0.35, 0.8))],
+    );
+    assert_eq!(focused(&e), [false; 3], "none off the rings");
+
+    // Grabbed a little off its middle, the second point moves by the drag.
+    let (from, to) = (
+        at(0.5, 0.5) + Vec2::new(2., 1.),
+        at(0.6, 0.7) + Vec2::new(2., 1.),
+    );
+    viewport_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved(from), primary(from, true)],
+    );
+    viewport_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved((from + to.to_vec2()) / 2.)],
+    );
+    viewport_frame(&ctx, &mut e, size, vec![egui::Event::PointerMoved(to)]);
+    viewport_frame(&ctx, &mut e, size, vec![primary(to, false)]);
+    let moved = e.view.sample_points.edit().to_vec();
+    assert_eq!(moved.len(), 3, "the others kept: {moved:?}");
+    assert!(close(moved[1], [0.6, 0.7]), "{moved:?}");
+    assert!(close(moved[0], points[0]) && close(moved[2], points[2]));
+
+    click_holding(&ctx, &mut e, size, at(0.6, 0.7), egui::Modifiers::ALT);
+    let left = e.view.sample_points.edit().to_vec();
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(close(left[1], [0.8, 0.3]), "the third is second now");
+
+    click_at(&ctx, &mut e, size, at(0.4, 0.9));
+    let one = e.view.sample_points.edit();
+    assert!(matches!(one, [p] if close(*p, [0.4, 0.9])), "{one:?}");
+}
+
+/// The scope and histogram draw before the photo, so with the pointer
+/// coming to rest on a ring, or off it, they marked the points with the
+/// focus before; the frame that changes the focus asks to be drawn again,
+/// and one that leaves it doesn't.
+#[test]
+fn a_point_focused_or_let_go_on_the_photo_draws_the_scope_again() {
+    let ctx = egui::Context::default();
+    let mut e = editor_placing_sample_points(&ctx);
+    let size = Vec2::splat(200.);
+    viewport_frame(&ctx, &mut e, size, vec![]);
+    let photo = e.view.shown_rect.expect("the photo drawn");
+    let at = |u: f32, v: f32| photo.min + Vec2::new(u * photo.width(), v * photo.height());
+    click_at(&ctx, &mut e, size, at(0.2, 0.2));
+    click_holding(&ctx, &mut e, size, at(0.8, 0.8), egui::Modifiers::SHIFT);
+    let moved = |e: &mut Editor, to: Pos2| {
+        viewport_frame_repaints(&ctx, e, size, vec![egui::Event::PointerMoved(to)])
+    };
+    moved(&mut e, at(0.5, 0.3));
+    moved(&mut e, at(0.5, 0.4));
+    assert!(!moved(&mut e, at(0.5, 0.5)), "no focus changed");
+    assert!(moved(&mut e, at(0.8, 0.8)), "onto a ring");
+    assert!(e.view.sample_points.focused(false, 1));
+    assert!(moved(&mut e, at(0.5, 0.5)), "off it");
+    assert!(!e.view.sample_points.focused(false, 1));
+}
+
+/// A tool opened while a point's ring is under the pointer takes the photo's
+/// pointer, and so leaves no point focused; nor does
+/// another photo opening, whose edit point that was is gone.
+#[test]
+fn a_tool_or_another_photo_leaves_no_sample_point_focused() {
+    use crate::app::develop::state::Tool;
+    let ctx = egui::Context::default();
+    let mut e = editor_placing_sample_points(&ctx);
+    let (_, reference) = photo_of(300, 200, false);
+    let photo = crate::catalog::PhotoId(9);
+    e.show_reference(photo, reference, Default::default());
+    let size = Vec2::new(400., 200.);
+    viewport_frame(&ctx, &mut e, size, vec![]);
+    let edit = e.view.shown_rect.expect("the edit drawn");
+    let at = |u: f32, v: f32| edit.min + Vec2::new(u * edit.width(), v * edit.height());
+    click_at(&ctx, &mut e, size, Pos2::new(100., 100.));
+    click_at(&ctx, &mut e, size, at(0.2, 0.2));
+    click_holding(&ctx, &mut e, size, at(0.8, 0.8), egui::Modifiers::SHIFT);
+    let focused = |e: &Editor| {
+        let points = &e.view.sample_points;
+        [
+            points.focused(false, 0),
+            points.focused(false, 1),
+            points.focused(true, 0),
+        ]
+    };
+    let hover = |e: &mut Editor| {
+        viewport_frame(&ctx, e, size, vec![egui::Event::PointerMoved(at(0.8, 0.8))]);
+    };
+    hover(&mut e);
+    assert_eq!(focused(&e), [false, true, false]);
+    e.view.set_tool(Tool::Remove);
+    hover(&mut e);
+    assert_eq!(focused(&e), [false; 3], "the tool has the pointer");
+
+    e.view.set_tool(Tool::None);
+    hover(&mut e);
+    assert_eq!(focused(&e), [false, true, false]);
+    e.view.sample_points.clear_document();
+    assert_eq!(
+        focused(&e),
+        [false; 3],
+        "the focused point went with its photo"
+    );
 }
 
 /// In Reference View, a click on the reference photo puts the reference's
@@ -1358,15 +1564,17 @@ fn in_reference_view_a_click_places_the_references_sample_point() {
     // The reference is on the left, fitted in its half, centred.
     assert!(edit.left() >= 199., "{edit:?}");
     click_at(&ctx, &mut e, size, Pos2::new(100., 100.));
-    let placed = e.view.sample_points.reference(Some(photo)).expect("placed");
+    let &[placed] = e.view.sample_points.reference(Some(photo)) else {
+        panic!("placed");
+    };
     assert!(
         (placed[0] - 0.5).abs() < 0.02 && (placed[1] - 0.5).abs() < 0.02,
         "{placed:?}"
     );
-    assert_eq!(e.view.sample_points.edit(), None);
+    assert!(e.view.sample_points.edit().is_empty());
     assert!(!e.reference.zoom.on, "the reference is not zoomed");
     click_at(&ctx, &mut e, size, edit.center());
-    assert!(e.view.sample_points.edit().is_some());
-    assert_eq!(e.view.sample_points.reference(Some(photo)), Some(placed));
+    assert_eq!(e.view.sample_points.edit().len(), 1);
+    assert_eq!(e.view.sample_points.reference(Some(photo)), [placed]);
     assert!(!e.view.zoom.on);
 }

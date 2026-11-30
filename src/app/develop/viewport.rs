@@ -616,7 +616,10 @@ impl Editor {
         }
         // Zoomed in, the minimap shows where, as Lightroom's Navigator does.
         let on_minimap = self.view.zoom.on && self.develop_minimap(ui, panes.after.clip);
-        let tool_owns_pointer = self.tool_overlay(ui, &response, rect, area) || {
+        let tool_owns_pointer = if self.tool_overlay(ui, &response, rect, area) {
+            self.sample_points_let_go(ui);
+            true
+        } else {
             let edit = Shown {
                 photo: rect,
                 clip: panes.after.clip,

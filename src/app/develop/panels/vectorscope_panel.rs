@@ -9,7 +9,8 @@
 //! saturations skin looks real in, which names itself when hovered
 //! ([`SKIN_TIP`]). While the pointer is over the photo,
 //! a ring marks where the pixel under it lands, and crosshairs mark the sample
-//! points, the edit's in white and the reference's in orange
+//! points, the edit's in white and the reference's in orange, the others
+//! fading back while one is hovered here or on the photo
 //! ([`crate::app::develop::sample_points`]).
 //!
 //! It has no color bar boxes: a photo is never a test signal, and sRGB output
@@ -25,7 +26,7 @@
 //!
 //! [`VectorscopeView::reference_trace`]: crate::app::develop::vectorscope::VectorscopeView::reference_trace
 use crate::app::Editor;
-use crate::app::develop::sample_points::color_at;
+use crate::app::develop::sample_points::{FADED, colors_at, point_name};
 use crate::app::develop::state::Tool;
 use crate::app::develop::vectorscope::{DEFAULT_SIDE, MIN_SIDE, Measured};
 use crate::app::ui::design::{Tone, radius, space, text};
@@ -48,15 +49,15 @@ pub(in crate::app) fn zoom_button_id() -> egui::Id {
 pub(in crate::app) fn sample_button_id() -> egui::Id {
     egui::Id::new("vectorscope-sample-points")
 }
-/// The scope's mark for the reference's sample point, or with `false` the
-/// edit's, by its id, so a test can find it.
-pub(in crate::app) fn sample_mark_id(reference: bool) -> egui::Id {
-    egui::Id::new(("vectorscope-sample-point", reference))
+/// The scope's mark for the reference's sample point `index`, or with
+/// `false` the edit's, by its id, so a test can find it.
+pub(in crate::app) fn sample_mark_id(reference: bool, index: usize) -> egui::Id {
+    egui::Id::new(("vectorscope-sample-point", reference, index))
 }
-/// A sample point's brightness tick under the histogram, the `reference`'s
-/// or the edit's, by its id, so a test can find it.
-pub(in crate::app) fn brightness_mark_id(reference: bool) -> egui::Id {
-    egui::Id::new(("vectorscope-brightness-mark", reference))
+/// Sample point `index`'s brightness tick under the histogram, the
+/// `reference`'s or the edit's, by its id, so a test can find it.
+pub(in crate::app) fn brightness_mark_id(reference: bool, index: usize) -> egui::Id {
+    egui::Id::new(("vectorscope-brightness-mark", reference, index))
 }
 /// The pointer's brightness dot under the histogram, by its id, so a test can
 /// find it.
@@ -445,6 +446,17 @@ fn sample_inks(reference: bool) -> (Color32, Color32) {
     };
     (ink, Color32::from_black_alpha(160))
 }
+/// Which of the edit's and the reference's sample points, by index, are
+/// compared with each other, given how many each photo has: where one photo
+/// has a single point, it with each of the other's; where both have several,
+/// none, as which goes with which is not known.
+fn pairs(edit: usize, reference: usize) -> Vec<(usize, usize)> {
+    match (edit, reference) {
+        (1, _) => (0..reference).map(|r| (0, r)).collect(),
+        (_, 1) => (0..edit).map(|e| (e, 0)).collect(),
+        _ => Vec::new(),
+    }
+}
 /// How far a sample point's cross reaches either side of its color, in points.
 const POINT_ARM: f32 = 5.;
 
@@ -827,12 +839,18 @@ fn clip_light(share: f32) -> Option<f32> {
     (share >= from).then(|| ((share / from).ln() / (full / from).ln()).clamp(0., 1.))
 }
 
-/// The colors the scope marked in a frame: each sample point's (the edit's
-/// and the reference's, while the points show) and the pointer's, so the
-/// histogram can tick their brightness from the same measurement.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// The colors the scope marked in a frame: the sample points' (the edit's
+/// then the reference's, each in order, while the points show) and the
+/// pointer's, so the histogram can tick their brightness from the same
+/// measurement.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(in crate::app) struct Marks {
-    points: [Option<[f32; 3]>; 2],
+    points: [Vec<[f32; 3]>; 2],
+    /// Whether each point's tick is faded back, as `points`, as its ring on
+    /// the photo is ([`SamplePoints::faded`]).
+    ///
+    /// [`SamplePoints::faded`]: crate::app::develop::sample_points::SamplePoints::faded
+    faded: [Vec<bool>; 2],
     pointer: Option<[f32; 3]>,
 }
 
@@ -851,7 +869,11 @@ const TICK: f32 = 4.;
 /// points do and one is placed; the dot shows whenever the pointer is over the
 /// photo, as it is as quiet as the rim. Hovering a tick gives the values.
 pub(in crate::app) fn brightness_ticks(ui: &egui::Ui, axis: Rect, marks: Marks) {
-    let Marks { points, pointer } = marks;
+    let Marks {
+        points,
+        faded,
+        pointer,
+    } = marks;
     let palette = theme::palette(ui.ctx());
     let painter = ui.painter();
     let x = |rgb: [f32; 3]| axis.left() + axis.width() * Reading::of(rgb).brightness / 100.;
@@ -868,36 +890,55 @@ pub(in crate::app) fn brightness_ticks(ui: &egui::Ui, axis: Rect, marks: Marks) 
             Sense::hover(),
         );
     }
-    // The reference's first, so the edit's, which moves, draws over it.
-    for (reference, rgb) in [(true, points[1]), (false, points[0])] {
-        let Some(rgb) = rgb else {
-            continue;
-        };
+    // The reference's first, so the edit's, which move, draw over them, and
+    // the focused last of all.
+    let mut ticks: Vec<_> = [(true, &points[1]), (false, &points[0])]
+        .into_iter()
+        .flat_map(|(reference, rgb)| {
+            rgb.iter()
+                .enumerate()
+                .map(move |(i, &rgb)| (reference, i, rgb))
+        })
+        .collect();
+    let faded = |reference: bool, index: usize| {
+        faded[usize::from(reference)]
+            .get(index)
+            .copied()
+            .unwrap_or(false)
+    };
+    ticks.sort_by_key(|&(reference, index, _)| !faded(reference, index));
+    // Ticks close together are all hovered at once; one tip, the topmost's,
+    // is enough, as each tells every point's brightness.
+    let mut hovered = None;
+    for (reference, index, rgb) in ticks {
         let at = x(rgb);
         let ink = if reference {
             color(REFERENCE_INK, 1.)
         } else {
             Color32::from_white_alpha(230)
         };
+        let strength = if faded(reference, index) { FADED } else { 1. };
         painter.line_segment(
             [Pos2::new(at, top), Pos2::new(at, bottom)],
-            Stroke::new(1.5, ink),
+            Stroke::new(1.5, ink.gamma_multiply(strength)),
         );
         let reach = Rect::from_x_y_ranges((at - space::XS)..=(at + space::XS), top..=bottom);
-        let response = ui.interact(reach, brightness_mark_id(reference), Sense::hover());
-        let name = if reference {
-            "Reference brightness"
-        } else {
-            "Sample brightness"
-        };
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, name));
-        response.on_hover_ui(|ui| brightness_tip_ui(ui, points));
+        let response = ui.interact(reach, brightness_mark_id(reference, index), Sense::hover());
+        let count = points[usize::from(reference)].len();
+        let name = format!("{} brightness", point_name(reference, index, count));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, &name));
+        if response.hovered() {
+            hovered = Some(response);
+        }
+    }
+    if let Some(response) = hovered {
+        response.on_hover_ui(|ui| brightness_tip_ui(ui, &points));
     }
 }
 
 /// A brightness tick's hover: what it is, then each sample point's
-/// brightness and, with both placed, how far apart they are.
-fn brightness_tip_ui(ui: &mut egui::Ui, [edit, reference]: [Option<[f32; 3]>; 2]) {
+/// brightness and, with one on each photo, how far apart they are.
+fn brightness_tip_ui(ui: &mut egui::Ui, [edit, reference]: &[Vec<[f32; 3]>; 2]) {
     let palette = theme::palette(ui.ctx());
     let small = |t: String, tone| {
         egui::RichText::new(t)
@@ -906,22 +947,31 @@ fn brightness_tip_ui(ui: &mut egui::Ui, [edit, reference]: [Option<[f32; 3]>; 2]
     };
     ui.spacing_mut().item_spacing = Vec2::new(space::M, space::XXS);
     ui.label(small("Brightness".into(), Tone::STRONG));
+    // Each photo's from darkest to brightest, as the histogram's axis runs,
+    // named on its first row only: the points aren't numbered.
     let rows: Vec<(&str, String)> = [("Sample", edit), ("Reference", reference)]
         .into_iter()
-        .filter_map(|(name, rgb)| Some((name, format!("{:.1} %", Reading::of(rgb?).brightness))))
+        .flat_map(|(name, colors)| {
+            let mut values: Vec<f32> = colors.iter().map(|&c| Reading::of(c).brightness).collect();
+            values.sort_by(f32::total_cmp);
+            values
+                .into_iter()
+                .enumerate()
+                .map(move |(i, v)| (if i == 0 { name } else { "" }, format!("{v:.1} %")))
+        })
         .collect();
     egui::Grid::new("brightness-tip")
         .num_columns(2)
         .spacing(Vec2::new(space::L, space::XXS))
         .show(ui, |ui| {
             for (name, value) in rows {
-                ui.label(small(name.into(), Tone::MUTED));
+                ui.label(small(name.to_owned(), Tone::MUTED));
                 ui.label(small(value, Tone::STRONG));
                 ui.end_row();
             }
         });
-    if let (Some(edit), Some(reference)) = (edit, reference) {
-        let d = Comparison::of(Reading::of(edit), Reading::of(reference)).brightness;
+    if let ([edit], [reference]) = (&edit[..], &reference[..]) {
+        let d = Comparison::of(Reading::of(*edit), Reading::of(*reference)).brightness;
         let text = if (d * 10.).round() == 0. {
             "Matched: hue and saturation compare fairly".to_owned()
         } else {
@@ -1013,21 +1063,21 @@ impl Editor {
         let clipped = edit.map(|(m, _)| m.clipped());
         // Each sample point's color, from the frame its photo's trace is of. The
         // edit's hides while Crop shows the photo uncropped, where it doesn't sit.
-        let points = self.view.sample_points;
-        let edit_rgb = (points.edit())
-            .filter(|_| !self.view.is(Tool::Crop))
-            .zip(edit)
-            .and_then(|(at, (m, _))| color_at(m.pixels(), at));
+        let points = &self.view.sample_points;
+        let on = points.on();
+        let edit_rgb = match edit {
+            Some((m, _)) if !self.view.is(Tool::Crop) => colors_at(m.pixels(), points.edit()),
+            _ => Vec::new(),
+        };
         let trace = edit.map(|(m, light)| {
             let reference = reference.filter(|_| view.reference_trace);
             trace_texture(&ctx, m.attempt(), light, reference, view.zoomed)
         });
         // With a mask: which one, and whether it selects anything.
         let isolated = edit.and_then(|(m, _)| Some((m.mask()?, m.scope().weight() >= 1.)));
-        let reference_rgb = points
-            .reference(self.reference.photo)
-            .zip(reference)
-            .and_then(|(at, (m, _))| color_at(m.pixels(), at));
+        let reference_rgb = reference.map_or_else(Vec::new, |(m, _)| {
+            colors_at(m.pixels(), points.reference(self.reference.photo))
+        });
         // Each image spans Cb ±0.5, or its middle half zoomed: the same size.
         let shown = Rect::from_center_size(centre, Vec2::splat(plot.width() * INSET));
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));
@@ -1096,8 +1146,14 @@ impl Editor {
             let ink = palette.tone(Tone::BRIGHT).gamma_multiply(0.85);
             draw_pointer_mark(&painter, mark, ink);
         }
-        let hovered = self.sample_marks(ui, &painter, plot, point, [edit_rgb, reference_rgb]);
-        let response = if hovered {
+        let colors = [edit_rgb, reference_rgb];
+        let hovered = self.sample_marks(ui, &painter, plot, point, &colors);
+        if self.view.sample_points.hover_in_scope(hovered) {
+            // The crosses were drawn with the focus before; draw them again,
+            // as the pointer may have come to rest.
+            ui.ctx().request_repaint();
+        }
+        let response = if hovered.is_some() {
             response
         } else if on_skin {
             response.on_hover_text(SKIN_TIP)
@@ -1118,7 +1174,12 @@ impl Editor {
             self.view.vectorscope.zoomed = !self.view.vectorscope.zoomed;
         }
         let marks = Marks {
-            points: [edit_rgb, reference_rgb].map(|c| c.filter(|_| points.on())),
+            faded: std::array::from_fn(|side| {
+                (0..colors[side].len())
+                    .map(|i| self.view.sample_points.faded(side == 1, i))
+                    .collect()
+            }),
+            points: colors.map(|c| if on { c } else { Vec::new() }),
             pointer: pointer_rgb,
         };
         (side, widest, marks)
@@ -1167,37 +1228,54 @@ impl Editor {
     }
 
     /// The sample points' crosshairs where their colors land, `colors`, the
-    /// edit's then the reference's, with a dashed line between them when both
-    /// show, so how far the edit's is from matching shows. Hovering one gives
-    /// its values. Returns whether one is hovered, whose hover then replaces
-    /// the scope's.
+    /// edit's then the reference's. The one hovered here or on the photo is
+    /// drawn over the rest. Where one photo
+    /// has a single point and the other has points too, a dashed line joins it
+    /// to each of them ([`pairs`]), so how far the edit's are from matching
+    /// shows. Hovering one gives its values. Returns the one hovered, by photo
+    /// (the reference's when `true`) and index, whose hover then replaces the
+    /// scope's.
     fn sample_marks(
         &self,
         ui: &egui::Ui,
         painter: &egui::Painter,
         plot: Rect,
         point: impl Fn([f32; 2]) -> Pos2,
-        colors: [Option<[f32; 3]>; 2],
-    ) -> bool {
+        colors: &[Vec<[f32; 3]>; 2],
+    ) -> Option<(bool, usize)> {
         // Each cross where its color plots, or, off the scope, inside it with
         // an arrowhead toward the color.
-        let crosses = colors.map(|rgb| rgb.map(|rgb| sample_cross(plot, point(chroma(rgb)))));
-        if let [Some((edit, _)), Some((reference, _))] = crosses {
-            let line = [edit, reference];
+        let crosses = colors.each_ref().map(|colors| {
+            colors
+                .iter()
+                .map(|&rgb| sample_cross(plot, point(chroma(rgb))))
+                .collect::<Vec<_>>()
+        });
+        let points = &self.view.sample_points;
+        let focused = |reference: bool, index: usize| points.focused(reference, index);
+        let [edit, reference] = &crosses;
+        for (e, r) in pairs(edit.len(), reference.len()) {
+            let line = [edit[e].0, reference[r].0];
             if line[0].distance(line[1]) > 2. * POINT_ARM {
                 let stroke = Stroke::new(1., Color32::from_white_alpha(110));
                 painter.extend(egui::Shape::dashed_line(&line, stroke, 3., 3.));
             }
         }
-        let names = ["Sample", "Reference"];
-        let marks = [(false, 0), (true, 1)];
-        let mut hovered = false;
-        // The reference's first, so the edit's, which moves, draws over it.
-        for (reference, i) in marks.into_iter().rev() {
-            let (Some(rgb), Some((at, outward))) = (colors[i], crosses[i]) else {
-                continue;
-            };
-            let name = names[i];
+        // Overlapping crosses are all hovered at once; the topmost, drawn
+        // last, is the one focused and the only one to show its reading.
+        let mut hovered = None;
+        // The reference's first, so the edit's, which move, draw over them,
+        // and the focused last of all, so it is found among crosses on a stack.
+        let mut marks: Vec<(bool, usize)> = [true, false]
+            .into_iter()
+            .flat_map(|reference| {
+                (0..colors[usize::from(reference)].len()).map(move |i| (reference, i))
+            })
+            .collect();
+        marks.sort_by_key(|&(reference, index)| focused(reference, index));
+        for (reference, index) in marks {
+            let side = usize::from(reference);
+            let (rgb, (at, outward)) = (colors[side][index], crosses[side][index]);
             sample_mark(painter, at, reference);
             if let Some(outward) = outward {
                 let tip = at + outward * (POINT_ARM + 1. + SAMPLE_ARROW);
@@ -1206,19 +1284,26 @@ impl Editor {
             let reach = Rect::from_center_size(at, Vec2::splat(2. * POINT_ARM + space::XS));
             let mark = ui.interact(
                 reach.intersect(plot),
-                sample_mark_id(reference),
+                sample_mark_id(reference, index),
                 Sense::hover(),
             );
-            mark.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, name));
+            let name = point_name(reference, index, colors[side].len());
+            mark.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, &name));
             if mark.hovered() {
-                hovered = true;
-                // The other point's name and color, to compare this one with.
-                let other = usize::from(!reference);
-                let other = colors[other].map(|rgb| (names[other], rgb));
-                mark.on_hover_ui(|ui| sample_reading_ui(ui, name, rgb, other));
+                hovered = Some((mark, reference, rgb, index));
             }
         }
-        hovered
+        let (mark, reference, rgb, index) = hovered?;
+        let side = usize::from(reference);
+        // The other photo's point to compare this one with, when it has only
+        // one.
+        let other = match &colors[1 - side][..] {
+            [other] => Some((if reference { "Sample" } else { "Reference" }, *other)),
+            _ => None,
+        };
+        let title = if reference { "Reference" } else { "Sample" };
+        mark.on_hover_ui(|ui| sample_reading_ui(ui, title, rgb, other));
+        Some((reference, index))
     }
 
     /// The scope's buttons in the top right of its `row`: "2×" in the corner
@@ -1708,7 +1793,7 @@ mod tests {
         let marked = |e: &mut Editor, reference: bool| {
             card_frame(&ctx, e, vec![]);
             card_frame(&ctx, e, vec![]);
-            ctx.read_response(sample_mark_id(reference))
+            ctx.read_response(sample_mark_id(reference, 0))
                 .map(|r| r.rect.center())
         };
         let warm = [0.7, 0.45, 0.35];
@@ -1748,6 +1833,62 @@ mod tests {
         let _ = (e.vectorscope.stop(), e.reference_scope.stop());
     }
 
+    /// Points of one color put their crosses on one another, all under the
+    /// pointer at once: the topmost alone is focused and shows its reading,
+    /// so the reading is the focused point's.
+    #[test]
+    fn of_crosses_on_one_another_the_topmost_alone_shows_its_reading() {
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.);
+        let (mut e, _) =
+            crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+        e.module = crate::app::Module::Develop;
+        e.view.vectorscope.shown = true;
+        e.toggle_sample_points();
+        let flat = crate::rendered::Rendered {
+            width: 40,
+            height: 30,
+            pixels: vec![[0.7, 0.45, 0.35]; 1200],
+        };
+        let recipe = e.document.edit.recipe().clone();
+        e.show_rendered(&flat, recipe);
+        e.view.sample_points = crate::app::develop::sample_points::SamplePoints::placed(
+            true,
+            &[[0.2, 0.5], [0.7, 0.5]],
+            None,
+        );
+        let start = std::time::Instant::now();
+        let cross = loop {
+            card_frame(&ctx, &mut e, vec![]);
+            card_frame(&ctx, &mut e, vec![]);
+            if let Some(mark) = ctx.read_response(sample_mark_id(false, 1)) {
+                break mark.rect.center();
+            }
+            assert!(start.elapsed().as_secs() < 20, "no mark");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let first = ctx.read_response(sample_mark_id(false, 0)).unwrap().rect;
+        assert_eq!(first.center(), cross, "the crosses on one another");
+        card_frame(&ctx, &mut e, vec![egui::Event::PointerMoved(cross)]);
+        for _ in 0..3 {
+            card_frame(&ctx, &mut e, vec![]);
+        }
+        let points = &e.view.sample_points;
+        assert!(points.focused(false, 1) && !points.focused(false, 0));
+        assert!(
+            points.faded(false, 0) && !points.faded(false, 1),
+            "the other point fades back"
+        );
+        let open = |index| {
+            ctx.read_response(sample_mark_id(false, index))
+                .unwrap()
+                .is_tooltip_open()
+        };
+        assert!(open(1), "the focused point's reading");
+        assert!(!open(0), "and not the other's");
+        let _ = e.vectorscope.stop();
+    }
+
     /// Once a sample point is placed, a tick hangs under the histogram at its
     /// brightness, the scope's one missing axis, on the histogram's own scale:
     /// a brighter color further right, under the tones it has. Before a point
@@ -1770,7 +1911,8 @@ mod tests {
         let tick = |e: &mut Editor| {
             card_frame(&ctx, e, vec![]);
             card_frame(&ctx, e, vec![]);
-            ctx.read_response(brightness_mark_id(false)).map(|r| r.rect)
+            ctx.read_response(brightness_mark_id(false, 0))
+                .map(|r| r.rect)
         };
         e.show_rendered(&flat(0.25), recipe.clone());
         assert_eq!(tick(&mut e), None, "nothing until a point is placed");
@@ -1784,7 +1926,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         };
         // Under the histogram, above the scope.
-        let scope_mark = ctx.read_response(sample_mark_id(false)).unwrap().rect;
+        let scope_mark = ctx.read_response(sample_mark_id(false, 0)).unwrap().rect;
         assert!(
             dark.bottom() < scope_mark.top(),
             "{dark:?} above {scope_mark:?}"
@@ -1814,7 +1956,7 @@ mod tests {
         // Disabled with the rest of the card, as while Before shows alone.
         card_frame_enabled(&ctx, &mut e, vec![], false);
         card_frame_enabled(&ctx, &mut e, vec![], false);
-        let disabled = ctx.read_response(brightness_mark_id(false)).unwrap();
+        let disabled = ctx.read_response(brightness_mark_id(false, 0)).unwrap();
         assert!(!disabled.enabled(), "disabled with the card");
 
         e.view.histogram_shown = false;
@@ -1867,7 +2009,7 @@ mod tests {
         let along = (at.center().x - card.left() - inset) / (card.width() - 2. * inset);
         assert!((along - 0.25).abs() < 0.01, "{along}");
         assert!(
-            ctx.read_response(brightness_mark_id(false)).is_none(),
+            ctx.read_response(brightness_mark_id(false, 0)).is_none(),
             "no tick"
         );
         e.view.readout.at = None;
@@ -1882,7 +2024,21 @@ mod tests {
         edit: Option<[f32; 2]>,
         reference: Option<(crate::catalog::PhotoId, [f32; 2])>,
     ) -> crate::app::develop::sample_points::SamplePoints {
-        crate::app::develop::sample_points::SamplePoints::placed(on, edit, reference)
+        let reference = reference
+            .as_ref()
+            .map(|(p, at)| (*p, std::slice::from_ref(at)));
+        crate::app::develop::sample_points::SamplePoints::placed(on, edit.as_slice(), reference)
+    }
+
+    /// A photo's single point is compared with each of the other's; with
+    /// several on both, none are paired, and with none on one, nothing is.
+    #[test]
+    fn a_single_point_is_paired_with_each_of_the_others() {
+        assert_eq!(pairs(1, 1), [(0, 0)]);
+        assert_eq!(pairs(3, 1), [(0, 0), (1, 0), (2, 0)]);
+        assert_eq!(pairs(1, 2), [(0, 0), (0, 1)]);
+        assert!(pairs(2, 3).is_empty());
+        assert!(pairs(3, 0).is_empty() && pairs(0, 1).is_empty());
     }
 
     /// A sample point's reading gives its Melissa RGB and its hue angle, with
@@ -2038,9 +2194,13 @@ mod tests {
         let skin = [0.78, 0.58, 0.48];
         let darker = [0.62, 0.42, 0.38];
         for (name, colors) in [
-            ("brightness-tip-one", [Some(skin), None]),
-            ("brightness-tip-apart", [Some(darker), Some(skin)]),
-            ("brightness-tip-matched", [Some(skin), Some(skin)]),
+            ("brightness-tip-one", [vec![skin], vec![]]),
+            ("brightness-tip-apart", [vec![darker], vec![skin]]),
+            ("brightness-tip-matched", [vec![skin], vec![skin]]),
+            (
+                "brightness-tip-several",
+                [vec![darker, skin, [0.7, 0.5, 0.42]], vec![skin]],
+            ),
         ] {
             crate::app::ui::shots::shot(
                 name,
@@ -2049,7 +2209,7 @@ mod tests {
                 move |_, ctx| {
                     crate::app::ui::shots::panel(ctx, 260., |ui| {
                         egui::Frame::popup(ui.style()).show(ui, |ui| {
-                            brightness_tip_ui(ui, colors);
+                            brightness_tip_ui(ui, &colors);
                         });
                     });
                 },
@@ -2436,6 +2596,23 @@ mod tests {
                 true,
             ),
             ("vectorscope-mask-sample-point", 330., shown, true),
+            ("vectorscope-sample-points-several", 330., shown, true),
+            (
+                "vectorscope-sample-points-several-zoomed",
+                330.,
+                VectorscopeView {
+                    zoomed: true,
+                    ..shown
+                },
+                true,
+            ),
+            (
+                "vectorscope-reference-sample-points-several",
+                330.,
+                shown,
+                true,
+            ),
+            ("vectorscope-sample-points-spread", 330., shown, true),
             ("vectorscope-mask", 330., shown, true),
             ("vectorscope-mask-long-name", 300., shown, true),
             ("vectorscope-mask-empty", 330., shown, true),
@@ -2517,15 +2694,24 @@ mod tests {
                         // On the skin, a fifth of the way across, and on the
                         // reference's, a little further in.
                         use crate::app::develop::sample_points::SamplePoints;
-                        let edit = Some([0.2, 0.5]);
                         let reference = name
                             .contains("reference")
-                            .then_some((crate::catalog::PhotoId(9), [0.3, 0.55]));
-                        e.view.sample_points = SamplePoints::placed(true, edit, reference);
+                            .then_some((crate::catalog::PhotoId(9), &[[0.3, 0.55]][..]));
+                        e.view.sample_points = SamplePoints::placed(true, &[[0.2, 0.5]], reference);
                         if name == "vectorscope-mask-sample-point" {
                             // The mask tool leaves the scope marking the point.
-                            e.view.sample_points =
-                                SamplePoints::placed(true, Some([0.2, 0.5]), None);
+                            e.view.sample_points = SamplePoints::placed(true, &[[0.2, 0.5]], None);
+                        }
+                        if name.contains("sample-points-spread") {
+                            // On the skin, the blue and the green.
+                            let spread = [[0.2, 0.5], [0.7, 0.35], [0.7, 0.65]];
+                            e.view.sample_points = SamplePoints::placed(true, &spread, reference);
+                        }
+                        if name.contains("sample-points-several") {
+                            // Three places across the skin, and the
+                            // reference's one joined to each.
+                            let skin = [[0.15, 0.45], [0.2, 0.5], [0.25, 0.6]];
+                            e.view.sample_points = SamplePoints::placed(true, &skin, reference);
                         }
                     }
                     if name == "vectorscope-pointer" {
@@ -2535,7 +2721,7 @@ mod tests {
                     if name == "vectorscope-sample-point-beyond" {
                         // On the strip of vivid hues, off the zoomed scope.
                         use crate::app::develop::sample_points::SamplePoints;
-                        e.view.sample_points = SamplePoints::placed(true, Some([0.1, 0.05]), None);
+                        e.view.sample_points = SamplePoints::placed(true, &[[0.1, 0.05]], None);
                     }
                     if name == "vectorscope-pointer-green" {
                         // On the strip's green, past the rim but on the scope.
@@ -2813,8 +2999,10 @@ mod tests {
         }
     }
 
-    /// Develop's whole window in Reference View with a sample point on each
-    /// photo, the rings on the photos and the crosses in the scope, for
+    /// Develop's whole window in Reference View with three sample points on
+    /// the edit and one on the reference, the rings on the photos and the
+    /// crosses in the scope, then with one cross hovered and the other points
+    /// faded back on the photos, for
     /// `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]).
     #[test]
     fn shots_of_sample_points_in_reference_view() {
@@ -2871,8 +3059,8 @@ mod tests {
                     e.show_reference(reference, image.clone(), warmer);
                     e.view.sample_points = crate::app::develop::sample_points::SamplePoints::placed(
                         true,
-                        Some([0.2, 0.5]),
-                        Some((reference, [0.3, 0.55])),
+                        &[[0.15, 0.45], [0.2, 0.5], [0.25, 0.6]],
+                        Some((reference, &[[0.3, 0.55]])),
                     );
                     let start = std::time::Instant::now();
                     while e.vectorscope.shown(e.vectorscope_due()).is_none()
@@ -2889,6 +3077,20 @@ mod tests {
         let image = harness.render().expect("wgpu could not draw the shot");
         image
             .save(dir.join("develop-sample-points-reference-view.png"))
+            .expect("the shot");
+        // The third skin point's cross hovered in the scope fades the other
+        // points back on the photos and under the histogram.
+        let cross = harness
+            .ctx
+            .read_response(sample_mark_id(false, 2))
+            .expect("the third cross drawn")
+            .rect
+            .center();
+        harness.hover_at(cross);
+        harness.run_steps(3);
+        let image = harness.render().expect("wgpu could not draw the shot");
+        image
+            .save(dir.join("develop-sample-points-focused.png"))
             .expect("the shot");
     }
 
