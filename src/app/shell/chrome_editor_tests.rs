@@ -623,6 +623,67 @@ fn the_chrome_hidden_gives_the_loupe_its_toolbar_row() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// With the chrome hidden the window's buttons stay over the bar's row: the
+/// grid starts under them, so a click in that row, beside the corner the
+/// window is dragged by, lands on no photo.
+#[test]
+fn the_chrome_hidden_keeps_the_grid_under_the_window_buttons() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    image::RgbImage::from_fn(300, 200, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, 90])
+    })
+    .save(folder.join("a.jpg"))?;
+    let path = directory.path().join("library.rawmakase");
+    crate::catalog::Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    let mut library = library::Library::load(&path, ctx.clone())?;
+    library.wait_for_availability();
+    library.select(None);
+    e.library = Some(Box::new(library));
+    e.module = Module::Library;
+    let room = fastframe_titlebar::footprint(&ctx, crate::app::shell::workspace::BAR_HEIGHT);
+    // Off macOS the buttons are the system's, outside the window's content.
+    if room.height == 0. {
+        return Ok(());
+    }
+    // In the buttons' row, past the corner kept for dragging the window.
+    let at = Pos2::new(room.left + 48., room.height / 2.);
+    let pointer = |pressed: bool| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for events in [
+        vec![],
+        vec![egui::Event::PointerMoved(at), pointer(true)],
+        vec![pointer(false)],
+    ] {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200., 800.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                e.library_view(ui, false);
+            },
+        )
+        .textures_delta
+        .clear();
+    }
+    assert!(e.library.as_ref().unwrap().selected_ids().is_empty());
+    Ok(())
+}
+
 /// F11 fills the display with the window, or gives it back (#1096). On a Mac
 /// the View menu's Enter Full Screen and the window's green button do it.
 #[cfg(not(target_os = "macos"))]
