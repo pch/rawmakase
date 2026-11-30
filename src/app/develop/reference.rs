@@ -4,8 +4,11 @@
 //! The reference is set from the filmstrip (drag a photo onto the Reference side, or
 //! right-click › Set as Reference Photo) and stays while moving between photos.
 //! Leaving Develop clears it unless it is locked, as in Lightroom. It shows with its
-//! own saved edit, framed by its own crop, and is never edited: panels and keys act
-//! on the Active photo. It has its own zoom, Fit or 100%, as Lightroom's has. It is
+//! own saved edit, framed by its own crop, and is never edited: panels, keys and tools
+//! act on the Active photo. Unlike Before beside the edit, it keeps tools open, so
+//! the edit can be matched to the reference with the masks, Crop or a dropper; a
+//! press on the reference's side is the reference's (see [`Editor::edit_response`]).
+//! It has its own zoom, Fit or 100%, as Lightroom's has. It is
 //! decoded on its own worker (half size first, for Fit, then in full for 100%) and
 //! rendered in Before's lane of the renderer, so it never holds up the edit.
 use crate::app::Editor;
@@ -41,6 +44,10 @@ pub(in crate::app) struct ReferenceView {
     load: crate::app::task::Task,
     /// Why the reference could not be shown.
     pub(in crate::app) error: Option<String>,
+    /// Whose the pointer's press is: the reference's (`true`) or the edit's.
+    /// egui forgets where a press began on the frame it is released, the frame
+    /// a click or the end of a drag is seen, so this keeps it through that frame.
+    press: Option<bool>,
 }
 impl Default for ReferenceView {
     fn default() -> Self {
@@ -53,6 +60,7 @@ impl Default for ReferenceView {
             pending: None,
             load: Default::default(),
             error: None,
+            press: None,
         }
     }
 }
@@ -353,6 +361,33 @@ impl Editor {
             crate::app::ui::widgets::paint_spinner(ui, at, None);
         }
     }
+    /// `response` as the tools see it: without the pointer while it is the
+    /// reference's, pressed there or, with no button down, over it. A drag begun on
+    /// the edit stays the edit's when it runs over the reference, up to its release.
+    /// Tools stay open in Reference View, and the edit, zoomed in, runs on under the
+    /// reference's side. Asked after [`Editor::reference_pointer`] in the same frame,
+    /// which notes whose the press is.
+    pub(in crate::app) fn edit_response(
+        &self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        panes: &Panes,
+    ) -> egui::Response {
+        let Some(pane) = panes.before.filter(|_| self.reference_view()) else {
+            return response.clone();
+        };
+        let ours = self.reference.press.unwrap_or_else(|| {
+            ui.input(|i| i.pointer.hover_pos())
+                .is_some_and(|p| on_reference_side(p, pane, panes))
+        });
+        if !ours {
+            return response.clone();
+        }
+        let mut blind = response.clone();
+        blind.flags &= egui::response::Flags::ENABLED;
+        blind.interact_pointer_pos_or_nan = Pos2::NAN;
+        blind
+    }
     /// Clicks, drags and drops on the Reference side: a click zooms the reference
     /// alone between Fit and 100%, a drag pans it, and a photo dragged from the
     /// filmstrip becomes the reference. While a click places the sample points,
@@ -367,7 +402,22 @@ impl Editor {
         photo: Option<Rect>,
     ) -> bool {
         let Some(pane) = panes.before.filter(|_| self.reference_view()) else {
+            self.reference.press = None;
             return false;
+        };
+        let (origin, released, hover) = ui.input(|i| {
+            let p = &i.pointer;
+            (p.press_origin(), p.any_released(), p.hover_pos())
+        });
+        self.reference.press = match origin {
+            Some(p) => Some(on_reference_side(p, pane, panes)),
+            // Released this frame: whose the press was, or, pressed and released
+            // within the frame, where it was let go.
+            None if released => self
+                .reference
+                .press
+                .or_else(|| hover.map(|p| on_reference_side(p, pane, panes))),
+            None => None,
         };
         let drop = ui.interact(
             pane.clip,
@@ -386,9 +436,7 @@ impl Editor {
             self.set_reference(dropped.0);
             return true;
         }
-        let origin = ui.input(|i| i.pointer.press_origin());
-        let ours = origin.is_some_and(|p| pane.clip.contains(p) && !panes.after.clip.contains(p));
-        if !ours {
+        if self.reference.press != Some(true) {
             return false;
         }
         // The sample points take the press instead (`Editor::sample_points_ui`).
@@ -432,6 +480,12 @@ impl Editor {
             clip: pane.clip,
         })
     }
+}
+
+/// Whether `p` is on the reference's side and not on the edit's, which overlaps
+/// it zoomed in.
+fn on_reference_side(p: Pos2, pane: Pane, panes: &Panes) -> bool {
+    pane.clip.contains(p) && !panes.after.clip.contains(p)
 }
 
 #[cfg(test)]
@@ -528,9 +582,9 @@ mod tests {
         let editor = &mut fixture.editor;
         editor.view.set_tool(crate::app::develop::state::Tool::Mask);
         editor.set_reference(other);
-        // Setting a reference shows Reference View, which closes tools.
+        // Setting a reference shows Reference View, which keeps the open tool.
         assert_eq!(editor.view.compare, Compare::Reference(Axis::LeftRight));
-        assert_eq!(editor.view.tool(), crate::app::develop::state::Tool::None);
+        assert_eq!(editor.view.tool(), crate::app::develop::state::Tool::Mask);
         assert!(editor.reference.loading());
         wait_for_reference(editor);
         // Developed in full, for 100%.
@@ -786,5 +840,148 @@ mod tests {
         assert!(editor.preview.before.zoomed());
         assert!(!editor.view.zoom.on);
         Ok(())
+    }
+
+    /// An editor in Develop with a flat 600 × 400 photo and a warmer reference
+    /// beside it, and a radial mask on the edit.
+    fn tool_shot_setup(e: &mut Editor, ctx: &egui::Context) {
+        use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+        e.module = crate::app::Module::Develop;
+        e.onboarding.visible = false;
+        let image = |rgb: [f32; 3]| {
+            Arc::new(CameraImage {
+                recovered: Default::default(),
+                width: 600,
+                height: 400,
+                pixels: vec![rgb; 240_000].into(),
+                metadata: crate::camera_data::Metadata {
+                    width: 600,
+                    height: 400,
+                    wb: [1.; 3],
+                    ..Default::default()
+                },
+                fast: false,
+                scale_factor: 1.,
+                scale_clipped: 0,
+                hdr: Default::default(),
+            })
+        };
+        let texture = |name: &str, color: Color32| {
+            ctx.load_texture(
+                name,
+                egui::ColorImage::filled([300, 200], color),
+                egui::TextureOptions::LINEAR,
+            )
+            .into()
+        };
+        e.document.opened_at("/photos/Harbour.ARW".into());
+        e.document.set_image(image([0.25; 3]));
+        e.preview.texture = Some(texture("photo", Color32::from_rgb(75, 92, 110)));
+        e.document.edit.setup_mut().masks.push(MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::Radial {
+                center: [0.5, 0.5],
+                radii: [0.3, 0.25],
+                angle: 0.,
+                feather: 0.5,
+            })],
+            ..Default::default()
+        });
+        e.show_reference(PhotoId(9), image([0.3, 0.25, 0.2]), Recipe::default());
+        e.preview.before.texture = Some(texture("reference", Color32::from_rgb(140, 105, 80)));
+    }
+    /// As [`crate::app::ui::shots::shot`], drawing into the window's `Ui`, as the
+    /// viewport and the whole window draw: `setup`, then six frames of `draw`.
+    fn ui_shot(
+        name: &str,
+        size: Vec2,
+        setup: impl FnOnce(&mut Editor, &egui::Context),
+        draw: fn(&mut Editor, &mut egui::Ui),
+    ) {
+        let Some(dir) = std::env::var_os("RAWMAKASE_UI_SHOTS").map(std::path::PathBuf::from) else {
+            return;
+        };
+        let mut setup = Some(setup);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(size)
+            .with_pixels_per_point(2.)
+            .wgpu()
+            .build_ui_state(
+                move |ui, editor: &mut Option<Editor>| {
+                    let e = editor.get_or_insert_with(|| {
+                        crate::app::install_fonts(ui.ctx(), &fastframe_text::detect());
+                        crate::app::ui::icons::install(ui.ctx());
+                        let mut e = Editor::with_context(ui.ctx(), None, Default::default(), None);
+                        if let Some(setup) = setup.take() {
+                            setup(&mut e, ui.ctx());
+                        }
+                        e
+                    });
+                    draw(e, ui);
+                },
+                None,
+            );
+        harness.run_steps(6);
+        let image = harness.render().expect("wgpu could not draw the shot");
+        std::fs::create_dir_all(&dir).expect("the shots folder");
+        image
+            .save(dir.join(format!("{name}.png")))
+            .expect("the shot");
+    }
+    fn viewport_shot(e: &mut Editor, ui: &mut egui::Ui) {
+        e.viewport_ui(ui);
+    }
+
+    /// Reference View with a tool open, for `RAWMAKASE_UI_SHOTS`
+    /// ([`crate::app::ui::shots`]): the Mask tool fitted and zoomed in, where the
+    /// edit runs on under the reference's side, and Crop.
+    #[test]
+    fn shots_of_tools_in_reference_view() {
+        use crate::app::develop::state::Tool;
+        let size = Vec2::new(900., 500.);
+        let mask = |e: &mut Editor| {
+            e.view.set_tool(Tool::Mask);
+            e.view.masking.selected = Some(0);
+            e.view.masking.component = Some(0);
+        };
+        ui_shot(
+            "reference-view-mask",
+            size,
+            move |e, ctx| {
+                tool_shot_setup(e, ctx);
+                mask(e);
+            },
+            viewport_shot,
+        );
+        ui_shot(
+            "reference-view-mask-zoomed",
+            size,
+            move |e, ctx| {
+                tool_shot_setup(e, ctx);
+                mask(e);
+                e.view.zoom.set(3.);
+                e.view.zoom_key = (true, 3.);
+                e.view.zoom.pan = [0.7, 0.5];
+            },
+            viewport_shot,
+        );
+        ui_shot(
+            "reference-view-crop",
+            size,
+            |e, ctx| {
+                tool_shot_setup(e, ctx);
+                e.document.edit.setup_mut().crop = [0.1, 0.1, 0.9, 0.85];
+                e.view.set_tool(Tool::Crop);
+            },
+            viewport_shot,
+        );
+        ui_shot(
+            "reference-view-masks-panel",
+            Vec2::new(1440., 900.),
+            move |e, ctx| {
+                tool_shot_setup(e, ctx);
+                mask(e);
+            },
+            |e, ui| e.draw(ui),
+        );
     }
 }

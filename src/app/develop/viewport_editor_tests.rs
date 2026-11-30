@@ -1226,10 +1226,9 @@ fn turns_between_orientations_count_as_shown() {
     }
 }
 
-/// An editor in Develop with a 400 × 400 photo shown and the vectorscope's
-/// sample points on, and a frame drawing its viewport `size` points large with
-/// `events`.
-fn editor_placing_sample_points(ctx: &egui::Context) -> Editor {
+/// An editor in Develop with a 400 × 400 photo shown, and a frame drawing its
+/// viewport `size` points large with `events`.
+fn editor_in_develop(ctx: &egui::Context) -> Editor {
     let mut e = Editor::with_context(
         ctx,
         None,
@@ -1247,6 +1246,11 @@ fn editor_placing_sample_points(ctx: &egui::Context) -> Editor {
         )
         .into(),
     );
+    e
+}
+/// [`editor_in_develop`] with the vectorscope's sample points on.
+fn editor_placing_sample_points(ctx: &egui::Context) -> Editor {
+    let mut e = editor_in_develop(ctx);
     e.view.vectorscope.shown = true;
     e.toggle_sample_points();
     e
@@ -1577,4 +1581,147 @@ fn in_reference_view_a_click_places_the_references_sample_point() {
     assert_eq!(e.view.sample_points.edit().len(), 1);
     assert_eq!(e.view.sample_points.reference(Some(photo)), [placed]);
     assert!(!e.view.zoom.on);
+}
+
+/// [`viewport_frame`] inside an editor frame, as the app draws it, so tools can edit.
+fn editing_frame(ctx: &egui::Context, e: &mut Editor, size: Vec2, events: Vec<egui::Event>) {
+    let frame = e.document.edit.begin();
+    viewport_frame(ctx, e, size, events);
+    e.document
+        .edit
+        .finish(frame, crate::edit_session::Gesture::Released);
+}
+fn edit_click(ctx: &egui::Context, e: &mut Editor, size: Vec2, at: Pos2) {
+    editing_frame(
+        ctx,
+        e,
+        size,
+        vec![egui::Event::PointerMoved(at), primary(at, true)],
+    );
+    editing_frame(ctx, e, size, vec![primary(at, false)]);
+}
+
+/// In Reference View the tools stay open and act on the edit alone: a crop drag
+/// begun on the reference pans it and leaves the crop, one on the edit moves it.
+#[test]
+fn in_reference_view_crop_acts_on_the_edit_alone() {
+    use crate::app::develop::state::Tool;
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    let (_, reference) = photo_of(300, 200, false);
+    e.show_reference(crate::catalog::PhotoId(9), reference, Default::default());
+    e.document.edit.setup_mut().crop = [0.25, 0.25, 0.75, 0.75];
+    e.view.toggle(Tool::Crop);
+    let size = Vec2::new(400., 200.);
+    editing_frame(&ctx, &mut e, size, vec![]);
+    let edit = e.view.shown_rect.expect("the edit drawn");
+    let drag = |e: &mut Editor, from: Pos2, by: Vec2| {
+        editing_frame(
+            &ctx,
+            e,
+            size,
+            vec![egui::Event::PointerMoved(from), primary(from, true)],
+        );
+        editing_frame(
+            &ctx,
+            e,
+            size,
+            vec![egui::Event::PointerMoved(from + by / 2.)],
+        );
+        editing_frame(&ctx, e, size, vec![egui::Event::PointerMoved(from + by)]);
+        editing_frame(&ctx, e, size, vec![primary(from + by, false)]);
+    };
+    drag(&mut e, Pos2::new(100., 100.), Vec2::new(30., 0.));
+    assert_eq!(e.document.edit.recipe().crop, [0.25, 0.25, 0.75, 0.75]);
+    assert!(e.view.is(Tool::Crop));
+    drag(&mut e, edit.center(), Vec2::new(10., 0.));
+    assert_ne!(e.document.edit.recipe().crop, [0.25, 0.25, 0.75, 0.75]);
+}
+
+/// Zoomed in, the edit runs on under the reference; the White Balance dropper
+/// picks only where the edit shows.
+#[test]
+fn in_reference_view_the_dropper_picks_only_on_the_edit() {
+    use crate::app::develop::state::Tool;
+    let ctx = egui::Context::default();
+    let mut e = editor_in_develop(&ctx);
+    let (_, reference) = photo_of(300, 200, false);
+    e.show_reference(crate::catalog::PhotoId(9), reference, Default::default());
+    e.view.zoom.on = true;
+    e.view.toggle(Tool::WhiteBalance);
+    let size = Vec2::new(400., 200.);
+    editing_frame(&ctx, &mut e, size, vec![]);
+    let edit = e.view.shown_rect.expect("the edit drawn");
+    let on_reference = Pos2::new(150., 100.);
+    assert!(edit.contains(on_reference), "{edit:?}");
+    let before = e.document.edit.recipe().clone();
+    edit_click(&ctx, &mut e, size, on_reference);
+    assert!(
+        *e.document.edit.recipe() == before,
+        "picked under the reference"
+    );
+    assert!(e.view.is(Tool::WhiteBalance));
+    edit_click(&ctx, &mut e, size, Pos2::new(300., 100.));
+    assert!(!e.view.is(Tool::WhiteBalance), "picked on the edit");
+}
+
+/// An editor in Reference View: the edit on the right of a 400 × 200 viewport,
+/// the reference developed and drawn on the left.
+fn editor_beside_a_reference(ctx: &egui::Context) -> Editor {
+    let mut e = editor_in_develop(ctx);
+    let (_, reference) = photo_of(300, 200, false);
+    e.show_reference(crate::catalog::PhotoId(9), reference, Default::default());
+    e.preview.before.texture = Some(
+        ctx.load_texture(
+            "reference",
+            egui::ColorImage::filled([150, 100], egui::Color32::BROWN),
+            egui::TextureOptions::LINEAR,
+        )
+        .into(),
+    );
+    e
+}
+
+/// egui forgets where a press began on the frame it is released: a gradient
+/// dragged from the edit and let go over the reference is still made.
+#[test]
+fn in_reference_view_a_gradient_released_over_the_reference_is_made() {
+    let ctx = egui::Context::default();
+    let mut e = editor_beside_a_reference(&ctx);
+    e.create_mask(crate::app::develop::tools::mask_tool::Kind::Linear, None);
+    let size = Vec2::new(400., 200.);
+    editing_frame(&ctx, &mut e, size, vec![]);
+    let (from, to) = (Pos2::new(300., 100.), Pos2::new(100., 100.));
+    editing_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved(from), primary(from, true)],
+    );
+    editing_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved(Pos2::new(250., 100.))],
+    );
+    editing_frame(&ctx, &mut e, size, vec![egui::Event::PointerMoved(to)]);
+    editing_frame(&ctx, &mut e, size, vec![primary(to, false)]);
+    assert_eq!(e.document.edit.recipe().masks.len(), 1);
+}
+
+/// A click on the reference zooms it alone, with or without a tool open.
+#[test]
+fn in_reference_view_a_click_zooms_the_reference() {
+    use crate::app::develop::state::Tool;
+    let size = Vec2::new(400., 200.);
+    for tool in [Tool::None, Tool::Crop, Tool::Mask] {
+        let ctx = egui::Context::default();
+        let mut e = editor_beside_a_reference(&ctx);
+        e.view.set_tool(tool);
+        editing_frame(&ctx, &mut e, size, vec![]);
+        edit_click(&ctx, &mut e, size, Pos2::new(100., 100.));
+        assert!(e.reference.zoom.on, "{tool:?}");
+        assert!(!e.view.zoom.on, "{tool:?}");
+        assert_eq!(e.view.tool(), tool);
+    }
 }
