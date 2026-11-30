@@ -465,6 +465,10 @@ impl Editor {
             ctx.request_repaint();
             return;
         }
+        if self.view.slider_keys.moving.is_none() {
+            // A drag that ended while the steps waited is a step of its own.
+            self.finish_gesture();
+        }
         let keys = &mut self.view.slider_keys;
         let steps: Vec<(KeyStep, bool)> = keys
             .steps

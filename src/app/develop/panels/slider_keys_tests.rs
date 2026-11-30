@@ -1175,3 +1175,48 @@ fn the_status_bar_says_the_mode_is_on_and_nothing_once_off() {
     assert!(!e.view.slider_keys.on);
     assert!(!said(&texts, "Slider Keys"), "{texts:?}");
 }
+
+fn pointer(at: Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+#[test]
+fn steps_that_waited_for_a_drag_are_a_step_of_their_own() {
+    let mut e = develop();
+    e.view.slider_keys.on = true;
+    let texts = frame(&mut e, vec![]);
+    let label = texts
+        .iter()
+        .find(|(t, ..)| t == "Contrast")
+        .map(|(.., r)| *r)
+        .unwrap();
+    // The slider's rail is under its label.
+    let at = Pos2::new(label.left() + 140., label.center().y + 22.);
+    frame(
+        &mut e,
+        vec![egui::Event::PointerMoved(at), pointer(at, true)],
+    );
+    let to = at + Vec2::new(40., 0.);
+    frame(&mut e, vec![egui::Event::PointerMoved(to)]);
+    assert!(
+        e.document.edit.recipe().contrast != 0.,
+        "the drag moved Contrast"
+    );
+    frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
+    frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
+    assert!(
+        close(e.document.edit.recipe().exposure, 0.),
+        "it waits for the drag"
+    );
+    frame(&mut e, vec![pointer(to, false), release(Key::E)]);
+    frame(&mut e, vec![]);
+    frame(&mut e, vec![]);
+    assert!(close(e.document.edit.recipe().exposure, 0.1));
+    let steps = steps(&e);
+    assert_eq!(steps.len(), 2, "{steps:?}");
+}
