@@ -68,8 +68,9 @@ pub fn key(name: &str, uuid: Option<&str>) -> String {
     }
 }
 
-/// The names no imported profile may take: RAWmakase's own, and Adobe Standard and
-/// Adobe Color, which Lightroom edits fall back from by name.
+/// The names no imported profile may take: RAWmakase's own (its film looks among
+/// them), and Adobe Standard and Adobe Color, which Lightroom edits fall back from by
+/// name.
 fn reserved(name: &str) -> bool {
     [
         super::open::STANDARD,
@@ -80,6 +81,7 @@ fn reserved(name: &str) -> bool {
         "Adobe Color",
     ]
     .contains(&name)
+        || super::film_looks::names().any(|n| n == name)
 }
 
 /// A profile library folder: the one imports go to
