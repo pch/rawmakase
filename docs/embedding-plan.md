@@ -1724,9 +1724,11 @@ follows each item.
     *Built, corrected* (2026-11-29): export settings are read and written at
     a path (`ExportSettings::load_from`, `save_to`), through the code that
     keeps a later release's choices, which tests of files a later release
-    wrote cover. The JSON form has no user (nothing stores export settings
-    but their file), so it is not offered. Rename Photos' choices and the
-    saved file-name templates take their folder (`load_in`, `save_in`). The
+    wrote cover. The JSON form, for an app that keeps export settings in a
+    document of its own, followed (2026-11-30): serde reads and writes them by
+    the same rule, also offered as `ExportSettings::from_value` and
+    `to_value`. Rename Photos' choices and the saved file-name templates take
+    their folder (`load_in`, `save_in`). The
     watermark an export names is `Watermarks::named` (Simple Copyright, or a
     saved preset), where the Export dialog had the rule. The export crate's
     list of temporary files in flight became a value the program owns

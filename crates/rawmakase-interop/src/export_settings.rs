@@ -599,8 +599,24 @@ impl Include {
     }
 }
 
+/// What Export's dialog chose. Read and written through serde, it keeps what a
+/// later release chose that this one doesn't know ([`ExportSettings::from_value`]),
+/// so settings kept in an app's own document survive this release saving them
+/// as `export.json` does. The serde form is JSON's: it goes through a
+/// [`serde_json::Value`], and a format that refuses a unit for `None` can't
+/// hold it.
+///
+/// `ExportSettings::serialize` and `ExportSettings::deserialize` called by
+/// path are the derive's reading and writing of the fields, which the serde
+/// traits are built on: they keep a later release's fields but not its
+/// format, color space, Rename To or HDR encoding, and a later color space
+/// read through them exports as sRGB. Use the traits
+/// (`serde_json::from_value`, `serde_json::to_value`) or
+/// [`ExportSettings::from_value`] and [`ExportSettings::to_value`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+// The derive describes the fields; the traits below go through the value form,
+// which keeps a later release's choices.
+#[serde(default, remote = "Self")]
 pub struct ExportSettings {
     pub destination: Destination,
     pub folder: Option<PathBuf>,
@@ -743,6 +759,20 @@ impl Default for ExportSettings {
             send_to_options: SendToOptions::new(),
             later_fields: LaterFields::default(),
         }
+    }
+}
+
+impl Serialize for ExportSettings {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.to_value()
+            .map_err(serde::ser::Error::custom)?
+            .serialize(serializer)
+    }
+}
+impl<'de> Deserialize<'de> for ExportSettings {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::from_value(serde_json::Value::deserialize(deserializer)?)
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -893,11 +923,20 @@ impl ExportSettings {
     }
     /// The settings saved at `path` (the desktop's last export's choices are
     /// its data folder's `export.json`), or `None` when there are none to
-    /// read. A choice only a later release knows is kept as it was read, to
-    /// be saved back by [`ExportSettings::save_to`] until one is chosen here.
+    /// read: [`ExportSettings::from_value`] of the file.
     pub fn load_from(path: &Path) -> Option<Self> {
-        let saved: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+        Self::from_value(serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?).ok()
+    }
+    /// Saves the settings at `path`, atomically: [`ExportSettings::to_value`].
+    pub fn save_to(&self, path: &Path) -> anyhow::Result<()> {
+        crate::storage::atomic_json(path, &self.to_value()?)
+    }
+    /// Settings as saved (`export.json`'s, or a preset's kept in an app's own
+    /// document). A choice only a later release knows (a format, a color space,
+    /// a Rename To, an HDR encoding, or a field) is kept as it was read, to be
+    /// written back by [`ExportSettings::to_value`] until one is chosen here.
+    /// Serde reads an `ExportSettings` this way.
+    pub fn from_value(saved: serde_json::Value) -> serde_json::Result<Self> {
         let later_format = saved
             .get("format")
             .filter(|format| Format::deserialize(*format).is_err())
@@ -914,17 +953,20 @@ impl ExportSettings {
             .get("hdr")
             .filter(|hdr| Option::<crate::color::hdr_output::HdrOutput>::deserialize(*hdr).is_err())
             .cloned();
-        let mut settings = Self::deserialize(saved).ok()?;
+        // The derive's reading of the fields (`remote = "Self"`), not the trait's.
+        let mut settings = Self::deserialize(saved)?;
         settings.later_hdr = LaterHdr(later_hdr);
         settings.later_format = LaterFormat(later_format);
         settings.later_color_space = LaterColorSpace(later_color_space);
         settings.later_naming = LaterNaming(later_naming);
-        Some(settings)
+        Ok(settings)
     }
-    /// Saves the settings at `path`, with what a later release chose that
-    /// [`ExportSettings::load_from`] kept.
-    pub fn save_to(&self, path: &Path) -> anyhow::Result<()> {
-        let mut saved = serde_json::to_value(self)?;
+    /// The settings as they are saved, a later release's choices written back
+    /// where these still stand in for them. Serde writes an `ExportSettings`
+    /// this way.
+    pub fn to_value(&self) -> serde_json::Result<serde_json::Value> {
+        // The derive's writing of the fields (`remote = "Self"`), not the trait's.
+        let mut saved = Self::serialize(self, serde_json::value::Serializer)?;
         // Still the stand-ins they were read as: the later release's choices.
         if let LaterFormat(Some(later)) = &self.later_format
             && self.format == Format::default()
@@ -946,7 +988,7 @@ impl ExportSettings {
         {
             saved["hdr"] = later.clone();
         }
-        crate::storage::atomic_json(path, &saved)
+        Ok(saved)
     }
     /// The chosen folder, before any subfolder; `None` until a specific
     /// folder is picked, or for the Desktop or Pictures without that folder
@@ -1281,6 +1323,66 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&options)?,
             serde_json::json!({"quality": 80, "max_edge": 0})
+        );
+        Ok(())
+    }
+    /// Settings kept inside an app's own document (an iPad app's list of export
+    /// presets), read and written through serde as part of it, keep what a later
+    /// release chose (its format, color space, Rename To, HDR encoding and fields)
+    /// exactly as `export.json` does, and the value form says the same.
+    #[test]
+    fn settings_in_a_larger_document_keep_a_later_releases_choices() -> anyhow::Result<()> {
+        #[derive(Serialize, Deserialize)]
+        struct Preset {
+            name: String,
+            settings: ExportSettings,
+        }
+        let later = serde_json::json!({
+            "format": "Webp",
+            "color_space": "FutureSpace",
+            "naming": {"Future": 1},
+            "hdr": {"Future": 2},
+            "sharpen": {"amount": 2},
+            "quality": 80,
+        });
+        let document = serde_json::json!([{"name": "Web", "settings": later}]);
+        let presets: Vec<Preset> = serde_json::from_value(document)?;
+        let settings = &presets[0].settings;
+        assert_eq!((settings.format, settings.quality), (Format::Jpeg, 80));
+        assert!(settings.output_space().is_err(), "a later space is refused");
+        let written = serde_json::to_value(&presets)?;
+        for key in [
+            "format",
+            "color_space",
+            "naming",
+            "hdr",
+            "sharpen",
+            "quality",
+        ] {
+            assert_eq!(written[0]["settings"][key], later[key], "{key}");
+        }
+        // The value form is the same rule.
+        let read = ExportSettings::from_value(later.clone())?;
+        assert_eq!(read, *settings);
+        let value = read.to_value()?;
+        for key in [
+            "format",
+            "color_space",
+            "naming",
+            "hdr",
+            "sharpen",
+            "quality",
+        ] {
+            assert_eq!(value[key], later[key], "{key}");
+        }
+        // The derive's functions, called by path, are the fields alone, as the
+        // type's docs warn.
+        let bare = ExportSettings::deserialize(later)?;
+        assert_eq!(bare.output_space()?, OutputSpace::Srgb);
+        assert!(
+            <ExportSettings as Deserialize>::deserialize(value)?
+                .output_space()
+                .is_err()
         );
         Ok(())
     }
