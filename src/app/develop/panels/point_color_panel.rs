@@ -294,13 +294,13 @@ fn ranges(ui: &mut egui::Ui, step: &mut StepName, swatch: &mut PointColor) {
     let [h, s, v] = swatch.source;
     let hue = h / 6. * std::f32::consts::TAU;
     let window = crate::develop::point_color::HUE_WINDOW;
-    range_points(ui, step, "Hue Range", swatch, Range::Hue, &|t| {
+    range_points(ui, step, swatch, Range::Hue, &|t| {
         hsv(hue + (t - 0.5) * 2. * window, s.max(0.5), v.max(0.5))
     });
-    range_points(ui, step, "Sat Range", swatch, Range::Saturation, &|t| {
+    range_points(ui, step, swatch, Range::Saturation, &|t| {
         hsv(hue, t, v.max(0.5))
     });
-    range_points(ui, step, "Lum Range", swatch, Range::Luminance, &|t| {
+    range_points(ui, step, swatch, Range::Luminance, &|t| {
         hsv(hue, s, crate::color::srgb_decode(t))
     });
 }
@@ -310,13 +310,13 @@ fn ranges(ui: &mut egui::Ui, step: &mut StepName, swatch: &mut PointColor) {
 fn range_points(
     ui: &mut egui::Ui,
     step: &mut StepName,
-    label: &str,
     swatch: &mut PointColor,
     range: Range,
     color: &dyn Fn(f32) -> Color32,
 ) {
     let palette = theme::palette(ui.ctx());
     let before = swatch.range_points(range);
+    let label = range.label();
     ui.push_id(label, |ui| {
         let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.), Sense::hover());
         ui.painter().text(
@@ -394,8 +394,8 @@ fn range_points(
     });
     let points = swatch.range_points(range);
     if points != before {
-        let shown: Vec<String> = points.iter().map(|p| format!("{:.0}", p * 100.)).collect();
-        step.name(format!("Point Color {label}"), shown.join(" / "));
+        let named = crate::app::history::point_color_range_step(range, points);
+        step.name(named.name, named.value);
     }
 }
 

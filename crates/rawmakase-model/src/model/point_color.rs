@@ -123,6 +123,15 @@ pub enum Range {
 impl Range {
     /// The ranges in the order Lightroom shows them.
     pub const ALL: [Self; 3] = [Self::Hue, Self::Saturation, Self::Luminance];
+    /// The range's name as the panel labels it, and as History names a change
+    /// to it (see `rawmakase_editing::history::point_color_range_step`).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hue => "Hue Range",
+            Self::Saturation => "Sat Range",
+            Self::Luminance => "Lum Range",
+        }
+    }
 }
 
 /// One of a range's four points, as a front end takes it to drag: the outer points
