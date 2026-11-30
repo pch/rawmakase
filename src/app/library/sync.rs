@@ -26,7 +26,7 @@ use crate::{
     model::settings_groups::{self, GroupSelection, Source, Target},
     raw_defaults::DevelopDefaults,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use rawmakase_cancel::Cancel;
 use std::path::PathBuf;
 use std::sync::{
@@ -978,13 +978,10 @@ fn prepare(
     if after == before_recipe {
         return Ok(Prepared { edit: None, notes });
     }
-    // A History this release can't read (a newer one's) is not replaced.
-    ensure!(
-        catalog.load_history(target.id)?.is_some() || !catalog.has_history(target.id)?,
-        "Its History is from a newer RAWmakase"
-    );
+    // A History this release can't read is not replaced.
     let saved = catalog
-        .load_history(target.id)?
+        .load_history(target.id)
+        .readable()?
         .unwrap_or_else(|| SavedHistory {
             origin: before_recipe.clone(),
             steps: Vec::new(),
@@ -1713,7 +1710,7 @@ mod tests {
         for (id, path) in &photos[1..3] {
             let saved = c.load_edit(*id, path)?.unwrap().recipe;
             assert_eq!((saved.exposure, saved.effects.clarity), (0.5, 0.2));
-            let history = c.load_history(*id)?.unwrap();
+            let history = c.load_history(*id).readable().unwrap().unwrap();
             assert_eq!(history.steps.last().unwrap().name, "Synchronize Settings");
         }
         let path = |id: PhotoId| {
@@ -1727,11 +1724,11 @@ mod tests {
         restore(&mut session, &result.synced, SyncSide::Before, path, &[])?;
         for (id, path) in &photos[1..3] {
             assert!(c.load_edit(*id, path)?.is_none());
-            assert!(c.load_history(*id)?.is_none());
+            assert_eq!(c.load_history(*id), crate::catalog::StoredHistory::None);
         }
         // Redo brings the edit back with its History step.
         restore(&mut session, &result.synced, SyncSide::After, path, &[])?;
-        let history = c.load_history(photos[1].0)?.unwrap();
+        let history = c.load_history(photos[1].0).readable().unwrap().unwrap();
         assert_eq!(history.steps.last().unwrap().name, "Synchronize Settings");
         // A photo removed since makes the command unusable rather than wrong.
         assert!(matches!(
@@ -1783,7 +1780,7 @@ mod tests {
         );
         assert_eq!(again.synced.len(), 1);
         restore(&mut session, &again.synced, SyncSide::Before, path, &[])?;
-        assert_eq!(c.load_history(id)?, Some(earlier));
+        assert_eq!(c.load_history(id).readable().unwrap(), Some(earlier));
         assert_eq!(c.load_edit(id, &path0)?.unwrap().recipe.exposure, -0.3);
         restore(&mut session, &again.synced, SyncSide::After, path, &[])?;
         // Settings the photos already have change nothing.
@@ -2031,7 +2028,7 @@ mod tests {
             let expected = crate::develop::auto_tone(&image, &starting, Cancel::NEVER)?;
             let saved = f.catalog.load_edit(*id, path)?.unwrap().recipe;
             assert_eq!(saved, expected, "{}", path.display());
-            let history = f.catalog.load_history(*id)?.unwrap();
+            let history = f.catalog.load_history(*id).readable().unwrap().unwrap();
             assert_eq!(history.steps.last().unwrap().name, "Auto Settings");
             exposures.push(saved.exposure);
         }
@@ -2048,7 +2045,16 @@ mod tests {
             &BatchProgress::new("Auto Settings", targets.len()),
         );
         assert!(again.synced.is_empty() && again.failed.is_empty());
-        assert_eq!(f.catalog.load_history(all[0].0)?.unwrap().steps.len(), 1);
+        assert_eq!(
+            f.catalog
+                .load_history(all[0].0)
+                .readable()
+                .unwrap()
+                .unwrap()
+                .steps
+                .len(),
+            1
+        );
         // One Undo: none of them has an edit again. Redo: what was measured.
         let path = |id: PhotoId| all.iter().find(|(p, _)| *p == id).map(|(_, p)| p.clone());
         let mut session = open_session(&f._dir)?;
@@ -2315,7 +2321,12 @@ mod tests {
         assert_eq!(exposure(&f.catalog, &raws[0]), Some(0.5));
         assert_eq!(exposure(&f.catalog, &raws[1]), Some(2.));
         assert_eq!(exposure(&f.catalog, &raws[2]), Some(0.5));
-        let history = f.catalog.load_history(raws[0].0)?.unwrap();
+        let history = f
+            .catalog
+            .load_history(raws[0].0)
+            .readable()
+            .unwrap()
+            .unwrap();
         assert_eq!(history.steps.len(), 1);
         assert_eq!(history.steps[0].name, "Brighten");
         Ok(())
@@ -2568,30 +2579,7 @@ mod tests {
     }
 
     #[test]
-    fn a_history_from_a_newer_release_is_not_replaced() -> Result<()> {
-        let Fixture {
-            _dir,
-            catalog: mut c,
-            photos,
-        } = catalog()?;
-        let metadata =
-            crate::photo::open(&photos[0].1, &crate::photo::LensProfiles::none())?.metadata;
-        let source = Settings {
-            recipe: Recipe {
-                exposure: 0.3,
-                ..Default::default()
-            },
-            metadata,
-        };
-        let (id, path) = (photos[1].0, photos[1].1.clone());
-        c.save_edit(
-            id,
-            &path,
-            &crate::storage::Identity::read(&path)?,
-            &Recipe::default(),
-            &ExportOptions::default(),
-            HistoryUpdate::Keep,
-        )?;
+    fn a_history_this_release_cant_read_is_not_replaced() -> Result<()> {
         // What a newer release might store: a format this one can't read.
         let newer = {
             use std::io::Write;
@@ -2599,21 +2587,57 @@ mod tests {
             z.write_all(br#"{"version": 99}"#)?;
             z.finish()?
         };
-        c.db_for_tests().execute(
-            "INSERT INTO develop_history(photo, data) VALUES (?, ?)",
-            rusqlite::params![id.0, newer],
-        )?;
-        let result = synchronize(
-            &mut c,
-            Some(&SyncSource::Open(Box::new(source))),
-            &BatchChange::Settings(GroupSelection::default()),
-            &[target(id, &path)],
-            &DevelopDefaults::default(),
-            &Decoding::default(),
-            &BatchProgress::new("Sync", 0),
-        );
-        assert_eq!(result.failed.len(), 1, "{:?}", result.failed);
-        assert_eq!(c.load_edit(id, &path)?.unwrap().recipe.exposure, 0.);
+        for (stored, why) in [
+            (newer, "from a newer release"),
+            (b"not zlib".to_vec(), "can't be read"),
+        ] {
+            let Fixture {
+                _dir,
+                catalog: mut c,
+                photos,
+            } = catalog()?;
+            let metadata =
+                crate::photo::open(&photos[0].1, &crate::photo::LensProfiles::none())?.metadata;
+            let source = Settings {
+                recipe: Recipe {
+                    exposure: 0.3,
+                    ..Default::default()
+                },
+                metadata,
+            };
+            let (id, path) = (photos[1].0, photos[1].1.clone());
+            c.save_edit(
+                id,
+                &path,
+                &crate::storage::Identity::read(&path)?,
+                &Recipe::default(),
+                &ExportOptions::default(),
+                HistoryUpdate::Keep,
+            )?;
+            c.db_for_tests().execute(
+                "INSERT INTO develop_history(photo, data) VALUES (?, ?)",
+                rusqlite::params![id.0, stored],
+            )?;
+            let result = synchronize(
+                &mut c,
+                Some(&SyncSource::Open(Box::new(source))),
+                &BatchChange::Settings(GroupSelection::default()),
+                &[target(id, &path)],
+                &DevelopDefaults::default(),
+                &Decoding::default(),
+                &BatchProgress::new("Sync", 0),
+            );
+            assert_eq!(result.failed.len(), 1, "{:?}", result.failed);
+            let failed = format!("{:?}", result.failed);
+            assert!(failed.contains(why), "{failed}");
+            assert_eq!(c.load_edit(id, &path)?.unwrap().recipe.exposure, 0.);
+            let kept: Vec<u8> = c.db_for_tests().query_row(
+                "SELECT data FROM develop_history WHERE photo=?",
+                [id.0],
+                |r| r.get(0),
+            )?;
+            assert_eq!(kept, stored);
+        }
         Ok(())
     }
 

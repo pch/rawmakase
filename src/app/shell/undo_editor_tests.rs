@@ -240,7 +240,13 @@ fn leaving_a_photo_mid_drag_saves_the_drag_as_a_history_step() -> anyhow::Result
     assert!(editor.flush());
     assert!(!editor.document.edit.history().in_gesture());
     let library = editor.library.as_ref().unwrap();
-    let history = library.session.catalog().load_history(id)?.unwrap();
+    let history = library
+        .session
+        .catalog()
+        .load_history(id)
+        .readable()
+        .unwrap()
+        .unwrap();
     assert_eq!(history.applied, 1);
     assert_eq!(history.steps.len(), 1);
     assert_eq!(history.steps[0].recipe.exposure, 0.6);
