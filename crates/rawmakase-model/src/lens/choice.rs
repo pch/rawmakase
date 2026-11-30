@@ -325,6 +325,7 @@ impl<'p> ProfileMenus<'p> {
     /// profiles are checked, so opening the menu stays quick.
     pub fn models(&self, make: &str) -> Vec<&'p str> {
         let photo = self.photo;
+        self.check(make);
         let mut models: Vec<&str> = self
             .profiles
             .in_menu_order()
@@ -342,6 +343,22 @@ impl<'p> ProfileMenus<'p> {
             .filter(|c| c.correction(photo).is_some())
             .map(|c| c.profile.as_ref())
             .collect()
+    }
+    /// Works out the corrections of `make`'s profiles side by side, ahead of
+    /// the menus' checks, which take them one by one. Each profile's entries
+    /// are read from its file the first time a photo uses it, and one make
+    /// can have hundreds: SIGMA's 542 of Adobe's profiles took 0.6–2.5 s
+    /// read in turn when its Model menu first opened, and 80–95 ms side by
+    /// side (a busy 16-core machine).
+    fn check(&self, make: &str) {
+        use rayon::prelude::*;
+        let photo = self.photo;
+        let all = self.profiles.all();
+        all.par_iter()
+            .filter(|c| c.profile.lens_make == make)
+            .for_each(|c| {
+                c.correction(photo);
+            });
     }
     /// What picking a make chooses: its first model's first profile.
     pub fn first_of_make(&self, make: &str) -> Option<&'p ImportedProfile> {

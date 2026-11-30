@@ -673,20 +673,29 @@ fn stamp(dirs: &[PathBuf]) -> Stamp {
         let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
-        let mut paths: Vec<PathBuf> = entries
+        let mut files: Vec<FileStamp> = entries
             .flatten()
-            .map(|f| f.path())
-            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lcp")))
-            .collect();
-        paths.sort();
-        out.files.extend(paths.into_iter().filter_map(|path| {
-            let m = std::fs::metadata(&path).ok()?;
-            Some(FileStamp {
-                modified: m.modified().ok(),
-                len: m.len(),
-                path,
+            .filter(|f| {
+                f.path()
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("lcp"))
             })
-        }));
+            .filter_map(|f| {
+                // The listing's own facts, which Windows gives without opening
+                // each file; a link's are its target's, which is what is read.
+                let m = match f.file_type().ok()?.is_symlink() {
+                    true => std::fs::metadata(f.path()).ok()?,
+                    false => f.metadata().ok()?,
+                };
+                Some(FileStamp {
+                    path: f.path(),
+                    modified: m.modified().ok(),
+                    len: m.len(),
+                })
+            })
+            .collect();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        out.files.extend(files);
     }
     out
 }

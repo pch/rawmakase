@@ -509,10 +509,40 @@ fn synthetic(dir: &Path) {
             test_profile("SONY", "FE 24-70mm F2.8 GM", "dup", 0., 0.),
         ),
         ("Broken.lcp", "<not a profile/>".to_string()),
+        ("Sony (FE 55mm F1.8 ZA) - RAW.lcp", interleaved()),
     ];
     for (name, text) in files {
         std::fs::write(dir.join(name), text).unwrap();
     }
+}
+
+/// A profile whose entries' identities interleave (raw, not raw, raw
+/// again), with alternate lens names, chromatic models and an entry that
+/// defers distortion to the camera's own (PreferMetadataDistort).
+fn interleaved() -> String {
+    let entry = |raw: &str, focal: u32, extra: &str| {
+        format!(
+            r#"<rdf:li><rdf:Description stCamera:Make="SONY" stCamera:CameraRawProfile="{raw}" stCamera:Lens="FE 55mm F1.8 ZA"
+ stCamera:LensPrettyName="Sony FE 55mm F1.8 ZA" stCamera:ProfileName="Adobe (Sony FE 55mm F1.8 ZA)"
+ stCamera:SensorFormatFactor="1" stCamera:FocalLength="{focal}" stCamera:ApertureValue="2"{extra}>
+ <stCamera:AlternateLensNames><rdf:Seq><rdf:li>55mm F1.8 ZA</rdf:li><rdf:li>Sonnar T* FE 55mm F1.8 ZA</rdf:li></rdf:Seq></stCamera:AlternateLensNames>
+ <stCamera:PerspectiveModel><rdf:Description stCamera:RadialDistortParam1="0.05">
+  <stCamera:VignetteModel stCamera:VignetteModelParam1="-0.4"/>
+  <stCamera:ChromaticRedGreenModel stCamera:ScaleFactor="1.0003" stCamera:RadialDistortParam1="0.001"/>
+  <stCamera:ChromaticBlueGreenModel stCamera:ScaleFactor="0.9998" stCamera:RadialDistortParam1="-0.001"/>
+ </rdf:Description></stCamera:PerspectiveModel></rdf:Description></rdf:li>"#
+        )
+    };
+    let prefer = r#" stCamera:PreferMetadataDistort="True""#;
+    format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<rdf:Description xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:stCamera="http://ns.adobe.com/photoshop/1.0/camera-profile">
+<photoshop:CameraProfiles><rdf:Seq>{}{}{}{}</rdf:Seq></photoshop:CameraProfiles></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+        entry("True", 55, ""),
+        entry("False", 55, ""),
+        entry("True", 56, prefer),
+        entry("True", 54, ""),
+    )
 }
 
 /// Photos to match: for each profile identity, a photo of its lens by name
@@ -738,7 +768,22 @@ fn profiles_read_through_the_index_match_as_before() {
     let dirs = [profiles.path().to_path_buf()];
     let whole = parsed_whole(profiles.path());
     // All but the file that doesn't parse and the name repeated in another case.
-    assert_eq!(whole.len(), 13);
+    assert_eq!(whole.len(), 14);
+    let interleaved = whole
+        .iter()
+        .find(|p| p.filename == "Sony (FE 55mm F1.8 ZA) - RAW.lcp")
+        .unwrap();
+    assert_eq!(interleaved.entries.len(), 4);
+    assert_eq!(
+        crate::optics::lcp::identities(&interleaved.entries).len(),
+        3
+    );
+    assert!(
+        interleaved
+            .entries
+            .iter()
+            .all(|e| e.lens.len() == 3 && e.red.is_some())
+    );
     let photos = photos(&whole, 1);
     let at = at(cache.path(), "build");
     // Made, then read.
@@ -807,7 +852,7 @@ fn an_indexed_profile_is_read_only_when_a_photo_uses_it() {
         ..Default::default()
     };
     let _ = Library::load(&stamp(&dirs), Some(&at));
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
     if std::fs::read(&path).is_ok() {
         // Running as root: permissions don't stop a read.
         return;
@@ -931,4 +976,33 @@ fn imports_removals_and_changes_take_effect_at_once() {
     .unwrap();
     assert_eq!(lenses(app.current()), ["Testcam 85mm F1.8 replaced"]);
     assert_eq!(lenses(profiles().current()), ["Testcam 85mm F1.8 replaced"]);
+}
+
+/// A run that finds nothing changed leaves the index as it was, though a
+/// `.lcp` it can't read (here a folder) is tried again on each run.
+#[cfg(unix)]
+#[test]
+fn an_unchanged_run_leaves_the_index_alone() {
+    use std::os::unix::fs::MetadataExt;
+    let profiles = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    std::fs::write(
+        profiles.path().join("a.lcp"),
+        test_profile("Testcam", "35mm F2", "A", 0., 0.),
+    )
+    .unwrap();
+    std::fs::create_dir(profiles.path().join("not a file.lcp")).unwrap();
+    let dirs = [profiles.path().to_path_buf()];
+    let at = at(cache.path(), "build");
+    let _ = Library::load(&stamp(&dirs), Some(&at));
+    let written = std::fs::metadata(&at.path).unwrap().ino();
+    let library = Library::load(&stamp(&dirs), Some(&at));
+    assert_eq!(library.profiles.len(), 1);
+    assert_eq!(std::fs::metadata(&at.path).unwrap().ino(), written);
+    // A profile removed is dropped from it.
+    std::fs::remove_file(profiles.path().join("a.lcp")).unwrap();
+    assert!(Library::load(&stamp(&dirs), Some(&at)).profiles.is_empty());
+    assert_ne!(std::fs::metadata(&at.path).unwrap().ino(), written);
+    let index = std::fs::read_to_string(&at.path).unwrap();
+    assert!(!index.contains("a.lcp"), "{index}");
 }

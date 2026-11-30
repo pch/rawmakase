@@ -22,7 +22,9 @@ pub(super) struct IndexAt {
     pub build: String,
 }
 
-/// Bumped when the file's layout changes.
+/// Bumped when the file's layout changes, or what [`parse`] makes an
+/// [`Identity`] of: a program embedding the library may pass the same build
+/// for every release.
 const FORMAT: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
@@ -80,20 +82,31 @@ pub(super) fn identities_of(
                 return (record.identities.clone(), Some(record.clone()), false);
             }
             let Ok(text) = std::fs::read_to_string(&file.path) else {
-                return (None, None, true);
+                return (None, None, false);
             };
             let identities = parse(&text).ok().map(|entries| identities(&entries));
-            let record = modified.map(|modified| Record {
-                path: file.path.clone(),
-                len: file.len,
-                modified,
-                identities: identities.clone(),
-            });
-            (identities, record, true)
+            // A path JSON can't hold (not UTF-8) is parsed on each run
+            // instead, so the rest still go in the index.
+            let record = modified
+                .filter(|_| file.path.to_str().is_some())
+                .map(|modified| Record {
+                    path: file.path.clone(),
+                    len: file.len,
+                    modified,
+                    identities: identities.clone(),
+                });
+            let recorded = record.is_some();
+            (identities, record, recorded)
         })
         .collect();
     if let Some(at) = at {
-        let changed = found.iter().any(|(_, _, parsed)| *parsed) || known.len() != files.len();
+        // Written again when a file was recorded anew or a record dropped;
+        // not for a file that can't be read, which is tried again next run.
+        let kept = found
+            .iter()
+            .filter(|(_, r, new)| r.is_some() && !new)
+            .count();
+        let changed = found.iter().any(|(_, _, new)| *new) || kept != known.len();
         if changed {
             let files = found.iter().filter_map(|(_, r, _)| r.clone()).collect();
             // Best effort: without an index, the next run parses the files again.
