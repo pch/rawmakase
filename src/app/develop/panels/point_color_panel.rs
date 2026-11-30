@@ -6,7 +6,7 @@ use crate::app::develop::step_name::StepName;
 use crate::app::ui::design::{Tone, radius, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{set_edit_context, slider_with};
-use crate::model::point_color::{MAX_SWATCHES, PointColor, Range};
+use crate::model::point_color::{Handle, MAX_SWATCHES, PointColor, Range};
 use crate::model::recipe::Recipe;
 use crate::{
     app::Module,
@@ -352,11 +352,17 @@ fn range_points(
         } else if let Some(p) = response.interact_pointer_pos() {
             let t = egui::remap_clamp(p.x, rail.left()..=rail.right(), 0. ..=1.);
             if response.drag_started() || response.clicked() {
+                // A range whose points aren't in order offers no handle.
                 let handle = swatch.nearest_handle(range, t);
-                ui.data_mut(|d| d.insert_temp(active, handle));
+                ui.data_mut(|d| match handle {
+                    Some(handle) => {
+                        d.insert_temp(active, handle);
+                    }
+                    None => d.remove::<Handle>(active),
+                });
             }
             if (response.dragged() || response.clicked())
-                && let Some(handle) = ui.data(|d| d.get_temp::<usize>(active))
+                && let Some(handle) = ui.data(|d| d.get_temp::<Handle>(active))
             {
                 swatch.move_handle(range, handle, t);
             }
