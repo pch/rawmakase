@@ -594,6 +594,7 @@ impl CurveSet {
                 lut.measures.max,
                 lut.measures.dark,
                 lut.measures.p99,
+                lut.measures.p999,
             ]
             .into_iter()
             .flat_map(f32::to_le_bytes)
@@ -1018,12 +1019,16 @@ pub(super) fn photo_measures(
     };
     let lum = active_lum.as_mut().unwrap_or(&mut grid_lum);
     let min = lum.iter().copied().fold(f32::INFINITY, f32::min);
-    let p99 = if lum.is_empty() {
-        1.
-    } else {
-        let k = (lum.len() - 1) * 99 / 100;
-        *lum.select_nth_unstable_by(k, f32::total_cmp).1
+    let mut percentile = |per_mille: usize| {
+        if lum.is_empty() {
+            1.
+        } else {
+            let k = (lum.len() - 1) * per_mille / 1000;
+            *lum.select_nth_unstable_by(k, f32::total_cmp).1
+        }
     };
+    let p99 = percentile(990);
+    let p999 = percentile(999);
     let whites_p99 = whites_p99.unwrap_or(p99);
     let whites_p01 = whites_p01.unwrap_or(min);
     let mut dark_lum = match unretouched_scene {
@@ -1051,6 +1056,7 @@ pub(super) fn photo_measures(
         min: min.max(2f32.powi(-20)).log2(),
         dark: dark.max(2f32.powi(-20)).log2(),
         p99: crate::develop::local_tone::level(p99),
+        p999: crate::develop::local_tone::level(p999),
         whites_p99: crate::develop::local_tone::level(whites_p99),
         whites_p01: crate::develop::local_tone::level(whites_p01),
         rendered,
@@ -1470,11 +1476,10 @@ pub(super) fn contrast_pivot(
             small.height as usize,
         ),
     };
-    let pivot = crate::develop::basic_tone::photo_pivot(&blocks);
     if small.metadata.is_rendered() {
-        crate::develop::basic_tone::rendered_pivot(pivot)
+        crate::develop::basic_tone::rendered_pivot(&blocks)
     } else {
-        pivot
+        crate::develop::basic_tone::photo_pivot(&blocks, measures.p999)
     }
 }
 pub(super) fn apply_reference_curves(

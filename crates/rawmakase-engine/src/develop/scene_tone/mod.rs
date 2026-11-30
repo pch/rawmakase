@@ -243,6 +243,7 @@ mod tests {
                 min: -12.,
                 dark: -12.,
                 p99: -3.,
+                p999: -3.,
                 whites_p99: -3.,
                 whites_p01: -12.,
                 rendered: false,
@@ -266,6 +267,7 @@ mod tests {
         let render = |whites: f32, p99: f32, exposure: f32, x: f32| {
             let measures = PhotoMeasures {
                 p99,
+                p999: p99,
                 ..Default::default()
             };
             let mut r = Recipe {
@@ -293,6 +295,7 @@ mod tests {
     fn hdr_positive_whites_keeps_a_colours_saturation() {
         let measures = PhotoMeasures {
             p99: 0.,
+            p999: 0.,
             ..Default::default()
         };
         let mut r = Recipe {

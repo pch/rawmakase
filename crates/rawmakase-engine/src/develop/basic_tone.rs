@@ -14,40 +14,75 @@ pub(crate) struct PhotoTone {
 /// The pivot of a photo whose own isn't measured: about the middle of the photos'.
 pub(crate) const TYPICAL_PIVOT: f32 = 0.5;
 
-/// Camera Raw's Contrast pivot for a photo, from its default rendering (encoded sRGB)
-/// reduced to blocks: it rises with the mean luminance and falls with the middle of
-/// its range (the 1st and 99th percentiles), fitted on 33 photos and the chart.
-pub(crate) fn photo_pivot(blocks: &[[f32; 3]]) -> f32 {
-    let mut lum: Vec<f32> = blocks
-        .iter()
-        .map(|p| {
-            let [r, g, b] = p.map(|v| srgb_decode(v.clamp(0., 1.)));
-            srgb_encode((crate::color::luminance([r, g, b])).clamp(1e-5, 1.))
-        })
-        .collect();
-    if lum.is_empty() {
+/// Camera Raw's Contrast pivot for a raw photo, from its default rendering (encoded
+/// sRGB) reduced to blocks and `p999`, the 99.9th percentile of its scene luminance
+/// (log2, [`crate::develop::scene_tone::PhotoMeasures::p999`]): it rises with the
+/// median block luminance and falls as the brightest highlights reach further.
+pub(crate) fn photo_pivot(blocks: &[[f32; 3]], p999: f32) -> f32 {
+    let Some(levels) = Levels::of(blocks) else {
         return TYPICAL_PIVOT;
-    }
-    let mean = lum.iter().sum::<f32>() / lum.len() as f32;
-    lum.sort_by(f32::total_cmp);
-    let last = lum.len() - 1;
-    let percentile = |q: f32| {
-        let at = last as f32 * q;
-        let i = at as usize;
-        let j = (i + 1).min(last);
-        lum[i] + (lum[j] - lum[i]) * (at - i as f32)
     };
-    let middle = (percentile(0.01) + percentile(0.99)) / 2.;
-    (PIVOT_FIT[0] + PIVOT_FIT[1] * mean + PIVOT_FIT[2] * middle).clamp(PIVOT_MIN, PIVOT_MAX)
+    // Held to the range the fit saw: a frame far darker or brighter than any training
+    // photo pivots as the nearest of them would.
+    let p999 = if p999.is_finite() {
+        p999.clamp(P999_RANGE[0], P999_RANGE[1])
+    } else {
+        0.
+    };
+    (PIVOT_FIT[0] + PIVOT_FIT[1] * levels.median + PIVOT_FIT[2] * p999).clamp(PIVOT_MIN, PIVOT_MAX)
 }
-/// How much higher Camera Raw's Contrast pivot sits on a rendered file than
-/// [`photo_pivot`] puts it: fitted on 32 photos saved as JPEG and rendered by
-/// Lightroom Classic 15.6 (Camera Raw 18.7) at Contrast +100 (rms 0.048 → 0.032;
-/// Contrast +100's mean error 4.4 → 3.0 levels). Synthetic scenes disagree (their
-/// error grows 2.5 → 5.4); photos are what people edit.
+/// The block luminances [`photo_pivot`] and [`rendered_pivot`] read.
+struct Levels {
+    mean: f32,
+    median: f32,
+    /// Halfway between the 1st and 99th percentiles.
+    middle: f32,
+}
+impl Levels {
+    fn of(blocks: &[[f32; 3]]) -> Option<Self> {
+        let mut lum: Vec<f32> = blocks
+            .iter()
+            .map(|p| {
+                let [r, g, b] = p.map(|v| srgb_decode(v.clamp(0., 1.)));
+                srgb_encode((crate::color::luminance([r, g, b])).clamp(1e-5, 1.))
+            })
+            .collect();
+        if lum.is_empty() {
+            return None;
+        }
+        let mean = lum.iter().sum::<f32>() / lum.len() as f32;
+        lum.sort_by(f32::total_cmp);
+        let last = lum.len() - 1;
+        let percentile = |q: f32| {
+            let at = last as f32 * q;
+            let i = at as usize;
+            let j = (i + 1).min(last);
+            lum[i] + (lum[j] - lum[i]) * (at - i as f32)
+        };
+        Some(Self {
+            mean,
+            median: percentile(0.5),
+            middle: (percentile(0.01) + percentile(0.99)) / 2.,
+        })
+    }
+}
+/// How much higher Camera Raw's Contrast pivot sits on a rendered file than the
+/// mean-and-range rule raw photos used before #1392 puts it: fitted on 32 photos
+/// saved as JPEG and rendered by Lightroom Classic 15.6 (Camera Raw 18.7) at
+/// Contrast +100 (rms 0.048 → 0.032; Contrast +100's mean error 4.4 → 3.0 levels).
+/// Synthetic scenes disagree (their error grows 2.5 → 5.4); photos are what people
+/// edit.
 pub(crate) const RENDERED_PIVOT_OFFSET: f32 = 0.035;
-/// A rendered file's pivot from the one [`photo_pivot`] measures.
-pub(crate) fn rendered_pivot(pivot: f32) -> f32 {
+/// A rendered file's pivot, from its default rendering reduced to blocks: it rises
+/// with the mean luminance and falls with the middle of its range, as fitted on 33
+/// raw photos and the chart, then [`RENDERED_PIVOT_OFFSET`] higher. The offset was
+/// fitted on top of that rule, so rendered files keep it rather than [`photo_pivot`].
+pub(crate) fn rendered_pivot(blocks: &[[f32; 3]]) -> f32 {
+    let Some(levels) = Levels::of(blocks) else {
+        return (TYPICAL_PIVOT + RENDERED_PIVOT_OFFSET).clamp(PIVOT_MIN, PIVOT_MAX);
+    };
+    let [c, mean, middle] = RENDERED_PIVOT_FIT;
+    let pivot = (c + mean * levels.mean + middle * levels.middle).clamp(PIVOT_MIN, PIVOT_MAX);
     (pivot + RENDERED_PIVOT_OFFSET).clamp(PIVOT_MIN, PIVOT_MAX)
 }
 /// The lowest a photo's Contrast pivot goes.
@@ -83,8 +118,21 @@ pub(crate) fn blocks(pixels: &[[f32; 3]], width: usize, height: usize) -> Vec<[f
     }
     out
 }
-/// Constant, mean and range-middle weights of [`photo_pivot`].
-const PIVOT_FIT: [f32; 3] = [0.577, 0.568, -0.689];
+/// Constant, median and `p999` weights of [`photo_pivot`]. Fitted to the pivot that
+/// best moves [`CONTRAST_CHART`] onto Camera Raw 18.7's Contrast at ±25, ±50 and ±100 on
+/// 58 training photos (Adobe Standard) by `scripts/corpus/contrast-curve.py
+/// pivot-dataset`: held out, it predicts their pivots to 0.041 (leave-one-out) and 56
+/// validation photos' to 0.037 (with [`P999_RANGE`]), where the mean-and-range rule
+/// ([`rendered_pivot`] without its offset) was off by 0.056 and 0.043. Both sets' pivots range
+/// from 0.19 to 0.68; below [`PIVOT_MIN`] they are fitted as [`PIVOT_MIN`], where the
+/// engine holds them.
+const PIVOT_FIT: [f32; 3] = [0.3449, 0.3144, -0.0463];
+/// The `p999` (log2) of the training photos [`PIVOT_FIT`] was fitted on, lowest and
+/// highest, rounded outward. Held to it, the validation photos' pivots come out 0.0374
+/// off, not 0.0378.
+const P999_RANGE: [f32; 2] = [-3.9, 1.4];
+/// Constant, mean and range-middle weights of [`rendered_pivot`].
+const RENDERED_PIVOT_FIT: [f32; 3] = [0.577, 0.568, -0.689];
 
 /// The Contrast curve for `contrast` at the photo's pivot; `None` at 0, the identity.
 pub(crate) fn contrast_curve(contrast: f32, photo: &PhotoTone) -> Option<ToneLut> {
@@ -342,14 +390,29 @@ mod tests {
             assert!((t.eval(pivot) - pivot).abs() < 0.01, "{pivot}");
             assert!(t.eval(pivot - 0.1) < pivot - 0.1 && t.eval(pivot + 0.1) > pivot + 0.1);
         }
-        // An even photo pivots a little below the middle, and one whose levels sit low
-        // in their range (dark, with a few bright highlights) lower still.
+        // A raw photo pivots higher the brighter its median block, and lower the further
+        // its brightest highlights reach: a photo whose top 0.1% is two stops brighter
+        // pivots about 0.09 lower (#1392).
         let flat = |level: f32| vec![[level; 3]; 100];
-        assert!((photo_pivot(&flat(0.5)) - (0.577 + 0.568 * 0.5 - 0.689 * 0.5)).abs() < 1e-3);
-        let mut dark = flat(0.3);
-        dark.extend(flat(0.95).into_iter().take(5));
-        assert!(photo_pivot(&dark) < photo_pivot(&flat(0.3)) - 0.15);
-        assert_eq!(photo_pivot(&[]), TYPICAL_PIVOT);
+        let [c, median, top] = PIVOT_FIT;
+        assert!((photo_pivot(&flat(0.5), -1.) - (c + median * 0.5 - top)).abs() < 1e-3);
+        assert!(photo_pivot(&flat(0.6), 0.) > photo_pivot(&flat(0.4), 0.));
+        let reach = photo_pivot(&flat(0.47), -1.) - photo_pivot(&flat(0.47), 1.);
+        assert!((reach + 2. * top).abs() < 1e-3 && reach > 0.05, "{reach}");
+        assert_eq!(photo_pivot(&[], 0.), TYPICAL_PIVOT);
+        // Outside the fitted range of `p999`, the nearest end of it.
+        assert_eq!(
+            photo_pivot(&flat(0.2), -14.),
+            photo_pivot(&flat(0.2), P999_RANGE[0])
+        );
+        assert_eq!(
+            photo_pivot(&flat(0.5), 9.),
+            photo_pivot(&flat(0.5), P999_RANGE[1])
+        );
+        assert_eq!(
+            photo_pivot(&flat(0.5), f32::NAN),
+            photo_pivot(&flat(0.5), 0.)
+        );
         assert_eq!(blocks(&vec![[0.5; 3]; 960 * 640], 960, 640).len(), 48 * 32);
     }
 
@@ -446,12 +509,28 @@ mod tests {
         }
     }
 
-    /// On 32 photos saved as JPEG, Lightroom's Contrast pivot is the raw formula's plus
-    /// 0.035 (rms 0.048 → 0.032), within the same limits.
+    /// On 32 photos saved as JPEG, Lightroom's Contrast pivot is the mean-and-range
+    /// rule's plus 0.035 (rms 0.048 → 0.032), within the same limits: an even photo
+    /// pivots a little below the middle, and one whose levels sit low in their range
+    /// (dark, with a few bright highlights) lower still.
     #[test]
     fn a_rendered_photo_pivots_a_little_higher() {
-        assert!((rendered_pivot(0.5) - 0.535).abs() < 1e-6);
-        assert_eq!(rendered_pivot(0.74), 0.75);
-        assert!((rendered_pivot(0.3) - 0.335).abs() < 1e-6);
+        let flat = |level: f32| vec![[level; 3]; 100];
+        let even = 0.577 + 0.568 * 0.5 - 0.689 * 0.5;
+        assert!((rendered_pivot(&flat(0.5)) - (even + 0.035)).abs() < 1e-5);
+        let mut dark = flat(0.3);
+        dark.extend(flat(0.95).into_iter().take(5));
+        assert!(rendered_pivot(&dark) < rendered_pivot(&flat(0.3)) - 0.15);
+        // Clamped before the offset as well as after: black with a tenth white goes to
+        // 0.335, not to the 0.324 its levels give, and white with a tenth black to 0.75.
+        let split = |low: f32, high: f32| {
+            let mut v = flat(low);
+            v.truncate(90);
+            v.extend(flat(high).into_iter().take(10));
+            v
+        };
+        assert!((rendered_pivot(&split(0., 1.)) - 0.335).abs() < 1e-6);
+        assert_eq!(rendered_pivot(&split(1., 0.)), 0.75);
+        assert_eq!(rendered_pivot(&[]), TYPICAL_PIVOT + RENDERED_PIVOT_OFFSET);
     }
 }

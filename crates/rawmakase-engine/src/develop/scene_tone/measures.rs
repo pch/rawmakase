@@ -18,6 +18,9 @@ pub(crate) struct PhotoMeasures {
     pub(crate) dark: f32,
     /// Its luminance's 99th percentile (plain, used by HDR positive Whites).
     pub(crate) p99: f32,
+    /// Its luminance's 99.9th percentile: how far the brightest highlights reach, which
+    /// Camera Raw's Contrast pivot follows ([`crate::develop::basic_tone::photo_pivot`]).
+    pub(crate) p999: f32,
     /// Its luminance's 99th percentile excluding flat regions (tested at as-shot white
     /// balance, reduced to `MAX_EDGE`): a stop below the level SDR positive Whites
     /// stretches toward.
@@ -153,6 +156,7 @@ impl Default for PhotoMeasures {
             min: -12.,
             dark: -12.,
             p99: -1.,
+            p999: 0.,
             whites_p99: -1.,
             whites_p01: -12.,
             rendered: false,
@@ -217,6 +221,7 @@ mod tests {
             min: -12.,
             dark: -12.,
             p99: -1.,
+            p999: 0.,
             whites_p99: -1.,
             whites_p01: -12.,
             rendered: false,
@@ -236,6 +241,7 @@ mod tests {
             min: -12.,
             dark: -12.,
             p99,
+            p999: p99,
             whites_p99: p99,
             whites_p01: -12.,
             rendered: false,
@@ -252,6 +258,7 @@ mod tests {
             min: -3.,
             dark: -3.,
             p99: -1.,
+            p999: 0.,
             whites_p99: -1.,
             whites_p01: -3.,
             rendered: false,

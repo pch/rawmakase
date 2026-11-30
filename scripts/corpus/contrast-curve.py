@@ -19,13 +19,29 @@ encoded luminance of the default render's blocks and the middle of their 1st and
 percentiles, and prints the fit with its leave-one-out error. The chart's own pivot is
 one more point.
 
+`pivot-dataset` refits the raw pivot (`PIVOT_FIT` in
+crates/rawmakase-engine/src/develop/basic_tone.rs) on the dataset's frozen Camera Raw
+references (tests/corpus/README.md, Camera Raw parity): every `contrast-train` and
+`contrast-validation` set, default and Contrast ±25, ±50 and ±100. For each photo it
+finds the pivot that moves the engine's `CONTRAST_CHART` onto Camera Raw's renders,
+reads the median of the default render's block luminances and the photo's `p999` (the
+99.9th percentile of its scene luminance, log2) from a `rawmakase render --tap
+scene-input --rule-dump` of it, fits the pivot to both on the training photos and
+prints the fit with its leave-one-out error and its error on the validation photos,
+beside the mean-and-range rule's. It needs RAWMAKASE_DATASET, a release build
+(--rawmakase) and the profile library with Adobe Standard (--data-dir), and tifffile
+and Pillow besides numpy.
+
 Requires numpy. Run from the repository root:
   python3 scripts/corpus/contrast-curve.py render|table|pivot [--refs FILE]
+  python3 scripts/corpus/contrast-curve.py pivot-dataset --rawmakase BUILD --data-dir LIBRARY
 """
 import argparse
 import importlib.util
 import json
 import os
+import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -152,12 +168,103 @@ def pivot_fit(refs):
           f'leave-one-out error {np.sqrt(np.mean(np.square(loo))):.3f}')
 
 
+def engine_chart():
+    """The engine's `CONTRAST_CHART` rows by slider amount, and `CONTRAST_PIVOT`."""
+    src = (HERE.parent.parent / 'crates/rawmakase-engine/src/develop/basic_tone_data.rs').read_text()
+    body = src[src.index('const CONTRAST_CHART'):src.index('const CONTRAST_PIVOT')]
+    rows = np.array([float(v) for v in re.findall(r'\d\.\d{4}', body)][:6 * 64]).reshape(6, 64)
+    pivot = float(re.search(r'CONTRAST_PIVOT: f32 = ([\d.]+)', src).group(1))
+    return dict(zip(TABLE_AMOUNTS, rows)), pivot
+
+
+def block_means(a):
+    """An image's means in blocks 48 across, as `basic_tone::blocks` takes them."""
+    h, w = a.shape[:2]
+    rows = max(1, round(48 * h / w))
+    return np.array([a[r * h // rows:(r + 1) * h // rows, c * w // 48:(c + 1) * w // 48].reshape(-1, 3).mean(0)
+                     for r in range(rows) for c in range(48)])
+
+
+def scene_p999(args, raw, xmp):
+    """The photo's `p999` as the engine measures it, from a stage tap's dumped measures
+    (`pipeline/tone.rs`: sensor white, max, dark, p99, p999)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        dump = Path(tmp) / 'rule'
+        env = dict(os.environ, RAWMAKASE_DATA_DIR=str(args.data_dir), XDG_DATA_HOME=tmp)
+        done = subprocess.run([str(args.rawmakase), 'render', str(raw), str(Path(tmp) / 'tap.tif'), '--tap',
+                               'scene-input', '--rule-dump', str(dump), '--overwrite', '--xmp', str(xmp)],
+                              capture_output=True, text=True, env=env)
+        if done.returncode:
+            sys.exit(f'{raw}: the stage tap failed:\n{done.stderr}')
+        measures = np.fromfile(dump.with_suffix('.measures'), dtype=np.float32)
+    if len(measures) < 5:
+        sys.exit(f'{args.rawmakase} dumps no p999: build it from a checkout with `PhotoMeasures::p999`')
+    return float(measures[4])
+
+
+def pivot_dataset(args):
+    import gate
+    dataset = Path(os.environ.get('RAWMAKASE_DATASET', ''))
+    if not (dataset / 'references').is_dir():
+        sys.exit('Set RAWMAKASE_DATASET: the frozen Camera Raw references stay outside the repository.')
+    chart, chart_pivot = engine_chart()
+    candidates = np.arange(0.10, 0.90, 0.0025)
+    # The engine holds a pivot within these (`basic_tone::PIVOT_MIN`, `PIVOT_MAX`), so a
+    # photo whose best pivot lies outside is fitted as the nearest the engine can give.
+    bounds = (0.3, 0.75)
+    rows = []
+    for split in ('train', 'validation'):
+        for refs in sorted(dataset.glob(f'references/camera-raw-*/contrast-{split}')):
+            frozen = json.loads((refs / 'references.json').read_text())
+            for i, photo in enumerate(frozen['photos']):
+                cases = {c['name']: c for c in frozen['cases'] if c['photo'] == i}
+                read = lambda name: block_means(gate.reduce(gate.reference_srgb(refs / cases[name]['reference'])))
+                base = read('default')
+                amounts = [(read(f'contrast{a:+d}'), a) for a in TABLE_AMOUNTS if f'contrast{a:+d}' in cases]
+                error = [np.mean([np.abs(rgb_tone(base, moved(chart[a], chart_pivot, p)) - t).mean()
+                                  for t, a in amounts]) for p in candidates]
+                lum = encode(np.clip(parametric.decode(base) @ np.array([0.2126, 0.7152, 0.0722]), 1e-5, 1))
+                mean, middle = statistics(base)
+                p999 = scene_p999(args, dataset / photo['raw'], refs / cases['default']['xmp'])
+                rows.append((split, candidates[int(np.argmin(error))], np.median(lum), p999, mean, middle))
+                print(f'{split} {refs.parent.name}/{refs.name}/{i}: pivot {rows[-1][1]:.3f}', file=sys.stderr)
+    train = [r for r in rows if r[0] == 'train']
+    held = [r for r in rows if r[0] == 'validation']
+    x = np.array([[r[2], r[3], 1] for r in train])
+    y = np.clip([r[1] for r in train], *bounds)
+    fit = np.linalg.lstsq(x, y, rcond=None)[0]
+    loo = [y[i] - x[i] @ np.linalg.lstsq(np.delete(x, i, 0), np.delete(y, i), rcond=None)[0] for i in range(len(y))]
+    rms = lambda v: float(np.sqrt(np.mean(np.square(v))))
+    old = lambda r: np.clip(0.577 + 0.568 * r[4] - 0.689 * r[5], *bounds)
+    # The engine holds `p999` to the training photos' range (`P999_RANGE`, printed below).
+    p999 = [r[3] for r in train]
+    reach = (np.floor(min(p999) * 10) / 10, np.ceil(max(p999) * 10) / 10)
+    new = lambda r: np.clip(fit[2] + fit[0] * r[2] + fit[1] * np.clip(r[3], *reach), *bounds)
+    print(f'{len(train)} training and {len(held)} validation photos; pivots {min(r[1] for r in rows):.3f}-'
+          f'{max(r[1] for r in rows):.3f}')
+    print(f'pivot = {fit[2]:.4f} + {fit[0]:.4f} median + {fit[1]:.4f} p999; leave-one-out error '
+          f'{rms(loo):.3f} (mean-and-range rule {rms([old(r) - t for r, t in zip(train, y)]):.3f}), validation '
+          f'{rms([new(r) - np.clip(r[1], *bounds) for r in held]):.3f} '
+          f'(rule {rms([old(r) - np.clip(r[1], *bounds) for r in held]):.3f})')
+    print(f'const PIVOT_FIT: [f32; 3] = [{fit[2]:.4f}, {fit[0]:.4f}, {fit[1]:.4f}];')
+    print(f'const P999_RANGE: [f32; 2] = [{reach[0]:.1f}, {reach[1]:.1f}];  (validation photos too: '
+          f'{min(r[3] for r in rows):.2f} to {max(r[3] for r in rows):.2f})')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('step', choices=['render', 'table', 'pivot'])
+    p.add_argument('step', choices=['render', 'table', 'pivot', 'pivot-dataset'])
     p.add_argument('--refs', type=Path, default=Path(tempfile.gettempdir()) / 'contrast-refs.json',
                    help='patch means of the chart renders (kept outside the repository)')
+    p.add_argument('--rawmakase', type=Path, help='pivot-dataset: a release build')
+    p.add_argument('--data-dir', type=Path, help='pivot-dataset: the profile library with Adobe Standard')
     args = p.parse_args()
+    if args.step == 'pivot-dataset':
+        if not args.rawmakase or not args.data_dir:
+            p.error('pivot-dataset needs --rawmakase and --data-dir')
+        args.rawmakase, args.data_dir = args.rawmakase.resolve(), args.data_dir.resolve()
+        pivot_dataset(args)
+        return
     {'render': render, 'table': table, 'pivot': pivot_fit}[args.step](args.refs)
 
 

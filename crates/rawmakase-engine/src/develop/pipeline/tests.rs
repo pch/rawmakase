@@ -859,6 +859,44 @@ fn a_few_dark_pixels_move_the_minimum_but_not_the_dark_level() {
     );
     assert_eq!(spotted.dark, plain.dark);
 }
+/// A bright patch of a third of a percent of the frame raises the 99.9th percentile of
+/// luminance, which Contrast's pivot reads, to its own level, and leaves the 99th.
+#[test]
+fn a_small_bright_patch_moves_p999_but_not_p99() {
+    let (width, height) = (128, 96);
+    let mut im = fixture();
+    im.width = width;
+    im.height = height;
+    im.metadata.width = width;
+    im.metadata.height = height;
+    im.pixels = (0..(width * height) as usize)
+        .map(|i| [0.05 + (i % 128) as f32 / 400.; 3])
+        .collect();
+    let r = Recipe::default();
+    let camera = camera_stage(&im.metadata, &r);
+    let measures = |im: &CameraImage| CurveSet::with_photo_measures(im.into(), &r, camera).measures;
+    let plain = measures(&im);
+    assert!(
+        plain.p999 >= plain.p99 && plain.p999 - plain.p99 < 0.1,
+        "{plain:?}"
+    );
+    for y in 40..45 {
+        for x in 60..68 {
+            im.pixels[y * width as usize + x] = [2.; 3];
+        }
+    }
+    let bright = measures(&im);
+    assert!(
+        (bright.p99 - plain.p99).abs() < 0.02,
+        "{bright:?} {plain:?}"
+    );
+    assert!(
+        bright.p999 > plain.p999 + 0.5,
+        "{} {}",
+        bright.p999,
+        plain.p999
+    );
+}
 /// Every scene stage control, and the settings after the stage that read the photo.
 fn scene_stage_recipe() -> Recipe {
     let mut r = Recipe {
@@ -2625,12 +2663,14 @@ fn hdr_rendered_contrast_pivots_where_its_sdr_rendition_does() {
     assert_eq!(hdr.photo, sdr.photo);
 }
 
-/// A rendered file's Contrast pivots higher than a raw photo's of the same scene, as
-/// Lightroom's does on JPEGs (`basic_tone::RENDERED_PIVOT_OFFSET`).
+/// A raw photo's Contrast pivots lower the further its brightest highlights reach, as
+/// Camera Raw's does (#1392: a Sony photo with bright highlights pivoted at 0.53 where
+/// Camera Raw's pivots at 0.43). A rendered file keeps the rule
+/// Lightroom's JPEG renders were fitted to, `basic_tone::RENDERED_PIVOT_OFFSET` above
+/// the mean-and-range rule, whatever its highlights.
 #[test]
-fn a_rendered_photos_contrast_pivots_higher_than_a_raws() {
-    use crate::develop::basic_tone::RENDERED_PIVOT_OFFSET;
-    // Dark with a few bright pixels, so neither pivot is at its bounds.
+fn contrast_pivots_lower_when_a_raws_highlights_reach_further() {
+    // Dark with a few bright pixels, so no pivot is at its bounds.
     let srgb: Vec<[u8; 3]> = (0..96u8)
         .map(|i| if i % 9 == 0 { [240; 3] } else { [40 + i; 3] })
         .collect();
@@ -2643,12 +2683,13 @@ fn a_rendered_photos_contrast_pivots_higher_than_a_raws() {
     };
     let camera = camera_stage(&rendered.metadata, &r);
     let measures = CurveSet::with_photo_measures((&rendered).into(), &r, camera).measures;
-    let pivot = |im: &CameraImage| tone::contrast_pivot(im.into(), &r, camera, &measures, None);
-    let (rendered, raw) = (pivot(&rendered), pivot(&raw));
-    assert!(
-        (rendered - raw - RENDERED_PIVOT_OFFSET).abs() < 1e-6,
-        "rendered {rendered}, raw {raw}"
-    );
+    let reaching = |p999: f32| crate::develop::scene_tone::PhotoMeasures { p999, ..measures };
+    let pivot = |im: &CameraImage, p999: f32| {
+        tone::contrast_pivot(im.into(), &r, camera, &reaching(p999), None)
+    };
+    let fall = pivot(&raw, -1.) - pivot(&raw, 1.);
+    assert!(fall > 0.05, "raw pivot falls by {fall} for two more stops");
+    assert_eq!(pivot(&rendered, -1.), pivot(&rendered, 1.));
 }
 
 /// A look's parametric curve: a second curve after the user's, as Camera Raw 18.7
