@@ -2076,6 +2076,27 @@ Additions are left out unless they replace something.
 - [#1386](https://github.com/pch/rawmakase/pull/1386),
   [#1390](https://github.com/pch/rawmakase/pull/1390): a RAW under a name
   the Library doesn't list, or saved as a TIFF or JPEG, opens as its RAW.
+- [#1419](https://github.com/pch/rawmakase/pull/1419): `Catalog::load_history`
+  returns `StoredHistory` (none, saved, `Newer`, `Unreadable` with why), not
+  `Result<Option<SavedHistory>>`; pass it to `Stored::Edit` as it is;
+  `has_history` is gone; `StoredHistory::readable` says what a save may
+  replace.
+- [#1420](https://github.com/pch/rawmakase/pull/1420):
+  `EditSession::clear_history`; save with `saving.history_update()` (the
+  model's `HistoryUpdate`, re-exported by the catalog and the editing
+  crate); `HistoryUpdate::of` is gone and `Saving::history` private.
+- [#1421](https://github.com/pch/rawmakase/pull/1421): `EditSession::jump`,
+  `History::jump` and `History::state` take a `history::Mark`
+  (`row.at()` from `History::steps`, or `History::start`), not a count;
+  `steps` lists `Row`s, which read as their `Step`; `dropped` and `go_to`
+  are no longer public.
+- [#1422](https://github.com/pch/rawmakase/pull/1422):
+  `rawmakase_inference::ModelFile` is gone, use `rawmakase_pack::PinnedFile`;
+  `rawmakase_model::storage::pinned::*` is `rawmakase_pack::*`.
+- [#1424](https://github.com/pch/rawmakase/pull/1424):
+  `masks::selection_input_identity` takes a `SelectionAsked` where it took
+  the input's text; `masks::selection_input` no longer takes the edge
+  (`SELECTION_INPUT_EDGE`).
 
 **Outside the library's stages**, from the desktop's own work in the same
 weeks: `gpu::Display::scope` and `Frame::scope` (the vectorscope,
