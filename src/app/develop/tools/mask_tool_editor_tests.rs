@@ -982,3 +982,94 @@ fn shots_of_radial_mask_outside_zoomed_out_photo() {
         .save(dir.join("zoom-out-radial-mask.png"))
         .expect("the shot");
 }
+
+/// Clicking the selected mask's row again selects none, so the photo shows
+/// without its pins and overlay while the Masks panel stays open (#1363).
+/// Double-clicking a selected row still renames it and keeps it selected.
+#[test]
+fn clicking_the_selected_mask_again_selects_none() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    use eframe::egui::Vec2;
+    use egui_kittest::kittest::Queryable;
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(Vec2::new(320., 600.))
+        // Each queued event is a step: a click takes 0.15 s, and the frames run
+        // between single clicks keep them from counting as double-clicks.
+        .with_step_dt(0.05)
+        .build_ui_state(
+            |ui, editor: &mut Option<Editor>| {
+                let editor = editor.get_or_insert_with(|| {
+                    let mut e = Editor::with_context(ui.ctx(), None, Default::default(), None);
+                    for _ in 0..2 {
+                        e.document.edit.setup_mut().masks.push(MaskGroup {
+                            components: vec![MaskComponent::new(MaskShape::Brush {
+                                strokes: Vec::new(),
+                            })],
+                            ..Default::default()
+                        });
+                    }
+                    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+                    e
+                });
+                let frame = editor.begin_edit_frame();
+                editor.mask_panel(ui);
+                editor.finish_edit_frame(frame, ui.ctx());
+            },
+            None,
+        );
+    harness.run_steps(10);
+    let selected = |h: &egui_kittest::Harness<'_, Option<Editor>>| {
+        let e = h.state().as_ref().unwrap();
+        (e.view.masking.selected, e.view.masking.component)
+    };
+    assert_eq!(selected(&harness), (None, None), "Masking opens with none");
+
+    harness.get_by_label("Mask 1").click();
+    harness.run_steps(10);
+    assert_eq!(selected(&harness), (Some(0), Some(0)));
+
+    harness.get_by_label("Mask 2").click();
+    harness.run_steps(10);
+    assert_eq!(
+        selected(&harness),
+        (Some(1), Some(0)),
+        "another row selects it"
+    );
+
+    // A gradient waiting to be added to Mask 2 goes with its selection, rather
+    // than becoming a new mask on the next drag.
+    harness
+        .state_mut()
+        .as_mut()
+        .unwrap()
+        .create_mask(super::Kind::Linear, Some(crate::model::masks::MaskOp::Add));
+    assert!(
+        harness
+            .state()
+            .as_ref()
+            .unwrap()
+            .view
+            .masking
+            .pending
+            .is_some()
+    );
+
+    harness.get_by_label("Mask 2").click();
+    harness.run_steps(10);
+    assert_eq!(
+        selected(&harness),
+        (None, None),
+        "clicking it again selects none"
+    );
+    assert_eq!(harness.state().as_ref().unwrap().view.masking.pending, None);
+
+    harness.get_by_label("Mask 1").click();
+    harness.run_steps(10);
+    // A double-click: the second click within egui's 0.3 s of the first.
+    harness.get_by_label("Mask 1").click();
+    harness.get_by_label("Mask 1").click();
+    harness.run_steps(10);
+    let e = harness.state().as_ref().unwrap();
+    assert_eq!(e.view.masking.selected, Some(0), "a double-click keeps it");
+    assert_eq!(e.view.masking.renaming.as_ref().map(|r| r.mask), Some(0));
+}
