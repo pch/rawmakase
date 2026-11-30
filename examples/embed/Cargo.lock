@@ -544,9 +544,12 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "jixel"
-version = "0.5.7"
+version = "0.5.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13cd3bce0467732222e6f78045b40e72ead8723d236f8707211c4b2d75d1b403"
+checksum = "8ed6ca25927ff43a54f9560e39e8b2bdd1cca6aa8b06caf274f1d18d89d0474a"
+dependencies = [
+ "msssim-lite",
+]
 
 [[package]]
 name = "jobserver"
@@ -852,6 +855,12 @@ dependencies = [
  "num-traits",
  "pxfm",
 ]
+
+[[package]]
+name = "msssim-lite"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d263eaaf8ffe950431edabf34ca3fdf9739f72c026b7fe5f6fb16ba75329d25"
 
 [[package]]
 name = "naga"
@@ -1328,7 +1337,6 @@ dependencies = [
  "libc",
  "md-5",
  "png",
- "rawmakase-protocol",
  "rawmakase-tiff",
  "rayon",
  "roxmltree",
@@ -1338,13 +1346,6 @@ dependencies = [
  "tempfile",
  "toml",
  "unicode-normalization",
-]
-
-[[package]]
-name = "rawmakase-protocol"
-version = "0.1.0"
-dependencies = [
- "serde",
 ]
 
 [[package]]
