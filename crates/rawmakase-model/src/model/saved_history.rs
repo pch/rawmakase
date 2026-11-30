@@ -69,3 +69,29 @@ impl std::fmt::Display for HistoryNotRead {
     }
 }
 impl std::error::Error for HistoryNotRead {}
+
+/// What saving an edit does to its stored History.
+#[derive(Clone, Copy, Debug)]
+pub enum HistoryUpdate<'a> {
+    /// Leave it: the edit changed outside Develop's History (Undo after moving to
+    /// another photo, a sidecar import), which the History notices when the photo
+    /// next opens.
+    Keep,
+    /// Replace it with this one. The caller has read the stored History with
+    /// [`StoredHistory::readable`] and continues from it: one that couldn't be
+    /// read must not be replaced, and the catalog doesn't check that.
+    Replace(&'a SavedHistory),
+}
+
+impl<'a> HistoryUpdate<'a> {
+    /// How saving the edit treats the stored History, given `history`. Without steps
+    /// nothing was recorded here, so a stored one (even one this release can't
+    /// read) is kept.
+    pub fn of(history: &'a SavedHistory) -> Self {
+        if history.steps.is_empty() {
+            Self::Keep
+        } else {
+            Self::Replace(history)
+        }
+    }
+}

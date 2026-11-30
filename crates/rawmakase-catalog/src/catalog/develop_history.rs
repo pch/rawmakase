@@ -25,20 +25,9 @@ const MAX_BYTES: u64 = 256 << 20;
 /// Settings longer than this (as JSON) are stored once and referred to.
 const POOLED_BYTES: usize = 256;
 
-pub use crate::model::saved_history::{HistoryNotRead, SavedHistory, SavedStep, StoredHistory};
-
-/// What saving an edit does to its stored History.
-#[derive(Clone, Copy, Debug)]
-pub enum HistoryUpdate<'a> {
-    /// Leave it: the edit changed outside Develop's History (Undo after moving to
-    /// another photo, a sidecar import), which the History notices when the photo
-    /// next opens.
-    Keep,
-    /// Replace it with this one. The caller has read the stored History with
-    /// [`StoredHistory::readable`] and continues from it: one that couldn't be
-    /// read must not be replaced, and the catalog doesn't check that.
-    Replace(&'a SavedHistory),
-}
+pub use crate::model::saved_history::{
+    HistoryNotRead, HistoryUpdate, SavedHistory, SavedStep, StoredHistory,
+};
 
 /// One recipe with its large settings replaced by indexes into `Stored::pool`.
 #[derive(Serialize, Deserialize)]
@@ -122,19 +111,6 @@ impl StoredState {
         let recipe: Recipe = serde_json::from_value(Value::Object(fields))?;
         recipe.validate()?;
         Ok(recipe)
-    }
-}
-
-impl<'a> HistoryUpdate<'a> {
-    /// How saving the edit treats the stored History, given `history`. Without steps
-    /// nothing was recorded here, so a stored one (even one this release can't
-    /// read) is kept.
-    pub fn of(history: &'a SavedHistory) -> Self {
-        if history.steps.is_empty() {
-            Self::Keep
-        } else {
-            Self::Replace(history)
-        }
     }
 }
 
