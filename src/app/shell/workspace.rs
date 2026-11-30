@@ -426,6 +426,16 @@ impl Editor {
             if !self.onboarding.visible && !self.activity.is_busy() {
                 self.panel_keys(&ctx);
             }
+            // Lightroom's Cmd+F, from a field too, but not with a menu open or
+            // while work holds the window. Last of the frame's keys, which act in
+            // the view they were pressed in.
+            if self.module == Module::Library
+                && !egui::Popup::is_any_open(&ctx)
+                && !self.activity.is_busy()
+                && self.keys(&ctx).take(&bindings::LIBRARY_FIND).is_some()
+            {
+                self.find_in_library();
+            }
         }
         // The sidebar runs the window's height, beside the bar. Whether it
         // shows is read once: its toggle hiding it must not bring the bar's
@@ -803,6 +813,18 @@ impl Editor {
             self.chrome_view(shown);
         }
         true
+    }
+    /// Cmd+F: the grid's Search field, first bringing back what hides it, as its
+    /// own keys do: the lights come on and the whole-window mode ends.
+    fn find_in_library(&mut self) {
+        self.lights = Lights::On;
+        if self.chrome.hidden(self.module) {
+            let view = self.chrome.show();
+            self.chrome_view(view);
+        }
+        if let Some(library) = &mut self.library {
+            library.find();
+        }
     }
     /// Applies what the whole-window mode did to the Library's view: the photo
     /// takes the window, or the grid takes it back.

@@ -17,6 +17,7 @@ pub(super) const LIBRARY: &[Shortcut] = &[
     ("/", "Deselect the active photo"),
     ("Cmd+Alt+A", "Select the flagged photos"),
     ("Cmd+L", "Turn the filters off / on"),
+    ("Cmd+F", "Search in the Library"),
     ("J", "Cycle the grid cell style"),
     ("Delete", "Move to Trash, or remove from the catalog"),
     ("Alt+Delete", "Remove from the catalog"),
