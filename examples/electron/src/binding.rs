@@ -2,25 +2,27 @@
 //! its frames as calls back into JavaScript.
 //!
 //! Quick operations run on the calling (JavaScript) thread: they change the
-//! recipe and hand the render to the editor's own thread. Opening and exporting
-//! take as long as a decode or a full-size render, so they run on Node's thread
-//! pool and return promises.
+//! recipe and hand the render to the editor's own thread. Opening, saving and
+//! exporting take as long as a decode, a write or a full-size render, so they
+//! run on Node's thread pool and return promises. A photo is named by its key
+//! (`photo.key` in the editor's state), a JavaScript number.
 use crate::editor::{self, Config, Editor, Update};
 use napi::bindgen_prelude::{AsyncTask, Buffer, Function};
 use napi::threadsafe_function::ThreadsafeFunctionCallMode;
 use napi::{Env, Status, Task};
 use napi_derive::napi;
+use rawmakase_core::PhotoKey;
 use std::path::PathBuf;
 
 /// An editor error for JavaScript: its message, and as its `code` what the caller
 /// may act on (`InvalidArg` for a value or file the editor refuses, `Cancelled`
-/// for work that was superseded).
+/// for a call that came too late: an open superseded by a later one, or a
+/// change of a photo another has replaced, which changed nothing).
 fn js_error(error: editor::Error) -> napi::Error {
     use rawmakase_core::ErrorKind;
     let status = match &error {
-        editor::Error::Superseded => Status::Cancelled,
+        _ if error.is_too_late() => Status::Cancelled,
         editor::Error::Library(e) => match e.kind() {
-            ErrorKind::Cancelled => Status::Cancelled,
             ErrorKind::Invalid | ErrorKind::Unsupported | ErrorKind::Missing(_) => {
                 Status::InvalidArg
             }
@@ -29,6 +31,16 @@ fn js_error(error: editor::Error) -> napi::Error {
         _ => Status::InvalidArg,
     };
     napi::Error::new(status, error.to_string())
+}
+
+/// The editor's answer as JSON for the page.
+fn js(answer: editor::Result<serde_json::Value>) -> napi::Result<String> {
+    answer.map(|value| value.to_string()).map_err(js_error)
+}
+
+/// The key JavaScript carries as a number.
+fn key(key: i64) -> PhotoKey {
+    PhotoKey::from_u64(key as u64)
 }
 
 /// Where the app keeps RAWmakase's data.
@@ -46,8 +58,8 @@ pub struct Folders {
 /// A rendered frame, or a render's failure, as JavaScript receives it.
 #[napi(object)]
 pub struct Rendered {
-    /// The number of the edit this shows.
-    pub edit: u32,
+    /// The revision this shows, as the change that asked for it answered.
+    pub revision: i64,
     /// Whether this is a draft, with the frame to follow.
     pub draft: bool,
     pub width: u32,
@@ -87,12 +99,12 @@ impl Addon {
         let editor = Editor::new(config, move |update| {
             let message = match update {
                 Update::Frame {
-                    edit,
+                    revision,
                     draft,
                     pixels,
                     render_ms,
                 } => Rendered {
-                    edit,
+                    revision: revision as i64,
                     draft,
                     width: pixels.width,
                     height: pixels.height,
@@ -101,8 +113,8 @@ impl Addon {
                     pixels: Some(pixels.rgba.into()),
                     error: None,
                 },
-                Update::Failed { edit, message } => Rendered {
-                    edit,
+                Update::Failed { revision, message } => Rendered {
+                    revision: revision as i64,
                     draft: false,
                     width: 0,
                     height: 0,
@@ -118,117 +130,116 @@ impl Addon {
         Ok(Self { editor })
     }
 
-    /// Opens a photo; resolves with the editor's state as JSON.
+    /// Opens a photo; resolves with the editor's state as JSON. The photo is
+    /// asked for now, on JavaScript's thread, so opens land in the order
+    /// they were called.
     #[napi]
-    pub fn open(&self, path: String, edit: u32) -> AsyncTask<Open> {
+    pub fn open(&self, path: String) -> AsyncTask<Open> {
         AsyncTask::new(Open {
             editor: self.editor.clone(),
+            key: self.editor.ask(),
             path: path.into(),
-            edit,
         })
     }
 
     #[napi]
-    pub fn set_view(&self, max_edge: u32, edit: u32) {
-        self.editor.set_view(max_edge, edit);
+    pub fn set_view(&self, max_edge: u32) {
+        self.editor.set_view(max_edge);
     }
 
     #[napi]
     pub fn set_parameter(
         &self,
+        photo: i64,
         name: String,
         value: f64,
         held: bool,
-        edit: u32,
     ) -> napi::Result<String> {
-        self.editor
-            .set_parameter(&name, value as f32, held, edit)
-            .map_err(js_error)
+        js(self
+            .editor
+            .set_parameter(key(photo), &name, value as f32, held))
     }
 
     #[napi]
-    pub fn reset_parameter(&self, name: String, edit: u32) -> napi::Result<String> {
-        self.editor.reset_parameter(&name, edit).map_err(js_error)
+    pub fn reset_parameter(&self, photo: i64, name: String) -> napi::Result<String> {
+        js(self.editor.reset_parameter(key(photo), &name))
     }
 
     #[napi]
-    pub fn curve_insert(&self, x: f64, y: f64, edit: u32) -> napi::Result<String> {
-        self.editor
-            .curve_insert(x as f32, y as f32, edit)
-            .map_err(js_error)
+    pub fn curve_insert(&self, photo: i64, x: f64, y: f64) -> napi::Result<String> {
+        js(self.editor.curve_insert(key(photo), x as f32, y as f32))
     }
 
     #[napi]
     pub fn curve_move(
         &self,
+        photo: i64,
         index: u32,
         x: f64,
         y: f64,
         held: bool,
-        edit: u32,
     ) -> napi::Result<String> {
-        self.editor
-            .curve_move(index, x as f32, y as f32, held, edit)
-            .map_err(js_error)
+        js(self
+            .editor
+            .curve_move(key(photo), index, x as f32, y as f32, held))
     }
 
     #[napi]
-    pub fn curve_remove(&self, index: u32, edit: u32) -> napi::Result<String> {
-        self.editor.curve_remove(index, edit).map_err(js_error)
+    pub fn curve_remove(&self, photo: i64, index: u32) -> napi::Result<String> {
+        js(self.editor.curve_remove(key(photo), index))
     }
 
     #[napi]
-    pub fn curve_reset(&self, edit: u32) -> napi::Result<String> {
-        self.editor.curve_reset(edit).map_err(js_error)
+    pub fn curve_reset(&self, photo: i64) -> napi::Result<String> {
+        js(self.editor.curve_reset(key(photo)))
     }
 
     #[napi]
-    pub fn release(&self) -> napi::Result<String> {
-        self.editor.release().map_err(js_error)
+    pub fn release(&self, photo: i64) -> napi::Result<String> {
+        js(self.editor.release(key(photo)))
     }
 
     #[napi]
-    pub fn undo(&self, edit: u32) -> napi::Result<String> {
-        self.editor.undo(edit).map_err(js_error)
+    pub fn undo(&self, photo: i64) -> napi::Result<String> {
+        js(self.editor.undo(key(photo)))
     }
 
     #[napi]
-    pub fn redo(&self, edit: u32) -> napi::Result<String> {
-        self.editor.redo(edit).map_err(js_error)
+    pub fn redo(&self, photo: i64) -> napi::Result<String> {
+        js(self.editor.redo(key(photo)))
     }
 
     #[napi]
     pub fn describe(&self) -> String {
-        self.editor.describe()
+        self.editor.describe().to_string()
     }
 
-    /// Saves the edit of the photo opened as edit `photo`; resolves with the
-    /// session's history.
+    /// Saves the edit of photo `photo`; resolves with the session's history.
     #[napi]
-    pub fn save_edit(&self, path: String, photo: u32) -> AsyncTask<SaveEdit> {
+    pub fn save_edit(&self, path: String, photo: i64) -> AsyncTask<SaveEdit> {
         AsyncTask::new(SaveEdit {
             editor: self.editor.clone(),
             path: path.into(),
-            photo,
+            key: key(photo),
         })
     }
 
-    /// Exports the photo opened as edit `photo`; resolves with what the export
-    /// has to say, if anything.
+    /// Exports photo `photo`; resolves with what the export has to say, if
+    /// anything.
     #[napi]
-    pub fn export(&self, path: String, photo: u32) -> AsyncTask<Export> {
+    pub fn export(&self, path: String, photo: i64) -> AsyncTask<Export> {
         AsyncTask::new(Export {
             editor: self.editor.clone(),
             path: path.into(),
-            photo,
+            key: key(photo),
         })
     }
 }
 
 pub struct Open {
     editor: Editor,
+    key: PhotoKey,
     path: PathBuf,
-    edit: u32,
 }
 
 impl Task for Open {
@@ -236,7 +247,7 @@ impl Task for Open {
     type JsValue = String;
 
     fn compute(&mut self) -> napi::Result<String> {
-        self.editor.open(&self.path, self.edit).map_err(js_error)
+        js(self.editor.open(self.key, &self.path))
     }
 
     fn resolve(&mut self, _env: Env, state: String) -> napi::Result<String> {
@@ -247,7 +258,7 @@ impl Task for Open {
 pub struct Export {
     editor: Editor,
     path: PathBuf,
-    photo: u32,
+    key: PhotoKey,
 }
 
 impl Task for Export {
@@ -255,7 +266,7 @@ impl Task for Export {
     type JsValue = Option<String>;
 
     fn compute(&mut self) -> napi::Result<Option<String>> {
-        self.editor.export(self.photo, &self.path).map_err(js_error)
+        self.editor.export(self.key, &self.path).map_err(js_error)
     }
 
     fn resolve(&mut self, _env: Env, note: Option<String>) -> napi::Result<Option<String>> {
@@ -266,7 +277,7 @@ impl Task for Export {
 pub struct SaveEdit {
     editor: Editor,
     path: PathBuf,
-    photo: u32,
+    key: PhotoKey,
 }
 
 impl Task for SaveEdit {
@@ -274,9 +285,7 @@ impl Task for SaveEdit {
     type JsValue = String;
 
     fn compute(&mut self) -> napi::Result<String> {
-        self.editor
-            .save_edit(self.photo, &self.path)
-            .map_err(js_error)
+        js(self.editor.save_edit(self.key, &self.path))
     }
 
     fn resolve(&mut self, _env: Env, history: String) -> napi::Result<String> {

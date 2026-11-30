@@ -8,13 +8,16 @@ const $ = (id) => document.getElementById(id)
 const clock = () => performance.timeOrigin + performance.now()
 
 const app = {
-  // The number of the newest edit. Frames carry the number of the edit they show.
-  edit: 0,
-  // When each edit was made here, for the frame that shows it.
+  // The newest revision the editor answered a change with. A frame carries the
+  // revision it shows.
+  revision: 0,
+  // When each change was made here, by the revision it answered with, for the
+  // frame that shows it.
   stamps: new Map(),
-  // Frames of edits before this one are another photo's.
+  // Frames of revisions before this one are another photo's.
   floor: 0,
-  shown: { edit: -1, draft: false },
+  shown: { revision: -1, draft: false },
+  // The photo shown; its `key` names it in every change, save and export.
   photo: null,
   controls: new Map(),
   curve: null,
@@ -26,10 +29,19 @@ const app = {
 }
 window.app = app
 
-function nextEdit() {
-  app.edit += 1
-  app.stamps.set(app.edit, clock())
-  return app.edit
+// Sends a change of photo `key` with `call` and resolves with the editor's
+// answer, or null when it came too late: another photo had replaced that one,
+// and nothing changed.
+async function change(call, key = app.photo?.key) {
+  const madeAt = clock()
+  const json = await call(key)
+  if (!json) return null
+  const answer = JSON.parse(json)
+  if (answer.revision !== undefined) {
+    app.stamps.set(answer.revision, madeAt)
+    app.revision = Math.max(app.revision, answer.revision)
+  }
+  return answer
 }
 
 function say(what) {
@@ -76,30 +88,36 @@ function showHistory(history) {
 }
 
 // Shows a control's state as the editor returned it. The thumb is left alone
-// while it is being dragged.
+// while it is being dragged. Resolves with the revision that shows it.
 async function changed(entry, pending, moveThumb) {
   try {
-    const control = JSON.parse(await pending)
+    const control = await pending
+    if (!control) return null
     showHistory(control.history)
     entry.control = control
     entry.output.textContent = control.text
     if (moveThumb) entry.range.value = toPosition(control, control.value)
     say('')
+    return control.revision
   } catch (error) {
     say(error)
+    return null
   }
 }
 
-// A drag let go: its changes become one History step.
-async function released() {
+// A drag of photo `key` let go: its changes become one History step.
+async function released(key) {
   try {
-    showHistory(JSON.parse(await editor.release()))
+    const history = await editor.release(key)
+    if (history) showHistory(JSON.parse(history))
   } catch (error) {
     say(error)
   }
 }
 
+// The controls of the photo shown, whose changes name it.
 function buildControls(controls) {
+  const key = app.photo.key
   const box = $('controls')
   box.replaceChildren()
   app.controls.clear()
@@ -127,13 +145,15 @@ function buildControls(controls) {
     app.controls.set(control.id, entry)
     // Each change while the thumb moves is held; letting it go (or a key's
     // change) makes them one step.
+    // The probe waits on `app.changing` for the revision of the change.
     range.addEventListener('input', () => {
       const value = toValue(entry.control, Number(range.value))
-      changed(entry, editor.set(control.id, value, true, nextEdit()), false)
+      const set = change((key) => editor.set(key, control.id, value, true), key)
+      app.changing = changed(entry, set, false)
     })
-    range.addEventListener('change', released)
+    range.addEventListener('change', () => released(key))
     label.addEventListener('dblclick', () => {
-      changed(entry, editor.reset(control.id, nextEdit()), true)
+      changed(entry, change((key) => editor.reset(key, control.id), key), true)
     })
   }
 }
@@ -168,7 +188,7 @@ function layout() {
   viewTimer = setTimeout(
     () => {
       app.viewEdge = edge
-      editor.setView(edge, app.edit)
+      editor.setView(edge)
     },
     app.viewEdge === null ? 0 : 80,
   )
@@ -183,7 +203,7 @@ editor.onRendered((frame, pixels) => {
   const arrivedAt = clock()
   // The editor drops a frame older than the one it showed, and a draft after
   // its frame; what is left to drop here is a frame of the photo before.
-  if (frame.edit < app.floor) return
+  if (frame.revision < app.floor) return
   const canvas = $('photo')
   if (canvas.width !== frame.width || canvas.height !== frame.height) {
     canvas.width = frame.width
@@ -192,11 +212,11 @@ editor.onRendered((frame, pixels) => {
   const data = new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength)
   canvas.getContext('2d').putImageData(new ImageData(data, frame.width, frame.height), 0, 0)
   canvas.hidden = false
-  app.shown = { edit: frame.edit, draft: frame.draft }
+  app.shown = { revision: frame.revision, draft: frame.draft }
 
   const drawnAt = clock()
-  const madeAt = app.stamps.get(frame.edit)
-  for (const edit of app.stamps.keys()) if (edit < frame.edit) app.stamps.delete(edit)
+  const madeAt = app.stamps.get(frame.revision)
+  for (const revision of app.stamps.keys()) if (revision < frame.revision) app.stamps.delete(revision)
   const parts = [`${frame.width} × ${frame.height}${frame.draft ? ' draft' : ''}`]
   parts.push(`rendered in ${frame.renderMs.toFixed(1)} ms on the ${frame.gpu ? 'GPU' : 'CPU'}`)
   if (madeAt !== undefined) parts.push(`${(drawnAt - madeAt).toFixed(0)} ms from the control`)
@@ -209,8 +229,9 @@ editor.onRendered((frame, pixels) => {
 const curveCanvas = $('curve')
 const CURVE_PAD = 12
 const POINT_REACH = 10
-// The point being dragged: its index (unknown until the editor has added it),
-// the newest position not sent yet, and whether a move is on its way.
+// The point being dragged: the photo's key, the point's index (unknown until
+// the editor has added it), the newest position not sent yet, and whether a
+// move is on its way.
 let drag = null
 
 function curveBox() {
@@ -247,9 +268,8 @@ function setCurve(curve, history) {
   if (history) showHistory(history)
   drawCurve()
 }
-const curveChanged = (json) => {
-  const curve = JSON.parse(json)
-  setCurve(curve, curve.history)
+const curveChanged = (curve) => {
+  if (curve) setCurve(curve, curve.history)
 }
 
 function drawCurve() {
@@ -302,8 +322,7 @@ function sendMove() {
   const [x, y] = mine.next
   mine.next = null
   mine.busy = true
-  editor
-    .curveMove(mine.index, x, y, true, nextEdit())
+  change((key) => editor.curveMove(key, mine.index, x, y, true), mine.key)
     .then(curveChanged, say)
     .finally(() => {
       mine.busy = false
@@ -318,14 +337,16 @@ curveCanvas.addEventListener('pointerdown', async (event) => {
   } catch {
     // A pointer the browser does not know (a scripted one) cannot be captured.
   }
-  const mine = { index: pointAt(event), next: null, busy: false }
+  const mine = { key: app.photo.key, index: pointAt(event), next: null, busy: false }
   drag = mine
   if (mine.index !== null) {
     drawCurve()
     return
   }
   try {
-    const added = JSON.parse(await editor.curveInsert(...curvePosition(event), nextEdit()))
+    const [x, y] = curvePosition(event)
+    const added = await change((key) => editor.curveInsert(key, x, y), mine.key)
+    if (!added) return
     mine.index = added.index
     setCurve(added.curve, added.history)
     sendMove()
@@ -342,14 +363,14 @@ curveCanvas.addEventListener('pointermove', (event) => {
 
 function release() {
   if (!drag) return
-  const { index, next } = drag
+  const { key, index, next } = drag
   drag = null
   // The last position, if it was still waiting for the move before it, ends
   // the drag; otherwise letting go does.
   if (index !== null && next) {
-    editor.curveMove(index, ...next, false, nextEdit()).then(curveChanged, say)
+    change((key) => editor.curveMove(key, index, ...next, false), key).then(curveChanged, say)
   } else {
-    released()
+    released(key)
   }
   drawCurve()
 }
@@ -358,7 +379,7 @@ curveCanvas.addEventListener('pointercancel', release)
 
 async function removePoint(index) {
   try {
-    curveChanged(await editor.curveRemove(index, nextEdit()))
+    curveChanged(await change((key) => editor.curveRemove(key, index)))
   } catch (error) {
     say(error)
   }
@@ -373,7 +394,7 @@ curveCanvas.addEventListener('dblclick', (event) => {
 $('curve-reset').addEventListener('click', async () => {
   // The whole curve, its moved ends too, back to the straight line.
   try {
-    curveChanged(await editor.curveReset(nextEdit()))
+    curveChanged(await change((key) => editor.curveReset(key)))
   } catch (error) {
     say(error)
   }
@@ -381,10 +402,11 @@ $('curve-reset').addEventListener('click', async () => {
 
 function opened(state) {
   app.photo = state.photo
-  // The editor numbers this photo's first frame after every edit of the last.
-  app.floor = state.edit
-  app.edit = Math.max(app.edit, state.edit)
-  app.shown = { edit: -1, draft: false }
+  // The editor numbers this photo's first frame after every change of the
+  // last.
+  app.floor = state.revision
+  app.revision = Math.max(app.revision, state.revision)
+  app.shown = { revision: -1, draft: false }
   // Its first frame took a decode, not the time from a control.
   app.stamps.clear()
   buildControls(state.controls)
@@ -395,7 +417,8 @@ function opened(state) {
   setCurve(state.curve, state.history)
   const { name, camera, width, height } = state.photo
   $('photo-info').textContent = [name, camera, `${width} × ${height}`].filter(Boolean).join(' · ')
-  say('')
+  // What the raw defaults could not do for this photo, if anything.
+  say(state.note ?? '')
   layout()
 }
 app.opened = opened
@@ -425,7 +448,8 @@ async function busy(work) {
 
 function open() {
   return busy(async () => {
-    const json = await editor.open(nextEdit())
+    // Null when no photo was chosen, or one asked for later superseded it.
+    const json = await editor.open()
     if (json) opened(JSON.parse(json))
   })
 }
@@ -437,7 +461,8 @@ $('open-first').addEventListener('click', open)
 async function step(which) {
   if (!app.history) return
   try {
-    const state = JSON.parse(await editor[which](nextEdit()))
+    const state = await change((key) => editor[which](key))
+    if (!state) return
     buildControls(state.controls)
     setCurve(state.curve, state.history)
     say('')
@@ -453,7 +478,7 @@ async function save() {
   if (!app.history) return
   try {
     // The photo shown as Save is pressed, before its dialog.
-    const history = await editor.saveEdit(app.photo.asked)
+    const history = await editor.saveEdit(app.photo.key)
     if (history) {
       showHistory(JSON.parse(history))
       say('Edit saved')
@@ -480,7 +505,7 @@ $('export').addEventListener('click', () =>
   busy(async () => {
     say('Exporting…')
     // The photo shown as Export is pressed, before its dialog.
-    const done = await editor.export(app.photo.asked)
+    const done = await editor.export(app.photo.key)
     say(done ? [`Exported to ${done.file}`, done.note].filter(Boolean).join(' — ') : '')
   }),
 )

@@ -25,6 +25,10 @@ pub enum ErrorKind {
     Exists,
     /// A recipe, a setting or a piece of configuration that doesn't validate.
     Invalid,
+    /// The photo a call names is no longer the one an [`Editor`](crate::Editor)
+    /// shows: another took its place, or it was closed. Not a failure to show:
+    /// the call came too late, and nothing changed.
+    NotOpen,
     /// Anything else, as its message.
     Other,
 }
@@ -65,6 +69,13 @@ impl Error {
     /// Whether the operation stopped because its `Cancel` was set.
     pub fn is_cancelled(&self) -> bool {
         self.kind == ErrorKind::Cancelled
+    }
+
+    /// Whether the call came too late to matter: cancelled, or superseded by
+    /// another photo ([`ErrorKind::Cancelled`], [`ErrorKind::NotOpen`]). It
+    /// changed nothing, and an interface says nothing of it.
+    pub fn came_too_late(&self) -> bool {
+        matches!(self.kind, ErrorKind::Cancelled | ErrorKind::NotOpen)
     }
 
     /// A failure of `kind` the library found itself, saying `message`.

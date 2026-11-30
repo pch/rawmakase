@@ -6,8 +6,10 @@ const listen = (channel) => (listener) =>
   ipcRenderer.on(channel, (_event, ...args) => listener(...args))
 
 contextBridge.exposeInMainWorld('editor', {
-  // Each resolves with JSON from the editor; `edit` is the page's number for
-  // the change, which the frame showing it carries back.
+  // Each resolves with JSON from the editor, or null when the call came too
+  // late: an open superseded by another, or a change of a photo another has
+  // replaced. Each change names the photo by its key (`photo.key`) and its
+  // answer carries the `revision` that the frame showing it carries back.
   open: call('open'),
   set: call('set'),
   reset: call('reset'),
@@ -19,11 +21,11 @@ contextBridge.exposeInMainWorld('editor', {
   release: call('release'),
   undo: call('undo'),
   redo: call('redo'),
-  // Saves the photo opened as edit `photo`; resolves with the session's
-  // history, or null when no file was chosen.
+  // Saves photo `photo`; resolves with the session's history, or null when
+  // no file was chosen.
   saveEdit: call('save-edit'),
   export: call('export'),
-  setView: (maxEdge, edit) => ipcRenderer.send('view', maxEdge, edit),
+  setView: (maxEdge) => ipcRenderer.send('view', maxEdge),
   onRendered: listen('rendered'),
   onOpened: listen('opened'),
   // The scripted run that takes the example's measures and screenshots.

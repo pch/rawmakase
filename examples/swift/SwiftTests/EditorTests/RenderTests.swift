@@ -13,6 +13,8 @@ private let chart = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     .deletingLastPathComponent().deletingLastPathComponent()
     .appending(path: "tests/corpus/charts/synthetic-d65.dng")
+/// Another chart, to tell which of two photos opened.
+private let otherChart = chart.deletingLastPathComponent().appending(path: "synthetic-d50.dng")
 
 private struct NoFrame: Error {}
 
@@ -33,11 +35,11 @@ final class RenderTests: XCTestCase {
         try EditorModel(data: home.appending(path: "data"), cache: home.appending(path: "cache"))
     }
 
-    /// The frame of an edit after `after`, not a draft, once it is shown.
-    private func frame(of model: EditorModel, after: UInt32) async throws -> Shown {
+    /// The frame of a revision after `after`, not a draft, once it is shown.
+    private func frame(of model: EditorModel, after: UInt64) async throws -> Shown {
         let deadline = Date.now.addingTimeInterval(60)
         while Date.now < deadline {
-            if let shown = model.shown, shown.edit > after, !shown.draft { return shown }
+            if let shown = model.shown, shown.revision > after, !shown.draft { return shown }
             if let message = model.message {
                 XCTFail(message)
                 throw NoFrame()
@@ -77,7 +79,7 @@ final class RenderTests: XCTestCase {
 
         model.set("exposure", to: 1)
         XCTAssertEqual(model.state.controls[2].text, "+1.00")
-        let brighter = try await frame(of: model, after: first.edit)
+        let brighter = try await frame(of: model, after: first.revision)
         XCTAssertGreaterThan(mean(brighter.image), before + 10)
     }
 
@@ -126,5 +128,25 @@ final class RenderTests: XCTestCase {
         await model.export(capture, to: out)
         XCTAssertEqual(model.message, "Exported first.png")
         XCTAssertTrue(FileManager.default.fileExists(atPath: out.path))
+    }
+
+    /// Of two photos picked one after the other, the one picked last opens,
+    /// whichever decode finishes first, and the other is dropped without a
+    /// word; the photo shown then takes edits.
+    func testThePhotoPickedLastOpens() async throws {
+        let model = try model()
+        // Started in this order on the main actor, which asks for each photo
+        // as its open starts.
+        let first = Task { await model.open(chart) }
+        let second = Task { await model.open(otherChart) }
+        await first.value
+        await second.value
+        XCTAssertNil(model.message)
+        XCTAssertFalse(model.opening)
+        XCTAssertEqual(model.state.photo?.name, "synthetic-d50.dng")
+        model.set("exposure", to: 1)
+        XCTAssertNil(model.message)
+        XCTAssertEqual(model.state.controls[2].text, "+1.00")
+        XCTAssertEqual(model.state.history?.canUndo, true)
     }
 }
