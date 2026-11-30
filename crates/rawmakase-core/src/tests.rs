@@ -1376,6 +1376,74 @@ mod ai_denoise {
         assert!(ai.stop(Duration::from_secs(1)));
     }
 
+    /// The Neural Engine is the app's to choose, and spares the context an ONNX
+    /// Runtime library only where the device has one and while it runs. One that
+    /// fails is given up, and says so: in the export that met it, and in the
+    /// refusal of the next.
+    #[test]
+    fn the_neural_engine_is_the_apps_choice_and_needs_no_onnx_runtime_while_it_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("local");
+        let pack = rawmakase_denoise::pack::dir(&local);
+        std::fs::create_dir_all(&pack).unwrap();
+        // The pack's files are empty stand-ins of their sizes: no model loads.
+        for file in rawmakase_denoise::pack::files() {
+            std::fs::File::create(pack.join(file.name))
+                .unwrap()
+                .set_len(file.size_bytes)
+                .unwrap();
+        }
+        std::fs::write(
+            pack.join(rawmakase_model::storage::pinned::RECEIPT),
+            rawmakase_model::storage::pinned::receipt(&rawmakase_denoise::pack::files()),
+        )
+        .unwrap();
+        let ctx = Context::builder().local_data_dir(&local).build().unwrap();
+        let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+        let ai = ctx.ai_denoise();
+        let no_runtime = |e: Error| {
+            assert_eq!(e.kind(), ErrorKind::Invalid, "{e:#}");
+            assert!(e.to_string().contains("ONNX Runtime library"), "{e}");
+            e
+        };
+        assert!(!ai.neural_engine());
+        no_runtime(ai.ready(&ctx).err().expect("refused"));
+        ai.set_neural_engine(true);
+        assert!(ai.neural_engine());
+        if !AiDenoise::neural_engine_available() {
+            no_runtime(ai.ready(&ctx).err().expect("refused"));
+            return;
+        }
+        ai.ready(&ctx).unwrap();
+        let export = |name: &str| {
+            let request = ExportRequest {
+                ai_denoise: Some(ai.clone()),
+                ..ExportRequest::new(dir.path().join(name))
+            };
+            photo
+                .export(&denoised(&photo), &request, Cancel::NEVER, |_| {})
+                .unwrap_err()
+        };
+        // The stand-in model doesn't load on the Neural Engine, which is given up;
+        // the GPU has no runtime, and the error says why the Neural Engine went.
+        let first = no_runtime(export("first.jpg"));
+        assert!(
+            first.to_string().contains("Neural Engine was given up"),
+            "{first}"
+        );
+        assert!(ai.neural_engine_failure().is_some());
+        let next = no_runtime(ai.ready(&ctx).err().expect("refused"));
+        assert!(
+            next.to_string().contains("gave up the Neural Engine"),
+            "{next}"
+        );
+        // Chosen again, it is tried again.
+        ai.set_neural_engine(true);
+        assert!(ai.neural_engine_failure().is_none());
+        ai.ready(&ctx).unwrap();
+        assert!(ai.stop(Duration::from_secs(5)));
+    }
+
     /// Without a local data folder there is no model to find.
     #[test]
     fn a_context_without_a_local_data_folder_has_no_model() {
