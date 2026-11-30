@@ -38,7 +38,7 @@ fn read_f32(path: &Path) -> Vec<f32> {
         .collect()
 }
 fn read_rgb(path: &Path) -> Vec<Rgb> {
-    read_f32(path).as_chunks::<3>().0.iter().copied().collect()
+    read_f32(path).as_chunks::<3>().0.to_vec()
 }
 fn write_f32(path: &Path, values: impl IntoIterator<Item = f32>) {
     let bytes: Vec<u8> = values.into_iter().flat_map(f32::to_le_bytes).collect();

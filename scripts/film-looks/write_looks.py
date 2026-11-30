@@ -21,21 +21,21 @@ ALPHABET = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=
 DIMS = (72, 8, 8)
 
 SIMS = {
-    "provia": ("Provia-ish", False),
-    "velvia": ("Velvia-ish", False),
-    "astia": ("Astia-ish", False),
-    "pro-neg-hi": ("Pro Neg Hi-ish", False),
-    "pro-neg-std": ("Pro Neg Std-ish", False),
-    "classic-chrome": ("Classic Chrome-ish", False),
-    "monochrome": ("Monochrome-ish", False),
-    "monochrome-ye": ("Monochrome +Ye-ish", False),
-    "monochrome-r": ("Monochrome +R-ish", False),
-    "monochrome-g": ("Monochrome +G-ish", False),
-    "acros": ("Acros-ish", False),
-    "acros-ye": ("Acros +Ye-ish", False),
-    "acros-r": ("Acros +R-ish", False),
-    "acros-g": ("Acros +G-ish", False),
-    "sepia": ("Sepia-ish", False),
+    "provia": "Provia-ish",
+    "velvia": "Velvia-ish",
+    "astia": "Astia-ish",
+    "pro-neg-hi": "Pro Neg Hi-ish",
+    "pro-neg-std": "Pro Neg Std-ish",
+    "classic-chrome": "Classic Chrome-ish",
+    "monochrome": "Monochrome-ish",
+    "monochrome-ye": "Monochrome +Ye-ish",
+    "monochrome-r": "Monochrome +R-ish",
+    "monochrome-g": "Monochrome +G-ish",
+    "acros": "Acros-ish",
+    "acros-ye": "Acros +Ye-ish",
+    "acros-r": "Acros +R-ish",
+    "acros-g": "Acros +G-ish",
+    "sepia": "Sepia-ish",
 }
 GROUP = "Fuji-ish"
 DISCLAIMER = (
@@ -111,12 +111,11 @@ def curve_element(tag: str, curve: np.ndarray) -> str:
 """
 
 
-def xmp(name: str, mono: bool, table: np.ndarray, curve: np.ndarray, channels=None) -> str:
+def xmp(name: str, table: np.ndarray, curve: np.ndarray, channels=None) -> str:
     data = table_bytes(table)
     table_id = hashlib.md5(data).hexdigest().upper()
     uuid = hashlib.md5(f"rawmakase fuji-ish {name}".encode() + data).hexdigest().upper()
     points = "\n".join(f"      <rdf:li>{p}</rdf:li>" for p in curve_points(curve))
-    gray = ""
     extra = "".join(
         curve_element(f"ToneCurvePV2012{c}", k) for c, k in zip(["Red", "Green", "Blue"], channels or [])
     )
@@ -127,8 +126,8 @@ def xmp(name: str, mono: bool, table: np.ndarray, curve: np.ndarray, channels=No
    crs:PresetType="Look"
    crs:UUID="{uuid}"
    crs:SupportsAmount="True"
-   crs:SupportsColor="{'False' if mono else 'True'}"
-   crs:SupportsMonochrome="{'True' if mono else 'False'}"
+   crs:SupportsColor="True"
+   crs:SupportsMonochrome="False"
    crs:SupportsHighDynamicRange="False"
    crs:SupportsNormalDynamicRange="True"
    crs:SupportsSceneReferred="True"
@@ -136,7 +135,7 @@ def xmp(name: str, mono: bool, table: np.ndarray, curve: np.ndarray, channels=No
    crs:CameraProfile="RAWmakase Standard"
    crs:Copyright="RAWmakase contributors, MIT licence"
    crs:Version="14.0"
-   crs:ProcessVersion="11.0"{gray}
+   crs:ProcessVersion="11.0"
    crs:LookTable="{table_id}"
    crs:Table_{table_id}="{compress(data)}">
    <crs:Name><rdf:Alt><rdf:li xml:lang="x-default">{name}</rdf:li></rdf:Alt></crs:Name>
@@ -161,12 +160,12 @@ def slug(name: str) -> str:
 def main(work, assets):
     work, assets = Path(work), Path(assets)
     assets.mkdir(parents=True, exist_ok=True)
-    for sim, (name, mono) in SIMS.items():
+    for sim, name in SIMS.items():
         table = np.fromfile(work / f"{sim}.table.f32", "<f4").reshape(-1, 3)
         assert len(table) == np.prod(DIMS)
         curve = np.fromfile(work / f"{sim}.curve.f32", "<f4")
         channels = channel_curves(work / "sepia.channels.f32") if sim == "sepia" else None
-        (assets / f"{slug(name)}.xmp").write_text(xmp(name, mono, table, curve, channels))
+        (assets / f"{slug(name)}.xmp").write_text(xmp(name, table, curve, channels))
         print(name)
 
 

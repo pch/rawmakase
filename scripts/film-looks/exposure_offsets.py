@@ -6,7 +6,8 @@ Each RAF must be shot with Provia, Velvia, Astia, Classic Chrome or Pro Neg at D
 Highlight and Shadow Tone and Color 0: its embedded JPEG is the camera's own render.
 The RAF is rendered with the matching look at Exposure −0.5 to +1.0 EV and compared
 with that JPEG (median CIEDE2000 at 300 pixels); the best step, refined by a parabola,
-is printed as JSON per file. `film_looks::EXPOSURE` takes a body's median.
+is printed as JSON per file. The build already adds `film_looks::EXPOSURE`, so this
+is what is still missing: a body's median is added to its entry.
 """
 
 import io

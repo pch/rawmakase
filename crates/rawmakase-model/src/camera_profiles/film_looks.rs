@@ -21,7 +21,7 @@ macro_rules! files {
         &[$(($name, include_str!(concat!("../../../../assets/looks/fuji-ish/", $path)))),*]
     };
 }
-/// Every look, by the name its file gives it, in menu order.
+/// Every look, by the name its file gives it. The Profile menu sorts them by name.
 const FILES: &[(&str, &str)] = files![
     "Provia-ish" => "provia-ish.xmp",
     "Velvia-ish" => "velvia-ish.xmp",
@@ -99,14 +99,25 @@ pub fn base(m: &Metadata) -> Option<CameraProfile> {
     Some(p)
 }
 
+/// The body's offset, on top of the camera table's baseline exposure it was measured
+/// against: a DNG that carries a BaselineExposure of its own takes the difference too,
+/// so it renders as its raw file does.
 fn exposure(m: &Metadata) -> f32 {
     if !m.make.eq_ignore_ascii_case("Fujifilm") {
         return 0.;
     }
-    EXPOSURE
+    let Some(ev) = EXPOSURE
         .iter()
         .find(|(model, _)| model.eq_ignore_ascii_case(m.model.trim()))
-        .map_or(0., |(_, ev)| *ev)
+        .map(|(_, ev)| *ev)
+    else {
+        return 0.;
+    };
+    let table = Metadata {
+        baseline_exposure: None,
+        ..m.clone()
+    };
+    ev + super::reference::baseline_exposure(&table) - super::reference::baseline_exposure(m)
 }
 
 /// Every film look over the photo's [`base`]; none without a color matrix.
@@ -124,6 +135,7 @@ pub(super) fn listed(m: &Metadata) -> Vec<CameraProfile> {
 mod tests {
     use super::*;
 
+    #[allow(clippy::approx_constant)] // Exact camera matrix coefficients, not mathematical constants.
     fn camera(make: &str, model: &str) -> Metadata {
         Metadata {
             make: make.into(),
@@ -200,5 +212,21 @@ mod tests {
             assert!((p.exposure - standard - ev).abs() < 1e-6, "{model}");
         }
         assert_eq!(base(&camera("Canon", "X-T5")).unwrap().exposure, standard);
+    }
+
+    /// A DNG's own BaselineExposure replaces the camera table's the offset was
+    /// measured on top of, so the look takes the difference: the DNG and its raw
+    /// file render alike.
+    #[test]
+    fn a_dng_with_its_own_baseline_renders_as_its_raw_file() {
+        let raw = camera("Fujifilm", "X-T5");
+        let total = |m: &Metadata| {
+            super::super::reference::baseline_exposure(m) + base(m).unwrap().exposure
+        };
+        let dng = Metadata {
+            baseline_exposure: Some(super::super::reference::baseline_exposure(&raw) + 0.3),
+            ..raw.clone()
+        };
+        assert!((total(&dng) - total(&raw)).abs() < 1e-6);
     }
 }

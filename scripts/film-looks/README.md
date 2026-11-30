@@ -14,7 +14,8 @@ Tested with an X100F (firmware 2.11) on Linux.
 
 ## Measure
 
-Needs Python with `pyusb`, `numpy`, `scipy`, `pillow` and `rawpy`, `exiftool`, and an
+Run from this folder. Needs Python with `pyusb`, `numpy`, `scipy`, `pillow`, `rawpy` and
+`scikit-image`, `exiftool`, and an
 **uncompressed** RAF the camera shot at DR100 (the template; any subject). Only patch
 means are kept: neither the template nor the camera's JPEGs leave your machine.
 
@@ -32,10 +33,12 @@ simulation's sRGB means in 1/256 levels.
 
 ```sh
 python3 prepare_fit.py x100f work/
-RAWMAKASE_FILM_LOOKS=work RAWMAKASE_FILM_LOOKS_RAF=<a raw file of the same camera> \
+RAWMAKASE_FILM_LOOKS="$PWD/work" RAWMAKASE_FILM_LOOKS_RAF=/absolute/path/to/a.RAF \
   cargo test -p rawmakase-decode --release --lib film_looks_fit -- --ignored --nocapture
 python3 write_looks.py work ../../assets/looks/fuji-ish
 ```
+
+Both variables need absolute paths: Cargo runs the test from its crate's folder.
 
 The raw file only lends its camera's metadata (matrix, size, exposure shift); any
 DR100 file of the same body will do, such as raw.pixls.us's X100F samples. The fit
@@ -48,9 +51,12 @@ captured, the error under tungsten.
 ## Exposure offsets
 
 ```sh
-python3 exposure_offsets.py target/release/rawmakase <Fujifilm RAFs>...
+cargo build --release --bin rawmakase
+python3 exposure_offsets.py ../../target/release/rawmakase <Fujifilm RAFs>...
 ```
 
 For RAFs shot with a film simulation at DR100 with tones and Color at 0, renders each
 with the matching built-in look at a range of exposures and prints the one matching
-the camera's embedded JPEG best. A body's median goes into `film_looks::EXPOSURE`.
+the camera's embedded JPEG best. The binary already adds `film_looks::EXPOSURE`, so
+what it prints is what is still missing: add a body's median to its entry (0 for a
+body not listed yet).
