@@ -1006,3 +1006,29 @@ fn an_unchanged_run_leaves_the_index_alone() {
     let index = std::fs::read_to_string(&at.path).unwrap();
     assert!(!index.contains("a.lcp"), "{index}");
 }
+
+/// A profile whose file name isn't UTF-8, which the index (JSON) can't
+/// name, is still listed, parsed on each run, and the others are indexed.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_the_index_cant_hold_leaves_the_others_indexed() {
+    use std::os::unix::ffi::OsStrExt;
+    let profiles = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let odd = profiles
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"b\xff.lcp"));
+    std::fs::write(&odd, test_profile("Testcam", "50mm F1.4", "B", 0., 0.)).unwrap();
+    std::fs::write(
+        profiles.path().join("a.lcp"),
+        test_profile("Testcam", "35mm F2", "A", 0., 0.),
+    )
+    .unwrap();
+    let dirs = [profiles.path().to_path_buf()];
+    let at = at(cache.path(), "build");
+    for _ in 0..2 {
+        assert_eq!(Library::load(&stamp(&dirs), Some(&at)).profiles.len(), 2);
+    }
+    let index = std::fs::read_to_string(&at.path).expect("an index");
+    assert!(index.contains("a.lcp"), "{index}");
+}

@@ -348,17 +348,38 @@ impl<'p> ProfileMenus<'p> {
     /// the menus' checks, which take them one by one. Each profile's entries
     /// are read from its file the first time a photo uses it, and one make
     /// can have hundreds: SIGMA's 542 of Adobe's profiles took 0.6–2.5 s
-    /// read in turn when its Model menu first opened, and 80–95 ms side by
-    /// side (a busy 16-core machine).
+    /// read in turn when its Model menu first opened (a busy 16-core
+    /// machine), a fraction of that side by side. The menu asks on every
+    /// frame it is open, so once they are worked out this only looks; and
+    /// it works on threads of its own, not the shared pool a render may be
+    /// holding.
     fn check(&self, make: &str) {
-        use rayon::prelude::*;
         let photo = self.photo;
-        let all = self.profiles.all();
-        all.par_iter()
-            .filter(|c| c.profile.lens_make == make)
-            .for_each(|c| {
-                c.correction(photo);
-            });
+        let pending: Vec<&Candidate> = self
+            .profiles
+            .all()
+            .iter()
+            .filter(|c| c.profile.lens_make == make && c.correction.get().is_none())
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        // Each thread takes the next profile, as files differ in size.
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let threads = std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .min(pending.len());
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    while let Some(c) =
+                        pending.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                    {
+                        c.correction(photo);
+                    }
+                });
+            }
+        });
     }
     /// What picking a make chooses: its first model's first profile.
     pub fn first_of_make(&self, make: &str) -> Option<&'p ImportedProfile> {
