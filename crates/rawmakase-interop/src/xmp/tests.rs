@@ -3985,6 +3985,7 @@ fn a_merged_dngs_packet_is_its_starting_settings() -> Result<()> {
         ..Default::default()
     };
     let merged = write::MergedDng {
+        kind: write::MergeKind::Hdr,
         creator_tool: "RAWmakase 0.0.0".into(),
         name: "IMG_9814-HDR.dng".into(),
         reference: "IMG_9815.CR3".into(),
@@ -4039,6 +4040,19 @@ fn a_merged_dngs_packet_is_its_starting_settings() -> Result<()> {
     assert!(export.contains(r#"crs:AlreadyApplied="True""#));
     assert!(export.contains(r#"xmpMM:PreservedFileName="IMG_9814.CR3""#));
     assert!(!export.contains("IsMergedHDR"));
+    // A panorama's says so instead, and that its distortion is corrected.
+    let panorama = write::merged_dng_packet(
+        &r,
+        &m,
+        &write::MergedDng {
+            kind: write::MergeKind::Panorama,
+            ..merged
+        },
+    );
+    assert!(panorama.contains(r#"aux:IsMergedPanorama="True""#));
+    assert!(panorama.contains(r#"aux:DistortionCorrectionAlreadyApplied="True""#));
+    assert!(!panorama.contains("IsMergedHDR"));
+    assert!(!panorama.contains("VignetteCorrectionAlreadyApplied"));
     Ok(())
 }
 

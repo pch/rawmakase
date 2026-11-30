@@ -3989,6 +3989,7 @@ dependencies = [
  "rawmakase-interop",
  "rawmakase-midi",
  "rawmakase-model",
+ "rawmakase-pano",
  "rawmakase-protocol",
  "rayon",
  "rfd",
@@ -4351,6 +4352,24 @@ dependencies = [
  "tempfile",
  "toml",
  "unicode-normalization",
+]
+
+[[package]]
+name = "rawmakase-pano"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "half",
+ "pollster",
+ "rawmakase-cancel",
+ "rawmakase-decode",
+ "rawmakase-engine",
+ "rawmakase-hdr-merge",
+ "rawmakase-interop",
+ "rawmakase-model",
+ "rayon",
+ "wgpu",
 ]
 
 [[package]]

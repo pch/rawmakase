@@ -198,9 +198,10 @@ pub fn merge_hdr(
 }
 
 /// Adds `published` to `catalog` with its starting edit and, with `stack`,
-/// stacks it on top of those photos; returns what to tell of it. The errors
+/// stacks it on top of those photos (a merge's sources); returns what to
+/// tell of it. `merge-pano --catalog` shares it. The errors
 /// say where the DNG was saved and how far it got.
-fn add(
+pub(crate) fn add(
     catalog: &mut Catalog,
     published: &crate::merge_hdr::Published,
     stack: Option<&[PhotoId]>,

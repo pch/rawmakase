@@ -241,6 +241,33 @@ where it goes, opened as the photo it will be (its camera, its raw defaults,
 the preview's render), then removed. `Encoded::with` adds the XMP, the
 preview's directory and IFD0 after the encoded image, which isn't copied.
 
+## For other merges
+
+A panorama's stitch ([Panorama](panorama.md)) writes its DNG with
+this writer rather than a copy of it. `encoded_bands` asks for the image 256
+rows at a time and compresses each band before asking for the next, so a
+merge as large as a panorama never holds all its samples at once; `encoded`
+goes through it and writes the same file. `camera_facts`, the DNG's facts of a
+camera's RGB, is shared the same way.
+
+`merge_light` is the merge before it is encoded: the merged light in the
+darkest frame's units, in the reference frame's geometry, what the frames
+measured, and each frame's metadata. `merge` encodes it as above. A panorama's
+HDR places use it ([Panorama](panorama.md#hdr-panoramas)) with three
+differences, each asked for by its caller. The photos aren't held to having
+been taken one after another (the panorama's geometry found them taken from
+one place; a bracket shot by hand at night can be seconds apart). Each
+frame's alignment to the reference can be given (`Given::alignments`, a
+homography per photo, as Auto Align's `Alignment::matrix`), which is then
+used instead of Auto Align: Auto Align needs enough of both frames exposed
+well, which a night scene doesn't give it, and the panorama's features, its
+lit windows, align it. And each frame's exposure can be given
+(`Given::exposures`, in stops), which is then taken instead of measuring the
+frame against the one before: the panorama measures a bracket's step once
+for every place it was taken at. The
+bracket's reference rule (`bracket::reference`) is public, so the panorama
+knows which frame a bracket will be aligned to.
+
 ## The command line
 
 ```sh

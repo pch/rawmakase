@@ -95,6 +95,9 @@ FEATURES=edit,export,gpu-metal,gpu-vulkan,gpu-dx12 check rawmakase-core "$infere
 # Merge to HDR reads RAWs through decoding and writes DNGs: no app, catalog,
 # export, window, GUI, C imaging library or inference.
 check rawmakase-hdr-merge "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-denoise|$gui|$c_imaging|$inference"
+# Photo Merge > Panorama reads RAWs through decoding: no app, catalog, export,
+# window, GUI, C imaging library or inference.
+check rawmakase-pano "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-denoise|$gui|$c_imaging|$inference"
 # Inference itself is a leaf: it runs the ONNX Runtime and AI Denoise's model, and
 # knows no workspace crate but the cancellation token (not the selection models or
 # the remote worker built on it), and no window, GPU or imaging library.

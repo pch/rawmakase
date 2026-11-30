@@ -115,6 +115,11 @@ enum Command {
     /// floats), as Lightroom's Photo Merge > HDR does. Ctrl-C stops it without
     /// writing anything.
     MergeHdr(rawmakase::merge_command::MergeHdr),
+    /// Stitch overlapping RAWs into one panorama DNG (linear raw,
+    /// half-precision floats), as Lightroom's Photo Merge > Panorama does, or
+    /// only print its geometry (--solve-only). Ctrl-C stops it without
+    /// writing anything.
+    MergePano(rawmakase::pano_command::MergePano),
     /// Print each file's decode fingerprint as a line of JSON: what opening and
     /// unpacking it yields, for decode regression checks.
     Fingerprint {
@@ -626,6 +631,16 @@ fn main() -> Result<()> {
                 &mut std::io::stderr(),
             )?;
             println!("{}", path.display());
+        }
+        Some(Command::MergePano(options)) => {
+            let _ = rawmakase::pano_command::merge_pano(
+                &options,
+                libraries,
+                &|| rawmakase::app::user_raw_defaults(libraries),
+                Cancel::new(interrupt::flag()),
+                &mut std::io::stdout(),
+                &mut std::io::stderr(),
+            )?;
         }
         Some(Command::Fingerprint { files }) => {
             for path in &files {

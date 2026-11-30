@@ -14,6 +14,9 @@ render_command never app platform catalog_session edit_session
 catalog_command never app platform catalog_session edit_session
 merge_command never app platform catalog_session edit_session
 denoise_command never app platform catalog_session edit_session
+# `rawmakase merge-pano` solves, stitches and writes a panorama without the
+# desktop app.
+pano_command never app platform catalog_session edit_session
 merge_hdr never app platform catalog_session edit_session
 # The environment module makes what photos are opened with from what the
 # platform and the environment say, for the app and the command line alike:

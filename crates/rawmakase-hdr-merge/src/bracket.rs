@@ -187,8 +187,9 @@ pub fn check(shots: &[Shot]) -> Result<Bracket, Refusal> {
 }
 
 /// The frame of `ev` (ascending) nearest its median; of two as near, the
-/// darker, whose highlights clip less.
-pub(crate) fn reference(ev: &[f64]) -> usize {
+/// darker, whose highlights clip less. Public for merges that must know
+/// which frame a bracket will be aligned to (a panorama's places).
+pub fn reference(ev: &[f64]) -> usize {
     let n = ev.len();
     let median = if n % 2 == 1 {
         ev[n / 2]

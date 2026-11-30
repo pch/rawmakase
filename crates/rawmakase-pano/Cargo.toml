@@ -1,0 +1,38 @@
+[package]
+name = "rawmakase-pano"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Photo Merge › Panorama: the geometry of a set of overlapping RAWs (features, matching, camera rotations, projection)"
+license.workspace = true
+publish = false
+
+[dependencies]
+rawmakase-cancel = { path = "../rawmakase-cancel", version = "0.1.0" }
+# The frames: RAWs opened and demosaiced as development does it.
+rawmakase-decode = { path = "../rawmakase-decode", version = "0.1.0" }
+# Camera facts (focal length, exposure, orientation).
+rawmakase-model = { path = "../rawmakase-model", version = "0.1.0" }
+# The camera's EXIF: the focal plane's resolution, for the focal length in
+# pixels.
+rawmakase-interop = { path = "../rawmakase-interop", version = "0.1.0" }
+# The DNG the stitch is written as, shared with Merge to HDR.
+rawmakase-hdr-merge = { path = "../rawmakase-hdr-merge", version = "0.1.0" }
+# Half-precision samples in the scratch store.
+half = "2.7"
+# The stitch on the GPU: a device opened as previews open theirs
+# (`develop::gpu::open`).
+rawmakase-engine = { path = "../rawmakase-engine", version = "0.1.0" }
+wgpu.workspace = true
+pollster = "1"
+bytemuck.workspace = true
+anyhow.workspace = true
+rayon.workspace = true
+
+[dev-dependencies]
+# The GPU's stitch is checked against the CPU's where there is a GPU: the
+# tests need the backends the app gets through its window.
+wgpu = { workspace = true, features = ["metal", "vulkan", "dx12"] }
+
+[lints]
+workspace = true
