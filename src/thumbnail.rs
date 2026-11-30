@@ -1,0 +1,203 @@
+//! Thumbnails of photo files, made from what the file already holds: a RAW's
+//! embedded preview, or a rendered file (JPEG, PNG, TIFF, HEIC…) decoded.
+//! Nothing is developed, and no lens tables or imported lens profiles are
+//! read, which [`crate::photo::open`] adds for developing. The Library's
+//! thumbnails, Import Photos' and `rawmakase thumbnail` (a freedesktop
+//! thumbnailer's command) are made here.
+use anyhow::{Context, Result};
+use image::RgbImage;
+use std::path::Path;
+
+/// A thumbnail of the photo file at `path` within `edge` pixels, upright: a
+/// RAW's from the smallest embedded preview that reaches `edge`, else (none
+/// reaching it, or that one not decoding) from the largest. That preview is
+/// read alone, without the rest of the file, where its format allows
+/// ([`crate::platform::preview_reads`]); the file is read whole only when it
+/// doesn't.
+pub fn within(path: &Path, edge: u32) -> Result<RgbImage> {
+    let image = if crate::photo::source(path).is_raw() {
+        if crate::platform::preview_reads::in_pieces()
+            && let Ok(image) = crate::raw::thumbnail_reaching_from_file(path, edge)
+                // Shrunk before it is turned, as turning costs by the pixel.
+                .or_else(|_| crate::raw::largest_thumbnail_within_from_file(path, edge))
+        {
+            return Ok(downscale(&image, edge));
+        }
+        let mut raw = crate::raw::Raw::open_file(path)?;
+        match crate::raw::thumbnail_reaching(&mut raw, edge) {
+            Ok(image) => image,
+            Err(_) => crate::raw::thumbnail(&mut raw)?,
+        }
+    } else {
+        crate::raster::decode(path)?
+    };
+    Ok(downscale(&image, edge))
+}
+
+/// The photo file at `path` at the size it holds, upright: a RAW's largest
+/// embedded preview, read alone where its format allows as [`within`] reads
+/// one, or a rendered file decoded whole.
+pub fn whole(path: &Path) -> Result<RgbImage> {
+    if !crate::photo::source(path).is_raw() {
+        return crate::raster::decode(path);
+    }
+    if crate::platform::preview_reads::in_pieces()
+        && let Ok(image) = crate::raw::largest_thumbnail_from_file(path)
+    {
+        return Ok(image);
+    }
+    crate::raw::thumbnail(&mut crate::raw::Raw::open_file(path)?)
+}
+
+/// `image` within `edge`×`edge`; never enlarged.
+pub fn downscale(image: &RgbImage, edge: u32) -> RgbImage {
+    let (width, height) = fit(image.width(), image.height(), edge);
+    if (width, height) == image.dimensions() {
+        return image.clone();
+    }
+    image::imageops::thumbnail(image, width, height)
+}
+
+/// Largest size within `edge`×`edge` that keeps the source aspect ratio.
+pub fn fit(width: u32, height: u32, edge: u32) -> (u32, u32) {
+    let scale = (edge as f32 / width.max(height).max(1) as f32).min(1.);
+    (
+        ((width as f32 * scale).round() as u32).max(1),
+        ((height as f32 * scale).round() as u32).max(1),
+    )
+}
+
+/// `rawmakase thumbnail`: the thumbnail of `input` written to `output`,
+/// replacing any file there, within `size` pixels on its long side when given
+/// ([`within`]), else at the size the file holds ([`whole`]). Encoded as
+/// `output`'s extension names it: JPEG (`.jpg`, `.jpeg`), WebP (`.webp`,
+/// lossless) or PNG, which an unknown extension gets too. A freedesktop
+/// thumbnailer's output ends in `.png` and must be a PNG.
+pub fn command(input: &Path, output: &Path, size: Option<u32>) -> Result<()> {
+    let image = match size {
+        Some(edge) => within(input, edge),
+        None => whole(input),
+    }
+    .with_context(|| format!("No thumbnail of {}", input.display()))?;
+    let bytes = encode(&image, output)?;
+    // Encoded first, so a failure leaves no partial file at `output`.
+    std::fs::write(output, bytes).with_context(|| format!("Could not write {}", output.display()))
+}
+
+fn encode(image: &RgbImage, output: &Path) -> Result<Vec<u8>> {
+    use image::ImageEncoder;
+    let extension = output
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let (width, height) = image.dimensions();
+    let mut bytes = Vec::new();
+    match extension.as_str() {
+        "jpg" | "jpeg" => image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90)
+            .write_image(image, width, height, image::ExtendedColorType::Rgb8)?,
+        "webp" => image::codecs::webp::WebPEncoder::new_lossless(&mut bytes).write_image(
+            image,
+            width,
+            height,
+            image::ExtendedColorType::Rgb8,
+        )?,
+        // Fast compression: a file manager waits on it, and a thumbnail's PNG
+        // is small either way.
+        _ => image::codecs::png::PngEncoder::new_with_quality(
+            &mut bytes,
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::Adaptive,
+        )
+        .write_image(image, width, height, image::ExtendedColorType::Rgb8)?,
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::platform::preview_reads::fixture;
+
+    /// A RAW the camera wrote turned comes out upright, at the size asked
+    /// for and at its preview's own without one, read in pieces or whole.
+    #[test]
+    fn a_turned_raw_s_thumbnail_is_upright() -> anyhow::Result<()> {
+        let [width, height] = fixture::PREVIEW;
+        let stored = super::whole(&fixture::dng(tempfile::tempdir()?.path()))?;
+        for orientation in [6, 8] {
+            let dir = tempfile::tempdir()?;
+            let path = fixture::turned_dng(dir.path(), orientation);
+            let whole = super::whole(&path)?;
+            assert_eq!(whole.dimensions(), (height, width), "{orientation}");
+            let small = super::within(&path, 240)?;
+            assert_eq!(small.dimensions(), (160, 240), "{orientation}");
+            let mut raw = crate::raw::Raw::open_file(&path)?;
+            assert_eq!(crate::raw::thumbnail(&mut raw)?, whole, "{orientation}");
+            // Turned back by the orientation the file names, it is the
+            // preview as stored.
+            let back = if orientation == 6 {
+                image::imageops::rotate270(&whole)
+            } else {
+                image::imageops::rotate90(&whole)
+            };
+            assert_eq!(back, stored, "{orientation}");
+        }
+        Ok(())
+    }
+
+    /// `--size` gives the long edge and never enlarges; the output is
+    /// encoded as its extension says, PNG when it names none known, and
+    /// replaces a file already there.
+    #[test]
+    fn the_command_writes_the_size_and_format_asked_for() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = fixture::dng(dir.path());
+        let cases = [
+            ("a.png", Some(256), image::ImageFormat::Png, (256, 171)),
+            ("b.jpg", Some(128), image::ImageFormat::Jpeg, (128, 85)),
+            ("c.JPEG", None, image::ImageFormat::Jpeg, (720, 480)),
+            ("d.webp", Some(100), image::ImageFormat::WebP, (100, 67)),
+            ("e.thumb", Some(5000), image::ImageFormat::Png, (720, 480)),
+            ("f", None, image::ImageFormat::Png, (720, 480)),
+        ];
+        for (name, size, format, dimensions) in cases {
+            let output = dir.path().join(name);
+            std::fs::write(&output, b"an older thumbnail")?;
+            super::command(&input, &output, size)?;
+            let bytes = std::fs::read(&output)?;
+            assert_eq!(image::guess_format(&bytes)?, format, "{name}");
+            let image = image::load_from_memory(&bytes)?;
+            assert_eq!((image.width(), image.height()), dimensions, "{name}");
+        }
+        Ok(())
+    }
+
+    /// A RAW is read in pieces when its preview is smaller than the size
+    /// asked for, or when the preview's own size is asked for: a 49 MB RAW
+    /// read whole for a file manager's 1024-pixel thumbnail took its size in
+    /// memory and reads.
+    #[test]
+    fn a_raw_is_not_read_whole_for_a_preview_smaller_than_asked_for() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = fixture::turned_dng(dir.path(), 8);
+        let before = crate::raw::whole_file_reads();
+        assert_eq!(super::within(&path, 1024)?.dimensions(), (480, 720));
+        assert_eq!(super::within(&path, 512)?.dimensions(), (341, 512));
+        assert_eq!(super::whole(&path)?.dimensions(), (480, 720));
+        assert_eq!(crate::raw::whole_file_reads(), before, "read whole");
+        Ok(())
+    }
+
+    /// A file with no preview to show fails and leaves nothing behind.
+    #[test]
+    fn a_file_without_a_preview_is_an_error() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("broken.ARW");
+        std::fs::write(&input, b"not a photo at all, only some text")?;
+        let output = dir.path().join("out.png");
+        assert!(super::command(&input, &output, Some(256)).is_err());
+        assert!(super::command(&input, &output, None).is_err());
+        assert!(!output.exists());
+        Ok(())
+    }
+}

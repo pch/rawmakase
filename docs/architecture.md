@@ -270,6 +270,7 @@ between top-level modules (see [boundaries](#boundaries-to-preserve)).
 | `merge_pano` | Publishing a panorama for the command line and the Library: the photos read and solved, the solve stitched by `rawmakase-pano` and the DNG put in place with its starting edit, XMP and preview (`merge_hdr`'s helpers), its RAWs checked unchanged. `pano_command` and the app's Merge to Panorama window both call it. It never reaches `app` | `merge_pano.rs` |
 | `merge_hdr` | Publishing a merge for the command line and the Library: the active photo's edit, the starting edit, XMP and preview, the file put in place and added to a catalog. It never reaches `app` | `merge_hdr.rs` |
 | `catalog_command` | Opening a catalog for a command-line command (`render --catalog` and the binary's catalog commands): an upgrade's progress and backup, and removing an archived Lightroom catalog, reported to the error writer it is given; never reaches `app` | `catalog_command.rs` |
+| `thumbnail` | Thumbnails made from what a photo file holds, upright, for the Library, Import Photos and `rawmakase thumbnail` (a freedesktop thumbnailer's command): a RAW's embedded preview, read alone where `platform::preview_reads` allows, or a rendered file decoded by `raster`; within an edge or at the preview's own size, and the command's output encoded by its extension. Nothing developed and no lens profiles read (`photo::open` is for developing). It never reaches `app` | `thumbnail.rs` |
 | `comparison` | Reproducible reference-image comparisons using the same develop APIs | `comparison.rs` |
 
 `color` holds shared numeric primitives (matrices, sRGB transfer, HSV), the export color
@@ -616,7 +617,8 @@ Some features span several owners; each module's docs describe its part:
 - Keep `eframe`, `egui` and native chooser code in `app`. The CLI must be able to
   use domain operations without creating an editor or UI context. `render` and
   `render-batch` are `render_command`, `merge-hdr` is `merge_command` (and
-  `merge_hdr`, which the Library shares), and `merge-pano` is `pano_command`, which
+  `merge_hdr`, which the Library shares), `merge-pano` is `pano_command` and
+  `thumbnail` is `thumbnail` (whose thumbnails the Library shares), which
   `scripts/deps-closures.txt` keeps from `app`: what the desktop keeps (the session's raw defaults and AI Denoise
   cache) is read by the binary and passed in. The crate still
   links its existing GUI dependencies; this is module separation, not a separate

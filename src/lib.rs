@@ -74,6 +74,7 @@ pub mod merge_pano;
 pub mod pano_command;
 pub(crate) mod platform;
 pub mod render_command;
+pub mod thumbnail;
 /// For headless commands: whether a path's volume is mounted.
 pub use platform::volume::mounted as volume_mounted;
 /// For `rawmakase extensions remove`: deletes the keys extension `id` left

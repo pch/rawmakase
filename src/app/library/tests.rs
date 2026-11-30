@@ -1147,7 +1147,7 @@ fn folders_with_no_photo_online_are_counted_once_the_check_is_in() -> Result<()>
 
 #[test]
 fn thumbnails_keep_portrait_and_landscape_proportions() {
-    use super::thumbnails::fit;
+    use crate::thumbnail::fit;
     assert_eq!(fit(4000, 6000, 640), (427, 640));
     assert_eq!(fit(6000, 4000, 640), (640, 427));
     assert_eq!(fit(300, 200, 640), (300, 200));
