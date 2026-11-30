@@ -200,7 +200,7 @@ impl Weigher {
         cache: Option<(&mut RasterCache, Weak<CameraImage>)>,
     ) -> Self {
         let frame = ImageFrame::new(image);
-        let space = LongEdge::new(frame.aspect());
+        let space = frame.long_edges();
         let guide = brush::Guide { image, frame };
         let mut cache = cache;
         let mut groups = Vec::new();

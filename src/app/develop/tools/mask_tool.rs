@@ -477,7 +477,7 @@ impl Editor {
         };
         let recipe = self.effective_recipe();
         let map = ViewMapping::new(&im, &recipe);
-        let space = LongEdge::new(map.frame().aspect());
+        let space = map.frame().long_edges();
         let to_screen = |p: [f32; 2]| {
             let [u, v] = map.to_view(p);
             Pos2::new(

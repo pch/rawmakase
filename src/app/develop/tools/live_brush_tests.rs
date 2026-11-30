@@ -519,7 +519,7 @@ fn shots_of_a_stroke_being_painted() {
 }
 
 /// A stroke begun before the last one's render has shown leaves that one
-/// drawn; each goes when a render has it. A drag another tool or LongEdge ends
+/// drawn; each goes when a render has it. A drag another tool or Space ends
 /// keeps only the stroke's texture.
 #[test]
 fn a_stroke_stays_drawn_while_the_next_is_painted() {

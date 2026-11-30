@@ -436,9 +436,9 @@ Tool math is split by what it is:
 
 What needs the photo's pixels stays the engine's (where a spot's source is
 found, where a pupil is). Positions and sizes cross the boundary as
-`[f32; 2]` and `[f32; 4]`, as `model::image_frame` takes them. `Space` (now `LongEdge`), a
-brush mask's long-edge units, moves from the engine to `model::image_frame`
-before the tool that uses it moves.
+`[f32; 2]` and `[f32; 4]`, as `model::image_frame` takes them. Masks' and
+spots' long-edge units are `model::image_frame`'s `LongEdge` (once the
+engine's `Space`), which the tools that use them reach there.
 
 The second row is the part of this plan most likely to be shaped by one
 toolkit. It is built tool by tool, when a second front end needs the tool,
@@ -1830,15 +1830,14 @@ follows each item.
 23. Tool and panel math, when a second front end needs a tool, in the order
     it asks: first `Space` to `model::image_frame`; a rule that is inline
     today becomes a named function with a test where it is, then moves.
-    *Deferred:* no second front end has asked for a tool. (*Started*
-    2026-12-01, when Safelight asked for six: `Space` is
+    *Started* 2026-12-01, when Safelight asked for six: `Space` is
     `model::image_frame`'s, as `LongEdge`, with the radii a spot, a red eye
     correction and a Generate region are measured by (`LongEdge::radii`,
     which was `model::retouch::radii`). Each keeps its own arithmetic,
     since they differ in the last bit and what is cached and stored through
     them stays as it was; the Retouch tool's spacing check and a retouch
     texture's cell size (`retouch/texture.rs`) write the conversion again,
-    left as they are.)
+    left as they are.
 24. The engine's CPU path apart from its GPU port: the types the CPU path
     shares with the port are separated (`render_preview` builds
     `develop::gpu::Finish`; `quality::Output` carries GPU frames) and the
