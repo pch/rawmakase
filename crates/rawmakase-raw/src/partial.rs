@@ -292,9 +292,11 @@ impl<'r, R: Read + Seek> Sparse<'r, R> {
         if len == 0 || len > MAX_FILE {
             return None;
         }
-        let mut bytes = Vec::new();
-        bytes.try_reserve_exact(usize::try_from(len).ok()?).ok()?;
-        bytes.resize(usize::try_from(len).ok()?, 0);
+        // Zeroed by the allocator, not written: the system's zero pages
+        // stand in for the parts never read. Filled with zeros by hand, a
+        // 74 MB RAW's thumbnail touched all 74 MB, page by page, for the
+        // few hundred KB of its preview.
+        let bytes = vec![0; usize::try_from(len).ok()?];
         Some(Self {
             file,
             bytes,

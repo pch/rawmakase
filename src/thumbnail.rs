@@ -10,28 +10,23 @@ use std::path::Path;
 
 /// A thumbnail of the photo file at `path` within `edge` pixels, upright: a
 /// RAW's from the smallest embedded preview that reaches `edge`, else (none
-/// reaching it, or that one not decoding) from the largest. That preview is
-/// read alone, without the rest of the file, where its format allows
-/// ([`crate::platform::preview_reads`]); the file is read whole only when it
-/// doesn't.
+/// reaching it, or that one not decoding) from the largest, shrunk before it
+/// is turned. That preview is read alone, without the rest of the file, where
+/// its format allows ([`crate::platform::preview_reads`]); the file is read
+/// whole only when it doesn't.
 pub(crate) fn within(path: &Path, edge: u32) -> Result<RgbImage> {
-    let image = if crate::photo::source(path).is_raw() {
-        if crate::platform::preview_reads::in_pieces()
-            && let Ok(image) = crate::raw::thumbnail_reaching_from_file(path, edge)
-                // Shrunk before it is turned, as turning costs by the pixel.
-                .or_else(|_| crate::raw::largest_thumbnail_within_from_file(path, edge))
-        {
-            return Ok(downscale(&image, edge));
-        }
-        let mut raw = crate::raw::Raw::open_file(path)?;
-        match crate::raw::thumbnail_reaching(&mut raw, edge) {
-            Ok(image) => image,
-            Err(_) => crate::raw::thumbnail(&mut raw)?,
-        }
-    } else {
-        crate::raster::decode(path)?
-    };
-    Ok(downscale(&image, edge))
+    if !crate::photo::source(path).is_raw() {
+        return Ok(downscale(&crate::raster::decode(path)?, edge));
+    }
+    if crate::platform::preview_reads::in_pieces()
+        && let Ok(image) = crate::raw::thumbnail_reaching_from_file(path, edge)
+            .or_else(|_| crate::raw::largest_thumbnail_within_from_file(path, edge))
+    {
+        return Ok(image);
+    }
+    let mut raw = crate::raw::Raw::open_file(path)?;
+    crate::raw::thumbnail_reaching(&mut raw, edge)
+        .or_else(|_| crate::raw::thumbnail_within(&mut raw, edge))
 }
 
 /// The photo file at `path` at the size it holds, upright: a RAW's largest

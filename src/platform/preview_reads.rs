@@ -215,9 +215,9 @@ mod tests {
             PhotoInfo::from_metadata(&whole)
         );
         assert_eq!((whole.iso, whole.aperture), (200., 2.8));
-        let pieces = crate::raw::thumbnail_reaching_from_file(&path, 640)?;
+        let pieces = crate::raw::thumbnail_reaching_from_file(&path, 720)?;
         let mut raw = crate::raw::Raw::open_file(&path)?;
-        assert_eq!(pieces, crate::raw::thumbnail_reaching(&mut raw, 640)?);
+        assert_eq!(pieces, crate::raw::thumbnail_reaching(&mut raw, 720)?);
         assert_eq!(pieces.dimensions(), super::fixture::PREVIEW.into());
         Ok(())
     }

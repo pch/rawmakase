@@ -845,13 +845,13 @@ pub enum MakerPreviewSpace {
 pub fn is_jpeg_xl(bytes: &[u8]) -> bool {
     rawmakase_raw::is_jpeg_xl(bytes, 0)
 }
-/// The embedded preview for a thumbnail `edge` pixels on its long side,
-/// upright as [`thumbnail`]'s: from the smallest preview that reaches `edge`
-/// (see [`Raw::thumbnail_reaching`]), so a full-size JPEG is decoded only
-/// when nothing smaller will do.
+/// A thumbnail `edge` pixels on its long side (never enlarged), upright as
+/// [`thumbnail`]'s: from the smallest preview that reaches `edge` (see
+/// [`Raw::thumbnail_reaching`]), so a full-size JPEG is decoded only when
+/// nothing smaller will do, and shrunk before it is turned.
 pub fn thumbnail_reaching(raw: &mut Raw, edge: u32) -> anyhow::Result<image::RgbImage> {
     let bytes = raw.thumbnail_reaching(edge)?;
-    preview_image(bytes, raw.metadata.flip)
+    preview_image_within(bytes, raw.metadata.flip, Some(edge))
 }
 /// The name of the variant of the RAW at `path`, as its header read in pieces
 /// gives it; `None` when it isn't read that way. For tests that tally by
@@ -862,16 +862,17 @@ pub(crate) fn header_variant(path: &Path) -> Option<String> {
     let header = rawmakase_raw::header_from_file(&mut file)?;
     Some(format!("{:?}", header.info.variant))
 }
-/// [`thumbnail_reaching`]'s thumbnail of the RAW at `path`, read without its
-/// sensor data (see [`rawmakase_raw::preview_from_file`]). An error when the
-/// file can't be read that way; the caller then opens it whole.
+/// [`thumbnail_reaching`]'s thumbnail of the RAW at `path`, within `edge`,
+/// read without its sensor data (see [`rawmakase_raw::preview_from_file`]).
+/// An error when the file can't be read that way; the caller then opens it
+/// whole.
 pub fn thumbnail_reaching_from_file(path: &Path, edge: u32) -> anyhow::Result<image::RgbImage> {
     // Unbuffered: each piece is read whole, and a buffer would read past it.
     let mut file = std::fs::File::open(path)?;
     let partial = rawmakase_raw::preview_from_file(&mut file, edge).ok_or_else(|| {
         anyhow::anyhow!("No embedded preview found without reading the whole file")
     })?;
-    preview_image(partial.preview, partial.info.flip)
+    preview_image_within(partial.preview, partial.info.flip, Some(edge))
 }
 /// [`thumbnail`]'s preview of the RAW at `path`, its largest, read without
 /// its sensor data (see [`rawmakase_raw::largest_preview_from_file`]). An
@@ -956,18 +957,19 @@ fn preview_image_within(
 }
 /// `im` within `edge` pixels on its long side; never enlarged. Rounded, so
 /// the long side is `edge`: truncated, a 7952 × 5304 preview asked for 256
-/// came out 255 × 170.
+/// came out 255 × 170. Averaged over each output pixel's area
+/// (`imageops::thumbnail`): a 1616 × 1080 preview shrank to 256 in 4.4 ms,
+/// where a triangle filter took 5.8 ms.
 fn shrunk(im: image::RgbImage, edge: u32) -> image::RgbImage {
     let long = im.width().max(im.height());
     if long <= edge {
         return im;
     }
     let k = edge as f32 / long as f32;
-    image::imageops::resize(
+    image::imageops::thumbnail(
         &im,
         ((im.width() as f32 * k).round() as u32).max(1),
         ((im.height() as f32 * k).round() as u32).max(1),
-        image::imageops::FilterType::Triangle,
     )
 }
 
