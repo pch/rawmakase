@@ -335,7 +335,7 @@ static GENERAL: [Row; 16] = [
     row(&[Keys(&b::PREFERENCES)], "Preferences"),
     row(&[Keys(&b::SHORTCUTS)], "These shortcuts"),
 ];
-static DEVELOP: [Row; 75] = [
+static DEVELOP: [Row; 76] = [
     row(&[Keys(&b::CROP)], "Crop & Straighten"),
     row(&[Keys(&b::FINISH_CROP)], "Finish the crop"),
     row(
@@ -514,6 +514,7 @@ static DEVELOP: [Row; 75] = [
     option(&[Keys(&b::MATCH_EXPOSURES)], "Match total exposures"),
     option(&[Keys(&b::AUTO_SYNC)], "Turn Auto Sync on / off"),
     row(&[Keys(&b::NEW_PRESET)], "New Develop Preset"),
+    row(&[Keys(&b::NEW_SNAPSHOT)], "New Snapshot"),
     row(&[Keys(&b::RESET)], "Reset all settings"),
     row(&[Keys(&b::DEVELOP_AUTO)], "Auto tone"),
     row(
