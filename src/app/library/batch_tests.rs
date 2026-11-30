@@ -261,7 +261,9 @@ fn library_rotate_keys_turn_the_whole_selection_in_one_step() -> anyhow::Result<
         .unwrap()
         .session
         .catalog()
-        .load_history(ids[0])?
+        .load_history(ids[0])
+        .readable()
+        .unwrap()
         .unwrap();
     let step = history.steps.last().unwrap();
     assert_eq!((step.name.as_str(), step.value.as_str()), ("Crop", ""));
@@ -302,7 +304,13 @@ fn quick_develop_requests_apply_to_the_selection() -> anyhow::Result<()> {
         assert_eq!(saved(&e, photo).unwrap().exposure, 0.5);
     }
     let library = e.library.as_ref().unwrap();
-    let history = library.session.catalog().load_history(ids[0])?.unwrap();
+    let history = library
+        .session
+        .catalog()
+        .load_history(ids[0])
+        .readable()
+        .unwrap()
+        .unwrap();
     let step = history.steps.last().unwrap();
     assert_eq!(
         (step.name.as_str(), step.value.as_str()),

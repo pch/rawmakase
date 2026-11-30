@@ -162,6 +162,11 @@ Two of today's dependencies cut across the table and are removed:
   reach already. AI Denoise then links no HTTP client, and installing its
   pack is the `install` feature's. `rawmakase-inference` keeps its
   `ModelFile` records, and their users turn them into the model's.
+  (*Corrected* 2026-11-30: one record, `rawmakase-pack`'s `PinnedFile`, a
+  crate of its own that depends on nothing, since the installer must not
+  reach inference and inference must not reach the model; inference and the
+  selection models name their files with it, and nobody turns one into
+  another.)
 - Decoding depends on the engine, so the smallest build compiles wgpu with
   no backend. Step 24 measured what that costs (about 3 s of a clean
   build's 64 and 2 MB of its binary) and left wgpu a dependency: the cost is
@@ -446,7 +451,7 @@ front end cannot get their order wrong:
 
 - **Opening a stored edit.** The recipe, its History, then clean; or
   protected, in each of the four cases the editor protects today: an edit
-  that can't be read, a History that can't be read or is a later release's,
+  that can't be read, a History that can't be read or is a newer release's,
   a mask whose raster is missing or the wrong size
   (`mask_assets::ensure_shaped`), and an AI Remove patch that is
   (`ensure_patches`).
@@ -511,8 +516,9 @@ that owns its photo and recipe is not added unless an app needs one.
 
 `rawmakase-model-install` becomes `rawmakase-install`: what RAWmakase
 fetches when the user asks, checked and put in place in a folder its caller
-names. It takes the model's record of a pinned file and depends on the
-model alone. Lensfun's installer moves in beside the model packs' as a
+names. It takes the record of a pinned file (`rawmakase-pack`'s, which
+was the model's until 2026-11-30) and depends on the model and that
+record alone. Lensfun's installer moves in beside the model packs' as a
 second module, since it is no part of the engine and can't go into the model
 or interop either: an HTTPS client brings `ring`, built from C, into trees
 decoding shares.
@@ -1538,7 +1544,13 @@ follows each item.
       `is_installed`; the installer takes the model's record and no longer
       depends on inference (`deps-crates.txt` holds that). Inference keeps
       `ModelFile`, and AI Denoise and the AI masks extension turn their
-      records into the model's, as planned.
+      records into the model's, as planned. (*Corrected* 2026-11-30: the
+      record is `rawmakase-pack`'s, a leaf crate both sides may reach, and
+      inference and the selection models name their files with it, so
+      nothing is turned into anything. For callers:
+      `rawmakase_inference::ModelFile` is gone, use
+      `rawmakase_pack::PinnedFile`; `rawmakase_model::storage::pinned::*` is
+      `rawmakase_pack::*`; a hand-written mapping between them can go.)
     - `rawmakase-denoise` links neither the installer nor an HTTP client
       (the closure check holds that): its `model_install` became `pack`,
       which files the pack holds and its folder under a local data folder
@@ -1753,7 +1765,8 @@ follows each item.
     than a free function given a folder; saved curves and user presets are
     made `in_data_dir`. The ambient list lost five entries, seven sites.
 18. The installer crate, in two changes: `rawmakase-model-install` becomes
-    `rawmakase-install` over the model's file record, since a crate named
+    `rawmakase-install` over the model's file record (`rawmakase-pack`'s
+    since 2026-11-30), since a crate named
     for model packs that installs Lensfun's database is misnamed (the
     rename reaches the root manifest, the AI masks extension,
     `scripts/deps-crates.txt`, the `Makefile`, CI, `docs/architecture.md`,
@@ -1896,6 +1909,52 @@ stages 5 and 6.
   which clears their unsaved changes, wrote a preset; it writes the whole
   edit now, through `Recipe::save_to`, which writes it beside the file and
   puts it in place, as the preset path did (`Recipe::load_from` reads it).
+
+### Safelight's move
+
+Recorded from Safelight's move onto `rawmakase-editing` and the catalog's
+`Opener` ([#1287](https://github.com/pch/rawmakase/pull/1287#issuecomment-7275437836)),
+each its own pull request. *Changed for callers* lists what a program using
+the crates directly has to change.
+
+- *A stored History opens by the catalog's answer.* `Catalog::load_history`
+  threw away why a History couldn't be read, so the desktop told none from
+  unreadable with a second read and called a damaged History a newer
+  release's; every app copied that rule. The catalog now answers in one
+  read with a `StoredHistory` (none, saved, a newer release's, or
+  unreadable and why), which `EditSession::open` takes as it is, and
+  `StoredHistory::readable` is the one rule for which of them a save may
+  replace (the session and Library sync both use it). A History that can't
+  be read, a catalog that can't be read just then included, still leaves
+  the edit protected. *Changed for callers:* `load_history` returns
+  `StoredHistory` rather than `Result<Option<SavedHistory>>`; `has_history`
+  is removed;
+  `rawmakase_editing::StoredHistory` is the model's
+  (`model::saved_history::StoredHistory`), and a newer release's History
+  is its own variant, `Newer`, rather than an `Unreadable` reason; the
+  reason a protected edit gives reads "Its History is from a newer
+  release" or "Its History can't be read (…)", and no longer names
+  RAWmakase.
+- *Clear History is an operation of the session.* An app emptied History
+  by opening the edit again without its History and storing an analysis
+  that changed nothing, only to mark the edit for saving; and that save
+  kept the stored History, since a save with no steps left what was
+  stored (`HistoryUpdate::of`). `EditSession::clear_history` keeps the
+  settings, empties History and marks the edit to be saved, ending a held
+  gesture first and leaving a protected edit protected; inside a frame,
+  the frame's change is where the emptied History starts, as with Undo.
+  What a session's save does to the stored History is now the session's
+  to say (`Saving::history_update`): keep it when its History has no steps
+  and wasn't cleared, replace it otherwise, so a cleared History is stored as none.
+  The desktop has no Clear History and gains none; one would first need
+  its shared undo log to say what Undo does across a clear.
+  *Changed for callers:* `HistoryUpdate` is the model's
+  (`model::saved_history`), re-exported by the catalog as before and now by
+  `rawmakase-editing`;
+  `HistoryUpdate::of` is removed: save with `saving.history_update()`;
+  `Saving::history` is no longer public (the History to write is in
+  `history_update()`'s `Replace`), and `Saving` is made only by
+  `begin_save`.
 
 ### What changed for callers
 

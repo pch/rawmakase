@@ -17,24 +17,17 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 use std::io::Read;
 
-/// Format of the stored History; a newer one is ignored, not misread.
+/// Format of the stored History; a newer one is reported as
+/// [`StoredHistory::Newer`], not misread.
 const VERSION: u32 = 1;
 /// Largest stored History accepted, decompressed.
 const MAX_BYTES: u64 = 256 << 20;
 /// Settings longer than this (as JSON) are stored once and referred to.
 const POOLED_BYTES: usize = 256;
 
-pub use crate::model::saved_history::{SavedHistory, SavedStep};
-
-/// What saving an edit does to its stored History.
-#[derive(Clone, Copy, Debug)]
-pub enum HistoryUpdate<'a> {
-    /// Leave it: the edit changed outside Develop's History (Undo after moving to
-    /// another photo, a sidecar import), which the History notices when the photo
-    /// next opens.
-    Keep,
-    Replace(&'a SavedHistory),
-}
+pub use crate::model::saved_history::{
+    HistoryNotRead, HistoryUpdate, SavedHistory, SavedStep, StoredHistory,
+};
 
 /// One recipe with its large settings replaced by indexes into `Stored::pool`.
 #[derive(Serialize, Deserialize)]
@@ -118,19 +111,6 @@ impl StoredState {
         let recipe: Recipe = serde_json::from_value(Value::Object(fields))?;
         recipe.validate()?;
         Ok(recipe)
-    }
-}
-
-impl<'a> HistoryUpdate<'a> {
-    /// How saving the edit treats the stored History, given `history`. Without steps
-    /// nothing was recorded here, so a stored one (even one this release cannot read,
-    /// from a newer release) is kept.
-    pub fn of(history: &'a SavedHistory) -> Self {
-        if history.steps.is_empty() {
-            Self::Keep
-        } else {
-            Self::Replace(history)
-        }
     }
 }
 
@@ -282,21 +262,27 @@ pub(super) fn decode(data: &[u8], source: &dyn AssetSource) -> Result<Option<Sav
 }
 
 impl Catalog {
-    /// The photo's saved Develop History. `None` without one, or when it cannot be
-    /// read (from a newer release, or damaged): the edit itself stays usable.
-    pub fn load_history(&self, id: PhotoId) -> Result<Option<SavedHistory>> {
-        let data: Option<Vec<u8>> = self.db.read_optional(
+    /// What is stored of the photo's Develop History, in one read: none, the
+    /// History, one from a newer release, or one that can't be read and why.
+    /// The edit itself stays usable whichever it is. When the catalog can't be
+    /// read just then, the photo's History is [`StoredHistory::Unreadable`]
+    /// too: an edit opened with it is protected, as with any History not read.
+    pub fn load_history(&self, id: PhotoId) -> StoredHistory {
+        let data: Option<Vec<u8>> = match self.db.read_optional(
             sql!("SELECT data FROM develop_history WHERE photo=?"),
             &[&id],
-        )?;
+        ) {
+            Ok(data) => data,
+            Err(e) => return StoredHistory::Unreadable(format!("{e:#}")),
+        };
+        let Some(data) = data else {
+            return StoredHistory::None;
+        };
         let source = super::recipe_assets::ReadsSource(&self.db);
-        Ok(data.and_then(|d| decode(&d, &source).ok().flatten()))
-    }
-    /// Whether the photo has a stored History, readable here or not.
-    pub fn has_history(&self, id: PhotoId) -> Result<bool> {
-        Ok(self
-            .db
-            .read_optional::<i64>(sql!("SELECT 1 FROM develop_history WHERE photo=?"), &[&id])?
-            .is_some())
+        match decode(&data, &source) {
+            Ok(Some(history)) => StoredHistory::Saved(Box::new(history)),
+            Ok(None) => StoredHistory::Newer,
+            Err(e) => StoredHistory::Unreadable(format!("{e:#}")),
+        }
     }
 }

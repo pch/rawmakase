@@ -26,6 +26,7 @@ wgpu = { workspace = true, optional = true }
 rayon.workspace = true
 
 [dev-dependencies]
+rawmakase-pack = { path = "../rawmakase-pack", version = "0.1.0" }
 # Reads exported files back.
 image.workspace = true
 # RAWs saved under a rendered file's name.

@@ -17,6 +17,7 @@ rawmakase-decode = { path = "../rawmakase-decode", version = "0.1.0" }
 rawmakase-engine = { path = "../rawmakase-engine", version = "0.1.0" }
 rawmakase-inference = { path = "../rawmakase-inference", version = "0.1.0" }
 rawmakase-model = { path = "../rawmakase-model", version = "0.1.0" }
+rawmakase-pack = { path = "../rawmakase-pack", version = "0.1.0" }
 anyhow.workspace = true
 # The test stand-in's folder.
 tempfile = { workspace = true, optional = true }

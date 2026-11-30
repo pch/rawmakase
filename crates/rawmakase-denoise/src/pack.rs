@@ -1,5 +1,5 @@
 //! AI Denoise's model pack: which files it holds and the folder it is kept in.
-//! Whether a folder holds it is the model's `storage::pinned`, so asking needs
+//! Whether a folder holds it is `rawmakase-pack`'s to answer, so asking needs
 //! no installer: installing it is the app's (`app/develop/model_installer.rs`,
 //! through `rawmakase-install`), on its own thread and only on the
 //! user's choice. Select Subject's and Sky's packs sit beside it in the same
@@ -7,22 +7,13 @@
 //! (`extensions/ai-masks`); nothing here lists or cleans that folder, so
 //! neither is taken for an orphan.
 use rawmakase_inference::manifest::denoise_files;
-use rawmakase_model::storage::pinned::{self, PinnedFile};
+use rawmakase_pack::PinnedFile;
 use std::path::{Path, PathBuf};
 
 /// AI Denoise's model, with its `LICENSE` and `NOTICE`: an install without them
 /// is not one.
 pub fn files() -> Vec<PinnedFile> {
     denoise_files()
-        .into_iter()
-        .map(|f| PinnedFile {
-            name: f.name,
-            size_bytes: f.size_bytes,
-            sha256: f.sha256,
-            url: f.url,
-            fallback: f.fallback,
-        })
-        .collect()
 }
 /// The pack's size in bytes.
 pub fn bytes() -> u64 {
@@ -37,13 +28,13 @@ pub fn dir(local_data: &Path) -> PathBuf {
         rawmakase_inference::RAWNIND.version,
     );
     local_data
-        .join(pinned::MODELS)
+        .join(rawmakase_pack::MODELS)
         .join(format!("{id}-v{version}"))
 }
 /// Whether every file is in place and verified in `dir`, a folder of the pack's
 /// own (its [`dir`] or another the caller chose).
 pub fn is_installed_in(dir: &Path) -> bool {
-    pinned::is_installed(dir, &files())
+    rawmakase_pack::is_installed(dir, &files())
 }
 /// The megabytes the drawer quotes.
 pub fn megabytes() -> u64 {

@@ -59,20 +59,33 @@ pub enum Stored {
     Unreadable(String),
 }
 
-/// The History stored with an edit.
-pub enum StoredHistory {
-    None,
-    Saved(Box<model::saved_history::SavedHistory>),
-    /// One that can't be read, for this reason: a later release's, or damaged.
-    Unreadable(String),
-}
+pub use model::saved_history::{HistoryNotRead, HistoryUpdate, StoredHistory};
 
-/// The edit as a save found it, to be written in one transaction: from
-/// [`EditSession::begin_save`], and finished with its [`Saving::ticket`].
+/// The edit as a save found it, to be written in one transaction (the
+/// settings, and what to do with the History stored beside them, from
+/// [`Saving::history_update`]): from [`EditSession::begin_save`], and
+/// finished with its [`Saving::ticket`].
 pub struct Saving {
     pub recipe: Recipe,
-    pub history: model::saved_history::SavedHistory,
+    history: model::saved_history::SavedHistory,
     pub ticket: SaveTicket,
+    /// The History was cleared since the edit opened: an empty one replaces
+    /// what is stored rather than keeping it.
+    history_cleared: bool,
+}
+impl Saving {
+    /// What this save does to the History stored with the edit: replaces it
+    /// with the History as the save found it, or keeps it when that History
+    /// has no steps and wasn't cleared (the edit opened with none and nothing
+    /// was recorded since), as an empty History says nothing of the one
+    /// stored.
+    pub fn history_update(&self) -> HistoryUpdate<'_> {
+        if self.history.steps.is_empty() && !self.history_cleared {
+            HistoryUpdate::Keep
+        } else {
+            HistoryUpdate::Replace(&self.history)
+        }
+    }
 }
 
 /// A photo's edit while it is edited: its settings, the History of how they
@@ -95,6 +108,8 @@ pub struct EditSession {
     /// The clock of the program's undo log its History keeps changes for,
     /// if it keeps one ([`Self::with_undo_log`]).
     undo_log: Option<fn() -> u64>,
+    /// See [`Saving::history_update`].
+    history_cleared: bool,
 }
 impl Default for EditSession {
     fn default() -> Self {
@@ -106,6 +121,7 @@ impl Default for EditSession {
             frame_open: false,
             mask_lists: 0,
             undo_log: None,
+            history_cleared: false,
         }
     }
 }
@@ -120,6 +136,8 @@ impl EditSession {
     /// program's own undo log, to be taken with [`Self::take_recorded`] and
     /// numbered by `clock`, which the program numbers its other commands by
     /// too. A session made by [`Default`] is its own Undo and keeps no log.
+    /// Opening an edit and clearing History start a new History
+    /// ([`History::id`]): a change recorded before names no state of it.
     pub fn with_undo_log(clock: fn() -> u64) -> Self {
         Self {
             history: History::logged(clock),
@@ -271,6 +289,7 @@ impl EditSession {
             recipe: self.recipe.clone(),
             history: self.history.saved(&self.recipe),
             ticket: self.save.saving(),
+            history_cleared: self.history_cleared,
         })
     }
     /// Records how save `ticket` ended: written with nothing changed since it
@@ -320,18 +339,19 @@ impl EditSession {
         self.frame_open = false;
         self.set_whole(|s| s.recipe = recipe);
         self.history = self.new_history();
+        self.history_cleared = false;
         self.save = SaveState::Clean;
         let protect = match stored {
             Stored::Nothing => None,
             Stored::Unreadable(why) => Some(why),
             Stored::Edit(history) => {
-                let unreadable = match history {
-                    StoredHistory::None => None,
-                    StoredHistory::Saved(saved) => {
-                        self.history = self.new_history().with_saved(*saved, &self.recipe);
+                let unreadable = match history.readable() {
+                    Ok(None) => None,
+                    Ok(Some(saved)) => {
+                        self.history = self.new_history().with_saved(saved, &self.recipe);
                         None
                     }
-                    StoredHistory::Unreadable(why) => Some(format!("{why}; edit protected")),
+                    Err(why) => Some(format!("{why}; edit protected")),
                 };
                 // Read from where they are stored now, not decoded: that waits for the
                 // first render, off this thread. A missing or damaged one leaves
@@ -426,6 +446,30 @@ impl EditSession {
             self.save.mark_changed();
         }
         moved
+    }
+    /// Empties History, keeping the settings as they are, to be saved: the
+    /// History stored with the edit is replaced by none
+    /// ([`Saving::history_update`]). A gesture still held ends first and goes
+    /// with the rest; inside an editor frame, the frame's change is where the
+    /// emptied History starts, as with Undo, unless History was empty already.
+    /// A protected edit stays so. Returns whether there was anything to clear.
+    ///
+    /// With a program's undo log ([`Self::with_undo_log`]), History becomes a
+    /// new one ([`History::id`]), and the changes it recorded and the program
+    /// hasn't taken are dropped: marks from before name no state of it.
+    pub fn clear_history(&mut self) -> bool {
+        self.finish_gesture();
+        let (steps, _) = self.history.steps();
+        if steps.is_empty() {
+            return false;
+        }
+        self.history = self.new_history();
+        if self.frame_open {
+            self.history.replay();
+        }
+        self.history_cleared = true;
+        self.save.mark_changed();
+        true
     }
     /// Whether the settings still need saving, and why not if they can't be.
     pub fn save_state(&self) -> &SaveState {
@@ -618,8 +662,13 @@ mod tests {
             (edited(), Stored::Unreadable("damaged".into()), "damaged"),
             (
                 edited(),
-                Stored::Edit(StoredHistory::Unreadable("a later release's".into())),
-                "a later release's; edit protected",
+                Stored::Edit(StoredHistory::Newer),
+                "Its History is from a newer release; edit protected",
+            ),
+            (
+                edited(),
+                Stored::Edit(StoredHistory::Unreadable("damaged".into())),
+                "Its History can't be read (damaged); edit protected",
             ),
             (with(&bitmap), Stored::Edit(StoredHistory::None), ""),
             (with(&patch), Stored::Edit(StoredHistory::None), ""),
@@ -952,7 +1001,10 @@ mod tests {
         session.recipe_mut().exposure = 0.5;
         session.finish(frame, Gesture::Held);
         let saving = session.begin_save().expect("a held gesture needs saving");
-        assert_eq!(saving.history.applied, 1);
+        let model::saved_history::HistoryUpdate::Replace(history) = saving.history_update() else {
+            panic!("a held gesture's step is saved");
+        };
+        assert_eq!(history.applied, 1);
         assert_eq!(saving.recipe.exposure, 0.5);
         assert!(session.finish_save(saving.ticket, Ok(())));
         assert!(session.history().in_gesture());
@@ -1072,5 +1124,156 @@ mod tests {
         assert_eq!(session.history.steps().1, 1);
         assert!(session.history.undo(&mut session.recipe));
         assert_eq!(session.recipe.exposure, 0.);
+    }
+
+    fn saved(steps: usize) -> model::saved_history::SavedHistory {
+        model::saved_history::SavedHistory {
+            origin: Recipe::default(),
+            steps: (1..=steps)
+                .map(|n| model::saved_history::SavedStep {
+                    name: "Exposure".into(),
+                    value: format!("+{n}.00"),
+                    recipe: Recipe {
+                        exposure: n as f32,
+                        ..Recipe::default()
+                    },
+                })
+                .collect(),
+            applied: steps,
+        }
+    }
+
+    fn opened(stored: Stored) -> EditSession {
+        let mut session = EditSession::default();
+        session.open(Opening {
+            recipe: Recipe {
+                exposure: 2.,
+                ..Recipe::default()
+            },
+            stored,
+        });
+        session
+    }
+
+    #[test]
+    fn clearing_history_keeps_the_settings_and_saves_over_the_stored_history() {
+        let mut session = opened(Stored::Edit(StoredHistory::Saved(Box::new(saved(2)))));
+        assert!(session.undo());
+        assert!(session.clear_history());
+        // The settings shown stay, and nothing is left to undo or redo.
+        assert_eq!(session.recipe().exposure, 1.);
+        assert!(session.history().steps().0.is_empty());
+        assert!(!session.history().can_undo() && !session.history().can_redo());
+        let save = session.begin_save().expect("a cleared History is saved");
+        assert_eq!(save.recipe.exposure, 1.);
+        let HistoryUpdate::Replace(history) = save.history_update() else {
+            panic!("a cleared History must replace the stored one, not keep it");
+        };
+        assert!(history.steps.is_empty());
+        assert_eq!(history.origin.exposure, 1.);
+        assert!(session.finish_save(save.ticket, Ok(())));
+        // Nothing more to clear.
+        assert!(!session.clear_history());
+        assert!(!session.save_state().needs_save());
+        // The same session opening the next edit, with no History, keeps
+        // what is stored for it.
+        session.open(Opening {
+            recipe: Recipe::default(),
+            stored: Stored::Edit(StoredHistory::None),
+        });
+        session.store_analysis(|r, _| {
+            r.straighten = 1.;
+            true
+        });
+        let save = session.begin_save().expect("an analysis is saved");
+        assert!(matches!(save.history_update(), HistoryUpdate::Keep));
+    }
+
+    #[test]
+    fn clearing_the_history_of_a_protected_edit_leaves_it_protected() {
+        for stored in [
+            Stored::Unreadable("damaged".into()),
+            Stored::Edit(StoredHistory::Newer),
+        ] {
+            let mut session = opened(stored);
+            session.change(None, |r| r.exposure = 3.);
+            assert!(session.clear_history());
+            assert!(session.save_state().is_protected());
+            assert!(session.begin_save().is_none());
+        }
+    }
+
+    #[test]
+    fn clearing_history_ends_a_held_gesture_and_the_rest_of_it_is_a_step() {
+        let mut session = opened(Stored::Edit(StoredHistory::Saved(Box::new(saved(1)))));
+        let frame = session.begin();
+        session.recipe_mut().contrast = 10.;
+        session.finish(frame, Gesture::Held);
+        assert!(session.clear_history());
+        assert!(session.history().steps().0.is_empty());
+        assert!(!session.history().in_gesture());
+        let frame = session.begin();
+        session.recipe_mut().contrast = 20.;
+        session.finish(frame, Gesture::Released);
+        let (steps, applied) = session.history().steps();
+        assert_eq!((steps.len(), applied), (1, 1));
+        assert!(session.undo());
+        assert_eq!(session.recipe().contrast, 10.);
+        // Inside a frame, what the frame changed before the History was
+        // cleared is part of where it starts, not a step after it.
+        let frame = session.begin();
+        session.recipe_mut().contrast = 30.;
+        assert!(session.clear_history());
+        session.finish(frame, Gesture::Released);
+        assert!(session.history().steps().0.is_empty());
+        assert_eq!(session.recipe().contrast, 30.);
+    }
+
+    #[test]
+    fn clearing_a_logged_history_drops_what_the_log_has_not_taken() {
+        fn clock() -> u64 {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(1);
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        }
+        let mut session = EditSession::with_undo_log(clock);
+        session.change(None, |r| r.exposure = 1.);
+        let first = session.take_recorded().remove(0);
+        session.change(None, |r| r.exposure = 2.);
+        let id = session.history().id();
+        assert!(session.clear_history());
+        assert_ne!(session.history().id(), id);
+        assert!(session.take_recorded().is_empty());
+        // A change from before names no state of the new History: its Undo
+        // sets the settings it went back to as a step.
+        session.restore(first.at_before, &first.before, Step::new("Undo", ""));
+        assert_eq!(session.recipe().exposure, 0.);
+        assert_eq!(session.history().steps().0.len(), 1);
+        // A later change is logged as before.
+        session.change(None, |r| r.exposure = 3.);
+        assert_eq!(session.take_recorded().len(), 1);
+    }
+
+    #[test]
+    fn a_history_cleared_during_a_save_is_saved_again() {
+        let mut session = opened(Stored::Edit(StoredHistory::Saved(Box::new(saved(1)))));
+        session.change(None, |r| r.contrast = 10.);
+        let save = session.begin_save().unwrap();
+        assert!(matches!(save.history_update(), HistoryUpdate::Replace(h) if !h.steps.is_empty()));
+        assert!(session.clear_history());
+        assert!(session.finish_save(save.ticket, Ok(())));
+        assert!(session.save_state().needs_save());
+        let save = session.begin_save().unwrap();
+        assert!(matches!(save.history_update(), HistoryUpdate::Replace(h) if h.steps.is_empty()));
+        // A failed save leaves it to be saved as cleared, and so does a save
+        // begun over one in flight.
+        assert!(session.finish_save(save.ticket, Err("Disk full".into())));
+        let first = session.begin_save().unwrap();
+        assert!(matches!(first.history_update(), HistoryUpdate::Replace(h) if h.steps.is_empty()));
+        let second = session.begin_save().unwrap();
+        assert!(!session.finish_save(first.ticket, Ok(())));
+        assert!(matches!(second.history_update(), HistoryUpdate::Replace(h) if h.steps.is_empty()));
+        assert!(session.finish_save(second.ticket, Ok(())));
+        assert!(!session.save_state().needs_save());
     }
 }

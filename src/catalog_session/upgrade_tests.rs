@@ -96,7 +96,11 @@ fn the_upgrade_changes_no_render() -> Result<()> {
             "edit {n} renders differently"
         );
     }
-    let history = catalog.load_history(f.photos[0].0)?.unwrap();
+    let history = catalog
+        .load_history(f.photos[0].0)
+        .readable()
+        .unwrap()
+        .unwrap();
     let after_steps: Vec<Vec<u32>> = std::iter::once(&history.origin)
         .chain(history.steps.iter().map(|s| &s.recipe))
         .map(|r| bits(&image, r))

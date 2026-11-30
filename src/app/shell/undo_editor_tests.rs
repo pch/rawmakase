@@ -209,6 +209,58 @@ fn a_key_that_changes_nothing_is_not_an_undo_step() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A History cleared in the session is cleared where it is stored, by the
+/// desktop's own save, and the settings it ended at are kept.
+#[test]
+fn a_cleared_history_is_saved_as_none() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos)?;
+    let photo = photos.join("image.ARW");
+    std::fs::write(&photo, b"clear fixture")?;
+    let catalog = dir.path().join("test.rawmakase");
+    crate::catalog::Catalog::create(&catalog)?.add_folder(&photos)?;
+    let ctx = egui::Context::default();
+    let l = crate::app::library::Library::load(&catalog, ctx.clone())?;
+    let id = l.session.photos()[0].id;
+    let mut editor = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    editor.library = Some(Box::new(l));
+    editor.document.catalog_photo = Some(id);
+    editor.document.opened_at(photo.clone());
+    editor.document.edit.change(None, |r| r.exposure = 0.6);
+    assert!(editor.flush());
+    let stored = |e: &Editor| {
+        e.library
+            .as_ref()
+            .unwrap()
+            .session
+            .catalog()
+            .load_history(id)
+    };
+    assert!(matches!(
+        stored(&editor),
+        crate::catalog::StoredHistory::Saved(_)
+    ));
+    assert!(editor.document.edit.clear_history());
+    assert!(editor.flush());
+    assert_eq!(stored(&editor), crate::catalog::StoredHistory::None);
+    let saved = editor
+        .library
+        .as_ref()
+        .unwrap()
+        .session
+        .catalog()
+        .load_edit(id, &photo)?
+        .unwrap();
+    assert_eq!(saved.recipe.exposure, 0.6);
+    Ok(())
+}
+
 #[test]
 fn leaving_a_photo_mid_drag_saves_the_drag_as_a_history_step() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -240,7 +292,13 @@ fn leaving_a_photo_mid_drag_saves_the_drag_as_a_history_step() -> anyhow::Result
     assert!(editor.flush());
     assert!(!editor.document.edit.history().in_gesture());
     let library = editor.library.as_ref().unwrap();
-    let history = library.session.catalog().load_history(id)?.unwrap();
+    let history = library
+        .session
+        .catalog()
+        .load_history(id)
+        .readable()
+        .unwrap()
+        .unwrap();
     assert_eq!(history.applied, 1);
     assert_eq!(history.steps.len(), 1);
     assert_eq!(history.steps[0].recipe.exposure, 0.6);

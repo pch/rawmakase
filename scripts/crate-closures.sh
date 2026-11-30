@@ -45,7 +45,7 @@ check() {
         status=1
     fi
 }
-for crate in rawmakase-cancel rawmakase-fs rawmakase-tiff rawmakase-model rawmakase-interop rawmakase-editing rawmakase-catalog rawmakase-protocol; do
+for crate in rawmakase-cancel rawmakase-pack rawmakase-fs rawmakase-tiff rawmakase-model rawmakase-interop rawmakase-editing rawmakase-catalog rawmakase-protocol; do
     check "$crate" "$leaf"
 done
 # The extension protocol, the SDK, the host and cargo-rawmakase build without the
@@ -98,23 +98,24 @@ check rawmakase-hdr-merge "rawmakase|rawmakase-catalog|rawmakase-export|rawmakas
 # Photo Merge > Panorama reads RAWs through decoding: no app, catalog, export,
 # window, GUI, C imaging library or inference.
 check rawmakase-pano "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-denoise|$gui|$c_imaging|$inference"
-# Inference itself is a leaf: it runs the ONNX Runtime and AI Denoise's model, and
-# knows no workspace crate but the cancellation token (not the selection models or
-# the remote worker built on it), and no window, GPU or imaging library.
+# Inference itself is a leaf: it runs the ONNX Runtime and AI Denoise's model,
+# and knows no workspace crate but the cancellation token and the pack record
+# (not the selection models or the remote worker built on it), and no window,
+# GPU or imaging library.
 check rawmakase-inference "rawmakase|rawmakase-model|rawmakase-catalog|rawmakase-engine|rawmakase-export|rawmakase-interop|rawmakase-decode|rawmakase-protocol|rawmakase-selection|rawmakase-remote|wgpu.*|naga|$gui|$native"
 # AI Denoise's service sits on inference and decoding: no app, catalog,
 # export, selection model, installer or HTTP client (whether its pack is
-# installed is the model's to answer), window, GUI or C imaging library. It
+# installed is rawmakase-pack's to answer), window, GUI or C imaging library. It
 # reaches wgpu only through the renderer, whose decoded-image types it passes on.
 check rawmakase-denoise "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-selection|rawmakase-remote|rawmakase-install|ureq|rustls.*|$gui|$c_imaging"
 # What RAWmakase downloads on request is checked and put in a folder its
-# caller names: no workspace crate but the model, and no inference, GPU, GUI
-# or native imaging library (an HTTPS client brings ring, built from C, which
-# decoding's trees must not share).
+# caller names: no workspace crate but the model and the pack record, and no
+# inference, GPU, GUI or native imaging library (an HTTPS client brings ring,
+# built from C, which decoding's trees must not share).
 check rawmakase-install "rawmakase|rawmakase-inference|rawmakase-selection|rawmakase-engine|rawmakase-decode|rawmakase-raw|rawmakase-interop|rawmakase-catalog|wgpu.*|naga|$gui|$native|$inference"
 # The selection models take pixels and return coverage: no workspace crate but
-# inference and the cancellation token, and no edit, catalog, renderer, decoder,
-# extension host, window, GPU or imaging library.
+# inference, the cancellation token and the pack record, and no edit, catalog,
+# renderer, decoder, extension host, window, GPU or imaging library.
 check rawmakase-selection "rawmakase|rawmakase-model|rawmakase-catalog|rawmakase-engine|rawmakase-export|rawmakase-interop|rawmakase-decode|rawmakase-protocol|rawmakase-remote|rawmakase-extension.*|wgpu.*|naga|$gui|$native"
 # The remote worker and its client sit on top of the selection models and inference (and the cancellation token) alone: the protocol
 # and the worker know no catalog, renderer, GUI or native library, and only the

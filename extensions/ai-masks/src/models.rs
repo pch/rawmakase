@@ -11,7 +11,7 @@
 //! still find it.
 use rawmakase_extension::protocol::message::NeedsSetup;
 use rawmakase_install::models::{InstallError, Progress};
-use rawmakase_model::storage::pinned::{PinnedFile, is_installed};
+use rawmakase_pack::{PinnedFile, is_installed};
 use rawmakase_selection::manifest::{all_files, sky_files};
 use rawmakase_selection::{SKY, SUBJECT};
 use std::path::{Path, PathBuf};
@@ -27,20 +27,10 @@ impl Pack {
     pub(crate) const ALL: [Self; 2] = [Self::Subject, Self::Sky];
 
     pub(crate) fn files(self) -> Vec<PinnedFile> {
-        let files = match self {
+        match self {
             Self::Subject => all_files(),
             Self::Sky => sky_files(),
-        };
-        files
-            .into_iter()
-            .map(|f| PinnedFile {
-                name: f.name,
-                size_bytes: f.size_bytes,
-                sha256: f.sha256,
-                url: f.url,
-                fallback: f.fallback,
-            })
-            .collect()
+        }
     }
     /// The folder it is kept in, named for the model and its contract version,
     /// so a replacement model sits beside it.
@@ -126,7 +116,7 @@ impl Models {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rawmakase_model::storage::pinned::{RECEIPT, receipt};
+    use rawmakase_pack::{RECEIPT, receipt};
 
     /// `pack`'s files at their sizes in `dir`, with its receipt when `receipt`.
     fn fake_install(dir: &Path, pack: Pack, with_receipt: bool) {
