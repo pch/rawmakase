@@ -283,7 +283,7 @@ mod tests {
             .collect();
         listed.sort_unstable();
         assert_eq!(listed, wanted);
-        assert!(entry.starts_with("[Thumbnailer Entry]\n"), "{entry}");
+        assert_eq!(entry.lines().next(), Some("[Thumbnailer Entry]"));
         assert!(
             entry
                 .lines()
