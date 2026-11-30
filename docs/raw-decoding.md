@@ -302,9 +302,16 @@ tells the edit that Temp and Tint do not apply (`Recipe::update_wb` keeps
 the gains at 1, masks' Temp and Tint do nothing, rendering ignores gains a
 preset or another photo's edit brought, and Develop disables White
 Balance), as Lightroom does. Like small RAWs they develop at full size in
-both modes. Linear raw of floating-point samples (Lightroom's HDR merges,
-under a WhiteLevel of 32768) keeps its floats, as linear values under its
-white (see above).
+both modes, unless larger than 100 megapixels (`raw::HALF_BEYOND_PIXELS`,
+1.2 GB of developed floats: merged panoramas, and an HDR merge of a
+100-megapixel camera): those the reduced mode develops at half size, laid
+out as every draft is (`demosaic::half_block` and `demosaic::halve`), each
+pixel the mean of its 2 × 2 block of developed pixels. The developed
+full-size image is never made, and the draft kept is a quarter of it; the
+decoder's samples (and a monochrome DNG's grey) are still held, at their
+full size, while the draft develops from them. Linear raw of floating-point
+samples (Lightroom's HDR merges, under a WhiteLevel of 32768) keeps its
+floats, as linear values under its white (see above).
 
 JPEG XL tiles (compression 52546, Lightroom's HDR and panorama merges) are
 decoded by jxl-oxide (`codec::jxl`), with two departures from its defaults

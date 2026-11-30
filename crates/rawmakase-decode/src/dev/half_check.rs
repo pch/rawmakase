@@ -23,7 +23,8 @@
 //! recordings; the caller passes them). Without a reference a file is held to
 //! the absolute limits [`MAX_MEAN`], [`MAX_P95`], [`DETAIL`] and
 //! [`FALLBACK_RATIO`]. Two kinds of file take their own time reference: a
-//! small RAW develops at full size in both modes, and an X-Trans draft is the
+//! small RAW or a linear DNG up to 100 megapixels develops at full size in both
+//! modes, and an X-Trans draft is the
 //! full demosaic reduced (it keeps the directional demosaic's freedom from
 //! moiré, which a cheaper draft would lose), so their half-size path may cost
 //! their full develop: a reference ratio of 1.
@@ -84,8 +85,8 @@ pub struct HalfCheck {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub half: Option<[u32; 2]>,
     /// Whether the half-size decode is the full decode's halves (⌈W/2⌉ ×
-    /// ⌈H/2⌉); small RAWs develop at full size in both modes and are judged
-    /// on their time only.
+    /// ⌈H/2⌉); small RAWs and linear DNGs up to 100 megapixels develop at full
+    /// size in both modes and are judged on their time only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub halved: Option<bool>,
     /// Whether the photo is X-Trans data.
