@@ -137,6 +137,7 @@ static LIBRARY: &[Row] = &[
         "Select the flagged photos",
     ),
     row(&[Keys(&b::FILTERS)], "Turn the filters off / on"),
+    row(&[Keys(&b::LIBRARY_FIND)], "Search in the Library"),
     row(&[Keys(&b::GRID_CELL_STYLE)], "Cycle the grid cell style"),
     row(
         &[Keys(&b::GRID_DELETE)],

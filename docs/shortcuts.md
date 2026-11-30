@@ -290,6 +290,7 @@ names where they have one. Fixed commands keep their keys.
 | `rating:lower` | Lower the rating |
 | `rating:raise` | Raise the rating |
 | `filters` | Turn the filters off / on |
+| `library:find` | Search in the Library: the grid's Search field (Cmd+F), with the window's bars and lights back |
 | `library:compare` | Compare the active photo with the next |
 | `library:survey` | Survey the selected photos |
 | `close_view` | Back to the grid |

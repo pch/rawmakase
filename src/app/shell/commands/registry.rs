@@ -122,6 +122,7 @@ pub(in crate::app) static COMMANDS: &[Command] = &[
     command("rating:lower", "Lower the rating"),
     command("rating:raise", "Raise the rating"),
     command("filters", "Turn the filters off / on"),
+    command("library:find", "Search in the Library"),
     command("library:compare", "Compare the active photo with the next"),
     command("library:survey", "Survey the selected photos"),
     command("close_view", "Back to the grid"),
@@ -440,6 +441,9 @@ pub(in crate::app) mod bindings {
         // The Library's views (`Library::selection_keys`).
         // From the search field too, but not with a menu open.
         FILTERS = b("filters", Library, &[d(&[Key::L], CMD).once_per_press()])
+            .guarded(Guards::POPUP.with(Guards::BUSY).with(Guards::MODAL));
+        // Lightroom's Find: the grid's Search field, from any Library view.
+        LIBRARY_FIND = b("library:find", Library, &[d(&[Key::F], CMD).once_per_press()])
             .guarded(Guards::POPUP.with(Guards::BUSY).with(Guards::MODAL));
         // Create Collection…, as Lightroom's Library has it.
         NEW_COLLECTION = b("collection:new", Library, &[d(&[Key::N], CMD).once_per_press()])

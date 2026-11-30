@@ -89,6 +89,10 @@ fn a_command_that_works_while_typing_needs_a_key_that_doesnt_type() {
         refused("filters", "Shift+L", Os::Other),
         Some(Refusal::Typing)
     );
+    assert_eq!(
+        refused("library:find", "F", Os::Other),
+        Some(Refusal::Typing)
+    );
     assert_eq!(refused("preferences", "Cmd+P", Os::Other), None);
     assert_eq!(refused("preferences", "F9", Os::Other), None);
     assert_eq!(refused("preferences", "Ctrl+P", Os::Macos), None);

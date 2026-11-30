@@ -786,6 +786,64 @@ fn grid_keys_open_views_cycle_cells_and_act_on_the_selection() {
     );
 }
 
+/// Lightroom's Find: Cmd+F gives the grid's Search field the keyboard from any
+/// Library view, bringing back the bars and the lights that hide it, and does
+/// nothing with a menu open.
+#[test]
+fn cmd_f_types_into_the_librarys_search() {
+    let typed = |f: &mut Fixture| {
+        f.frame(vec![egui::Event::Text("DSC".into())]);
+        let layout = f.library().layout();
+        (layout.view, layout.query)
+    };
+    for place in [Place::Grid, Place::Loupe, Place::Compare, Place::Survey] {
+        let mut f = Fixture::new(place);
+        tap_in(&mut f, Key::F, cmd());
+        assert_eq!(typed(&mut f), ("grid".into(), "DSC".into()), "{place:?}");
+    }
+    // Without it, the text goes nowhere.
+    let mut f = Fixture::new(Place::Grid);
+    assert_eq!(typed(&mut f).1, "");
+    // The whole-window mode ends and the lights come on.
+    let mut f = Fixture::new(Place::Grid);
+    f.tap(Key::F, NONE);
+    f.e.lights = crate::app::shell::lights::Lights::Dim;
+    assert!(f.e.chrome.hidden(Module::Library));
+    tap_in(&mut f, Key::F, cmd());
+    assert!(f.e.chrome.shown(Module::Library));
+    assert_eq!(f.e.lights, crate::app::shell::lights::Lights::On);
+    assert_eq!(typed(&mut f).1, "DSC");
+    let mut f = Fixture::new(Place::LoupePopup);
+    tap_in(&mut f, Key::F, cmd());
+    assert_eq!(typed(&mut f), ("loupe".into(), "".into()));
+    // Nor while work holds the window, as a system file dialog does.
+    let mut f = Fixture::new(Place::Loupe);
+    assert!(f.e.activity.begin_dialog());
+    tap_in(&mut f, Key::F, cmd());
+    assert_eq!(f.library().layout().view, "loupe");
+    // Taken after the frame's other keys, which act in the view they were
+    // pressed in: E or F then Cmd+F ends in the grid's Search, and J in the
+    // Loupe does not cycle the grid's cells.
+    for key in [Key::E, Key::F] {
+        let mut f = Fixture::new(Place::Grid);
+        f.taps(&[(key, NONE), (Key::F, cmd())]);
+        assert_eq!(typed(&mut f), ("grid".into(), "DSC".into()), "{key:?}");
+    }
+    let mut f = Fixture::new(Place::Loupe);
+    let cells = f.library().layout().cell_style;
+    f.taps(&[(Key::J, NONE), (Key::F, cmd())]);
+    assert_eq!(f.library().layout().cell_style, cells);
+    // A request the bar is not drawn for lapses, rather than take the keyboard
+    // once the bar is back.
+    let mut f = Fixture::new(Place::Grid);
+    f.tap(Key::F, NONE);
+    f.library().find();
+    f.frame(Vec::new());
+    f.tap(Key::Escape, NONE);
+    assert!(f.e.chrome.shown(Module::Library));
+    assert_eq!(typed(&mut f).1, "");
+}
+
 #[test]
 fn stack_keys_group_and_ungroup_the_selection() {
     let mut f = Fixture::new(Place::Grid);
