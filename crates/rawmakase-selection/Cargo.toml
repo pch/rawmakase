@@ -9,7 +9,8 @@ publish = false
 
 [dependencies]
 rawmakase-cancel = { path = "../rawmakase-cancel", version = "0.1.0" }
-# The ONNX Runtime loader, the session helpers, ModelFile and InferenceError.
+rawmakase-pack = { path = "../rawmakase-pack", version = "0.1.0" }
+# The ONNX Runtime loader, the session helpers and InferenceError.
 rawmakase-inference = { path = "../rawmakase-inference", version = "0.1.0" }
 # The same release as rawmakase-inference's, which opens the runtime library:
 # `load-dynamic` links none. The provider features (`cuda`, `coreml`) are

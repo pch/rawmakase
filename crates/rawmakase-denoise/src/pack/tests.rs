@@ -1,5 +1,5 @@
 use super::*;
-use rawmakase_model::storage::pinned::{RECEIPT, receipt};
+use rawmakase_pack::{RECEIPT, receipt};
 
 /// AI Denoise's model is installed only with its licence and credit beside it: a
 /// folder without `LICENSE` or `NOTICE`, receipt or not, is not an install.

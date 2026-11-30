@@ -2,7 +2,7 @@
 //! downloaded from where the release pins it (or, in tests, copied from a folder).
 //! Nothing is published until its size and SHA-256 match the manifest, and the
 //! pack counts as installed only once a receipt naming exactly those files is
-//! written ([`rawmakase_model::storage::pinned`], which owns the record of a
+//! written ([`rawmakase_pack`], which owns the record of a
 //! pinned file and the receipt's format, and answers whether a pack is
 //! installed without this crate's HTTP client). Downloads resume where they stopped, in this session or a later
 //! one, and one install at a time runs across the app's running instances.
@@ -10,7 +10,7 @@
 //! Which packs exist, and which folder each has, is the caller's:
 //! `rawmakase_denoise::pack` for AI Denoise's model, and an extension
 //! for its own.
-use rawmakase_model::storage::pinned::{PinnedFile, RECEIPT, has, receipt};
+use rawmakase_pack::{PinnedFile, RECEIPT, has, receipt};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::Path;

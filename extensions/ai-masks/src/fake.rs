@@ -235,7 +235,7 @@ pub fn remote_worker() -> (String, Arc<Mutex<Calls>>) {
 /// wouldn't.
 pub fn install(
     dir: &Path,
-    files: &[rawmakase_model::storage::pinned::PinnedFile],
+    files: &[rawmakase_pack::PinnedFile],
     progress: &rawmakase_install::models::Progress,
 ) -> Result<(), rawmakase_install::models::InstallError> {
     let failed = |e: std::io::Error| rawmakase_install::models::InstallError::Failed(e.to_string());
@@ -249,8 +249,8 @@ pub fn install(
         progress.report(done);
     }
     std::fs::write(
-        dir.join(rawmakase_model::storage::pinned::RECEIPT),
-        rawmakase_model::storage::pinned::receipt(files),
+        dir.join(rawmakase_pack::RECEIPT),
+        rawmakase_pack::receipt(files),
     )
     .map_err(failed)
 }

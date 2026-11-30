@@ -189,7 +189,7 @@ mod tests {
     /// elsewhere on this computer is not its, and one placed in its folder is.
     #[test]
     fn the_installer_looks_only_in_its_own_folder() {
-        use crate::storage::pinned::{RECEIPT, receipt};
+        use rawmakase_pack::{RECEIPT, receipt};
         let dir = tempfile::tempdir().unwrap();
         let installer = Installer::new(dir.path().to_path_buf());
         assert!(!installer.installed());
