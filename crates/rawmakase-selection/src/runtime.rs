@@ -6,6 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use ort::environment::Environment;
 use ort::session::Session as OrtSession;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::value::TensorRef;
@@ -16,8 +17,9 @@ use rawmakase_inference::runtime::{
 };
 
 use crate::auto::{self, SIDE};
-use crate::kinds;
-use crate::manifest::{ModelSpec, PANOPTIC, SKY, SUBJECT, all_files, sky_files};
+use crate::kinds::Kinds;
+use crate::manifest::{ModelSpec, PANOPTIC, SKY, SUBJECT, all_files, decoder_files, sky_files};
+use crate::networks::{self, Input, PanopticAnswer, SkyAnswer, Tensor, names};
 use crate::onnx_patch;
 use crate::panoptic::{self, Labels};
 use crate::process::{self, Coverage, Prompt, RgbImage};
@@ -44,13 +46,7 @@ impl Subject {
                     GraphOptimizationLevel::All,
                     provider,
                 )?,
-                build_session(
-                    &environment,
-                    &dir.join(spec.decoder_file),
-                    threads,
-                    GraphOptimizationLevel::All,
-                    provider,
-                )?,
+                Decoder::network(&environment, dir, threads, provider)?,
                 // The half-precision graph breaks the full fusion pass.
                 build_session(
                     &environment,
@@ -66,8 +62,31 @@ impl Subject {
         })??;
         Ok(Session {
             encoder,
-            decoder,
             panoptic,
+            decoder: Decoder {
+                network: decoder,
+                spec,
+                provider,
+            },
+        })
+    }
+
+    /// Opens the runtime `options` names and SAM 2's decoder alone in folder `dir`,
+    /// which needs only the decoder's files ([`decoder_files`]).
+    pub fn load_decoder(dir: &Path, options: &LoadOptions) -> Result<Decoder, InferenceError> {
+        let environment = load_runtime_with(options)?;
+        let spec = SUBJECT;
+        check_files(dir, &decoder_files())?;
+        let threads = options.threads.unwrap_or_else(default_threads).max(1);
+        let provider = options.provider.unwrap_or_default();
+        let network = catch_unwind(AssertUnwindSafe(|| {
+            Decoder::network(&environment, dir, threads, provider)
+        }))
+        .map_err(|_| {
+            InferenceError::Failed("ONNX Runtime panicked while loading the model".into())
+        })??;
+        Ok(Decoder {
+            network,
             spec,
             provider,
         })
@@ -210,21 +229,27 @@ impl SkySession {
         let started = Instant::now();
         self.last = None;
         cancelled(cancel)?;
-        process::check_image(image)?;
-        let (width, height) = sky_input_size(image.width, image.height);
-        let tensor = process::preprocess_sized(image, width, height, SKY.mean, SKY.std)?;
+        let input = networks::sky_input(image)?;
         cancelled(cancel)?;
-        let answered = self.on_gpu(&tensor, width, height);
+        let answered = self.on_gpu(&input);
         // The converted model's run can't be cancelled: a cancel that came meanwhile is
         // seen here, before its answer is used or ONNX Runtime is opened in its place.
         cancelled(cancel)?;
-        let (probability, kinds) = match answered {
+        let (answer, kinds) = match answered {
             Some(answer) => answer,
-            None => self.on_cpu(&tensor, width, height, cancel)?,
+            None => self.on_cpu(&input, cancel)?,
         };
+        // The class scores are read into kinds: only the probability is kept for the edge.
+        let SkyAnswer { probability, .. } = answer;
         let modelled = Instant::now();
-        let (coverage, modes) =
-            auto::sky_with_modes(image, &probability, width, height, &kinds, cancel)?;
+        let (coverage, modes) = auto::sky_with_modes(
+            image,
+            &probability.data,
+            input.width,
+            input.height,
+            &kinds,
+            cancel,
+        )?;
         self.last = Some(SkyTimings {
             model: modelled - started,
             edge: modelled.elapsed(),
@@ -235,30 +260,22 @@ impl SkySession {
         Ok(coverage)
     }
 
-    /// The converted model's answer for `tensor`, an input of `width` x `height`: the sky's
-    /// probability and the classes read from the class scores. `None` when there is no
-    /// converted model or it has no function for the size; a failure lets go of it, so this
-    /// photo and the later ones are selected on the CPU, and keeps why
-    /// ([`SkySession::take_gpu_failure`]).
+    /// The converted model's answer for `input`, and the kinds of sky read from its class
+    /// scores. `None` when there is no converted model or it has no function for the
+    /// size; a failure lets go of it, so this photo and the later ones are selected on the
+    /// CPU, and keeps why ([`SkySession::take_gpu_failure`]).
     #[cfg(target_vendor = "apple")]
-    fn on_gpu(
-        &mut self,
-        tensor: &[f32],
-        width: usize,
-        height: usize,
-    ) -> Option<(Vec<f32>, kinds::Kinds)> {
+    fn on_gpu(&mut self, input: &Input) -> Option<(SkyAnswer, Kinds)> {
         let gpu = self.gpu.as_mut()?;
-        if !crate::core_ml::CoreMlSky::fits(width, height) {
+        if !crate::core_ml::CoreMlSky::fits(input.width, input.height) {
             return None;
         }
-        let answer = gpu.run(tensor, width, height).and_then(|answer| {
-            let shape = answer.scores_shape.map(|d| d as i64);
-            let (classes, grid_width, grid_height) = logits_grid(&shape, width, height)?;
-            Ok((
-                answer.probability,
-                kinds::kinds(&answer.scores, classes, grid_width, grid_height)?,
-            ))
-        });
+        let answer = gpu
+            .run(&input.tensor, input.width, input.height)
+            .and_then(|answer| {
+                let kinds = answer.kinds(input.width, input.height)?;
+                Ok((answer, kinds))
+            });
         match answer {
             Ok(answer) => {
                 self.provider = Provider::CoreML;
@@ -273,19 +290,18 @@ impl SkySession {
     }
 
     #[cfg(not(target_vendor = "apple"))]
-    fn on_gpu(&mut self, _: &[f32], _: usize, _: usize) -> Option<(Vec<f32>, kinds::Kinds)> {
+    fn on_gpu(&mut self, _: &Input) -> Option<(SkyAnswer, Kinds)> {
         None
     }
 
-    /// ONNX Runtime's answer for `tensor`, as [`SkySession::on_gpu`]'s, its session opened
+    /// ONNX Runtime's answer for `input`, as [`SkySession::on_gpu`]'s, its session opened
     /// first when it is not yet.
     fn on_cpu(
         &mut self,
-        tensor: &[f32],
-        width: usize,
-        height: usize,
+        input: &Input,
         cancel: Cancel<'_>,
-    ) -> Result<(Vec<f32>, kinds::Kinds), InferenceError> {
+    ) -> Result<(SkyAnswer, Kinds), InferenceError> {
+        let (width, height) = (input.width, input.height);
         if self.network.is_none() {
             // Opening the session reads the whole sky model: not for a photo already cancelled.
             cancelled(cancel)?;
@@ -294,10 +310,11 @@ impl SkySession {
         let (network, provider) = self.network.as_mut().expect("opened above");
         self.provider = *provider;
         guarded(cancel, |options| {
-            let input =
-                TensorRef::from_array_view(([1usize, 3, height, width], tensor)).map_err(failed)?;
+            let pixels =
+                TensorRef::from_array_view(([1usize, 3, height, width], &input.tensor[..]))
+                    .map_err(failed)?;
             let outputs = network
-                .run_with_options(ort::inputs!["pixel_values" => input], options)
+                .run_with_options(ort::inputs![names::PIXEL_VALUES => pixels], options)
                 .map_err(failed)?;
             let get = |name: &str| {
                 let output = outputs.get(name).ok_or_else(|| {
@@ -305,51 +322,17 @@ impl SkySession {
                 })?;
                 output.try_extract_tensor::<f32>().map_err(failed)
             };
-            let (shape, data) = get("sky")?;
-            let expected = [1, height as i64, width as i64];
-            if **shape != expected {
-                return Err(InferenceError::OutputInvalid(format!(
-                    "the sky model answered with shape {shape:?}, expected {expected:?}"
-                )));
-            }
-            let probability = data.to_vec();
+            let (shape, probability) = get(names::SKY)?;
+            let probability = Tensor::from_runtime(shape, probability)?;
             let (shape, logits) = get(SKY.logits)?;
-            let (classes, grid_width, grid_height) = logits_grid(shape, width, height)?;
-            Ok((
+            let answer = SkyAnswer {
                 probability,
-                kinds::kinds(logits, classes, grid_width, grid_height)?,
-            ))
+                scores: Tensor::from_runtime(shape, logits)?,
+            };
+            let kinds = answer.kinds(width, height)?;
+            Ok((answer, kinds))
         })
     }
-}
-
-/// The classes and grid of the sky model's class scores for an input of `width` x
-/// `height`: one image, on a grid a quarter of the input's sides.
-fn logits_grid(
-    shape: &[i64],
-    width: usize,
-    height: usize,
-) -> Result<(usize, usize, usize), InferenceError> {
-    let dims: Vec<usize> = shape
-        .iter()
-        .filter_map(|d| usize::try_from(*d).ok())
-        .collect();
-    match dims[..] {
-        [1, classes, h, w] if dims.len() == shape.len() && h == height / 4 && w == width / 4 => {
-            Ok((classes, w, h))
-        }
-        _ => Err(InferenceError::OutputInvalid(format!(
-            "the sky model's class scores have shape {shape:?} for a {width}x{height} input"
-        ))),
-    }
-}
-
-/// What the sky model is fed for a photo of `width` x `height`: scaled to the long edge,
-/// its proportions kept, unless that would leave a side too short for the network.
-pub(crate) fn sky_input_size(width: usize, height: usize) -> (usize, usize) {
-    let scale = SKY.long_edge as f64 / width.max(height) as f64;
-    let side = |v: usize| ((v as f64 * scale).round() as usize).max(SKY.min_side);
-    (side(width), side(height))
 }
 
 /// What the image encoder made of one photo: reused for every click on it. The
@@ -359,6 +342,26 @@ pub struct Embedding {
     image: RgbImage,
 }
 impl Embedding {
+    /// The image encoder's three outputs for `image` ([`names::ENCODER_OUTPUTS`], each
+    /// `[1, channels, height, width]`, none of them empty), from a run on [`networks::encoder_input`] of it:
+    /// for an app that runs the encoder its own way. Checked as
+    /// [`Session::embed`]'s are.
+    pub fn from_outputs(outputs: [Tensor; 3], image: RgbImage) -> Result<Self, InferenceError> {
+        process::check_image(&image)?;
+        let checked = |output: Tensor| match output.dims::<4>("an encoder output")? {
+            dims @ [1, ..] if !dims.contains(&0) => Ok((dims, output.data)),
+            _ => Err(InferenceError::OutputInvalid(format!(
+                "an encoder output has shape {:?}",
+                output.shape
+            ))),
+        };
+        let [f0, f1, f2] = outputs.map(checked);
+        Ok(Embedding {
+            features: [f0?, f1?, f2?],
+            image,
+        })
+    }
+
     /// Bytes held.
     pub fn bytes(&self) -> usize {
         self.features
@@ -369,12 +372,22 @@ impl Embedding {
     }
 }
 
-/// A loaded model. Not `Sync`: one run at a time per session, which is also what
-/// ONNX Runtime's `Run` expects here. Dropping it releases the model's memory.
+/// A loaded model: the image encoder, the panoptic model and SAM 2's decoder. Not
+/// `Sync`: one run at a time per session, which is also what ONNX Runtime's `Run`
+/// expects here. Dropping it releases the model's memory.
 pub struct Session {
     encoder: OrtSession,
-    decoder: OrtSession,
     panoptic: OrtSession,
+    decoder: Decoder,
+}
+
+/// SAM 2's prompt encoder and mask decoder alone ([`Subject::load_decoder`]): what
+/// answers a prompt on an embedding, and finishes Subject from an embedding and labels
+/// made elsewhere. For an app that runs the image encoder and the panoptic model its
+/// own way, which then loads one network of tens of megabytes, not three of hundreds.
+/// Not `Sync`; dropping it releases the network's memory.
+pub struct Decoder {
+    network: OrtSession,
     spec: ModelSpec,
     provider: Provider,
 }
@@ -393,7 +406,7 @@ impl Analysis {
     pub fn subject(&self) -> Result<Coverage, InferenceError> {
         auto::subject(&self.embedding.image, &self.subject_mask)
     }
-    /// The embedding, for [`Session::segment`].
+    /// The embedding, for [`Session::segment`] or [`Decoder::segment`].
     pub fn embedding(&self) -> &Embedding {
         &self.embedding
     }
@@ -413,14 +426,14 @@ struct Decoded {
 
 impl Session {
     pub fn spec(&self) -> &ModelSpec {
-        &self.spec
+        &self.decoder.spec
     }
 
     /// The provider the runtime accepted for these sessions. Loading failed
     /// outright when a requested accelerator could not be registered, so this
     /// never names hardware the sessions were not built with.
     pub fn provider(&self) -> Provider {
-        self.provider
+        self.decoder.provider
     }
 
     /// Runs the image encoder on `image`. This is the expensive step (about a second);
@@ -433,7 +446,75 @@ impl Session {
         image: &RgbImage,
         cancel: Cancel<'_>,
     ) -> Result<Embedding, InferenceError> {
-        embed_with(&mut self.encoder, &self.spec, image, cancel)
+        embed_with(&mut self.encoder, image, cancel)
+    }
+
+    /// Everything Subject needs of a photo: the embedding, where DETR finds its people and
+    /// animals, and SAM 2's outline of each. About two seconds; cancellable.
+    pub fn analyze(
+        &mut self,
+        image: &RgbImage,
+        cancel: Cancel<'_>,
+    ) -> Result<Analysis, InferenceError> {
+        // The two networks do not depend on each other: run them together.
+        let (embedding, labels) = {
+            let (encoder, panoptic) = (&mut self.encoder, &mut self.panoptic);
+            std::thread::scope(|scope| {
+                let embedding = scope.spawn(move || embed_with(encoder, image, cancel));
+                let labels = panoptic_with(panoptic, image, cancel);
+                let embedding = embedding.join().unwrap_or_else(|_| {
+                    Err(InferenceError::Failed(
+                        "the image encoder stopped unexpectedly".into(),
+                    ))
+                });
+                (embedding, labels)
+            })
+        };
+        self.decoder.analyze_from(embedding?, labels?, cancel)
+    }
+
+    /// [`Decoder::segment`] by this session's decoder.
+    pub fn segment(
+        &mut self,
+        embedding: &Embedding,
+        prompt: &Prompt,
+        cancel: Cancel<'_>,
+    ) -> Result<Coverage, InferenceError> {
+        self.decoder.segment(embedding, prompt, cancel)
+    }
+
+    /// [`Decoder::analyze_from`] by this session's decoder.
+    pub fn analyze_from(
+        &mut self,
+        embedding: Embedding,
+        labels: Labels,
+        cancel: Cancel<'_>,
+    ) -> Result<Analysis, InferenceError> {
+        self.decoder.analyze_from(embedding, labels, cancel)
+    }
+}
+
+impl Decoder {
+    /// SAM 2's decoder in folder `dir` as ONNX Runtime's session, as both
+    /// [`Subject::load_with`] and [`Subject::load_decoder`] open it.
+    fn network(
+        environment: &Environment,
+        dir: &Path,
+        threads: usize,
+        provider: Provider,
+    ) -> Result<OrtSession, InferenceError> {
+        build_session(
+            environment,
+            &dir.join(SUBJECT.decoder_file),
+            threads,
+            GraphOptimizationLevel::All,
+            provider,
+        )
+    }
+
+    /// The provider the runtime accepted for the decoder.
+    pub fn provider(&self) -> Provider {
+        self.provider
     }
 
     /// The mask for `prompt` on an embedded photo, as 8-bit coverage at the photo's
@@ -466,30 +547,22 @@ impl Session {
         Ok(coverage)
     }
 
-    /// Everything Subject needs of a photo: the embedding, where DETR finds its people and
-    /// animals, and SAM 2's outline of each. About two seconds; cancellable.
-    pub fn analyze(
+    /// [`Session::analyze`] from an embedding and the panoptic model's labels made
+    /// elsewhere, by an app that runs those networks its own way
+    /// ([`Embedding::from_outputs`], [`PanopticAnswer::labels`]): SAM 2's outline of each
+    /// person and animal, by this decoder.
+    pub fn analyze_from(
         &mut self,
-        image: &RgbImage,
+        embedding: Embedding,
+        labels: Labels,
         cancel: Cancel<'_>,
     ) -> Result<Analysis, InferenceError> {
-        // The two networks do not depend on each other: run them together.
-        let (embedding, labels) = {
-            let (encoder, panoptic, spec) = (&mut self.encoder, &mut self.panoptic, &self.spec);
-            std::thread::scope(|scope| {
-                let embedding = scope.spawn(move || embed_with(encoder, spec, image, cancel));
-                let labels = panoptic_with(panoptic, image, cancel);
-                let embedding = embedding.join().unwrap_or_else(|_| {
-                    Err(InferenceError::Failed(
-                        "the image encoder stopped unexpectedly".into(),
-                    ))
-                });
-                (embedding, labels)
-            })
-        };
-        let (embedding, labels) = (embedding?, labels?);
         let side = self.spec.mask_size;
         debug_assert_eq!(side, SIDE);
+        // Labels may be an app's own: each mask is on the grid before it is read.
+        for instance in &labels.instances {
+            auto::check(instance.mask.len())?;
+        }
         let candidates = |decoded: &Decoded| -> Vec<Vec<bool>> {
             (0..3)
                 .map(|k| {
@@ -548,18 +621,18 @@ impl Session {
         let (points, labels, bounds) = prompt.tensors(&self.spec);
         let n = labels.len();
         let boxes = bounds.len() / 4;
-        let decoder = &mut self.decoder;
+        let decoder = &mut self.network;
         let (logits, scores, object) = guarded(cancel, |options| {
             let [f0, f1, f2] = &embedding.features;
             let outputs = decoder
                 .run_with_options(
                     ort::inputs![
-                        "input_points" => TensorRef::from_array_view(([1usize, 1, n, 2], &points[..])).map_err(failed)?,
-                        "input_labels" => TensorRef::from_array_view(([1usize, 1, n], &labels[..])).map_err(failed)?,
-                        "input_boxes" => TensorRef::from_array_view(([1usize, boxes, 4], &bounds[..])).map_err(failed)?,
-                        "image_embeddings.0" => view(f0)?,
-                        "image_embeddings.1" => view(f1)?,
-                        "image_embeddings.2" => view(f2)?,
+                        names::DECODER_POINTS => TensorRef::from_array_view(([1usize, 1, n, 2], &points[..])).map_err(failed)?,
+                        names::DECODER_LABELS => TensorRef::from_array_view(([1usize, 1, n], &labels[..])).map_err(failed)?,
+                        names::DECODER_BOXES => TensorRef::from_array_view(([1usize, boxes, 4], &bounds[..])).map_err(failed)?,
+                        names::ENCODER_OUTPUTS[0] => view(f0)?,
+                        names::ENCODER_OUTPUTS[1] => view(f1)?,
+                        names::ENCODER_OUTPUTS[2] => view(f2)?,
                     ],
                     options,
                 )
@@ -572,9 +645,9 @@ impl Session {
                 Ok(data.to_vec())
             };
             Ok((
-                get("pred_masks")?,
-                get("iou_scores")?,
-                get("object_score_logits")?,
+                get(names::DECODER_MASKS)?,
+                get(names::DECODER_SCORES)?,
+                get(names::DECODER_OBJECT)?,
             ))
         })?;
         let side = self.spec.mask_size;
@@ -610,60 +683,31 @@ impl Decoded {
 
 fn embed_with(
     encoder: &mut OrtSession,
-    spec: &ModelSpec,
     image: &RgbImage,
     cancel: Cancel<'_>,
 ) -> Result<Embedding, InferenceError> {
     cancelled(cancel)?;
-    let tensor = process::preprocess(image, spec.input_size, spec.mean, spec.std)?;
+    let input = networks::encoder_input(image)?;
     cancelled(cancel)?;
-    let size = spec.input_size;
-    let features = guarded(cancel, |options| {
-        let input =
-            TensorRef::from_array_view(([1usize, 3, size, size], &tensor[..])).map_err(failed)?;
+    let outputs = guarded(cancel, |options| {
+        let pixels =
+            TensorRef::from_array_view(([1usize, 3, input.height, input.width], &input.tensor[..]))
+                .map_err(failed)?;
         let outputs = encoder
-            .run_with_options(ort::inputs!["pixel_values" => input], options)
+            .run_with_options(ort::inputs![names::PIXEL_VALUES => pixels], options)
             .map_err(failed)?;
-        let mut features = Vec::with_capacity(3);
-        for index in 0..3 {
-            let name = format!("image_embeddings.{index}");
-            let output = outputs.get(name.as_str()).ok_or_else(|| {
+        let output = |index: usize| {
+            let name = names::ENCODER_OUTPUTS[index];
+            let output = outputs.get(name).ok_or_else(|| {
                 InferenceError::ModelInvalid(format!("the encoder has no output `{name}`"))
             })?;
             let (shape, data) = output.try_extract_tensor::<f32>().map_err(failed)?;
-            features.push((shape.iter().copied().collect::<Vec<i64>>(), data.to_vec()));
-        }
-        Ok(features)
+            Tensor::from_runtime(shape, data)
+        };
+        Ok([output(0)?, output(1)?, output(2)?])
     })?;
     cancelled(cancel)?;
-    let mut checked = Vec::with_capacity(3);
-    for (shape, data) in features {
-        let dims: Option<[usize; 4]> = (shape.len() == 4 && shape[0] == 1)
-            .then(|| {
-                let mut dims = [0usize; 4];
-                for (out, d) in dims.iter_mut().zip(&shape) {
-                    *out = usize::try_from(*d).ok()?;
-                }
-                Some(dims)
-            })
-            .flatten();
-        let count = dims.and_then(|d| d.iter().try_fold(1usize, |n, d| n.checked_mul(*d)));
-        match dims {
-            Some(dims) if count == Some(data.len()) => checked.push((dims, data)),
-            _ => {
-                return Err(InferenceError::OutputInvalid(format!(
-                    "an encoder output has shape {shape:?}"
-                )));
-            }
-        }
-    }
-    let features: [([usize; 4], Vec<f32>); 3] = checked
-        .try_into()
-        .map_err(|_| InferenceError::ModelInvalid("the encoder outputs changed".into()))?;
-    Ok(Embedding {
-        features,
-        image: image.clone(),
-    })
+    Embedding::from_outputs(outputs, image.clone())
 }
 
 /// Where the photo's people and animals are, on the [`SIDE`] grid.
@@ -673,53 +717,36 @@ fn panoptic_with(
     cancel: Cancel<'_>,
 ) -> Result<Labels, InferenceError> {
     cancelled(cancel)?;
-    process::check_image(image)?;
-    let scale = PANOPTIC.long_edge as f64 / image.width.max(image.height) as f64;
-    let width = ((image.width as f64 * scale).round() as usize).max(1);
-    let height = ((image.height as f64 * scale).round() as usize).max(1);
-    let tensor = process::preprocess_sized(image, width, height, PANOPTIC.mean, PANOPTIC.std)?;
+    let input = networks::panoptic_input(image)?;
     cancelled(cancel)?;
-    let (logits, masks, queries, classes, mask_w, mask_h) = guarded(cancel, |options| {
-        let input = TensorRef::from_array_view(([1usize, 3, height, width], &tensor[..]))
-            .map_err(failed)?;
+    let answer = guarded(cancel, |options| {
+        let pixels =
+            TensorRef::from_array_view(([1usize, 3, input.height, input.width], &input.tensor[..]))
+                .map_err(failed)?;
         // Every pixel is real: the model takes this mask at a fixed size.
-        let valid = vec![1i64; 64 * 64];
-        let mask = TensorRef::from_array_view(([1usize, 64, 64], &valid[..])).map_err(failed)?;
+        let side = PANOPTIC.pixel_mask_side;
+        let valid = vec![1i64; side * side];
+        let mask =
+            TensorRef::from_array_view(([1usize, side, side], &valid[..])).map_err(failed)?;
         let outputs = network
             .run_with_options(
-                ort::inputs!["pixel_values" => input, "pixel_mask" => mask],
+                ort::inputs![names::PIXEL_VALUES => pixels, names::PIXEL_MASK => mask],
                 options,
             )
             .map_err(failed)?;
-        let get = |name: &str| -> Result<(Vec<i64>, Vec<f32>), InferenceError> {
+        let get = |name: &str| {
             let output = outputs.get(name).ok_or_else(|| {
                 InferenceError::ModelInvalid(format!("the panoptic model has no output `{name}`"))
             })?;
             let (shape, data) = output.try_extract_tensor::<f32>().map_err(failed)?;
-            Ok((shape.iter().copied().collect(), data.to_vec()))
+            Tensor::from_runtime(shape, data)
         };
-        let (logit_shape, logits) = get("logits")?;
-        let (mask_shape, masks) = get("pred_masks")?;
-        if logit_shape.len() != 3
-            || mask_shape.len() != 4
-            || logit_shape[0] != 1
-            || mask_shape[0] != 1
-        {
-            return Err(InferenceError::OutputInvalid(format!(
-                "the panoptic output shapes are {logit_shape:?} and {mask_shape:?}"
-            )));
-        }
-        let dim = |v: i64| usize::try_from(v).unwrap_or(0);
-        Ok((
-            logits,
-            masks,
-            dim(logit_shape[1]),
-            dim(logit_shape[2]),
-            dim(mask_shape[3]),
-            dim(mask_shape[2]),
-        ))
+        Ok(PanopticAnswer {
+            logits: get(names::PANOPTIC_LOGITS)?,
+            masks: get(names::PANOPTIC_MASKS)?,
+        })
     })?;
-    panoptic::decode(&PANOPTIC, &logits, &masks, queries, classes, mask_w, mask_h)
+    answer.labels()
 }
 
 #[cfg(test)]
@@ -776,33 +803,53 @@ mod tests {
             gpu_failure: None,
         };
         let raised = std::sync::atomic::AtomicBool::new(true);
-        let tensor = vec![0.; 3 * 4 * 4];
-        let answer = session.on_cpu(&tensor, 4, 4, Cancel::new(&raised));
+        let input = Input {
+            width: 4,
+            height: 4,
+            tensor: vec![0.; 3 * 4 * 4],
+        };
+        let answer = session.on_cpu(&input, Cancel::new(&raised));
         assert!(matches!(answer, Err(InferenceError::Cancelled)));
         assert!(session.network.is_none());
     }
 
+    /// An embedding made elsewhere has the encoder's shapes: one image each, and as
+    /// many values as its shape holds.
     #[test]
-    fn the_sky_class_scores_are_one_image_on_a_quarter_grid() {
-        assert_eq!(
-            logits_grid(&[1, 150, 170, 256], 1024, 682).unwrap(),
-            (150, 256, 170)
-        );
-        for shape in [
-            &[1, 150, 171, 256][..],
-            &[2, 150, 170, 256],
-            &[150, 170, 256],
-            &[1, 150, -170, 256],
-            &[1, 150, 170, 256, 1],
-        ] {
-            assert!(
-                matches!(
-                    logits_grid(shape, 1024, 682),
-                    Err(InferenceError::OutputInvalid(_))
-                ),
-                "{shape:?}"
-            );
-        }
+    fn an_embedding_from_elsewhere_must_have_the_encoders_shapes() {
+        let image = RgbImage {
+            width: 1,
+            height: 1,
+            data: vec![0, 0, 0],
+        };
+        let output = |shape: &[usize]| Tensor {
+            shape: shape.to_vec(),
+            data: vec![0.; shape.iter().product()],
+        };
+        let good = || {
+            [
+                output(&[1, 2, 2, 2]),
+                output(&[1, 1, 2, 2]),
+                output(&[1, 1, 1, 1]),
+            ]
+        };
+        let mut short = image.clone();
+        short.data.pop();
+        assert!(Embedding::from_outputs(good(), short).is_err());
+        let embedding = Embedding::from_outputs(good(), image.clone()).unwrap();
+        assert_eq!(embedding.bytes(), (8 + 4 + 1) * 4 + 3);
+        let mut short = good();
+        short[1].data.pop();
+        assert!(Embedding::from_outputs(short, image.clone()).is_err());
+        let mut batch = good();
+        batch[0] = output(&[2, 1, 2, 2]);
+        assert!(Embedding::from_outputs(batch, image.clone()).is_err());
+        let mut flat = good();
+        flat[2] = output(&[1, 1]);
+        assert!(Embedding::from_outputs(flat, image.clone()).is_err());
+        let mut empty = good();
+        empty[1] = output(&[1, 0, 2, 2]);
+        assert!(Embedding::from_outputs(empty, image).is_err());
     }
 
     #[test]
@@ -822,12 +869,20 @@ mod tests {
         assert!(matches!(err, InferenceError::ModelInvalid(_)));
     }
 
+    /// SAM 2's decoder loads from its own files: the image encoder's and the panoptic
+    /// model's need not be installed.
     #[test]
-    fn the_sky_model_is_fed_the_long_edge_and_never_too_narrow_a_side() {
-        assert_eq!(sky_input_size(1280, 853), (1024, 682));
-        assert_eq!(sky_input_size(853, 1280), (682, 1024));
-        assert_eq!(sky_input_size(300, 200), (1024, 683));
-        assert_eq!(sky_input_size(1280, 20), (1024, 64));
+    fn the_decoder_needs_only_its_own_files() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in decoder_files() {
+            std::fs::File::create(dir.path().join(file.name))
+                .unwrap()
+                .set_len(file.size_bytes)
+                .unwrap();
+        }
+        assert_eq!(decoder_files().len(), 2);
+        assert!(check_files(dir.path(), &decoder_files()).is_ok());
+        assert!(check_files(dir.path(), &all_files()).is_err());
     }
 
     #[test]
