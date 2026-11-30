@@ -89,6 +89,68 @@ preset, for every camera or for each), and each photo is given them. An app
 makes new ones when its preferences change; a photo started from the old
 ones keeps what it started from.
 
+## An editor
+
+What an app with a window holds for the photo it shows is an `Editor` (the
+`edit` feature): the photo, its decode, its edit session and the renders of
+what is shown, and the order between photos that each front end otherwise
+gets wrong once on its own. Every call about a photo names it by the
+`PhotoKey` it was asked for with, so a slider moved on a photo that was just
+replaced changes nothing (`NotOpen`, which an interface drops without a
+word); opens land in the order they were asked, and an open superseded by a
+later one is cancelled; saves land in the order they were taken, and a photo
+is never let go of in the middle of one; the photo replaced is handed back
+with its edit (`Opened::replaced`, `Closed`) for the app to save. The app
+keeps its threads, where an edit is stored, its preferences, export, and
+what is on screen.
+
+```rust
+use rawmakase_core::{Context, Editor, Gesture, Parameter, RawDefaults, Rendered, View};
+
+fn main() -> rawmakase_core::Result<()> {
+    let ctx = Context::builder().build()?;
+    let (editor, renders) = Editor::new(&ctx);
+    // The render thread is the app's: its stack size is the app's choice.
+    std::thread::spawn(move || {
+        renders.run(|rendered| match rendered {
+            // Drop a frame of a lower revision than the one on screen.
+            Rendered::Frame { tag, frame, .. } => println!("frame {tag}: {}x{}", frame.width(), frame.height()),
+            Rendered::Failed { tag, error } => eprintln!("revision {tag}: {error:#}"),
+        })
+    });
+    editor.set_view(View::Fit(1600)); // nothing renders before there is a view
+
+    // Where the user chose the photo, on the interface's thread:
+    let key = editor.ask();
+    // Off it, since this decodes the whole photo:
+    let defaults = ctx.raw_defaults(&RawDefaults::default());
+    let opened = editor.open(key, "photo.dng", &defaults, None)?; // or the stored edit
+    if let Some(replaced) = opened.replaced {
+        // The photo before, with its edit: save it if it has unsaved changes.
+        let _ = replaced.session.has_unsaved_changes();
+    }
+
+    // A slider dragged, then let go: one History step.
+    let (set, revision) = editor.edit(key, Gesture::Held, |photo, recipe| {
+        photo.set(recipe, Parameter::Exposure, 0.3)
+    })?;
+    set?;
+    editor.release(key);
+    editor.undo(key)?;
+    println!("a frame of revision {revision} or later shows the change");
+
+    // Save with the app's own store; the inner result is the write's.
+    editor.save(key, |recipe| recipe.save_to("photo.rmk"))??;
+    // An export names its photo when the button is pressed.
+    let snapshot = editor.snapshot(key)?;
+    let _ = (snapshot.photo(), snapshot.recipe());
+    Ok(())
+}
+```
+
+An app with threads of its own uses what the editor is made of directly:
+an `EditSession` per photo and a `RenderLoop` per view.
+
 ## A photo, start to finish
 
 A whole program: open a photo, edit it in a session with Undo, save the
@@ -340,6 +402,7 @@ happened, for the kinds an app treats differently:
 | `Changed` | The file is not the one the work was made for | Opens the photo again |
 | `Exists` | The destination is already there | Asks whether to replace it |
 | `Invalid` | A recipe, setting or value that doesn't validate | Shows the message |
+| `NotOpen` | The photo an `Editor` call names is no longer the one shown | Nothing: the call came too late, and nothing changed |
 | `Other` | Anything else | Shows the message |
 
 `{}` prints the outermost message and `{:#}` the whole chain of causes, as
@@ -622,3 +685,6 @@ change to the listing comes with a line here.
   `Preset::measures_photo` says so for one that names an Upright mode (a
   preset changing a lens setting needs the full decode too, which it can't
   see: pass the full decode whenever the app holds one).
+- **The editor** (the `edit` feature): `Editor`, `Renders`, `PhotoKey`,
+  `Opened`, `Closed`, `Current` and `Snapshot`, what an app with a window
+  holds for the photo it shows, lifted from the examples; `ErrorKind::NotOpen`.

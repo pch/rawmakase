@@ -25,6 +25,10 @@ pub enum ErrorKind {
     Exists,
     /// A recipe, a setting or a piece of configuration that doesn't validate.
     Invalid,
+    /// The photo a call names is no longer the one an [`Editor`](crate::Editor)
+    /// shows: another took its place, or it was closed. Not a failure to show:
+    /// the call came too late, and nothing changed.
+    NotOpen,
     /// Anything else, as its message.
     Other,
 }
