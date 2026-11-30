@@ -13,11 +13,12 @@
 //!
 //! Lossy exports: `jixel` encodes a VarDCT frame in XYB. XYB holds absolute display
 //! light, so the header's color encoding only tells a decoder which signal to give
-//! back. jixel reads PQ input as that light correctly, but takes HLG input for
-//! normalised scene light (no OOTF, no intensity target), which decodes about two
-//! stops dark. An HLG export is therefore given to jixel as the PQ of its display
-//! light on HLG's reference display, and its header, checked the same way,
-//! is replaced with one that says HLG.
+//! back. jixel reads PQ input as that light correctly. jixel 0.5.7 took HLG input
+//! for normalised scene light (no OOTF, no intensity target), which decoded about
+//! two stops dark; 0.5.13 applies the OOTF, but its HLG is not yet checked against
+//! libjxl's. An HLG export is therefore given to jixel as the PQ of its display
+//! light on HLG's reference display, and its header, checked the same way, is
+//! replaced with one that says HLG.
 //!
 //! The codestream goes in a container (ISO/IEC 18181-2) with `Exif` and `xml ` boxes
 //! when the export carries metadata, and a `jxll` box when it needs codestream Level 10
@@ -725,8 +726,8 @@ mod tests {
     /// A lossy HLG codestream: the display light (HLG's reference display, 1,000
     /// cd/m²) encoded as PQ, under a header that says HLG. Read back by jxl-oxide as
     /// Rec. 2100 HLG with its intensity target; its light, and its HLG signal where
-    /// that is neutral, are the export's, not two stops darker as jixel's own HLG
-    /// input gives (it leaves out the OOTF and the intensity target).
+    /// that is neutral, are the export's, not two stops darker as jixel 0.5.7's own
+    /// HLG input gave (it left out the OOTF and the intensity target).
     ///
     /// The light is read as PQ in BT.709 primaries, in which XYB decodes: jxl-oxide
     /// clips that light to the intensity target before converting it to wider
