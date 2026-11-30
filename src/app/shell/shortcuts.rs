@@ -100,7 +100,7 @@ const fn option_short(parts: &'static [Part], action: &'static str) -> Row {
 use crate::app::shell::commands::registry::bindings as b;
 use Part::{EveryKey, Keys, Text};
 
-static LIBRARY: [Row; 20] = [
+static LIBRARY: [Row; 21] = [
     row(
         &[
             Keys(&b::GRID_PREVIOUS),
@@ -128,6 +128,10 @@ static LIBRARY: [Row; 20] = [
     row(
         &[Keys(&b::GRID_DESELECT_ACTIVE)],
         "Deselect the active photo",
+    ),
+    row(
+        &[Keys(&b::GRID_SELECT_FLAGGED)],
+        "Select the flagged photos",
     ),
     row(&[Keys(&b::FILTERS)], "Turn the filters off / on"),
     row(&[Keys(&b::GRID_CELL_STYLE)], "Cycle the grid cell style"),
@@ -498,6 +502,10 @@ static DEVELOP: [Row; 76] = [
     row(
         &[Keys(&b::DEVELOP_SELECT_NONE)],
         "Select none in the filmstrip",
+    ),
+    row(
+        &[Keys(&b::DEVELOP_SELECT_FLAGGED)],
+        "Select the flagged photos in the filmstrip, for Sync",
     ),
     row(
         &[Keys(&b::COPY_SETTINGS), Keys(&b::PASTE_SETTINGS)],

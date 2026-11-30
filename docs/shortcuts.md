@@ -322,6 +322,7 @@ names where they have one. Fixed commands keep their keys.
 | `select_all` | Select all (fixed) |
 | `select_none` | Select none |
 | `deselect_active` | Deselect the active photo |
+| `select_flagged` | Select the flagged photos (Cmd+Alt+A) |
 | `info` | Cycle photo info |
 | `compare_view:previous_candidate` | Previous candidate |
 | `compare_view:next_candidate` | Next candidate |
