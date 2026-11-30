@@ -1664,3 +1664,64 @@ fn in_reference_view_the_dropper_picks_only_on_the_edit() {
     edit_click(&ctx, &mut e, size, Pos2::new(300., 100.));
     assert!(!e.view.is(Tool::WhiteBalance), "picked on the edit");
 }
+
+/// An editor in Reference View: the edit on the right of a 400 × 200 viewport,
+/// the reference developed and drawn on the left.
+fn editor_beside_a_reference(ctx: &egui::Context) -> Editor {
+    let mut e = editor_in_develop(ctx);
+    let (_, reference) = photo_of(300, 200, false);
+    e.show_reference(crate::catalog::PhotoId(9), reference, Default::default());
+    e.preview.before.texture = Some(
+        ctx.load_texture(
+            "reference",
+            egui::ColorImage::filled([150, 100], egui::Color32::BROWN),
+            egui::TextureOptions::LINEAR,
+        )
+        .into(),
+    );
+    e
+}
+
+/// egui forgets where a press began on the frame it is released: a gradient
+/// dragged from the edit and let go over the reference is still made.
+#[test]
+fn in_reference_view_a_gradient_released_over_the_reference_is_made() {
+    let ctx = egui::Context::default();
+    let mut e = editor_beside_a_reference(&ctx);
+    e.create_mask(crate::app::develop::tools::mask_tool::Kind::Linear, None);
+    let size = Vec2::new(400., 200.);
+    editing_frame(&ctx, &mut e, size, vec![]);
+    let (from, to) = (Pos2::new(300., 100.), Pos2::new(100., 100.));
+    editing_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved(from), primary(from, true)],
+    );
+    editing_frame(
+        &ctx,
+        &mut e,
+        size,
+        vec![egui::Event::PointerMoved(Pos2::new(250., 100.))],
+    );
+    editing_frame(&ctx, &mut e, size, vec![egui::Event::PointerMoved(to)]);
+    editing_frame(&ctx, &mut e, size, vec![primary(to, false)]);
+    assert_eq!(e.document.edit.recipe().masks.len(), 1);
+}
+
+/// A click on the reference zooms it alone, with or without a tool open.
+#[test]
+fn in_reference_view_a_click_zooms_the_reference() {
+    use crate::app::develop::state::Tool;
+    let size = Vec2::new(400., 200.);
+    for tool in [Tool::None, Tool::Crop, Tool::Mask] {
+        let ctx = egui::Context::default();
+        let mut e = editor_beside_a_reference(&ctx);
+        e.view.set_tool(tool);
+        editing_frame(&ctx, &mut e, size, vec![]);
+        edit_click(&ctx, &mut e, size, Pos2::new(100., 100.));
+        assert!(e.reference.zoom.on, "{tool:?}");
+        assert!(!e.view.zoom.on, "{tool:?}");
+        assert_eq!(e.view.tool(), tool);
+    }
+}

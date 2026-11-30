@@ -44,6 +44,10 @@ pub(in crate::app) struct ReferenceView {
     load: crate::app::task::Task,
     /// Why the reference could not be shown.
     pub(in crate::app) error: Option<String>,
+    /// Whose the pointer's press is: the reference's (`true`) or the edit's.
+    /// egui forgets where a press began on the frame it is released, the frame
+    /// a click or the end of a drag is seen, so this keeps it through that frame.
+    press: Option<bool>,
 }
 impl Default for ReferenceView {
     fn default() -> Self {
@@ -56,6 +60,7 @@ impl Default for ReferenceView {
             pending: None,
             load: Default::default(),
             error: None,
+            press: None,
         }
     }
 }
@@ -358,8 +363,10 @@ impl Editor {
     }
     /// `response` as the tools see it: without the pointer while it is the
     /// reference's, pressed there or, with no button down, over it. A drag begun on
-    /// the edit stays the edit's when it runs over the reference. Tools stay open in
-    /// Reference View, and the edit, zoomed in, runs on under the reference's side.
+    /// the edit stays the edit's when it runs over the reference, up to its release.
+    /// Tools stay open in Reference View, and the edit, zoomed in, runs on under the
+    /// reference's side. Asked after [`Editor::reference_pointer`] in the same frame,
+    /// which notes whose the press is.
     pub(in crate::app) fn edit_response(
         &self,
         ui: &egui::Ui,
@@ -369,8 +376,11 @@ impl Editor {
         let Some(pane) = panes.before.filter(|_| self.reference_view()) else {
             return response.clone();
         };
-        let at = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.hover_pos()));
-        if !at.is_some_and(|p| pane.clip.contains(p) && !panes.after.clip.contains(p)) {
+        let ours = self.reference.press.unwrap_or_else(|| {
+            ui.input(|i| i.pointer.hover_pos())
+                .is_some_and(|p| on_reference_side(p, pane, panes))
+        });
+        if !ours {
             return response.clone();
         }
         let mut blind = response.clone();
@@ -392,7 +402,22 @@ impl Editor {
         photo: Option<Rect>,
     ) -> bool {
         let Some(pane) = panes.before.filter(|_| self.reference_view()) else {
+            self.reference.press = None;
             return false;
+        };
+        let (origin, released, hover) = ui.input(|i| {
+            let p = &i.pointer;
+            (p.press_origin(), p.any_released(), p.hover_pos())
+        });
+        self.reference.press = match origin {
+            Some(p) => Some(on_reference_side(p, pane, panes)),
+            // Released this frame: whose the press was, or, pressed and released
+            // within the frame, where it was let go.
+            None if released => self
+                .reference
+                .press
+                .or_else(|| hover.map(|p| on_reference_side(p, pane, panes))),
+            None => None,
         };
         let drop = ui.interact(
             pane.clip,
@@ -411,9 +436,7 @@ impl Editor {
             self.set_reference(dropped.0);
             return true;
         }
-        let origin = ui.input(|i| i.pointer.press_origin());
-        let ours = origin.is_some_and(|p| pane.clip.contains(p) && !panes.after.clip.contains(p));
-        if !ours {
+        if self.reference.press != Some(true) {
             return false;
         }
         // The sample points take the press instead (`Editor::sample_points_ui`).
@@ -457,6 +480,12 @@ impl Editor {
             clip: pane.clip,
         })
     }
+}
+
+/// Whether `p` is on the reference's side and not on the edit's, which overlaps
+/// it zoomed in.
+fn on_reference_side(p: Pos2, pane: Pane, panes: &Panes) -> bool {
+    pane.clip.contains(p) && !panes.after.clip.contains(p)
 }
 
 #[cfg(test)]
