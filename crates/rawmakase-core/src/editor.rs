@@ -382,19 +382,22 @@ impl Editor {
     /// same view again does nothing; another cancels the renders of the old
     /// one. A view that changes continuously (a window being resized) cancels
     /// every render: an interface waits for it to settle before it says.
-    pub fn set_view(&self, view: View) {
+    /// Returns the revision its frames carry.
+    pub fn set_view(&self, view: View) -> u64 {
         let mut state = self.state();
         if state.view == Some(view) {
-            return;
+            return state.revision;
         }
         state.view = Some(view);
         state.retire_renders();
-        self.submit(&mut state);
+        self.submit(&mut state)
     }
 
     /// Changes photo `key`'s recipe with `change`, one History step once
     /// `gesture` is released, and renders it. Returns what `change` returns,
-    /// and the revision its frames carry.
+    /// and the revision its frames carry: the last one when `change` changed
+    /// nothing (a value refused, the same value again), which renders
+    /// nothing new.
     pub fn edit<T>(
         &self,
         key: PhotoKey,
@@ -404,24 +407,24 @@ impl Editor {
         let mut state = self.state();
         let document = state.document(key)?;
         let photo = document.photo.clone();
+        let before = document.session.recipe().clone();
         let out = document
             .session
             .edit(gesture, |recipe| change(&photo, recipe));
-        Ok((out, self.submit(&mut state)))
+        let changed = document.session.recipe() != &before;
+        Ok((out, self.submit_if(&mut state, changed)))
     }
 
     /// Sets `parameter` of photo `key` back to what the photo starts from
     /// without an edit ([`Current::starting_recipe`]), as one History step.
-    /// Returns the revision its frames carry.
+    /// Returns the revision its frames carry, the last one when it was
+    /// there already.
     pub fn reset(&self, key: PhotoKey, parameter: Parameter) -> Result<u64> {
-        let mut state = self.state();
-        let document = state.document(key)?;
-        let photo = document.photo.clone();
-        let value = photo.value(&document.start, parameter);
-        document.session.edit(Gesture::Released, |recipe| {
-            photo.set(recipe, parameter, value)
-        })?;
-        Ok(self.submit(&mut state))
+        let start = self.state().document(key)?.start.clone();
+        self.edit(key, Gesture::Released, |photo, recipe| {
+            photo.set(recipe, parameter, photo.value(&start, parameter))
+        })
+        .and_then(|(set, revision)| set.map(|()| revision))
     }
 
     /// Ends a gesture of photo `key` let go of without a last change, as its
@@ -450,16 +453,19 @@ impl Editor {
         Ok(moved.then(|| self.submit(&mut state)))
     }
 
-    /// Reads the photo shown, under the editor's lock: `None` with no photo.
-    /// `read` runs with the editor locked, so it takes what it needs and
-    /// returns.
-    pub fn read<T>(&self, read: impl FnOnce(&Current<'_>) -> T) -> Option<T> {
-        let state = self.state();
+    /// The photo shown, if there is one.
+    pub fn shown(&self) -> Option<PhotoKey> {
+        self.state().document.as_ref().map(|document| document.key)
+    }
+
+    /// Reads photo `key`, under the editor's lock. Refused as
+    /// [`ErrorKind::NotOpen`] once another photo has taken its place. `read`
+    /// runs with the editor locked, so it takes what it needs and returns.
+    pub fn read<T>(&self, key: PhotoKey, read: impl FnOnce(&Current<'_>) -> T) -> Result<T> {
+        let mut state = self.state();
         let view = state.view;
-        state
-            .document
-            .as_ref()
-            .map(|document| read(&Current { document, view }))
+        let document = state.document(key)?;
+        Ok(read(&Current { document, view }))
     }
 
     /// Photo `key` and its recipe as it is now, for work that runs later (an
@@ -511,6 +517,15 @@ impl Editor {
             document.session.finish_save(save, result);
         }
         Ok(written)
+    }
+
+    /// [`Self::submit`] when `changed`; the last revision otherwise.
+    fn submit_if(&self, state: &mut State, changed: bool) -> u64 {
+        if changed {
+            self.submit(state)
+        } else {
+            state.revision
+        }
     }
 
     /// Renders the photo shown at the view, if both are there, with the next

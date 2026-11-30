@@ -11,8 +11,7 @@
 //!
 //! Every call about a photo names it by the key it was opened as (`photo.key`
 //! in [`Editor::describe`]). One naming a photo another has replaced is
-//! refused, as the library's [`ErrorKind::NotOpen`] or this module's
-//! [`Error::Superseded`], and changes nothing.
+//! refused, as the library's [`ErrorKind::NotOpen`], and changes nothing.
 #![forbid(unsafe_code)]
 use rawmakase_core::{
     CacheLimits, Context, Current, Defaults, EditSession, ErrorKind, Existing, ExportRequest,
@@ -58,9 +57,6 @@ pub enum Error {
     Library(rawmakase_core::Error),
     UnknownControl(String),
     NoSuchPoint(u32),
-    /// Another photo took the place of the one named after the library
-    /// answered for it, before its state was read for the interface.
-    Superseded,
     /// The render thread could not be started.
     Thread(String),
 }
@@ -71,7 +67,6 @@ impl Error {
     /// says nothing of it.
     pub fn is_too_late(&self) -> bool {
         match self {
-            Self::Superseded => true,
             Self::Library(e) => matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::NotOpen),
             _ => false,
         }
@@ -84,7 +79,6 @@ impl std::fmt::Display for Error {
             Self::Library(e) => write!(f, "{e:#}"),
             Self::UnknownControl(name) => write!(f, "No control is named {name:?}"),
             Self::NoSuchPoint(index) => write!(f, "The curve has no point {index}"),
-            Self::Superseded => f.write_str("Another photo was opened meanwhile"),
             Self::Thread(e) => write!(f, "The render thread could not start: {e}"),
         }
     }
@@ -339,9 +333,12 @@ impl Editor {
     /// The editor's state: the photo, its controls, its curve and its
     /// session's history; no photo, controls or curve while none is open.
     pub fn describe(&self) -> Value {
-        self.editor.read(describe).unwrap_or_else(
-            || json!({ "photo": null, "controls": [], "curve": null, "history": null }),
-        )
+        self.editor
+            .shown()
+            .and_then(|key| self.editor.read(key, describe).ok())
+            .unwrap_or_else(
+                || json!({ "photo": null, "controls": [], "curve": null, "history": null }),
+            )
     }
 
     /// Exports photo `key`, with its recipe as it is now, to `out`, in the
@@ -386,10 +383,7 @@ impl Editor {
 
     /// Reads photo `key` with `read`, while it is the one shown.
     fn shown<T>(&self, key: PhotoKey, read: impl FnOnce(&Current<'_>) -> T) -> Result<T> {
-        self.editor
-            .read(|current| (current.key() == key).then(|| read(current)))
-            .flatten()
-            .ok_or(Error::Superseded)
+        Ok(self.editor.read(key, read)?)
     }
 
     /// The answer to a change of photo `key`: `out`, with the session's

@@ -374,12 +374,13 @@ pub fn rawmakase_core::Editor::close(&self, rawmakase_core::PhotoKey) -> rawmaka
 pub fn rawmakase_core::Editor::edit<T>(&self, rawmakase_core::PhotoKey, rawmakase_editing::Gesture, impl core::ops::function::FnOnce(&rawmakase_core::Photo, &mut rawmakase_core::Recipe) -> T) -> rawmakase_core::Result<(T, u64)>
 pub fn rawmakase_core::Editor::new(&rawmakase_core::Context) -> (rawmakase_core::Editor, rawmakase_core::Renders)
 pub fn rawmakase_core::Editor::open(&self, rawmakase_core::PhotoKey, impl core::convert::AsRef<std::path::Path>, &rawmakase_core::Defaults, core::option::Option<rawmakase_core::Recipe>) -> rawmakase_core::Result<rawmakase_core::Opened>
-pub fn rawmakase_core::Editor::read<T>(&self, impl core::ops::function::FnOnce(&rawmakase_core::Current<'_>) -> T) -> core::option::Option<T>
+pub fn rawmakase_core::Editor::read<T>(&self, rawmakase_core::PhotoKey, impl core::ops::function::FnOnce(&rawmakase_core::Current<'_>) -> T) -> rawmakase_core::Result<T>
 pub fn rawmakase_core::Editor::redo(&self, rawmakase_core::PhotoKey) -> rawmakase_core::Result<core::option::Option<u64>>
 pub fn rawmakase_core::Editor::release(&self, rawmakase_core::PhotoKey)
 pub fn rawmakase_core::Editor::reset(&self, rawmakase_core::PhotoKey, rawmakase_core::Parameter) -> rawmakase_core::Result<u64>
 pub fn rawmakase_core::Editor::save<E: core::fmt::Display>(&self, rawmakase_core::PhotoKey, impl core::ops::function::FnOnce(&rawmakase_core::Recipe) -> core::result::Result<(), E>) -> rawmakase_core::Result<core::result::Result<(), E>>
-pub fn rawmakase_core::Editor::set_view(&self, rawmakase_core::View)
+pub fn rawmakase_core::Editor::set_view(&self, rawmakase_core::View) -> u64
+pub fn rawmakase_core::Editor::shown(&self) -> core::option::Option<rawmakase_core::PhotoKey>
 pub fn rawmakase_core::Editor::snapshot(&self, rawmakase_core::PhotoKey) -> rawmakase_core::Result<rawmakase_core::Snapshot>
 pub fn rawmakase_core::Editor::undo(&self, rawmakase_core::PhotoKey) -> rawmakase_core::Result<core::option::Option<u64>>
 impl core::clone::Clone for rawmakase_core::Editor

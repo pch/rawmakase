@@ -41,7 +41,7 @@ fn open(editor: &Editor, defaults: &Defaults, name: &str) -> Opened {
 }
 
 fn shown(editor: &Editor) -> Option<PhotoKey> {
-    editor.read(|current| current.key())
+    editor.shown()
 }
 
 #[test]
@@ -113,14 +113,26 @@ fn a_stored_edit_opens_clean_and_resets_to_the_photos_start() {
     photo.set(&mut stored, Parameter::Exposure, 1.5).unwrap();
     editor.open(key, chart(A), &defaults, Some(stored)).unwrap();
     let exposure = |e: &Editor| {
-        e.read(|c| c.photo().value(c.session().recipe(), Parameter::Exposure))
-            .unwrap()
+        e.read(e.shown().unwrap(), |c| {
+            c.photo().value(c.session().recipe(), Parameter::Exposure)
+        })
+        .unwrap()
     };
     assert_eq!(exposure(&editor), 1.5);
-    assert!(!editor.read(|c| c.session().has_unsaved_changes()).unwrap());
+    assert!(
+        !editor
+            .read(editor.shown().unwrap(), |c| c
+                .session()
+                .has_unsaved_changes())
+            .unwrap()
+    );
     editor.reset(key, Parameter::Exposure).unwrap();
     assert_eq!(exposure(&editor), start);
-    assert!(editor.read(|c| c.session().can_undo()).unwrap());
+    assert!(
+        editor
+            .read(editor.shown().unwrap(), |c| c.session().can_undo())
+            .unwrap()
+    );
 }
 
 /// A call naming a photo that was replaced changes nothing of the one shown.
@@ -129,7 +141,9 @@ fn a_call_for_a_replaced_photo_changes_nothing() {
     let (editor, defaults, _) = editor();
     let a = open(&editor, &defaults, A);
     let b = open(&editor, &defaults, B);
-    let before = editor.read(|c| c.session().recipe().clone()).unwrap();
+    let before = editor
+        .read(editor.shown().unwrap(), |c| c.session().recipe().clone())
+        .unwrap();
     let not_open = |r: Result<()>| assert_eq!(r.unwrap_err().kind(), ErrorKind::NotOpen);
     not_open(
         editor
@@ -161,7 +175,7 @@ fn a_call_for_a_replaced_photo_changes_nothing() {
             c.session().has_unsaved_changes(),
         )
     };
-    assert_eq!(editor.read(session).unwrap(), (before, false, false));
+    assert_eq!(editor.read(b.key, session).unwrap(), (before, false, false));
     assert_eq!(shown(&editor), Some(b.key));
 }
 
@@ -272,9 +286,17 @@ fn saves_keep_what_changed_during_the_write_and_their_failure() {
         })
         .unwrap()
         .unwrap();
-    let photo = editor.read(|c| c.photo().clone()).unwrap();
+    let photo = editor
+        .read(editor.shown().unwrap(), |c| c.photo().clone())
+        .unwrap();
     assert_eq!(photo.value(&written.unwrap(), Parameter::Exposure), 0.5);
-    assert!(editor.read(|c| c.session().has_unsaved_changes()).unwrap());
+    assert!(
+        editor
+            .read(editor.shown().unwrap(), |c| c
+                .session()
+                .has_unsaved_changes())
+            .unwrap()
+    );
     #[derive(Debug, PartialEq)]
     struct Full;
     impl std::fmt::Display for Full {
@@ -283,10 +305,16 @@ fn saves_keep_what_changed_during_the_write_and_their_failure() {
         }
     }
     assert_eq!(editor.save(a.key, |_| Err(Full)).unwrap(), Err(Full));
-    let error = editor.read(|c| c.session().save_error().map(str::to_owned));
-    assert_eq!(error.flatten().as_deref(), Some("disk full"));
+    let error = editor.read(a.key, |c| c.session().save_error().map(str::to_owned));
+    assert_eq!(error.unwrap().as_deref(), Some("disk full"));
     editor.save(a.key, |_| Ok::<(), Full>(())).unwrap().unwrap();
-    assert!(!editor.read(|c| c.session().has_unsaved_changes()).unwrap());
+    assert!(
+        !editor
+            .read(editor.shown().unwrap(), |c| c
+                .session()
+                .has_unsaved_changes())
+            .unwrap()
+    );
 }
 
 /// Nothing renders before there is a view; the same view again submits
@@ -344,7 +372,7 @@ fn a_panic_in_a_closure_leaves_the_editor_usable() {
     }));
     assert!(panicked.is_err());
     let panicked = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        editor.read(|_| panic!("the app's bug"))
+        editor.read(editor.shown().unwrap(), |_| panic!("the app's bug"))
     }));
     assert!(panicked.is_err());
     editor
@@ -361,3 +389,28 @@ fn a_panic_in_a_closure_leaves_the_editor_usable() {
 }
 
 use std::panic::AssertUnwindSafe;
+
+/// A change that changes nothing renders nothing new, and the same view
+/// again neither; both give the last revision. A read of a photo replaced
+/// is refused.
+#[test]
+fn what_changes_nothing_renders_nothing() {
+    let (editor, defaults, _) = editor();
+    let first = editor.set_view(View::Fit(64));
+    assert_eq!(editor.set_view(View::Fit(64)), first);
+    let a = open(&editor, &defaults, A);
+    let (set, revision) = editor
+        .edit(a.key, Gesture::Released, |photo, recipe| {
+            photo.set(recipe, Parameter::Exposure, 99.)
+        })
+        .unwrap();
+    assert!(set.is_err());
+    assert_eq!(revision, a.revision);
+    let reset = editor.reset(a.key, Parameter::Exposure).unwrap();
+    assert_eq!(reset, a.revision);
+    assert!(!editor.read(a.key, |c| c.session().can_undo()).unwrap());
+    let b = open(&editor, &defaults, B);
+    let late = editor.read(a.key, |_| ()).unwrap_err();
+    assert_eq!(late.kind(), ErrorKind::NotOpen);
+    assert_eq!(editor.shown(), Some(b.key));
+}

@@ -455,17 +455,21 @@ impl Editor {
 
     /// The edit session's history, while a photo is open.
     pub fn history(&self) -> Option<History> {
-        self.editor.read(|c| c.session().into())
+        let key = self.editor.shown()?;
+        self.editor.read(key, |c| c.session().into()).ok()
     }
 
     /// The editor's state.
     pub fn state(&self) -> EditorState {
-        self.editor.read(state).unwrap_or(EditorState {
-            photo: None,
-            controls: Vec::new(),
-            curve: None,
-            history: None,
-        })
+        let shown = self.editor.shown();
+        shown
+            .and_then(|key| self.editor.read(key, state).ok())
+            .unwrap_or(EditorState {
+                photo: None,
+                controls: Vec::new(),
+                curve: None,
+                history: None,
+            })
     }
 
     /// Photo `key` with its recipe as it is now, for an export that runs
@@ -538,13 +542,7 @@ impl Editor {
     /// Reads photo `key` while it is the one shown, as an edit or Undo just
     /// left it.
     fn read<T>(&self, key: u64, read: impl FnOnce(&Current<'_>) -> T) -> Result<T> {
-        self.editor
-            .read(|c| (c.key() == PhotoKey::from_u64(key)).then(|| read(c)))
-            .flatten()
-            .ok_or_else(|| EditorError::Library {
-                kind: Kind::NotOpen,
-                message: format!("photo {key} is no longer the one open"),
-            })
+        Ok(self.editor.read(PhotoKey::from_u64(key), read)?)
     }
 }
 
