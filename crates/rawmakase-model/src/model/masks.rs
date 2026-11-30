@@ -9,6 +9,8 @@ use std::sync::Arc;
 /// Most masks per photo; the GPU carries one weight byte per mask and pixel.
 pub const MAX_GROUPS: usize = 16;
 pub const MAX_COMPONENTS: usize = 32;
+/// The longest mask name a recipe holds, in bytes of UTF-8.
+pub const MAX_NAME_BYTES: usize = 256;
 pub const MAX_STROKES: usize = 2000;
 pub const MAX_POINTS: usize = 4096;
 
@@ -321,7 +323,7 @@ impl MaskGroup {
             self.amount.is_finite() && (0. ..=2.).contains(&self.amount),
             "Invalid mask amount"
         );
-        ensure!(self.name.len() <= 256, "Mask name too long");
+        ensure!(self.name.len() <= MAX_NAME_BYTES, "Mask name too long");
         for c in &self.components {
             ensure!(unit(c.opacity), "Invalid mask opacity");
             c.shape.validate()?;
@@ -371,8 +373,9 @@ pub fn room_for_another(groups: &[MaskGroup]) -> Result<(), Full> {
 /// Puts a copy of mask `index` right after it and returns the copy's index,
 /// or refuses, changing nothing, when `groups` has no room for another mask
 /// ([`room_for_another`]). A named mask's copy is named with " copy"
-/// appended; an unnamed mask's copy stays unnamed, so it shows by its place
-/// ([`MaskGroup::display_name`]).
+/// appended, the name cut short first where the two would pass
+/// [`MAX_NAME_BYTES`]; an unnamed mask's copy stays unnamed, so it shows by
+/// its place ([`MaskGroup::display_name`]).
 ///
 /// # Panics
 ///
@@ -381,7 +384,13 @@ pub fn duplicate(groups: &mut Vec<MaskGroup>, index: usize) -> Result<usize, Ful
     room_for_another(groups)?;
     let mut copy = groups[index].clone();
     if !copy.name.is_empty() {
-        copy.name.push_str(" copy");
+        const SUFFIX: &str = " copy";
+        let mut end = copy.name.len().min(MAX_NAME_BYTES - SUFFIX.len());
+        while !copy.name.is_char_boundary(end) {
+            end -= 1;
+        }
+        copy.name.truncate(end);
+        copy.name.push_str(SUFFIX);
     }
     groups.insert(index + 1, copy);
     Ok(index + 1)
@@ -465,6 +474,18 @@ mod tests {
         assert_eq!(groups, full, "nothing changed");
         assert_eq!(Full.to_string(), "A photo holds up to 16 masks");
         validate(&groups).unwrap();
+    }
+
+    /// A name at the limit, as renaming keeps 64 four-byte characters,
+    /// still leaves a valid copy.
+    #[test]
+    fn a_duplicate_of_a_name_at_the_limit_stays_valid() {
+        let mut groups = vec![named(&"😀".repeat(64))];
+        assert_eq!(groups[0].name.len(), 256);
+        validate(&groups).unwrap();
+        duplicate(&mut groups, 0).unwrap();
+        validate(&groups).unwrap();
+        assert_eq!(groups[1].name, format!("{} copy", "😀".repeat(62)));
     }
 
     #[test]
