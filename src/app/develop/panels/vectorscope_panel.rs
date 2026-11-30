@@ -1066,6 +1066,7 @@ impl Editor {
         }
 
         let due = self.vectorscope_due();
+        let due_mask = self.scope_mask();
         let reference = self.reference_scope_due();
         let ctx = ui.ctx().clone();
         // Each scope asked for once, its trace light made once per measurement:
@@ -1090,8 +1091,14 @@ impl Editor {
             let reference = reference.filter(|_| view.reference_trace);
             trace_texture(&ctx, m.attempt(), light, reference, view.zoomed)
         });
-        // With a mask: which one, and whether it selects anything.
-        let isolated = edit.and_then(|(m, _)| Some((m.mask()?, m.scope().weight() >= 1.)));
+        // With a mask: which one, and whether it selects anything. It is named
+        // by its place in the edit's masks, the one the scope is due for: a
+        // scope kept while a frame of a changed mask list is awaited was
+        // measured at its index in the old list ([`Editor::vectorscope_due`]).
+        let isolated = edit.and_then(|(m, _)| {
+            m.mask()?;
+            Some((due_mask?, m.scope().weight() >= 1.))
+        });
         let reference_rgb = reference.map_or_else(Vec::new, |(m, _)| {
             colors_at(m.pixels(), points.reference(self.reference.photo))
         });
@@ -3020,6 +3027,42 @@ mod tests {
         assert!(label.right() < zoom.left());
         e.view.vectorscope.mask_only = false;
         assert!(!labelled(&mut e));
+        let _ = e.vectorscope.stop();
+    }
+
+    /// While the scope kept from before a mask was deleted waits for a frame
+    /// of the new mask list, its label names the pinned mask by its place in
+    /// the new list, not the index it was measured at.
+    #[test]
+    fn a_kept_masks_scope_is_labelled_with_the_mask_now_pinned() {
+        use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+        let ctx = egui::Context::default();
+        let (mut e, _) =
+            crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+        e.view.vectorscope.shown = true;
+        let half = |name: &str, invert| MaskGroup {
+            name: name.into(),
+            components: vec![MaskComponent::new(MaskShape::Linear {
+                from: [0.45, 0.5],
+                to: [0.55, 0.5],
+            })],
+            invert,
+            ..Default::default()
+        };
+        e.document.edit.setup_mut().masks = vec![half("Left", false), half("Right", true)];
+        e.set_scope_pin(Some(1));
+        measured(&mut e);
+        // The first mask goes, and the pin moves up with its own mask, before
+        // a frame of the new list arrives.
+        e.document.edit.setup_mut().masks.remove(0);
+        e.set_scope_pin(Some(0));
+        card_frame(&ctx, &mut e, vec![]);
+        card_frame(&ctx, &mut e, vec![]);
+        assert_eq!(e.vectorscope.current().and_then(|m| m.mask()), Some(1));
+        assert!(
+            ctx.read_response(mask_label_id()).is_some(),
+            "the pinned mask is still named"
+        );
         let _ = e.vectorscope.stop();
     }
 

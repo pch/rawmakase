@@ -614,21 +614,29 @@ impl crate::app::Editor {
     ///
     /// The mask's index is into the edit's masks. A frame rendered before a mask
     /// was added or deleted lists them differently, and the same index there
-    /// may be a neighbouring mask. Until a frame with as many masks as the edit
-    /// arrives, the scope already asked for stays due, or without one, the
-    /// whole photo's.
+    /// may be a neighbouring mask, or none. Until a frame with as many masks as
+    /// the settings on screen render arrives, the scope already asked for stays
+    /// due, or without one, the whole photo's.
     pub(in crate::app) fn vectorscope_due(&self) -> Option<(Key, Arc<CameraImage>)> {
+        use crate::model::panels::{Panel, PanelState};
         let image = self.document.full()?;
         let frame = self.preview.scope.as_ref()?;
         if !std::ptr::eq(frame.image.as_ptr(), Arc::as_ptr(image)) {
             return None;
         }
         let whole = Key::of_frame(frame);
-        let mask = self.scope_mask().filter(|i| *i < frame.recipe.masks.len());
-        if mask.is_some() && frame.recipe.masks.len() != self.document.edit.recipe().masks.len() {
+        let wanted = self.scope_mask();
+        // With the Masks panel off, the frames render none.
+        let shown = self.settings_on_screen();
+        let rendered = match shown.panels.state(Panel::Masks) {
+            PanelState::On => shown.masks.len(),
+            PanelState::Off => 0,
+        };
+        if wanted.is_some() && frame.recipe.masks.len() != rendered {
             let kept = (self.vectorscope.requested.as_ref()).filter(|k| k.same_photo(&whole));
             return Some((kept.cloned().unwrap_or(whole), image.clone()));
         }
+        let mask = wanted.filter(|i| *i < frame.recipe.masks.len());
         Some((whole.of_mask(mask), image.clone()))
     }
     /// Keeps `scope`, a frame of the open photo's whole render with `recipe`, for
@@ -1097,8 +1105,29 @@ mod tests {
             masks: e.document.edit.recipe().masks.clone(),
             ..Default::default()
         };
-        e.show_rendered(&rendered, after);
+        e.show_rendered(&rendered, after.clone());
         assert_eq!(e.vectorscope_due().unwrap().0.mask, Some(0));
+        let (pinned, image) = e.vectorscope_due().unwrap();
+        e.vectorscope.shown(Some((pinned.clone(), image)));
+        // Duplicated, the pin moves past the end of the frame's masks: the
+        // scope measured still stays, rather than the whole photo's.
+        e.document
+            .edit
+            .setup_mut()
+            .masks
+            .insert(0, after.masks[0].clone());
+        e.set_scope_pin(Some(1));
+        let (due, _) = e.vectorscope_due().unwrap();
+        assert!(due == pinned, "not the whole photo: {due:?}");
+        // With the Masks panel off, the frames have none, and the whole
+        // photo's scope is due rather than one kept for good.
+        e.show_rendered(&rendered, e.effective_recipe());
+        e.document.edit.setup_mut().panels.set(
+            crate::model::panels::Panel::Masks,
+            crate::model::panels::PanelState::Off,
+        );
+        e.show_rendered(&rendered, e.effective_recipe());
+        assert_eq!(e.vectorscope_due().unwrap().0.mask, None);
         let _ = e.vectorscope.stop();
     }
 
