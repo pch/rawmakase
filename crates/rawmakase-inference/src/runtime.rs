@@ -25,7 +25,8 @@ use ort::value::TensorRef;
 
 use crate::denoise::TileModel;
 use crate::error::InferenceError;
-use crate::manifest::{ModelFile, RAWNIND, denoise_files};
+use crate::manifest::{RAWNIND, denoise_files};
+use rawmakase_pack::PinnedFile;
 
 /// The environment variable naming the ONNX Runtime library file RAWmakase's
 /// programs load, read by the programs ([`runtime_candidates`]), never here.
@@ -317,7 +318,7 @@ pub fn failed(error: impl std::fmt::Display) -> InferenceError {
 /// [`InferenceError::ModelInvalid`] unless every one of `files` is in `dir` at its
 /// manifest size: checked before the runtime is touched. Public for
 /// `rawmakase-selection`, which checks its own models' files.
-pub fn check_files(dir: &Path, files: &[ModelFile]) -> Result<(), InferenceError> {
+pub fn check_files(dir: &Path, files: &[PinnedFile]) -> Result<(), InferenceError> {
     for file in files {
         let path = dir.join(file.name);
         let meta = std::fs::metadata(&path).map_err(|e| {

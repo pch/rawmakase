@@ -1,0 +1,16 @@
+[package]
+name = "rawmakase-pack"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "A file a RAWmakase release pins by size and SHA-256, and the receipt that says a folder's copies were checked: shared by the installer and the programs that run what it installs"
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

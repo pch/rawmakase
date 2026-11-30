@@ -10,11 +10,11 @@
 //! [`RgbImage`] and get 8-bit [`Coverage`] back in the same frame. It knows no edit, catalog, renderer,
 //! decoder or extension host.
 //!
-//! The ONNX Runtime loader, the provider choice, the session helpers,
-//! [`ModelFile`](rawmakase_inference::ModelFile) and
+//! The ONNX Runtime loader, the provider choice, the session helpers and
 //! [`InferenceError`](rawmakase_inference::InferenceError) are
-//! `rawmakase-inference`'s, shared with AI Denoise; the only other workspace crate
-//! this one depends on is the cancellation token (`rawmakase-cancel`). Where the
+//! `rawmakase-inference`'s, shared with AI Denoise; the only other workspace crates
+//! this one depends on are the cancellation token (`rawmakase-cancel`) and the
+//! pinned-file record its files are named with (`rawmakase-pack`). Where the
 //! model files live, how they are downloaded and verified, job scheduling and cache
 //! identity belong to the callers.
 #![forbid(unsafe_code)]

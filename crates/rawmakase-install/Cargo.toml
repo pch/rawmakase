@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 rawmakase-model = { path = "../rawmakase-model", version = "0.1.0" }
+rawmakase-pack = { path = "../rawmakase-pack", version = "0.1.0" }
 anyhow.workspace = true
 # Lensfun's database comes as a .tar.bz2: both read in pure Rust, no libbz2;
 # tar without extended attributes, nothing is unpacked to disk by it.

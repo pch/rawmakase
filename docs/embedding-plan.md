@@ -162,6 +162,11 @@ Two of today's dependencies cut across the table and are removed:
   reach already. AI Denoise then links no HTTP client, and installing its
   pack is the `install` feature's. `rawmakase-inference` keeps its
   `ModelFile` records, and their users turn them into the model's.
+  (*Corrected* 2026-11-30: one record, `rawmakase-pack`'s `PinnedFile`, a
+  crate of its own that depends on nothing, since the installer must not
+  reach inference and inference must not reach the model; inference and the
+  selection models name their files with it, and nobody turns one into
+  another.)
 - Decoding depends on the engine, so the smallest build compiles wgpu with
   no backend. Step 24 measured what that costs (about 3 s of a clean
   build's 64 and 2 MB of its binary) and left wgpu a dependency: the cost is
@@ -511,8 +516,9 @@ that owns its photo and recipe is not added unless an app needs one.
 
 `rawmakase-model-install` becomes `rawmakase-install`: what RAWmakase
 fetches when the user asks, checked and put in place in a folder its caller
-names. It takes the model's record of a pinned file and depends on the
-model alone. Lensfun's installer moves in beside the model packs' as a
+names. It takes the record of a pinned file (`rawmakase-pack`'s, which
+was the model's until 2026-11-30) and depends on the model and that
+record alone. Lensfun's installer moves in beside the model packs' as a
 second module, since it is no part of the engine and can't go into the model
 or interop either: an HTTPS client brings `ring`, built from C, into trees
 decoding shares.
@@ -1538,7 +1544,13 @@ follows each item.
       `is_installed`; the installer takes the model's record and no longer
       depends on inference (`deps-crates.txt` holds that). Inference keeps
       `ModelFile`, and AI Denoise and the AI masks extension turn their
-      records into the model's, as planned.
+      records into the model's, as planned. (*Corrected* 2026-11-30: the
+      record is `rawmakase-pack`'s, a leaf crate both sides may reach, and
+      inference and the selection models name their files with it, so
+      nothing is turned into anything. For callers:
+      `rawmakase_inference::ModelFile` is gone, use
+      `rawmakase_pack::PinnedFile`; `rawmakase_model::storage::pinned::*` is
+      `rawmakase_pack::*`; a hand-written mapping between them can go.)
     - `rawmakase-denoise` links neither the installer nor an HTTP client
       (the closure check holds that): its `model_install` became `pack`,
       which files the pack holds and its folder under a local data folder
@@ -1753,7 +1765,8 @@ follows each item.
     than a free function given a folder; saved curves and user presets are
     made `in_data_dir`. The ambient list lost five entries, seven sites.
 18. The installer crate, in two changes: `rawmakase-model-install` becomes
-    `rawmakase-install` over the model's file record, since a crate named
+    `rawmakase-install` over the model's file record (`rawmakase-pack`'s
+    since 2026-11-30), since a crate named
     for model packs that installs Lensfun's database is misnamed (the
     rename reaches the root manifest, the AI masks extension,
     `scripts/deps-crates.txt`, the `Makefile`, CI, `docs/architecture.md`,

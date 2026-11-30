@@ -90,6 +90,7 @@ CRATES = [
     "rawmakase-denoise",
     "rawmakase-hdr-merge",
     "rawmakase-install",
+    "rawmakase-pack",
     "rawmakase-selection",
 ]
 
