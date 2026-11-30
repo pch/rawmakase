@@ -280,12 +280,10 @@ const WORK: &[Row] = &[
     },
     // Its progress and Cancel in the bar; a finished build's report is not
     // running. Quitting cancels it: the originals are still there to build
-    // from again. It goes at the edited previews' pace without slowing them:
-    // at full pace on macOS its threads give way to theirs
-    // (`raw::wide_background_pool`), and elsewhere share the cores at the same
-    // priority. Measured on macOS at the same priority, a 640 px render on 17
-    // threads beside a 17-thread build was still faster than one on two
-    // threads with no build.
+    // from again. It goes at the edited previews' pace without slowing them,
+    // sharing the cores with their renders at the same priority. Measured on
+    // macOS, a 640 px render on 17 threads beside a 17-thread build was still
+    // faster than one on two threads with no build (#1351).
     Row {
         kind: Kind::EditableBuilds,
         running: Some(|e| e.editable_builds.running()),

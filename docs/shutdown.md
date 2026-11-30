@@ -52,16 +52,17 @@ The Library's edited previews use a wider pool while the Library is in front
 with nothing else rendering (up to four renders on every core but one, one per
 4 GB of memory; see
 `previews::Pace`), and drop back to one render on two threads, cancelling the
-wider renders under way, when it is not. Build Editable Previews takes every
-core but one at the same pace, one photo at a time
-(`raw::wide_background_pool`: on macOS at the utility quality of service, so
-they give way to the grid's renders); a photo under way when the pace drops
-finishes there. The Library's thumbnail workers (two to four, by
+wider renders under way, when it is not. Its thumbnail workers (two to four, by
 core count) run at normal priority, as the one worker before them did, so the
 grid fills first.
 That pool belongs to the worker: dropping it, when the worker's work returns, lets
 its threads end on their own; nothing joins them, so a pool never blocks the thread
 that drops it.
+
+Build Editable Previews takes every core but one at the same pace, one photo at
+a time, on a background pool of its own beside its two-thread one; a photo
+under way when the pace drops finishes on the wider pool. The worker drops both
+pools as it ends, and nothing joins their threads.
 
 | Worker | Where | Blocks on | Stop | Join |
 | --- | --- | --- | --- | --- |

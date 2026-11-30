@@ -24,20 +24,13 @@
 //! longer for, whatever happened while it ran.
 //!
 //! One photo is built at a time, at the edited previews' [`Pace`], which the
-//! workspace sets ([`EditableBuilds::set_pace`]): on every core but one
-//! (`raw::wide_background_pool`) while the Library is in front and nothing else
-//! renders, else on two background threads (`raw::background_pool`). A photo is
-//! built on the pool of the pace it starts at, so one under way when the pace
-//! drops finishes there. On an idle 18-core Mac the wider pool built about 4.4
-//! times as fast at normal priority, at most about half a second a photo; at
-//! the utility quality of service macOS gives it there, it also gives way to
-//! other programs, so it is slower while they are busy. A build doesn't slow
-//! the edited previews (`app::work`): on macOS the wider pool's threads give
-//! way to theirs, and elsewhere they share the cores at the same priority. The
-//! wider pool costs memory: building eight 46-102 MP RAWs in a loop peaked at
-//! 8.3 GB on 17 threads against 6.2 GB on two, and at 8.6 GB beside four of the
-//! grid's renders against 7.7 GB for one beside a build on two threads. The
-//! build never makes the editor busy. It stops between photos and, when the
+//! workspace sets ([`EditableBuilds::set_pace`]): on every core but one while
+//! the Library is in front and nothing else renders, else on two. Both pools
+//! are `raw::background_pool`s. A photo is built on the pool of the pace it
+//! starts at, so one under way when the pace drops finishes there. Measured
+//! on an idle 18-core Mac, the wider pool builds about 4.4 times as fast, and
+//! peaks about 1 GB higher beside the grid's renders (#1351). The build never
+//! makes the editor busy. It stops between photos and, when the
 //! seam allows, inside one when cancelled, and quitting cancels it and waits
 //! within the shutdown deadline (docs/shutdown.md): nothing is lost, as the
 //! original it was built from is still there to build from again.
@@ -288,8 +281,7 @@ impl Builder {
             // Both are made once: a pool's threads sleep while it has nothing
             // to do, and end when it is dropped, after the loop.
             let background = crate::raw::background_pool(2, "editable-previews").ok();
-            let full =
-                crate::raw::wide_background_pool(full_threads(), "editable-previews-full").ok();
+            let full = crate::raw::background_pool(full_threads(), "editable-previews-full").ok();
             while let Some((item, cancel, pace)) = worker.next() {
                 let pool = match pace {
                     Pace::Full => full.as_ref().or(background.as_ref()),

@@ -30,11 +30,12 @@ The change has four parts:
 Left out: a Lossless/Smaller choice, automation, Sync, Paste Settings and
 presets on offline photos from the Library, and full-pace build tuning. Copies
 are built for RAWs only. Full pace came later (#1351): with the Library in
-front and nothing else rendering, builds take every core but one: about 4.4
-times as fast at normal priority on an idle 18-core Mac. On macOS their threads
-take the utility quality of service, so they give way to the grid's renders,
-and to other programs, which makes them slower while those are busy. Lightroom's Smart Previews are not imported, but the
-storage leaves room for an importer to add them later.
+front and nothing else rendering, builds take every core but one, about 4.4
+times as fast on an idle 18-core Mac. Their threads are lowered as other
+background work's are (on Linux and Windows; macOS keeps normal priority), not
+put at macOS's utility quality of service, which #932 found kept builds on the
+efficiency cores. Lightroom's Smart Previews are not imported, but the storage
+leaves room for an importer to add them later.
 
 ## Size
 

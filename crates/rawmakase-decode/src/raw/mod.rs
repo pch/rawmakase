@@ -67,8 +67,7 @@ pub fn developed() -> String {
 /// Every worker that reads or decodes photos behind the user's back starts
 /// here or in [`background_pool`], so none competes with Develop for the CPU;
 /// one that takes a wider pool of its own does so only while Develop is not
-/// in front (the Library's edited previews, and Build Editable Previews on a
-/// [`wide_background_pool`]).
+/// in front (the Library's edited previews and Build Editable Previews).
 pub fn spawn_background(work: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         // `work` runs on the pool's threads, which lower their own priority
@@ -93,21 +92,6 @@ pub fn background_pool(
         .num_threads(threads)
         .thread_name(move |i| format!("{name}-{i}"))
         .start_handler(|_| background_thread())
-        .build()
-}
-/// A pool of `threads` named as [`background_pool`]'s, for background work
-/// that takes most of the cores while nothing in front needs them. On Linux
-/// and Windows its threads are lowered as [`background_pool`]'s. On macOS,
-/// where those keep their priority, they take the utility quality of service,
-/// and so give way to the interface and to other background work.
-pub fn wide_background_pool(
-    threads: usize,
-    name: &'static str,
-) -> Result<rayon::ThreadPool, rayon::ThreadPoolBuildError> {
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .thread_name(move |i| format!("{name}-{i}"))
-        .start_handler(|_| priority::lower_wide())
         .build()
 }
 /// Runs the calling thread at background priority from now on.
@@ -1016,25 +1000,6 @@ mod tests {
         super::spawn_background(move || tx.send(nice()).unwrap());
         assert_eq!(rx.recv().unwrap(), (parent + 10).min(19));
         assert_eq!(nice(), parent);
-    }
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn only_a_wide_pools_threads_take_the_utility_quality_of_service() {
-        fn qos() -> u32 {
-            let mut class = libc::qos_class_t::QOS_CLASS_UNSPECIFIED;
-            let mut relative = 0;
-            // SAFETY: reads the calling thread's quality of service into the
-            // two locals, which outlive the call.
-            unsafe {
-                libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut relative);
-            }
-            class as u32
-        }
-        let utility = libc::qos_class_t::QOS_CLASS_UTILITY as u32;
-        let wide = super::wide_background_pool(2, "wide").unwrap();
-        assert_eq!(wide.install(qos), utility);
-        let background = super::background_pool(2, "background").unwrap();
-        assert_ne!(background.install(qos), utility);
     }
     #[test]
     fn background_work_runs_its_parallel_work_on_two_background_threads() {
