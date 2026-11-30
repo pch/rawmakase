@@ -305,13 +305,18 @@ pub(crate) enum Event {
         thumbnail: Option<image::RgbImage>,
         /// The shown pixels without overlays or monitor profile, when the job asked.
         samples: Option<image::RgbImage>,
+        /// The whole photo for the vectorscope, when the job asked and this is a
+        /// render of the whole photo.
+        scope: Option<ScopeFrame>,
         stage: RenderStage,
         status: String,
     },
-    /// The whole photo's histogram, for a render that showed a 100% region.
+    /// The whole photo's histogram, for a render that showed a 100% region, and
+    /// its frame for the vectorscope when the job asked.
     Histogram {
         id: u64,
         histogram: Box<crate::rendered::Histogram>,
+        scope: Option<ScopeFrame>,
     },
     Failed {
         id: u64,
@@ -519,6 +524,10 @@ pub(crate) struct RenderJob {
     pub thumbnail: bool,
     /// Also return the shown pixels, for the white balance selector's loupe.
     pub samples: bool,
+    /// Also return the whole photo reduced for the vectorscope
+    /// ([`ScopeFrame`]), with every frame of it and with a 100% region's
+    /// whole-photo histogram.
+    pub scope: bool,
     pub overlay: Overlay,
     /// The photo's AI Denoise source when the recipe renders it, as the job started.
     pub ai: Option<crate::develop::AiSource>,
@@ -530,6 +539,13 @@ pub(crate) struct RenderJob {
     /// Crop override for negative measurements while the Crop tool renders uncropped.
     pub measure_crop: Option<crate::develop::MeasureCrop>,
 }
+/// A rendered frame of the whole photo as the vectorscope measures it: the finished
+/// SDR rendition, encoded sRGB without overlays or monitor profile, box-reduced to
+/// [`crate::app::develop::vectorscope::EDGE`] (`quality::reduced`, or the GPU's
+/// reduction of the presented frame). Shared, as one frame is kept by the renderer,
+/// the preview and the vectorscope's job.
+pub(crate) type ScopeFrame = Arc<crate::rendered::Rendered>;
+
 fn send(tx: &Sender<Event>, ctx: &egui::Context, event: Event) {
     let _ = tx.send(event);
     ctx.request_repaint();

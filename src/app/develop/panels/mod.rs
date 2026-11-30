@@ -9,3 +9,4 @@ pub(in crate::app) mod side_tabs;
 pub(in crate::app) mod slider_keys;
 pub(in crate::app) mod snapshots;
 pub(in crate::app) mod tone_drag;
+pub(in crate::app) mod vectorscope_panel;

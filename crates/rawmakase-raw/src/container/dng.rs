@@ -706,13 +706,16 @@ fn read_tiles(plan: &DngPlan, bytes: &[u8], cancel: Cancel<'_>) -> Result<Stored
 
 /// The image `plan` describes, of `T` samples: each tile decoded by `tile`
 /// (its samples in raster order, a tile row's apart) and put in place; JPEG XL
-/// tiles are decoded here, their samples converted by `jxl`.
+/// tiles are decoded here, their samples converted by `jxl`. The rows of
+/// tiles are decoded side by side (one at a time for tiles over
+/// [`PARALLEL_TILE_SAMPLES`], as JPEG XL's are): a merged DNG's hundreds of
+/// Deflate tiles took seconds one after another.
 fn place<T: Copy + Default + Send>(
     plan: &DngPlan,
     file: &Bytes,
     cancel: Cancel<'_>,
     jxl: impl Fn(f32) -> T + Sync,
-    mut tile: impl FnMut(&[u8], &mut Vec<T>) -> Result<()>,
+    tile: impl Fn(&[u8], &mut Vec<T>) -> Result<()> + Sync,
 ) -> Result<Vec<T>> {
     let (width, height) = (plan.width as usize, plan.height as usize);
     let spp = plan.samples as usize;
@@ -725,23 +728,40 @@ fn place<T: Copy + Default + Send>(
         jpeg_xl(plan, file, &mut data, jxl, cancel)?;
         return Ok(data);
     }
-    let mut decoded = Vec::new();
-    let tiles = across * height.div_ceil(th);
-    for (i, &(offset, len)) in plan.tiles.iter().enumerate().take(tiles) {
-        if cancel.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-        let (tx, ty) = ((i % across) * tw, (i / across) * th);
-        tile(file.slice(offset, len)?, &mut decoded)?;
-        for (k, &v) in decoded.iter().enumerate() {
-            let (y, x) = (ty + k / tile_row, tx * spp + k % tile_row);
-            if k / tile_row >= th {
+    // A row of tiles fills `th` rows of the image, which no other row of
+    // tiles touches; the last may be cut short by the image's height.
+    let band = |decoded: &mut Vec<T>, (row, out): (usize, &mut [T])| {
+        for column in 0..across {
+            let Some(&(offset, len)) = plan.tiles.get(row * across + column) else {
                 break;
+            };
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
             }
-            if y < height && x < image_row {
-                data[y * image_row + x] = v;
+            tile(file.slice(offset, len)?, decoded)?;
+            let tx = column * tw;
+            for (k, &v) in decoded.iter().enumerate() {
+                let (y, x) = (k / tile_row, tx * spp + k % tile_row);
+                if y >= th {
+                    break;
+                }
+                if row * th + y < height && x < image_row {
+                    out[y * image_row + x] = v;
+                }
             }
         }
+        Ok(())
+    };
+    let rows = (th * image_row).max(1);
+    if tw * th * spp > PARALLEL_TILE_SAMPLES {
+        let mut decoded = Vec::new();
+        data.chunks_mut(rows)
+            .enumerate()
+            .try_for_each(|b| band(&mut decoded, b))?;
+    } else {
+        data.par_chunks_mut(rows)
+            .enumerate()
+            .try_for_each_init(Vec::new, band)?;
     }
     Ok(data)
 }
@@ -1795,6 +1815,65 @@ pub(crate) mod tests {
         f = file(f.len() as u32);
         f.extend(tile);
         f
+    }
+
+    /// An image of several rows and columns of tiles, the last of each cut
+    /// short by the image, decodes every sample to its place: the rows of
+    /// tiles are decoded side by side.
+    #[test]
+    fn tiles_land_in_place_across_rows_and_columns() {
+        let le16s = |v: &[u16]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+        let le32s = |v: &[u32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+        let (width, height, size) = (7u32, 5u32, 3u32);
+        let value = |x: u32, y: u32, c: u32| ((y * width + x) * 3 + c + 1) as u16;
+        let (across, down) = (width.div_ceil(size), height.div_ceil(size));
+        let tiles: Vec<Vec<u8>> = (0..down)
+            .flat_map(|ty| (0..across).map(move |tx| (tx, ty)))
+            .map(|(tx, ty)| {
+                let samples: Vec<u16> = (0..size)
+                    .flat_map(|yy| (0..size).map(move |xx| (tx * size + xx, ty * size + yy)))
+                    .flat_map(|(x, y)| {
+                        (0..3).map(move |c| {
+                            if x < width && y < height {
+                                value(x, y, c)
+                            } else {
+                                0
+                            }
+                        })
+                    })
+                    .collect();
+                le16s(&samples)
+            })
+            .collect();
+        let lens: Vec<u32> = tiles.iter().map(|t| t.len() as u32).collect();
+        let mut extra = linear_raw();
+        extra.extend([(50717, 3, 3, le16s(&[65535, 65535, 65535]))]);
+        let file = |at: u32| {
+            let offsets: Vec<u32> = lens
+                .iter()
+                .scan(at, |next, len| {
+                    let here = *next;
+                    *next += len;
+                    Some(here)
+                })
+                .collect();
+            let mut e = vec![
+                (322, 4, 1, le32s(&[size])),
+                (323, 4, 1, le32s(&[size])),
+                (324, 4, lens.len() as u32, le32s(&offsets)),
+                (325, 4, lens.len() as u32, le32s(&lens)),
+            ];
+            e.extend(extra.iter().cloned());
+            dng(width, height, &e)
+        };
+        let mut f = file(0);
+        f = file(f.len() as u32);
+        f.extend(tiles.concat());
+        let s = decode(&f);
+        let want: Vec<u16> = (0..height)
+            .flat_map(|y| (0..width).flat_map(move |x| (0..3).map(move |c| value(x, y, c))))
+            .collect();
+        assert_eq!(s.data.u16s(), &want[..]);
     }
 
     /// A 24-stop ramp under a WhiteLevel of 32768, as Lightroom's HDR merges

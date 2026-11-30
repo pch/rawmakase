@@ -1777,6 +1777,7 @@ fn gpu_export_matches_develop_100_percent_preview() -> Result<()> {
         monitor: None,
         navigator: None,
         thumbnail: None,
+        scope: None,
         samples: true,
         pixels: false,
         drawn: Vec::new(),

@@ -23,6 +23,18 @@ pub(in crate::app) fn shot(
     name: &str,
     size: egui::Vec2,
     setup: impl FnOnce(&mut Editor, &egui::Context),
+    draw: impl FnMut(&mut Editor, &egui::Context),
+) {
+    shot_hovering(name, size, None, setup, draw);
+}
+
+/// As [`shot`], with the pointer resting at `pointer`, in points from the
+/// shot's top left, for what shows only while hovered.
+pub(in crate::app) fn shot_hovering(
+    name: &str,
+    size: egui::Vec2,
+    pointer: Option<egui::Pos2>,
+    setup: impl FnOnce(&mut Editor, &egui::Context),
     mut draw: impl FnMut(&mut Editor, &egui::Context),
 ) {
     let Some(dir) = folder() else {
@@ -52,6 +64,12 @@ pub(in crate::app) fn shot(
         );
     // The theme and fonts take effect on the frame after the first.
     harness.run_steps(6);
+    if let Some(at) = pointer {
+        harness.hover_at(at);
+        // A second at the harness's quarter-second steps: past a tooltip's
+        // delay.
+        harness.run_steps(4);
+    }
     let image = harness
         .render()
         .unwrap_or_else(|e| panic!("{name}: wgpu could not draw the shot: {e}"));

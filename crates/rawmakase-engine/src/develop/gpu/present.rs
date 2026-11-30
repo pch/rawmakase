@@ -1,8 +1,8 @@
 //! Preview display on the device: the developed pixels are finished (`present.wgsl`)
 //! straight into a texture the viewport draws, so a preview is never read back or
-//! uploaded again. Only the histogram and, when asked, a small thumbnail, the shown
-//! pixels for the white balance loupe, or the whole frame as RGBA for a caller that
-//! wants pixels (a library's renderer) come back.
+//! uploaded again. Only the histogram and, when asked, a small thumbnail, a reduced
+//! copy for the vectorscope, the shown pixels for the white balance loupe, or the
+//! whole frame as RGBA for a caller that wants pixels (a library's renderer) come back.
 use super::{Processor, develop::Input, uniforms::PresentParams};
 use crate::develop::{
     effects::{GrainField, PostCropVignette},
@@ -48,6 +48,10 @@ pub struct Display {
     pub navigator: Option<u32>,
     /// Long edge of a reduced copy read back for library thumbnails.
     pub thumbnail: Option<u32>,
+    /// Long edge of a reduced copy read back for the vectorscope, without overlays
+    /// or monitor profile as the thumbnail is. A frame smaller than this is read
+    /// back at its own size.
+    pub scope: Option<u32>,
     /// Read back the shown pixels without overlays or monitor profile, for the
     /// white balance selector's loupe.
     pub samples: bool,
@@ -76,6 +80,9 @@ pub struct Frame {
     pub histogram: Box<Histogram>,
     /// Width, height and RGB bytes of the reduced copy for thumbnails.
     pub thumbnail: Option<(u32, u32, Vec<u8>)>,
+    /// Width, height and RGB bytes of the reduced copy for the vectorscope, when
+    /// `Display::scope`.
+    pub scope: Option<(u32, u32, Vec<u8>)>,
     /// Width, height and RGB bytes of the shown pixels, when `Display::samples`.
     pub samples: Option<(u32, u32, Vec<u8>)>,
     /// Width, height and RGBA rows of the shown texture, when `Display::pixels`.
@@ -133,9 +140,11 @@ enum Kind {
     /// An HDR master's preview of the view (`Processor::present_hdr`), in half floats.
     Hdr(Slot),
     Navigator,
-    /// Internal: the photo without overlays, for thumbnails and loupe samples.
+    /// Internal: the photo without overlays, for thumbnails, the vectorscope and
+    /// loupe samples.
     Plain,
     Thumbnail,
+    Scope,
 }
 struct Target {
     kind: Kind,
@@ -372,8 +381,8 @@ impl Presenter {
             let mut usage = wgpu::TextureUsages::STORAGE_BINDING
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC;
-            let internal = matches!(kind, Kind::Plain | Kind::Thumbnail);
-            if kind == Kind::Thumbnail {
+            let internal = matches!(kind, Kind::Plain | Kind::Thumbnail | Kind::Scope);
+            if matches!(kind, Kind::Thumbnail | Kind::Scope) {
                 usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC;
             }
             let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -803,10 +812,11 @@ impl Processor {
                 [width, height],
             );
         }
-        // Library thumbnails and loupe samples show the photo without the overlay or
-        // monitor profile.
+        // Library thumbnails, the vectorscope and loupe samples show the photo
+        // without the overlay or monitor profile.
         let overlays = display.clipping.any() || display.monitor.is_some();
-        let plain = ((display.thumbnail.is_some() || display.samples) && overlays).then(|| {
+        let wants_plain = display.thumbnail.is_some() || display.scope.is_some() || display.samples;
+        let plain = (wants_plain && overlays).then(|| {
             let plain = presenter
                 .target(&device, Kind::Plain, cw, ch, &[])
                 .texture
@@ -871,6 +881,11 @@ impl Processor {
             let texture = reduce(Kind::Thumbnail, source, edge, &mut encoder);
             readback(&device, &mut encoder, &texture, "Thumbnail readback")
         });
+        let scope = display.scope.map(|edge| {
+            let source = plain.as_ref().map_or(&view, |(_, view)| view);
+            let texture = reduce(Kind::Scope, source, edge, &mut encoder);
+            readback(&device, &mut encoder, &texture, "Vectorscope readback")
+        });
         let samples = display.samples.then(|| {
             let source = plain.as_ref().map_or(&texture, |(texture, _)| texture);
             readback(&device, &mut encoder, source, "Loupe readback")
@@ -900,6 +915,7 @@ impl Processor {
         map(&presenter.histogram_staging);
         let readbacks: Vec<_> = thumbnail
             .iter()
+            .chain(&scope)
             .chain(&samples)
             .chain(&shown_pixels)
             .collect();
@@ -958,10 +974,11 @@ impl Processor {
             Ok((*tw, *th, rgba))
         };
         let small = thumbnail.as_ref().map(rgb).transpose();
+        let scoped = scope.as_ref().map(rgb).transpose();
         let shown = samples.as_ref().map(rgb).transpose();
         let frame_pixels = shown_pixels.as_ref().map(rgba).transpose();
         unmap(presenter);
-        let (small, shown, frame_pixels) = (small?, shown?, frame_pixels?);
+        let (small, scoped, shown, frame_pixels) = (small?, scoped?, shown?, frame_pixels?);
         cancel.check("Render superseded")?;
         Ok(Frame {
             #[cfg(test)]
@@ -973,6 +990,7 @@ impl Processor {
             navigator,
             histogram,
             thumbnail: small,
+            scope: scoped,
             samples: shown,
             pixels: frame_pixels,
             released: std::mem::take(&mut presenter.released),

@@ -54,9 +54,9 @@ pub(super) fn thumbnail(path: &std::path::Path) -> Result<image::RgbImage> {
 pub(in crate::app) fn thumbnail_of(path: &std::path::Path, edge: u32) -> Result<image::RgbImage> {
     let image = if crate::photo::source(path).is_raw() {
         if crate::platform::preview_reads::in_pieces()
-            && let Ok(image) = crate::raw::thumbnail_reaching_from_file(path, 640)
+            && let Ok(image) = crate::raw::thumbnail_reaching_from_file(path, edge)
         {
-            return Ok(downscale(&image, 640));
+            return Ok(downscale(&image, edge));
         }
         let mut raw = crate::raw::Raw::open_file(path)?;
         match crate::raw::thumbnail_reaching(&mut raw, edge) {
@@ -102,6 +102,19 @@ mod tests {
         assert_eq!(crate::raw::whole_file_reads(), before, "read whole");
         // Within 640 pixels, the preview's shape kept.
         assert_eq!(thumbnail.dimensions(), (640, 427));
+        Ok(())
+    }
+
+    /// A RAW's preview read in pieces is cut to the edge asked for, not to the
+    /// Library's 640 pixels: Import Photos asks for 240, and was given 640, so
+    /// each of a card's photos took seven times the memory its tile needed.
+    #[test]
+    fn a_raw_s_preview_is_cut_to_the_edge_asked_for() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = fixture::dng(dir.path());
+        // The fixture's preview is 720 × 480.
+        assert_eq!(super::thumbnail_of(&path, 240)?.dimensions(), (240, 160));
+        assert_eq!(super::thumbnail_of(&path, 700)?.dimensions(), (700, 467));
         Ok(())
     }
 

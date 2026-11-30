@@ -345,6 +345,9 @@ names where they have one. Fixed commands keep their keys.
 | `targeted:luminance` | Targeted adjustment: Luminance |
 | `targeted:black_white` | Targeted adjustment: B&W mix |
 | `reference_view` | Reference View |
+| `histogram` | Show the histogram (no key by default) |
+| `vectorscope` | Show the vectorscope (no key by default) |
+| `vectorscope_sample_points` | Show the vectorscope's sample points, showing the scope first if it is hidden; again hides them (no key by default) |
 | `guided_upright` | Guided Upright: draw guides |
 | `tool:finish` | Finish the crop or the guides |
 | `tool:close` | Put the open tool away |

@@ -296,6 +296,9 @@ pub(in crate::app) struct PreviewState {
     /// Small copy of the last whole-photo render for the minimap.
     pub(in crate::app) navigator: Option<Picture>,
     pub(in crate::app) histogram: crate::rendered::Histogram,
+    /// The whole photo's latest frame for the vectorscope, while it shows: with the
+    /// histogram, of the last whole-photo render, or at 100% of the whole photo's.
+    pub(in crate::app) scope: Option<crate::app::develop::vectorscope::Frame>,
     /// The shown pixels of `texture` and `region` while an eyedropper's loupe or
     /// the readout reads them.
     pub(in crate::app) samples: Option<image::RgbImage>,
@@ -357,6 +360,7 @@ impl Default for PreviewState {
             region: None,
             navigator: None,
             histogram: crate::rendered::Histogram::EMPTY,
+            scope: None,
             samples: None,
             region_samples: None,
             samples_requested: false,
@@ -522,8 +526,15 @@ pub(in crate::app) struct ViewState {
     pub(in crate::app) viewport: Vec2,
     /// Before alone or beside the edit.
     pub(in crate::app) compare: crate::app::develop::before_after::Compare,
+    /// Whether Develop shows the histogram above its panels.
+    pub(in crate::app) histogram_shown: bool,
     /// The histogram's clipping warnings.
     pub(in crate::app) clipping: crate::app::develop::clipping::ClippingView,
+    /// The vectorscope under the histogram: whether it shows, and how.
+    pub(in crate::app) vectorscope: crate::app::develop::vectorscope::VectorscopeView,
+    /// The open photo's and the reference's sample points, which the
+    /// vectorscope marks.
+    pub(in crate::app) sample_points: crate::app::develop::sample_points::SamplePoints,
     /// The RGB values under the pointer, shown under the histogram.
     pub(in crate::app) readout: crate::app::develop::readout::Readout,
     /// A drag in the histogram in progress.
@@ -631,7 +642,10 @@ impl Default for ViewState {
             minimap: Default::default(),
             viewport: Vec2::ZERO,
             compare: Default::default(),
+            histogram_shown: true,
             clipping: Default::default(),
+            vectorscope: Default::default(),
+            sample_points: Default::default(),
             readout: Default::default(),
             tone_drag: None,
             tool_slot: ToolSlot::default(),
@@ -883,6 +897,7 @@ impl PreviewState {
         self.region = None;
         self.navigator = None;
         self.histogram = crate::rendered::Histogram::EMPTY;
+        self.scope = None;
         self.status.clear();
         self.last_fit_edge = 0;
         self.last_region = None;
@@ -1110,8 +1125,11 @@ impl ViewState {
         self.red_eye.clear_document();
         self.masking.clear_document();
         self.guided.clear_document();
+        // The point marks a place on this photo; the next one has its own.
+        self.sample_points.clear_document();
         // The next photo's values come with its first render.
         self.readout.values = None;
+        self.readout.at = None;
         // Before alone is left with the photo; Before beside the edit stays, as
         // Lightroom keeps its Before/After view from photo to photo.
         if self.compare.before_only() {

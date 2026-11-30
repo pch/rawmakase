@@ -103,8 +103,12 @@ pub(in crate::app) struct ToneDrag {
 }
 
 /// The histogram's drag handling over `rect`, except over `controls` (the
-/// clipping triangles), which keep their presses. Primary button only.
-/// Returns the region to show: the one dragged, or the one under the pointer.
+/// clipping triangles), which keep their presses. Only a primary drag edits.
+///
+/// Returns the region to show (the one dragged, or the one under the pointer)
+/// and the histogram's response. The response senses clicks too, because a
+/// widget beneath this one would never see them; the caller hangs the
+/// histogram's context menu on it.
 pub(in crate::app) fn tone_drag_ui(
     ui: &egui::Ui,
     step: &mut StepName,
@@ -112,9 +116,13 @@ pub(in crate::app) fn tone_drag_ui(
     controls: &[Rect],
     drag: &mut Option<ToneDrag>,
     recipe: &mut Recipe,
-) -> Option<ToneRegion> {
+) -> (Option<ToneRegion>, egui::Response) {
     let primary = egui::PointerButton::Primary;
-    let response = ui.interact(rect, ui.id().with("histogram-drag"), Sense::drag());
+    let response = ui.interact(
+        rect,
+        ui.id().with("histogram-drag"),
+        Sense::click_and_drag(),
+    );
     let fraction = |x: f32| (x - rect.left()) / rect.width().max(1.);
     let free = |p: &egui::Pos2| !controls.iter().any(|c| c.contains(*p));
     // Where the press was, not where the drag was noticed.
@@ -152,7 +160,7 @@ pub(in crate::app) fn tone_drag_ui(
     if shown.is_some() {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
     }
-    shown
+    (shown, response)
 }
 
 #[cfg(test)]
@@ -236,7 +244,7 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| shown = tone_drag_ui(ui, step, Self::RECT, controls, drag, recipe),
+                |ui| shown = tone_drag_ui(ui, step, Self::RECT, controls, drag, recipe).0,
             );
             output.textures_delta.clear();
             if let Some(step) = self.step.take() {

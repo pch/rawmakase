@@ -405,6 +405,7 @@ impl Editor {
             navigator: false,
             thumbnail: false,
             samples: false,
+            scope: false,
             overlay: crate::app::worker::Overlay::None,
             ai: job.ai,
             drawn,
