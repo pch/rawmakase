@@ -71,6 +71,13 @@ impl Error {
         self.kind == ErrorKind::Cancelled
     }
 
+    /// Whether the call came too late to matter: cancelled, or superseded by
+    /// another photo ([`ErrorKind::Cancelled`], [`ErrorKind::NotOpen`]). It
+    /// changed nothing, and an interface says nothing of it.
+    pub fn came_too_late(&self) -> bool {
+        matches!(self.kind, ErrorKind::Cancelled | ErrorKind::NotOpen)
+    }
+
     /// A failure of `kind` the library found itself, saying `message`.
     pub(crate) fn new(kind: ErrorKind, message: impl fmt::Display) -> Self {
         Self {

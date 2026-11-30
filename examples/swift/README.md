@@ -125,7 +125,7 @@ The library plan's measures, as this example takes them:
 - **One dependency.** `Cargo.toml` names `rawmakase-core` and UniFFI;
   `scripts/crate-closures.sh` checks its tree from its lock file.
 - **No environment, no `unsafe`.** As above.
-- **Small glue.** 426 lines of Rust (`src/lib.rs` and `src/editor.rs`, lines
+- **Small glue.** 421 lines of Rust (`src/lib.rs` and `src/editor.rs`, lines
   that are neither blank nor comments), and 263 of Swift that talk to the
   binding (`EditorModel.swift`); the views, which fit a Mac window, an iPad
   and an iPhone, are 417. They were 562 and 266 before the library's
@@ -133,7 +133,7 @@ The library plan's measures, as this example takes them:
   and ordered saves; what is left of the Rust is the binding's records and
   one forwarding call for each operation, with no lock, flag or counter of
   its own, and Swift no longer numbers its edits. The Electron example's
-  Rust for the same editor is 646, its binding included. Undo, Redo, Save
+  Rust for the same editor is 574, its binding included (678 before). Undo, Redo, Save
   and the history each answer carries added 73 lines of Rust here and 106
   there (stage 3).
 - **History across the binding.** Undo, Redo and whether there are unsaved

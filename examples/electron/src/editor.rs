@@ -14,9 +14,9 @@
 //! refused, as the library's [`ErrorKind::NotOpen`], and changes nothing.
 #![forbid(unsafe_code)]
 use rawmakase_core::{
-    CacheLimits, Context, Current, Defaults, EditSession, ErrorKind, Existing, ExportRequest,
-    Frame, Gesture, Gpu, GpuOptions, Inserted, Parameter, PhotoKey, RawDefaults, Rendered,
-    ToneCurve, View,
+    CacheLimits, Context, Current, Defaults, EditSession, Edited, Existing, ExportRequest, Frame,
+    Gesture, Gpu, GpuOptions, Inserted, Parameter, PhotoKey, RawDefaults, Rendered, ToneCurve,
+    View,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -67,7 +67,7 @@ impl Error {
     /// says nothing of it.
     pub fn is_too_late(&self) -> bool {
         match self {
-            Self::Library(e) => matches!(e.kind(), ErrorKind::Cancelled | ErrorKind::NotOpen),
+            Self::Library(e) => e.came_too_late(),
             _ => false,
         }
     }
@@ -160,6 +160,7 @@ impl Editor {
         std::thread::Builder::new()
             .name("render".into())
             .spawn(move || {
+                let mut renders = renders;
                 renders.run(|rendered| {
                     sink(match rendered {
                         Rendered::Frame { tag, frame, took } => {
@@ -229,7 +230,11 @@ impl Editor {
         held: bool,
     ) -> Result<Value> {
         let id = parameter(name)?;
-        let (control, revision) = self.editor.edit(key, gesture(held), |photo, recipe| {
+        let Edited {
+            value: control,
+            revision,
+            ..
+        } = self.editor.edit(key, gesture(held), |photo, recipe| {
             photo.set(recipe, id, value)?;
             Ok::<_, Error>(json!(photo.control(recipe, id)))
         })?;
@@ -250,7 +255,11 @@ impl Editor {
     /// (the new one, the one already at that input, or, when the curve is
     /// full, the nearest) and whether it was added.
     pub fn curve_insert(&self, key: PhotoKey, x: f32, y: f32) -> Result<Value> {
-        let (added, revision) = self.editor.edit(key, Gesture::Held, |_, recipe| {
+        let Edited {
+            value: added,
+            revision,
+            ..
+        } = self.editor.edit(key, Gesture::Held, |_, recipe| {
             let inserted = recipe.curve_mut().insert([x, y]);
             json!({
                 "index": inserted.index(),
@@ -271,7 +280,11 @@ impl Editor {
         y: f32,
         held: bool,
     ) -> Result<Value> {
-        let (moved, revision) = self.editor.edit(key, gesture(held), |_, recipe| {
+        let Edited {
+            value: moved,
+            revision,
+            ..
+        } = self.editor.edit(key, gesture(held), |_, recipe| {
             let mut points = recipe.curve_mut();
             match points.move_point(index as usize, [x, y]) {
                 true => Ok(curve(&points)),
@@ -284,7 +297,11 @@ impl Editor {
     /// Removes point `index` of photo `key`'s curve; its ends stay. Returns
     /// the curve.
     pub fn curve_remove(&self, key: PhotoKey, index: u32) -> Result<Value> {
-        let (removed, revision) = self.editor.edit(key, Gesture::Released, |_, recipe| {
+        let Edited {
+            value: removed,
+            revision,
+            ..
+        } = self.editor.edit(key, Gesture::Released, |_, recipe| {
             recipe.curve_mut().remove(index as usize);
             curve(recipe.curve())
         })?;
@@ -294,7 +311,11 @@ impl Editor {
     /// Puts photo `key`'s whole curve back to the straight line, its ends
     /// too. Returns the curve.
     pub fn curve_reset(&self, key: PhotoKey) -> Result<Value> {
-        let (reset, revision) = self.editor.edit(key, Gesture::Released, |_, recipe| {
+        let Edited {
+            value: reset,
+            revision,
+            ..
+        } = self.editor.edit(key, Gesture::Released, |_, recipe| {
             *recipe.curve_mut() = ToneCurve::default();
             curve(recipe.curve())
         })?;
@@ -333,12 +354,9 @@ impl Editor {
     /// The editor's state: the photo, its controls, its curve and its
     /// session's history; no photo, controls or curve while none is open.
     pub fn describe(&self) -> Value {
-        self.editor
-            .shown()
-            .and_then(|key| self.editor.read(key, describe).ok())
-            .unwrap_or_else(
-                || json!({ "photo": null, "controls": [], "curve": null, "history": null }),
-            )
+        self.editor.read_shown(describe).unwrap_or_else(
+            || json!({ "photo": null, "controls": [], "curve": null, "history": null }),
+        )
     }
 
     /// Exports photo `key`, with its recipe as it is now, to `out`, in the

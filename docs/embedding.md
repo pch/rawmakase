@@ -93,63 +93,90 @@ ones keeps what it started from.
 
 What an app with a window holds for the photo it shows is an `Editor` (the
 `edit` feature): the photo, its decode, its edit session and the renders of
-what is shown, and the order between photos that each front end otherwise
-gets wrong once on its own. Every call about a photo names it by the
-`PhotoKey` it was asked for with, so a slider moved on a photo that was just
-replaced changes nothing (`NotOpen`, which an interface drops without a
-word); opens land in the order they were asked, and an open superseded by a
-later one is cancelled; saves land in the order they were taken, and a photo
-is never let go of in the middle of one; the photo replaced is handed back
-with its edit (`Opened::replaced`, `Closed`) for the app to save. The app
-keeps its threads, where an edit is stored, its preferences, export, and
-what is on screen.
+what is shown, and the rules between photos:
+
+- **Every call names its photo** by the `PhotoKey` the app asked for it with.
+  A call naming a photo no longer shown (a slider moved as the next photo
+  opened) is `NotOpen` and changes nothing; an interface drops it without a
+  word, as `Error::came_too_late` says.
+- **Opens land in the order they were asked**, wherever they run: `ask` on
+  the interface's thread names the photo, `open` decodes it off that thread.
+  An open a later one superseded is `Cancelled`, and its decode stopped.
+- **No photo is let go of with its edit.** The photo an open replaces, or
+  one closed, is handed back with its edit (`Closed`) for the app to save,
+  between saves and never in the middle of one.
+- **Saves land in the order they were taken**, with the app's own store and
+  its own error.
+- **Each change returns the revision of its frames.** A frame of a lower
+  revision than the photo's first (`Opened::revision`) is of the photo
+  before, and the interface doesn't show it.
+
+The app keeps its threads (the render thread runs `Renders`), where an edit
+is stored, its preferences, export, and what is on screen.
 
 ```rust
 use rawmakase_core::{Context, Editor, Gesture, Parameter, RawDefaults, Rendered, View};
+use std::sync::mpsc;
 
 fn main() -> rawmakase_core::Result<()> {
     let ctx = Context::builder().build()?;
-    let (editor, renders) = Editor::new(&ctx);
-    // The render thread is the app's: its stack size is the app's choice.
+    let (editor, mut renders) = Editor::new(&ctx);
+    // The render thread is the app's, and so is its stack size.
+    let (frames, shown) = mpsc::channel();
     std::thread::spawn(move || {
         renders.run(|rendered| match rendered {
-            // Drop a frame of a lower revision than the one on screen.
-            Rendered::Frame { tag, frame, .. } => println!("frame {tag}: {}x{}", frame.width(), frame.height()),
+            Rendered::Frame { tag, frame, .. } if !frame.is_draft() => {
+                let _ = frames.send((tag, frame));
+            }
+            Rendered::Frame { .. } => {} // a draft, shown while a slider moves
             Rendered::Failed { tag, error } => eprintln!("revision {tag}: {error:#}"),
         })
     });
     editor.set_view(View::Fit(1600)); // nothing renders before there is a view
 
-    // Where the user chose the photo, on the interface's thread:
+    // Where the user picks the photo, on the interface's thread:
     let key = editor.ask();
-    // Off it, since this decodes the whole photo:
+    // Off that thread, as it decodes the whole photo:
     let defaults = ctx.raw_defaults(&RawDefaults::default());
-    let opened = editor.open(key, "photo.dng", &defaults, None)?; // or the stored edit
-    if let Some(replaced) = opened.replaced {
-        // The photo before, with its edit: save it if it has unsaved changes.
-        let _ = replaced.session.has_unsaved_changes();
+    let opened = editor.open(key, "photo.dng", &defaults, None)?; // or its stored edit
+    if let Some(mut replaced) = opened.replaced {
+        // The photo before, with its edit: saved before it is opened again.
+        replaced.save(|recipe| recipe.save_to("before.edit.json"))?;
     }
 
-    // A slider dragged, then let go: one History step.
-    let (set, revision) = editor.edit(key, Gesture::Held, |photo, recipe| {
+    // A slider dragged and let go: one History step.
+    let edited = editor.edit(key, Gesture::Held, |photo, recipe| {
         photo.set(recipe, Parameter::Exposure, 0.3)
     })?;
-    set?;
+    edited.value?;
     editor.release(key);
-    editor.undo(key)?;
-    println!("a frame of revision {revision} or later shows the change");
+    // The frame that shows it, or a later one. (A frame below the photo's
+    // first revision, `opened.revision`, would be of the photo before.)
+    let (revision, frame) = loop {
+        let (revision, frame) = shown.recv().expect("the render thread runs");
+        if revision >= edited.revision {
+            break (revision, frame);
+        }
+    };
+    println!("revision {revision}: {}x{}", frame.width(), frame.height());
 
-    // Save with the app's own store; the inner result is the write's.
-    editor.save(key, |recipe| recipe.save_to("photo.rmk"))??;
-    // An export names its photo when the button is pressed.
+    // Saved to the app's store; the inner result is the write's own.
+    editor.save(key, |recipe| recipe.save_to("photo.edit.json"))??;
+    // An export names its photo when the button is pressed, and runs later.
     let snapshot = editor.snapshot(key)?;
     let _ = (snapshot.photo(), snapshot.recipe());
     Ok(())
 }
 ```
 
-An app with threads of its own uses what the editor is made of directly:
-an `EditSession` per photo and a `RenderLoop` per view.
+`edit`'s change and `read` run with the editor locked: they take what they
+need and return, and call nothing slow. Auto and a preset that measures the
+photo work on a `Snapshot`'s decode first, and set their result with `edit`
+only if the recipe is still the snapshot's. A view that changes
+continuously (a window resized, a region panned) cancels each render as it
+changes: an interface says the view once it settles. An app with threads
+and state of its own, as Safelight has, builds on what the editor is made
+of: an `EditSession` per photo and a `RenderLoop` per view.
 
 ## A photo, start to finish
 
@@ -396,7 +423,7 @@ happened, for the kinds an app treats differently:
 
 | Kind | Means | What an app usually does |
 | --- | --- | --- |
-| `Cancelled` | The `Cancel` the call was given was set | Nothing: the app asked for it |
+| `Cancelled` | The `Cancel` the call was given was set, or an `Editor` open a later one superseded | Nothing: the app asked for it |
 | `Unsupported` | A file or request RAWmakase doesn't handle (a CMYK JPEG) | Says so, with the message |
 | `Missing(what)` | Something named isn't there: a `File`, a `Profile` an edit names, the `Raster` a mask or AI Remove spot was made from, or the `Model` AI Denoise runs | Offers to find or install it |
 | `Changed` | The file is not the one the work was made for | Opens the photo again |
@@ -433,9 +460,14 @@ starts one thread of its own: AI Denoise's worker, when its service is first
 asked for a result. It ends when the app stops the service, or when the last
 handle on it is dropped, and nothing waits for it as it ends.
 
-`Context`, `Photo`, `Image` and `Error` are `Send` and `Sync`; a `Renderer`
-is `Send` and belongs to one thread. An editor that renders while its
-controls move runs a `RenderLoop` on a render thread of its own
+`Context`, `Photo`, `Image`, `Error` and `Editor` are `Send` and `Sync`; a
+`Renderer` and an editor's `Renders` are `Send` and belong to one thread.
+An `Editor` runs its renders on the thread the app gives `Renders::run`, and
+ends it when the last `Editor` is dropped, which drops the photo shown with
+its edit (an app closes it first to save it); `close` and `save` wait for a
+save under way, so they belong off the interface's thread, and a `save`'s
+write doesn't call the editor. An editor built on the parts instead
+runs a `RenderLoop` on a render thread of its own
 (`RenderLoop::run`, which blocks) and submits each edit to it from any
 thread as a `RenderJob`. The edit waiting is replaced and the running one
 finishes and shows; a draft renders first when `Renderer::draft_due` asks
@@ -687,4 +719,8 @@ change to the listing comes with a line here.
   see: pass the full decode whenever the app holds one).
 - **The editor** (the `edit` feature): `Editor`, `Renders`, `PhotoKey`,
   `Opened`, `Closed`, `Current` and `Snapshot`, what an app with a window
-  holds for the photo it shows, lifted from the examples; `ErrorKind::NotOpen`.
+  holds for the photo it shows, lifted from the examples: `Editor::ask`,
+  `open`, `close`, `set_view`, `edit` (returning `Edited`), `reset`,
+  `release`, `undo`, `redo`, `read`, `read_shown`, `snapshot` and `save`;
+  `Closed::save`, `Snapshot::image`; `ErrorKind::NotOpen` and
+  `Error::came_too_late`.

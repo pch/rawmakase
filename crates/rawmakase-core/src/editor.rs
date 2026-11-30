@@ -43,10 +43,13 @@ impl PhotoKey {
 /// nothing, as a slider moved on a photo just replaced. An interface drops
 /// that refusal without a word.
 ///
+/// Dropping the last `Editor` drops the photo shown with its edit: an app
+/// closes it first ([`Editor::close`]) to save what is unsaved.
+///
 /// ```no_run
 /// # use rawmakase_core::{Context, Editor, Gesture, Parameter, RawDefaults, View, Rendered};
 /// # fn app(ctx: &Context) -> rawmakase_core::Result<()> {
-/// let (editor, renders) = Editor::new(ctx);
+/// let (editor, mut renders) = Editor::new(ctx);
 /// std::thread::spawn(move || {
 ///     renders.run(|rendered| {
 ///         if let Rendered::Frame { tag, frame, .. } = rendered {
@@ -59,10 +62,10 @@ impl PhotoKey {
 /// let defaults = ctx.raw_defaults(&RawDefaults::default());
 /// let key = editor.ask(); // where the user chose the photo
 /// let opened = editor.open(key, "photo.dng", &defaults, None)?; // off the interface's thread
-/// let (_, revision) = editor.edit(opened.key, Gesture::Released, |photo, recipe| {
+/// let edited = editor.edit(opened.key, Gesture::Released, |photo, recipe| {
 ///     photo.set(recipe, Parameter::Exposure, 0.5)
 /// })?;
-/// # let _ = revision;
+/// edited.value?; // a frame of `edited.revision` or later shows it
 /// # Ok(()) }
 /// ```
 #[derive(Clone)]
@@ -80,9 +83,24 @@ impl Renders {
     /// Renders what the editor submits until the last [`Editor`] is dropped,
     /// calling `rendered` with each frame or failure, on this thread. A
     /// frame's `tag` is the revision the change that asked for it returned.
-    pub fn run(self, rendered: impl FnMut(Rendered)) {
+    ///
+    /// A panic in `rendered` unwinds out of this call; the app may catch it
+    /// and call `run` again. The render the panic interrupted is not done
+    /// again: the next change renders.
+    pub fn run(&mut self, rendered: impl FnMut(Rendered)) {
         self.renders.run(&self.ctx, rendered);
     }
+}
+
+/// What [`Editor::edit`] gives back: what the change returned, and the
+/// revision of the frames that show it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Edited<T> {
+    /// What the change returned.
+    pub value: T,
+    /// The revision its frames carry.
+    pub revision: u64,
 }
 
 /// A photo the editor opened ([`Editor::open`]).
@@ -104,6 +122,11 @@ pub struct Opened {
 
 /// A photo the editor let go of, with its edit as it was then: a gesture
 /// still held ended as its step, and no save under way.
+///
+/// Its edit is the app's to save ([`Closed::save`]). The editor orders its own
+/// saves, not this one: a photo opened again must not read its stored edit
+/// before this save has written it, or it opens behind its own edit.
+#[non_exhaustive]
 pub struct Closed {
     /// The photo as it was asked for.
     pub key: PhotoKey,
@@ -111,6 +134,26 @@ pub struct Closed {
     pub photo: Arc<Photo>,
     /// Its edit, with its History and whether it has changes not yet saved.
     pub session: EditSession,
+}
+
+impl Closed {
+    /// Saves the edit with `write` (to the app's store) when it has changes
+    /// not yet saved; nothing is written otherwise, unlike [`Editor::save`],
+    /// which writes when asked. The session finishes the save with the
+    /// outcome, and a failure is kept as its
+    /// [`save_error`](EditSession::save_error).
+    pub fn save<E: std::fmt::Display>(
+        &mut self,
+        write: impl FnOnce(&Recipe) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        let Some(save) = self.session.begin_save() else {
+            return Ok(());
+        };
+        let written = write(save.recipe());
+        let result = written.as_ref().map(|_| ()).map_err(|e| format!("{e:#}"));
+        self.session.finish_save(save, result);
+        written
+    }
 }
 
 impl std::fmt::Debug for Closed {
@@ -128,15 +171,20 @@ impl std::fmt::Debug for Closed {
 /// doesn't reach it.
 #[derive(Clone, Debug)]
 pub struct Snapshot {
-    key: PhotoKey,
     photo: Arc<Photo>,
+    image: Image,
     recipe: Recipe,
 }
 
 impl Snapshot {
-    /// The photo as it was asked for.
-    pub fn key(&self) -> PhotoKey {
-        self.key
+    /// The photo's full decode, for work that measures the photo (Auto, a
+    /// preset that measures it) off the editor's lock. Its result is set with
+    /// [`Editor::edit`] only if the recipe is still the snapshot's, so an
+    /// edit made meanwhile isn't overwritten. The snapshot keeps the decode
+    /// alive until it is dropped (hundreds of megabytes for a large photo),
+    /// even after the photo is replaced.
+    pub fn image(&self) -> &Image {
+        &self.image
     }
     /// The photo.
     pub fn photo(&self) -> &Arc<Photo> {
@@ -151,7 +199,6 @@ impl Snapshot {
 /// The photo shown, as [`Editor::read`] gives it, under the editor's lock.
 pub struct Current<'a> {
     document: &'a Document,
-    view: Option<View>,
 }
 
 impl Current<'_> {
@@ -176,10 +223,6 @@ impl Current<'_> {
     /// [`Editor::reset`] sets a parameter back to.
     pub fn starting_recipe(&self) -> &Recipe {
         &self.document.start
-    }
-    /// What of the photo is shown, once the app has said.
-    pub fn view(&self) -> Option<View> {
-        self.view
     }
 }
 
@@ -297,7 +340,8 @@ impl Editor {
     /// Names the photo about to be opened. Cheap: call it where the user asks
     /// for a photo, so that opens are ordered as they were asked, however
     /// their threads reach [`Editor::open`]. An open still under way is
-    /// superseded now, and its decode cancelled.
+    /// superseded now, and its decode cancelled: an app that gives up an open
+    /// (the user went back) asks for a key it never opens.
     pub fn ask(&self) -> PhotoKey {
         let mut state = self.state();
         state.keys += 1;
@@ -343,12 +387,17 @@ impl Editor {
             let started = photo.starting_recipe(defaults)?;
             Ok::<_, Error>((photo, image, started))
         })();
-        let _ordered = lock(&self.shared.saves);
-        let mut state = self.state();
-        if !matches!(&state.asked, Some((key, _)) if *key == asked) {
+        let current = |state: &State| matches!(&state.asked, Some((key, _)) if *key == asked);
+        // Superseded or failed: said at once, without waiting for a save.
+        if !current(&self.state()) {
             return Err(superseded());
         }
         let (photo, image, started) = loaded?;
+        let _ordered = lock(&self.shared.saves);
+        let mut state = self.state();
+        if !current(&state) {
+            return Err(superseded());
+        }
         let recipe = edit.unwrap_or_else(|| started.recipe.clone());
         state.retire_renders();
         let replaced = state.document.replace(Document {
@@ -369,7 +418,8 @@ impl Editor {
     }
 
     /// Lets go of photo `key` and hands back its edit, as when the app goes
-    /// to a screen without a photo. Waits for a save under way.
+    /// to a screen without a photo. Waits for a save under way, so it belongs
+    /// off the interface's thread.
     pub fn close(&self, key: PhotoKey) -> Result<Closed> {
         let _ordered = lock(&self.shared.saves);
         let mut state = self.state();
@@ -380,8 +430,9 @@ impl Editor {
 
     /// What of the photo is shown. Nothing renders before the first view; the
     /// same view again does nothing; another cancels the renders of the old
-    /// one. A view that changes continuously (a window being resized) cancels
-    /// every render: an interface waits for it to settle before it says.
+    /// one. A view that changes continuously (a window being resized, a region
+    /// panned at 100%) cancels every render, and nothing shows while it
+    /// moves: an interface waits for it to settle before it says.
     /// Returns the revision its frames carry.
     pub fn set_view(&self, view: View) -> u64 {
         let mut state = self.state();
@@ -394,25 +445,27 @@ impl Editor {
     }
 
     /// Changes photo `key`'s recipe with `change`, one History step once
-    /// `gesture` is released, and renders it. Returns what `change` returns,
-    /// and the revision its frames carry: the last one when `change` changed
-    /// nothing (a value refused, the same value again), which renders
-    /// nothing new.
+    /// `gesture` is released, and renders it. `change` works on a copy, which
+    /// becomes the recipe once it returns: one that panics changes nothing.
+    /// It runs with the editor locked, so it doesn't call the editor and
+    /// does nothing slow (a measure of the photo is made on a
+    /// [`Snapshot`]'s decode first). A change that changes nothing (a value
+    /// refused, the same value again) renders nothing new, and gives the
+    /// last revision.
     pub fn edit<T>(
         &self,
         key: PhotoKey,
         gesture: Gesture,
         change: impl FnOnce(&Photo, &mut Recipe) -> T,
-    ) -> Result<(T, u64)> {
+    ) -> Result<Edited<T>> {
         let mut state = self.state();
         let document = state.document(key)?;
-        let photo = document.photo.clone();
-        let before = document.session.recipe().clone();
-        let out = document
-            .session
-            .edit(gesture, |recipe| change(&photo, recipe));
-        let changed = document.session.recipe() != &before;
-        Ok((out, self.submit_if(&mut state, changed)))
+        let mut recipe = document.session.recipe().clone();
+        let value = change(&document.photo, &mut recipe);
+        let changed = recipe != *document.session.recipe();
+        document.session.edit(gesture, |shown| *shown = recipe);
+        let revision = self.submit_if(&mut state, changed);
+        Ok(Edited { value, revision })
     }
 
     /// Sets `parameter` of photo `key` back to what the photo starts from
@@ -424,7 +477,7 @@ impl Editor {
         self.edit(key, Gesture::Released, |photo, recipe| {
             photo.set(recipe, parameter, photo.value(&start, parameter))
         })
-        .and_then(|(set, revision)| set.map(|()| revision))
+        .and_then(|edited| edited.value.map(|()| edited.revision))
     }
 
     /// Ends a gesture of photo `key` let go of without a last change, as its
@@ -453,19 +506,24 @@ impl Editor {
         Ok(moved.then(|| self.submit(&mut state)))
     }
 
-    /// The photo shown, if there is one.
-    pub fn shown(&self) -> Option<PhotoKey> {
-        self.state().document.as_ref().map(|document| document.key)
-    }
-
     /// Reads photo `key`, under the editor's lock. Refused as
     /// [`ErrorKind::NotOpen`] once another photo has taken its place. `read`
-    /// runs with the editor locked, so it takes what it needs and returns.
+    /// runs with the editor locked, so it takes what it needs and returns,
+    /// without calling the editor.
     pub fn read<T>(&self, key: PhotoKey, read: impl FnOnce(&Current<'_>) -> T) -> Result<T> {
         let mut state = self.state();
-        let view = state.view;
         let document = state.document(key)?;
-        Ok(read(&Current { document, view }))
+        Ok(read(&Current { document }))
+    }
+
+    /// Reads whichever photo is shown, under the editor's lock, as
+    /// [`Editor::read`] does: `None` with no photo.
+    pub fn read_shown<T>(&self, read: impl FnOnce(&Current<'_>) -> T) -> Option<T> {
+        let state = self.state();
+        state
+            .document
+            .as_ref()
+            .map(|document| read(&Current { document }))
     }
 
     /// Photo `key` and its recipe as it is now, for work that runs later (an
@@ -476,14 +534,16 @@ impl Editor {
         let mut state = self.state();
         let document = state.document(key)?;
         Ok(Snapshot {
-            key,
             photo: document.photo.clone(),
+            image: document.image.clone(),
             recipe: document.session.recipe().clone(),
         })
     }
 
     /// Writes photo `key`'s edit with `write` (to the app's store: a file, a
-    /// database), with the recipe as it is when the write's turn comes. Saves
+    /// database), with the recipe as it is when the write's turn comes.
+    /// `write` runs with the saves locked: it doesn't save, open or close
+    /// through the editor, which would wait for itself. Saves
     /// wait for one another and for a photo taking another's place, so they
     /// land in the order they were taken. It writes even with nothing
     /// unsaved, since `write` may name another place. An edit made during the

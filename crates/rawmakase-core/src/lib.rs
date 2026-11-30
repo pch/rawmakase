@@ -123,7 +123,7 @@ pub use context::{CacheLimits, Context, ContextBuilder};
 pub use defaults::{CameraDefault, DefaultChoice, Defaults, RawDefaults};
 pub use edit::{Applied, Control, Parameter, Preset, Scale};
 #[cfg(feature = "edit")]
-pub use editor::{Closed, Current, Editor, Opened, PhotoKey, Renders, Snapshot};
+pub use editor::{Closed, Current, Edited, Editor, Opened, PhotoKey, Renders, Snapshot};
 pub use error::{Error, ErrorKind, Missing, Result};
 #[cfg(feature = "export")]
 pub use export::{Existing, ExportRequest, ExportSettings, Exported, Notice};

@@ -224,7 +224,7 @@ public final class EditorModel {
         }
     }
 
-    /// Puts a control back to what the photo opened with.
+    /// Puts a control back to what the photo starts from without an edit.
     public func reset(_ control: Control) {
         change(control.id) { try $0.resetParameter(key: $1, name: control.id) }
     }

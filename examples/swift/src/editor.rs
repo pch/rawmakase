@@ -316,6 +316,7 @@ impl Editor {
         std::thread::Builder::new()
             .name("render".into())
             .spawn(move || {
+                let mut renders = renders;
                 renders.run(|rendered| match rendered {
                     Rendered::Frame { tag, frame, took } => {
                         let started = Instant::now();
@@ -356,7 +357,9 @@ impl Editor {
     /// [`Editor::ask`] gave. Takes as long as the decode: call it off the main
     /// thread. The photo already open stays, and keeps rendering, until this
     /// one is ready; if it cannot be opened, nothing changes. A photo asked
-    /// for later supersedes it: [`Kind::Cancelled`].
+    /// for later supersedes it: [`Kind::Cancelled`]. The photo it replaces is
+    /// let go of with its edit: this example has no store to save it to, and
+    /// says nothing of unsaved changes before another photo opens.
     pub fn open(&self, key: u64, path: String) -> Result<Opened> {
         let opened = self
             .editor
@@ -386,8 +389,8 @@ impl Editor {
         })
     }
 
-    /// Sets photo `key`'s control named `name` back to what the photo opened
-    /// with.
+    /// Sets photo `key`'s control named `name` back to what the photo starts
+    /// from without an edit.
     pub fn reset_parameter(&self, key: u64, name: String) -> Result<Control> {
         let id = parameter(name)?;
         self.editor.reset(PhotoKey::from_u64(key), id)?;
@@ -455,21 +458,17 @@ impl Editor {
 
     /// The edit session's history, while a photo is open.
     pub fn history(&self) -> Option<History> {
-        let key = self.editor.shown()?;
-        self.editor.read(key, |c| c.session().into()).ok()
+        self.editor.read_shown(|c| c.session().into())
     }
 
     /// The editor's state.
     pub fn state(&self) -> EditorState {
-        let shown = self.editor.shown();
-        shown
-            .and_then(|key| self.editor.read(key, state).ok())
-            .unwrap_or(EditorState {
-                photo: None,
-                controls: Vec::new(),
-                curve: None,
-                history: None,
-            })
+        self.editor.read_shown(state).unwrap_or(EditorState {
+            photo: None,
+            controls: Vec::new(),
+            curve: None,
+            history: None,
+        })
     }
 
     /// Photo `key` with its recipe as it is now, for an export that runs
@@ -536,7 +535,7 @@ impl Editor {
         };
         self.editor
             .edit(PhotoKey::from_u64(key), gesture, change)?
-            .0
+            .value
     }
 
     /// Reads photo `key` while it is the one shown, as an edit or Undo just

@@ -23,6 +23,7 @@ fn editor() -> (Editor, Defaults, mpsc::Receiver<u64>) {
     let (editor, renders) = Editor::new(&ctx);
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
+        let mut renders = renders;
         renders.run(|rendered| {
             if let Rendered::Frame { tag, frame, .. } = rendered
                 && !frame.is_draft()
@@ -41,7 +42,7 @@ fn open(editor: &Editor, defaults: &Defaults, name: &str) -> Opened {
 }
 
 fn shown(editor: &Editor) -> Option<PhotoKey> {
-    editor.shown()
+    editor.read_shown(|current| current.key())
 }
 
 #[test]
@@ -93,11 +94,12 @@ fn a_failed_open_changes_nothing() {
         .unwrap_err();
     assert_ne!(failed.kind(), ErrorKind::Cancelled);
     assert_eq!(shown(&editor), Some(a.key));
-    let (_, revision) = editor
+    let revision = editor
         .edit(a.key, Gesture::Released, |photo, recipe| {
             photo.set(recipe, Parameter::Exposure, 0.5)
         })
-        .unwrap();
+        .unwrap()
+        .revision;
     while frames.recv_timeout(Duration::from_secs(60)).unwrap() != revision {}
 }
 
@@ -113,7 +115,7 @@ fn a_stored_edit_opens_clean_and_resets_to_the_photos_start() {
     photo.set(&mut stored, Parameter::Exposure, 1.5).unwrap();
     editor.open(key, chart(A), &defaults, Some(stored)).unwrap();
     let exposure = |e: &Editor| {
-        e.read(e.shown().unwrap(), |c| {
+        e.read(shown(e).unwrap(), |c| {
             c.photo().value(c.session().recipe(), Parameter::Exposure)
         })
         .unwrap()
@@ -121,7 +123,7 @@ fn a_stored_edit_opens_clean_and_resets_to_the_photos_start() {
     assert_eq!(exposure(&editor), 1.5);
     assert!(
         !editor
-            .read(editor.shown().unwrap(), |c| c
+            .read(shown(&editor).unwrap(), |c| c
                 .session()
                 .has_unsaved_changes())
             .unwrap()
@@ -130,7 +132,7 @@ fn a_stored_edit_opens_clean_and_resets_to_the_photos_start() {
     assert_eq!(exposure(&editor), start);
     assert!(
         editor
-            .read(editor.shown().unwrap(), |c| c.session().can_undo())
+            .read(shown(&editor).unwrap(), |c| c.session().can_undo())
             .unwrap()
     );
 }
@@ -142,7 +144,7 @@ fn a_call_for_a_replaced_photo_changes_nothing() {
     let a = open(&editor, &defaults, A);
     let b = open(&editor, &defaults, B);
     let before = editor
-        .read(editor.shown().unwrap(), |c| c.session().recipe().clone())
+        .read(shown(&editor).unwrap(), |c| c.session().recipe().clone())
         .unwrap();
     let not_open = |r: Result<()>| assert_eq!(r.unwrap_err().kind(), ErrorKind::NotOpen);
     not_open(
@@ -191,14 +193,14 @@ fn the_photo_replaced_is_handed_back_with_its_edit() {
             photo.set(recipe, Parameter::Exposure, 0.5)
         })
         .unwrap()
-        .0
+        .value
         .unwrap();
     editor
         .edit(a.key, Gesture::Held, |photo, recipe| {
             photo.set(recipe, Parameter::Exposure, 1.)
         })
         .unwrap()
-        .0
+        .value
         .unwrap();
     let opened = editor.open(next, chart(B), &defaults, None).unwrap();
     let mut closed = opened.replaced.unwrap();
@@ -227,7 +229,7 @@ fn a_photo_is_replaced_only_between_saves() {
             photo.set(recipe, Parameter::Exposure, 0.5)
         })
         .unwrap()
-        .0
+        .value
         .unwrap();
     let (started, wait) = (mpsc::channel(), mpsc::channel::<()>());
     let saving = {
@@ -269,7 +271,7 @@ fn saves_keep_what_changed_during_the_write_and_their_failure() {
             photo.set(recipe, Parameter::Exposure, 0.5)
         })
         .unwrap()
-        .0
+        .value
         .unwrap();
     let mut written = None;
     editor
@@ -280,19 +282,19 @@ fn saves_keep_what_changed_during_the_write_and_their_failure() {
                     photo.set(recipe, Parameter::Exposure, 1.)
                 })
                 .unwrap()
-                .0
+                .value
                 .unwrap();
             Ok::<(), String>(())
         })
         .unwrap()
         .unwrap();
     let photo = editor
-        .read(editor.shown().unwrap(), |c| c.photo().clone())
+        .read(shown(&editor).unwrap(), |c| c.photo().clone())
         .unwrap();
     assert_eq!(photo.value(&written.unwrap(), Parameter::Exposure), 0.5);
     assert!(
         editor
-            .read(editor.shown().unwrap(), |c| c
+            .read(shown(&editor).unwrap(), |c| c
                 .session()
                 .has_unsaved_changes())
             .unwrap()
@@ -310,7 +312,7 @@ fn saves_keep_what_changed_during_the_write_and_their_failure() {
     editor.save(a.key, |_| Ok::<(), Full>(())).unwrap().unwrap();
     assert!(
         !editor
-            .read(editor.shown().unwrap(), |c| c
+            .read(shown(&editor).unwrap(), |c| c
                 .session()
                 .has_unsaved_changes())
             .unwrap()
@@ -336,11 +338,12 @@ fn renders_follow_the_view_and_carry_the_revision() {
         "the old photo's renders cancelled"
     );
     assert!(b.revision > first);
-    let (_, revision) = editor
+    let revision = editor
         .edit(b.key, Gesture::Released, |photo, recipe| {
             photo.set(recipe, Parameter::Exposure, 0.5)
         })
-        .unwrap();
+        .unwrap()
+        .revision;
     assert!(revision > b.revision);
     while frames.recv_timeout(Duration::from_secs(60)).unwrap() != revision {}
     let _ = a;
@@ -352,6 +355,7 @@ fn dropping_the_editor_ends_its_renders() {
     let (editor, renders) = Editor::new(&context());
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
+        let mut renders = renders;
         renders.run(|_| {});
         tx.send(()).unwrap();
     });
@@ -372,7 +376,7 @@ fn a_panic_in_a_closure_leaves_the_editor_usable() {
     }));
     assert!(panicked.is_err());
     let panicked = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        editor.read(editor.shown().unwrap(), |_| panic!("the app's bug"))
+        editor.read(shown(&editor).unwrap(), |_| panic!("the app's bug"))
     }));
     assert!(panicked.is_err());
     editor
@@ -380,7 +384,7 @@ fn a_panic_in_a_closure_leaves_the_editor_usable() {
             photo.set(recipe, Parameter::Exposure, 0.5)
         })
         .unwrap()
-        .0
+        .value
         .unwrap();
     editor
         .save(a.key, |_| Ok::<(), String>(()))
@@ -399,7 +403,11 @@ fn what_changes_nothing_renders_nothing() {
     let first = editor.set_view(View::Fit(64));
     assert_eq!(editor.set_view(View::Fit(64)), first);
     let a = open(&editor, &defaults, A);
-    let (set, revision) = editor
+    let Edited {
+        value: set,
+        revision,
+        ..
+    } = editor
         .edit(a.key, Gesture::Released, |photo, recipe| {
             photo.set(recipe, Parameter::Exposure, 99.)
         })
@@ -412,5 +420,165 @@ fn what_changes_nothing_renders_nothing() {
     let b = open(&editor, &defaults, B);
     let late = editor.read(a.key, |_| ()).unwrap_err();
     assert_eq!(late.kind(), ErrorKind::NotOpen);
-    assert_eq!(editor.shown(), Some(b.key));
+    assert_eq!(shown(&editor), Some(b.key));
+}
+
+/// The photo handed back is saved as the editor saves: once, when it has
+/// changes, and its failure kept.
+#[test]
+fn a_photo_handed_back_saves_its_edit() {
+    let (editor, defaults, _) = editor();
+    let a = open(&editor, &defaults, A);
+    let mut closed = editor.close(a.key).unwrap();
+    let mut writes = 0;
+    closed
+        .save(|_| {
+            writes += 1;
+            Ok::<(), String>(())
+        })
+        .unwrap();
+    assert_eq!(writes, 0, "nothing to save");
+    let b = open(&editor, &defaults, B);
+    editor
+        .edit(b.key, Gesture::Released, |photo, recipe| {
+            photo.set(recipe, Parameter::Exposure, 0.5)
+        })
+        .unwrap()
+        .value
+        .unwrap();
+    let mut closed = editor.close(b.key).unwrap();
+    assert_eq!(closed.save(|_| Err("disk full")), Err("disk full"));
+    assert_eq!(closed.session.save_error(), Some("disk full"));
+    closed
+        .save(|recipe| {
+            assert_eq!(closed_exposure(recipe), 0.5);
+            writes += 1;
+            Ok::<(), String>(())
+        })
+        .unwrap();
+    assert_eq!(writes, 1);
+    assert!(!closed.session.has_unsaved_changes());
+}
+
+fn closed_exposure(recipe: &Recipe) -> f32 {
+    context()
+        .open(chart(B), Cancel::NEVER)
+        .unwrap()
+        .value(recipe, Parameter::Exposure)
+}
+
+/// A change that panics after changing the recipe leaves it as it was: the
+/// change worked on a copy.
+#[test]
+fn a_change_that_panics_changes_nothing() {
+    let (editor, defaults, _) = editor();
+    let a = open(&editor, &defaults, A);
+    let before = editor
+        .read(a.key, |c| c.session().recipe().clone())
+        .unwrap();
+    let panicked = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        editor.edit(a.key, Gesture::Released, |photo, recipe| {
+            photo.set(recipe, Parameter::Exposure, 1.).unwrap();
+            panic!("the app's bug");
+        })
+    }));
+    assert!(panicked.is_err());
+    let after = editor
+        .read(a.key, |c| c.session().recipe().clone())
+        .unwrap();
+    assert_eq!(after, before);
+    let unsaved = editor.read(a.key, |c| c.session().has_unsaved_changes());
+    assert!(!unsaved.unwrap());
+}
+
+/// A render thread whose callback panicked can run the loop again: the next
+/// change renders.
+#[test]
+fn a_render_loop_goes_on_after_its_callback_panicked() {
+    let ctx = context();
+    let (editor, mut renders) = Editor::new(&ctx);
+    let (tx, rx) = mpsc::channel();
+    let (restarted, restart) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut first = true;
+        loop {
+            let ran = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                renders.run(|rendered| {
+                    if std::mem::take(&mut first) {
+                        panic!("the app's bug");
+                    }
+                    if let Rendered::Frame { tag, frame, .. } = rendered
+                        && !frame.is_draft()
+                    {
+                        let _ = tx.send(tag);
+                    }
+                })
+            }));
+            if ran.is_ok() {
+                return;
+            }
+            let _ = restarted.send(());
+        }
+    });
+    let defaults = ctx.raw_defaults(&RawDefaults::default());
+    editor.set_view(View::Fit(64));
+    let a = open(&editor, &defaults, A);
+    restart.recv_timeout(Duration::from_secs(60)).unwrap();
+    let revision = editor
+        .edit(a.key, Gesture::Released, |photo, recipe| {
+            photo.set(recipe, Parameter::Exposure, 0.5)
+        })
+        .unwrap()
+        .revision;
+    while rx.recv_timeout(Duration::from_secs(60)).unwrap() != revision {}
+}
+
+/// Auto measured on a snapshot's decode, off the editor's lock, is set only
+/// while the recipe is still the snapshot's: an edit made meanwhile is kept.
+#[test]
+fn auto_on_a_snapshot_keeps_an_edit_made_meanwhile() {
+    let (editor, defaults, _) = editor();
+    let a = open(&editor, &defaults, A);
+    let auto = |snapshot: &Snapshot| {
+        snapshot
+            .photo()
+            .auto_tone(snapshot.recipe(), snapshot.image(), Cancel::NEVER)
+            .unwrap()
+    };
+    let apply = |snapshot: &Snapshot, measured: Recipe| {
+        editor
+            .edit(a.key, Gesture::Released, |_, recipe| {
+                if recipe == snapshot.recipe() {
+                    *recipe = measured;
+                }
+            })
+            .unwrap()
+    };
+    let snapshot = editor.snapshot(a.key).unwrap();
+    let start = snapshot.recipe().clone();
+    let measured = auto(&snapshot);
+    assert_ne!(measured, start, "Auto changes the chart");
+    apply(&snapshot, measured.clone());
+    let shown = editor.read(a.key, |c| c.session().recipe().clone());
+    assert_eq!(shown.unwrap(), measured);
+    // One step: one Undo goes back to where it started.
+    assert!(editor.undo(a.key).unwrap().is_some());
+    // Measured on a snapshot, then the photo edited before the result lands.
+    let snapshot = editor.snapshot(a.key).unwrap();
+    assert_eq!(*snapshot.recipe(), start);
+    let measured = auto(&snapshot);
+    editor
+        .edit(a.key, Gesture::Released, |photo, recipe| {
+            photo.set(recipe, Parameter::Exposure, 0.25)
+        })
+        .unwrap()
+        .value
+        .unwrap();
+    let edited = editor
+        .read(a.key, |c| c.session().recipe().clone())
+        .unwrap();
+    assert_ne!(edited, measured);
+    apply(&snapshot, measured);
+    let shown = editor.read(a.key, |c| c.session().recipe().clone());
+    assert_eq!(shown.unwrap(), edited);
 }
