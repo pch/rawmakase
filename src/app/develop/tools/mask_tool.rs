@@ -278,10 +278,18 @@ impl MaskTool {
             self.hidden_by_adjusting = true;
         }
     }
+    /// Selects `mask`, or none. A shape waiting to be added to the mask that was
+    /// selected is dropped with it, so it never lands on another mask or becomes a
+    /// new one.
     fn select(&mut self, mask: Option<usize>, component: Option<usize>) {
-        if mask != self.selected && self.hidden_by_adjusting {
-            self.overlay = true;
-            self.hidden_by_adjusting = false;
+        if mask != self.selected {
+            if self.hidden_by_adjusting {
+                self.overlay = true;
+                self.hidden_by_adjusting = false;
+            }
+            if self.pending.is_some_and(|p| p.op.is_some()) {
+                self.pending = None;
+            }
         }
         self.selected = mask;
         self.component = component;
@@ -1064,6 +1072,7 @@ impl Editor {
         let palette = theme::palette(ui.ctx());
         let selected = self.selected_mask();
         let mut select = None;
+        let mut rename = None;
         let mut select_component = None;
         let masks = self.document.edit.recipe().masks.clone();
         let pass = ui.ctx().cumulative_pass_nr();
@@ -1077,6 +1086,14 @@ impl Editor {
                     self.view.masking.hovered_row = Some(i);
                 }
                 let active = selected == Some(i);
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::SelectableLabel,
+                        true,
+                        active,
+                        mask_name(mask, i),
+                    )
+                });
                 ui.painter().rect_filled(
                     rect,
                     3.,
@@ -1146,7 +1163,10 @@ impl Editor {
                 {
                     self.document.edit.recipe_mut().masks[i].hidden ^= true;
                 } else if response.double_clicked() {
-                    self.view.masking.renaming = Some(Renaming {
+                    // Its first click deselected a selected row; the mask being
+                    // renamed stays selected.
+                    select = Some(Some(i));
+                    rename = Some(Renaming {
                         mask: i,
                         name: mask.name.clone(),
                         focused: false,
@@ -1154,10 +1174,12 @@ impl Editor {
                         shown: pass,
                     });
                 } else if response
-                    .on_hover_text("Click to select · double-click to rename")
+                    .on_hover_text("Click to select or deselect · double-click to rename")
                     .clicked()
                 {
-                    select = Some(i);
+                    // Clicking the selected mask again selects none, for a clear
+                    // view of the photo without leaving Masking.
+                    select = Some((!active).then_some(i));
                 }
             });
             if selected == Some(i) {
@@ -1209,9 +1231,11 @@ impl Editor {
             }
         }
         if let Some(i) = select {
-            self.view
-                .masking
-                .select(Some(i), (!masks[i].components.is_empty()).then_some(0));
+            let component = i.filter(|i| !masks[*i].components.is_empty()).map(|_| 0);
+            self.view.masking.select(i, component);
+        }
+        if rename.is_some() {
+            self.view.masking.renaming = rename;
         }
         if let Some(k) = select_component {
             self.view.masking.component = Some(k);
