@@ -55,22 +55,35 @@ fn since_epoch(time: SystemTime) -> Option<(u64, u32)> {
 /// leaves out too. Taken from the index at `at` for a file unchanged since it
 /// was written; the others are parsed, side by side, and the index written
 /// again when anything changed. A file that can't be read isn't recorded, so
-/// it is tried again on the next run; one that doesn't parse is.
+/// it is tried again on the next run; one that doesn't parse is. `dirs` are
+/// the folders `files` were listed from: the index keeps what it holds of
+/// other folders, as a run with another data folder (the corpus gate's) and
+/// the app share one cache folder, and each would otherwise drop the other's.
 pub(super) fn identities_of(
+    dirs: &[PathBuf],
     files: &[FileStamp],
     at: Option<&IndexAt>,
 ) -> Vec<Option<Vec<Identity>>> {
     use rayon::prelude::*;
-    let known: std::collections::HashMap<PathBuf, Record> = at
-        .and_then(read)
-        .map(|index| {
-            index
-                .files
-                .into_iter()
-                .map(|r| (r.path.clone(), r))
-                .collect()
-        })
-        .unwrap_or_default();
+    let ours = |path: &Path| path.parent().is_some_and(|p| dirs.iter().any(|d| d == p));
+    let (known, others): (std::collections::HashMap<PathBuf, Record>, Vec<Record>) = {
+        let records = at
+            .and_then(read)
+            .map(|index| index.files)
+            .unwrap_or_default();
+        let (ours, mut others): (Vec<Record>, Vec<Record>) =
+            records.into_iter().partition(|r| ours(&r.path));
+        // A folder that is gone (a test's) takes its records with it.
+        let mut gone: std::collections::HashMap<PathBuf, bool> = Default::default();
+        others.retain(|r| {
+            let dir = r.path.parent().unwrap_or(Path::new("")).to_path_buf();
+            !*gone.entry(dir).or_insert_with_key(|d| !d.is_dir())
+        });
+        (
+            ours.into_iter().map(|r| (r.path.clone(), r)).collect(),
+            others,
+        )
+    };
     let found: Vec<(Option<Vec<Identity>>, Option<Record>, bool)> = files
         .par_iter()
         .map(|file| {
@@ -108,7 +121,11 @@ pub(super) fn identities_of(
             .count();
         let changed = found.iter().any(|(_, _, new)| *new) || kept != known.len();
         if changed {
-            let files = found.iter().filter_map(|(_, r, _)| r.clone()).collect();
+            let files = found
+                .iter()
+                .filter_map(|(_, r, _)| r.clone())
+                .chain(others)
+                .collect();
             // Best effort: without an index, the next run parses the files again.
             let _ = write(
                 &at.path,

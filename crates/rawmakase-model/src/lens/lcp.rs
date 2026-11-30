@@ -514,7 +514,8 @@ impl Library {
     /// photo uses one.
     fn load(stamp: &Stamp, at: Option<&index::IndexAt>) -> Self {
         let mut profiles: Vec<Arc<ImportedProfile>> = Vec::new();
-        let found = index::identities_of(&stamp.files, at);
+        let dirs: Vec<PathBuf> = stamp.dirs.iter().map(|(d, _)| d.clone()).collect();
+        let found = index::identities_of(&dirs, &stamp.files, at);
         for (file, identities) in stamp.files.iter().zip(found) {
             let (Some(name), Some(identities)) = (file.path.file_name(), identities) else {
                 continue;

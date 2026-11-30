@@ -250,7 +250,6 @@ pub(crate) fn identities(entries: &[Entry]) -> Vec<Identity> {
 }
 
 /// One imported LCP file, an item of Lightroom's Profile menu.
-#[derive(Debug)]
 pub struct ImportedProfile {
     /// The file's name as imported, Lightroom's `LensProfileFilename`.
     pub filename: String,
@@ -265,6 +264,20 @@ pub struct ImportedProfile {
     /// when they were given.
     source: Option<std::path::PathBuf>,
     entries: OnceLock<Option<Arc<[Entry]>>>,
+}
+/// What the profile is, not where its file is or whether its entries have
+/// been read: `rawmakase fingerprint` and `decode-dump` hash this, and it
+/// must read the same whatever folder the profiles are in.
+impl std::fmt::Debug for ImportedProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImportedProfile")
+            .field("filename", &self.filename)
+            .field("name", &self.name)
+            .field("lens_make", &self.lens_make)
+            .field("lens_model", &self.lens_model)
+            .field("identities", &self.identities)
+            .finish()
+    }
 }
 impl ImportedProfile {
     /// The profile of a file whose `entries` are parsed.

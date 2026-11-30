@@ -1032,3 +1032,77 @@ fn a_name_the_index_cant_hold_leaves_the_others_indexed() {
     let index = std::fs::read_to_string(&at.path).expect("an index");
     assert!(index.contains("a.lcp"), "{index}");
 }
+
+/// A profile reads the same (`rawmakase fingerprint` hashes it) wherever its
+/// folder is, read through the index or parsed whole, and before or after
+/// its entries are read.
+#[test]
+fn a_profile_s_description_doesnt_depend_on_its_folder() {
+    let text = test_profile("Testcam", "35mm F2", "A", -0.05, -0.5);
+    let described = |dir: &Path| {
+        std::fs::write(dir.join("a.lcp"), &text).unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let library = Library::load(&stamp(&[dir.to_path_buf()]), Some(&at(cache.path(), "b")));
+        let profile = &library.profiles[0];
+        let before = format!("{profile:?}");
+        assert!(profile.entries().is_some());
+        assert_eq!(format!("{profile:?}"), before);
+        before
+    };
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let a = described(one.path());
+    assert_eq!(a, described(two.path()));
+    assert!(!a.contains(&*one.path().to_string_lossy()), "{a}");
+    let parsed = Library::from_texts([("a.lcp", text.as_str())]);
+    assert_eq!(format!("{:?}", parsed.profiles[0]), a);
+}
+
+/// Two sets of folders sharing one cache folder (the app's and a run with
+/// another data folder) keep each other's profiles in the index; a folder
+/// that is gone takes its own with it.
+#[test]
+fn folders_sharing_a_cache_keep_each_other_s_profiles() {
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let cache = tempfile::tempdir().unwrap();
+    for (dir, lens) in [(one.path(), "35mm F2"), (two.path(), "50mm F1.4")] {
+        std::fs::write(
+            dir.join("a.lcp"),
+            test_profile("Testcam", lens, "A", 0., 0.),
+        )
+        .unwrap();
+    }
+    let at = at(cache.path(), "build");
+    let load = |dir: &Path| Library::load(&stamp(&[dir.to_path_buf()]), Some(&at));
+    let _ = load(one.path());
+    let _ = load(two.path());
+    let index = std::fs::read_to_string(&at.path).unwrap();
+    for dir in [one.path(), two.path()] {
+        assert!(
+            index.contains(&*dir.join("a.lcp").to_string_lossy()),
+            "{index}"
+        );
+    }
+    // The first folder's profile is read from the index, not its file.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let written = std::fs::metadata(&at.path).unwrap().ino();
+        assert_eq!(load(one.path()).profiles.len(), 1);
+        assert_eq!(
+            std::fs::metadata(&at.path).unwrap().ino(),
+            written,
+            "made again"
+        );
+    }
+    let gone = two.path().join("a.lcp");
+    drop(two);
+    // A profile added makes the index again, without the gone folder's.
+    std::fs::write(
+        one.path().join("b.lcp"),
+        test_profile("Testcam", "85mm F1.8", "B", 0., 0.),
+    )
+    .unwrap();
+    assert_eq!(load(one.path()).profiles.len(), 2);
+    let index = std::fs::read_to_string(&at.path).unwrap();
+    assert!(!index.contains(&*gone.to_string_lossy()), "{index}");
+}
