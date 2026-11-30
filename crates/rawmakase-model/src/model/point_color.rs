@@ -177,7 +177,14 @@ impl PointColor {
     }
     /// Moves the range's handle `k` (0–3) towards `t`, as far as its neighbours and
     /// the range's [`Hold`] let it go.
+    /// A swatch that isn't valid doesn't move.
     pub fn move_handle(&mut self, range: Range, k: usize, t: f32) {
+        // A swatch that isn't valid (one read from a catalog's JSON, which
+        // nothing checks) renders as nothing, and its ranges may be out of
+        // order, which the limits below can't clamp to.
+        if !self.is_valid() {
+            return;
+        }
         let hold = self.hold(range);
         move_point(self.range_points_mut(range), k, t, hold);
     }
@@ -397,6 +404,23 @@ mod tests {
             p.reset_range(range);
         }
         assert_eq!(p, q);
+    }
+
+    /// A swatch whose range is out of order (read from a catalog's JSON,
+    /// which nothing checks it against) renders as nothing; a drag of one of
+    /// its handles changes nothing, rather than panicking.
+    #[test]
+    fn a_handle_of_a_range_out_of_order_does_not_move() {
+        let mut swatch = PointColor::sampled([0.5, 0.5, 0.5]);
+        swatch.hue_range = [0.6, 0.4, 0.5, 0.7];
+        let before = swatch;
+        for k in 0..4 {
+            swatch.move_handle(Range::Hue, k, 0.55);
+        }
+        assert_eq!(swatch, before);
+        swatch.hue_range = [0.4, f32::NAN, 0.5, 0.7];
+        swatch.move_handle(Range::Hue, 1, 0.45);
+        assert!(swatch.hue_range[1].is_nan());
     }
 
     #[test]
