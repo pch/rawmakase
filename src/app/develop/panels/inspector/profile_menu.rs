@@ -207,10 +207,13 @@ mod tests {
                 (name.as_str(), names(&sections[0].1))
             })
             .collect();
+        let mut fuji: Vec<&str> = crate::camera_profiles::film_looks::names().collect();
+        fuji.sort_unstable();
         assert_eq!(
             groups,
             [
                 ("Film", vec!["Portra (Film)"]),
+                (crate::camera_profiles::film_looks::GROUP, fuji),
                 ("pack a", vec!["Fade"]),
                 ("Pack B", vec!["Cool", "Portra", "Warm"]),
             ]
@@ -255,7 +258,10 @@ mod tests {
             .iter()
             .map(|(name, _)| name.as_str())
             .collect();
-        assert_eq!(groups, ["Film", "pack a"]);
+        assert_eq!(
+            groups,
+            ["Film", crate::camera_profiles::film_looks::GROUP, "pack a"]
+        );
     }
 
     /// The labels painted on screen, with where they are.

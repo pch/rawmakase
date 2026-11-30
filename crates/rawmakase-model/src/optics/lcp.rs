@@ -194,8 +194,62 @@ pub fn parse(text: &str) -> Result<Vec<Entry>> {
     Ok(out)
 }
 
+/// What matching a profile to a photo reads of one of its entries
+/// (`lens::lcp`): who made it, for which lens and sensor, and which
+/// corrections it describes, without the corrections themselves. A profile's
+/// entries share a few of these (3,024 of Adobe's files held 249,089 entries
+/// and 3,688 identities), so the imported profiles are matched from their
+/// identities, kept in an index between runs, and an entry's corrections are
+/// read only for the profile a photo uses.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Identity {
+    pub make: String,
+    pub lens: Vec<String>,
+    pub lens_id: Option<u32>,
+    pub lens_info: Option<[f32; 4]>,
+    pub name: String,
+    pub profile_name: String,
+    pub raw: bool,
+    pub prefer_metadata_distortion: bool,
+    pub sensor_factor: f32,
+    /// Whether the entry has a distortion model.
+    pub distortion: bool,
+    /// Whether the entry has a vignetting model.
+    pub vignette: bool,
+    /// Whether the entry has both chromatic models, red and blue.
+    pub chromatic: bool,
+}
+impl Entry {
+    pub(crate) fn identity(&self) -> Identity {
+        Identity {
+            make: self.make.clone(),
+            lens: self.lens.clone(),
+            lens_id: self.lens_id,
+            lens_info: self.lens_info,
+            name: self.name.clone(),
+            profile_name: self.profile_name.clone(),
+            raw: self.raw,
+            prefer_metadata_distortion: self.prefer_metadata_distortion,
+            sensor_factor: self.sensor_factor,
+            distortion: self.distortion.is_some(),
+            vignette: self.vignette.is_some(),
+            chromatic: self.red.is_some() && self.blue.is_some(),
+        }
+    }
+}
+/// The distinct identities of `entries`, each where it first appears.
+pub(crate) fn identities(entries: &[Entry]) -> Vec<Identity> {
+    let mut out: Vec<Identity> = Vec::new();
+    for e in entries {
+        let identity = e.identity();
+        if !out.contains(&identity) {
+            out.push(identity);
+        }
+    }
+    out
+}
+
 /// One imported LCP file, an item of Lightroom's Profile menu.
-#[derive(Debug)]
 pub struct ImportedProfile {
     /// The file's name as imported, Lightroom's `LensProfileFilename`.
     pub filename: String,
@@ -204,12 +258,49 @@ pub struct ImportedProfile {
     /// The lens maker and model, Lightroom's Make and Model menus.
     pub lens_make: String,
     pub lens_model: String,
-    pub(crate) entries: Vec<Entry>,
+    /// Its entries' distinct identities, in the order they first appear.
+    pub(crate) identities: Vec<Identity>,
+    /// The file its entries are read from when they are first wanted; `None`
+    /// when they were given.
+    source: Option<std::path::PathBuf>,
+    entries: OnceLock<Option<Arc<[Entry]>>>,
+}
+/// What the profile is, not where its file is or whether its entries have
+/// been read: `rawmakase fingerprint` and `decode-dump` hash this, and it
+/// must read the same whatever folder the profiles are in.
+impl std::fmt::Debug for ImportedProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImportedProfile")
+            .field("filename", &self.filename)
+            .field("name", &self.name)
+            .field("lens_make", &self.lens_make)
+            .field("lens_model", &self.lens_model)
+            .field("identities", &self.identities)
+            .finish()
+    }
 }
 impl ImportedProfile {
+    /// The profile of a file whose `entries` are parsed.
     pub(crate) fn new(filename: String, entries: Vec<Entry>) -> Self {
-        let first = |get: fn(&Entry) -> &str| {
-            entries
+        let mut profile = Self::of(filename, identities(&entries), None);
+        profile.entries = OnceLock::from(Some(entries.into()));
+        profile
+    }
+    /// The profile of the file at `source`, by its entries' `identities`,
+    /// which are read from it when first wanted ([`Self::entries`]).
+    pub(crate) fn indexed(
+        filename: String,
+        identities: Vec<Identity>,
+        source: std::path::PathBuf,
+    ) -> Self {
+        Self::of(filename, identities, Some(source))
+    }
+    fn of(filename: String, identities: Vec<Identity>, source: Option<std::path::PathBuf>) -> Self {
+        // The first non-empty value among the identities is the first among
+        // the entries: an entry before it had an empty one, so a different
+        // identity.
+        let first = |get: fn(&Identity) -> &str| {
+            identities
                 .iter()
                 .map(get)
                 .find(|v| !v.is_empty())
@@ -235,16 +326,32 @@ impl ImportedProfile {
             name,
             lens_make,
             lens_model,
-            entries,
+            identities,
+            source,
+            entries: OnceLock::new(),
         }
     }
-    /// Entries for raw files when the profile has them, as a raw photo uses.
-    pub(crate) fn usable(&self) -> impl Iterator<Item = &Entry> {
-        let raw = self.entries.iter().any(|e| e.raw);
-        self.entries.iter().filter(move |e| e.raw || !raw)
+    /// The profile's entries, with their corrections: read from its file the
+    /// first time they are wanted, when they weren't given. `None` when the
+    /// file can no longer be read or parsed, or now describes other lenses
+    /// than its identities say (it changed since the library was read; the
+    /// next read of the library finds the change).
+    pub(crate) fn entries(&self) -> Option<&[Entry]> {
+        self.entries
+            .get_or_init(|| {
+                let text = std::fs::read_to_string(self.source.as_ref()?).ok()?;
+                let entries = parse(&text).ok()?;
+                (identities(&entries) == self.identities).then(|| entries.into())
+            })
+            .as_deref()
+    }
+    /// Identities for raw files when the profile has them, as a raw photo uses.
+    pub(crate) fn usable(&self) -> impl Iterator<Item = &Identity> {
+        let raw = self.has_raw();
+        self.identities.iter().filter(move |e| e.raw || !raw)
     }
     pub(crate) fn has_raw(&self) -> bool {
-        self.entries.iter().any(|e| e.raw)
+        self.identities.iter().any(|e| e.raw)
     }
     /// Whether a recorded profile identity names this file: its file name, else its
     /// profile name when the identity has no file name.

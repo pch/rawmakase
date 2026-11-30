@@ -97,6 +97,12 @@ pub(crate) mod fixture {
     /// its sensor data, and its first directory written again with links to
     /// them.
     pub(crate) fn dng(dir: &Path) -> PathBuf {
+        turned_dng(dir, 1)
+    }
+
+    /// [`dng`] with the EXIF `orientation` in its first directory: 6 when the
+    /// camera was turned a quarter clockwise, 8 a quarter counter-clockwise.
+    pub(crate) fn turned_dng(dir: &Path, orientation: u16) -> PathBuf {
         let chart =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/charts/synthetic-d65.dng");
         let mut out = std::fs::read(chart).unwrap();
@@ -165,6 +171,8 @@ pub(crate) mod fixture {
             ],
             0,
         );
+        entries.retain(|e| u16::from_le_bytes([e[0], e[1]]) != 274);
+        entries.push(entry(274, 3, orientation.into()));
         entries.push(entry(34665, 4, exif));
         entries.sort_by_key(|e| u16::from_le_bytes([e[0], e[1]]));
         let first = directory(&mut out, &entries, second);
@@ -207,10 +215,14 @@ mod tests {
             PhotoInfo::from_metadata(&whole)
         );
         assert_eq!((whole.iso, whole.aperture), (200., 2.8));
-        let pieces = crate::raw::thumbnail_reaching_from_file(&path, 640)?;
+        let pieces = crate::raw::thumbnail_reaching_from_file(&path, 720)?;
         let mut raw = crate::raw::Raw::open_file(&path)?;
-        assert_eq!(pieces, crate::raw::thumbnail_reaching(&mut raw, 640)?);
+        assert_eq!(pieces, crate::raw::thumbnail_reaching(&mut raw, 720)?);
         assert_eq!(pieces.dimensions(), super::fixture::PREVIEW.into());
+        // Shrunk to an edge below the preview's, read either way.
+        let small = crate::raw::thumbnail_reaching_from_file(&path, 240)?;
+        assert_eq!(small.dimensions(), (240, 160));
+        assert_eq!(small, crate::raw::thumbnail_reaching(&mut raw, 240)?);
         Ok(())
     }
 }

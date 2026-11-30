@@ -325,6 +325,7 @@ impl<'p> ProfileMenus<'p> {
     /// profiles are checked, so opening the menu stays quick.
     pub fn models(&self, make: &str) -> Vec<&'p str> {
         let photo = self.photo;
+        self.check(make);
         let mut models: Vec<&str> = self
             .profiles
             .in_menu_order()
@@ -342,6 +343,43 @@ impl<'p> ProfileMenus<'p> {
             .filter(|c| c.correction(photo).is_some())
             .map(|c| c.profile.as_ref())
             .collect()
+    }
+    /// Works out the corrections of `make`'s profiles side by side, ahead of
+    /// the menus' checks, which take them one by one. Each profile's entries
+    /// are read from its file the first time a photo uses it, and one make
+    /// can have hundreds: SIGMA's 542 of Adobe's profiles took 0.6–2.5 s
+    /// read in turn when its Model menu first opened (a busy 16-core
+    /// machine), a fraction of that side by side. The menu asks on every
+    /// frame it is open, so once they are worked out this only looks; and
+    /// it works on threads of its own, not the shared pool a render may be
+    /// holding.
+    fn check(&self, make: &str) {
+        let photo = self.photo;
+        let pending: Vec<&Candidate> = self
+            .profiles
+            .all()
+            .iter()
+            .filter(|c| c.profile.lens_make == make && c.correction.get().is_none())
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        // Each thread takes the next profile, as files differ in size.
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let threads = std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .min(pending.len());
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    while let Some(c) =
+                        pending.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                    {
+                        c.correction(photo);
+                    }
+                });
+            }
+        });
     }
     /// What picking a make chooses: its first model's first profile.
     pub fn first_of_make(&self, make: &str) -> Option<&'p ImportedProfile> {

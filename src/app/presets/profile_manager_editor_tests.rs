@@ -256,7 +256,9 @@ fn the_window_opens_from_the_profile_menu() {
         height: 48,
         ..Default::default()
     };
-    let profiles = crate::camera_profiles::listed_from(&[], &m).profiles;
+    // With their groups, as the library lists them: the built-in film looks go in a
+    // submenu, not above the menu's actions.
+    let listed = crate::camera_profiles::listed_from(&[], &m);
     editor.document.reset(None);
     let (generation, _) = editor.document.start_load();
     for event in [
@@ -272,9 +274,9 @@ fn the_window_opens_from_the_profile_menu() {
         })),
         Event::Profiles {
             id: generation,
-            profiles,
+            profiles: listed.profiles,
             errors: Vec::new(),
-            groups: Default::default(),
+            groups: listed.groups,
             imported: false,
         },
     ] {

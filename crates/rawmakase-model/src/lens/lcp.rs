@@ -6,7 +6,7 @@
 //! correction model are in `optics::lcp`; matching them to a photo is here.
 use crate::camera_data::Metadata;
 use crate::optics::lcp::{
-    Candidate, Chromatic, Entry, ImportedProfile, PhotoProfiles, RadialModel, parse,
+    Candidate, Chromatic, Entry, Identity, ImportedProfile, PhotoProfiles, RadialModel, parse,
 };
 use crate::optics::{LensCorrection, Radial};
 use anyhow::{Context, Result, ensure};
@@ -17,13 +17,13 @@ use std::{
     time::SystemTime,
 };
 
-impl Entry {
+impl Identity {
     /// Whether the entry describes any correction this reader applies for `m`,
     /// counting distortion it leaves to the camera's own data when the photo has it.
     fn has_model(&self, m: &Metadata) -> bool {
-        self.distortion.is_some()
-            || self.vignette.is_some()
-            || (self.red.is_some() && self.blue.is_some())
+        self.distortion
+            || self.vignette
+            || self.chromatic
             || (self.prefer_metadata_distortion && camera_distortion(m).is_some())
     }
 }
@@ -70,7 +70,7 @@ fn lens_key(s: &str) -> String {
 /// bodies that write no lens model (the D600 among them) leave `stCamera:LensID`
 /// and the maker note's `LensIDNumber` as the only identity, and they are the same
 /// number.
-fn lens_matches(e: &Entry, m: &Metadata) -> bool {
+fn lens_matches(e: &Identity, m: &Metadata) -> bool {
     let lens = lens_key(&m.lens_model);
     if !lens.is_empty() {
         return e.lens.iter().any(|l| lens_key(l) == lens);
@@ -80,7 +80,7 @@ fn lens_matches(e: &Entry, m: &Metadata) -> bool {
 /// Whether an entry matches the photo's lens by the maker's lens ID alone, for a
 /// file that records no lens name. Adobe's files hold the maker's own numbering
 /// there, so another maker's profile never stands in for this camera's ID.
-fn lens_id_matches(e: &Entry, m: &Metadata) -> bool {
+fn lens_id_matches(e: &Identity, m: &Metadata) -> bool {
     m.lens_model.is_empty()
         && m.lens_id != 0
         && e.lens_id == Some(m.lens_id)
@@ -91,7 +91,7 @@ fn lens_id_matches(e: &Entry, m: &Metadata) -> bool {
 /// both say them: Nikon's lens IDs are not unique, and the lenses sharing one (an
 /// 18-55mm f/3.5-5.6, a 17-35mm F4, a 50mm f/1.8) differ there. Adobe writes them to
 /// a tenth, as the maker note gives them.
-fn lens_info_agrees(e: &Entry, m: &Metadata) -> bool {
+fn lens_info_agrees(e: &Identity, m: &Metadata) -> bool {
     match (e.lens_info, m.lens_info) {
         (Some(a), Some(b)) => a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.05),
         _ => true,
@@ -141,7 +141,7 @@ fn crop_factor(m: &Metadata) -> Option<f32> {
 /// smaller sensor and does not cover the photo. Adobe profiles
 /// third-party lenses on one body per mount (a Sigma L-mount lens on a Sigma fp),
 /// and Lightroom applies them to other makes too.
-fn make_rank(e: &Entry, m: &Metadata) -> Option<u8> {
+fn make_rank(e: &Identity, m: &Metadata) -> Option<u8> {
     const MOUNTS: [&[&str]; 2] = [
         &["sigma", "panasonic", "leica"],
         &["olympus", "om digital", "panasonic"],
@@ -266,12 +266,17 @@ pub fn correction(entries: &[Entry], m: &Metadata) -> Option<LensCorrection> {
     correction_from(entries, m, LensEntries::ThisLens)
 }
 fn correction_from(entries: &[Entry], m: &Metadata, which: LensEntries) -> Option<LensCorrection> {
+    // Matched by their identities, as the profile was listed for the photo.
+    let rank = |e: &Entry| make_rank(&e.identity(), m);
     let mut found: Vec<&Entry> = entries
         .iter()
-        .filter(|e| e.has_model(m) && (which == LensEntries::Any || lens_matches(e, m)))
+        .filter(|e| {
+            let identity = e.identity();
+            identity.has_model(m) && (which == LensEntries::Any || lens_matches(&identity, m))
+        })
         .collect();
-    match (found.iter().filter_map(|e| make_rank(e, m)).min(), which) {
-        (Some(best), _) => found.retain(|e| make_rank(e, m) == Some(best)),
+    match (found.iter().filter_map(|e| rank(e)).min(), which) {
+        (Some(best), _) => found.retain(|e| rank(e) == Some(best)),
         (None, LensEntries::ThisLens) => return None,
         (None, LensEntries::Any) => {}
     }
@@ -420,6 +425,7 @@ pub struct Profiles(Arc<ProfilesIn>);
 #[derive(Debug)]
 struct ProfilesIn {
     dirs: Vec<PathBuf>,
+    index: Option<index::IndexAt>,
     cache: LibraryCache,
 }
 impl Profiles {
@@ -427,6 +433,21 @@ impl Profiles {
     pub fn in_dirs(dirs: Vec<PathBuf>) -> Self {
         Self(Arc::new(ProfilesIn {
             dirs,
+            index: None,
+            cache: LibraryCache::new(),
+        }))
+    }
+    /// These profiles, their identities kept between runs in the index file
+    /// at `path` (in a cache folder), which `build` alone reads: what this
+    /// build's parser makes of the files. Without one, every profile file is
+    /// parsed each time the library is first read.
+    pub fn indexed_at(self, path: PathBuf, build: &str) -> Self {
+        Self(Arc::new(ProfilesIn {
+            dirs: self.0.dirs.clone(),
+            index: Some(index::IndexAt {
+                path,
+                build: build.to_string(),
+            }),
             cache: LibraryCache::new(),
         }))
     }
@@ -443,13 +464,17 @@ impl Profiles {
     pub fn dirs(&self) -> &[PathBuf] {
         &self.0.dirs
     }
+    /// The index file the profiles' identities are kept in, if any.
+    pub fn index(&self) -> Option<&Path> {
+        self.0.index.as_ref().map(|i| i.path.as_path())
+    }
     /// The folder imports write to: the first, if there is one.
     pub fn destination(&self) -> Option<&Path> {
         self.0.dirs.first().map(PathBuf::as_path)
     }
     /// The profiles as the files are now.
     pub fn current(&self) -> Arc<Library> {
-        self.0.cache.current(&self.0.dirs)
+        self.0.cache.current(&self.0.dirs, self.0.index.as_ref())
     }
 }
 impl Default for Profiles {
@@ -484,25 +509,31 @@ impl Library {
         }
         Self { profiles }
     }
-    fn load(dirs: &[PathBuf]) -> Self {
-        let mut files: Vec<(String, String)> = Vec::new();
-        for dir in dirs {
-            let Ok(entries) = std::fs::read_dir(dir) else {
+    /// The profiles in the files `stamp` lists, by their identities (from
+    /// the index at `at` where it has them), with their entries read when a
+    /// photo uses one.
+    fn load(stamp: &Stamp, at: Option<&index::IndexAt>) -> Self {
+        let mut profiles: Vec<Arc<ImportedProfile>> = Vec::new();
+        let dirs: Vec<PathBuf> = stamp.dirs.iter().map(|(d, _)| d.clone()).collect();
+        let found = index::identities_of(&dirs, &stamp.files, at);
+        for (file, identities) in stamp.files.iter().zip(found) {
+            let (Some(name), Some(identities)) = (file.path.file_name(), identities) else {
                 continue;
             };
-            let mut paths: Vec<PathBuf> = entries.flatten().map(|f| f.path()).collect();
-            paths.sort();
-            for p in paths {
-                if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lcp")) {
-                    continue;
-                }
-                let (Some(name), Ok(text)) = (p.file_name(), std::fs::read_to_string(&p)) else {
-                    continue;
-                };
-                files.push((name.to_string_lossy().into_owned(), text));
+            let name = name.to_string_lossy();
+            if profiles
+                .iter()
+                .any(|p| p.filename.eq_ignore_ascii_case(&name))
+            {
+                continue;
             }
+            profiles.push(Arc::new(ImportedProfile::indexed(
+                name.into_owned(),
+                identities,
+                file.path.clone(),
+            )));
         }
-        Self::from_texts(files.iter().map(|(n, t)| (n.as_str(), t.as_str())))
+        Self { profiles }
     }
     /// The lens IDs that cannot say which lens a photo used, because the profiles
     /// carrying them describe more than one lens. Adobe's files hold the maker's own
@@ -521,7 +552,7 @@ impl Library {
         let mut lenses: HashMap<u32, Vec<FileLens>> = HashMap::new();
         for p in &self.profiles {
             let mut file: HashMap<(u32, String), HashSet<String>> = HashMap::new();
-            for e in &p.entries {
+            for e in &p.identities {
                 let Some(id) = e.lens_id else { continue };
                 if maker(&e.make) != maker(&m.make) || !lens_info_agrees(e, m) {
                     continue;
@@ -558,7 +589,7 @@ impl Library {
         // An entry that matches only by the maker's lens ID identifies the lens when
         // that ID picks out one lens among the profiles this maker's files describe.
         let shared = self.shared_lens_ids(m);
-        let identifies = |e: &Entry| {
+        let identifies = |e: &Identity| {
             lens_matches(e, m) && !(shared.contains(&m.lens_id) && lens_id_matches(e, m))
         };
         let fits: Vec<&Arc<ImportedProfile>> = self
@@ -574,12 +605,12 @@ impl Library {
         let raw_lenses: HashSet<String> = fits
             .iter()
             .filter(|q| q.has_raw())
-            .flat_map(|q| q.entries.iter().flat_map(|e| &e.lens))
+            .flat_map(|q| q.identities.iter().flat_map(|e| &e.lens))
             .map(|l| lens_key(l))
             .collect();
         let shadowed = |p: &ImportedProfile| {
             !p.has_raw()
-                && p.entries
+                && p.identities
                     .iter()
                     .flat_map(|e| &e.lens)
                     .any(|k| raw_lenses.contains(&lens_key(k)))
@@ -620,20 +651,30 @@ impl Library {
 
 /// What the library was read from: each folder and every LCP file in it, with
 /// modification times and sizes, so a file replaced in place is read again.
-type Stamp = Vec<(PathBuf, Option<SystemTime>, u64)>;
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Stamp {
+    dirs: Vec<(PathBuf, Option<SystemTime>)>,
+    /// The folders' LCP files, folder by folder, each folder's by path.
+    files: Vec<FileStamp>,
+}
+/// One LCP file as found: the file a link names, which is what is read.
+#[derive(Clone, Debug, PartialEq)]
+struct FileStamp {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    len: u64,
+}
 fn stamp(dirs: &[PathBuf]) -> Stamp {
-    let mut out = Stamp::new();
+    let mut out = Stamp::default();
     for dir in dirs {
-        let modified = |m: &std::fs::Metadata| m.modified().ok();
-        out.push((
+        out.dirs.push((
             dir.clone(),
-            std::fs::metadata(dir).ok().as_ref().and_then(modified),
-            0,
+            std::fs::metadata(dir).ok().and_then(|m| m.modified().ok()),
         ));
         let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
-        let mut files: Stamp = entries
+        let mut files: Vec<FileStamp> = entries
             .flatten()
             .filter(|f| {
                 f.path()
@@ -641,12 +682,21 @@ fn stamp(dirs: &[PathBuf]) -> Stamp {
                     .is_some_and(|e| e.eq_ignore_ascii_case("lcp"))
             })
             .filter_map(|f| {
-                let m = f.metadata().ok()?;
-                Some((f.path(), modified(&m), m.len()))
+                // The listing's own facts, which Windows gives without opening
+                // each file; a link's are its target's, which is what is read.
+                let m = match f.file_type().ok()?.is_symlink() {
+                    true => std::fs::metadata(f.path()).ok()?,
+                    false => f.metadata().ok()?,
+                };
+                Some(FileStamp {
+                    path: f.path(),
+                    modified: m.modified().ok(),
+                    len: m.len(),
+                })
             })
             .collect();
-        files.sort();
-        out.extend(files);
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        out.files.extend(files);
     }
     out
 }
@@ -663,7 +713,7 @@ impl LibraryCache {
         }
     }
     /// The profiles in `dirs` as the files are now.
-    fn current(&self, dirs: &[PathBuf]) -> Arc<Library> {
+    fn current(&self, dirs: &[PathBuf], at: Option<&index::IndexAt>) -> Arc<Library> {
         let stamp = stamp(dirs);
         if let Some((s, library)) = self.lock().as_ref()
             && *s == stamp
@@ -672,7 +722,7 @@ impl LibraryCache {
         }
         // Read without the lock: a low-priority preview thread reading every profile
         // must not hold up Develop's open of a photo, which reads them itself instead.
-        let library = Arc::new(Library::load(dirs));
+        let library = Arc::new(Library::load(&stamp, at));
         *self.lock() = Some((stamp, Arc::clone(&library)));
         library
     }
@@ -691,7 +741,7 @@ impl Candidate {
                 } else {
                     LensEntries::Any
                 };
-                correction_from(&self.profile.entries, m, which)
+                correction_from(self.profile.entries()?, m, which)
             })
             .as_ref()
     }
@@ -1058,22 +1108,22 @@ mod tests {
         };
         let mut lumix = a7ii(1.8);
         lumix.make = "Panasonic".into();
-        assert_eq!(make_rank(&entry("Panasonic"), &lumix), Some(0));
-        assert_eq!(make_rank(&entry("SIGMA"), &lumix), Some(1));
-        assert_eq!(make_rank(&entry("SONY"), &lumix), Some(2));
-        assert_eq!(make_rank(&entry("SONY"), &a7ii(1.8)), Some(0));
+        assert_eq!(make_rank(&entry("Panasonic").identity(), &lumix), Some(0));
+        assert_eq!(make_rank(&entry("SIGMA").identity(), &lumix), Some(1));
+        assert_eq!(make_rank(&entry("SONY").identity(), &lumix), Some(2));
+        assert_eq!(make_rank(&entry("SONY").identity(), &a7ii(1.8)), Some(0));
         // A Micro Four Thirds profile does not cover a full-frame Lumix S.
         lumix.focal_35mm = 55.;
         let mft = Entry {
             sensor_factor: 2.,
             ..entry("OLYMPUS")
         };
-        assert_eq!(make_rank(&mft, &lumix), None);
+        assert_eq!(make_rank(&mft.identity(), &lumix), None);
         let panasonic_mft = Entry {
             sensor_factor: 2.,
             ..entry("Panasonic")
         };
-        assert_eq!(make_rank(&panasonic_mft, &lumix), None);
+        assert_eq!(make_rank(&panasonic_mft.identity(), &lumix), None);
         // A full-frame profile on an APS-C body is scaled to the smaller sensor:
         // the APS-C corner sits at 2/3 of the full-frame radius.
         let mut aps_c = a7ii(1.8);
@@ -1583,6 +1633,13 @@ mod tests {
         assert_ne!(stamp(&dirs), before);
     }
 }
+
+#[path = "lcp_index.rs"]
+mod index;
+
+#[cfg(test)]
+#[path = "lcp_index_tests.rs"]
+mod index_tests;
 
 #[cfg(test)]
 #[path = "lcp_normalization_tests.rs"]
