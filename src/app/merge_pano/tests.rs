@@ -241,16 +241,20 @@ fn a_merge_refused_before_it_starts_keeps_the_window_and_its_solve() -> Result<(
 fn a_new_solve_or_merge_stops_the_picture() -> Result<()> {
     let (_dir, mut e, ids) = editor_with_catalog(&NAMES)?;
     e.merge_pano.thumbnail_stub = Some(grey(Arc::new(Mutex::new(Vec::new()))));
+    let before = e.merge_pano.drawing.id();
     open(&mut e, &ids, solving(|_, _| Ok(())));
-    // The solve's event started the picture, which hasn't reported yet.
-    assert!(e.merge_pano.drawing.is_running());
+    // The solve's event started a picture. Its generation is checked, not
+    // whether it is still running, which depends on how fast it is.
+    let first = e.merge_pano.drawing.id();
+    assert!(first > before && e.merge_pano.drawing.counts(first));
     e.merge_pano.dialog.as_mut().unwrap().hdr = true;
     e.solve_pano();
-    assert!(!e.merge_pano.drawing.is_running(), "a new solve stops it");
+    assert!(!e.merge_pano.drawing.counts(first), "a new solve stops it");
     pump(&mut e, "the HDR solve", solved);
-    assert!(e.merge_pano.drawing.is_running());
+    let second = e.merge_pano.drawing.id();
+    assert!(e.merge_pano.drawing.counts(second));
     merge(&mut e, false, false, publishing(|_| Ok(())));
-    assert!(!e.merge_pano.drawing.is_running(), "Merge stops it");
+    assert!(!e.merge_pano.drawing.counts(second), "Merge stops it");
     settle(&mut e);
     Ok(())
 }
