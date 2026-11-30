@@ -1961,6 +1961,24 @@ the crates directly has to change.
   `Saving::history` is no longer public (the History to write is in
   `history_update()`'s `Replace`), and `Saving` is made only by
   `begin_save`.
+- *One way to name a History state.* `EditSession::jump` counted from the
+  first step ever recorded, so a click still named its state when a
+  held gesture's step dropped the oldest, while `History::steps` listed the
+  steps kept, and `History::state` (Copy History Step Settings to Before)
+  counted as listed: a caller added `dropped()` for one and not the other.
+  The listing now gives each step with the state it leaves
+  (`history::Row::at`), and `History::start` the one before them, as a
+  `history::Mark`, the value `jump` and `state` take. A `Mark` names the
+  state itself, not its count, so a row a front end keeps between updates
+  stays right: once its step is undone and replaced, a click on it goes
+  nowhere, where its count would name a step of the new branch. The
+  desktop's History panel takes its rows' marks. *Changed for callers:*
+  `EditSession::jump`, `History::jump` and `History::state` take a `Mark`
+  (`row.at()` or `history().start()`), not a count; `History::steps` lists
+  `Row`s, which read as the `Step` they list; `History::dropped` and
+  `History::go_to` are no longer public. A click on the start row at the
+  limit, when a held gesture's step drops the oldest as the click ends it,
+  now goes nowhere, where the count went to the new oldest state.
 
 ### What changed for callers
 

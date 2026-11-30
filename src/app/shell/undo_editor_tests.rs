@@ -138,7 +138,7 @@ fn undoing_a_history_click_returns_to_the_exact_step() {
         e.commit_edit(before, None);
     }
     // A click on the first state jumps three steps back as one command.
-    assert!(e.document.edit.jump(0));
+    assert!(e.document.edit.jump(e.document.edit.history().start()));
     assert_eq!(e.document.edit.recipe().exposure, 0.);
     e.undo();
     assert_eq!(e.document.edit.recipe().exposure, 1.);
@@ -183,7 +183,7 @@ fn undoing_a_history_click_after_a_new_branch_restores_its_own_state() {
     e.document.edit.setup_mut().exposure = 0.5;
     e.commit_edit(before, None);
     // Click the opened state, then edit: History branches.
-    assert!(e.document.edit.jump(0));
+    assert!(e.document.edit.jump(e.document.edit.history().start()));
     let before = e.document.edit.recipe().clone();
     e.document.edit.setup_mut().exposure = 1.;
     e.commit_edit(before, None);
