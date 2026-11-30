@@ -4,3 +4,6 @@
 # What scripts/build.sh makes: the XCFramework and the generated Swift.
 /build/
 /Sources/RawmakaseBinding/
+# What Xcode keeps per user beside the project.
+/App/RAWmakase.xcodeproj/project.xcworkspace/
+/App/RAWmakase.xcodeproj/xcuserdata/

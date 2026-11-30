@@ -37,8 +37,15 @@ public struct Shown: Sendable {
 public final class EditorModel {
     public private(set) var state: EditorState
     public private(set) var shown: Shown?
-    /// The last failure, to show beside the photo.
+    /// The last failure, or what Save or Export did, to show beside the photo.
     public private(set) var message: String?
+    /// Whether `message` only says what was done, and may go by itself; a
+    /// failure stays until it is read.
+    public private(set) var done = false
+    /// How many messages have been said: a message said again is new.
+    public private(set) var said = 0
+    /// Whether a photo is being opened.
+    public var opening: Bool { openings > 0 }
 
     private let editor: Editor
     /// The number of the newest edit; every change to the recipe takes the next.
@@ -52,6 +59,8 @@ public final class EditorModel {
     /// choice (a file picked outside the app's own folders): kept reachable
     /// as long as the photo is open, as an export reads it again.
     private var picked: URL?
+    /// The opens under way.
+    private var openings = 0
 
     /// An editor keeping RAWmakase's data and cache in `data` and `cache`,
     /// rendering on the GPU where there is one, unless `gpu` is false.
@@ -99,6 +108,8 @@ public final class EditorModel {
     public func open(_ url: URL) async {
         let editor = self.editor
         let edit = next()
+        openings += 1
+        defer { openings -= 1 }
         let access = url.startAccessingSecurityScopedResource()
         do {
             let opened = try await Task.detached { try editor.open(path: url.path, edit: edit) }
@@ -125,8 +136,20 @@ public final class EditorModel {
             // A photo asked for later opened meanwhile: this one's failure is
             // no longer news.
             if edit < floor { return }
-            message = Self.describe(error)
+            say("\(url.lastPathComponent) could not be opened: \(Self.describe(error))", done: false)
         }
+    }
+
+    /// Clears the message once the user has read it.
+    public func dismissMessage() {
+        message = nil
+        done = false
+    }
+
+    private func say(_ text: String, done: Bool) {
+        message = text
+        self.done = done
+        said &+= 1
     }
 
     /// The long edge, in pixels, the photo is shown at.
@@ -176,7 +199,7 @@ public final class EditorModel {
         do {
             state = try apply(self)
         } catch {
-            message = Self.describe(error)
+            say(Self.describe(error), done: false)
         }
     }
 
@@ -199,10 +222,10 @@ public final class EditorModel {
             }.value
             // Another photo opened meanwhile has a history of its own.
             state.history = editor.history() ?? history
-            message = "Saved \(url.lastPathComponent)"
+            say("Saved \(url.lastPathComponent)", done: true)
         } catch {
             state.history = editor.history()
-            message = Self.describe(error)
+            say(Self.describe(error), done: false)
         }
     }
 
@@ -219,7 +242,7 @@ public final class EditorModel {
             }
             state.history = editor.history()
         } catch {
-            message = Self.describe(error)
+            say(Self.describe(error), done: false)
         }
     }
 
@@ -258,7 +281,7 @@ public final class EditorModel {
             state.history = editor.history()
             return index
         } catch {
-            message = Self.describe(error)
+            say(Self.describe(error), done: false)
             return nil
         }
     }
@@ -270,7 +293,7 @@ public final class EditorModel {
         do {
             return try Capture(snapshot: editor.snapshot(photo: asked), source: picked)
         } catch {
-            message = Self.describe(error)
+            say(Self.describe(error), done: false)
             return nil
         }
     }
@@ -286,9 +309,9 @@ public final class EditorModel {
         do {
             let warning = try await Task.detached { try capture.snapshot.export(path: url.path) }
                 .value
-            message = warning ?? "Exported \(url.lastPathComponent)"
+            say(warning ?? "Exported \(url.lastPathComponent)", done: warning == nil)
         } catch {
-            message = Self.describe(error)
+            say(Self.describe(error), done: false)
         }
     }
 
@@ -307,7 +330,7 @@ public final class EditorModel {
 
     fileprivate func failed(edit: UInt32, message: String) {
         if edit < floor { return }
-        self.message = message
+        say(message, done: false)
     }
 
     private static func describe(_ error: Error) -> String {

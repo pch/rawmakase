@@ -19,8 +19,9 @@ struct CurveView: View {
         model.release()
     }
 
-    /// How near, in points, a touch must be to a point to take it.
-    private let reach: CGFloat = 14
+    /// How near, in points, a touch must be to a point to take it: half of
+    /// the 44-point target the system's guidelines give a finger.
+    private let reach: CGFloat = 22
 
     var body: some View {
         GeometryReader { geometry in
@@ -44,12 +45,14 @@ struct CurveView: View {
                 for point in curve.points {
                     let at = place(point, in: size)
                     context.fill(
-                        Path(ellipseIn: CGRect(x: at.x - 4, y: at.y - 4, width: 8, height: 8)),
+                        Path(ellipseIn: CGRect(x: at.x - 5, y: at.y - 5, width: 10, height: 10)),
                         with: .color(.primary))
                 }
             }
             .background(.quaternary.opacity(0.3))
             .contentShape(Rectangle())
+            .accessibilityElement()
+            .accessibilityLabel("Tone curve")
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .updating($held) { _, held, _ in held = true }
@@ -69,6 +72,9 @@ struct CurveView: View {
                     .onEnded { _ in letGo() }
             )
             .onChange(of: held) { _, held in if !held { letGo() } }
+            // Taken away mid-drag (the window turned, the panel switched),
+            // where `held` can no longer change.
+            .onDisappear { letGo() }
             .simultaneousGesture(
                 SpatialTapGesture(count: 2).onEnded { tap in
                     if let index = nearest(tap.location, in: size) { model.curveRemove(index) }

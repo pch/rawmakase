@@ -597,3 +597,22 @@ fn an_unclean_exit_with_a_standalone_last_photo_clears_it_and_adjusts_notice() -
     assert_eq!(saved(&session_file).last_path, None);
     Ok(())
 }
+
+/// A histogram hidden from its menu stays hidden at the next launch; shown, as
+/// it is by default, it writes nothing.
+#[test]
+fn a_hidden_histogram_stays_hidden_between_launches() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("session.json");
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(&ctx, None, Default::default(), Some(path.clone()));
+    assert!(e.view.histogram_shown);
+    e.save_session()?;
+    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    assert!(json.get("histogram_hidden").is_none());
+    e.view.histogram_shown = false;
+    e.save_session()?;
+    let reopened = Editor::with_context(&ctx, None, saved(&path), Some(path.clone()));
+    assert!(!reopened.view.histogram_shown);
+    Ok(())
+}

@@ -1,6 +1,7 @@
 use crate::app::Editor;
 use crate::app::Module;
 use crate::app::develop::before_after;
+use crate::app::develop::sample_points::Shown;
 use crate::app::develop::state::{Orientation, TextureMode, Tool};
 use crate::app::develop::tools::crop_drag::{self, CropDrag, Handle};
 use crate::app::develop::tools::crop_tool::{Attention, Guide, Ruler, crop_aspect_shown};
@@ -416,6 +417,8 @@ impl Editor {
                     crate::app::shell::lights::light(ui.ctx(), before.intersect(pane.clip));
                 }
                 self.reference_pointer(ui, &response, &panes, reference);
+                let reference = self.reference_shown(&panes, reference);
+                self.sample_points_ui(ui, &response, None, reference);
             } else {
                 self.loading_placeholder(ui, whole);
             }
@@ -618,8 +621,19 @@ impl Editor {
         // the reference's.
         let clip = ui.clip_rect();
         ui.set_clip_rect(clip.intersect(panes.after.clip));
-        let tool_owns_pointer = self.tool_overlay(ui, &tools, rect, area);
+        let tool_overlay = self.tool_overlay(ui, &tools, rect, area);
         ui.set_clip_rect(clip);
+        let tool_owns_pointer = if tool_overlay {
+            self.sample_points_let_go(ui);
+            true
+        } else {
+            let edit = Shown {
+                photo: rect,
+                clip: panes.after.clip,
+            };
+            let reference = self.reference_shown(&panes, before_rect);
+            self.sample_points_ui(ui, &response, Some(edit), reference)
+        };
         let zoomed_in = self.view.zoom.on
             && (rect.width() > area.width() + 0.5 || rect.height() > area.height() + 0.5);
         // Holding Space pans while an eyedropper is open, as in Lightroom.

@@ -48,6 +48,43 @@ pub(crate) fn output_size(width: u32, height: u32, max_edge: u32) -> (u32, u32) 
         (height as f64 * scale).round().max(1.) as u32,
     )
 }
+/// `out` box-reduced to fit within `max_edge` (its size by [`output_size`]), each
+/// pixel the mean of the pixels it covers, clamped to 0–1 first: what the GPU's
+/// `reduce.wgsl` makes of a presented frame, which holds 8-bit display values, so
+/// the vectorscope's copy is the same whichever renders the frame.
+pub fn reduced(out: &Rendered, max_edge: u32) -> Rendered {
+    let (w, h) = output_size(out.width, out.height, max_edge);
+    let (fw, fh) = (out.width as usize, out.height as usize);
+    let pixels = (0..h as usize)
+        .flat_map(|y| (0..w as usize).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let span = |i: usize, from: usize, to: usize| {
+                let a = i * from / to;
+                (a, ((i + 1) * from / to).max(a + 1))
+            };
+            let ((x0, x1), (y0, y1)) = (span(x, fw, w as usize), span(y, fh, h as usize));
+            let mut sum = [0f32; 3];
+            for row in y0..y1 {
+                for p in &out.pixels[row * fw + x0..row * fw + x1] {
+                    for c in 0..3 {
+                        sum[c] += if p[c].is_nan() {
+                            0.
+                        } else {
+                            p[c].clamp(0., 1.)
+                        };
+                    }
+                }
+            }
+            let n = ((x1 - x0) * (y1 - y0)) as f32;
+            sum.map(|v| v / n)
+        })
+        .collect();
+    Rendered {
+        width: w,
+        height: h,
+        pixels,
+    }
+}
 /// An SDR preview render: pixels on the CPU, or a frame presented into a texture
 /// on the GPU when a display was given.
 pub enum Output {
@@ -160,6 +197,33 @@ pub use samples::*;
 pub(super) mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+    /// A reduction averages the pixels each one covers, clamped to 0–1 as a
+    /// presented frame's are, keeps the aspect within the edge, and leaves a frame
+    /// already within it as it is.
+    #[test]
+    fn a_reduced_frame_averages_what_each_pixel_covers() {
+        let out = Rendered {
+            width: 4,
+            height: 2,
+            pixels: vec![
+                [1., 0., 0.],
+                [0., 0., 1.],
+                [0.2; 3],
+                [0.4; 3],
+                [1., 0., 0.],
+                [0., 0., 1.],
+                [1.6, -0.2, f32::NAN],
+                [0.4; 3],
+            ],
+        };
+        let half = reduced(&out, 2);
+        assert_eq!((half.width, half.height), (2, 1));
+        assert_eq!(half.pixels[0], [0.5, 0., 0.5]);
+        assert_eq!(half.pixels[1], [0.5, 0.25, 0.25]);
+        let same = reduced(&out, 8);
+        assert_eq!((same.width, same.height), (4, 2));
+        assert_eq!(same.pixels[6], [1., 0., 0.]);
+    }
     #[test]
     fn cancelled_highlight_recovery_keeps_nothing() {
         let cancel = AtomicBool::new(true);

@@ -35,18 +35,43 @@ impl Opened {
 
 /// Opens `path` as [`source`] says: as a RAW, or as a rendered file
 /// ([`raster`]). A rendered file opens as the scene its default rendering is of
-/// (`develop::rendered`), which Develop renders as a raw scene.
+/// (`develop::rendered`), which Develop renders as a raw scene. A TIFF under a
+/// name the Library lists neither as a RAW nor as a rendered format, as an
+/// Olympus high-resolution ORI (an ORF by another name) or a Sinarback STI
+/// is, opens as the RAW it is when the RAW decoders read it, though [`source`]
+/// calls it rendered. The Library never lists such a file from a folder,
+/// though an imported Lightroom catalog's rows may have such names. A
+/// cancelled open says so when either opener saw it.
 pub fn open_source(path: &Path, lenses: &LensProfiles, cancel: Cancel<'_>) -> Result<Opened> {
     match source(path) {
         Source::Raw => open(path, lenses).map(Opened::Raw),
-        Source::Rendered => raster::open(path, cancel).map(|image| {
-            let mut image = rawmakase_engine::develop::rendered::to_scene(image);
-            // Its recovered image is the file as it is (`develop::quality::recovered`):
-            // sharing the pixels lets the two be one buffer.
-            image.pixels.share();
-            Opened::Rendered(image)
-        }),
+        Source::Rendered if unlisted(path) && crate::raw::starts_as_tiff(path) => {
+            match open(path, lenses) {
+                Ok(raw) => Ok(Opened::Raw(raw)),
+                // Not a RAW the decoders read: a rendered TIFF, or the RAW
+                // decoders' error when it isn't that either.
+                Err(e) => rendered(path, cancel)
+                    .map_err(|rendered| if cancel.is_cancelled() { rendered } else { e }),
+            }
+        }
+        Source::Rendered => rendered(path, cancel),
     }
+}
+
+/// Whether the Library lists `path` neither as a RAW nor as a rendered format.
+fn unlisted(path: &Path) -> bool {
+    !rawmakase_model::storage::is_raw(path)
+        && rawmakase_model::storage::RasterFormat::of(path).is_none()
+}
+
+fn rendered(path: &Path, cancel: Cancel<'_>) -> Result<Opened> {
+    raster::open(path, cancel).map(|image| {
+        let mut image = rawmakase_engine::develop::rendered::to_scene(image);
+        // Its recovered image is the file as it is (`develop::quality::recovered`):
+        // sharing the pixels lets the two be one buffer.
+        image.pixels.share();
+        Opened::Rendered(image)
+    })
 }
 
 /// What [`open_source`] opens `path` as, and so how a photo's file is
@@ -55,7 +80,8 @@ pub fn open_source(path: &Path, lenses: &LensProfiles, cancel: Cancel<'_>) -> Re
 /// ([`crate::raw::is_rendered`]), as when a photo tool has saved an edited
 /// JPEG under its RAW's name. Reads the first bytes of a file named as a RAW
 /// (a JPEG or a PNG whole). A file that can't be read is a RAW, whose
-/// opening then says what is wrong.
+/// opening then says what is wrong. A TIFF under a name listed neither way
+/// is rendered here, and [`open_source`] opens it as a RAW when it is one.
 pub fn source(path: &Path) -> Source {
     if rawmakase_model::storage::is_raw(path) && !crate::raw::is_rendered(path) {
         Source::Raw
@@ -872,6 +898,89 @@ mod tests {
             }
             super::Opened::Raw(_) => panic!("a PNG must open as rendered"),
         }
+    }
+
+    /// A TIFF under a name the Library lists as neither a RAW nor a
+    /// rendered format, as an Olympus high-resolution ORI (an ORF by another
+    /// name) is, opens as the RAW it is; another file under such a name opens
+    /// as rendered, and a rendered TIFF keeps its name's meaning. Only the
+    /// opening reads it: `source` still calls such a file rendered, so the
+    /// Library's thumbnails and photo info never read a video or a PSD whole.
+    #[test]
+    fn a_raw_under_a_name_not_listed_opens_as_a_raw() {
+        let dir = tempfile::tempdir().unwrap();
+        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus/charts/synthetic-d65.dng");
+        let ori = dir.path().join("P1010001.ORI");
+        std::fs::copy(&chart, &ori).unwrap();
+        assert!(matches!(
+            super::open_source(&ori, &crate::photo::LensProfiles::none(), Cancel::NEVER).unwrap(),
+            super::Opened::Raw(_)
+        ));
+        assert!(!super::source(&ori).is_raw());
+        let jpeg = dir.path().join("P1010002.ORI");
+        std::fs::write(&jpeg, turned_jpeg()).unwrap();
+        assert!(!super::source(&jpeg).is_raw());
+        let movie = dir.path().join("clip.mov");
+        std::fs::write(&movie, b"\0\0\0\x14ftypqt  not a photo").unwrap();
+        assert!(!super::source(&movie).is_raw());
+        // A rendered file under such a name opens as one when the RAW
+        // decoders don't read it, and a file that is neither says why in the
+        // RAW decoders' words.
+        let png = dir.path().join("scan");
+        image::RgbImage::from_pixel(2, 2, image::Rgb([118, 118, 118]))
+            .save_with_format(&png, image::ImageFormat::Png)
+            .unwrap();
+        assert!(matches!(
+            super::open_source(&png, &crate::photo::LensProfiles::none(), Cancel::NEVER).unwrap(),
+            super::Opened::Rendered(_)
+        ));
+        let neither = dir.path().join("notes.ORI");
+        std::fs::write(&neither, b"II*\0 neither a RAW nor an image").unwrap();
+        let raw_error = super::open(&neither, &crate::photo::LensProfiles::none())
+            .err()
+            .unwrap()
+            .to_string();
+        let error =
+            super::open_source(&neither, &crate::photo::LensProfiles::none(), Cancel::NEVER)
+                .err()
+                .unwrap();
+        assert_eq!(error.to_string(), raw_error);
+        // A rendered TIFF under such a name opens as one, and a cancelled
+        // open says it was cancelled.
+        let scan = dir.path().join("scan.ORI");
+        image::RgbImage::from_pixel(2, 2, image::Rgb([118, 118, 118]))
+            .save_with_format(&scan, image::ImageFormat::Tiff)
+            .unwrap();
+        assert!(matches!(
+            super::open_source(&scan, &crate::photo::LensProfiles::none(), Cancel::NEVER).unwrap(),
+            super::Opened::Rendered(_)
+        ));
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        let error = super::open_source(
+            &scan,
+            &crate::photo::LensProfiles::none(),
+            Cancel::new(&cancelled),
+        )
+        .err()
+        .unwrap();
+        assert!(
+            error
+                .downcast_ref::<rawmakase_cancel::Cancelled>()
+                .is_some(),
+            "{error:#}"
+        );
+        // An Olympus ORF's header and Panasonic's are a TIFF's for the opening.
+        for head in [b"IIRO", b"IIRS", b"MMOR", b"IIU\0"] {
+            let file = dir.path().join("head.bin");
+            std::fs::write(&file, [&head[..], &[8, 0, 0, 0]].concat()).unwrap();
+            assert!(crate::raw::starts_as_tiff(&file), "{head:?}");
+        }
+        let tiff = dir.path().join("export.tif");
+        image::RgbImage::from_pixel(2, 2, image::Rgb([118, 118, 118]))
+            .save(&tiff)
+            .unwrap();
+        assert!(!super::source(&tiff).is_raw());
     }
 
     #[test]
