@@ -76,7 +76,9 @@ impl Default for History {
         Self {
             id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             dropped: 0,
-            origin: 0,
+            // Unique, as every state is, so a mark from another History never
+            // names this one's start.
+            origin: next_state(),
             log: None,
             undo: VecDeque::new(),
             redo: Vec::new(),
@@ -350,6 +352,10 @@ impl History {
     }
     pub fn begin_frame(&mut self) {
         self.replaying = false;
+    }
+    /// This frame's change was made by History itself, not an edit to record.
+    pub(crate) fn replay(&mut self) {
+        self.replaying = true;
     }
 
     pub fn record(&mut self, before: Recipe, after: &Recipe) -> bool {

@@ -236,7 +236,7 @@ impl Editor {
                 &to.source,
                 &edit.recipe,
                 &job.export,
-                crate::catalog::HistoryUpdate::of(&edit.history),
+                edit.history_update(),
             )
             .map(|()| l.session.catalog().location().clone())
             .map_err(|e| e.to_string());

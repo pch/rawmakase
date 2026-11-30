@@ -250,7 +250,7 @@ fn save(catalog: &mut Option<Catalog>, job: &Job) -> anyhow::Result<CatalogLocat
         &to.source,
         &edit.recipe,
         &job.export,
-        crate::catalog::HistoryUpdate::of(&edit.history),
+        edit.history_update(),
     )?;
     Ok(location.clone())
 }
