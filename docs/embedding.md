@@ -378,8 +378,18 @@ its AI masks extension. A mask made from a selection names its pixels,
 which RAWmakase keeps in its catalog, apart from the recipe: a render or an
 export of a recipe with one whose pixels this process hasn't been given is
 `Missing(Raster)`, and `Photo::save_as_preset` refuses one as `Invalid`.
-Giving the library coverage as a mask, and the selection crate's own
-documented surface, come when an app asks for them.
+An app that runs the selection networks itself (on the Neural Engine, say)
+uses `rawmakase-selection` directly: `rawmakase_selection::networks` gives
+what each network is fed (`sky_input`, `panoptic_input`, `encoder_input`) and
+reads its answers (`SkyAnswer::coverage`, `PanopticAnswer::labels`,
+`Embedding::from_outputs`), exactly as the crate's own sessions feed and read
+them, with each network's input and output names in `manifest::names`; and
+`Subject::load_decoder` loads SAM 2's decoder alone, which answers clicks
+(`Decoder::segment`) and finishes Subject (`Decoder::analyze_from`). Its
+loading options and errors are `rawmakase-inference`'s (`LoadOptions`,
+`InferenceError`), which the app names from that crate until the selection
+crate re-exports them. Giving the library coverage as a mask comes when an app
+asks for it.
 
 ## Changes
 

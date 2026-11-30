@@ -4,8 +4,10 @@
 //! image to tensor and matte to coverage mappings ([`process`]), reading the
 //! panoptic model's answer ([`panoptic`]), automatic Subject and Sky from what the
 //! models said ([`auto`]), edge refinement ([`refine`]) and the models' sessions
-//! ([`runtime`]), with Sky's model converted for Core ML on Apple platforms (`core_ml`). Callers pass an 8-bit sRGB [`RgbImage`] and get 8-bit
-//! [`Coverage`] back in the same frame. It knows no edit, catalog, renderer,
+//! ([`runtime`]), with Sky's model converted for Core ML on Apple platforms (`core_ml`),
+//! and each network's input and answer as values ([`networks`]), for an app that runs a
+//! network its own way and hands its answer back. Callers pass an 8-bit sRGB
+//! [`RgbImage`] and get 8-bit [`Coverage`] back in the same frame. It knows no edit, catalog, renderer,
 //! decoder or extension host.
 //!
 //! The ONNX Runtime loader, the provider choice, the session helpers,
@@ -22,6 +24,7 @@ pub mod auto;
 pub mod core_ml;
 mod kinds;
 pub mod manifest;
+pub mod networks;
 mod onnx_patch;
 pub mod panoptic;
 pub mod process;
@@ -31,4 +34,4 @@ mod sky_edge;
 
 pub use manifest::{ModelSpec, PANOPTIC, PanopticSpec, SKY, SUBJECT, SkySpec};
 pub use process::{Coverage, Point, Prompt, RgbImage};
-pub use runtime::{Analysis, Embedding, Session, Sky, SkySession, SkyTimings, Subject};
+pub use runtime::{Analysis, Decoder, Embedding, Session, Sky, SkySession, SkyTimings, Subject};
