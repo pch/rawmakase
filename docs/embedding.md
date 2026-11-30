@@ -69,7 +69,15 @@ What the context takes today:
 The build id names the build that made a cache's entries; entries of another
 id are not read. There is no default, since a default would let a newer
 library read an older one's results: give one that changes whenever your app
-or the library changes, such as your app's version and build number.
+or the library changes, such as your app's version and build number. A new
+build id makes each photo's decode, AI Denoise result and Camera Look fit be
+made again, once, the first time it is asked for, and the former build's
+entries are never read again. They are not deleted at once: the decoded
+photos and AI Denoise's results are trimmed least recently used first when
+their cache passes its limit, so a former build's entries can fill the limits
+until then (an app on a device with little storage gives smaller ones), and
+Camera Look's fits, about 100 KB each and made only for photos without color
+data, are never trimmed.
 
 More values join as the library takes them (fonts, catalogs' folders); a
 value is offered only once the library reads it from the context.
@@ -135,15 +143,18 @@ fn main() -> rawmakase_core::Result<()> {
 }
 ```
 
-- **A photo** keeps its metadata and the camera profiles that fit, not a
-  RAW's bytes: a decode reads the file again, unless the app still holds
-  the photo's last full decode, and refuses one changed since it was
-  opened (`Changed`).
+- **A photo** keeps its metadata and the camera profiles that fit. A RAW's
+  photo keeps none of its bytes or pixels; a rendered file's (a JPEG, a HEIC,
+  a TIFF) keeps its decoded pixels from opening, 12 bytes each, until the
+  photo is dropped. A decode of either kind refuses a file changed since it
+  was opened (`Changed`); a RAW's reads the file again, unless the app still
+  holds the photo's last full decode.
 - **A recipe** is the library's `Recipe`, changed by the library's rules.
   Change a slider with
-  `Photo::set`, which brings along what depends on it, in the units its
-  slider shows (Temperature in kelvin for a RAW, relative for a rendered
-  file), read it with `Photo::value`, and draw it from `Photo::control`: its
+  `Photo::set`, which brings along what depends on it, in the recipe's units,
+  those of `Photo::control`'s range (Contrast from −1 to +1, which its text
+  shows as −100 to +100; Temperature in kelvin for a RAW, relative for a
+  rendered file), read it with `Photo::value`, and draw it from `Photo::control`: its
   range, step, scale, value and text. A profile is
   one of `Photo::profiles`, or a file read for the photo
   (`Photo::load_profile`), chosen with `Photo::set_profile`. Each
@@ -338,7 +349,23 @@ the `rawmakase` command line prints its errors. `ErrorKind` is
 ## Threads
 
 The API is synchronous. Long operations take a `Cancel`; an export reports
-progress through a callback; pixel work runs on rayon's pools. The library
+progress through a callback; pixel work runs on rayon's pools. The calling
+thread needs little stack once the library is built optimized, as the
+workspace builds it (`opt-level` 1): opening, a full decode, a render and an
+export of an edited photo fit in 256 KB (they measured 128 KB for a RAW, and
+112 KB for a JPEG, a PNG, a HEIC, a JPEG XL or a WebP), except opening an
+AVIF, whose AV1 decoder needs about 336 KB (about 400 KB built at
+`opt-level` 3, as a release build is); tests keep both true, at 256 KB and,
+for an AVIF, 512 KB. So a build with the library optimized may call it
+from Swift's secondary threads (512 KB) and Grand Central Dispatch's.
+Unoptimized (`opt-level` 0, a debug build's default for every crate), it needs
+more than those threads have to open a rendered file, about 656 KB, as its
+color transform builds a table on the stack; a renderer on the GPU needs
+about 416 KB to compile its shaders the first time. A debug build must
+therefore build the library's crates optimized, with `opt-level = 1` under
+`[profile.dev.package."*"]`, which brings them back to the figures above, or
+call the library only from threads of 1 MB or more. Rayon's pool, where the
+pixel work runs, has Rust's default stacks. The library
 starts one thread of its own: AI Denoise's worker, when its service is first
 asked for a result. It ends when the app stops the service, or when the last
 handle on it is dropped, and nothing waits for it as it ends.
@@ -383,6 +410,49 @@ things once per process, each where sharing can't change a result:
   libheif's own teardown crash under them. On Apple platforms, a Core ML
   load that stalls past a minute turns the Neural Engine off for the rest
   of the process.
+
+## On iPadOS and iOS
+
+The library builds for `aarch64-apple-ios` and `aarch64-apple-ios-sim`, as
+CI checks, with Metal for its GPU. What an app on an iPad or an iPhone meets
+beyond that:
+
+- **Memory is counted as the system sees it.** Apple's default allocator keeps
+  large blocks it has freed, and iPadOS counts them against the app. Safelight
+  measured a full-size Leica photo's peak at 4.6 GB, and at 3.2 GB once blocks
+  of 16 MB and more were mapped directly (Leon Bergmann's measurement). The
+  allocator is the app's choice: the library allocates through Rust's global
+  allocator, which the app's own Rust crate sets (`#[global_allocator]`). The
+  desktop app keeps the default and gives those blocks back when its work goes
+  quiet and while a photo loads (`platform::memory::release_freed` in the
+  desktop's code, measured on macOS); the library does neither, and whether
+  that way works on iPadOS is unmeasured.
+- **What a photo being edited holds, on every platform.** The decode the app
+  holds as an `Image` is the photo's pixels, 12 bytes each (565 MB at 47
+  megapixels). A renderer adds a noise-reduced copy of them, on the CPU, while
+  Color or Luminance noise reduction is on, as it is in a RAW's starting
+  recipe (Color at 25); on the GPU it uploads the copy it renders from once and
+  keeps it resident, as many bytes again, when it fits the device's buffer
+  limits; and it keeps the reduced levels the fitted view is drawn from. Measured
+  on a 47-megapixel photo at 100% with a renderer on the GPU: 2.2 to 2.8 GB,
+  and 1.5 to 2.1 GB with noise reduction off; on an iPad's unified memory all
+  of it counts. The renderer, not the `Image`, is what keeps these: once the app
+  has dropped the photo's `Image` (and, for a rendered file, its `Photo`), it
+  usually lets the photo go at its next render of another photo, though a photo
+  rendered without noise reduction can stay until a later render of the fitted
+  view or of a region's draft.
+  Dropping the renderer, or closing a `RenderLoop`, which drops its own, frees
+  all of it; until then, the photo before is still held while the next one
+  decodes.
+- **Threads**: Swift's secondary threads and Grand Central Dispatch's have
+  room for the library once it is built optimized, which a debug build must
+  ask for (see Threads).
+- **The cache folder** is the app's to give, inside its container (the
+  library never looks for a home folder or reads an environment variable for
+  a folder), and so are its limits: the defaults (4 GiB of decoded photos and
+  10 GiB of AI Denoise's results) are the desktop's, and a device with little
+  storage wants smaller ones. A new build id makes its entries again once (see
+  The context).
 
 ## Selections
 
