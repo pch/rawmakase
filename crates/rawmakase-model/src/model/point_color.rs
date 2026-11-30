@@ -161,7 +161,7 @@ impl Handle {
 /// What a range's inner points must keep, so Camera Raw accepts the swatch (see
 /// [`PointColor::is_valid`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Hold {
+enum Hold {
     /// Some span between the inner points (the hue range).
     InnerSpan,
     /// The sampled value between the inner points, in the range's units (HSV
@@ -187,7 +187,7 @@ impl PointColor {
     }
     /// What the range's inner points keep: some span for the hue range, the sampled
     /// saturation or encoded value for the others.
-    pub fn hold(&self, range: Range) -> Hold {
+    fn hold(&self, range: Range) -> Hold {
         let [_, s, v] = self.source;
         match range {
             Range::Hue => Hold::InnerSpan,
@@ -195,12 +195,12 @@ impl PointColor {
             Range::Luminance => Hold::Value(srgb_encode(v)),
         }
     }
-    /// The range's points as a new sample of this color has them (Lightroom's
-    /// double-click reset).
-    pub fn default_range(&self, range: Range) -> [f32; 4] {
+    /// The range's points as a new sample of this color has them.
+    fn default_range(&self, range: Range) -> [f32; 4] {
         Self::sampled(self.source).range_points(range)
     }
-    /// Puts the range's points back to [`PointColor::default_range`].
+    /// Puts the range's points back as a new sample of this color has them
+    /// (Lightroom's double-click reset).
     pub fn reset_range(&mut self, range: Range) {
         *self.range_points_mut(range) = self.default_range(range);
     }
@@ -213,8 +213,9 @@ impl PointColor {
         }
         Some(Handle::ALL[nearest(&points, t)])
     }
-    /// Moves the range's `handle` towards `t`, as far as its neighbours and the
-    /// range's [`Hold`] let it go. A `t` that isn't finite moves nothing, and
+    /// Moves the range's `handle` towards `t`, as far as its neighbours let it go
+    /// and keeping what Camera Raw asks of the inner points: some span between
+    /// the hue range's, and the sampled value between the others'. A `t` that isn't finite moves nothing, and
     /// neither does any `t` on a range whose points aren't in order within 0–1.
     ///
     /// The rest of the swatch may be invalid: a drag can put right a range that
