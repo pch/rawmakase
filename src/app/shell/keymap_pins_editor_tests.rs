@@ -2374,3 +2374,46 @@ fn every_arrow_repeat_of_a_frame_is_a_slider_keys_step() {
     // Each is a step: the press and both repeats.
     assert!((f.e.document.edit.recipe().exposure - before - 0.3).abs() < 1e-4);
 }
+
+/// Slider Keys: E let go a moment before a held Right leaves Right's repeats to
+/// the mode until Right is let go, so they don't move on to the next photo.
+#[test]
+fn an_arrows_repeats_after_its_letter_is_let_go_stay_on_the_photo() {
+    let mut f = Fixture::new(Place::Develop);
+    f.e.view.slider_keys.on = true;
+    let photo = f.e.document.catalog_photo;
+    let before = f.e.document.edit.recipe().exposure;
+    let repeat = egui::Event::Key {
+        key: Key::ArrowRight,
+        physical_key: Some(Key::ArrowRight),
+        pressed: true,
+        repeat: true,
+        modifiers: NONE,
+    };
+    f.frame(vec![key_event(Key::E, Key::E, true, NONE)]);
+    f.hold(Key::ArrowRight, NONE);
+    f.frame(vec![repeat.clone()]);
+    f.frame(vec![key_event(Key::E, Key::E, false, NONE)]);
+    f.frame(vec![repeat.clone()]);
+    f.frame(vec![repeat.clone(), repeat.clone()]);
+    assert_eq!(f.e.document.catalog_photo, photo, "stayed");
+    // The press and the repeat while E was held; none after.
+    assert!((f.e.document.edit.recipe().exposure - before - 0.2).abs() < 1e-4);
+    // Another letter taken up while Right is still held: Right steps it.
+    f.frame(vec![key_event(Key::C, Key::C, true, NONE)]);
+    f.frame(vec![repeat]);
+    f.frame(vec![key_event(Key::C, Key::C, false, NONE)]);
+    assert!((f.e.document.edit.recipe().contrast - 0.05).abs() < 1e-4);
+    // Once Right is let go, its next press is Next photo again.
+    f.frame(vec![key_event(
+        Key::ArrowRight,
+        Key::ArrowRight,
+        false,
+        NONE,
+    )]);
+    f.frame(vec![
+        key_event(Key::ArrowRight, Key::ArrowRight, true, NONE),
+        key_event(Key::ArrowRight, Key::ArrowRight, false, NONE),
+    ]);
+    assert_ne!(f.e.document.catalog_photo, photo, "moved on");
+}
