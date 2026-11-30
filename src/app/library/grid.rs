@@ -100,6 +100,11 @@ impl Library {
                 .frame(egui::Frame::new().fill(theme::palette(ui.ctx()).photo_backdrop()))
                 .show_separator_line(false)
                 .show(ui, |ui| self.grid_toolbar(ui));
+        } else {
+            // The window's buttons stay over the hidden bar's row: the grid
+            // starts under it, so no cell is under them.
+            let bar = crate::app::shell::workspace::BAR_HEIGHT;
+            ui.add_space(fastframe_titlebar::footprint(ui.ctx(), bar).height);
         }
         // Inset on the photo's backdrop, as the Loupe's photo is.
         let margin = crate::app::shell::workspace::PHOTO_MARGIN;
