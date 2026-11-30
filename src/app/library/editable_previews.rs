@@ -23,18 +23,24 @@
 //! captured. So a build never records a row for a photo or catalog it is no
 //! longer for, whatever happened while it ran.
 //!
-//! One photo is built at a time on two background threads
-//! (`raw::background_pool`), at one pace whatever else runs. The build never
-//! makes the editor busy. It stops between photos and, when the seam allows,
-//! inside one when cancelled, and quitting cancels it and waits within the
-//! shutdown deadline (docs/shutdown.md): nothing is lost, as the original it
-//! was built from is still there to build from again.
+//! One photo is built at a time, at the edited previews' [`Pace`], which the
+//! workspace sets ([`EditableBuilds::set_pace`]): on every core but one while
+//! the Library is in front and nothing else renders, else on two. Both pools
+//! are `raw::background_pool`s. A photo is built on the pool of the pace it
+//! starts at, so one under way when the pace drops finishes there. Measured
+//! on an idle 18-core Mac, the wider pool builds about 4.4 times as fast, and
+//! peaks about 1 GB higher beside the grid's renders (#1351). The build never
+//! makes the editor busy. It stops between photos and, when the
+//! seam allows, inside one when cancelled, and quitting cancels it and waits
+//! within the shutdown deadline (docs/shutdown.md): nothing is lost, as the
+//! original it was built from is still there to build from again.
 //!
 //! This is a worker of its own rather than Build Standard-Sized Previews'
 //! ([`preview_build`](super::preview_build)), whose thread holds the preview
 //! cache and runs its upkeep between builds, and whose queue is keyed by
 //! preview kind; it shares that build's [`Progress`] and progress bar.
 use super::preview_build::{Clicked, Progress, ProgressText, progress_bar};
+use super::previews::{Pace, full_threads};
 use crate::app::Editor;
 use crate::app::ui::widgets::plural;
 use crate::app::worker::editable_preview::{BuildInput, Copies};
@@ -165,6 +171,8 @@ struct State {
     /// Builds finished with a file written that the UI hasn't taken yet, so
     /// not recorded: their files are not orphans.
     unrecorded: usize,
+    /// The pace the next photo starts at.
+    pace: Pace,
 }
 
 impl State {
@@ -210,8 +218,9 @@ impl Shared {
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
-    /// The next photo to build and its cancel flag; `None` once closed.
-    fn next(&self) -> Option<(Item, Arc<AtomicBool>)> {
+    /// The next photo to build, its cancel flag and the pace it is built at;
+    /// `None` once closed.
+    fn next(&self) -> Option<(Item, Arc<AtomicBool>, Pace)> {
         let mut state = self.lock();
         loop {
             if state.closed {
@@ -219,7 +228,7 @@ impl Shared {
             }
             if let Some(item) = state.waiting.pop_front() {
                 state.running = Some(item.photo);
-                return Some((item, state.cancel.clone()));
+                return Some((item, state.cancel.clone(), state.pace));
             }
             state = self.wake.wait(state).unwrap_or_else(|e| e.into_inner());
         }
@@ -256,21 +265,31 @@ struct Builder {
 }
 
 impl Builder {
-    /// Starts the worker, building through `copies`; `changed` is called after
-    /// each photo.
-    fn start(copies: Copies, changed: impl Fn() + Send + 'static) -> Self {
+    /// Starts the worker, building through `copies` at `pace` until it is set
+    /// again; `changed` is called after each photo.
+    fn start(copies: Copies, pace: Pace, changed: impl Fn() + Send + 'static) -> Self {
         let shared = Arc::new(Shared {
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State {
+                pace,
+                ..State::default()
+            }),
             wake: Condvar::new(),
         });
         let (tx, results) = mpsc::channel();
         let worker = shared.clone();
         let thread = crate::raw::spawn_background(move || {
-            let pool = crate::raw::background_pool(2, "editable-previews").ok();
-            while let Some((item, cancel)) = worker.next() {
+            // Both are made once: a pool's threads sleep while it has nothing
+            // to do, and end when it is dropped, after the loop.
+            let background = crate::raw::background_pool(2, "editable-previews").ok();
+            let full = crate::raw::background_pool(full_threads(), "editable-previews-full").ok();
+            while let Some((item, cancel, pace)) = worker.next() {
+                let pool = match pace {
+                    Pace::Full => full.as_ref().or(background.as_ref()),
+                    Pace::Background => background.as_ref(),
+                };
                 let build = || build_one(&item, &copies, Cancel::new(&cancel));
                 let caught =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &pool {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match pool {
                         Some(pool) => pool.install(build),
                         None => build(),
                     }));
@@ -334,13 +353,26 @@ pub(in crate::app) struct EditableBuilds {
     /// The catalog session's generation whose files no row names were last
     /// deleted ([`Editor::sweep_editable_previews`]).
     swept: Option<u64>,
+    /// The pace photos start at, which a worker started later starts at too.
+    pace: Pace,
 }
 
 impl EditableBuilds {
     fn builder(&mut self, copies: &Copies, ctx: &egui::Context) -> &Builder {
-        let (copies, ctx) = (copies.clone(), ctx.clone());
+        let (copies, ctx, pace) = (copies.clone(), ctx.clone(), self.pace);
         self.builder
-            .get_or_insert_with(|| Builder::start(copies, move || ctx.request_repaint()))
+            .get_or_insert_with(|| Builder::start(copies, pace, move || ctx.request_repaint()))
+    }
+    /// The pace photos start at from now on: the edited previews'
+    /// ([`Editor::preview_pace`]). The photo under way finishes at its own.
+    pub(in crate::app) fn set_pace(&mut self, pace: Pace) {
+        if self.pace == pace {
+            return;
+        }
+        self.pace = pace;
+        if let Some(builder) = &self.builder {
+            builder.shared.lock().pace = pace;
+        }
     }
     pub(in crate::app) fn progress(&self) -> Option<Progress> {
         self.builder
