@@ -21,7 +21,7 @@ pub(crate) mod raf;
 pub(crate) mod rw2;
 pub(crate) mod srw;
 pub(crate) mod sti;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_tiff;
 pub(crate) mod tiff;
 pub(crate) mod tiff_exif;

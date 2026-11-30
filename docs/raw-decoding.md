@@ -85,6 +85,22 @@ follows the JPEG's end. `rawmakase-decode`'s `photo::source` uses it so
 that a JPEG saved under a RAW's name (some photo tools write an edited
 JPEG back over the RAW's name) opens as the JPEG it is.
 
+`may_be_raw_tiff(file)` and `is_raspberry_pi_raw(file)` go the other way,
+for a RAW saved under a rendered file's name (`saved_as_rendered.rs`).
+`may_be_raw_tiff` reads a TIFF's header, its first directory and, for a
+Canon, its maker note, for a mark of a container some cameras save as a
+TIFF: Phase One's directory block, a DNG's version, Kodak's private
+directory, Leaf's packets, an older DCS's curve under Kodak's make, or
+Canon's raw data offset. A mark only says that `open` should be asked; a
+rendered TIFF rarely has one, and `open` settles it. In debug builds `open`
+checks that every file it opens as one of those containers has the mark;
+the containers are listed by their plan (`saved_as_tiff`), so a new variant
+of one is checked by its own tests, and a new container saved as a TIFF has
+to be added to the list with its mark.
+`is_raspberry_pi_raw` reads a JPEG whole for Broadcom's block after its
+end. `rawmakase-decode`'s `photo::open_by_content`, the embedding library's
+opening, uses both.
+
 `preview_from_file(file, edge)` reads a RAW's preview for a thumbnail `edge`
 pixels on its long side without the rest of the file, for Library thumbnails
 on every volume. Unlike the reads above, it gives the existing readers a

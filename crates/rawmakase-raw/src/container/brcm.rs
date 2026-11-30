@@ -242,41 +242,44 @@ pub(crate) fn decode(
     })
 }
 
+/// `jpeg`, a byte, then a raw block of `sensor` of 8 × 2: a Raspberry Pi's
+/// file, for tests here and in other crates.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn test_file(jpeg: &[u8], sensor: &str, bits: u8) -> Vec<u8> {
+    let mut out = jpeg.to_vec();
+    out.push(b'@');
+    let at = out.len();
+    out.extend(b"BRCMo\0\0\0");
+    out.resize(at + 16, 0);
+    out.extend(sensor.as_bytes());
+    out.resize(at + 0xa0, 0);
+    out.extend(16u16.to_le_bytes());
+    out.resize(at + 0xd0, 0);
+    out.extend(8u16.to_le_bytes());
+    out.extend(2u16.to_le_bytes());
+    out.resize(at + 0xf6, 0);
+    out.push(bits);
+    out.resize(at + HEADER as usize, 0);
+    // Each row: samples 4, 5, 6, 7 (high bits 1, low bits 0, 1, 2, 3),
+    // twice, then padding.
+    for _ in 0..2 {
+        for _ in 0..2 {
+            out.extend([1, 1, 1, 1, 0b11_10_01_00]);
+        }
+        out.extend([0xaa; 6]);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    use super::test_file as with_jpeg;
     use super::*;
     use std::sync::atomic::AtomicBool;
 
     /// An empty JPEG, then a raw block of `sensor` of 8 × 2.
     fn file(sensor: &str, bits: u8) -> Vec<u8> {
         with_jpeg(&[0xff, 0xd8, 0xff, 0xd9], sensor, bits)
-    }
-
-    /// `jpeg`, a byte, then a raw block of `sensor` of 8 × 2.
-    fn with_jpeg(jpeg: &[u8], sensor: &str, bits: u8) -> Vec<u8> {
-        let mut out = jpeg.to_vec();
-        out.push(b'@');
-        let at = out.len();
-        out.extend(b"BRCMo\0\0\0");
-        out.resize(at + 16, 0);
-        out.extend(sensor.as_bytes());
-        out.resize(at + 0xa0, 0);
-        out.extend(16u16.to_le_bytes());
-        out.resize(at + 0xd0, 0);
-        out.extend(8u16.to_le_bytes());
-        out.extend(2u16.to_le_bytes());
-        out.resize(at + 0xf6, 0);
-        out.push(bits);
-        out.resize(at + HEADER as usize, 0);
-        // Each row: samples 4, 5, 6, 7 (high bits 1, low bits 0, 1, 2, 3),
-        // twice, then padding.
-        for _ in 0..2 {
-            for _ in 0..2 {
-                out.extend([1, 1, 1, 1, 0b11_10_01_00]);
-            }
-            out.extend([0xaa; 6]);
-        }
-        out
     }
 
     #[test]

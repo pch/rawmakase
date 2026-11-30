@@ -27,7 +27,7 @@ const BLACK_LEVEL: u32 = 0x021d;
 const LENS_MODEL: u32 = 0x0412;
 
 /// The most entries a directory is read with.
-const MAX_ENTRIES: u32 = 4096;
+pub(crate) const MAX_ENTRIES: u32 = 4096;
 /// The most bytes of a text tag read.
 const MAX_TEXT: u64 = 64;
 

@@ -54,7 +54,12 @@ impl Context {
     /// is a JPEG or a PNG, and anything else as a rendered file (JPEG, PNG,
     /// TIFF, WebP, AVIF, HEIF, JPEG XL). A TIFF under a name listed neither
     /// way (an Olympus ORI, a Sinarback STI) opens as the RAW it is when the
-    /// RAW decoders read it.
+    /// RAW decoders read it. So does a RAW saved as a TIFF that has a mark of
+    /// its container (an EOS-1D's, a Kodak DCS's, a Phase One or Leaf back's,
+    /// a DNG named `.tif`) and a Raspberry Pi's JPEG with its raw block; a
+    /// TIFF without such a mark opens rendered. Telling these apart costs a
+    /// TIFF a few small reads and a JPEG one read of the file whole before it
+    /// is decoded.
     ///
     /// A RAW's header and metadata are read, and its pixels are left for
     /// [`Photo::decode`]. A rendered file is decoded here, which is why opening
@@ -69,8 +74,8 @@ impl Context {
         let path = path.as_ref();
         cancelled(cancel, "Opening cancelled")?;
         let identity = Identity::read(path).ok();
-        let opened =
-            rawmakase_decode::photo::open_source(path, self.lenses(), cancel).map_err(Error::of)?;
+        let opened = rawmakase_decode::photo::open_by_content(path, self.lenses(), cancel)
+            .map_err(Error::of)?;
         let metadata = opened.metadata().clone();
         let listed = self.profiles().listed(&metadata);
         let profiles = rawmakase_decode::camera_look::with_default(
