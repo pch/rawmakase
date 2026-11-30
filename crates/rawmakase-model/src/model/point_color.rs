@@ -196,23 +196,24 @@ impl PointColor {
         *self.range_points_mut(range) = self.default_range(range);
     }
     /// The handle a press at `t` on the range takes. None when `t` isn't finite, or
-    /// the range's points aren't finite and in order (a swatch read from a
-    /// catalog's JSON, which nothing checks).
+    /// the range's points can't move (see [`PointColor::move_handle`]).
     pub fn nearest_handle(&self, range: Range, t: f32) -> Option<Handle> {
         let points = self.range_points(range);
-        if !t.is_finite() || !finite_and_ordered(&points) {
+        if !t.is_finite() || !movable(&points) {
             return None;
         }
         Some(Handle::ALL[nearest(&points, t)])
     }
     /// Moves the range's `handle` towards `t`, as far as its neighbours and the
     /// range's [`Hold`] let it go. A `t` that isn't finite moves nothing, and
-    /// neither does any `t` on a swatch that isn't valid.
+    /// neither does any `t` on a range whose points aren't in order within 0–1.
+    ///
+    /// The rest of the swatch may be invalid: a drag can put right a range that
+    /// misses the sampled value, and moves one range while another is broken.
     pub fn move_handle(&mut self, range: Range, handle: Handle, t: f32) {
-        // A swatch that isn't valid (one read from a catalog's JSON, which
-        // nothing checks) renders as nothing, and its ranges may be out of
-        // order, which the limits below can't clamp to.
-        if !t.is_finite() || !self.is_valid() {
+        // A catalog's JSON, which nothing checks, can hold any points; the
+        // neighbours' limits below need them in order and finite.
+        if !t.is_finite() || !movable(&self.range_points(range)) {
             return;
         }
         let hold = self.hold(range);
@@ -220,8 +221,10 @@ impl PointColor {
     }
 }
 
-fn finite_and_ordered(points: &[f32; 4]) -> bool {
-    points.iter().all(|p| p.is_finite()) && points.is_sorted()
+/// Whether a range's points are within 0–1 (so finite) and in order, as moving a
+/// handle between its neighbours needs.
+fn movable(points: &[f32; 4]) -> bool {
+    points.iter().all(|p| (0. ..=1.).contains(p)) && points.is_sorted()
 }
 
 /// The handle a press at `t` takes: the nearest one; among handles on one spot, the
@@ -456,9 +459,9 @@ mod tests {
         assert_eq!(p, q);
     }
 
-    /// A swatch whose range is out of order (read from a catalog's JSON,
-    /// which nothing checks it against) renders as nothing; a drag of one of
-    /// its handles changes nothing, rather than panicking.
+    /// A range out of order (read from a catalog's JSON, which nothing checks
+    /// it against) makes the swatch render as nothing; a drag of one of its
+    /// handles changes nothing, rather than panicking.
     #[test]
     fn a_handle_of_a_range_out_of_order_does_not_move() {
         let mut swatch = PointColor::sampled([0.5, 0.5, 0.5]);
@@ -473,6 +476,31 @@ mod tests {
         swatch.move_handle(Range::Hue, Handle::InnerLow, 0.45);
         assert!(swatch.hue_range[1].is_nan());
         assert_eq!(swatch.nearest_handle(Range::Hue, 0.45), None);
+    }
+
+    /// A swatch Camera Raw drops because one range misses its sampled value is
+    /// put right by dragging that range's handle, and its other ranges still move.
+    #[test]
+    fn a_drag_repairs_a_range_that_misses_the_sample() {
+        let mut p = PointColor::sampled([1., 0.5, 0.5]);
+        p.saturation_range = [0., 0.6, 0.7, 1.];
+        assert!(!p.is_valid());
+        let hue = p.hue_range;
+        p.move_handle(Range::Hue, Handle::InnerLow, hue[1] - 0.05);
+        assert_ne!(p.hue_range, hue);
+        p.move_handle(Range::Saturation, Handle::InnerLow, 0.4);
+        assert_eq!(p.saturation_range, [0., 0.4, 0.7, 1.]);
+        assert!(p.is_valid());
+        // A range out of order elsewhere doesn't freeze this one.
+        let mut q = PointColor::sampled([1., 0.5, 0.5]);
+        q.hue_range = [0.6, 0.4, 0.5, 0.7];
+        q.move_handle(Range::Saturation, Handle::OuterLow, 0.1);
+        assert_eq!(q.saturation_range[0], 0.1);
+        // A range outside 0–1 doesn't move.
+        q.luminance_range = [-0.5, 0.2, 0.8, 1.];
+        let before = q.luminance_range;
+        q.move_handle(Range::Luminance, Handle::OuterHigh, 0.9);
+        assert_eq!(q.luminance_range, before);
     }
 
     /// A front end maps a point's index with `Handle::ALL.get(i)`, so an index past
