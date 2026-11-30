@@ -567,6 +567,8 @@ pub(in crate::app) enum PhotoAction {
     SetReference,
     /// Photo Merge › HDR…: the photos, a bracket, into one HDR DNG.
     MergeHdr,
+    /// Photo Merge › Panorama…: the photos into one panorama DNG.
+    MergePano,
     /// A Photo › Stacking command.
     Stack(super::StackAction),
     /// The stack badge was clicked: that stack collapses or expands.
@@ -919,6 +921,10 @@ pub(in crate::app) fn photo_menu(
             ui.spacing_mut().item_spacing.y = 0.;
             if menu_item(ui, "HDR…", "", true, false) {
                 action = Some(PhotoAction::MergeHdr);
+                ui.close();
+            }
+            if menu_item(ui, "Panorama…", "", true, false) {
+                action = Some(PhotoAction::MergePano);
                 ui.close();
             }
         });

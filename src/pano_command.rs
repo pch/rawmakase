@@ -9,7 +9,7 @@ use crate::raw_defaults::DevelopDefaults;
 use anyhow::{Context, Result, bail};
 use rawmakase_cancel::Cancel;
 use rawmakase_model::camera_data::Demosaic;
-use rawmakase_pano::{Options, Projection, Solution, Stage, StitchOptions, StitchStage};
+use rawmakase_pano::{Options, Projection, Solution, Stage, StitchStage};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -131,7 +131,7 @@ pub fn merge_pano(
     // `-Pano`, `-Pano-2`… beside the first RAW, chosen when it is put in place.
     let names = match &options.output {
         Some(path) => vec![path.clone()],
-        None => beside(&options.raws[0]),
+        None => crate::merge_pano::beside(&options.raws[0]),
     };
     if let Some(path) = options.output.as_ref().filter(|p| p.exists()) {
         bail!("{} already exists", path.display());
@@ -147,13 +147,6 @@ pub fn merge_pano(
         crate::storage::staging_file(&folder)
             .with_context(|| format!("A panorama can't be written in {}", folder.display()))?,
     );
-    // The RAWs as they are now: they are checked unchanged before the DNG
-    // is put in place.
-    let inputs: Vec<rawmakase_hdr_merge::FrameInput> = options
-        .raws
-        .iter()
-        .map(|path| rawmakase_hdr_merge::FrameInput::read(path))
-        .collect::<Result<_, _>>()?;
     let raw_defaults = raw_defaults();
     let active = crate::merge_hdr::ActiveEdit::resolve(
         &record,
@@ -165,17 +158,23 @@ pub fn merge_pano(
     for warning in &active.warnings {
         say(warning.clone());
     }
-    let last = std::sync::atomic::AtomicU32::new(u32::MAX);
-    let stitched = rawmakase_pano::stitch(
+    let solved = crate::merge_pano::solve(
         &options.raws,
-        &StitchOptions {
-            solve,
-            software: format!("RAWmakase {}", env!("CARGO_PKG_VERSION")),
-            // Beside where the DNG goes: on its volume, and out of a
-            // system temporary folder that may be in memory or shared.
-            scratch: folder.clone(),
-            gpu: (!options.cpu).then(|| crate::environment::gpu_options().clone()),
-        },
+        &solve,
+        &|stage| say(solve_line(stage)),
+        cancel,
+    )?;
+    let last = std::sync::atomic::AtomicU32::new(u32::MAX);
+    let (stitched, published) = crate::merge_pano::stitch_and_publish(
+        &options.raws,
+        solved,
+        &solve,
+        (!options.cpu).then(|| crate::environment::gpu_options().clone()),
+        true,
+        active.active(),
+        &raw_defaults,
+        libraries,
+        &names,
         &|stage| match stage {
             StitchStage::Solve(stage) => say(solve_line(stage)),
             StitchStage::Decode(i) => say(format!("Decoding place {}", i + 1)),
@@ -187,19 +186,7 @@ pub fn merge_pano(
             }
             StitchStage::Write => say("Writing".to_owned()),
         },
-        cancel,
-    )?;
-    for note in &stitched.notes {
-        say(note.clone());
-    }
-    let published = publish(
-        &stitched,
-        &inputs,
-        active.active(),
-        &raw_defaults,
-        libraries,
-        &folder,
-        &names,
+        &say,
         cancel,
     )?;
     let output = published.path.clone();
@@ -232,202 +219,6 @@ pub fn merge_pano(
         stitched.renderer
     )?;
     Ok(Some(output))
-}
-
-/// Puts `stitched` in place, as the first of `names` that is free (all in
-/// `folder`), with its starting edit, XMP and preview, as Merge to HDR's
-/// publish does. The edit and preview are worked out from a small DNG of the
-/// same photo ([`rawmakase_pano::Stitched::small`] under the same facts),
-/// staged beside it and opened as the photo it will be, for its camera, raw
-/// defaults and the preview's render: opening the whole canvas would decode
-/// it whole. The DNG is staged in `folder`, synced, the RAWs `inputs` checked
-/// unchanged and `cancel` checked, then renamed into place without replacing
-/// a file: nothing is published after a cancel, a changed RAW or a failure.
-#[allow(clippy::too_many_arguments)]
-fn publish(
-    stitched: &rawmakase_pano::Stitched,
-    inputs: &[rawmakase_hdr_merge::FrameInput],
-    active: crate::merge_hdr::Active<'_>,
-    raw_defaults: &DevelopDefaults,
-    libraries: &crate::libraries::Libraries,
-    folder: &std::path::Path,
-    names: &[PathBuf],
-    cancel: Cancel<'_>,
-) -> Result<crate::merge_hdr::Published> {
-    let provisional = crate::storage::staging_file(folder)?;
-    {
-        let small = &stitched.small;
-        let bytes = rawmakase_hdr_merge::encode(
-            &rawmakase_hdr_merge::LinearImage {
-                width: small.width,
-                height: small.height,
-                pixels: &small.pixels,
-                coverage: None,
-            },
-            &stitched.facts,
-            cancel,
-        )?;
-        let mut file = std::io::BufWriter::new(provisional.as_file());
-        file.write_all(&bytes)?;
-        file.flush()?;
-    }
-    let path = provisional.path();
-    let raw =
-        crate::photo::open(path, &libraries.lenses).context("The stitched DNG can't be read")?;
-    let m = raw.metadata.clone();
-    let profiles = crate::camera_look::with_default(
-        path,
-        &libraries.lenses,
-        &libraries.fits,
-        &m,
-        libraries.profiles.installed(&m).0,
-        cancel,
-    );
-    let defaults = crate::edits::resolve(
-        &crate::edits::EditRecord::default(),
-        path,
-        &m,
-        &profiles,
-        raw_defaults,
-    )?
-    .recipe;
-    let (recipe, notes) = starting_edit(
-        &defaults,
-        active,
-        &m,
-        &profiles,
-        stitched.crop,
-        &libraries.lensfun,
-    );
-    recipe.validate()?;
-    let captured = crate::photo::camera_exif(path).and_then(|e| e.captured());
-    let preview = crate::merge_hdr::preview(raw, &recipe, cancel)?;
-    drop(provisional);
-    let rendered = crate::time::now_xmp();
-    let name = |p: &std::path::Path| {
-        p.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    };
-    let reference = name(&inputs[stitched.reference].path);
-    for path in names {
-        if path.exists() {
-            continue;
-        }
-        let xmp = crate::xmp::write::merged_dng_packet(
-            &recipe,
-            &m,
-            &crate::xmp::write::MergedDng {
-                kind: crate::xmp::write::MergeKind::Panorama,
-                creator_tool: format!("RAWmakase {}", env!("CARGO_PKG_VERSION")),
-                name: name(path),
-                reference: reference.clone(),
-                captured: captured.clone(),
-                now: rendered.clone(),
-            },
-        );
-        let extras = rawmakase_hdr_merge::Extras {
-            xmp: Some(&xmp),
-            preview: preview
-                .as_ref()
-                .map(|(jpeg, width, height)| rawmakase_hdr_merge::Preview {
-                    jpeg,
-                    width: *width,
-                    height: *height,
-                    application: ("RAWmakase", env!("CARGO_PKG_VERSION")),
-                    rendered: &rendered,
-                }),
-        };
-        let not_written = || format!("The panorama couldn't be saved in {}", folder.display());
-        let mut staged = crate::storage::staging_file(folder).with_context(not_written)?;
-        {
-            let mut file = std::io::BufWriter::with_capacity(1 << 20, staged.as_file_mut());
-            stitched
-                .dng
-                .with(&extras)?
-                .write_to(&mut file)
-                .and_then(|()| file.flush())
-                .with_context(not_written)?;
-        }
-        staged.as_file().sync_all().with_context(not_written)?;
-        for input in inputs {
-            if crate::storage::Identity::read(&input.path).ok().as_ref() != Some(&input.identity) {
-                bail!(
-                    "{} changed while it was being stitched; nothing was saved",
-                    name(&input.path)
-                );
-            }
-        }
-        if cancel.is_cancelled() {
-            return Err(rawmakase_pano::Error::Cancelled.into());
-        }
-        match crate::storage::persist_noclobber(staged, path) {
-            Ok(_) => {
-                // In place: a folder that can't be synced leaves only its
-                // durability across a crash in doubt.
-                let _ = crate::storage::sync_dir(folder);
-                return Ok(crate::merge_hdr::Published {
-                    path: path.clone(),
-                    recipe,
-                    notes,
-                });
-            }
-            // Taken since it was found free: the next name.
-            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(anyhow::Error::from(e.error).context(not_written())),
-        }
-    }
-    match names {
-        [only] => bail!("{} already exists", only.display()),
-        _ => bail!("No free name for the panorama in {}", folder.display()),
-    }
-}
-
-/// The panorama's starting edit: `defaults` (its raw defaults) with the
-/// active photo's white balance and profile, `crop` (Auto Crop) and High
-/// Dynamic Range off, as Merge to HDR's, but with lens profile corrections
-/// off whatever the defaults say: the stitch undid the distortion, and a
-/// profile's vignetting is a single frame's, not the panorama's.
-fn starting_edit(
-    defaults: &crate::model::recipe::Recipe,
-    active: crate::merge_hdr::Active<'_>,
-    m: &crate::camera_data::Metadata,
-    profiles: &[std::sync::Arc<crate::camera_profiles::CameraProfile>],
-    crop: Option<[f32; 4]>,
-    lensfun: &crate::lens::lensfun::installed::Handle,
-) -> (crate::model::recipe::Recipe, Vec<String>) {
-    use crate::model::settings_groups::{GroupInclusion, GroupSelection, SettingGroup};
-    let mut groups = GroupSelection::none();
-    for group in [
-        SettingGroup::WhiteBalance,
-        SettingGroup::TreatmentAndProfile,
-    ] {
-        groups.set(group, GroupInclusion::Included);
-    }
-    let (mut recipe, notes) =
-        crate::merge_hdr::starting_edit_with(&groups, defaults, active, m, profiles, crop, lensfun);
-    recipe.lens_profile = false;
-    (recipe, notes)
-}
-
-/// The names a panorama of `first` may take beside it, in order:
-/// `<name>-Pano.dng`, then `-Pano-2.dng` and on, as Lightroom names its
-/// panoramas.
-fn beside(first: &std::path::Path) -> Vec<PathBuf> {
-    let stem = first
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Panorama".into());
-    let dir = first.parent().unwrap_or(std::path::Path::new("."));
-    (1..1000)
-        .map(|n| {
-            dir.join(if n == 1 {
-                format!("{stem}-Pano.dng")
-            } else {
-                format!("{stem}-Pano-{n}.dng")
-            })
-        })
-        .collect()
 }
 
 /// The solution as text: one line per camera position, then the panorama.
@@ -579,31 +370,6 @@ mod tests {
         .unwrap_err();
         assert!(e.to_string().contains("can't be written in"), "{e}");
         assert!(e.to_string().contains("missing"), "{e}");
-    }
-
-    /// Raw defaults that turn lens profile corrections on don't turn them on
-    /// in a panorama's starting edit: its distortion is undone already.
-    #[test]
-    fn a_panoramas_edit_leaves_lens_profiles_off() {
-        let (recipe, m) = crate::merge_hdr::tests::active();
-        let defaults = crate::model::recipe::Recipe {
-            lens_profile: true,
-            ..Default::default()
-        };
-        let (edit, _) = starting_edit(
-            &defaults,
-            crate::merge_hdr::Active {
-                recipe: &recipe,
-                metadata: &m,
-            },
-            &m,
-            &[],
-            Some([0.1, 0.2, 0.9, 0.8]),
-            &crate::lens::lensfun::installed::Handle::none(),
-        );
-        assert!(!edit.lens_profile);
-        assert!(!edit.hdr.enabled);
-        assert_eq!(edit.temperature, recipe.temperature);
     }
 
     /// A panorama of real RAWs, which can't be committed: set

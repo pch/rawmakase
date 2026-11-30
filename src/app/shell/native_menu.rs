@@ -145,7 +145,7 @@ impl Editor {
             Action::Develop => workspace && selected,
             Action::SelectAll => workspace,
             // As the thumbnail menu's: a selection, never a photo alone.
-            Action::MergeHdr => {
+            Action::MergeHdr | Action::MergePano => {
                 workspace
                     && self
                         .library
@@ -263,6 +263,11 @@ impl Editor {
             Action::MergeHdr => {
                 if let Some(ids) = self.library.as_ref().map(|l| l.selected_ids()) {
                     self.open_merge_hdr(ids);
+                }
+            }
+            Action::MergePano => {
+                if let Some(ids) = self.library.as_ref().map(|l| l.selected_ids()) {
+                    self.open_merge_pano(ids);
                 }
             }
             Action::AutoStack => {
@@ -775,6 +780,7 @@ mod tests {
             Action::Paste,
             Action::SelectAll,
             Action::MergeHdr,
+            Action::MergePano,
             Action::AutoStack,
             Action::Preferences,
             Action::Library,

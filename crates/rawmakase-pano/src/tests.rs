@@ -189,6 +189,58 @@ fn a_row_with_a_burst_and_a_bracket() {
     assert!((wide - 119.5).abs() < 1.5, "{wide}");
 }
 
+/// A window's preview of the solve: each place's outline on the canvas,
+/// a crop the outlines cover, and the same cameras in another projection.
+#[test]
+fn the_preview_outlines_the_frames_and_crops_within_them() {
+    let scene = Scene::new(42, 6000);
+    let f = 420.;
+    let inputs: Vec<Input> = [-30., -10., 10., 30.]
+        .iter()
+        .enumerate()
+        .map(|(i, yaw)| input(&scene, &format!("{i}"), &camera(*yaw, 3., 0.), f, 1., 0.))
+        .collect();
+    let solution = solve_inputs(inputs, None, false, &no_progress, Cancel::NEVER).unwrap();
+    let outlines = solution.outlines();
+    assert_eq!(outlines.len(), solution.positions.len());
+    let [w, h] = solution.canvas.map(|v| v as f64);
+    for o in &outlines {
+        assert_eq!(o.len(), 64);
+        for p in o {
+            assert!(
+                (-1. ..=w + 1.).contains(&p[0]) && (-1. ..=h + 1.).contains(&p[1]),
+                "{p:?} outside {w} × {h}"
+            );
+        }
+    }
+    // Frames turned about one axis leave the canvas's corners uncovered.
+    let [l, t, r, b] = solution.crop_estimate().unwrap();
+    assert!(0. <= l && l < r && r <= 1. && 0. <= t && t < b && b <= 1.);
+    assert!((r - l) * (b - t) < 0.99, "{:?}", [l, t, r, b]);
+    // Its corners are inside a frame.
+    for (x, y) in [(l, t), (r, t), (l, b), (r, b)] {
+        let p = [
+            (f64::from(x) * w).clamp(1., w - 1.),
+            (f64::from(y) * h).clamp(1., h - 1.),
+        ];
+        assert!(
+            outlines.iter().any(|o| crate::preview::tests::covers(o, p)),
+            "{p:?}"
+        );
+    }
+    // Only the canvas changes with the projection, and Auto chooses again.
+    let other = if solution.projection == Projection::Spherical {
+        Projection::Cylindrical
+    } else {
+        Projection::Spherical
+    };
+    let moved = solution.reprojected(Some(other)).unwrap();
+    assert_eq!(moved.projection, other);
+    assert_eq!(moved.positions, solution.positions);
+    assert_ne!(moved.canvas, solution.canvas);
+    assert_eq!(moved.reprojected(None).unwrap(), solution);
+}
+
 #[test]
 fn a_photo_given_twice_is_refused_before_decoding() {
     let a = PathBuf::from("no-such-folder/IMG_1.CR3");
