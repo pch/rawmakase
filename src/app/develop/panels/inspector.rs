@@ -57,10 +57,37 @@ impl ClipTriangle {
 }
 
 impl Editor {
-    /// Lightroom-style histogram: filled channels whose overlaps mix to
-    /// cyan, magenta, yellow and gray, with clipping indicators in the corners.
+    /// Show Histogram and Show Vectorscope, as Lightroom's histogram menu ends:
+    /// in the histogram's and the vectorscope's menus, so either brings back the
+    /// other, and in the strip left while both hide.
+    pub(in crate::app) fn scope_menu_items(&mut self, ui: &mut egui::Ui) {
+        use crate::app::ui::widgets::menu_item;
+        if menu_item(ui, "Show Histogram", "", true, self.view.histogram_shown) {
+            self.toggle_histogram();
+            ui.close();
+        }
+        if menu_item(
+            ui,
+            "Show Vectorscope",
+            "",
+            true,
+            self.view.vectorscope.shown,
+        ) {
+            self.toggle_vectorscope();
+            ui.close();
+        }
+    }
+    /// Shows or hides Develop's histogram.
+    pub(in crate::app) fn toggle_histogram(&mut self) {
+        self.view.histogram_shown = !self.view.histogram_shown;
+    }
+    /// Lightroom-style histogram: filled channels whose overlaps mix to cyan,
+    /// magenta, yellow and gray, with clipping indicators in the corners.
     /// Dragging in it moves Blacks, Shadows, Exposure, Highlights or Whites.
-    pub(in crate::app) fn histogram_ui(&mut self, ui: &mut egui::Ui) {
+    /// Returns where its bars stand while showing the SDR rendition (the
+    /// encoded 0–100 % axis the vectorscope's brightness ticks share), or
+    /// `None` for an HDR master, which uses a stop scale.
+    pub(in crate::app) fn histogram_ui(&mut self, ui: &mut egui::Ui) -> Option<Rect> {
         let palette = theme::palette(ui.ctx());
         let (rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 96.), Sense::hover());
@@ -93,6 +120,7 @@ impl Editor {
             .flat_map(|c| c.counts)
             .fold(1., f32::max);
         let plot = rect.shrink2(Vec2::new(0., 4.));
+        let axis = hdr.is_none().then_some(plot);
         let colors = [
             Color32::from_rgb(196, 58, 52),
             Color32::from_rgb(62, 170, 70),
@@ -193,7 +221,7 @@ impl Editor {
         // After the bars, so the region shows over them; before the triangles,
         // so their clicks stay theirs.
         let triangles = ClipSide::BOTH.map(|side| ClipTriangle::new(rect, side));
-        let region = tone_drag_ui(
+        let (region, drag) = tone_drag_ui(
             ui,
             &mut self.step_name,
             rect,
@@ -201,6 +229,12 @@ impl Editor {
             &mut self.view.tone_drag,
             self.document.edit.recipe_mut(),
         );
+        // The histogram's menu shows or hides the scopes. It hangs on the drag's
+        // own response: a widget under the drag never sees a right-click.
+        crate::app::ui::widgets::context_menu(&drag, |ui| {
+            crate::app::ui::widgets::menu_width(ui, 200.);
+            self.scope_menu_items(ui);
+        });
         if let Some(region) = region {
             let [from, to] = region.span();
             painter.rect_filled(
@@ -312,7 +346,7 @@ impl Editor {
             && let Some(job) = readout
         {
             ui.vertical_centered(|ui| ui.label(job).on_hover_text(hover));
-            return;
+            return axis;
         }
         let exif = region_text.unwrap_or_else(|| {
             self.document
@@ -336,6 +370,7 @@ impl Editor {
             ui.label(egui::RichText::new(exif).size(text::SMALL).color(label))
                 .on_hover_text(hover);
         });
+        axis
     }
     /// The open tool's drawer title: the app's name for its own tools, and
     /// a generator's own name for its tool. None without a drawer.

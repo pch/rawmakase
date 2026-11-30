@@ -234,7 +234,7 @@ between top-level modules (see [boundaries](#boundaries-to-preserve)).
 | `camera_look` | Fitting Camera Look (fitted) to a RAW's embedded JPEG: preview choice, pairing with the photo's render, solvers and acceptance on held-out tiles, and the default fit of photos without color data through its fit cache. In `rawmakase-decode`, as it opens RAWs and decodes their previews; the model only builds and checks what it finds, and the catalog, `xmp` and presets never fit (the app and export pass the default in with the photo's profiles) | `camera_look/` |
 | `optics` | The lens correction model the renderer evaluates (vignetting, distortion and lateral CA as radial functions), Adobe lens profiles (LCP) as data, and Lensfun calibrations as data with their evaluation for a photo; depends only on `xml` | `mod.rs`, `lcp.rs`, `lensfun.rs` |
 | `lens` | Readers that fill the `optics` model: imported Adobe LCPs, Lensfun's database (read, matched, installed) and lateral CA measurement, plus profile selection; an edit's Lensfun lens carries its calibration (which a catalog stores once and names by content id), so rendering never reads the database. The tables cameras embed in their RAWs are read next to the RAW containers, by the decode crate's `raw::lens` | `lcp.rs`, `lensfun/`, `auto_ca.rs`, `choice.rs` |
-| `rendered` | Developed pixels as values: an output image, its histogram and clipping overlay, which the renderer produces and export and watermarks use; depends on nothing | `rendered.rs` |
+| `rendered` | Developed pixels as values: an output image, its histogram, vectorscope and clipping overlay, which the renderer produces and export and watermarks use; depends on nothing | `rendered.rs` |
 | `model` | What an edit is, as values shared by the renderer, the catalog and file formats: the `Recipe` with its validation (`ValidRecipe`), saved versions and migration, panel switches, and the settings it is made of: Effects, Heal and Clone, Red Eye, Point Color, masks, Transform with Upright, white balance from metadata, the image space positions are kept in (`image_frame.rs`), the sliders as parameters, the rules an edit follows, the setting groups Copy Settings, Sync and presets use, and Camera Raw's keys for the sliders (`camera_raw.rs`). Depends on camera profiles, lenses and optics, never on rendering | `recipe.rs`, `valid.rs`, `saved_format.rs`, `panels.rs`, `operators.rs`, `effects.rs`, `masks.rs`, `transform.rs` |
 | `develop` | Rendering a recipe: geometry, color processing (a scanned negative's conversion first, `negative.rs`), the scene tone stage, curves, effects, local adjustments, detail rendering and the GPU port | `pipeline/`, `scene_tone/`, `quality/`, `geometry.rs`, `gpu/`, `negative.rs` |
 | `xmp` | Namespace-aware Adobe settings parsing and application to recipes. Settings that ask for Auto measure the photo through the model's `PhotoMeasures` (`model::measures`), which `develop::Measures` provides, and packets take the crop as rendered from the caller, so XMP needs no rendering code | `parse.rs`, `apply.rs` |
@@ -303,8 +303,8 @@ metadata field being typed, and the session file ([shutdown](shutdown.md#where-t
   its own (a catalog location, the catalog session's structural generation).
 - **Latest-only workers** (`app::worker::Latest`): the Develop loader, its full-size
   stage and prefetch, the renderer (with lanes for the edit and Before), Reference
-  View, stand-ins, the Loupe and its zoom, the Tone Curve's histogram and the Presets
-  panel's tiles. A single-slot mailbox replaces pending
+  View, stand-ins, the Loupe and its zoom, the Tone Curve's histogram, the vectorscope
+  and the Presets panel's tiles. A single-slot mailbox replaces pending
   work with the newest request; a panicking job does not end the thread.
 - **Owned services with their own queue**: autosave (its own thread and catalog
   connection), AI Denoise (`ai_denoise::Service`: one queue and one worker for

@@ -1032,3 +1032,160 @@ fn shots_of_the_point_curve_and_its_menu() {
         );
     }
 }
+
+/// Right-clicking the histogram opens its menu, whose Show Vectorscope shows
+/// the vectorscope, though the histogram's tone drag lies over the same area.
+#[test]
+fn right_clicking_the_histogram_offers_the_vectorscope() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    let frame = |e: &mut Editor, events: Vec<egui::Event>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400., 600.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let edit = e.begin_edit_frame();
+                e.histogram_ui(ui);
+                e.finish_edit_frame(edit, ui.ctx());
+            },
+        );
+        output.textures_delta.clear();
+        output.platform_output.accesskit_update.expect("on")
+    };
+    let middle = Pos2::new(200., 48.);
+    frame(&mut e, vec![]);
+    for pressed in [true, false] {
+        frame(
+            &mut e,
+            vec![
+                egui::Event::PointerMoved(middle),
+                egui::Event::PointerButton {
+                    pos: middle,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    let menu = frame(&mut e, vec![]);
+    let item = menu
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.label() == Some("Show Vectorscope"))
+        .expect("the histogram's menu is open");
+    for events in press_and_release(centre(item)) {
+        frame(&mut e, events);
+    }
+    assert!(e.view.vectorscope.shown);
+    assert_eq!(e.document.edit.history().steps().1, 0, "no tone drag");
+}
+
+/// Show Histogram in the histogram's menu hides it. With the vectorscope hidden
+/// too, an empty band is left whose menu shows the vectorscope again; with the
+/// vectorscope alone, its own menu shows the histogram again. A right-click on
+/// the card's padding, which no scope takes, offers the same items. The scope
+/// card is drawn as the right panel draws it.
+#[test]
+fn the_histogram_hides_from_its_menu_and_returns_from_the_vectorscopes() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    // Each frame's tree, and the area the card took.
+    let frame = |e: &mut Editor, events: Vec<egui::Event>| {
+        let mut card = Rect::NOTHING;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400., 600.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let edit = e.begin_edit_frame();
+                e.scope_cards(ui, true);
+                card = ui.min_rect();
+                e.finish_edit_frame(edit, ui.ctx());
+            },
+        );
+        output.textures_delta.clear();
+        (output.platform_output.accesskit_update.expect("on"), card)
+    };
+    // Right-clicks `at` and picks `item`.
+    let choose = |e: &mut Editor, at: Pos2, item: &str| {
+        for pressed in [true, false] {
+            frame(
+                e,
+                vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        let (menu, _) = frame(e, vec![]);
+        let node = menu
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.label() == Some(item))
+            .unwrap_or_else(|| panic!("no {item} in the menu"))
+            .clone();
+        for events in press_and_release(centre(&node)) {
+            frame(e, events);
+        }
+        frame(e, vec![]);
+    };
+    let (_, with_histogram) = frame(&mut e, vec![]);
+    assert!(with_histogram.height() > 96.);
+    // The card's bottom padding, under the histogram's text line.
+    let padding = Pos2::new(with_histogram.center().x, with_histogram.bottom() - 3.);
+    choose(&mut e, padding, "Show Vectorscope");
+    assert!(e.view.vectorscope.shown);
+    e.toggle_vectorscope();
+    frame(&mut e, vec![]);
+    choose(&mut e, with_histogram.center(), "Show Histogram");
+    assert!(!e.view.histogram_shown);
+    let (tree, band) = frame(&mut e, vec![]);
+    assert!(band.height() < 40., "only a band: {band:?}");
+    let band = tree
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.label() == Some("Hidden scopes"))
+        .expect("the band");
+    // A left-click there does nothing.
+    for events in press_and_release(centre(band)) {
+        frame(&mut e, events);
+    }
+    assert!(!e.view.vectorscope.shown && !e.view.histogram_shown);
+    choose(&mut e, centre(band), "Show Vectorscope");
+    assert!(e.view.vectorscope.shown && !e.view.histogram_shown);
+
+    let (_, scope_alone) = frame(&mut e, vec![]);
+    assert!(scope_alone.height() > 100.);
+    choose(&mut e, scope_alone.center(), "Show Histogram");
+    assert!(e.view.histogram_shown && e.view.vectorscope.shown);
+    let (_, both) = frame(&mut e, vec![]);
+    assert!(both.height() > scope_alone.height() + 96.);
+}

@@ -8,3 +8,4 @@ pub(in crate::app) mod point_color_panel;
 pub(in crate::app) mod side_tabs;
 pub(in crate::app) mod snapshots;
 pub(in crate::app) mod tone_drag;
+pub(in crate::app) mod vectorscope_panel;
