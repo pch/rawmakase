@@ -954,7 +954,9 @@ fn preview_image_within(
     im.apply_orientation(orientation);
     Ok(im.into_rgb8())
 }
-/// `im` within `edge` pixels on its long side; never enlarged.
+/// `im` within `edge` pixels on its long side; never enlarged. Rounded, so
+/// the long side is `edge`: truncated, a 7952 × 5304 preview asked for 256
+/// came out 255 × 170.
 fn shrunk(im: image::RgbImage, edge: u32) -> image::RgbImage {
     let long = im.width().max(im.height());
     if long <= edge {
@@ -963,8 +965,8 @@ fn shrunk(im: image::RgbImage, edge: u32) -> image::RgbImage {
     let k = edge as f32 / long as f32;
     image::imageops::resize(
         &im,
-        ((im.width() as f32 * k) as u32).max(1),
-        ((im.height() as f32 * k) as u32).max(1),
+        ((im.width() as f32 * k).round() as u32).max(1),
+        ((im.height() as f32 * k).round() as u32).max(1),
         image::imageops::FilterType::Triangle,
     )
 }
@@ -972,6 +974,18 @@ fn shrunk(im: image::RgbImage, edge: u32) -> image::RgbImage {
 #[cfg(test)]
 mod tests {
     use rawmakase_cancel::Cancel;
+
+    /// A preview shrunk to an edge has that edge on its long side, its other
+    /// side rounded.
+    #[test]
+    fn a_shrunk_preview_reaches_the_edge() {
+        let im = image::RgbImage::new(7952, 5304);
+        for (edge, size) in [(256, (256, 171)), (512, (512, 342)), (1024, (1024, 683))] {
+            assert_eq!(super::shrunk(im.clone(), edge).dimensions(), size, "{edge}");
+        }
+        let tall = image::RgbImage::new(5304, 7952);
+        assert_eq!(super::shrunk(tall, 256).dimensions(), (171, 256));
+    }
 
     /// A file the decoders don't recognise is refused as unsupported, with
     /// their wording, so the library can tell it from a damaged RAW.

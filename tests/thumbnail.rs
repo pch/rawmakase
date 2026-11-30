@@ -123,9 +123,11 @@ fn a_file_without_a_thumbnail_fails_and_writes_nothing() {
 }
 
 /// A lens profile that can't be read without hanging (a FIFO no one writes
-/// to) is never opened, for a RAW or a rendered file: with 3,024 Adobe
-/// profiles imported, reading them took 1.9 s of each thumbnail's 1.9 s, as
-/// the command opened the RAW for developing.
+/// to) is never opened: with 3,024 Adobe profiles imported, reading them took
+/// 1.9 s of each thumbnail's 1.9 s, as the command opened the RAW for
+/// developing. The RAW (a chart with no preview, which fails) is the case
+/// that waited on the profile before; the JPEG is the usual case working with
+/// the profile there.
 #[cfg(unix)]
 #[test]
 fn reads_no_lens_profiles() {

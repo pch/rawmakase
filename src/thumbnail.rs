@@ -14,7 +14,7 @@ use std::path::Path;
 /// read alone, without the rest of the file, where its format allows
 /// ([`crate::platform::preview_reads`]); the file is read whole only when it
 /// doesn't.
-pub fn within(path: &Path, edge: u32) -> Result<RgbImage> {
+pub(crate) fn within(path: &Path, edge: u32) -> Result<RgbImage> {
     let image = if crate::photo::source(path).is_raw() {
         if crate::platform::preview_reads::in_pieces()
             && let Ok(image) = crate::raw::thumbnail_reaching_from_file(path, edge)
@@ -37,7 +37,7 @@ pub fn within(path: &Path, edge: u32) -> Result<RgbImage> {
 /// The photo file at `path` at the size it holds, upright: a RAW's largest
 /// embedded preview, read alone where its format allows as [`within`] reads
 /// one, or a rendered file decoded whole.
-pub fn whole(path: &Path) -> Result<RgbImage> {
+pub(crate) fn whole(path: &Path) -> Result<RgbImage> {
     if !crate::photo::source(path).is_raw() {
         return crate::raster::decode(path);
     }
@@ -50,7 +50,7 @@ pub fn whole(path: &Path) -> Result<RgbImage> {
 }
 
 /// `image` within `edge`×`edge`; never enlarged.
-pub fn downscale(image: &RgbImage, edge: u32) -> RgbImage {
+pub(crate) fn downscale(image: &RgbImage, edge: u32) -> RgbImage {
     let (width, height) = fit(image.width(), image.height(), edge);
     if (width, height) == image.dimensions() {
         return image.clone();
@@ -59,7 +59,7 @@ pub fn downscale(image: &RgbImage, edge: u32) -> RgbImage {
 }
 
 /// Largest size within `edge`×`edge` that keeps the source aspect ratio.
-pub fn fit(width: u32, height: u32, edge: u32) -> (u32, u32) {
+pub(crate) fn fit(width: u32, height: u32, edge: u32) -> (u32, u32) {
     let scale = (edge as f32 / width.max(height).max(1) as f32).min(1.);
     (
         ((width as f32 * scale).round() as u32).max(1),
@@ -68,12 +68,20 @@ pub fn fit(width: u32, height: u32, edge: u32) -> (u32, u32) {
 }
 
 /// `rawmakase thumbnail`: the thumbnail of `input` written to `output`,
-/// replacing any file there, within `size` pixels on its long side when given
+/// replacing any file there but `input` itself, within `size` pixels on its long side when given
 /// ([`within`]), else at the size the file holds ([`whole`]). Encoded as
 /// `output`'s extension names it: JPEG (`.jpg`, `.jpeg`), WebP (`.webp`,
 /// lossless) or PNG, which an unknown extension gets too. A freedesktop
 /// thumbnailer's output ends in `.png` and must be a PNG.
 pub fn command(input: &Path, output: &Path, size: Option<u32>) -> Result<()> {
+    // Replacing the output must never replace the photo.
+    if let (Ok(a), Ok(b)) = (input.canonicalize(), output.canonicalize()) {
+        anyhow::ensure!(
+            a != b,
+            "The output is the photo itself: {}",
+            output.display()
+        );
+    }
     let image = match size {
         Some(edge) => within(input, edge),
         None => whole(input),
@@ -185,6 +193,18 @@ mod tests {
         assert_eq!(super::within(&path, 512)?.dimensions(), (341, 512));
         assert_eq!(super::whole(&path)?.dimensions(), (480, 720));
         assert_eq!(crate::raw::whole_file_reads(), before, "read whole");
+        Ok(())
+    }
+
+    /// The photo is never written over with its own thumbnail.
+    #[test]
+    fn the_output_may_not_be_the_photo() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = fixture::dng(dir.path());
+        let before = std::fs::read(&input)?;
+        let same = dir.path().join(".").join(input.file_name().unwrap());
+        assert!(super::command(&input, &same, Some(256)).is_err());
+        assert_eq!(std::fs::read(&input)?, before);
         Ok(())
     }
 
