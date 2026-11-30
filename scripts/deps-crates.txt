@@ -8,6 +8,11 @@
 # The cancellation token is shared by every crate that does long work, the RAW
 # decoders and inference among them, so it depends on none of them.
 rawmakase-cancel never rawmakase-tiff rawmakase-model rawmakase-raw rawmakase-interop rawmakase-catalog rawmakase-engine rawmakase-decode rawmakase-export rawmakase-protocol rawmakase-inference rawmakase-selection rawmakase-remote rawmakase-ctl rawmakase-fs rawmakase-mcp rawmakase-extension-protocol rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-install rawmakase-midi rawmakase-ai-masks rawmakase-denoise rawmakase-hdr-merge rawmakase-core rawmakase-editing rawmakase-pano
+
+# A file a release pins and its receipt are shared by the installer, which must
+# not reach ONNX Runtime, and what runs the models, which must not reach the
+# edit model, so it depends on no workspace crate.
+rawmakase-pack never rawmakase-cancel rawmakase-tiff rawmakase-model rawmakase-raw rawmakase-interop rawmakase-catalog rawmakase-engine rawmakase-decode rawmakase-export rawmakase-protocol rawmakase-inference rawmakase-selection rawmakase-remote rawmakase-ctl rawmakase-fs rawmakase-mcp rawmakase-extension-protocol rawmakase-extension rawmakase-extensions cargo-rawmakase rawmakase-install rawmakase-midi rawmakase-ai-masks rawmakase-denoise rawmakase-hdr-merge rawmakase-core rawmakase-editing rawmakase-pano
 # The file system steps moving a user's file needs are policy-free: they know no
 # photo, edit or catalog. Only the catalog's file operations and the app's Trash
 # use them, so nothing below the catalog builds the platform file system code.

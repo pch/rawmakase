@@ -11,7 +11,7 @@
 //! still find it.
 use rawmakase_extension::protocol::message::NeedsSetup;
 use rawmakase_install::models::{InstallError, Progress};
-use rawmakase_model::storage::pinned::{PinnedFile, is_installed};
+use rawmakase_pack::{PinnedFile, is_installed};
 use rawmakase_selection::manifest::{all_files, sky_files};
 use rawmakase_selection::{SKY, SUBJECT};
 use std::path::{Path, PathBuf};
@@ -126,7 +126,7 @@ impl Models {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rawmakase_model::storage::pinned::{RECEIPT, receipt};
+    use rawmakase_pack::{RECEIPT, receipt};
 
     /// `pack`'s files at their sizes in `dir`, with its receipt when `receipt`.
     fn fake_install(dir: &Path, pack: Pack, with_receipt: bool) {

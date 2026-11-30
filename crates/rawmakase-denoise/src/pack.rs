@@ -7,7 +7,7 @@
 //! (`extensions/ai-masks`); nothing here lists or cleans that folder, so
 //! neither is taken for an orphan.
 use rawmakase_inference::manifest::denoise_files;
-use rawmakase_model::storage::pinned::{self, PinnedFile};
+use rawmakase_pack::PinnedFile;
 use std::path::{Path, PathBuf};
 
 /// AI Denoise's model, with its `LICENSE` and `NOTICE`: an install without them
@@ -37,13 +37,13 @@ pub fn dir(local_data: &Path) -> PathBuf {
         rawmakase_inference::RAWNIND.version,
     );
     local_data
-        .join(pinned::MODELS)
+        .join(rawmakase_pack::MODELS)
         .join(format!("{id}-v{version}"))
 }
 /// Whether every file is in place and verified in `dir`, a folder of the pack's
 /// own (its [`dir`] or another the caller chose).
 pub fn is_installed_in(dir: &Path) -> bool {
-    pinned::is_installed(dir, &files())
+    rawmakase_pack::is_installed(dir, &files())
 }
 /// The megabytes the drawer quotes.
 pub fn megabytes() -> u64 {

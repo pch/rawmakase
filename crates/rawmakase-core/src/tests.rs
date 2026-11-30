@@ -1487,8 +1487,8 @@ mod ai_denoise {
                 .unwrap();
         }
         std::fs::write(
-            pack.join(rawmakase_model::storage::pinned::RECEIPT),
-            rawmakase_model::storage::pinned::receipt(&rawmakase_denoise::pack::files()),
+            pack.join(rawmakase_pack::RECEIPT),
+            rawmakase_pack::receipt(&rawmakase_denoise::pack::files()),
         )
         .unwrap();
         let ctx = Context::builder().local_data_dir(&local).build().unwrap();
@@ -1566,8 +1566,8 @@ fn an_export_refuses_a_service_it_cannot_run() {
             .unwrap();
     }
     std::fs::write(
-        pack.join(rawmakase_model::storage::pinned::RECEIPT),
-        rawmakase_model::storage::pinned::receipt(&rawmakase_denoise::pack::files()),
+        pack.join(rawmakase_pack::RECEIPT),
+        rawmakase_pack::receipt(&rawmakase_denoise::pack::files()),
     )
     .unwrap();
     let ctx = Context::builder().local_data_dir(&local).build().unwrap();

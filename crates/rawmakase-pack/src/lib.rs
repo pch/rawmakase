@@ -5,6 +5,11 @@
 //! models) is its owner's; whether a folder holds one is answered here, so the
 //! installer that writes the receipt and the programs that ask whether a pack
 //! is installed read it the same way, and asking needs no HTTP client.
+//!
+//! A crate of its own, depending on nothing: the installer must not reach
+//! ONNX Runtime, and what runs the models must not reach the edit model, so
+//! neither can own it for the other.
+#![forbid(unsafe_code)]
 use std::path::Path;
 
 /// One file a release pins: its name in the folder it is installed in, its
