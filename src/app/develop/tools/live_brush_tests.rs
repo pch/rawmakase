@@ -399,11 +399,11 @@ fn each_step_uploads_only_what_it_reached() {
 #[ignore = "a measurement"]
 fn measure_a_drag_step() {
     use crate::app::develop::tools::live_brush::LiveBrush;
-    use crate::develop::masks::Space;
+    use crate::model::image_frame::LongEdge;
     use crate::model::masks::BrushStroke;
     let ctx = egui::Context::default();
     let visible = Rect::from_min_size(Pos2::ZERO, Vec2::new(2048., 1280.));
-    let space = Space::new(1.6);
+    let space = LongEdge::new(1.6);
     let to_image = |p: Pos2| [p.x / 2048., p.y / 1280.];
     let to_screen = |p: [f32; 2]| Pos2::new(p[0] * 2048., p[1] * 1280.);
     let radius = |_: [f32; 2], r: f32| r * 2048.;
@@ -519,7 +519,7 @@ fn shots_of_a_stroke_being_painted() {
 }
 
 /// A stroke begun before the last one's render has shown leaves that one
-/// drawn; each goes when a render has it. A drag another tool or Space ends
+/// drawn; each goes when a render has it. A drag another tool or LongEdge ends
 /// keeps only the stroke's texture.
 #[test]
 fn a_stroke_stays_drawn_while_the_next_is_painted() {

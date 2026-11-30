@@ -111,6 +111,39 @@ impl ImageFrame {
         ]
     }
 }
+/// Image-space positions scaled to long-edge units. Both axes then share one unit, so a
+/// distance measures the same along x and y and a brush's circle stays round on a photo
+/// of any aspect.
+#[derive(Clone, Copy, Debug)]
+pub struct LongEdge {
+    scale: [f32; 2],
+}
+impl LongEdge {
+    /// The space of a photo `aspect` wide for each unit of height, as
+    /// [`ImageFrame::aspect`] gives it.
+    pub fn new(aspect: f32) -> Self {
+        Self {
+            scale: if aspect >= 1. {
+                [1., 1. / aspect]
+            } else {
+                [aspect, 1.]
+            },
+        }
+    }
+    /// Long-edge units of image-space position `p`.
+    pub fn to(&self, p: [f32; 2]) -> [f32; 2] {
+        [p[0] * self.scale[0], p[1] * self.scale[1]]
+    }
+    /// The image-space position of `p` in long-edge units; the inverse of [`Self::to`].
+    pub fn from(&self, p: [f32; 2]) -> [f32; 2] {
+        [p[0] / self.scale[0], p[1] / self.scale[1]]
+    }
+    /// The factors [`Self::to`] multiplies x and y by, as a brush raster's cache key
+    /// records them.
+    pub fn scale(&self) -> [f32; 2] {
+        self.scale
+    }
+}
 /// How much Straighten enlarges a `width` by `height` photo turned by `degrees`, so
 /// that the photo fills its own frame with no white corners: the photo behind a crop
 /// of 0–1 is `width / zoom` by `height / zoom` of the turned photo. Only the ratio of

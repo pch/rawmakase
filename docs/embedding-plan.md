@@ -1830,7 +1830,11 @@ follows each item.
 23. Tool and panel math, when a second front end needs a tool, in the order
     it asks: first `Space` to `model::image_frame`; a rule that is inline
     today becomes a named function with a test where it is, then moves.
-    *Deferred:* no second front end has asked for a tool.
+    *Deferred:* no second front end has asked for a tool. (*Started*
+    2026-12-01, when Safelight asked for six: `Space` is
+    `model::image_frame`'s. `model::retouch::radii` and the Retouch tool's
+    spacing check keep their own arithmetic, which `Space`'s is not
+    bit-identical to, and Red Eye renders through `radii`.)
 24. The engine's CPU path apart from its GPU port: the types the CPU path
     shares with the port are separated (`render_preview` builds
     `develop::gpu::Finish`; `quality::Output` carries GPU frames) and the

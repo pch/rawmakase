@@ -7,7 +7,8 @@
 //! stroke's rule ([`LiveStroke`]). Each new segment updates only the pixels it
 //! reaches, and only that rectangle is uploaded again. It is a preview over the
 //! render and nothing else: the edit, History and XMP never see it.
-use crate::develop::masks::{LiveStroke, Space};
+use crate::develop::masks::LiveStroke;
+use crate::model::image_frame::LongEdge;
 use crate::model::masks::BrushStroke;
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 
@@ -38,7 +39,7 @@ pub(in crate::app) struct LiveBrush {
     /// The stroke's path as painted, in image space.
     points: Vec<[f32; 2]>,
     line: LiveStroke,
-    space: Space,
+    space: LongEdge,
     /// Points of `line` whose segments are in the buffer.
     applied: usize,
     layout: Option<Layout>,
@@ -59,7 +60,7 @@ pub(in crate::app) struct LiveBrush {
 
 impl LiveBrush {
     /// Starts showing `stroke`, at `at` in the edit.
-    pub(in crate::app) fn new(at: StrokeAt, stroke: &BrushStroke, space: Space) -> Self {
+    pub(in crate::app) fn new(at: StrokeAt, stroke: &BrushStroke, space: LongEdge) -> Self {
         Self {
             at,
             points: stroke.points.to_vec(),

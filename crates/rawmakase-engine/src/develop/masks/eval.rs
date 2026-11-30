@@ -1,11 +1,12 @@
 //! Mask weights for a rendered region: each output pixel is traced back to image space
 //! (geometry, then lens distortion) and every mask evaluated there.
 use super::LocalDelta;
-use super::brush::{self, Raster, Space};
+use super::brush::{self, Raster};
 use super::range::{self, RangeInput};
 use crate::develop::Geometry;
 use crate::develop::masks::local::LocalDeltas;
 use crate::model::image_frame::ImageFrame;
+use crate::model::image_frame::LongEdge;
 use crate::model::masks::{MaskGroup, MaskOp, MaskShape};
 use crate::model::recipe::Recipe;
 use crate::rendered::unit_to_u8;
@@ -168,7 +169,7 @@ struct Group {
 }
 /// Evaluates the recipe's masks at image-space positions.
 pub(crate) struct Weigher {
-    space: Space,
+    space: LongEdge,
     groups: Vec<Group>,
     deltas: Vec<LocalDelta>,
     ranges: bool,
@@ -199,7 +200,7 @@ impl Weigher {
         cache: Option<(&mut RasterCache, Weak<CameraImage>)>,
     ) -> Self {
         let frame = ImageFrame::new(image);
-        let space = Space::new(frame.aspect());
+        let space = LongEdge::new(frame.aspect());
         let guide = brush::Guide { image, frame };
         let mut cache = cache;
         let mut groups = Vec::new();
@@ -227,7 +228,7 @@ impl Weigher {
                                 Some((cache, guide_image)) => cache.get(
                                     RasterKey {
                                         strokes: brush::key(strokes),
-                                        space: space.scale.map(f32::to_bits),
+                                        space: space.scale().map(f32::to_bits),
                                         guide: auto.then(|| guide_image.clone()),
                                     },
                                     make,
