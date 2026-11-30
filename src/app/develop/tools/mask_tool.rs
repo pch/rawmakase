@@ -968,7 +968,7 @@ impl Editor {
     }
     /// The Masking panel's drawer.
     pub(in crate::app) fn mask_panel(&mut self, ui: &mut egui::Ui) {
-        self.selection_actions(ui);
+        let said = self.selection_actions(ui);
         ui.add_space(space::XS);
         self.create_row(ui);
         ui.add_space(space::XS);
@@ -982,7 +982,7 @@ impl Editor {
             return;
         };
         ui.add_space(space::XS);
-        self.component_settings(ui, m);
+        self.component_settings(ui, m, said);
         ui.add_space(space::S);
         self.adjustment_sliders(ui, m);
         ui.add_space(space::S);
@@ -1288,7 +1288,12 @@ impl Editor {
         });
     }
     /// Settings of the selected component: brush, gradient feather or ranges.
-    fn component_settings(&mut self, ui: &mut egui::Ui, m: usize) {
+    fn component_settings(
+        &mut self,
+        ui: &mut egui::Ui,
+        m: usize,
+        said: crate::app::develop::tools::subject_mask::Said,
+    ) {
         let Some((_, c)) = self.selected_component() else {
             return;
         };
@@ -1369,7 +1374,7 @@ impl Editor {
             _ => None,
         };
         if let Some((source, generator)) = generated {
-            self.regenerate_ui(ui, m, c, generator, &source);
+            self.regenerate_ui(ui, m, c, generator, &source, said);
         }
         let percent = Some((100., 0));
         let component = &mut self.document.edit.recipe_mut().masks[m].components[c];
