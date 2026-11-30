@@ -324,9 +324,15 @@ impl Editor {
         }
     }
     /// Puts a copy of mask `i` after it and selects the copy, keeping the
-    /// vectorscope's pin on its own mask.
+    /// vectorscope's pin on its own mask; says why when the photo holds as
+    /// many masks as it can.
     fn duplicate_mask(&mut self, i: usize) {
-        let copy = crate::model::masks::duplicate(&mut self.document.edit.recipe_mut().masks, i);
+        let masks = &mut self.document.edit.recipe_mut().masks;
+        let Some(copy) = crate::model::masks::duplicate(masks, i) else {
+            self.messages
+                .warn(format!("A photo holds up to {MAX_GROUPS} masks"));
+            return;
+        };
         self.view.masking.select(Some(copy), Some(0));
         if let Some(pin) = &mut self.view.masking.scope_pin
             && pin.mask > i
@@ -2167,6 +2173,18 @@ mod tests {
         e.set_scope_pin(Some(0));
         e.view.masking.clear_document();
         assert_eq!(e.scope_pin(), None, "another photo");
+    }
+    /// Duplicate refuses a mask past the limit, however it is asked for.
+    #[test]
+    fn duplicate_stops_at_the_mask_limit() {
+        let full = vec!["A"; MAX_GROUPS];
+        let mut e = editor(&full);
+        let steps = e.document.edit.history().steps().0.len();
+        let ctx = e.context.clone();
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.duplicate_mask(0));
+        assert_eq!(names(&e), full);
+        assert_eq!(e.document.edit.history().steps().0.len(), steps);
+        assert_eq!(e.messages.line(), "A photo holds up to 16 masks");
     }
     #[test]
     fn enter_keeps_a_typed_mask_name() {

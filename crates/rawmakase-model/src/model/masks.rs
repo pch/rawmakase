@@ -343,20 +343,25 @@ impl MaskGroup {
         }
     }
 }
-/// Puts a copy of mask `index` right after it and returns the copy's index.
-/// A named mask's copy is named with " copy" appended; an unnamed mask's copy
-/// stays unnamed, so it shows by its place ([`MaskGroup::display_name`]).
+/// Puts a copy of mask `index` right after it and returns the copy's index,
+/// or `None`, changing nothing, when `groups` already holds [`MAX_GROUPS`]
+/// masks. A named mask's copy is named with " copy" appended; an unnamed
+/// mask's copy stays unnamed, so it shows by its place
+/// ([`MaskGroup::display_name`]).
 ///
 /// # Panics
 ///
 /// When `index` is not a mask of `groups`.
-pub fn duplicate(groups: &mut Vec<MaskGroup>, index: usize) -> usize {
+pub fn duplicate(groups: &mut Vec<MaskGroup>, index: usize) -> Option<usize> {
+    if groups.len() >= MAX_GROUPS {
+        return None;
+    }
     let mut copy = groups[index].clone();
     if !copy.name.is_empty() {
         copy.name.push_str(" copy");
     }
     groups.insert(index + 1, copy);
-    index + 1
+    Some(index + 1)
 }
 /// The content IDs of the rasters `groups` refer to, in order, with repeats.
 pub fn bitmap_ids(groups: &[MaskGroup]) -> impl Iterator<Item = &str> {
@@ -419,13 +424,22 @@ mod tests {
     fn a_duplicate_goes_after_its_mask_named_as_a_copy() {
         let mut groups = vec![named("A"), named(""), named("C")];
         groups[0].adjust.exposure = 0.5;
-        assert_eq!(duplicate(&mut groups, 0), 1);
+        assert_eq!(duplicate(&mut groups, 0), Some(1));
         assert_eq!(groups[1].adjust.exposure, 0.5);
         assert_eq!(names(&groups), ["A", "A copy", "Mask 3", "C"]);
         // An unnamed copy keeps no name, and shows by its own place.
-        assert_eq!(duplicate(&mut groups, 2), 3);
+        assert_eq!(duplicate(&mut groups, 2), Some(3));
         assert_eq!(names(&groups), ["A", "A copy", "Mask 3", "Mask 4", "C"]);
         assert_eq!(groups[3].name, "");
+    }
+    #[test]
+    fn a_duplicate_never_passes_the_mask_limit() {
+        let mut groups = vec![named("A"); MAX_GROUPS - 1];
+        assert_eq!(duplicate(&mut groups, 0), Some(1));
+        let full = groups.clone();
+        assert_eq!(duplicate(&mut groups, 0), None);
+        assert_eq!(groups, full, "nothing changed");
+        validate(&groups).unwrap();
     }
 
     #[test]
