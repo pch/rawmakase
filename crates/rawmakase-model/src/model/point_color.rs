@@ -110,6 +110,108 @@ impl PointColor {
     }
 }
 
+/// One of a swatch's three selection ranges, each four points from 0 to 1: the outer
+/// points where the selection starts and the inner points where it is full. The
+/// Range slider that scales them all is [`PointColor::range`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Range {
+    Hue,
+    Saturation,
+    Luminance,
+}
+
+impl Range {
+    /// The ranges in the order Lightroom shows them.
+    pub const ALL: [Self; 3] = [Self::Hue, Self::Saturation, Self::Luminance];
+}
+
+/// What a range's inner points must keep, so Camera Raw accepts the swatch (see
+/// [`PointColor::is_valid`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hold {
+    /// Some span between the inner points (the hue range).
+    InnerSpan,
+    /// The sampled value between the inner points, in the range's units (HSV
+    /// saturation, or sRGB-encoded HSV value).
+    Value(f32),
+}
+
+impl PointColor {
+    /// The points of one range.
+    pub fn range_points(&self, range: Range) -> [f32; 4] {
+        match range {
+            Range::Hue => self.hue_range,
+            Range::Saturation => self.saturation_range,
+            Range::Luminance => self.luminance_range,
+        }
+    }
+    fn range_points_mut(&mut self, range: Range) -> &mut [f32; 4] {
+        match range {
+            Range::Hue => &mut self.hue_range,
+            Range::Saturation => &mut self.saturation_range,
+            Range::Luminance => &mut self.luminance_range,
+        }
+    }
+    /// What the range's inner points keep: some span for the hue range, the sampled
+    /// saturation or encoded value for the others.
+    pub fn hold(&self, range: Range) -> Hold {
+        let [_, s, v] = self.source;
+        match range {
+            Range::Hue => Hold::InnerSpan,
+            Range::Saturation => Hold::Value(s),
+            Range::Luminance => Hold::Value(srgb_encode(v)),
+        }
+    }
+    /// The range's points as a new sample of this color has them (Lightroom's
+    /// double-click reset).
+    pub fn default_range(&self, range: Range) -> [f32; 4] {
+        Self::sampled(self.source).range_points(range)
+    }
+    /// Puts the range's points back to [`PointColor::default_range`].
+    pub fn reset_range(&mut self, range: Range) {
+        *self.range_points_mut(range) = self.default_range(range);
+    }
+    /// The handle (0–3) a press at `t` on the range takes.
+    pub fn nearest_handle(&self, range: Range, t: f32) -> usize {
+        nearest(&self.range_points(range), t)
+    }
+    /// Moves the range's handle `k` (0–3) towards `t`, as far as its neighbours and
+    /// the range's [`Hold`] let it go.
+    pub fn move_handle(&mut self, range: Range, k: usize, t: f32) {
+        let hold = self.hold(range);
+        move_point(self.range_points_mut(range), k, t, hold);
+    }
+}
+
+/// The handle a press at `t` takes: the nearest one; among handles on one spot, the
+/// last when the press is right of them, else the first.
+fn nearest(points: &[f32; 4], t: f32) -> usize {
+    let distance = |k: usize| (points[k] - t).abs();
+    let best = (0..4).map(distance).fold(f32::INFINITY, f32::min);
+    let tied: Vec<usize> = (0..4).filter(|k| distance(*k) - best < 1e-4).collect();
+    if t > points[tied[0]] {
+        tied[tied.len() - 1]
+    } else {
+        tied[0]
+    }
+}
+
+/// Moves point `k` to `t`, between its neighbours, keeping what `hold` asks of the
+/// inner points.
+fn move_point(points: &mut [f32; 4], k: usize, t: f32, hold: Hold) {
+    let lo = if k == 0 { 0. } else { points[k - 1] };
+    let hi = if k == 3 { 1. } else { points[k + 1] };
+    let mut t = t.clamp(lo, hi);
+    match (hold, k) {
+        (Hold::InnerSpan, 1) => t = t.min(points[2] - 0.01),
+        (Hold::InnerSpan, 2) => t = t.max(points[1] + 0.01),
+        (Hold::Value(v), 1) => t = t.min(v),
+        (Hold::Value(v), 2) => t = t.max(v),
+        _ => {}
+    }
+    points[k] = t.clamp(0., 1.);
+}
+
 /// Separates swatches (and variances) in the text form of `crs:PointColors` and
 /// `crs:ColorVariance` that XMP and catalog imports pass on as one setting each.
 pub const LIST_SEPARATOR: &str = "; ";
@@ -237,6 +339,60 @@ mod tests {
         assert_eq!(back.variance, 0.);
         assert_eq!(back.shift, p.shift);
         assert!(back.is_valid() && back.is_active());
+    }
+
+    #[test]
+    fn range_handles_keep_their_order_and_the_sampled_value() {
+        let mut p = [0., 0.4, 0.7, 1.];
+        move_point(&mut p, 1, 0.9, Hold::Value(0.55));
+        assert_eq!(p, [0., 0.55, 0.7, 1.]);
+        move_point(&mut p, 2, 0.1, Hold::Value(0.55));
+        assert_eq!(p, [0., 0.55, 0.55, 1.]);
+        move_point(&mut p, 0, 0.8, Hold::Value(0.55));
+        assert_eq!(p, [0.55, 0.55, 0.55, 1.]);
+        let mut hue = [0., 1. / 3., 2. / 3., 1.];
+        move_point(&mut hue, 1, 0.9, Hold::InnerSpan);
+        assert!(hue[1] < hue[2]);
+        // Stacked handles: a press right of them takes the last, left the first.
+        let stacked = [0., 0., 0.5, 1.];
+        assert_eq!(nearest(&stacked, 0.02), 1);
+        assert_eq!(nearest(&stacked, 0.), 0);
+        assert_eq!(nearest(&stacked, 0.7), 2);
+    }
+
+    #[test]
+    fn each_range_holds_what_camera_raw_asks_of_it() {
+        let p = PointColor::sampled([2., 0.6, 0.2]);
+        assert_eq!(p.hold(Range::Hue), Hold::InnerSpan);
+        assert_eq!(p.hold(Range::Saturation), Hold::Value(0.6));
+        assert_eq!(p.hold(Range::Luminance), Hold::Value(srgb_encode(0.2)));
+        for range in Range::ALL {
+            assert_eq!(p.default_range(range), p.range_points(range));
+        }
+    }
+
+    #[test]
+    fn dragged_handles_keep_the_swatch_valid_and_reset_to_the_sample() {
+        let source = [1., 0.5, 0.3];
+        let mut p = PointColor::sampled(source);
+        // Every inner handle dragged to either end stops at its limit.
+        for range in Range::ALL {
+            for (k, t) in [(1, 1.), (2, 0.), (0, 1.), (3, 0.)] {
+                p.move_handle(range, k, t);
+                assert!(p.is_valid(), "{range:?} {k} {:?}", p.range_points(range));
+            }
+        }
+        assert_eq!(p.saturation_range[1], 0.5);
+        assert_eq!(p.luminance_range[2], srgb_encode(0.3));
+        assert!(p.hue_range[2] - p.hue_range[1] >= 0.0099);
+        // A press takes the nearest handle, and a reset puts the sample's ranges back.
+        let q = PointColor::sampled(source);
+        assert_eq!(q.nearest_handle(Range::Saturation, 0.), 0);
+        assert_eq!(q.nearest_handle(Range::Saturation, 0.6), 2);
+        for range in Range::ALL {
+            p.reset_range(range);
+        }
+        assert_eq!(p, q);
     }
 
     #[test]
