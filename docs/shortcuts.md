@@ -341,6 +341,7 @@ names where they have one. Fixed commands keep their keys.
 | `match_exposures` | Match total exposures |
 | `auto_sync` | Toggle Auto Sync |
 | `new_preset` | New Develop Preset |
+| `new_snapshot` | New Snapshot (Cmd+N in Develop) |
 | `targeted:tone_curve` | Targeted adjustment: Tone Curve |
 | `targeted:hue` | Targeted adjustment: Hue |
 | `targeted:saturation` | Targeted adjustment: Saturation |

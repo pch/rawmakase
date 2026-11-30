@@ -2417,3 +2417,76 @@ fn an_arrows_repeats_after_its_letter_is_let_go_stay_on_the_photo() {
     ]);
     assert_ne!(f.e.document.catalog_photo, photo, "moved on");
 }
+
+/// Lightroom's New Snapshot: Cmd+N in Develop saves the edit as the Snapshots
+/// panel's + does, and shows the History tab with the Snapshots panel open, so
+/// the new snapshot's name can be typed, even when the tab panel was folded on
+/// Presets and the Snapshots panel closed.
+#[test]
+fn cmd_n_makes_a_snapshot_and_shows_it_to_be_named() {
+    use crate::app::shell::panels::{DevelopTab, PanelChange, WorkspacePanel};
+    use std::collections::BTreeSet;
+    let collapsed = crate::app::ui::widgets::collapsed_sections_id();
+    let mut f = Fixture::new(Place::Develop);
+    f.e.set_develop_tab(DevelopTab::Presets);
+    if f.e.panel_shown(WorkspacePanel::Presets) {
+        f.e.change_panels(PanelChange::Toggle(WorkspacePanel::Presets));
+    }
+    f.e.context.data_mut(|d| {
+        d.get_temp_mut_or_default::<BTreeSet<String>>(collapsed)
+            .insert("Snapshots".into());
+    });
+    tap_in(&mut f, Key::N, cmd());
+    let names: Vec<_> =
+        f.e.document
+            .snapshots
+            .list
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
+    assert_eq!(names, ["Snapshot 1"]);
+    assert_eq!(f.e.panels.develop_tab, DevelopTab::History);
+    assert!(f.e.panel_shown(WorkspacePanel::Presets));
+    f.frame(Vec::new());
+    let closed = f.e.context.data(|d| {
+        d.get_temp::<BTreeSet<String>>(collapsed)
+            .is_some_and(|set| set.contains("Snapshots"))
+    });
+    assert!(!closed, "the Snapshots panel opens");
+    // In the Library Cmd+N is still New Collection.
+    let o = tap(Place::Grid, Key::N, cmd());
+    assert!(o.get("snapshots").is_none(), "{o:?}");
+}
+
+/// Cmd+N brings back what hides the new snapshot's name, the right panel (F8),
+/// the whole-window mode and Lights Out, and makes no snapshot with a menu open.
+#[test]
+fn cmd_n_shows_the_hidden_panels_and_waits_for_a_menu() {
+    use crate::app::shell::panels::WorkspacePanel;
+    let mut f = Fixture::new(Place::Develop);
+    f.tap(Key::F8, NONE);
+    assert!(!f.e.panel_shown(WorkspacePanel::Right));
+    tap_in(&mut f, Key::N, cmd());
+    assert_eq!(f.e.document.snapshots.list.len(), 1);
+    assert!(f.e.panel_shown(WorkspacePanel::Right));
+    assert!(f.e.panel_shown(WorkspacePanel::Presets));
+    // Return names it, and the keys reach the window again.
+    f.tap(Key::Enter, NONE);
+    f.tap(Key::F, NONE);
+    assert!(f.e.chrome.hidden(Module::Develop));
+    tap_in(&mut f, Key::N, cmd());
+    assert_eq!(f.e.document.snapshots.list.len(), 2);
+    assert!(f.e.chrome.shown(Module::Develop));
+    assert!(f.e.panel_shown(WorkspacePanel::Presets));
+    // Lights Out comes off.
+    f.tap(Key::Enter, NONE);
+    f.tap(Key::L, NONE);
+    f.tap(Key::L, NONE);
+    assert_ne!(f.e.lights, crate::app::shell::lights::Lights::On);
+    tap_in(&mut f, Key::N, cmd());
+    assert_eq!(f.e.document.snapshots.list.len(), 3);
+    assert_eq!(f.e.lights, crate::app::shell::lights::Lights::On);
+    let mut f = Fixture::new(Place::DevelopPopup);
+    tap_in(&mut f, Key::N, cmd());
+    assert!(f.e.document.snapshots.list.is_empty());
+}
