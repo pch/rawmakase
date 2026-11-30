@@ -611,14 +611,25 @@ impl crate::app::Editor {
     /// rendered with the scope shown. While the Mask tool has a mask selected, and
     /// Selected Mask Only is on, it is of what that mask selects
     /// ([`Self::scope_mask`]), if the frame's edit has it.
+    ///
+    /// The mask's index is into the edit's masks. A frame rendered before a mask
+    /// was added or deleted lists them differently, and the same index there
+    /// may be a neighbouring mask. Until a frame with as many masks as the edit
+    /// arrives, the scope already asked for stays due, or without one, the
+    /// whole photo's.
     pub(in crate::app) fn vectorscope_due(&self) -> Option<(Key, Arc<CameraImage>)> {
         let image = self.document.full()?;
         let frame = self.preview.scope.as_ref()?;
         if !std::ptr::eq(frame.image.as_ptr(), Arc::as_ptr(image)) {
             return None;
         }
+        let whole = Key::of_frame(frame);
         let mask = self.scope_mask().filter(|i| *i < frame.recipe.masks.len());
-        Some((Key::of_frame(frame).of_mask(mask), image.clone()))
+        if mask.is_some() && frame.recipe.masks.len() != self.document.edit.recipe().masks.len() {
+            let kept = (self.vectorscope.requested.as_ref()).filter(|k| k.same_photo(&whole));
+            return Some((kept.cloned().unwrap_or(whole), image.clone()));
+        }
+        Some((whole.of_mask(mask), image.clone()))
     }
     /// Keeps `scope`, a frame of the open photo's whole render with `recipe`, for
     /// the vectorscope. A whole render without one, asked for while the scope was
@@ -670,12 +681,18 @@ impl crate::app::Editor {
         .then_some(selected)
     }
     /// The reference photo's scope due while Reference View shows, drawn
-    /// beside the edit's with Show Both Photos so a look can be matched
-    /// by making them overlap, and read by its sample point: its key and decoded photo, or `None` without Reference View or
-    /// before the reference is developed. It renders without AI Denoise, as the
-    /// Reference side shows it.
+    /// beside the edit's with Show Both Photos so a look can be matched by
+    /// making them overlap, and read by its sample points: its key and decoded
+    /// photo. `None` without Reference View, before the reference is developed,
+    /// or while neither Show Both Photos nor a sample point on the reference
+    /// needs it, so the reference isn't rendered for nothing. It renders without
+    /// AI Denoise, as the Reference side shows it.
     pub(in crate::app) fn reference_scope_due(&self) -> Option<(Key, Arc<CameraImage>)> {
         if !self.reference_view() {
+            return None;
+        }
+        let points = self.view.sample_points.reference(self.reference.photo);
+        if !self.view.vectorscope.reference_trace && points.is_empty() {
             return None;
         }
         let side = self.reference_side()?;
@@ -1033,6 +1050,8 @@ mod tests {
         e.view.masking.selected = Some(1);
         assert_eq!(due_mask(&e), None, "not in the frame's edit");
         e.view.masking.selected = Some(0);
+        assert_eq!(due_mask(&e), None, "the frame's masks aren't the edit's");
+        e.document.edit.setup_mut().masks.pop();
         e.view.compare = crate::app::develop::before_after::Compare::BeforeOnly;
         assert_eq!(due_mask(&e), None, "Before, alone, has masks of its own");
         e.view.compare = Default::default();
@@ -1042,6 +1061,45 @@ mod tests {
         let image = e.document.full().unwrap().clone();
         let r = Recipe::default();
         assert!(Key::new(&image, &r, None) != Key::new(&image, &r, None).of_mask(Some(0)));
+    }
+
+    /// After a mask is deleted, the pin's index names its new place. A frame
+    /// rendered before the deletion still lists the masks as they were, so
+    /// until a frame of the new list arrives the scope measured stays,
+    /// rather than tracing the mask that used to be at that index.
+    #[test]
+    fn a_frame_of_another_mask_list_keeps_the_scope_measured() {
+        let ctx = egui::Context::default();
+        let (mut e, _) =
+            crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+        let mut before = left_half_masked();
+        let mut right = before.masks[0].clone();
+        right.invert = true;
+        before.masks.push(right);
+        e.document.edit.setup_mut().masks = before.masks.clone();
+        let rendered = crate::rendered::Rendered {
+            width: 1,
+            height: 1,
+            pixels: vec![[0.5; 3]],
+        };
+        e.show_rendered(&rendered, before.clone());
+        e.set_scope_pin(Some(1));
+        let (pinned, image) = e.vectorscope_due().unwrap();
+        assert_eq!(pinned.mask, Some(1));
+        e.vectorscope.shown(Some((pinned.clone(), image)));
+        // The first mask goes, and the pin moves up with its own mask.
+        e.document.edit.setup_mut().masks.remove(0);
+        e.set_scope_pin(Some(0));
+        let (due, _) = e.vectorscope_due().unwrap();
+        assert!(due == pinned, "not the deleted mask: {due:?}");
+        // A frame of the new list: its own index.
+        let after = Recipe {
+            masks: e.document.edit.recipe().masks.clone(),
+            ..Default::default()
+        };
+        e.show_rendered(&rendered, after);
+        assert_eq!(e.vectorscope_due().unwrap().0.mask, Some(0));
+        let _ = e.vectorscope.stop();
     }
 
     /// A pinned mask's scope stays due with any tool, and with Selected Mask
@@ -1091,6 +1149,7 @@ mod tests {
         let ctx = egui::Context::default();
         let (mut e, image) =
             crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+        e.view.vectorscope.reference_trace = true;
         assert!(e.reference_scope_due().is_none(), "no Reference View");
         let reference = photo(&ctx);
         let warm = Recipe {
@@ -1104,6 +1163,35 @@ mod tests {
         // Back to the edit alone: none.
         e.toggle_reference_view();
         assert!(e.reference_scope_due().is_none());
+    }
+
+    /// In Reference View the reference is measured only for what reads it:
+    /// Show Both Photos' trace, or a sample point placed on the reference.
+    #[test]
+    fn the_reference_is_measured_only_when_something_reads_it() {
+        use crate::app::develop::sample_points::SamplePoints;
+        let ctx = egui::Context::default();
+        let (mut e, _) =
+            crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+        let id = crate::catalog::PhotoId(3);
+        e.show_reference(id, photo(&ctx), Recipe::default());
+        e.view.vectorscope.reference_trace = false;
+        assert!(e.reference_scope_due().is_none(), "nothing reads it");
+        e.view.sample_points = SamplePoints::placed(true, &[[0.5; 2]], None);
+        assert!(
+            e.reference_scope_due().is_none(),
+            "a point on the edit only"
+        );
+        e.view.sample_points = SamplePoints::placed(false, &[], Some((id, &[[0.5; 2]])));
+        assert!(e.reference_scope_due().is_none(), "points hidden");
+        e.view.sample_points = SamplePoints::placed(true, &[], Some((id, &[[0.5; 2]])));
+        assert!(
+            e.reference_scope_due().is_some(),
+            "a point on the reference"
+        );
+        e.view.sample_points = SamplePoints::default();
+        e.view.vectorscope.reference_trace = true;
+        assert!(e.reference_scope_due().is_some(), "Show Both Photos");
     }
 
     /// A request is measured once per key. While a slider drags, an earlier edit's

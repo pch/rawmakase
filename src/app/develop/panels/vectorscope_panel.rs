@@ -286,18 +286,23 @@ fn color_image(live: &[f32], reference: &[f32], zoomed: bool) -> egui::ColorImag
 /// opposite the edit's azure, so the two blend to white where they match.
 const REFERENCE_INK: [f32; 3] = [1., 0.68, 0.34];
 
-/// `cells`, an `n`-square grid, averaged over 3 × 3 cells.
+/// `cells`, an `n`-square grid, averaged over 3 × 3 cells. At the grid's edge
+/// and corners the average is over the cells that exist, so the rim, where the
+/// most saturated colors land, isn't dimmed.
 fn box_blur(cells: &[f32], n: usize) -> Vec<f32> {
     let mut out = vec![0.; n * n];
     for row in 0..n {
         for col in 0..n {
+            let rows = row.saturating_sub(1)..=(row + 1).min(n - 1);
+            let cols = col.saturating_sub(1)..=(col + 1).min(n - 1);
+            let count = (rows.clone().count() * cols.clone().count()) as f32;
             let mut sum = 0.;
-            for r in row.saturating_sub(1)..=(row + 1).min(n - 1) {
-                for c in col.saturating_sub(1)..=(col + 1).min(n - 1) {
+            for r in rows {
+                for c in cols.clone() {
                     sum += cells[r * n + c];
                 }
             }
-            out[row * n + col] = sum / 9.;
+            out[row * n + col] = sum / count;
         }
     }
     out
@@ -984,15 +989,26 @@ fn brightness_tip_ui(ui: &mut egui::Ui, [edit, reference]: &[Vec<[f32; 3]>; 2]) 
     }
 }
 
+/// The height the card leaves below it for the panels that scroll there, so
+/// a large scope in a short window still leaves a few of their rows in view.
+/// It counts from the scope's bottom, so it includes the card's own padding.
+const ROOM_BELOW: f32 = 6. * crate::app::ui::design::size::HEADER;
+
 impl Editor {
     /// The vectorscope: the trace of the shown edit's whole photo on its
-    /// graticule, square, at the side the user chose, or as wide as the panel
-    /// allows if it is narrower. A right-click opens its menu. Returns the side
-    /// drawn and the widest it could be, for [`Self::vectorscope_resize_grip`],
+    /// graticule, square, at the side the user chose, or smaller if the panel
+    /// is narrower or the window too short to keep [`ROOM_BELOW`] for the
+    /// panels under the card. A right-click opens its menu. Returns the side
+    /// drawn and the largest it could be, for [`Self::vectorscope_resize_grip`],
     /// and the colors it marked, for [`brightness_ticks`].
     pub(in crate::app) fn vectorscope_ui(&mut self, ui: &mut egui::Ui) -> (f32, f32, Marks) {
         let palette = theme::palette(ui.ctx());
-        let widest = ui.available_width();
+        // From the panel's own bottom edge, its clip, rather than the height
+        // available, which in an area that sizes to its contents is only what
+        // they took last frame.
+        let below = ui.clip_rect().bottom() - ui.cursor().top();
+        let tallest = (below - ROOM_BELOW).max(f32::from(MIN_SIDE));
+        let widest = ui.available_width().min(tallest);
         let side = f32::from(self.view.vectorscope.side).min(widest);
         let (row, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), side), Sense::hover());
@@ -1420,7 +1436,8 @@ impl Editor {
     }
 
     /// The grip along the bottom edge of `card`, the scope's card: dragging it
-    /// makes the scope taller or shorter, from [`MIN_SIDE`] to `widest`, and a
+    /// makes the scope taller or shorter, from [`MIN_SIDE`] to `widest`, the
+    /// largest the panel and window allow ([`Self::vectorscope_ui`]), and a
     /// double-click puts it back to [`DEFAULT_SIDE`]. Like the panel's own edge,
     /// it shows only under the pointer. It lies over the card's padding, so a
     /// right-click on it offers what one elsewhere on the card does, and only
@@ -2358,6 +2375,64 @@ mod tests {
         assert!(!e.view.vectorscope.zoomed, "no click reached the scope");
     }
 
+    /// In a window too short for the scope the user chose, it is drawn smaller,
+    /// leaving [`ROOM_BELOW`] for the panels under the card, and a drag can't
+    /// make it larger than that; the size chosen is kept for a taller window.
+    #[test]
+    fn a_short_window_keeps_room_for_the_panels() {
+        let ctx = egui::Context::default();
+        let mut e = editor_with_the_scope(&ctx);
+        e.view.vectorscope.side = 290;
+        let height = 460.;
+        let frame = |e: &mut Editor, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400., height))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::app::ui::shots::panel(ui.ctx(), 330., |ui| {
+                        let frame = e.begin_edit_frame();
+                        e.scope_cards(ui, true);
+                        e.finish_edit_frame(frame, ui.ctx());
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            ctx.read_response(resize_grip_id()).expect("drawn").rect
+        };
+        // A response is read from the frame before.
+        frame(&mut e, vec![]);
+        let grip = frame(&mut e, vec![]);
+        // The grip reaches a little below the card; the card ends above it,
+        // its padding below the scope inside the room left.
+        let (_, below) = GRIP_REACH;
+        let card_bottom = grip.bottom() - below;
+        assert!(
+            height - card_bottom >= ROOM_BELOW - crate::app::ui::design::space::XL,
+            "card ends at {card_bottom}"
+        );
+        assert_eq!(e.view.vectorscope.side, 290, "the choice is kept");
+        // Dragging further down stops at the largest that fits.
+        let from = grip.center();
+        let to = from + Vec2::new(0., 200.);
+        frame(&mut e, vec![egui::Event::PointerMoved(from)]);
+        frame(&mut e, vec![press(from, true)]);
+        frame(
+            &mut e,
+            vec![egui::Event::PointerMoved(from + (to - from) / 2.)],
+        );
+        frame(&mut e, vec![egui::Event::PointerMoved(to)]);
+        frame(&mut e, vec![press(to, false)]);
+        frame(&mut e, vec![]);
+        assert!(
+            f32::from(e.view.vectorscope.side) < 290.,
+            "{}",
+            e.view.vectorscope.side
+        );
+    }
+
     /// The bottom edge lies over the card's padding: a right-button drag there
     /// leaves the size alone, and a right-click opens the card's menu.
     #[test]
@@ -2426,6 +2501,18 @@ mod tests {
         // An empty scope is clear.
         let empty = trace_image(&Vectorscope::of(&[]), false);
         assert!(empty.pixels.iter().all(|p| *p == Color32::TRANSPARENT));
+    }
+
+    /// The smoothing averages the cells it sums, so a cell on the grid's edge,
+    /// where the most saturated reds and blues land, is not dimmed for having
+    /// fewer neighbours.
+    #[test]
+    fn the_trace_is_as_bright_along_the_rim() {
+        let n = VECTORSCOPE_CELLS;
+        let flat = box_blur(&vec![1.; n * n], n);
+        for (i, d) in flat.iter().enumerate() {
+            assert!((d - 1.).abs() < 1e-6, "cell {i}: {d}");
+        }
     }
 
     /// A synthetic photo of linear camera RGB: skin, sky, foliage, a gray ramp and
@@ -2771,11 +2858,6 @@ mod tests {
                             }
                         };
                         e.show_reference(crate::catalog::PhotoId(9), scene(false), reference);
-                        let start = std::time::Instant::now();
-                        while e.reference_scope.shown(e.reference_scope_due()).is_none() {
-                            assert!(start.elapsed().as_secs() < 20, "no reference scope");
-                            std::thread::sleep(std::time::Duration::from_millis(10));
-                        }
                     }
                     if name.contains("sample") {
                         // On the skin, a fifth of the way across, and on the
@@ -2800,6 +2882,15 @@ mod tests {
                             let skin = [[0.15, 0.45], [0.2, 0.5], [0.25, 0.6]];
                             e.view.sample_points = SamplePoints::placed(true, &skin, reference);
                         }
+                    }
+                    // The reference is measured once its trace or a point
+                    // on it reads it.
+                    let start = std::time::Instant::now();
+                    while e.reference_scope_due().is_some()
+                        && e.reference_scope.shown(e.reference_scope_due()).is_none()
+                    {
+                        assert!(start.elapsed().as_secs() < 20, "no reference scope");
+                        std::thread::sleep(std::time::Duration::from_millis(10));
                     }
                     if name == "vectorscope-pointer" {
                         // The pointer on the skin, a fifth of the way across.
@@ -3062,7 +3153,8 @@ mod tests {
                             e.show_rendered(&out, recipe);
                             e.show_reference(crate::catalog::PhotoId(9), theirs, reference);
                             let start = std::time::Instant::now();
-                            while e.reference_scope.shown(e.reference_scope_due()).is_none()
+                            while (e.reference_scope_due().is_some()
+                                && e.reference_scope.shown(e.reference_scope_due()).is_none())
                                 || e.vectorscope.shown(e.vectorscope_due()).is_none()
                             {
                                 assert!(start.elapsed().as_secs() < 60, "no scopes");
@@ -3191,18 +3283,58 @@ mod tests {
             return;
         };
         std::fs::create_dir_all(&dir).expect("the shots folder");
-        for (name, histogram, vectorscope, side, hover_grip) in [
-            ("develop-with-vectorscope", true, true, DEFAULT_SIDE, false),
-            ("develop-with-vectorscope-small", true, true, MIN_SIDE, true),
+        // A short window with the largest scope: it is drawn smaller, leaving
+        // the panels under it a few rows.
+        let short = (
+            "develop-with-vectorscope-short-window",
+            true,
+            true,
+            1000,
+            false,
+            600.,
+        );
+        for (name, histogram, vectorscope, side, hover_grip, height) in [
+            (
+                "develop-with-vectorscope",
+                true,
+                true,
+                DEFAULT_SIDE,
+                false,
+                900.,
+            ),
+            (
+                "develop-with-vectorscope-small",
+                true,
+                true,
+                MIN_SIDE,
+                true,
+                900.,
+            ),
+            short,
             (
                 "develop-vectorscope-alone",
                 false,
                 true,
                 DEFAULT_SIDE,
                 false,
+                900.,
             ),
-            ("develop-histogram-alone", true, false, DEFAULT_SIDE, false),
-            ("develop-without-scopes", false, false, DEFAULT_SIDE, false),
+            (
+                "develop-histogram-alone",
+                true,
+                false,
+                DEFAULT_SIDE,
+                false,
+                900.,
+            ),
+            (
+                "develop-without-scopes",
+                false,
+                false,
+                DEFAULT_SIDE,
+                false,
+                900.,
+            ),
         ] {
             develop_shot(
                 &dir.join(format!("{name}.png")),
@@ -3210,6 +3342,7 @@ mod tests {
                 vectorscope,
                 side,
                 hover_grip,
+                height,
             );
         }
     }
@@ -3220,10 +3353,11 @@ mod tests {
         vectorscope: bool,
         side: u16,
         hover_grip: bool,
+        height: f32,
     ) {
         let mut editor: Option<Editor> = None;
         let mut harness = egui_kittest::Harness::builder()
-            .with_size(Vec2::new(1440., 900.))
+            .with_size(Vec2::new(1440., height))
             .with_pixels_per_point(2.)
             .wgpu()
             .build_ui(move |ui| {
