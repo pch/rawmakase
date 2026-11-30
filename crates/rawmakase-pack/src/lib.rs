@@ -1,8 +1,9 @@
-//! A file a release pins by its size and SHA-256, and the receipt that says a
-//! folder's copies of such files were checked.
+//! A pack: the files a model is downloaded as (AI Denoise's, the selection
+//! models'), each pinned by a release by its size and SHA-256, and the receipt
+//! that says a folder's copies of them were checked.
 //!
-//! What a pack of downloaded files is (AI Denoise's model, the selection
-//! models) is its owner's; whether a folder holds one is answered here, so the
+//! Which files a pack holds is its owner's; whether a folder holds one is
+//! answered here, so the
 //! installer that writes the receipt and the programs that ask whether a pack
 //! is installed read it the same way, and asking needs no HTTP client.
 //!

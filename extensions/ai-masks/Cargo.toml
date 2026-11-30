@@ -20,7 +20,6 @@ path = "src/main.rs"
 rawmakase-cancel = { path = "../../crates/rawmakase-cancel", version = "0.1.0" }
 rawmakase-extension = { path = "../../crates/rawmakase-extension", version = "0.1.0" }
 rawmakase-inference = { path = "../../crates/rawmakase-inference", version = "0.1.0" }
-rawmakase-model = { path = "../../crates/rawmakase-model", version = "0.1.0" }
 rawmakase-pack = { path = "../../crates/rawmakase-pack", version = "0.1.0" }
 rawmakase-install = { path = "../../crates/rawmakase-install", version = "0.1.0" }
 rawmakase-protocol = { path = "../../crates/rawmakase-protocol", version = "0.1.0" }

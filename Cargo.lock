@@ -3965,8 +3965,8 @@ dependencies = [
  "rawmakase-interop",
  "rawmakase-midi",
  "rawmakase-model",
- "rawmakase-pano",
  "rawmakase-pack",
+ "rawmakase-pano",
  "rawmakase-protocol",
  "rayon",
  "rfd",
@@ -4002,7 +4002,6 @@ dependencies = [
  "rawmakase-extension",
  "rawmakase-inference",
  "rawmakase-install",
- "rawmakase-model",
  "rawmakase-pack",
  "rawmakase-protocol",
  "rawmakase-remote",
@@ -4337,6 +4336,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rawmakase-pack"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "rawmakase-pano"
 version = "0.1.0"
 dependencies = [
@@ -4352,13 +4358,6 @@ dependencies = [
  "rawmakase-model",
  "rayon",
  "wgpu",
-]
-
-[[package]]
-name = "rawmakase-pack"
-version = "0.1.0"
-dependencies = [
- "tempfile",
 ]
 
 [[package]]

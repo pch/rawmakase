@@ -472,7 +472,9 @@ them, with each network's input and output names in `manifest::names`; and
 (`Decoder::segment`) and finishes Subject (`Decoder::analyze_from`). Its
 loading options and errors are `rawmakase-inference`'s (`LoadOptions`,
 `InferenceError`), which the app names from that crate until the selection
-crate re-exports them. Giving the library coverage as a mask comes when an app
+crate re-exports them; a model's files, and whether a folder holds them, are
+`rawmakase-pack`'s (`PinnedFile`, `is_installed`), named from that crate
+likewise. Giving the library coverage as a mask comes when an app
 asks for it.
 
 ## Changes
