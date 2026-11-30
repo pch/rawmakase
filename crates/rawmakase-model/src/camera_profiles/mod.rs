@@ -1163,6 +1163,7 @@ mod cube;
 mod cube_look;
 mod dcp;
 mod enhanced;
+pub mod film_looks;
 pub mod fitted;
 mod hald;
 pub mod hdr_look;

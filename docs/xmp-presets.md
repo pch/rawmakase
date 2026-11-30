@@ -16,7 +16,7 @@ Only the tiles on screen, and a row above and below, are rendered, so a library 
 
 ## Built-in presets
 
-RAWmakase ships 26 presets of its own, listed before imported ones in Lightroom's group order: Color, Creative, B&W, Curve, Grain and Vignetting. They are ordinary Lightroom XMP presets in `assets/presets`, MIT-licensed like the rest of the code, embedded in the binary, and read-only in the app. Favorites of a built-in preset follow its UUID, so renaming or regrouping one keeps them.
+RAWmakase ships 28 presets of its own, listed before imported ones in Lightroom's group order: Color, Creative, B&W, Curve, Grain and Vignetting. They are ordinary Lightroom XMP presets in `assets/presets`, MIT-licensed like the rest of the code, embedded in the binary, and read-only in the app. Grain's **Fuji-ish Weak** and **Fuji-ish Strong** (Amount 13 and 25, Size 0, Roughness 50) match a Fujifilm X100F's Grain Effect, measured on the camera's own renders, to go with the [Fuji-ish film looks](lightroom-profiles.md#fuji-ish-film-looks). Favorites of a built-in preset follow its UUID, so renaming or regrouping one keeps them.
 
 Only the Creative looks name a camera profile: Adobe Standard, which is what they were made with. Imported presets need the exact profile they name. Built-in presets, and a photo's own Lightroom edit (from a catalog or photo sidecar), fall back instead, so they work with nothing imported:
 
