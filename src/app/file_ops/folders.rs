@@ -201,6 +201,7 @@ impl Editor {
             to_root,
             to,
             into,
+            stays: Vec::new(),
         };
         self.request_file_op(op, None, verb);
     }

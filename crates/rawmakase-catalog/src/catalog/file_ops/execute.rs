@@ -142,7 +142,7 @@ pub(super) fn execute_with(
         }
     }
     // Folders moved together go one after another; one that doesn't move
-    // stops them, so those after it are left as they are.
+    // stays, its own work undone as its item says, and the next one goes.
     for tree in &plan.trees {
         if cancel.is_cancelled() {
             break;
@@ -160,15 +160,17 @@ pub(super) fn execute_with(
                 break;
             }
         };
-        let moved = last.is_some_and(|item| {
+        // A folder left unfinished, for recovery to decide, stops the run:
+        // nothing else moves beside it.
+        let unfinished = last.is_some_and(|item| {
             let outcome = super::recover::outcome_of(&item);
             outcome.folder == Some((tree.state.root, tree.state.from.clone()))
                 && matches!(
                     outcome.result,
-                    super::ItemResult::FolderMoved | super::ItemResult::FolderRenamed
+                    super::ItemResult::NeedsRecovery(_) | super::ItemResult::Interrupted
                 )
         });
-        if !moved {
+        if unfinished {
             break;
         }
     }

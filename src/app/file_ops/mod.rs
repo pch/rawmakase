@@ -107,12 +107,14 @@ pub(in crate::app) enum Verb {
         joins: Option<String>,
     },
     /// Moves several folders, each by its root and logical path, into
-    /// logical folder `to` of `to_root`, the folder named `into`.
+    /// logical folder `to` of `to_root`, the folder named `into`; those
+    /// the plan found can't go stay, each by name with why.
     MoveFolders {
         folders: Vec<(crate::catalog::RootId, String)>,
         to_root: crate::catalog::RootId,
         to: String,
         into: String,
+        stays: Vec<(String, String)>,
     },
     /// Puts folder `name` of `root`, at logical path `logical`, in the
     /// Trash.
@@ -927,12 +929,13 @@ fn question_of(plan: &Plan, verb: &Verb) -> (String, Vec<String>, &'static str) 
             }
             (format!("Move folder “{name}” into “{into}”?"), "Move")
         }
-        Verb::MoveFolders { folders, into, .. } => {
+        Verb::MoveFolders { into, .. } => {
             lines.push(format!(
                 "The folders move on disk with the {} and the folders in them.",
                 widgets::plural(s.photos, "photo", "photos")
             ));
             lines.push(names_line(&s.folders));
+            lines.extend(stays_lines(&s.stays));
             if let Some(across) = &s.across {
                 lines.push(folders_across_line(
                     s.folders.len(),
@@ -949,7 +952,7 @@ fn question_of(plan: &Plan, verb: &Verb) -> (String, Vec<String>, &'static str) 
             (
                 format!(
                     "Move {} into “{into}”?",
-                    widgets::plural(folders.len(), "folder", "folders")
+                    widgets::plural(s.folders.len(), "folder", "folders")
                 ),
                 "Move",
             )
@@ -1227,7 +1230,12 @@ fn summary_of(outcome: &Outcome, verb: &Verb) -> String {
         }
         Verb::MoveFolder { name, .. } if !folder_moved => format!("Folder {name} not moved"),
         Verb::MoveFolder { name, into, .. } => format!("Moved folder {name} into {into}"),
-        Verb::MoveFolders { folders, into, .. } => folders_moved(outcome, folders, into),
+        Verb::MoveFolders {
+            folders,
+            into,
+            stays,
+            ..
+        } => folders_moved(outcome, folders, into, stays),
         Verb::Trash => format!(
             "Moved {} to the Trash",
             widgets::plural(trashed, "photo", "photos")
@@ -1309,13 +1317,29 @@ fn summary_of(outcome: &Outcome, verb: &Verb) -> String {
     text
 }
 
+/// What several folders' question says of those that stay where they are:
+/// each by name, with why, the first 8 and how many more.
+fn stays_lines(stays: &[(String, String)]) -> Vec<String> {
+    let mut lines: Vec<String> = stays
+        .iter()
+        .take(8)
+        .map(|(name, why)| format!("“{name}” stays where it is: {why}"))
+        .collect();
+    if stays.len() > 8 {
+        lines.push(format!("{} more stay where they are.", stays.len() - 8));
+    }
+    lines
+}
+
 /// The top bar after several folders were moved into `into`: how many of
-/// `folders` moved, each that didn't by name with why, and those the run
-/// never came to, which are as they were.
+/// `folders` moved, each that didn't by name with why (those the plan found
+/// can't go are `stays`), and those the run never came to, which are as
+/// they were.
 fn folders_moved(
     outcome: &Outcome,
     folders: &[(crate::catalog::RootId, String)],
     into: &str,
+    stays: &[(String, String)],
 ) -> String {
     let name = |from: &str| from.rsplit('/').next().unwrap_or_default().to_string();
     let moved = outcome
@@ -1345,10 +1369,14 @@ fn folders_moved(
             .unwrap_or_default();
         text.push_str(&format!(" · {folder} not moved: {why}"));
     }
+    for (folder, why) in stays {
+        text.push_str(&format!(" · {folder} stayed: {why}"));
+    }
     let untouched: Vec<String> = folders
         .iter()
         .filter(|f| !outcome.items.iter().any(|i| i.folder.as_ref() == Some(*f)))
         .map(|(_, f)| name(f))
+        .filter(|f| !stays.iter().any(|(stayed, _)| stayed == f))
         .collect();
     if !untouched.is_empty() {
         text.push_str(&format!(" · Left as they are: {}", names_line(&untouched)));
@@ -1661,6 +1689,10 @@ impl Editor {
                 trash,
                 permanent,
             }) => {
+                let mut verb = verb;
+                if let Verb::MoveFolders { stays, .. } = &mut verb {
+                    stays.clone_from(&plan.summary().stays);
+                }
                 let generation = self.library.as_ref().map_or(0, |l| l.session.generation());
                 // Asked already: by Create, or by Rename Folder…'s Rename.
                 let asked = matches!(
