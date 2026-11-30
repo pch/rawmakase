@@ -107,6 +107,10 @@ what is shown, and the rules between photos:
   between saves and never in the middle of one.
 - **Saves land in the order they were taken**, with the app's own store and
   its own error.
+- **Quitting closes the photo first.** Dropping the last `Editor` drops the
+  photo shown with its unsaved changes, without a word: an app that quits
+  closes it (`Editor::close`) and saves what it hands back, and waits for
+  that save to succeed, since a save under way is not a saved edit.
 - **Each change returns the revision of its frames.** A frame of a lower
   revision than the photo's first (`Opened::revision`) is of the photo
   before, and the interface doesn't show it.
