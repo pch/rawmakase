@@ -181,7 +181,7 @@ Every camera with a usable color matrix gets two profiles of RAWmakase's own: **
 
 ```sh
 rawmakase inspect photo.dng
-rawmakase thumbnail photo.dng embedded.jpg
+rawmakase thumbnail --size 512 photo.dng thumbnail.png   # embedded preview, upright
 rawmakase render photo.dng edited.jpg --exposure 0.7 --max-edge 2400
 rawmakase render photo.dng small.jpg --max-edge 1600 --quality 80
 rawmakase render photo.dng edited.tiff --xmp preset.xmp
@@ -193,6 +193,8 @@ rawmakase help
 ```
 
 `render` starts where the app would. With `--catalog Photos.rawmakase` it uses the photo's edit in that catalog: its saved edit, else its Lightroom edit, else the raw defaults. A path names the master, not a virtual copy, and a photo the catalog doesn't have is an error. Without a catalog it uses the raw defaults chosen in Preferences. `--recipe` replaces that starting point with a saved RAWmakase preset; `--xmp` applies an XMP preset on top of it, so settings the XMP leaves out keep the starting point's values. For a render that depends on nothing saved, pass `--recipe`. The catalog's export settings don't apply: the output is what the command line asks for. It needs `--overwrite` to replace an existing file. `--quality 1–100` sets a JPEG's quality, as the Export dialog's slider does (92 without it); a `.jxl` output is lossless unless `--jxl-quality` gives it one. `render-batch --quality` applies to the jobs it writes as JPEG.
+
+`thumbnail` writes the photo's embedded preview (a JPEG, PNG, TIFF or HEIC is decoded instead), turned upright, without developing it. `--size` gives the long edge in pixels, never enlarged; without it the preview keeps its own size. The output's extension picks its format (`.png`, `.jpg`, `.webp`; PNG for any other), and an existing file is replaced. It reads no lens profiles, so a file manager can run it for each file as a thumbnailer (`rawmakase thumbnail --size %s %i %o`).
 
 ### Headless rendering
 
