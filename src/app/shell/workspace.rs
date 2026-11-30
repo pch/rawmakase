@@ -1813,6 +1813,8 @@ impl Editor {
             let select_all = self.keys(ctx).take(&b::DEVELOP_SELECT_ALL).is_some();
             // Lightroom's Select None, as in the Library grid.
             let select_none = self.keys(ctx).take(&b::DEVELOP_SELECT_NONE).is_some();
+            // Lightroom's Select Flagged Photos, as in the Library grid.
+            let select_flagged = self.keys(ctx).take(&b::DEVELOP_SELECT_FLAGGED).is_some();
             // Cmd+Z / Cmd+Shift+Z on macOS, Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y elsewhere.
             match self
                 .keys(ctx)
@@ -1958,6 +1960,12 @@ impl Editor {
                 let open = self.document.catalog_photo;
                 if let Some(library) = &mut self.library {
                     library.develop_select_all(open);
+                }
+            }
+            if select_flagged {
+                let open = self.document.catalog_photo;
+                if let Some(library) = &mut self.library {
+                    library.develop_select_flagged(open);
                 }
             }
             if select_none && let Some(library) = &mut self.library {

@@ -683,6 +683,8 @@ fn grid_keys_open_views_cycle_cells_and_act_on_the_selection() {
         (Key::Home, SHIFT, "selected", "0,1"),
         (Key::A, cmd(), "selected", "0,1,2,3,4,5,6,7"),
         (Key::D, cmd(), "selected", ""),
+        // Select Flagged: the first photo is the one pick.
+        (Key::A, cmd_alt(), "selected", "0"),
         (Key::F2, NONE, "dialog", "File Ordering"),
         (
             Key::Delete,
@@ -767,8 +769,11 @@ fn grid_keys_open_views_cycle_cells_and_act_on_the_selection() {
             assert!(tap(Place::Grid, key, m).nothing(), "{key:?} {m:?}");
         }
     }
+    assert!(
+        tap(Place::Grid, Key::A, cmd_shift()).nothing(),
+        "Cmd+Shift+A"
+    );
     for m in [cmd_shift(), cmd_alt()] {
-        assert!(tap(Place::Grid, Key::A, m).nothing(), "Cmd+A {m:?}");
         assert!(tap(Place::Grid, Key::D, m).nothing(), "Cmd+D {m:?}");
     }
     assert!(tap(Place::Grid, Key::C, SHIFT).get("view").is_none());
@@ -1287,6 +1292,8 @@ fn develop_keys_change_the_view() {
         (Key::ArrowLeft, NONE, "open", "2"),
         (Key::A, cmd(), "selected", "0,1,2,3,4,5,6,7"),
         (Key::D, cmd(), "selected", ""),
+        // Select Flagged: the one pick, with the open photo kept for Sync.
+        (Key::A, cmd_alt(), "selected", "0,3"),
         (
             Key::Delete,
             NONE,
