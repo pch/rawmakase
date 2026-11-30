@@ -2594,6 +2594,33 @@ fn grid_keys_move_extend_and_clear_the_selection() -> Result<()> {
     assert_eq!(library.selected(), Some(ids[0]));
     Ok(())
 }
+/// Lightroom's Select Flagged Photos (Cmd+Alt+A): only the shown picks, and
+/// the active photo moves to a pick when it is not one.
+#[test]
+fn select_flagged_selects_the_shown_picks() -> Result<()> {
+    use crate::app::library::photo_metadata::Edit;
+    let (_directory, mut library) = library_of(&["a.RAF", "b.RAF", "c.RAF", "d.RAF", "e.RAF"])?;
+    let ids = ids_of(&library);
+    library.edit_metadata(ids[1], Edit::Flag(1), false)?;
+    library.edit_metadata(ids[3], Edit::Flag(1), false)?;
+    library.edit_metadata(ids[4], Edit::Flag(-1), false)?;
+    library.select(Some(ids[0]));
+    library.select_flagged();
+    assert_eq!(selected_names(&library), ["b.RAF", "d.RAF"]);
+    assert_eq!(library.selected(), Some(ids[1]));
+    // An active pick stays active.
+    library.click(ids[3], egui::Modifiers::NONE);
+    library.select_flagged();
+    assert_eq!(selected_names(&library), ["b.RAF", "d.RAF"]);
+    assert_eq!(library.selected(), Some(ids[3]));
+    // A pick the filters hide is not selected, and with none shown nothing is.
+    library.filters.flags = [0, -1].into();
+    library.filter();
+    library.select_flagged();
+    assert!(library.selected_ids().is_empty());
+    assert_eq!(library.selected(), None);
+    Ok(())
+}
 #[test]
 fn a_rejected_range_leaves_the_unflagged_view_in_one_write() -> Result<()> {
     let (_directory, mut library) = library_of(&["a.RAF", "b.RAF", "c.RAF", "d.RAF", "e.RAF"])?;

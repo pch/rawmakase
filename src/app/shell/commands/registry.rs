@@ -150,12 +150,14 @@ pub(in crate::app) static COMMANDS: &[Command] = &[
     command("stack:toggle", "Collapse / expand the stack"),
     command("stack:to_top", "Move to the top of the stack"),
     command("merge_hdr", "Merge the selected photos to HDR"),
+    command("merge_panorama", "Merge the selected photos to a panorama"),
     command("edit_in", "Edit in the first external editor"),
     command("rotate_left", "Rotate left"),
     command("rotate_right", "Rotate right"),
     fixed("select_all", "Select all"),
     command("select_none", "Select none"),
     command("deselect_active", "Deselect the active photo"),
+    command("select_flagged", "Select the flagged photos"),
     command("info", "Cycle photo info"),
     command("compare_view:previous_candidate", "Previous candidate"),
     command("compare_view:next_candidate", "Next candidate"),
@@ -467,6 +469,7 @@ pub(in crate::app) mod bindings {
         GRID_SELECT_ALL = b("select_all", Grid, &[d(&[Key::A], CMD)]);
         GRID_SELECT_NONE = b("select_none", Grid, &[d(&[Key::D], CMD)]);
         GRID_DESELECT_ACTIVE = b("deselect_active", Grid, &[d(&[Key::Slash], NONE)]);
+        GRID_SELECT_FLAGGED = b("select_flagged", Grid, &[d(&[Key::A], CMD_ALT)]);
         // Shift extends the selection.
         GRID_PREVIOUS = b("previous", Grid, &[d(&[Key::ArrowLeft], NONE)]).variant(SHIFT);
         GRID_NEXT = b("next", Grid, &[d(&[Key::ArrowRight], NONE)]).variant(SHIFT);
@@ -582,6 +585,8 @@ pub(in crate::app) mod bindings {
         IMPORT_PHOTOS = b("import_photos", Everywhere, &[d(&[Key::I], CMD_SHIFT).once_per_press()]);
         // Lightroom's Ctrl+H is Hide on a Mac: no key by default.
         MERGE_HDR = b("merge_hdr", Everywhere, &[]);
+        // Lightroom's Ctrl+M is Minimize on a Mac: no key by default.
+        MERGE_PANO = b("merge_panorama", Everywhere, &[]);
         // Lightroom's Edit in Photoshop.
         EDIT_IN = b("edit_in", Everywhere, &[d(&[Key::E], CMD).once_per_press()]);
         CHROME = b("chrome", Everywhere, &[d(&[Key::F], NONE).once_per_press()]).once();
@@ -734,6 +739,7 @@ pub(in crate::app) mod bindings {
         ]);
         DEVELOP_SELECT_ALL = b("select_all", Develop, &[d(&[Key::A], CMD)]);
         DEVELOP_SELECT_NONE = b("select_none", Develop, &[d(&[Key::D], CMD)]);
+        DEVELOP_SELECT_FLAGGED = b("select_flagged", Develop, &[d(&[Key::A], CMD_ALT)]);
         DEVELOP_UNDO = b("undo", Develop, &[d(&[Key::Z], CMD).off_card()]);
         DEVELOP_REDO = b("redo", Develop, &[d(&[Key::Z], CMD_SHIFT).off_card()]);
         /// Ctrl+Y, read apart from Cmd+Z: both in one frame undo and redo.
@@ -932,6 +938,7 @@ pub(in crate::app) mod bindings {
             || std::ptr::eq(binding, &HISTOGRAM)
             || std::ptr::eq(binding, &VECTORSCOPE)
             || std::ptr::eq(binding, &VECTORSCOPE_SAMPLE_POINTS)
+            || std::ptr::eq(binding, &MERGE_PANO)
             || METADATA
                 .iter()
                 .any(|b| std::ptr::eq(*b, binding) && b.defaults.is_empty())

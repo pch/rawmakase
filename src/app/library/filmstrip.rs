@@ -152,6 +152,15 @@ impl Library {
     /// reaches them all, keeping the open photo active.
     pub(crate) fn develop_select_all(&mut self, open: Option<PhotoId>) {
         self.select_all();
+        self.keep_open(open);
+    }
+    /// Lightroom's Cmd+Alt+A in Develop's filmstrip: selects the shown picks, so
+    /// Sync reaches them, keeping the open photo active.
+    pub(crate) fn develop_select_flagged(&mut self, open: Option<PhotoId>) {
+        self.select_flagged();
+        self.keep_open(open);
+    }
+    fn keep_open(&mut self, open: Option<PhotoId>) {
         if let Some(open) = open {
             self.selection.selected.insert(open);
             self.selection.active = Some(open);

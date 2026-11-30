@@ -3,6 +3,7 @@ use crate::app::Module;
 use crate::app::develop::state::Tool;
 use crate::app::develop::workflow::Flushed;
 use crate::app::merge_hdr::MERGE_HDR;
+use crate::app::merge_pano::MERGE_PANO;
 use crate::app::shell::commands::registry::bindings;
 use crate::app::shell::dialogs::{CatalogDialog, FolderAction};
 use crate::app::shell::keymap::FrameKeys;
@@ -34,6 +35,7 @@ impl Editor {
             || self.smart_editor_open()
             || self.collection_dialog_open()
             || self.merge_hdr.dialog_open()
+            || self.merge_pano.dialog_open()
             || self.edit_in.asking.is_some()
             || self.quit_asked
     }
@@ -53,6 +55,7 @@ impl Editor {
                     | Request::Removal(_)
                     | Request::Read(_)
                     | Request::MergeHdr(_)
+                    | Request::MergePano(_)
                     | Request::ExportPhotos(..)
                     | Request::ConfigureEditors
                     | Request::File(_)
@@ -85,6 +88,7 @@ impl Editor {
                 Request::Read(ids) => self.modal = Some(crate::app::Modal::ReadMetadata(ids)),
                 Request::ExportPhotos(ids, previous) => self.export_photos(ids, previous),
                 Request::MergeHdr(ids) => self.open_merge_hdr(ids),
+                Request::MergePano(ids) => self.open_merge_pano(ids),
                 Request::EditIn(ids, which) => self.edit_in(ids, which),
                 Request::ConfigureEditors => {
                     self.open_preferences(crate::app::preferences::Tab::ExternalEditing)
@@ -483,6 +487,7 @@ impl Editor {
         self.library_requests(&ctx);
         // A merged DNG waiting for the catalog, retried until nothing holds it.
         self.add_merged();
+        self.add_stitched();
         // Edit In's TIFFs too.
         self.add_edits();
         self.poll_folder_sync();
@@ -501,6 +506,7 @@ impl Editor {
         self.discard_for_find_window(&ctx);
         self.read_metadata_window(&ctx);
         self.merge_hdr_window(&ctx);
+        self.merge_pano_window(&ctx);
         self.edit_in_window(&ctx);
         self.file_op_window(&ctx);
         // Opened from the sidebar in either module, with or without photos.
@@ -724,6 +730,13 @@ impl Editor {
                 && ids.len() > 1
             {
                 self.open_merge_hdr(ids);
+            }
+            // Photo › Photo Merge › Panorama…, in Library and Develop.
+            if self.keys(ctx).take(&bindings::MERGE_PANO).is_some()
+                && let Some(ids) = self.library.as_ref().map(|l| l.selected_ids())
+                && ids.len() > 1
+            {
+                self.open_merge_pano(ids);
             }
             // Lightroom's Create Virtual Copy, in Library and Develop.
             // Only the first key-down: a held key must not make copy after copy.
@@ -1132,6 +1145,7 @@ impl Editor {
                     self.folder_sync_progress(ui);
                     self.file_op_progress(ui);
                     self.merge_hdr_progress(ui);
+                    self.merge_pano_progress(ui);
                     self.messages.work_ui(ui);
                     self.messages.line_ui(ui, ui.cursor().left() > start);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1815,6 +1829,8 @@ impl Editor {
             let select_all = self.keys(ctx).take(&b::DEVELOP_SELECT_ALL).is_some();
             // Lightroom's Select None, as in the Library grid.
             let select_none = self.keys(ctx).take(&b::DEVELOP_SELECT_NONE).is_some();
+            // Lightroom's Select Flagged Photos, as in the Library grid.
+            let select_flagged = self.keys(ctx).take(&b::DEVELOP_SELECT_FLAGGED).is_some();
             // Cmd+Z / Cmd+Shift+Z on macOS, Ctrl+Z / Ctrl+Shift+Z or Ctrl+Y elsewhere.
             match self
                 .keys(ctx)
@@ -1960,6 +1976,12 @@ impl Editor {
                 let open = self.document.catalog_photo;
                 if let Some(library) = &mut self.library {
                     library.develop_select_all(open);
+                }
+            }
+            if select_flagged {
+                let open = self.document.catalog_photo;
+                if let Some(library) = &mut self.library {
+                    library.develop_select_flagged(open);
                 }
             }
             if select_none && let Some(library) = &mut self.library {
@@ -2413,7 +2435,7 @@ impl Editor {
                 // What only runs without its own way to stop it: closing anyway
                 // must stay possible should it stall on a network share.
                 let anyway = match waits_for.as_deref() {
-                    Some(OUTPUT | MERGE_HDR) => Some("Cancel it and close"),
+                    Some(OUTPUT | MERGE_HDR | MERGE_PANO) => Some("Cancel it and close"),
                     Some(FOLDER_CHANGE | FILE_CHANGE | AUTO_SYNC) => Some("Close anyway"),
                     Some(SENDING) => Some("Stop sending and close"),
                     _ => None,
@@ -2423,6 +2445,7 @@ impl Editor {
                 {
                     self.automation.cancel_outputs();
                     self.cancel_merge_hdr();
+                    self.cancel_merge_pano();
                     self.stop_all_deliveries();
                     // Only when it is Auto Sync that closing goes without: the
                     // steps not written yet then stay on the open photo alone.

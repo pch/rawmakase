@@ -213,6 +213,7 @@ rawmakase-engine = { path = "crates/rawmakase-engine", version = "0.1.0", featur
 rawmakase-export = { path = "crates/rawmakase-export", version = "0.1.0", features = ["test-support"] }
 rawmakase-interop = { path = "crates/rawmakase-interop", version = "0.1.0", features = ["test-support"] }
 rawmakase-model = { path = "crates/rawmakase-model", version = "0.1.0", features = ["test-support"] }
+rawmakase-pano = { path = "crates/rawmakase-pano", version = "0.1.0", features = ["test-support"] }
 # The extension tests run the example extension's program: their own test
 # binary, started again as it.
 rawmakase-example = { path = "extensions/example", version = "0.1.0" }

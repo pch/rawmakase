@@ -18,6 +18,7 @@ denoise_command never app platform catalog_session edit_session
 # desktop app.
 pano_command never app platform catalog_session edit_session
 merge_hdr never app platform catalog_session edit_session
+merge_pano never app platform catalog_session edit_session
 # The environment module makes what photos are opened with from what the
 # platform and the environment say, for the app and the command line alike:
 # it has no window in it.

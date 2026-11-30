@@ -3,7 +3,7 @@
 //! exactly so.
 type Shortcut = (&'static str, &'static str);
 
-pub(super) const LIBRARY: [Shortcut; 20] = [
+pub(super) const LIBRARY: [Shortcut; 21] = [
     ("Arrows", "Move the active photo"),
     (
         "Page Up / Page Down",
@@ -15,6 +15,7 @@ pub(super) const LIBRARY: [Shortcut; 20] = [
     ("Cmd+A", "Select all"),
     ("Cmd+D", "Select none"),
     ("/", "Deselect the active photo"),
+    ("Cmd+Alt+A", "Select the flagged photos"),
     ("Cmd+L", "Turn the filters off / on"),
     ("J", "Cycle the grid cell style"),
     ("Delete", "Move to Trash, or remove from the catalog"),
@@ -105,7 +106,7 @@ pub(super) const GENERAL: [Shortcut; 16] = [
     ("Cmd+,", "Preferences"),
     ("Cmd+/", "These shortcuts"),
 ];
-pub(super) const DEVELOP: [Shortcut; 76] = [
+pub(super) const DEVELOP: [Shortcut; 77] = [
     ("R", "Crop & Straighten"),
     ("Return", "Finish the crop"),
     ("X", "Swap the crop's orientation"),
@@ -170,6 +171,10 @@ pub(super) const DEVELOP: [Shortcut; 76] = [
     ("Left / Right", "Previous / next photo"),
     ("Cmd+A", "Select all in the filmstrip, for Sync"),
     ("Cmd+D", "Select none in the filmstrip"),
+    (
+        "Cmd+Alt+A",
+        "Select the flagged photos in the filmstrip, for Sync",
+    ),
     ("Cmd+Shift+C / Cmd+Shift+V", "Copy / paste settings"),
     ("Cmd+Option+V", "Paste settings from previous photo"),
     ("Cmd+Shift+S", "Sync settings to the selected photos"),

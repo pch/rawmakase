@@ -341,15 +341,13 @@ pub(crate) fn band_cpu(
     (pixels, coverage)
 }
 
-/// A frame held in memory, for tests.
-#[cfg(test)]
+/// A frame held in memory: a window's picture's, and tests'.
 pub(crate) struct InMemory {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) pixels: Vec<[f32; 3]>,
 }
 
-#[cfg(test)]
 impl Source for InMemory {
     fn size(&self) -> [u32; 2] {
         [self.width, self.height]

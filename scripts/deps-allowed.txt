@@ -5,6 +5,7 @@ app -> catalog_session
 app -> diagnostics
 app -> environment
 app -> merge_hdr
+app -> merge_pano
 app -> platform
 app -> updates
 catalog_command -> environment
@@ -15,9 +16,11 @@ diagnostics -> updates
 merge_command -> catalog_command
 merge_command -> environment
 merge_command -> merge_hdr
+merge_pano -> merge_hdr
 pano_command -> catalog_command
 pano_command -> environment
 pano_command -> merge_command
 pano_command -> merge_hdr
+pano_command -> merge_pano
 render_command -> catalog_command
 render_command -> environment
