@@ -343,25 +343,48 @@ impl MaskGroup {
         }
     }
 }
+/// Why a photo takes no more masks: it holds [`MAX_GROUPS`] already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Full;
+
+impl Full {
+    /// What the status line says.
+    pub fn message(self) -> String {
+        format!("A photo holds up to {MAX_GROUPS} masks")
+    }
+}
+
+impl std::fmt::Display for Full {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message())
+    }
+}
+
+/// Whether `groups` has room for another mask, made new or as a copy.
+pub fn room_for_another(groups: &[MaskGroup]) -> Result<(), Full> {
+    if groups.len() < MAX_GROUPS {
+        Ok(())
+    } else {
+        Err(Full)
+    }
+}
 /// Puts a copy of mask `index` right after it and returns the copy's index,
-/// or `None`, changing nothing, when `groups` already holds [`MAX_GROUPS`]
-/// masks. A named mask's copy is named with " copy" appended; an unnamed
-/// mask's copy stays unnamed, so it shows by its place
+/// or refuses, changing nothing, when `groups` has no room for another mask
+/// ([`room_for_another`]). A named mask's copy is named with " copy"
+/// appended; an unnamed mask's copy stays unnamed, so it shows by its place
 /// ([`MaskGroup::display_name`]).
 ///
 /// # Panics
 ///
 /// When `index` is not a mask of `groups`.
-pub fn duplicate(groups: &mut Vec<MaskGroup>, index: usize) -> Option<usize> {
-    if groups.len() >= MAX_GROUPS {
-        return None;
-    }
+pub fn duplicate(groups: &mut Vec<MaskGroup>, index: usize) -> Result<usize, Full> {
+    room_for_another(groups)?;
     let mut copy = groups[index].clone();
     if !copy.name.is_empty() {
         copy.name.push_str(" copy");
     }
     groups.insert(index + 1, copy);
-    Some(index + 1)
+    Ok(index + 1)
 }
 /// The content IDs of the rasters `groups` refer to, in order, with repeats.
 pub fn bitmap_ids(groups: &[MaskGroup]) -> impl Iterator<Item = &str> {
@@ -424,21 +447,23 @@ mod tests {
     fn a_duplicate_goes_after_its_mask_named_as_a_copy() {
         let mut groups = vec![named("A"), named(""), named("C")];
         groups[0].adjust.exposure = 0.5;
-        assert_eq!(duplicate(&mut groups, 0), Some(1));
+        assert_eq!(duplicate(&mut groups, 0), Ok(1));
         assert_eq!(groups[1].adjust.exposure, 0.5);
         assert_eq!(names(&groups), ["A", "A copy", "Mask 3", "C"]);
         // An unnamed copy keeps no name, and shows by its own place.
-        assert_eq!(duplicate(&mut groups, 2), Some(3));
+        assert_eq!(duplicate(&mut groups, 2), Ok(3));
         assert_eq!(names(&groups), ["A", "A copy", "Mask 3", "Mask 4", "C"]);
         assert_eq!(groups[3].name, "");
     }
     #[test]
     fn a_duplicate_never_passes_the_mask_limit() {
         let mut groups = vec![named("A"); MAX_GROUPS - 1];
-        assert_eq!(duplicate(&mut groups, 0), Some(1));
+        assert_eq!(duplicate(&mut groups, 0), Ok(1));
         let full = groups.clone();
-        assert_eq!(duplicate(&mut groups, 0), None);
+        assert_eq!(room_for_another(&groups), Err(Full));
+        assert_eq!(duplicate(&mut groups, 0), Err(Full));
         assert_eq!(groups, full, "nothing changed");
+        assert_eq!(Full.to_string(), "A photo holds up to 16 masks");
         validate(&groups).unwrap();
     }
 

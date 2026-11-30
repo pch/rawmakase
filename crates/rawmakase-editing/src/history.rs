@@ -854,7 +854,7 @@ mod tests {
             },
         )];
         let mut duplicated = gradient.clone();
-        model::masks::duplicate(&mut duplicated.masks, 0);
+        model::masks::duplicate(&mut duplicated.masks, 0).unwrap();
         assert_eq!(describe(&gradient, &duplicated).name, "Brush Mask");
     }
     #[test]

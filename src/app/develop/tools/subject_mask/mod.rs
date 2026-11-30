@@ -411,15 +411,21 @@ impl Editor {
         }
         let masks = &self.document.edit.recipe().masks;
         let room = match request.target {
-            Target::NewMask => masks.len() < MAX_GROUPS,
-            Target::Component { mask, .. } => masks
-                .get(mask)
-                .is_some_and(|m| m.components.len() < MAX_COMPONENTS),
-            Target::Regenerate { .. } => true,
+            Target::NewMask => crate::model::masks::room_for_another(masks),
+            Target::Component { mask, .. } => {
+                if masks
+                    .get(mask)
+                    .is_some_and(|m| m.components.len() < MAX_COMPONENTS)
+                {
+                    Ok(())
+                } else {
+                    Err(crate::model::masks::Full)
+                }
+            }
+            Target::Regenerate { .. } => Ok(()),
         };
-        if !room {
-            self.messages
-                .warn(format!("A photo holds up to {MAX_GROUPS} masks"));
+        if let Err(full) = room {
+            self.messages.warn(full.message());
             return;
         }
         if let Err(why) = self.extensions.mask_ready(&request.generator) {

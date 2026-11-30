@@ -14,8 +14,8 @@ use crate::develop::{
     masks::{self, Space},
 };
 use crate::model::masks::{
-    BrushStroke, LocalAdjust, MAX_COMPONENTS, MAX_GROUPS, MAX_POINTS, MAX_STROKES, MaskComponent,
-    MaskGroup, MaskOp, MaskShape,
+    BrushStroke, LocalAdjust, MAX_COMPONENTS, MAX_POINTS, MAX_STROKES, MaskComponent, MaskGroup,
+    MaskOp, MaskShape,
 };
 use crate::model::params::LocalParameterId;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
@@ -328,10 +328,12 @@ impl Editor {
     /// many masks as it can.
     fn duplicate_mask(&mut self, i: usize) {
         let masks = &mut self.document.edit.recipe_mut().masks;
-        let Some(copy) = crate::model::masks::duplicate(masks, i) else {
-            self.messages
-                .warn(format!("A photo holds up to {MAX_GROUPS} masks"));
-            return;
+        let copy = match crate::model::masks::duplicate(masks, i) {
+            Ok(copy) => copy,
+            Err(full) => {
+                self.messages.warn(full.message());
+                return;
+            }
         };
         self.view.masking.select(Some(copy), Some(0));
         if let Some(pin) = &mut self.view.masking.scope_pin
@@ -403,17 +405,17 @@ impl Editor {
                 let c = masks[m].components.len() - 1;
                 self.view.masking.select(Some(m), Some(c));
             }
-            _ if masks.len() < MAX_GROUPS => {
-                masks.push(MaskGroup {
-                    components: vec![component],
-                    ..Default::default()
-                });
-                let m = masks.len() - 1;
-                self.view.masking.select(Some(m), Some(0));
-            }
-            _ => self
-                .messages
-                .warn(format!("A photo holds up to {} masks", MAX_GROUPS)),
+            _ => match crate::model::masks::room_for_another(masks) {
+                Ok(()) => {
+                    masks.push(MaskGroup {
+                        components: vec![component],
+                        ..Default::default()
+                    });
+                    let m = masks.len() - 1;
+                    self.view.masking.select(Some(m), Some(0));
+                }
+                Err(full) => self.messages.warn(full.message()),
+            },
         }
     }
     /// The Masking tool's keys: `[` `]` brush size (Shift: feather), O overlay, Delete
@@ -1273,11 +1275,13 @@ impl Editor {
                 "Invert",
             )
             .on_hover_text("Apply the adjustment outside the mask");
-            let full = self.document.edit.recipe().masks.len() >= MAX_GROUPS;
-            if ui
-                .add_enabled(!full, egui::Button::new("Duplicate"))
-                .clicked()
-            {
+            let room = crate::model::masks::room_for_another(&self.document.edit.recipe().masks);
+            let duplicate = ui.add_enabled(room.is_ok(), egui::Button::new("Duplicate"));
+            let duplicate = match room {
+                Ok(()) => duplicate,
+                Err(full) => duplicate.on_disabled_hover_text(full.message()),
+            };
+            if duplicate.clicked() {
                 self.duplicate_mask(i);
             }
             if ui
@@ -1908,6 +1912,7 @@ fn settings_identity(edit: &crate::edit_session::EditSession) -> (u64, u64) {
 mod tests {
     use super::*;
     use crate::app::develop::state::Tool;
+    use crate::model::masks::MAX_GROUPS;
 
     /// One frame of Develop with Masking open: its shortcuts, then its panel, in
     /// the order the workspace runs them.
