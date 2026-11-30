@@ -944,8 +944,10 @@ lossless; new ones start lossy.
   with `zune-jpegxl` 0.5.2, which loses bits in a long run of identical samples after
   noisy content ([etemesi254/zune-image#511](https://github.com/etemesi254/zune-image/issues/511)):
   a lossless export of a grainy photo with a flat area, such as a black border, could
-  be written as a file no decoder reads, at 16 bits with ordinary grain. Such files
-  can't be repaired; they need exporting again.
+  be written as a file no decoder reads. That holds for SDR as well as HDR: on a
+  synthetic 45 MP photo with a black lower part, ±2 codes of grain at 8 bits was
+  enough (±1 was not), and ordinary grain at 16 bits. Such files can't be repaired;
+  they need exporting again.
 
 JPEG XL also exports SDR, in 8-bit sRGB only, lossy or lossless as HDR is.
 
