@@ -2174,6 +2174,22 @@ mod tests {
         e.view.masking.clear_document();
         assert_eq!(e.scope_pin(), None, "another photo");
     }
+    /// A Duplicate's History step is named for the mask it copied, wherever
+    /// that mask is in the list.
+    #[test]
+    fn a_duplicates_step_names_the_mask_it_copied() {
+        let mut e = editor(&["A", "B"]);
+        e.document.edit.setup_mut().masks[1].components =
+            vec![MaskComponent::new(MaskShape::Linear {
+                from: [0.5, 0.],
+                to: [0.5, 0.5],
+            })];
+        let ctx = e.context.clone();
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.duplicate_mask(0));
+        assert_eq!(names(&e), ["A", "A copy", "B"]);
+        let (steps, applied) = e.document.edit.history().steps();
+        assert_eq!(steps[applied - 1].name, "Brush Mask");
+    }
     /// Duplicate refuses a mask past the limit, however it is asked for.
     #[test]
     fn duplicate_stops_at_the_mask_limit() {
