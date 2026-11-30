@@ -18,8 +18,10 @@
 //! RGBA reaching the editor's sink, with no Node. `--device cpu` renders on
 //! the CPU where the GPU would (the default), for the two side by side.
 #![forbid(unsafe_code)]
-use rawmakase_core::{Cancel, Context, Decode, Gpu, Parameter, RawDefaults};
-use rawmakase_electron::editor::{self, Config, Editor, Update, Work};
+use rawmakase_core::{
+    Cancel, Context, Decode, Gpu, Image, Parameter, RawDefaults, Recipe, Renderer, View,
+};
+use rawmakase_electron::editor::{self, Config, Editor, Pixels, Update};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc::channel;
@@ -41,6 +43,31 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// What one render is given: the photo's pixels, the edit and the view, as
+/// the render thread's job carries them.
+struct Work {
+    image: Image,
+    recipe: Recipe,
+    view: View,
+}
+
+/// One render, as the library's render loop makes it for the editor: the
+/// work's view, or its draft, as RGBA.
+fn render(
+    renderer: &mut Renderer,
+    work: &Work,
+    draft: bool,
+    cancel: Cancel<'_>,
+) -> rawmakase_core::Result<Pixels> {
+    let (image, recipe, view) = (&work.image, &work.recipe, work.view);
+    let frame = if draft {
+        renderer.render_draft(image, recipe, view, cancel)?
+    } else {
+        renderer.render(image, recipe, view, cancel)?
+    };
+    Ok(frame.into())
 }
 
 /// Flags with their values, in order.
@@ -76,31 +103,26 @@ fn export(args: &[String]) -> Result<(), Failure> {
         },
         |_| {},
     )?;
-    let mut edit = 0;
-    let mut next = || {
-        edit += 1;
-        edit
-    };
-    let asked = next();
-    editor.open(Path::new(photo), asked)?;
+    let key = editor.ask();
+    editor.open(key, Path::new(photo))?;
     for (name, value) in &flags {
         match *name {
             "set" => {
                 let (control, value) = value.split_once('=').ok_or("--set takes name=value")?;
-                editor.set_parameter(control, value.parse()?, false, next())?;
+                editor.set_parameter(key, control, value.parse()?, false)?;
             }
             "curve" => {
                 let (x, y) = value.split_once(',').ok_or("--curve takes x,y")?;
-                editor.curve_insert(x.parse()?, y.parse()?, next())?;
-                editor.release()?;
+                editor.curve_insert(key, x.parse()?, y.parse()?)?;
+                editor.release(key)?;
             }
             _ => {}
         }
     }
     if let Some(recipe) = flag("recipe") {
-        editor.save_as_preset(asked, Path::new(recipe))?;
+        editor.save_as_preset(key, Path::new(recipe))?;
     }
-    if let Some(note) = editor.export(asked, Path::new(out))? {
+    if let Some(note) = editor.export(key, Path::new(out))? {
         eprintln!("{note}");
     }
     Ok(())
@@ -157,7 +179,7 @@ fn bench(args: &[String]) -> Result<(), Failure> {
             };
             std::thread::sleep(pause);
             let started = Instant::now();
-            let pixels = editor::render(&mut renderer, &work, draft, Cancel::NEVER)?;
+            let pixels = render(&mut renderer, &work, draft, Cancel::NEVER)?;
             if run > 0 {
                 times.push(started.elapsed().as_secs_f64() * 1000.);
             }
@@ -186,7 +208,7 @@ fn bench(args: &[String]) -> Result<(), Failure> {
 }
 
 /// The editor the addon wraps, timed from `set_parameter` to the RGBA of
-/// that edit's frame (not a draft) in its sink.
+/// the frame (not a draft) of the revision it answered with, in its sink.
 fn through_editor(
     home: &Path,
     photo: &Path,
@@ -206,35 +228,43 @@ fn through_editor(
         },
         move |update| {
             if let Update::Frame {
-                edit,
+                revision,
                 draft: false,
                 pixels,
                 ..
             } = update
             {
-                let _ = frames_tx.send((edit, Instant::now(), [pixels.width, pixels.height]));
+                let _ = frames_tx.send((revision, Instant::now(), [pixels.width, pixels.height]));
             }
         },
     )?;
-    let wait = |edit: u32| loop {
+    // The first frame of `revision` or a later one.
+    let wait = |revision: u64| loop {
         let frame = frames.recv_timeout(Duration::from_secs(60))?;
-        if frame.0 == edit {
+        if frame.0 >= revision {
             break Ok::<_, Failure>(frame);
         }
     };
-    editor.open(photo, 1)?;
-    editor.set_view(edge, 1);
-    let mut size = wait(1)?.2;
+    let key = editor.ask();
+    let opened = editor.open(key, photo)?;
+    editor.set_view(edge);
+    let mut size = wait(revision(&opened)?)?.2;
     let mut times = Vec::new();
     for run in 0..runs {
-        let edit = run + 2;
         let exposure = -1. + 2. * (run % 21) as f32 / 20.;
         std::thread::sleep(pause);
         let started = Instant::now();
-        editor.set_parameter("exposure", exposure, false, edit)?;
-        let (_, shown, at) = wait(edit)?;
+        let set = editor.set_parameter(key, "exposure", exposure, false)?;
+        let (_, shown, at) = wait(revision(&set)?)?;
         times.push((shown - started).as_secs_f64() * 1000.);
         size = at;
     }
     Ok((times, size))
+}
+
+/// The revision an editor's answer says shows it.
+fn revision(answer: &serde_json::Value) -> Result<u64, Failure> {
+    Ok(answer["revision"]
+        .as_u64()
+        .ok_or("the answer has no revision")?)
 }
