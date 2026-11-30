@@ -657,7 +657,7 @@ fn main() -> Result<()> {
         }
         Some(Command::HalfCheck { files, reference }) => {
             for path in &files {
-                let check = rawmakase::half_check::check(path, lenses, reference);
+                let check = rawmakase::half_check::check(path, reference);
                 println!("{}", serde_json::to_string(&check)?);
             }
         }
