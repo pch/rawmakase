@@ -149,6 +149,25 @@ pub(crate) fn embedded_xmp(path: &Path) -> Option<Vec<u8>> {
 pub(crate) fn starts_as_tiff(path: &Path) -> bool {
     std::fs::File::open(path).is_ok_and(|file| rawmakase_model::tiff::Tiff::open(file, 0).is_some())
 }
+/// RAWs saved under a rendered file's name, for tests here and in other
+/// crates.
+#[cfg(any(test, feature = "test-support"))]
+pub use rawmakase_raw::saved_as_rendered_test_support;
+/// Whether the TIFF at `path` has a mark of a RAW saved as a TIFF, so that the
+/// RAW decoders are asked ([`rawmakase_raw::may_be_raw_tiff`]); `false` when it
+/// can't be read.
+pub(crate) fn may_be_raw_tiff(path: &Path) -> bool {
+    std::fs::File::open(path)
+        .is_ok_and(|file| rawmakase_raw::may_be_raw_tiff(std::io::BufReader::new(file)))
+}
+/// Whether the file at `path` is a Raspberry Pi's RAW, a JPEG with
+/// Broadcom's raw block after it ([`rawmakase_raw::is_raspberry_pi_raw`]);
+/// `false` when it can't be read.
+pub(crate) fn is_raspberry_pi_raw(path: &Path) -> bool {
+    std::fs::File::open(path)
+        .and_then(|mut file| rawmakase_raw::is_raspberry_pi_raw(&mut file))
+        .unwrap_or(false)
+}
 /// Whether the file at `path` is a JPEG or a PNG and not a RAW, whatever its
 /// name says ([`rawmakase_raw::is_rendered`]). `false` when it can't be read.
 pub(crate) fn is_rendered(path: &Path) -> bool {

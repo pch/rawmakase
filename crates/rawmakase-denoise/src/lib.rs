@@ -387,13 +387,14 @@ fn neural_engine_stalled() -> bool {
     }
 }
 
+/// Why a photo opened as a rendered file gets no AI Denoise.
+const RAW_ONLY: &str = "AI Denoise works on RAW files only.";
+
 /// Opens the RAW at `path` and packs its mosaic, as the service's jobs read it.
+/// Whether a photo is a RAW is the opening's to say, not its name's: the service
+/// refuses a photo opened as a rendered file before it reads anything
+/// ([`Service::request`], [`AiBase::get`]).
 pub fn open_mosaic(path: &Path, cancel: Cancel<'_>) -> Result<PackedBayer> {
-    if !crate::photo::source(path).is_raw() {
-        return Err(anyhow::Error::new(Unsupported(
-            "AI Denoise works on RAW files only.",
-        )));
-    }
     // The mosaic is the sensor's alone: which imported lens profile fits the
     // photo changes nothing in it, so none are read.
     crate::photo::open(path, &crate::photo::LensProfiles::none())?.packed_bayer(cancel)
@@ -646,7 +647,8 @@ impl Service {
         *self.shared.stored.lock().unwrap_or_else(|e| e.into_inner()) = Some(stored);
     }
     /// Asks for `request`'s photo in Develop. Its updates follow on its sink; a result
-    /// already cached arrives without running anything.
+    /// already cached arrives without running anything. A photo opened as a rendered
+    /// file is refused at once, whatever its file holds.
     pub fn request(&self, request: Request) {
         let Request {
             path,
@@ -656,6 +658,13 @@ impl Service {
             wanted,
             sink,
         } = request;
+        if plain.metadata.is_rendered() {
+            sink(Update {
+                plain: Arc::downgrade(&plain),
+                state: State::Failed(RAW_ONLY.into()),
+            });
+            return;
+        }
         if self.queue().stopped {
             return;
         }
@@ -1372,6 +1381,10 @@ impl AiBase for Service {
         plain: &Arc<CameraImage>,
         cancel: Cancel<'_>,
     ) -> Result<Arc<CameraImage>> {
+        // The photo as opened says whether it is a RAW, not the file's name.
+        if plain.metadata.is_rendered() {
+            return Err(anyhow::Error::new(Unsupported(RAW_ONLY)));
+        }
         let entry = self.entry(path, file, cancel)?;
         assemble(
             &ModelOutput {

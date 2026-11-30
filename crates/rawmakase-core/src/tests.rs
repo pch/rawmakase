@@ -82,6 +82,45 @@ fn a_file_that_is_not_there_is_missing_and_one_not_a_photo_unsupported() {
     assert_eq!(e.kind(), ErrorKind::Unsupported, "{e:#}");
 }
 
+/// A RAW saved under a rendered file's name, as a Kodak DCS's TIFF and a
+/// Raspberry Pi's JPEG are, opens as the RAW it is and decodes, and an open
+/// of one cancelled before it starts is cancelled; a TIFF and a JPEG that are
+/// rendered files open as rendered files.
+#[test]
+fn a_raw_saved_as_a_tiff_or_a_jpeg_opens_as_a_raw() {
+    use rawmakase_decode::raw::saved_as_rendered_test_support as saved;
+    let dir = tempfile::tempdir().unwrap();
+    for (name, bytes, make) in [
+        ("scan.tif", saved::kodak_dcs_tiff(), "Kodak"),
+        ("pi.jpg", saved::raspberry_pi_jpeg(), "Broadcom"),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let stop = AtomicBool::new(true);
+        let e = context().open(&path, Cancel::new(&stop)).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Cancelled, "{name}: {e:#}");
+        let photo = context().open(&path, Cancel::NEVER).unwrap();
+        let m = photo.metadata();
+        assert!(!m.rendered && m.make == make, "{name}: {m:?}");
+        let image = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
+        assert_eq!(
+            (
+                image.camera().metadata.width,
+                image.camera().metadata.height
+            ),
+            (m.width, m.height),
+            "{name}"
+        );
+    }
+    let rgb = ::image::RgbImage::from_pixel(4, 2, ::image::Rgb([200, 100, 50]));
+    for name in ["export.tif", "export.jpg"] {
+        let path = dir.path().join(name);
+        rgb.save(&path).unwrap();
+        let photo = context().open(&path, Cancel::NEVER).unwrap();
+        assert!(photo.metadata().rendered, "{name}");
+    }
+}
+
 /// A file of a kind the readers know but don't read, an AVIF that needs a
 /// crop applied here, is unsupported: an app says so and moves on.
 #[test]

@@ -30,6 +30,7 @@ mod levels;
 mod names;
 mod partial;
 mod preview;
+mod saved_as_rendered;
 mod sensor;
 mod variant;
 mod vendor;
@@ -42,12 +43,16 @@ pub use partial::{
     PartialHeader, PartialPreview, header_from_file, largest_preview_from_file, preview_from_file,
 };
 pub use preview::{NoPreview, is_jpeg_xl};
+pub use saved_as_rendered::{is_raspberry_pi_raw, may_be_raw_tiff};
 pub use sensor::{Sensor, SensorData};
 pub use variant::Variant;
 
 /// Synthetic High Efficiency codestreams, for other crates' tests.
 #[cfg(any(test, feature = "test-support"))]
 pub use codec::nikon_he::tests as nikon_high_efficiency_test_support;
+/// RAWs saved under a rendered file's name, for other crates' tests.
+#[cfg(any(test, feature = "test-support"))]
+pub use saved_as_rendered::test_support as saved_as_rendered_test_support;
 
 /// The decoders' version, for the About window and fingerprints.
 pub const VERSION: &str = concat!("RAWmakase ", env!("CARGO_PKG_VERSION"));

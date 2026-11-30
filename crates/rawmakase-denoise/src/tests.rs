@@ -1447,3 +1447,31 @@ fn overlapping_stops_both_see_a_worker_still_running() {
     );
     assert!(!first.join().unwrap(), "the first stop");
 }
+
+/// A photo opened as a rendered file is refused at once, whatever its file holds
+/// (a RAW saved as a TIFF, which the desktop opens as its thumbnail): Develop hears
+/// why, an export fails, the model never runs and nothing is stored. The same file
+/// opened as a RAW runs.
+#[test]
+fn a_photo_opened_as_a_rendered_file_is_refused_before_anything_runs() {
+    let f = fixture(Provider::Cpu, Behaviour::default());
+    let photo = f.photo("scan.tif");
+    let raw = f.plain();
+    let mut rendered = (*raw).clone();
+    rendered.metadata.source = crate::camera_data::Source::Rendered;
+    let rendered = Arc::new(rendered);
+    let (rx, _wanted) = f.request(&photo, &rendered, None);
+    match until_final(&rx).as_slice() {
+        [State::Failed(why)] => assert_eq!(why, RAW_ONLY),
+        states => panic!("{states:?}"),
+    }
+    let Err(e) = export(&f.service, &photo, &rendered, Cancel::NEVER) else {
+        panic!("a rendered photo exported with AI Denoise");
+    };
+    assert_eq!(e.to_string(), RAW_ONLY);
+    assert_eq!(f.behaviour.runs.load(Ordering::SeqCst), 0);
+    let key = key_at(f.service.cache(), &photo, Provider::Cpu).unwrap();
+    assert!(!f.service.cache().contains(&key));
+    export(&f.service, &photo, &raw, Cancel::NEVER).unwrap();
+    assert_eq!(f.behaviour.runs.load(Ordering::SeqCst), tiles());
+}

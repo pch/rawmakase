@@ -267,7 +267,7 @@ pub(crate) fn open(bytes: &[u8], t: TiffFile) -> Result<RawInfo> {
 
 /// Canon maker-note RawDataOffset: where the EOS-1D's and 1Ds's TIF keeps
 /// its lossless JPEG stream.
-const RAW_DATA_OFFSET: u16 = 0x0081;
+pub(crate) const RAW_DATA_OFFSET: u16 = 0x0081;
 /// WhiteBalanceTable: its first three words the as-shot levels (red, green,
 /// blue).
 const WHITE_BALANCE_TABLE: u16 = 0x00a4;

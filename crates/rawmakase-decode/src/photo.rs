@@ -42,26 +42,62 @@ impl Opened {
 /// calls it rendered. The Library never lists such a file from a folder,
 /// though an imported Lightroom catalog's rows may have such names. A
 /// cancelled open says so when either opener saw it.
+///
+/// This is the desktop's opening: a file its Library lists as rendered (a
+/// `.tif`, a `.jpg`) opens rendered, as its thumbnail, its starting settings
+/// and its catalog row have it, until the desktop moves to
+/// [`open_by_content`]'s rule with a catalog pass. [`open_by_content`] opens
+/// such a file as the RAW it may be.
 pub fn open_source(path: &Path, lenses: &LensProfiles, cancel: Cancel<'_>) -> Result<Opened> {
     match source(path) {
         Source::Raw => open(path, lenses).map(Opened::Raw),
-        Source::Rendered if unlisted(path) && crate::raw::starts_as_tiff(path) => {
-            match open(path, lenses) {
-                Ok(raw) => Ok(Opened::Raw(raw)),
-                // Not a RAW the decoders read: a rendered TIFF, or the RAW
-                // decoders' error when it isn't that either.
-                Err(e) => rendered(path, cancel)
-                    .map_err(|rendered| if cancel.is_cancelled() { rendered } else { e }),
-            }
-        }
+        Source::Rendered if unlisted_tiff(path) => raw_else_rendered(path, lenses, cancel),
         Source::Rendered => rendered(path, cancel),
     }
 }
 
-/// Whether the Library lists `path` neither as a RAW nor as a rendered format.
-fn unlisted(path: &Path) -> bool {
+/// Opens `path` as [`open_source`] does, and a file named as a rendered
+/// file that is a RAW as that RAW: a RAW some cameras save as a TIFF (the
+/// EOS-1D's and 1Ds's, Kodak's DCS, Phase One's and Leaf's backs, a DNG so
+/// named) when [`crate::raw::may_be_raw_tiff`] finds its container's mark,
+/// and a Raspberry Pi's JPEG with its raw block
+/// ([`crate::raw::is_raspberry_pi_raw`]). For a caller with no Library to
+/// agree with, the embedding library, which opens one file as what it is.
+/// Asking costs a TIFF a few small reads and a JPEG a read of the file whole
+/// before it is decoded.
+pub fn open_by_content(path: &Path, lenses: &LensProfiles, cancel: Cancel<'_>) -> Result<Opened> {
+    use rawmakase_model::storage::RasterFormat;
+    let ask_the_raw_decoders = match (source(path), RasterFormat::of(path)) {
+        (Source::Raw, _) => return open(path, lenses).map(Opened::Raw),
+        (Source::Rendered, Some(RasterFormat::Tiff)) => crate::raw::may_be_raw_tiff(path),
+        (Source::Rendered, Some(RasterFormat::Jpeg)) => crate::raw::is_raspberry_pi_raw(path),
+        (Source::Rendered, _) => unlisted_tiff(path),
+    };
+    if ask_the_raw_decoders {
+        raw_else_rendered(path, lenses, cancel)
+    } else {
+        rendered(path, cancel)
+    }
+}
+
+/// Opens `path` as a RAW when the RAW decoders read it, else as a rendered
+/// file; the RAW decoders' error when it is neither, unless the open was
+/// cancelled.
+fn raw_else_rendered(path: &Path, lenses: &LensProfiles, cancel: Cancel<'_>) -> Result<Opened> {
+    match open(path, lenses) {
+        Ok(raw) => Ok(Opened::Raw(raw)),
+        Err(e) => rendered(path, cancel)
+            .map_err(|rendered| if cancel.is_cancelled() { rendered } else { e }),
+    }
+}
+
+/// Whether `path` is a TIFF under a name the Library lists neither as a RAW
+/// nor as a rendered format (an ORI, an STI), which both openings ask the RAW
+/// decoders about.
+fn unlisted_tiff(path: &Path) -> bool {
     !rawmakase_model::storage::is_raw(path)
         && rawmakase_model::storage::RasterFormat::of(path).is_none()
+        && crate::raw::starts_as_tiff(path)
 }
 
 fn rendered(path: &Path, cancel: Cancel<'_>) -> Result<Opened> {
@@ -898,6 +934,47 @@ mod tests {
             }
             super::Opened::Raw(_) => panic!("a PNG must open as rendered"),
         }
+    }
+
+    /// A RAW saved as a TIFF or a JPEG opens as its RAW by its content, and as
+    /// the rendered file it is named (its thumbnail, its JPEG) by the
+    /// desktop's opening, as its Library lists it; a TIFF with a RAW
+    /// container's mark that is no RAW opens rendered by its content too.
+    #[test]
+    fn a_raw_saved_as_a_tiff_or_a_jpeg_opens_as_a_raw_by_its_content() {
+        use crate::raw::saved_as_rendered_test_support as saved;
+        let dir = tempfile::tempdir().unwrap();
+        let none = crate::photo::LensProfiles::none();
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(8, 8, image::Rgb([118, 118, 118]))
+            .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+            .unwrap();
+        for (name, bytes, size) in [
+            ("scan.tif", saved::kodak_dcs_tiff(), (2, 1)),
+            ("pi.jpg", saved::raspberry_pi_after(jpeg.get_ref()), (8, 8)),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            assert!(
+                matches!(
+                    super::open_by_content(&path, &none, Cancel::NEVER).unwrap(),
+                    super::Opened::Raw(_)
+                ),
+                "{name}"
+            );
+            match super::open_source(&path, &none, Cancel::NEVER).unwrap() {
+                super::Opened::Rendered(image) => {
+                    assert_eq!((image.width, image.height), size, "{name}")
+                }
+                super::Opened::Raw(_) => panic!("{name}: the desktop opens it as named"),
+            }
+        }
+        let marked = dir.path().join("export.tif");
+        std::fs::write(&marked, saved::marked_rendered_tiff()).unwrap();
+        assert!(matches!(
+            super::open_by_content(&marked, &none, Cancel::NEVER).unwrap(),
+            super::Opened::Rendered(_)
+        ));
     }
 
     /// A TIFF under a name the Library lists as neither a RAW nor a
