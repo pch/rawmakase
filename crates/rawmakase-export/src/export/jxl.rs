@@ -85,12 +85,10 @@ pub(super) fn distance(quality: u8) -> f32 {
 /// jixel's settings for a lossy frame at `distance` in `colour_encoding`: its fast
 /// effort, which encodes a 45 MP photo in seconds (docs/records/hdr-stage1-results.md).
 fn lossy_config(distance: f32, colour_encoding: jixel::ColorEncoding) -> jixel::EncodeConfig {
-    jixel::EncodeConfig {
-        distance,
-        color_encoding: colour_encoding,
-        speed: jixel::Speed::Fast,
-        ..Default::default()
-    }
+    jixel::EncodeConfig::default()
+        .with_distance(distance)
+        .with_color_encoding(colour_encoding)
+        .with_speed(jixel::Speed::Fast)
 }
 
 /// A lossy codestream of 16-bit PQ samples (`pq`, interleaved RGB: absolute display
@@ -130,10 +128,7 @@ pub(super) fn lossy_hdr_codestream(
         transfer: jixel::TransferFunction::Smpte2084,
         rendering_intent: jixel::RenderingIntent::Relative,
     };
-    let config = jixel::EncodeConfig {
-        intensity_target: Some(intensity_target),
-        ..lossy_config(distance, encoding)
-    };
+    let config = lossy_config(distance, encoding).with_intensity_target(intensity_target);
     let encoded = jixel::encode_image_16bit(pq, width as usize, height as usize, &config)
         .map_err(|e| anyhow::anyhow!("JPEG XL encoding failed: {e:?}"))?;
     let as_pq = Colour::Hdr {

@@ -40,8 +40,8 @@ unicode-normalization.workspace = true
 # image header of lossless files (color encoding, tone mapping) and the container.
 # Pinned exactly: it is young and its API changes between releases, so each
 # upgrade is reviewed (docs/dependencies.md). Without its default features it
-# leaves out the metric crates and the experimental splines; the SIMD paths are
-# chosen at run time.
+# leaves out two of its three metric crates and the experimental splines; the
+# SIMD paths are chosen at run time.
 jixel = { version = "=0.5.13", default-features = false, features = ["neon", "sse", "avx"] }
 
 [dev-dependencies]
