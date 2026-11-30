@@ -1042,7 +1042,10 @@ fn a_profile_s_description_doesnt_depend_on_its_folder() {
     let described = |dir: &Path| {
         std::fs::write(dir.join("a.lcp"), &text).unwrap();
         let cache = tempfile::tempdir().unwrap();
-        let library = Library::load(&stamp(&[dir.to_path_buf()]), Some(&at(cache.path(), "b")));
+        let at = at(cache.path(), "b");
+        // Made, then read back from the index.
+        let _ = Library::load(&stamp(&[dir.to_path_buf()]), Some(&at));
+        let library = Library::load(&stamp(&[dir.to_path_buf()]), Some(&at));
         let profile = &library.profiles[0];
         let before = format!("{profile:?}");
         assert!(profile.entries().is_some());
@@ -1064,23 +1067,21 @@ fn a_profile_s_description_doesnt_depend_on_its_folder() {
 fn folders_sharing_a_cache_keep_each_other_s_profiles() {
     let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let cache = tempfile::tempdir().unwrap();
-    for (dir, lens) in [(one.path(), "35mm F2"), (two.path(), "50mm F1.4")] {
-        std::fs::write(
-            dir.join("a.lcp"),
-            test_profile("Testcam", lens, "A", 0., 0.),
-        )
-        .unwrap();
+    // Named apart, so the index is searched by name: JSON escapes a
+    // Windows path's backslashes.
+    for (dir, name, lens) in [
+        (one.path(), "one.lcp", "35mm F2"),
+        (two.path(), "two.lcp", "50mm F1.4"),
+    ] {
+        std::fs::write(dir.join(name), test_profile("Testcam", lens, "A", 0., 0.)).unwrap();
     }
     let at = at(cache.path(), "build");
     let load = |dir: &Path| Library::load(&stamp(&[dir.to_path_buf()]), Some(&at));
     let _ = load(one.path());
     let _ = load(two.path());
     let index = std::fs::read_to_string(&at.path).unwrap();
-    for dir in [one.path(), two.path()] {
-        assert!(
-            index.contains(&*dir.join("a.lcp").to_string_lossy()),
-            "{index}"
-        );
+    for name in ["one.lcp", "two.lcp"] {
+        assert!(index.contains(name), "{index}");
     }
     // The first folder's profile is read from the index, not its file.
     #[cfg(unix)]
@@ -1094,7 +1095,6 @@ fn folders_sharing_a_cache_keep_each_other_s_profiles() {
             "made again"
         );
     }
-    let gone = two.path().join("a.lcp");
     drop(two);
     // A profile added makes the index again, without the gone folder's.
     std::fs::write(
@@ -1104,5 +1104,5 @@ fn folders_sharing_a_cache_keep_each_other_s_profiles() {
     .unwrap();
     assert_eq!(load(one.path()).profiles.len(), 2);
     let index = std::fs::read_to_string(&at.path).unwrap();
-    assert!(!index.contains(&*gone.to_string_lossy()), "{index}");
+    assert!(!index.contains("two.lcp"), "{index}");
 }
