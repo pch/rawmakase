@@ -880,16 +880,6 @@ pub(in crate::app) fn brightness_ticks(ui: &egui::Ui, axis: Rect, marks: Marks) 
     // Hung from the bars' baseline, so a tick reads as a mark on its axis.
     let top = axis.bottom() + 1.;
     let bottom = top + TICK;
-    if let Some(rgb) = pointer {
-        let dot = palette.tone(Tone::BRIGHT).gamma_multiply(0.5);
-        let at = Pos2::new(x(rgb), (top + bottom) / 2.);
-        painter.circle_filled(at, 1.5, dot);
-        ui.interact(
-            Rect::from_center_size(at, Vec2::splat(3.)),
-            pointer_dot_id(),
-            Sense::hover(),
-        );
-    }
     // The reference's first, so the edit's, which move, draw over them, and
     // the focused last of all.
     let mut ticks: Vec<_> = [(true, &points[1]), (false, &points[0])]
@@ -930,6 +920,17 @@ pub(in crate::app) fn brightness_ticks(ui: &egui::Ui, axis: Rect, marks: Marks) 
         if response.hovered() {
             hovered = Some(response);
         }
+    }
+    // Over the ticks, as on the scope.
+    if let Some(rgb) = pointer {
+        let dot = palette.tone(Tone::BRIGHT).gamma_multiply(0.5);
+        let at = Pos2::new(x(rgb), (top + bottom) / 2.);
+        painter.circle_filled(at, 1.5, dot);
+        ui.interact(
+            Rect::from_center_size(at, Vec2::splat(3.)),
+            pointer_dot_id(),
+            Sense::hover(),
+        );
     }
     if let Some(response) = hovered {
         response.on_hover_ui(|ui| brightness_tip_ui(ui, &points));
@@ -1141,13 +1142,15 @@ impl Editor {
         // can lie off the scope, and is marked at its edge pointing out rather
         // than lost; the zoom stays, as the pointer may be passing over it.
         let pointer_rgb = edit.and_then(|(m, _)| self.view.readout.marked(m.pixels()));
+        let colors = [edit_rgb, reference_rgb];
+        let hovered = self.sample_marks(ui, &painter, plot, point, &colors);
+        // Drawn over the sample points, as the pointer may be finding which
+        // point is which.
         if let Some(rgb) = pointer_rgb {
             let mark = pointer_mark(plot, point(chroma(rgb)));
             let ink = palette.tone(Tone::BRIGHT).gamma_multiply(0.85);
             draw_pointer_mark(&painter, mark, ink);
         }
-        let colors = [edit_rgb, reference_rgb];
-        let hovered = self.sample_marks(ui, &painter, plot, point, &colors);
         if self.view.sample_points.hover_in_scope(hovered) {
             // The crosses were drawn with the focus before; draw them again,
             // as the pointer may have come to rest.
@@ -1709,6 +1712,25 @@ mod tests {
         output.textures_delta.clear();
     }
 
+    /// One frame of the scope's card as [`card_frame`] draws it, and the
+    /// shapes it painted, in paint order.
+    fn card_shapes(ctx: &egui::Context, e: &mut Editor) -> Vec<egui::epaint::ClippedShape> {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400., 800.))),
+                ..Default::default()
+            },
+            |ui| {
+                crate::app::ui::shots::panel(ui.ctx(), 330., |ui| {
+                    let frame = e.begin_edit_frame();
+                    e.scope_cards(ui, true);
+                    e.finish_edit_frame(frame, ui.ctx());
+                });
+            },
+        );
+        output.shapes
+    }
+
     fn press(pos: Pos2, pressed: bool) -> egui::Event {
         egui::Event::PointerButton {
             pos,
@@ -2014,6 +2036,71 @@ mod tests {
         );
         e.view.readout.at = None;
         assert_eq!(dot(&mut e), None, "gone when the pointer leaves");
+        let _ = e.vectorscope.stop();
+    }
+
+    /// The pointer's marks draw over the sample points', on the scope and
+    /// under the histogram, as the pointer may be finding which point is
+    /// which.
+    #[test]
+    fn the_pointers_marks_draw_over_the_sample_points() {
+        let ctx = egui::Context::default();
+        let (mut e, _) =
+            crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+        e.module = crate::app::Module::Develop;
+        e.view.vectorscope.shown = true;
+        let recipe = e.document.edit.recipe().clone();
+        e.show_rendered(
+            &crate::rendered::Rendered {
+                width: 40,
+                height: 30,
+                pixels: vec![[0.25; 3]; 1200],
+            },
+            recipe,
+        );
+        // The point and the pointer on one pixel of a flat photo, so their
+        // marks lie on each other.
+        e.view.sample_points = placed(true, Some([0.5, 0.5]), None);
+        e.view.readout.at = Some([0.5, 0.5]);
+        let start = std::time::Instant::now();
+        loop {
+            card_frame(&ctx, &mut e, vec![]);
+            card_frame(&ctx, &mut e, vec![]);
+            if ctx.read_response(pointer_dot_id()).is_some()
+                && ctx.read_response(sample_mark_id(false, 0)).is_some()
+            {
+                break;
+            }
+            assert!(start.elapsed().as_secs() < 20, "no marks");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let shapes = card_shapes(&ctx, &mut e);
+        let cross = ctx.read_response(sample_mark_id(false, 0)).unwrap().rect;
+        let tick = ctx
+            .read_response(brightness_mark_id(false, 0))
+            .unwrap()
+            .rect;
+        let dot = ctx.read_response(pointer_dot_id()).unwrap().rect;
+        let last = |within: Rect, circle: bool| {
+            shapes
+                .iter()
+                .rposition(|s| match &s.shape {
+                    egui::Shape::Circle(c) => circle && within.contains(c.center),
+                    egui::Shape::LineSegment { points, .. } => {
+                        !circle && within.contains(points[0].lerp(points[1], 0.5))
+                    }
+                    _ => false,
+                })
+                .unwrap()
+        };
+        assert!(
+            last(cross, true) > last(cross, false),
+            "the ring over the cross"
+        );
+        assert!(
+            last(dot, true) > last(tick.union(dot), false),
+            "the dot over the tick"
+        );
         let _ = e.vectorscope.stop();
     }
 
