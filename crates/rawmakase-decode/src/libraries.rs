@@ -18,6 +18,10 @@ use rawmakase_model::camera_profiles::ProfileLibrary;
 use rawmakase_model::lens::lensfun::installed;
 use std::path::{Path, PathBuf};
 
+/// The imported lens profiles' index in a cache folder
+/// ([`rawmakase_model::lens::lcp::Profiles::indexed_at`]).
+pub const LENS_PROFILE_INDEX: &str = "lens-profiles-index.json";
+
 /// How much the caches in a cache folder may hold, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CacheLimits {
@@ -81,8 +85,15 @@ impl Libraries {
                 Some(dir.to_path_buf()),
             ),
         };
+        let lenses = LensProfiles::in_data_dirs(data_dirs);
+        // The lens profiles' identities are kept in the cache folder, so a run
+        // parses only the profiles added or changed since the last.
+        let lenses = match cache {
+            Some((dir, _, build)) => lenses.indexed_at(dir.join(LENS_PROFILE_INDEX), build),
+            None => lenses,
+        };
         Self {
-            lenses: LensProfiles::in_data_dirs(data_dirs),
+            lenses,
             profiles: ProfileLibrary::in_data_dirs(data_dirs),
             presets: PresetLibrary::in_data_dirs(data_dirs),
             lensfun: data_dirs
@@ -146,6 +157,10 @@ mod tests {
         assert_eq!(libraries.ai_denoise.dir(), root.join("ai-denoise"));
         assert_eq!(libraries.ai_denoise.limit(), 9);
         assert_eq!(
+            libraries.lenses.index(),
+            Some(root.join(LENS_PROFILE_INDEX).as_path())
+        );
+        assert_eq!(
             libraries.fits.dir(),
             Some(root.join("camera-look").as_path())
         );
@@ -159,6 +174,7 @@ mod tests {
     fn without_a_cache_nothing_is_kept() {
         let libraries = Libraries::default();
         assert!(libraries.cache_dir.is_none() && libraries.fits.dir().is_none());
+        assert!(libraries.lenses.index().is_none());
         assert!(!libraries.decoded.contains("any"));
         assert_eq!(libraries.decoded.purge(), 0);
         assert_eq!(

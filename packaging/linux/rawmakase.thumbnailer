@@ -1,0 +1,4 @@
+[Thumbnailer Entry]
+TryExec=rawmakase
+Exec=rawmakase thumbnail --size %s %i %o
+MimeType=image/x-hasselblad-3fr;image/x-sony-arw;image/x-canon-cr2;image/x-canon-cr3;image/x-canon-crw;image/x-kodak-dcr;image/x-adobe-dng;image/x-epson-erf;image/x-hasselblad-fff;image/x-phaseone-iiq;image/x-kodak-k25;image/x-kodak-kdc;image/x-mamiya-mef;image/x-leaf-mos;image/x-minolta-mrw;image/x-nikon-nef;image/x-nikon-nrw;image/x-olympus-orf;image/x-pentax-pef;image/x-fuji-raf;image/x-panasonic-rw;image/x-panasonic-rw2;image/x-sony-sr2;image/x-sony-srf;image/x-samsung-srw;
