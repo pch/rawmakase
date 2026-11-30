@@ -704,6 +704,7 @@ the validation docs.
 | [Makefile](../Makefile) | Build/check and local install/uninstall shortcuts. |
 | [packaging/macos/app.sh](../packaging/macos/app.sh), [Info.plist](../packaging/macos/Info.plist) | Local Finder-launchable macOS bundle and its metadata. |
 | [rawmakase.desktop](../packaging/applications/rawmakase.desktop), [rawmakase.svg](../packaging/icons/rawmakase.svg) | Linux launcher and application icon. |
+| [rawmakase.thumbnailer](../packaging/linux/rawmakase.thumbnailer) | The file managers' thumbnailer: `rawmakase thumbnail --size %s %i %o` for each RAW type RAWmakase opens, installed in `/usr/share/thumbnailers` by the Linux packages and by `make install` under `/usr`; its types are checked against the RAW extensions (`storage::files`' tests). |
 | [LICENSE](../LICENSE), [Adobe notice](../licenses/Adobe-DNG-SDK.txt) | Project licensing and third-party DNG attribution. |
 | [README](../README.md) | Build/run instructions, controls, CLI examples and supported scope. |
 | [Documentation index](README.md) | Every page under `docs/`, with its status (Current, Record or Plan). |

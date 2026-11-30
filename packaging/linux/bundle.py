@@ -67,7 +67,8 @@ def main():
                            (root / "licenses/Ubuntu-UFL.txt", licenses / "Ubuntu-UFL.txt"),
                            (root / "licenses/emoji-icon-font-MIT.txt", licenses / "emoji-icon-font-MIT.txt"),
                            (root / "packaging/applications/rawmakase.desktop", stage / "usr/share/applications/rawmakase.desktop"),
-                           (root / "packaging/icons/rawmakase.svg", stage / "usr/share/icons/hicolor/scalable/apps/rawmakase.svg")]:
+                           (root / "packaging/icons/rawmakase.svg", stage / "usr/share/icons/hicolor/scalable/apps/rawmakase.svg"),
+                           (root / "packaging/linux/rawmakase.thumbnailer", stage / "usr/share/thumbnailers/rawmakase.thumbnailer")]:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
     # These are supplied by the supported distribution, including its GPU stack.
