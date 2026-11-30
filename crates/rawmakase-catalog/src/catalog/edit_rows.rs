@@ -233,7 +233,8 @@ pub(super) fn write_edit(
                 &[id, data],
             )?;
         }
-        // An empty History stores as none (Sync's Undo on a photo that had none).
+        // An empty History stores as none (Sync's Undo on a photo that had
+        // none, a cleared History).
         (HistoryUpdate::Replace(_), None) => {
             w.execute(sql!("DELETE FROM develop_history WHERE photo=?"), &[id])?;
         }

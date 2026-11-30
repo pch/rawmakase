@@ -1922,6 +1922,26 @@ the crates directly has to change.
   reason a protected edit gives reads "Its History is from a newer
   release" or "Its History can't be read (…)", and no longer names
   RAWmakase.
+- *Clear History is an operation of the session.* An app emptied History
+  by opening the edit again without its History and storing an analysis
+  that changed nothing, only to mark the edit for saving; and that save
+  kept the stored History, since a save with no steps left what was
+  stored (`HistoryUpdate::of`). `EditSession::clear_history` keeps the
+  settings, empties History and marks the edit to be saved, ending a held
+  gesture first and leaving a protected edit protected; inside a frame,
+  the frame's change is where the emptied History starts, as with Undo.
+  What a session's save does to the stored History is now the session's
+  to say (`Saving::history_update`): keep it when its History has no steps
+  and wasn't cleared, replace it otherwise, so a cleared History is stored as none.
+  The desktop has no Clear History and gains none; one would first need
+  its shared undo log to say what Undo does across a clear.
+  *Changed for callers:* `HistoryUpdate` is the model's
+  (`model::saved_history`), re-exported by the catalog as before and now by
+  `rawmakase-editing`;
+  `HistoryUpdate::of` is removed: save with `saving.history_update()`;
+  `Saving::history` is no longer public (the History to write is in
+  `history_update()`'s `Replace`), and `Saving` is made only by
+  `begin_save`.
 
 ## Deferred
 

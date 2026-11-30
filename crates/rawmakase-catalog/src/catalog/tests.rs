@@ -1342,7 +1342,29 @@ fn develop_history_saves_with_the_edit_and_goes_with_the_photo() -> Result<()> {
         "UPDATE develop_history SET data=? WHERE photo=?",
         rusqlite::params![later, id.0],
     )?;
-    // Saving with nothing recorded (an export-only change) keeps that History.
+    // Saving that keeps it (an export-only change) keeps that History.
+    c.save_edit(
+        id,
+        &photo,
+        &crate::storage::Identity::read(&photo)?,
+        &edited,
+        &export,
+        HistoryUpdate::Keep,
+    )?;
+    let count = |c: &Catalog| -> Result<i64> {
+        Ok(c.db_for_tests()
+            .query_row("SELECT COUNT(*) FROM develop_history", [], |r| r.get(0))?)
+    };
+    assert_eq!(count(&c)?, 1);
+    c.save_edit(
+        id,
+        &photo,
+        &crate::storage::Identity::read(&photo)?,
+        &edited,
+        &export,
+        HistoryUpdate::Replace(&history),
+    )?;
+    // Replacing it with an empty one stores none, as a cleared History is.
     let empty = SavedHistory {
         origin: edited.clone(),
         steps: Vec::new(),
@@ -1354,13 +1376,10 @@ fn develop_history_saves_with_the_edit_and_goes_with_the_photo() -> Result<()> {
         &crate::storage::Identity::read(&photo)?,
         &edited,
         &export,
-        HistoryUpdate::of(&empty),
+        HistoryUpdate::Replace(&empty),
     )?;
-    let count = |c: &Catalog| -> Result<i64> {
-        Ok(c.db_for_tests()
-            .query_row("SELECT COUNT(*) FROM develop_history", [], |r| r.get(0))?)
-    };
-    assert_eq!(count(&c)?, 1);
+    assert_eq!(c.load_history(id), StoredHistory::None);
+    assert_eq!(count(&c)?, 0);
     c.save_edit(
         id,
         &photo,

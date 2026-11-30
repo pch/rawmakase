@@ -1,5 +1,7 @@
 //! A photo's Develop History as it is kept between sessions: plain values, so the
-//! History that edits it and the catalog that stores it each depend only on these.
+//! History that edits it and the catalog that stores it each depend only on these:
+//! what was stored ([`StoredHistory`]) and what a save does to it
+//! ([`HistoryUpdate`]).
 use super::recipe::Recipe;
 
 /// A History as saved: the state before its first step, every step with the state it
@@ -75,23 +77,11 @@ impl std::error::Error for HistoryNotRead {}
 pub enum HistoryUpdate<'a> {
     /// Leave it: the edit changed outside Develop's History (Undo after moving to
     /// another photo, a sidecar import), which the History notices when the photo
-    /// next opens.
+    /// next opens, or a session's History has no steps and wasn't cleared.
     Keep,
-    /// Replace it with this one. The caller has read the stored History with
+    /// Replace it with this one; one with no steps is stored as none. The
+    /// caller has read the stored History with
     /// [`StoredHistory::readable`] and continues from it: one that couldn't be
     /// read must not be replaced, and the catalog doesn't check that.
     Replace(&'a SavedHistory),
-}
-
-impl<'a> HistoryUpdate<'a> {
-    /// How saving the edit treats the stored History, given `history`. Without steps
-    /// nothing was recorded here, so a stored one (even one this release can't
-    /// read) is kept.
-    pub fn of(history: &'a SavedHistory) -> Self {
-        if history.steps.is_empty() {
-            Self::Keep
-        } else {
-            Self::Replace(history)
-        }
-    }
 }
