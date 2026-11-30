@@ -19,6 +19,8 @@
 //! Fitting is deterministic; nothing here reads or writes the catalog or a cache.
 use rawmakase_cancel::Cancel;
 pub mod cache;
+#[cfg(test)]
+mod film_looks_fit;
 mod gate;
 mod pairs;
 mod solve;

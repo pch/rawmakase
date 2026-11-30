@@ -106,9 +106,19 @@ enum Command {
     /// "color_space"}; existing outputs are skipped. A job's `color_space` (srgb,
     /// adobe-rgb or prophoto) replaces --color-space.
     RenderBatch(rawmakase::render_command::RenderBatch),
+    /// Write a photo's thumbnail, made from what the file holds (a RAW's
+    /// embedded preview, a JPEG, PNG, TIFF or HEIC decoded), upright, without
+    /// developing it or reading lens profiles: a freedesktop thumbnailer's
+    /// `rawmakase thumbnail --size %s %i %o`. OUTPUT is encoded as its
+    /// extension says (png, jpg, jpeg, webp; PNG for any other) and replaced
+    /// if it exists.
     Thumbnail {
         input: PathBuf,
         output: PathBuf,
+        /// The long edge in pixels; never enlarged. Without it, the preview's
+        /// own size.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        size: Option<u32>,
     },
     Render(rawmakase::render_command::Render),
     /// Merge a bracket of RAWs into one HDR DNG (linear raw, half-precision
@@ -415,6 +425,17 @@ fn main() -> Result<()> {
     attach_console();
     // Before anything else: this process may be the update helper.
     let launch = rawmakase::updates::intercept();
+    let a = Args::parse_from(&launch.arguments);
+    // A file manager runs this once per file it shows: before the thread
+    // pool and the libraries, which a thumbnail uses neither of.
+    if let Some(Command::Thumbnail {
+        input,
+        output,
+        size,
+    }) = &a.command
+    {
+        return rawmakase::thumbnail::command(input, output, *size);
+    }
     // Pixel work gets every logical CPU, so an export or a render uses the
     // whole machine (#1229). Peak memory grows little with the thread count:
     // a 24 MP Bayer export peaked at 1.4 GB on both 8 and 16 threads, and a
@@ -424,7 +445,6 @@ fn main() -> Result<()> {
         .num_threads(std::thread::available_parallelism().map_or(4, std::num::NonZero::get))
         .build_global()
         .ok();
-    let a = Args::parse_from(&launch.arguments);
     // What the commands and the desktop open photos with, as the environment
     // configures it, made once for the process. Making it reads nothing.
     let libraries = &rawmakase::environment::libraries();
@@ -596,15 +616,7 @@ fn main() -> Result<()> {
                 },
             )?;
         }
-        Some(Command::Thumbnail { input, output }) => {
-            use std::io::Write;
-            let data = rawmakase::photo::open(&input, lenses)?.thumbnail()?;
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(output)?;
-            f.write_all(&data)?;
-        }
+        Some(Command::Thumbnail { .. }) => unreachable!("run before the libraries are made"),
         Some(Command::Render(options)) => {
             let context = |gpu| command_line_context(libraries, gpu);
             rawmakase::render_command::render(

@@ -1067,8 +1067,9 @@ fn solve(a: &[f64; 81], b: &[f64; 9], n: usize) -> Option<[f64; 9]> {
         m.swap(col, pivot);
         for row in col + 1..n {
             let f = m[row][col] / m[col][col];
-            for k in col..=n {
-                m[row][k] -= f * m[col][k];
+            let (above, below) = m.split_at_mut(row);
+            for (v, p) in below[0][col..=n].iter_mut().zip(&above[col][col..=n]) {
+                *v -= f * p;
             }
         }
     }

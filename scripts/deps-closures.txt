@@ -23,6 +23,10 @@ merge_pano never app platform catalog_session edit_session
 # platform and the environment say, for the app and the command line alike:
 # it has no window in it.
 environment never app platform catalog_session edit_session
+# Thumbnails are made from what a photo file holds, for the Library and for
+# `rawmakase thumbnail` alike: no window, catalog or edit. The platform says
+# only how much of a RAW is read (`preview_reads`).
+thumbnail never app catalog_session edit_session library
 # The desktop shares the crates under the library, not the library: it
 # presents frames as textures and keeps its own scheduling
 # (docs/embedding-plan.md, "Its users in the tree"). Only the command line's
