@@ -131,7 +131,7 @@ fn a_folders_photos_read_once_follow_the_transactions_own_moves() -> anyhow::Res
     let copy = fx.cat.create_virtual_copy(a)?;
     let b = fx.photo("b.NEF");
     let sub = fx.folder("sub");
-    let computer = fx.cat.computer.id.clone();
+    let computer = fx.cat.opener.computer.id.clone();
     let folders = Folders::index(&fx.cat.db.snapshot(|s| locate_folders(s, &computer))?);
     let (root, below) = (fx.root.clone(), fx.root.join("sub"));
     let b_file = fsops::entry(&root.join("b.NEF"))?.id;

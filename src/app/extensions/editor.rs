@@ -83,7 +83,7 @@ impl Editor {
     pub(in crate::app) fn start_extensions(&mut self, ctx: &eframe::egui::Context) {
         let wake = ctx.clone();
         self.extensions = Host::start(
-            &crate::storage::data_dir(),
+            &crate::environment::data_dir(),
             std::sync::Arc::new(move || wake.request_repaint()),
         );
         self.sync_extension_commands();

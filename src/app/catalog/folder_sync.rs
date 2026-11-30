@@ -884,7 +884,7 @@ impl Editor {
             ctx.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<Synced> {
-                    let mut catalog = crate::catalog::Catalog::open(&location)?;
+                    let mut catalog = crate::environment::catalogs().open(&location)?;
                     let applied = catalog.apply_folder_sync(
                         &plan,
                         &accepted,

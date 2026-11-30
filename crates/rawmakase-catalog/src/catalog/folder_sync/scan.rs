@@ -8,8 +8,8 @@ use super::{
 use crate::catalog::ingest::{Matched, Place};
 use crate::catalog::{FolderId, PhotoId, RootId};
 use crate::storage::{ChecksumRead, FileChecksum, Identity};
-use anyhow::{Result, bail};
-use rawmakase_cancel::Cancel;
+use anyhow::Result;
+use rawmakase_cancel::{Cancel, Cancelled};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -77,6 +77,11 @@ enum Found {
     /// Missing masters it may be, while it is also a copy of a photo that
     /// is there: always the user's choice.
     Contested(Vec<(PhotoId, bool)>),
+}
+
+/// A scan its caller stopped: cancelled, not failed.
+fn stopped() -> anyhow::Error {
+    Cancelled::new("Synchronization stopped").into()
 }
 
 /// Scans what `inputs` covers. `online` says whether the volume of a
@@ -248,7 +253,7 @@ pub fn scan(
     );
     while let Some(directory) = pending.pop() {
         if cancelled() {
-            bail!("Synchronization stopped");
+            return Err(stopped());
         }
         match list(&directory) {
             Listing::Listed { files, directories } => {
@@ -297,7 +302,7 @@ pub fn scan(
                 continue;
             }
             if cancelled() {
-                bail!("Synchronization stopped");
+                return Err(stopped());
             }
             let Some(path) = inputs.path_of(*id) else {
                 continue;
@@ -330,13 +335,13 @@ pub fn scan(
     let mut found: Vec<(PathBuf, (RootId, String), Identity, Found)> = Vec::new();
     for (n, (file, place)) in unknown.into_iter().enumerate() {
         if cancelled() {
-            bail!("Synchronization stopped");
+            return Err(stopped());
         }
         progress(n + 1);
         match matcher.find(&file) {
             Ok(Some((identity, what))) => found.push((file, place, identity, what)),
             Ok(None) => {}
-            Err(_) if cancelled() => bail!("Synchronization stopped"),
+            Err(_) if cancelled() => return Err(stopped()),
             Err(e) => plan.not_checked.push(NotChecked {
                 path: file,
                 reason: format!("{e:#}"),
@@ -344,7 +349,7 @@ pub fn scan(
         }
     }
     if cancelled() {
-        bail!("Synchronization stopped");
+        return Err(stopped());
     }
     // A missing photo two files claim, or a file two photos claim, is the
     // user's to settle.
@@ -523,7 +528,7 @@ impl Matching<'_> {
         };
         for id in ids {
             if !self.go_on() {
-                bail!("Synchronization stopped");
+                return Err(stopped());
             }
             let Some(path) = self.inputs.path_of(id) else {
                 continue;
@@ -539,7 +544,7 @@ impl Matching<'_> {
                     self.read_checksums.insert(id, quick);
                 }
                 Ok(ChecksumRead::Changed) | Err(_) => {}
-                Ok(ChecksumRead::Cancelled) => bail!("Synchronization stopped"),
+                Ok(ChecksumRead::Cancelled) => return Err(stopped()),
             }
         }
         Ok(())
@@ -572,7 +577,7 @@ impl Matching<'_> {
         Ok(match FileChecksum::read_full(path, |_| self.go_on())? {
             ChecksumRead::Done(c) => c.full,
             ChecksumRead::Changed => None,
-            ChecksumRead::Cancelled => bail!("Synchronization stopped"),
+            ChecksumRead::Cancelled => return Err(stopped()),
         })
     }
     /// What `file` is: new, a copy, or a photo moved. `None` when it changed
@@ -581,7 +586,7 @@ impl Matching<'_> {
         let quick = match FileChecksum::read_quick(file, |_| self.go_on())? {
             ChecksumRead::Done(quick) => quick,
             ChecksumRead::Changed => return Ok(None),
-            ChecksumRead::Cancelled => bail!("Synchronization stopped"),
+            ChecksumRead::Cancelled => return Err(stopped()),
         };
         let identity = quick.identity.clone();
         self.hash_present_of_size(quick.size)?;

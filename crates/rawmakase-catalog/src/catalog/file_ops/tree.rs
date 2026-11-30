@@ -339,7 +339,7 @@ pub(super) fn nest(
     if to_root == root {
         return Err(refuse(INTO_ITSELF));
     }
-    let computer = &catalog.computer.id;
+    let computer = &catalog.opener.computer.id;
     let original: Option<String> = catalog
         .db
         .read_optional(sql!("SELECT original_path FROM roots WHERE id=?"), &[&root])?;
@@ -371,7 +371,7 @@ fn plan_to(
     to: &str,
 ) -> Result<TreeMove, FileOpError> {
     let refuse = |why: &str| FileOpError::Destination(why.to_string());
-    let computer = &catalog.computer.id;
+    let computer = &catalog.opener.computer.id;
     let db = &catalog.db;
     let from = from.to_string();
     let (anchor, from_path) = logical_anchored(db, computer, root, &from)?
@@ -430,10 +430,10 @@ fn plan_to(
     if spellings.iter().any(|s| dir.starts_with(s)) {
         return Err(refuse(INTO_ITSELF));
     }
-    if protected(&dir)
+    if protected(&catalog.opener, &dir)
         || spellings
             .iter()
-            .any(|s| protected(s) || holds_own(catalog, s))
+            .any(|s| protected(&catalog.opener, s) || holds_own(catalog, s))
     {
         return Err(refuse(
             "Folders in the Trash, or holding the catalog or RAWmakase's own folders, can't be renamed or moved.",
@@ -534,8 +534,7 @@ pub(super) fn plain(anchor: &Path, path: &Path) -> Result<PathBuf, FileOpError> 
 pub(super) fn holds_own(catalog: &Catalog, dir: &Path) -> bool {
     let CatalogLocation::File(file) = catalog.location();
     std::fs::canonicalize(file).is_ok_and(|f| f.starts_with(dir))
-        || [crate::storage::data_dir(), crate::storage::local_data_dir()]
-            .into_iter()
+        || (catalog.opener.own.iter())
             .filter_map(|d| std::fs::canonicalize(d).ok())
             .any(|d| d.starts_with(dir))
 }

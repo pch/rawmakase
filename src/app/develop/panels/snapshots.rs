@@ -200,7 +200,7 @@ impl Editor {
         if self
             .document
             .edit
-            .replace_as_step(recipe, Step::new(format!("Snapshot: {name}"), ""))
+            .replace_as_step(recipe, Some(Step::new(format!("Snapshot: {name}"), "")))
         {
             self.ensure_analysis();
         }

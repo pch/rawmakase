@@ -103,10 +103,11 @@ fn main() -> Result<()> {
         ms(t)
     );
     let (profiles, _) =
-        rawmakase::camera_profiles::ProfileLibrary::for_tests().installed(&image.metadata);
+        rawmakase::camera_profiles::ProfileLibrary::none().installed(&image.metadata);
     let base = Recipe::with_profiles(&image.metadata, &profiles);
     let library = if installed {
-        rawmakase::presets::PresetLibrary::in_data_dirs(&rawmakase::storage::asset_dirs()).load()
+        rawmakase::presets::PresetLibrary::in_data_dirs(&rawmakase::environment::asset_dirs())
+            .load()
     } else {
         let (presets, errors) = rawmakase::presets::builtin::presets();
         rawmakase::presets::Library { presets, errors }

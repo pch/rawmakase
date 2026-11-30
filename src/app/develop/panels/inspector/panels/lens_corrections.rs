@@ -8,11 +8,11 @@ use super::super::{
 use super::Action;
 use crate::app::develop::state::{Tool, ViewState};
 use crate::app::develop::step_name::StepName;
-use crate::app::presets::bulk_import::ImportKind;
 use crate::app::ui::design::{Tone, radius, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::switched_section;
 use crate::camera_data::Metadata;
+use crate::import::ImportKind;
 use crate::model::panels::Panel;
 use crate::model::params::ParameterId;
 use crate::model::recipe::Recipe;

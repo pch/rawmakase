@@ -181,7 +181,8 @@ pub(super) fn scan(source: &Source, repaint: &egui::Context) -> Option<ScanResul
             Found::Unreadable { .. } => None,
         })
         .collect();
-    let duplicates = crate::catalog::Catalog::open(&source.catalog)
+    let duplicates = crate::environment::catalogs()
+        .open(&source.catalog)
         .and_then(|catalog| file_ops::suspected_duplicates(&catalog, &sources))
         .map_err(|e| format!("The catalog could not be checked for duplicates: {e:#}"));
     Some(duplicates.map(|duplicates| (found, duplicates)))

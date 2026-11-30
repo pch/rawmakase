@@ -102,9 +102,11 @@ jobs:
           # builds, and with each of them alone.
           cargo clippy --locked --all-targets -p rawmakase-core --no-default-features -- -D warnings
           cargo test --locked --lib --tests -p rawmakase-core --no-default-features
-          for part in edit export; do
+          for part in edit export ai-denoise; do
             cargo check --locked --all-targets -p rawmakase-core --no-default-features --features "$part"
           done
+          cargo clippy --locked --all-targets -p rawmakase-core --features ai-denoise -- -D warnings
+          cargo test --locked --lib --tests -p rawmakase-core --features ai-denoise
           # The library with each GPU backend alone and with all three. The
           # runner has no GPU: its renderers fall back to the CPU, and the GPU's
           # own tests are ignored.
@@ -126,8 +128,8 @@ jobs:
       # libheif, installed above, decodes the HEIC pixel tests, which fail
       # here rather than skip without it.
       - run: |
-          PATH="/usr/bin/vendor_perl:$PATH" cargo test --locked --lib --bins --tests -p rawmakase -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge -p rawmakase-model-install -p rawmakase-selection -p rawmakase-ai-masks
-          cargo test --locked --doc -p rawmakase -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge -p rawmakase-model-install -p rawmakase-selection -p rawmakase-ai-masks
+          PATH="/usr/bin/vendor_perl:$PATH" cargo test --locked --lib --bins --tests -p rawmakase -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge -p rawmakase-install -p rawmakase-selection -p rawmakase-ai-masks
+          cargo test --locked --doc -p rawmakase -p rawmakase-decode -p rawmakase-denoise -p rawmakase-export -p rawmakase-hdr-merge -p rawmakase-install -p rawmakase-selection -p rawmakase-ai-masks
         env:
           RAWMAKASE_REQUIRE_EXIFTOOL: "1"
           RAWMAKASE_REQUIRE_HEIF: "1"
@@ -356,6 +358,30 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings -A rustdoc::private_intra_doc_links
 
+  public-api:
+    name: Library's public items
+    # The library's public items, listed by cargo-public-api, are compared with
+    # crates/rawmakase-core/public-api.txt, and every type an item names must be
+    # one an app can name from the library (scripts/public-api.py). rustdoc's
+    # JSON is a nightly's: the one the script names, which the pinned
+    # cargo-public-api reads.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source-ref || github.sha }}
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup toolchain install "$(sed -n 's/^NIGHTLY = "\(.*\)"$/\1/p' scripts/public-api.py)" --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.source-ref }}
+      - run: cargo install cargo-public-api --version 0.52.0 --locked
+      - run: python3 scripts/public-api.py
+
   dependencies:
     name: Module dependencies
     # scripts/deps-allowed.txt lists the dependencies between top-level modules;
@@ -500,4 +526,4 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.source-ref || github.sha }}
-      - uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
+      - uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4

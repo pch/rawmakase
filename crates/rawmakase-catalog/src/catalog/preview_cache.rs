@@ -10,6 +10,7 @@ use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -85,23 +86,47 @@ const RELEASE_STEP_TIME: Duration = Duration::from_millis(25);
 const RELEASE_PAUSE: Duration = Duration::from_millis(5);
 /// The thumbnails' budget when none is set, in bytes.
 pub const DEFAULT_THUMBNAIL_BUDGET: u64 = 512 * 1024 * 1024;
-/// The thumbnails' budget every connection prunes to, in bytes
-/// ([`set_thumbnail_budget`]).
-static THUMBNAIL_BUDGET: AtomicU64 = AtomicU64::new(DEFAULT_THUMBNAIL_BUDGET);
-/// Sets how many bytes of Library thumbnails the cache keeps, the least
-/// recently used going first (Preferences > Performance > Thumbnail cache). It
-/// holds for every connection of this process, from its next prune: when it
-/// is opened, and every 32 thumbnails stored. Standard and 1:1 previews keep
-/// their own budgets.
-pub fn set_thumbnail_budget(bytes: u64) {
-    THUMBNAIL_BUDGET.store(bytes, Ordering::Relaxed);
+
+/// The preview cache's file and the thumbnails' budget its connections prune
+/// to. Clones share the budget, so a change holds for every connection opened
+/// from one of them, from its next prune.
+#[derive(Clone, Debug)]
+pub struct Previews {
+    path: PathBuf,
+    /// In bytes.
+    budget: Arc<AtomicU64>,
 }
-/// The budget [`set_thumbnail_budget`] set.
-pub fn thumbnail_budget() -> u64 {
-    THUMBNAIL_BUDGET.load(Ordering::Relaxed)
-}
-fn budget() -> i64 {
-    i64::try_from(thumbnail_budget()).unwrap_or(i64::MAX)
+
+impl Previews {
+    /// The cache in the file at `path` (the desktop's is `previews.sqlite3`
+    /// in its data folder), with [`DEFAULT_THUMBNAIL_BUDGET`].
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            budget: Arc::new(AtomicU64::new(DEFAULT_THUMBNAIL_BUDGET)),
+        }
+    }
+    /// The cache's file.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    /// A connection to the cache, made and pruned to its budgets; see
+    /// [`PreviewCache`].
+    pub fn open(&self) -> Result<PreviewCache> {
+        PreviewCache::open_with(&self.path, self.budget.clone())
+    }
+    /// Sets how many bytes of Library thumbnails the cache keeps, the least
+    /// recently used going first (Preferences > Performance > Thumbnail
+    /// cache). It holds for every connection opened from these previews, from
+    /// its next prune: when it is opened, and every 32 thumbnails stored.
+    /// Standard and 1:1 previews keep their own budgets.
+    pub fn set_thumbnail_budget(&self, bytes: u64) {
+        self.budget.store(bytes, Ordering::Relaxed);
+    }
+    /// The budget [`Previews::set_thumbnail_budget`] set.
+    pub fn thumbnail_budget(&self) -> u64 {
+        self.budget.load(Ordering::Relaxed)
+    }
 }
 // 2: the one engine, as `GENERATION` 3.
 // 3: highlight recovery, as `GENERATION` 4.
@@ -169,6 +194,9 @@ pub enum StoreOutcome {
 }
 pub struct PreviewCache {
     db: Connection,
+    /// The thumbnails' budget, in bytes, shared with the [`Previews`] it was
+    /// opened from.
+    budget: Arc<AtomicU64>,
     writes: u32,
     /// Built previews stored, counted apart so thumbnails never delay their pruning.
     sized_writes: u32,
@@ -339,10 +367,13 @@ fn stale(path: &Path, size: i64, modified: &str) -> bool {
         .is_ok_and(|stamp| stamp.size as i64 != size || stamp.modified_ns.to_string() != modified)
 }
 impl PreviewCache {
-    pub fn path() -> PathBuf {
-        crate::storage::data_dir().join("previews.sqlite3")
-    }
+    /// A connection to the cache at `path` with the default thumbnail
+    /// budget, as tests open one; the app opens [`Previews`].
+    #[cfg(any(test, feature = "test-support"))]
     pub fn open(path: &Path) -> Result<Self> {
+        Previews::new(path).open()
+    }
+    fn open_with(path: &Path, budget: Arc<AtomicU64>) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -373,15 +404,20 @@ impl PreviewCache {
         db.execute_batch(SIZED_SCHEMA)?;
         let mut cache = Self {
             db,
+            budget,
             writes: 0,
             sized_writes: 0,
         };
-        cache.prune(budget())?;
+        cache.prune(cache.budget())?;
         for kind in PreviewKind::ALL {
             cache.prune_sized(kind, kind.budget())?;
         }
         cache.tidy();
         Ok(cache)
+    }
+    /// The thumbnails' budget in bytes, as SQLite counts.
+    fn budget(&self) -> i64 {
+        i64::try_from(self.budget.load(Ordering::Relaxed)).unwrap_or(i64::MAX)
     }
     pub fn load(&self, path: &Path) -> Result<Option<image::RgbImage>> {
         self.load_tagged(path, "")
@@ -519,7 +555,7 @@ impl PreviewCache {
         tx.commit()?;
         self.writes += 1;
         if self.writes.is_multiple_of(32) {
-            self.prune(budget())?;
+            self.prune(self.budget())?;
             self.tidy();
         }
         Ok(())

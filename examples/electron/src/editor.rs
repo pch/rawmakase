@@ -289,7 +289,7 @@ impl Editor {
         let ctx = &self.shared.ctx;
         let photo = ctx.open(path, Cancel::NEVER)?;
         let image = photo.decode(Decode::Full, Cancel::NEVER)?;
-        let recipe = photo.starting_recipe(&self.shared.defaults)?;
+        let recipe = photo.starting_recipe(&self.shared.defaults)?.recipe;
         let mut state = self.state();
         if state.opening != opening {
             return Err(Error::Superseded);
@@ -476,15 +476,17 @@ impl Editor {
     /// when Export is pressed, before its dialog: once another has taken its
     /// place, the export is refused as [`Error::Superseded`]. Takes as long as
     /// a full-size render: call it off the interface's thread. Returns what
-    /// the export says of the file, as text for the interface, if anything.
+    /// the export says of the file, as text for the interface, one notice to
+    /// a line, if anything.
     pub fn export(&self, asked: u32, out: &Path) -> Result<Option<String>> {
         let (photo, recipe) = self.document(asked)?;
         let request = ExportRequest {
             existing: Existing::Replace,
             ..ExportRequest::new(out)
         };
-        let notice = photo.export(&recipe, &request, Cancel::NEVER, |_| {})?;
-        Ok(notice.map(|n| n.to_string()))
+        let exported = photo.export(&recipe, &request, Cancel::NEVER, |_| {})?;
+        let notices: Vec<String> = exported.notices.iter().map(ToString::to_string).collect();
+        Ok((!notices.is_empty()).then(|| notices.join("\n")))
     }
 
     /// The photo opened as edit `asked` and its recipe as it is now; refused
@@ -498,31 +500,39 @@ impl Editor {
         Ok((document.photo.clone(), document.session.recipe().clone()))
     }
 
-    /// Saves the recipe of the photo opened as edit `asked`, as it is when the
-    /// write's turn comes, as a RAWmakase preset at `path`, which leaves no
-    /// unsaved changes unless the recipe changes while it is written. The
+    /// Saves the edit of the photo opened as edit `asked`, as it is when the
+    /// write's turn comes, at `path`: the whole recipe in RAWmakase's saved
+    /// form ([`Recipe::save_to`], written whole or not at all), which leaves
+    /// no unsaved changes unless the
+    /// recipe changes while it is written. The
     /// photo is named when Save is pressed, before its dialog: once another
     /// has taken its place, the save is refused as [`Error::Superseded`] and
     /// writes nothing. A save waits for one already writing. Takes as long as
     /// the write: call it off the interface's thread. Returns the session's
     /// `history`.
-    pub fn save_recipe(&self, asked: u32, path: &Path) -> Result<String> {
-        self.save_with(asked, path, |photo, recipe, path| {
-            photo.save_recipe(recipe, path)
-        })
+    pub fn save_edit(&self, asked: u32, path: &Path) -> Result<String> {
+        self.save_with(asked, path, |recipe, path| recipe.save_to(path))
     }
 
-    /// [`Editor::save_recipe`], writing with `write`: for a test to hold a
+    /// Saves the recipe of the photo opened as edit `asked` as a RAWmakase
+    /// preset at `path`, for other photos to start from and for `rawmakase
+    /// render --recipe`: not the whole edit, and no save of it.
+    pub fn save_as_preset(&self, asked: u32, path: &Path) -> Result<()> {
+        let (photo, recipe) = self.document(asked)?;
+        Ok(photo.save_as_preset(&recipe, path)?)
+    }
+
+    /// [`Editor::save_edit`], writing with `write`: for a test to hold a
     /// write while another save begins.
     #[doc(hidden)]
     pub fn save_with(
         &self,
         asked: u32,
         path: &Path,
-        write: impl FnOnce(&Photo, &Recipe, &Path) -> rawmakase_core::Result<()>,
+        write: impl FnOnce(&Recipe, &Path) -> rawmakase_core::Result<()>,
     ) -> Result<String> {
         let _ordered = self.shared.saves.lock().unwrap_or_else(|e| e.into_inner());
-        let (photo, save, recipe) = {
+        let (save, recipe) = {
             let mut state = self.state();
             let document = state.document.as_mut().ok_or(Error::NoPhoto)?;
             if document.asked != asked {
@@ -533,9 +543,9 @@ impl Editor {
             let recipe = save
                 .as_ref()
                 .map_or_else(|| document.session.recipe().clone(), |s| s.recipe().clone());
-            (document.photo.clone(), save, recipe)
+            (save, recipe)
         };
-        let written = write(&photo, &recipe, path);
+        let written = write(&recipe, path);
         let mut state = self.state();
         let document = state.document.as_mut().ok_or(Error::NoPhoto)?;
         // A save of a photo since replaced counts for nothing in the new one's

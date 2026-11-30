@@ -98,7 +98,7 @@ fn export(args: &[String]) -> Result<(), Failure> {
         }
     }
     if let Some(recipe) = flag("recipe") {
-        editor.save_recipe(asked, Path::new(recipe))?;
+        editor.save_as_preset(asked, Path::new(recipe))?;
     }
     if let Some(note) = editor.export(asked, Path::new(out))? {
         eprintln!("{note}");
@@ -135,7 +135,9 @@ fn bench(args: &[String]) -> Result<(), Failure> {
         .build()?;
     let opened = ctx.open(photo, Cancel::NEVER)?;
     let image = opened.decode(Decode::Full, Cancel::NEVER)?;
-    let mut recipe = opened.starting_recipe(&ctx.raw_defaults(&RawDefaults::default()))?;
+    let mut recipe = opened
+        .starting_recipe(&ctx.raw_defaults(&RawDefaults::default()))?
+        .recipe;
     let mut renderer = ctx.renderer();
     // The first render of a photo also reduces it for the view; an editor pays
     // that once, when the photo opens.

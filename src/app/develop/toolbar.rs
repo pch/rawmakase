@@ -223,6 +223,11 @@ impl Editor {
                                 self.toggle_camera_thumbnail();
                                 ui.close();
                             }
+                            let keys = format!("{shift}K");
+                            if menu_item(ui, "Slider Keys", &keys, true, self.view.slider_keys.on) {
+                                self.view.slider_keys.on ^= true;
+                                ui.close();
+                            }
                             menu_separator(ui);
                             let new_preset = format!("{cmd}{shift}N");
                             if menu_item(ui, "New Develop Preset…", &new_preset, true, false) {
@@ -515,13 +520,17 @@ impl Editor {
     pub(in crate::app) fn reset_settings(&mut self) {
         let step = crate::app::history::Step::new("Reset Settings", "");
         let Some(defaults) = self.photo_defaults() else {
-            self.document.edit.replace_as_step(Recipe::default(), step);
+            self.document
+                .edit
+                .replace_as_step(Recipe::default(), Some(step));
             return;
         };
         if let Some(note) = defaults.note {
             self.messages.note(note);
         }
-        self.document.edit.replace_as_step(defaults.recipe, step);
+        self.document
+            .edit
+            .replace_as_step(defaults.recipe, Some(step));
     }
 }
 

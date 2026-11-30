@@ -170,9 +170,25 @@ pub(in crate::app) struct Exports {
     saved: crate::app::export::naming::presets::Library,
     /// Tests: an export doesn't save its settings as the last export's.
     unsaved_settings: bool,
+    /// The temporary files of the exports this editor started that are being
+    /// written (its queued batches and its control interface's outputs),
+    /// deleted as it quits ([`Exports::remove_unfinished`]).
+    in_flight: crate::export::InFlight,
 }
 
 impl Exports {
+    /// The editor's exports in flight, for an export it starts outside its
+    /// queue (a control interface's output) to be known to them.
+    pub(in crate::app) fn in_flight(&self) -> crate::export::InFlight {
+        self.in_flight.clone()
+    }
+    /// Deletes the temporary files of the exports this editor started that
+    /// are still being written, as it quits without waiting for them; another
+    /// editor's, or a library's, are left alone.
+    pub(in crate::app) fn remove_unfinished(&self) -> impl FnOnce() + Send + 'static {
+        let in_flight = self.in_flight.clone();
+        move || in_flight.remove_unfinished()
+    }
     /// Send To's options being typed or dragged.
     pub(in crate::app) fn option_form(&mut self) -> &mut crate::app::extensions::SettingForm {
         &mut self.option_form
@@ -194,7 +210,7 @@ impl Editor {
     }
     /// Export with Previous: the last export's choices, without the dialog.
     pub(in crate::app) fn export_with_previous(&mut self) {
-        self.export_previous(ExportSettings::load());
+        self.export_previous(ExportSettings::load_from(&settings_file()));
     }
     /// Export… or Export with Previous from a photo's menu, for the photos it
     /// acts on (`ids`) rather than the photos [`Self::export_scope`] chooses.
@@ -202,7 +218,10 @@ impl Editor {
         let Some(scope) = self.export_scope_of(ids) else {
             return;
         };
-        match previous.then(ExportSettings::load).flatten() {
+        match previous
+            .then(|| ExportSettings::load_from(&settings_file()))
+            .flatten()
+        {
             Some(settings) => self.export_scope_with(scope, settings),
             None => self.show_export_dialog(scope),
         }
@@ -221,7 +240,7 @@ impl Editor {
     fn show_export_dialog(&mut self, scope: Scope) {
         self.exports.read.cancel();
         self.exports.scope = scope;
-        self.exports.draft = ExportSettings::load().unwrap_or_default();
+        self.exports.draft = ExportSettings::load_from(&settings_file()).unwrap_or_default();
         self.exports.watermarks = self.watermarks().presets();
         self.exports.saved = crate::app::export::naming::presets::Library::load();
         self.exports.dialog = true;
@@ -278,6 +297,19 @@ impl Editor {
     /// An export is running or waiting.
     pub(in crate::app) fn exporting(&self) -> bool {
         self.exports.queue.as_ref().is_some_and(Queue::busy)
+    }
+
+    /// How many Edit In batches are queued and not yet taken back by the
+    /// editor, which their finished events are on a frame: what a test that
+    /// runs no frames can count, where [`Editor::exporting`] turns false as
+    /// soon as the export's own thread is done.
+    #[cfg(test)]
+    pub(in crate::app) fn rendering_for_editing(&self) -> usize {
+        self.exports
+            .queued
+            .values()
+            .filter(|q| q.editing.is_some())
+            .count()
     }
 
     /// The photos Export acts on: the Library's selection, or in Develop the
@@ -661,7 +693,7 @@ impl Editor {
     /// now, the open one as shown. Asks once about files that already exist.
     fn export(&mut self, settings: ExportSettings) {
         if !self.exports.unsaved_settings
-            && let Err(e) = settings.save()
+            && let Err(e) = settings.save_to(&settings_file())
         {
             self.messages
                 .fail(format!("Export settings not saved: {e:#}"));
@@ -670,7 +702,7 @@ impl Editor {
         // Its names are made from what the scope has now.
         self.exports.read.cancel();
         let watermark = if settings.watermark {
-            match watermark_for(&settings.watermark_name, &self.watermarks()) {
+            match self.watermarks().named(&settings.watermark_name) {
                 Some(w) => Some(w),
                 None => {
                     self.messages
@@ -831,6 +863,7 @@ impl Editor {
             fits: self.libraries.fits.clone(),
             watermarks: self.watermarks(),
             ai: self.ai_service(),
+            in_flight: self.exports.in_flight.clone(),
         };
         let ticket = self.export_queue().submit(batch);
         self.exports.queued.insert(
@@ -1155,20 +1188,10 @@ fn to_show(exported: &[PathBuf]) -> Vec<PathBuf> {
     shown
 }
 
-/// The watermark named in the Export dialog: a saved preset, or the Simple
-/// Copyright Watermark, whose text comes from each photo at export.
-fn watermark_for(
-    name: &str,
-    marks: &crate::watermark::Watermarks,
-) -> Option<crate::watermark::Watermark> {
-    use crate::watermark::{SIMPLE_COPYRIGHT, Watermark};
-    if name == SIMPLE_COPYRIGHT {
-        return Some(Watermark {
-            name: SIMPLE_COPYRIGHT.into(),
-            ..Default::default()
-        });
-    }
-    marks.presets().into_iter().find(|w| w.name == name)
+/// Where the Export dialog keeps the last export's choices: `export.json` in
+/// the data folder.
+pub(in crate::app) fn settings_file() -> std::path::PathBuf {
+    crate::environment::data_dir().join("export.json")
 }
 
 #[cfg(test)]

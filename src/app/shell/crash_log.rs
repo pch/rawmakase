@@ -18,7 +18,7 @@ const LIMIT: u64 = 1 << 20;
 
 /// `crash.log` in this computer's own data folder, never a synced one.
 pub(in crate::app) fn path() -> PathBuf {
-    crate::storage::local_data_dir().join("crash.log")
+    crate::environment::local_data_dir().join("crash.log")
 }
 
 /// Records every panic in [`path`], after the default hook prints it.

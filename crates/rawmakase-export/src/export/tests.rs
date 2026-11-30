@@ -1088,19 +1088,51 @@ fn descriptive_fields_are_written_as_lightroom_does() -> Result<()> {
 }
 #[test]
 fn a_temporary_file_cut_off_at_exit_is_removed_and_one_done_with_forgotten() -> Result<()> {
-    static WRITING: Writing = Writing(Mutex::new(Vec::new()));
+    let writing = InFlight::default();
     let dir = tempfile::tempdir()?;
     // A worker still writing when the process ends: its file is never dropped.
     let cut_off = NamedTempFile::new_in(dir.path())?;
-    let _unfinished = WRITING.track(cut_off.path());
+    let _unfinished = writing.track(cut_off.path());
     let (_, cut_off) = cut_off.keep()?;
     // One done with, either way, is forgotten.
     let done = NamedTempFile::new_in(dir.path())?;
-    drop(WRITING.track(done.path()));
-    assert_eq!(*WRITING.paths(), std::slice::from_ref(&cut_off));
-    WRITING.remove_all();
+    drop(writing.track(done.path()));
+    assert_eq!(*writing.paths(), std::slice::from_ref(&cut_off));
+    writing.remove_unfinished();
     assert!(!cut_off.exists());
     assert!(done.path().exists());
+    Ok(())
+}
+
+/// An export staged by one program is not another's to delete: exports
+/// recorded nowhere, as the library's are, are left to the program that
+/// wrote them, and one program's cleanup deletes only its own.
+#[test]
+fn one_programs_cleanup_leaves_anothers_exports() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let image = ExportImage::srgb(Rendered {
+        width: 2,
+        height: 2,
+        pixels: vec![[0.5; 3]; 4],
+    });
+    let stage = |name: &str, in_flight: Option<&InFlight>| {
+        stage_image(
+            &dir.path().join(name),
+            &image,
+            &crate::camera_data::Metadata::default(),
+            &ExportOptions::default(),
+            &Embed::default(),
+            in_flight,
+        )
+    };
+    let (ours, theirs) = (InFlight::default(), InFlight::default());
+    let mine = stage("mine.png", Some(&ours))?;
+    let other = stage("other.png", Some(&theirs))?;
+    let unrecorded = stage("library.png", None)?;
+    ours.remove_unfinished();
+    assert!(!mine.file.path().exists());
+    assert!(other.file.path().exists());
+    assert!(unrecorded.file.path().exists());
     Ok(())
 }
 /// iCloud Drive marks a dot file in a synced folder hidden, and the flag stays on the

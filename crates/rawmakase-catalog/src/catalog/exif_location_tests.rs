@@ -31,17 +31,19 @@ fn photos(names: &[&str]) -> Result<(tempfile::TempDir, Catalog, Vec<PhotoId>)> 
     for name in names {
         std::fs::write(folder.join(name), b"synthetic raw")?;
     }
-    let mut cat = Catalog::create(&dir.path().join("Photos.rawmakase"))?;
     // The app's EXIF reader: what adding reads of it is for the default
     // Creator and Copyright alone.
-    let defaults = NewPhotoDefaults::new(
-        crate::catalog::MetadataDefaults {
-            creator: "Default Creator".into(),
-            copyright: String::new(),
+    let mut cat = Catalog::create_reading(
+        &dir.path().join("Photos.rawmakase"),
+        crate::catalog::FileReaders {
+            camera_exif,
+            raw_xmp: |_| None,
         },
-        camera_exif,
-        |_| None,
-    );
+    )?;
+    let defaults = NewPhotoDefaults::new(crate::catalog::MetadataDefaults {
+        creator: "Default Creator".into(),
+        copyright: String::new(),
+    });
     cat.add_folder_with(&folder, &defaults)?;
     let ids = names
         .iter()
@@ -167,7 +169,11 @@ fn a_photo_from_a_lightroom_catalog_gets_no_camera_gps_in_the_background() -> Re
          UPDATE AgLibraryFile SET originalFilename='image.ARW' WHERE id_local=30;",
     )?;
     let destination = d.path().join("lr.rawmakase");
-    crate::catalog::lightroom::import_lightroom(&source, &destination)?;
+    crate::catalog::lightroom::import_lightroom(
+        &crate::catalog::Opener::for_tests(),
+        &source,
+        &destination,
+    )?;
     let mut cat = Catalog::open(&destination)?;
     let photo = PhotoId(40);
     // Its file is still to be read for its capture time.

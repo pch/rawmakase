@@ -200,7 +200,8 @@ impl Template {
         // folder: here they must be none, so it opens the dialog rather than
         // writing files wherever they say.
         assert!(
-            crate::export_settings::ExportSettings::load().is_none(),
+            crate::export_settings::ExportSettings::load_from(&crate::app::export::settings_file())
+                .is_none(),
             "The keyboard shortcut pins need an empty data folder: run them with \
              RAWMAKASE_DATA_DIR and XDG_DATA_HOME set to an empty temporary folder."
         );
@@ -529,12 +530,16 @@ impl Fixture {
         let surround = self.surround;
         let mut left = None;
         let (e, field) = (&mut self.e, &mut self.field);
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200., 800.))),
+            events,
+            ..Default::default()
+        };
+        // As eframe's `raw_input_hook`, where Slider Keys reads the keys: it
+        // runs on every frame.
+        e.slider_key_input(&ctx, &mut input);
         let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200., 800.))),
-                events,
-                ..Default::default()
-            },
+            input,
             |ui| {
                 match surround {
                     Surround::Button => {

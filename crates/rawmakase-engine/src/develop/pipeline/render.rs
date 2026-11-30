@@ -152,8 +152,8 @@ pub(crate) fn render_display(
     finish: &crate::develop::gpu::Finish,
     cancel: Cancel<'_>,
     stages: &mut crate::develop::preview_renderer::Stages,
-) -> Result<Option<crate::develop::quality::Output>> {
-    use crate::develop::quality::Output;
+) -> Result<Option<crate::develop::quality::Rendering>> {
+    use crate::develop::quality::{Output, Rendering};
     let Some(display) = stages.display else {
         return Ok(None);
     };
@@ -208,11 +208,11 @@ pub(crate) fn render_display(
             .present_hdr(
                 &samples, &params, finished, finish, display, headroom, cancel,
             )
-            .map(|f| Output::Hdr(Box::new(f))),
+            .map(|f| Rendering::Hdr(Box::new(f))),
         None => stages
             .backend
             .present(&samples, &params, finished, finish, display, cancel)
-            .map(|f| Output::Frame(Box::new(f))),
+            .map(|f| Rendering::Sdr(Output::Frame(Box::new(f)))),
     })
 }
 /// Weights of the recipe's active masks over `region` of `g`, rendered from `toned`'s

@@ -775,3 +775,17 @@ fn the_selection_input_keeps_switched_off_spots_off() {
         user.panels.state(Panel::RedEye)
     );
 }
+
+/// Saved masks are matched by these texts: a change to how they are made
+/// makes every raster saved before it look made from another input.
+#[test]
+fn a_selections_input_is_known_by_the_texts_saved_masks_record() {
+    assert_eq!(
+        super::selection_image_key(2, 1, &[1, 2, 3, 4, 5, 6]),
+        "3baabbb886c3e450a7e92a45f5b07c09"
+    );
+    assert_eq!(
+        super::selection_input_identity("k", "v1", "blob", "auto"),
+        "110ee2145f5b7f57"
+    );
+}

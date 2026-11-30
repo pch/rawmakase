@@ -503,7 +503,7 @@ impl Library {
     fn record_tree(&mut self, change: TreeChange, place_before: Place, summary: String) {
         self.messages.note(summary.clone());
         self.collection_tree_done.push(CollectionTreeCommand {
-            sequence: crate::edit_session::sequence(),
+            sequence: crate::app::shell::undo::sequence(),
             change,
             place_before,
             place_after: self.place(),

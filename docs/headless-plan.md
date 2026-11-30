@@ -54,7 +54,7 @@ eframe, winit and rfd.
   Denoise; `catalog_command` stays in the root crate.
 - A small binary over it (`render`, `render-batch`, `import-profiles`,
   `import-lens-profiles`, `lensfun`, `inspect`, and an `install-model` that
-  installs AI Denoise's pack through `rawmakase-model-install`, receipts checked).
+  installs AI Denoise's pack through `rawmakase-install`, receipts checked).
 - Built for Linux x86_64 and aarch64 in an older-glibc container (2.34: Amazon
   Linux 2023 and Lambda). The pinned ONNX Runtime needs only glibc 2.27. CI checks
   `objdump -T` of the binary and every bundled library, and runs an AI Denoise

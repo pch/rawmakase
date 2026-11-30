@@ -419,7 +419,7 @@ impl Catalog {
         // A file an unresolved Import Photos will publish isn't added half
         // imported; the activity lock keeps a running import out, so this is
         // one a stopped or failed import left to recover.
-        let computer = self.computer.id.clone();
+        let computer = self.opener.computer.id.clone();
         // Only a file that would be added: one the catalog has is left alone.
         let new_reserved = self.db.snapshot(|s| {
             let reserved = super::file_ops::reserved_for_import(s, &computer)?;
@@ -570,7 +570,7 @@ impl Catalog {
         if !begin() {
             return Ok(None);
         }
-        let computer = self.computer.id.clone();
+        let computer = self.opener.computer.id.clone();
         self.write_new_photos(|w, writer| {
             let reserved = super::file_ops::reserved_for_import(w, &computer)?;
             let mut importing = Vec::new();
@@ -647,6 +647,8 @@ impl Catalog {
         defaults: &super::NewPhotoDefaults,
     ) -> Vec<NewPhoto<P>> {
         let readers = readers(files.first().and_then(|(file, _)| file.parent()));
+        let legacy_edits = self.opener.legacy_edits.as_deref();
+        let files_read = self.opener.readers;
         let listings: HashMap<PathBuf, OnceLock<Option<super::sidecar::Listing>>> = files
             .iter()
             .filter_map(|(file, _)| file.parent())
@@ -659,7 +661,7 @@ impl Catalog {
                     .get_or_init(|| super::sidecar::Listing::read(folder))
                     .as_ref()
             });
-            read_new_photo(file, place, defaults, listing)
+            read_new_photo(file, place, defaults, files_read, legacy_edits, listing)
         })
         .into_iter()
         .map(|read| self.new_photo(read))
@@ -817,17 +819,22 @@ impl Catalog {
 
 /// What a new photo's files hold: the edit an older release saved beside it
 /// (a RAW's only), its sidecar's and its own XMP metadata, and the defaults
-/// where neither has a value. Nothing of the catalog is read.
+/// where neither has a value, with what of them `readers` read. Nothing of the
+/// catalog is read; the older release's edit is looked for in `legacy_edits`
+/// too.
 fn read_new_photo<P>(
     file: PathBuf,
     place: P,
     defaults: &super::NewPhotoDefaults,
+    readers: Option<super::FileReaders>,
+    legacy_edits: Option<&Path>,
     listing: Option<&super::sidecar::Listing>,
 ) -> FilesRead<P> {
     // Its masks compressed as they are read, so a folder of them is never
     // held decompressed at once.
     let legacy = crate::storage::is_raw(&file).then(|| {
-        let Some((sidecar, bitmaps)) = super::legacy_sidecar::import(&file, listing)? else {
+        let Some((sidecar, bitmaps)) = super::legacy_sidecar::import(&file, legacy_edits, listing)?
+        else {
             return Ok(None);
         };
         let bitmaps = bitmaps
@@ -836,8 +843,9 @@ fn read_new_photo<P>(
             .collect::<Result<_>>()?;
         Ok(Some((sidecar, bitmaps)))
     });
-    let (metadata, report) = super::sidecar::read_file_listed(&file, defaults.raw_xmp(), listing);
-    let defaults = defaults.for_file(&file, metadata.as_ref());
+    let raw_xmp: super::RawXmpReader = readers.map_or(|_| None, |r| r.raw_xmp);
+    let (metadata, report) = super::sidecar::read_file_listed(&file, raw_xmp, listing);
+    let defaults = defaults.for_file(&file, metadata.as_ref(), readers.map(|r| r.camera_exif));
     let facts = ImportFacts::of_file(&file);
     FilesRead {
         file,
@@ -1239,7 +1247,7 @@ pub(in crate::catalog) enum Matched {
 }
 impl Matcher {
     pub(in crate::catalog) fn new(catalog: &Catalog) -> Result<Self> {
-        Self::read(&catalog.db, &catalog.computer.id)
+        Self::read(&catalog.db, &catalog.opener.computer.id)
     }
     /// The locations of `computer`, read in `db`'s transaction.
     pub(in crate::catalog) fn read(db: &impl Reads, computer: &str) -> Result<Self> {

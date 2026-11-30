@@ -435,7 +435,8 @@ impl Editor {
                 if let Some(hook) = hook {
                     hook();
                 }
-                let result = crate::catalog::Catalog::open(&reading.catalog)
+                let result = crate::environment::catalogs()
+                    .open(&reading.catalog)
                     .map_err(catalog_error)
                     .and_then(|catalog| reading.finish(Some(&catalog), &cancel));
                 let _ = tx.send(crate::app::worker::Event::Extensions(Box::new(
@@ -746,7 +747,8 @@ impl Editor {
                 if let Some(hook) = hook {
                     hook();
                 }
-                done.outcome = crate::catalog::Catalog::open(&done.catalog)
+                done.outcome = crate::environment::catalogs()
+                    .open(&done.catalog)
                     .map_err(|e| format!("{e:#}"))
                     .map(|mut catalog| {
                         crate::app::library::sync::apply_proposal(
@@ -865,7 +867,7 @@ impl Editor {
         self.undo_log
             .push(crate::app::shell::undo::Command::Sync(Box::new(
                 crate::app::library::sync::SyncCommand {
-                    sequence: crate::edit_session::sequence(),
+                    sequence: crate::app::shell::undo::sequence(),
                     change: BatchChange::Proposed(Box::new(ProposedSettings {
                         name: name.to_string(),
                         settings: Vec::new(),

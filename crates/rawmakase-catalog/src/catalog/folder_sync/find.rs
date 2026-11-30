@@ -86,7 +86,7 @@ pub fn find_on_disk(
 ) -> Result<SyncPlan> {
     let s = &inputs.sync;
     let go_on = |_: usize| !cancel.is_cancelled();
-    let stopped = || anyhow::anyhow!("Find on Disk stopped");
+    let stopped = || anyhow::Error::new(rawmakase_cancel::Cancelled::new("Find on Disk stopped"));
     let Some(master) = s.masters.get(&inputs.photo) else {
         bail!("The photo is no longer in the catalog");
     };

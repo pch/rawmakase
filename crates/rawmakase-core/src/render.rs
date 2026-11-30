@@ -4,9 +4,10 @@
 //! context's GPU, as pixels.
 use crate::{Context, Error, Image, Recipe, Result};
 use rawmakase_cancel::Cancel;
+use rawmakase_engine::develop::PreviewRenderer;
 use rawmakase_engine::develop::draft::{Drafts, draft_edge};
-use rawmakase_engine::develop::quality::Output;
-use rawmakase_engine::develop::{PreviewRenderer, gpu};
+#[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+use rawmakase_engine::develop::{gpu, quality::Output};
 use rawmakase_model::camera_data::CameraImage;
 use rawmakase_model::rendered::{Rendered, unit_to_u8};
 use rayon::prelude::*;
@@ -196,8 +197,8 @@ impl std::fmt::Debug for Frame {
 /// A frame ([`Renderer::render`]) is finished on the GPU and read back as
 /// 8-bit RGBA.
 ///
-/// It doesn't run AI Denoise yet: a recipe with it on renders as if it were
-/// off, where an export refuses it.
+/// It doesn't run AI Denoise: a recipe with it on renders as if it were off,
+/// where an export runs it with the `ai-denoise` feature.
 pub struct Renderer {
     preview: PreviewRenderer,
     fit: Drafts,
@@ -363,16 +364,18 @@ impl Renderer {
         self.last = Some((Arc::downgrade(image.camera()), view));
     }
 
-    /// What the engine renders `part` as: pixels, or with a `display` a frame
-    /// on the GPU, finished there when the GPU renders it.
-    fn output(
+    /// What the engine renders `part` as for `display`: a frame on the GPU,
+    /// finished there when the GPU renders it, and otherwise pixels.
+    #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+    fn presented(
         &mut self,
         image: &Image,
         recipe: &Recipe,
         part: Part,
-        display: Option<&gpu::Display>,
+        display: &gpu::Display,
         cancel: Cancel<'_>,
     ) -> Result<Output> {
+        let display = Some(display);
         let (camera, recipe) = (image.camera(), &recipe.0);
         match part {
             Part::View { max_edge, region } => self
@@ -399,7 +402,7 @@ impl Renderer {
         #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
         if self.preview.gpu().is_some() {
             let display = display(part);
-            return match self.output(image, recipe, part, Some(&display), cancel)? {
+            return match self.presented(image, recipe, part, &display, cancel)? {
                 Output::Frame(frame) => {
                     let (width, height, rgba) = frame.pixels.ok_or_else(|| {
                         Error::new(crate::ErrorKind::Other, "The GPU gave back no pixels")
@@ -414,10 +417,18 @@ impl Renderer {
                     ))
                 }
                 Output::Pixels(rendered) => Ok((Pixels::Float(rendered), self.preview.used_gpu())),
-                Output::Hdr(_) => unreachable!("an HDR master is never asked for"),
             };
         }
-        let rendered = self.output(image, recipe, part, None, cancel)?.pixels();
+        let (camera, settings) = (image.camera(), &recipe.0);
+        let rendered = match part {
+            Part::View { max_edge, region } => self
+                .preview
+                .render(camera, settings, max_edge, region, cancel),
+            Part::RegionDraft(region) => self
+                .preview
+                .render_region_preview(camera, settings, region, cancel),
+        }
+        .map_err(Error::of)?;
         Ok((Pixels::Float(rendered), self.preview.used_gpu()))
     }
 }
@@ -481,6 +492,7 @@ fn display(part: Part) -> gpu::Display {
         monitor: None,
         navigator: None,
         thumbnail: None,
+        scope: None,
         samples: false,
         pixels: true,
         drawn: Vec::new(),

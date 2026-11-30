@@ -64,7 +64,7 @@ pub(in crate::catalog) const HDR: i64 = 6;
 /// in `recipe_assets`, and has stored recipes, History states and snapshots name
 /// them by content id: releases before it would read such a recipe as damaged.
 /// Every catalog below it is upgraded to it when it opens
-/// ([`Catalog::open_as`](super::Catalog::open_as)), and new ones are created at it.
+/// ([`Opener::open`](super::Opener::open)), and new ones are created at it.
 ///
 /// It is also the first that may hold generated spots (an edit, a History state or
 /// a snapshot with a generated patch), which releases before it can't render and

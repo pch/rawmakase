@@ -425,13 +425,6 @@ fn main() -> Result<()> {
         .build_global()
         .ok();
     let a = Args::parse_from(&launch.arguments);
-    // Photos an interrupted Import Photos run adds when recovery finishes
-    // it, here or in a command that runs file operations, get the camera's
-    // EXIF and a RAW's own XMP read as every photo added does.
-    rawmakase::catalog::install_file_readers(
-        rawmakase::photo::camera_exif,
-        rawmakase::photo::raw_xmp,
-    );
     // What the commands and the desktop open photos with, as the environment
     // configures it, made once for the process. Making it reads nothing.
     let libraries = &rawmakase::environment::libraries();
@@ -441,7 +434,13 @@ fn main() -> Result<()> {
         Some(Command::Control(cli)) => rawmakase_ctl::run(cli).map_err(anyhow::Error::msg)?,
         Some(Command::ImportLensProfiles { files }) => {
             // One unusable file (Adobe ships a few) leaves the rest importing.
-            let done = rawmakase::lens::lcp::import_each(&files);
+            let to = rawmakase::import::Destinations::of(
+                &libraries.profiles,
+                &libraries.lenses,
+                &libraries.presets,
+            )
+            .context("There is no data folder to import into")?;
+            let done = rawmakase::lens::lcp::import_each(&files, &to.lens_profiles);
             for p in &done.imported {
                 println!("Imported {}", p.display());
             }
@@ -455,7 +454,14 @@ fn main() -> Result<()> {
         Some(Command::ImportProfiles { lut_space, files }) => {
             // Files and folders, imported as the app's Import does: a file that
             // can't be imported is reported and leaves the rest importing.
-            let summary = rawmakase::app::import_profiles(&files, lut_space.into());
+            let to = rawmakase::import::Destinations::of(
+                &libraries.profiles,
+                &libraries.lenses,
+                &libraries.presets,
+            )
+            .context("There is no data folder to import into")?;
+            let summary =
+                rawmakase::import::import_profiles(&files, lut_space.into(), &to.profiles);
             for line in summary.lines() {
                 println!("{line}");
             }
@@ -467,7 +473,11 @@ fn main() -> Result<()> {
             );
         }
         Some(Command::ImportCatalog { source, output }) => {
-            let path = rawmakase::catalog::lightroom::import_lightroom(&source, &output)?;
+            let path = rawmakase::catalog::lightroom::import_lightroom(
+                rawmakase::environment::catalogs(),
+                &source,
+                &output,
+            )?;
             let c = open_catalog(&path)?;
             println!(
                 "Imported {} photographs into {}",
@@ -571,10 +581,14 @@ fn main() -> Result<()> {
             );
         }
         Some(Command::RenderBatch(options)) => {
+            let context = |gpu| command_line_context(libraries, gpu);
             rawmakase::render_command::render_batch(
                 &options,
-                libraries,
-                &|| user_ai_denoise(libraries),
+                &rawmakase::render_command::Desktop {
+                    context: &context,
+                    libraries,
+                    raw_defaults: &command_line_raw_defaults,
+                },
                 Cancel::NEVER,
                 &mut rawmakase::render_command::Console {
                     out: &mut std::io::stdout(),
@@ -592,11 +606,14 @@ fn main() -> Result<()> {
             f.write_all(&data)?;
         }
         Some(Command::Render(options)) => {
+            let context = |gpu| command_line_context(libraries, gpu);
             rawmakase::render_command::render(
                 &options,
-                libraries,
-                &|| rawmakase::app::user_raw_defaults(libraries),
-                &|| user_ai_denoise(libraries),
+                &rawmakase::render_command::Desktop {
+                    context: &context,
+                    libraries,
+                    raw_defaults: &command_line_raw_defaults,
+                },
                 Cancel::NEVER,
                 &mut rawmakase::render_command::Console {
                     out: &mut std::io::stdout(),
@@ -722,10 +739,10 @@ fn main() -> Result<()> {
                 "neural-engine" => anyhow::bail!("The Neural Engine is on Apple Silicon only"),
                 other => anyhow::bail!("Unknown provider {other}"),
             };
-            rawmakase::ai_denoise::command(rawmakase::ai_denoise::Command {
+            rawmakase::denoise_command::run(rawmakase::denoise_command::Command {
                 input,
-                model: model.unwrap_or_else(rawmakase::ai_denoise::model_dir),
-                runtime: rawmakase_model_install::runtime_dir(),
+                model: model.unwrap_or_else(rawmakase::environment::ai_denoise_model),
+                runtime: rawmakase::environment::onnx_runtime(),
                 provider,
                 amount,
                 output,
@@ -779,17 +796,25 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// AI Denoise for `render` and `render-batch`, as the app runs it: with the AI
-/// Denoise cache of `libraries` where the app keeps it, and the model and the
-/// ONNX Runtime installed in this computer's own data folder.
-fn user_ai_denoise(
+/// The library's context `render` and `render-batch` run in, as the app
+/// keeps its files: the desktop's folders, its caches in the folder
+/// Preferences chose, AI Denoise's model and runtime, and the GPU with `gpu`.
+/// `libraries`' caches are moved to the chosen folder too, for the
+/// developer's outputs, which read the library's decode and run AI Denoise on
+/// the crates.
+fn command_line_context(
     libraries: &rawmakase::libraries::Libraries,
-) -> rawmakase::ai_denoise::CommandLine {
-    rawmakase::ai_denoise::CommandLine::new(
-        rawmakase::app::user_ai_denoise_cache(libraries),
-        rawmakase::ai_denoise::model_dir(),
-        rawmakase_model_install::runtime_dir(),
-    )
+    gpu: bool,
+) -> Result<rawmakase::library::Context> {
+    let (folder, limits) = rawmakase::app::user_caches();
+    libraries.decoded.set_folder(folder.as_deref());
+    libraries.ai_denoise.set_folder(folder.as_deref());
+    rawmakase::render_command::context(folder.as_deref(), limits, gpu)
+}
+
+/// The raw defaults chosen in Preferences, as the library's choices.
+fn command_line_raw_defaults() -> rawmakase::library::RawDefaults {
+    rawmakase::render_command::library_raw_defaults(&rawmakase::app::user_raw_default_choices())
 }
 
 /// `rawmakase sync-folder`: scans, prints the plan, and applies it with
@@ -865,12 +890,12 @@ fn sync_folder(
         &plan.default_accepted(),
         &online,
         None,
-        &rawmakase::catalog::NewPhotoDefaults::new(
-            rawmakase::catalog::MetadataDefaults::load(),
-            rawmakase::photo::camera_exif,
-            rawmakase::photo::raw_xmp,
-        )
-        .with_options(rawmakase::catalog::ImportOptions::load()),
+        &rawmakase::catalog::NewPhotoDefaults::new(rawmakase::catalog::MetadataDefaults::load_in(
+            &rawmakase::environment::data_dir(),
+        ))
+        .with_options(rawmakase::catalog::ImportOptions::load_in(
+            &rawmakase::environment::data_dir(),
+        )),
     )?;
     for s in &applied.skipped {
         println!("skipped: {} ({})", shown(&s.path), s.reason);

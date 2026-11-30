@@ -49,7 +49,7 @@ fn lightroom_folder_stacks_are_imported_with_their_top_and_collapse() -> Result<
         )?;
     }
     let destination = d.path().join("stacks.rawmakase");
-    import_lightroom(&source, &destination)?;
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &destination)?;
     let cat = Catalog::open(&destination)?;
     assert_eq!(
         cat.stack_of(PhotoId(40))?,
@@ -71,7 +71,7 @@ fn lightroom_original_filenames_become_import_facts() -> Result<()> {
     let source = d.path().join("old.lrcat");
     fixture(&source)?;
     let destination = d.path().join("old.rawmakase");
-    import_lightroom(&source, &destination)?;
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &destination)?;
     assert_eq!(
         Catalog::open(&destination)?.import_facts(PhotoId(40))?,
         None
@@ -90,7 +90,7 @@ fn lightroom_original_filenames_become_import_facts() -> Result<()> {
         )?;
     }
     let destination = d.path().join("renamed.rawmakase");
-    import_lightroom(&source, &destination)?;
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &destination)?;
     let cat = Catalog::open(&destination)?;
     assert_eq!(
         cat.import_facts(PhotoId(40))?,
@@ -130,7 +130,7 @@ fn lightroom_metadata_preserves_all_labels_flags_and_unrated_photos() -> Result<
     }
     let original = std::fs::read(&source)?;
     let destination = d.path().join("metadata.rawmakase");
-    import_lightroom(&source, &destination)?;
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &destination)?;
     let mut cat = Catalog::open(&destination)?;
     let photos = cat.photos()?;
     let unrated = photos.iter().find(|p| p.id == PhotoId(40)).unwrap();
@@ -189,7 +189,7 @@ fn an_import_keeps_no_copy_of_the_lightroom_catalog() -> Result<()> {
     fixture(&source)?;
     let size = std::fs::metadata(&source)?.len();
     let output = dir.path().join("Photos.rawmakase");
-    import_lightroom(&source, &output)?;
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &output)?;
     let cat = Catalog::open(&output)?;
     let (path, original_size, archive): (String, i64, Vec<u8>) = cat.db_for_tests().query_row(
         "SELECT path, original_size, original_catalog FROM sources",
@@ -210,7 +210,7 @@ fn import_is_lossless_atomic_and_virtual_copies_are_independent() -> Result<()> 
     let bytes = std::fs::read(&source)?;
     let identity = Identity::read(&source)?;
     let output = dir.path().join("Photos.rawmakase");
-    import_lightroom(&source, &output)?;
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &output)?;
     assert_eq!(identity, Identity::read(&source)?);
     assert_eq!(bytes, std::fs::read(&source)?);
     let mut cat = Catalog::open(&output)?;
@@ -265,7 +265,7 @@ fn import_is_lossless_atomic_and_virtual_copies_are_independent() -> Result<()> 
         .is_err()
     );
     let size = output.metadata()?.len();
-    assert!(import_lightroom(&source, &output).is_err());
+    assert!(import_lightroom(&crate::catalog::Opener::for_tests(), &source, &output).is_err());
     assert_eq!(size, output.metadata()?.len());
     assert_eq!(bytes, std::fs::read(&source)?);
     Ok(())
@@ -276,12 +276,12 @@ fn bad_imports_leave_no_destination_and_future_catalogs_are_rejected() -> Result
     let source = dir.path().join("bad.lrcat");
     std::fs::write(&source, b"not sqlite")?;
     let dest = dir.path().join("bad.rawmakase");
-    assert!(import_lightroom(&source, &dest).is_err());
+    assert!(import_lightroom(&crate::catalog::Opener::for_tests(), &source, &dest).is_err());
     assert!(!dest.exists());
     std::fs::remove_file(&source)?;
     fixture(&source)?;
     std::fs::write(dir.path().join("bad.lrcat-wal"), b"active")?;
-    assert!(import_lightroom(&source, &dest).is_err());
+    assert!(import_lightroom(&crate::catalog::Opener::for_tests(), &source, &dest).is_err());
     assert!(!dest.exists());
     std::fs::remove_file(dir.path().join("bad.lrcat-wal"))?;
     let db = Connection::open(&source)?;
@@ -290,7 +290,7 @@ fn bad_imports_leave_no_destination_and_future_catalogs_are_rejected() -> Result
         [],
     )?;
     drop(db);
-    assert!(import_lightroom(&source, &dest).is_err());
+    assert!(import_lightroom(&crate::catalog::Opener::for_tests(), &source, &dest).is_err());
     assert!(!dest.exists());
     let cat = Catalog::create(&dest)?;
     cat.db_for_tests()
@@ -350,7 +350,7 @@ fn lightroom_jpeg_edits_import_with_embedded_and_relative_white_balance() -> Res
         source: crate::camera_data::Source::Rendered,
         ..Default::default()
     };
-    let profiles = crate::camera_profiles::ProfileLibrary::for_tests()
+    let profiles = crate::camera_profiles::ProfileLibrary::none()
         .installed(&m)
         .0;
     // A synthetic record, shaped as Lightroom stores a JPEG's Develop settings.
@@ -758,7 +758,7 @@ fn adding_a_folder_imports_sidecar_edits() -> Result<()> {
         exposure: 0.75,
         ..Default::default()
     };
-    super::legacy_sidecar::save(&edited, &edit, &ExportOptions::default())?;
+    super::legacy_sidecar::save(&edited, &edit, &ExportOptions::default(), dir.path())?;
     let mut cat = Catalog::create(&dir.path().join("Photos.rawmakase"))?;
     assert_eq!(cat.add_folder(&folder)?, 2);
     let photos = cat.photos()?;
@@ -917,7 +917,7 @@ fn lightroom_import_copies_photo_info_from_apex_values() -> Result<()> {
         )?;
     }
     let output = d.path().join("info.rawmakase");
-    import_lightroom(&source, &output)?;
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &output)?;
     let cat = Catalog::open(&output)?;
     let info = cat.photo_info(PhotoId(40))?.unwrap();
     assert_eq!(info.camera.as_deref(), Some("ILCE-7M2"));
@@ -1032,7 +1032,7 @@ fn imported_develop_history_is_copied_in_date_order_and_decoded() -> Result<()> 
     drop(db);
 
     let dest = d.path().join("history.rawmakase");
-    import_lightroom(&source, &dest)?;
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &dest)?;
     let cat = Catalog::open(&dest)?;
     let steps = cat.lightroom_history(PhotoId(40))?;
     // Ordered by dateCreated, the step with no text dropped, the zlib snapshot
@@ -1133,7 +1133,7 @@ fn lightroom_import_reads_each_photos_descriptive_metadata() -> Result<()> {
         )?;
     }
     let destination = d.path().join("descriptive.rawmakase");
-    import_lightroom(&source, &destination)?;
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &destination)?;
     let cat = Catalog::open(&destination)?;
     let title = |id| -> Result<_> { Ok(cat.descriptive(id)?.title) };
     assert_eq!(
@@ -1168,7 +1168,7 @@ fn lightroom_keyword_export_options_are_imported() -> Result<()> {
         )?;
     }
     let destination = d.path().join("keywords.rawmakase");
-    import_lightroom(&source, &destination)?;
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &destination)?;
     let cat = Catalog::open(&destination)?;
     let exported = |cat: &Catalog| -> Result<Vec<(Vec<String>, Vec<bool>)>> {
         Ok(cat
@@ -1195,7 +1195,7 @@ fn lightroom_root_keyword_is_left_out_and_holds_the_top_level() -> Result<()> {
     let source = d.path().join("root.lrcat");
     fixture(&source)?;
     let destination = d.path().join("root.rawmakase");
-    import_lightroom(&source, &destination)?;
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &destination)?;
     let mut cat = Catalog::open(&destination)?;
     let paths = |cat: &Catalog, id| -> Result<Vec<(Vec<String>, Vec<bool>)>> {
         Ok(cat
@@ -1510,7 +1510,7 @@ fn lightroom_snapshots_import_with_their_photo() -> Result<()> {
         )?;
     }
     let destination = d.path().join("snapshots.rawmakase");
-    import_lightroom(&source, &destination)?;
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &destination)?;
     let cat = Catalog::open(&destination)?;
     let snapshots = cat.snapshots(PhotoId(40))?;
     assert_eq!(snapshots.len(), 1);
@@ -1661,7 +1661,11 @@ fn an_imported_catalog_names_the_lightroom_catalog_it_came_from() -> Result<()> 
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("Lightroom Catalog.lrcat");
     fixture(&source)?;
-    let imported = import_lightroom(&source, &dir.path().join("Imported.rawmakase"))?;
+    let imported = import_lightroom(
+        &crate::catalog::Opener::for_tests(),
+        &source,
+        &dir.path().join("Imported.rawmakase"),
+    )?;
     assert_eq!(Catalog::open(&imported)?.lightroom_sources()?, [source]);
     let made = Catalog::create(&dir.path().join("Photos.rawmakase"))?;
     assert!(made.lightroom_sources()?.is_empty());

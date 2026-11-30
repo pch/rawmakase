@@ -67,6 +67,10 @@ pub(crate) struct Editor {
     hdr_histogram: crate::app::develop::hdr_histogram::HdrHistograms,
     /// The Tone Curve panel's histogram of what the curves take in, and its worker.
     curve_histogram: crate::app::develop::curve_histogram::CurveHistograms,
+    /// Develop's vectorscope, and its worker.
+    vectorscope: crate::app::develop::vectorscope::Vectorscopes,
+    /// The Reference View photo's scope, and its worker.
+    reference_scope: crate::app::develop::vectorscope::Vectorscopes,
     /// The Presets panel's tiles in Grid view, and their worker.
     preset_thumbnails: crate::app::presets::thumbnails::Thumbnails,
     /// The window's wgpu state this frame, for the HDR preview's texture.
@@ -249,12 +253,12 @@ impl Editor {
         // interface, now and when it changes. The whole interface zooms rather
         // than only its fonts, so panels sized for their labels grow with them.
         follow_text_scale(&cc.egui_ctx);
-        library::remember_drives_in(crate::storage::data_dir().join("drives.json"));
+        library::remember_drives_in(crate::environment::data_dir().join("drives.json"));
         let mut editor = Self::with_backend(
             &cc.egui_ctx,
             path,
             session,
-            Some(crate::storage::data_dir().join("session.json")),
+            Some(crate::environment::data_dir().join("session.json")),
             worker::RenderBackend::Gpu(cc.wgpu_render_state.clone()),
             libraries,
         );
@@ -405,14 +409,13 @@ impl Editor {
         // the session chose.
         let decode_cache = libraries.decoded.clone();
         decode_cache.set_limit(u64::from(session.decoded_cache_size_gib()) << 30);
-        crate::catalog::preview_cache::set_thumbnail_budget(
-            u64::from(session.thumbnail_cache_size_mib()) << 20,
-        );
+        crate::environment::previews()
+            .set_thumbnail_budget(u64::from(session.thumbnail_cache_size_mib()) << 20);
         decode_cache.set_folder(session.decoded_cache_folder.as_deref());
         let ai_cache = libraries.ai_denoise.clone();
         ai_cache.set_folder(session.decoded_cache_folder.as_deref());
         let ai_denoise =
-            crate::ai_denoise::Service::new(ai_cache, crate::model_install::runtime_dir());
+            crate::ai_denoise::Service::new(ai_cache, crate::environment::onnx_runtime());
         ai_denoise.set_neural_engine(session.ai_denoise_neural_engine);
         let ai_loupe = crate::app::develop::ai_denoise::cached_loader(tx.clone(), ctx.clone());
         let (stored_tx, stored_ctx) = (std::sync::Mutex::new(tx.clone()), ctx.clone());
@@ -440,7 +443,7 @@ impl Editor {
         let stand_ins = crate::app::develop::stand_in::StandIns::new(
             tx.clone(),
             ctx.clone(),
-            crate::catalog::preview_cache::PreviewCache::path(),
+            crate::environment::previews().clone(),
         );
         let mut session_state = crate::app::preferences::session::SessionState::new(
             &session,
@@ -460,7 +463,7 @@ impl Editor {
             native_menu: false,
             activity: Default::default(),
             presets: PresetBrowser {
-                favorites: crate::presets::load_favorites(),
+                favorites: libraries.presets.load_favorites(),
                 layout: libraries.presets.load_layout(),
                 view: if session.preset_list {
                     crate::app::presets::PresetView::List
@@ -487,6 +490,10 @@ impl Editor {
                 crop_guides: crate::app::develop::tools::crop_tool::CropGuides::from_session(
                     &session.crop_guides,
                 ),
+                histogram_shown: !session.histogram_hidden,
+                vectorscope: crate::app::develop::vectorscope::VectorscopeView::from_session(
+                    &session.vectorscope,
+                ),
                 chosen_aspect: crate::app::develop::panels::inspector::aspect_from_key(
                     &session.crop_aspect,
                 ),
@@ -494,7 +501,7 @@ impl Editor {
             },
             step_name: Default::default(),
             preview: Default::default(),
-            document: Default::default(),
+            document: develop::state::Document::with_undo_log(),
             context: ctx.clone(),
             session: session_state,
             library: None,
@@ -509,7 +516,7 @@ impl Editor {
             libraries: libraries.clone(),
             ai_denoise,
             ai_denoise_model: crate::app::develop::model_installer::Installer::new(
-                crate::model_install::dir(),
+                crate::environment::ai_denoise_model(),
             ),
             ai_loupe,
             renderer,
@@ -520,6 +527,8 @@ impl Editor {
             curve_histogram: crate::app::develop::curve_histogram::CurveHistograms::new(
                 ctx.clone(),
             ),
+            vectorscope: crate::app::develop::vectorscope::Vectorscopes::new(ctx.clone()),
+            reference_scope: crate::app::develop::vectorscope::Vectorscopes::new(ctx.clone()),
             preset_thumbnails: crate::app::presets::thumbnails::Thumbnails::new(ctx.clone()),
             render_state: None,
             headroom: Default::default(),
@@ -686,6 +695,8 @@ impl Editor {
                 backdrop: self.view.backdrop.key().map(str::to_owned),
                 minimap_corner: Some(self.view.minimap.corner.key().into()),
                 crop_guides: self.view.crop_guides.to_session(),
+                histogram_hidden: !self.view.histogram_shown,
+                vectorscope: self.view.vectorscope.to_session(),
                 crop_aspect: crate::app::develop::panels::inspector::aspect_key(
                     self.view.chosen_aspect,
                 )
@@ -694,7 +705,7 @@ impl Editor {
                 standard_preview_size: Some(self.preview_builds.standard_size),
                 decoded_cache_size_gib: Some((self.libraries.decoded.limit() >> 30) as u32),
                 thumbnail_cache_size_mib: Some(
-                    (crate::catalog::preview_cache::thumbnail_budget() >> 20) as u32,
+                    (crate::environment::previews().thumbnail_budget() >> 20) as u32,
                 ),
                 decoded_cache_folder: self.libraries.decoded.folder(),
                 one_to_one_discard_days: Some(
@@ -838,6 +849,9 @@ impl eframe::App for Editor {
         self.hdr_preview.sweep(self.render_state.as_ref());
         // The Tone Curve's histogram, when no panel showed it.
         self.curve_histogram.sweep();
+        // The vectorscope and its Reference View ghost, when they didn't show.
+        self.vectorscope.sweep();
+        self.reference_scope.sweep();
         // The Presets panel's tiles, when no grid showed them.
         self.preset_thumbnails.sweep();
         self.follow_hdr_display();
@@ -880,6 +894,7 @@ impl eframe::App for Editor {
     }
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         crate::app::shell::workspace::clipboard_shortcut_keys(ctx, raw_input);
+        self.slider_key_input(ctx, raw_input);
         #[cfg(target_os = "macos")]
         crate::platform::titlebar::refresh_window_state(ctx, raw_input);
     }
@@ -1262,8 +1277,20 @@ fn survive_surface_errors(device: &wgpu::Device) {
 }
 
 pub use crate::app::develop::ai_denoise::user_ai_denoise_cache;
-pub use crate::app::preferences::raw_defaults::user_raw_defaults;
-pub use crate::app::presets::bulk_import::import_profiles;
+pub use crate::app::preferences::raw_defaults::{user_raw_default_choices, user_raw_defaults};
+
+/// Where Preferences keep decoded photos and AI Denoise's results, and how
+/// much of them: the folder chosen for them, if one was, and the limits the
+/// desktop's caches run with, so the command line keeps them as the app does
+/// and never trims the desktop's cache below what the user chose.
+pub fn user_caches() -> (Option<std::path::PathBuf>, crate::libraries::CacheLimits) {
+    let session = crate::app::preferences::session::load_session();
+    let limits = crate::libraries::CacheLimits {
+        decoded: u64::from(session.decoded_cache_size_gib()) << 30,
+        ..Default::default()
+    };
+    (session.decoded_cache_folder, limits)
+}
 #[cfg(test)]
 mod accessibility_audit_tests;
 pub(crate) mod catalog;

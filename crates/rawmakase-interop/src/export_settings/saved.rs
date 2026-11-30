@@ -28,15 +28,11 @@ pub struct SavedTemplates {
     file: Map<String, Value>,
 }
 
-fn path() -> PathBuf {
-    crate::storage::data_dir().join("filename_templates.json")
-}
-
 impl SavedTemplates {
-    /// The saved templates; none when nothing was saved yet. An error says
-    /// why the file can't be read.
-    pub fn load() -> Result<Self, String> {
-        Self::load_from(&path())
+    /// The templates saved in `dir` (the data folder); none when nothing was
+    /// saved yet. An error says why the file can't be read.
+    pub fn load_in(dir: &Path) -> Result<Self, String> {
+        Self::load_from(&dir.join("filename_templates.json"))
     }
 
     pub fn load_from(path: &Path) -> Result<Self, String> {

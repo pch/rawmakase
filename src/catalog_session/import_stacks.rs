@@ -6,9 +6,10 @@
 //! offline waits for it, across restarts. The read is one of the session's
 //! background reads, stopped with them.
 use super::CatalogSession;
-use super::background::{Reader, can_read};
+use super::background::Reader;
 use crate::catalog::{PendingBurstStacks, PhotoId, SavedSequence};
 use crate::exif::Sequence;
+use crate::file_info::can_read;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -179,7 +180,7 @@ pub(crate) fn read_for_stacking(
         }
     };
     let captured = if untimed {
-        super::file_capture_time(path)
+        crate::file_info::capture_time(path)
     } else {
         None
     };

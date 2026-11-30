@@ -20,7 +20,7 @@ use crate::app::ui::design::{Tone, radius, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::plural;
 use crate::camera_data::{Decode, Demosaic, Metadata};
-use crate::catalog::preview_cache::{PreviewCache, PreviewKind, Stamp};
+use crate::catalog::preview_cache::{PreviewCache, PreviewKind, Previews, Stamp};
 use crate::catalog::{CatalogLocation, PhotoId};
 use crate::develop::ExportBackend;
 use crate::edits::EditRecord;
@@ -354,10 +354,10 @@ pub(in crate::app) struct Builder {
 }
 
 impl Builder {
-    /// Starts the worker on the cache at `cache_path`, rendering through `backend`;
+    /// Starts the worker on the cache at `previews`, rendering through `backend`;
     /// `changed` is called after each photo.
     pub(in crate::app) fn start(
-        cache_path: PathBuf,
+        previews: Previews,
         render: Render,
         backend: Arc<ExportBackend>,
         changed: impl Fn() + Send + 'static,
@@ -370,7 +370,7 @@ impl Builder {
         let worker = shared.clone();
         let thread = crate::raw::spawn_background(move || {
             let pool = crate::raw::background_pool(2, "preview-build").ok();
-            let mut cache = PreviewCache::open(&cache_path).ok();
+            let mut cache = previews.open().ok();
             // Discarded previews leave space in the file, given back while
             // nothing else is waiting, a short write at a time.
             let mut release = false;
@@ -420,7 +420,7 @@ impl Builder {
                     }));
                 let outcome = caught.unwrap_or_else(|panic| {
                     // The cache may have been left mid-write.
-                    cache = PreviewCache::open(&cache_path).ok();
+                    cache = previews.open().ok();
                     let message = crate::app::worker::panic_message(&*panic);
                     Outcome::Failed(format!("stopped unexpectedly: {message}"))
                 });
@@ -727,7 +727,7 @@ pub(in crate::app) struct PreviewBuilds {
     render: Render,
     /// The export queue's backend, which builds render through.
     backend: Arc<ExportBackend>,
-    cache_path: PathBuf,
+    previews: Previews,
 }
 
 impl PreviewBuilds {
@@ -743,16 +743,16 @@ impl PreviewBuilds {
             discard_one_to_one_after,
             render,
             backend,
-            cache_path: PreviewCache::path(),
+            previews: crate::environment::previews().clone(),
         }
     }
-    /// Builds in the cache at `cache_path`, rendered by `render` through a CPU-only
+    /// Builds in the cache at `previews`, rendered by `render` through a CPU-only
     /// backend.
     #[cfg(test)]
-    pub(in crate::app) fn for_tests(cache_path: PathBuf, render: Render) -> Self {
+    pub(in crate::app) fn for_tests(previews: Previews, render: Render) -> Self {
         Self {
             render,
-            cache_path,
+            previews,
             ..Self::new(
                 DEFAULT_STANDARD_SIZE,
                 DEFAULT_DISCARD_DAYS,
@@ -761,7 +761,7 @@ impl PreviewBuilds {
         }
     }
     fn builder(&mut self, ctx: &egui::Context) -> &Builder {
-        let (path, render, ctx) = (self.cache_path.clone(), self.render, ctx.clone());
+        let (path, render, ctx) = (self.previews.clone(), self.render, ctx.clone());
         let backend = self.backend.clone();
         self.builder.get_or_insert_with(|| {
             Builder::start(path, render, backend, move || ctx.request_repaint())

@@ -1,7 +1,8 @@
 //! The desktop session: the last photo and catalog place, the panels and
 //! layouts as the user left them, and the preferences kept between launches.
 use crate::catalog::PhotoId;
-use crate::storage::{data_dir, read_json_or_default};
+use crate::environment::data_dir;
+use crate::storage::read_json_or_default;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -275,6 +276,21 @@ pub(crate) struct Session {
     /// The Crop tool's guide overlay.
     #[serde(default, deserialize_with = "lenient")]
     pub crop_guides: CropGuideLayout,
+    /// Develop's histogram was hidden from its menu; it shows by default.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub histogram_hidden: bool,
+    /// Develop's vectorscope under the histogram; not written while it is hidden
+    /// with its other choices at their defaults.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "VectorscopeLayout::is_default"
+    )]
+    pub vectorscope: VectorscopeLayout,
     /// The Crop tool's aspect last chosen from its menu, by stable name ("original",
     /// "free", "1x1", "4x5", …); an uncropped photo opens with it. A name this
     /// version does not know reads as Original.
@@ -531,6 +547,33 @@ pub(crate) struct CropGuideLayout {
     pub orientation: u32,
     /// "always", "auto" or "never".
     pub show: String,
+}
+
+/// Develop's vectorscope: whether it shows, with the skin wedge, at twice
+/// the scale, showing the Reference View photo's trace (`reference_color`), the
+/// side it was dragged to in points, and whether it shows the whole photo while
+/// a mask is selected rather than what the mask selects. Each is false or unset
+/// by default, so a missing field reads as it. Before the reference could be
+/// left out, color was the default and wasn't written, so a session from then
+/// reads as not showing it unless it chose the outline. The outline has since
+/// gone: `reference_outline` is still read, as showing it, but never written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct VectorscopeLayout {
+    pub shown: bool,
+    pub skin_wedge: bool,
+    pub zoomed: bool,
+    #[serde(skip_serializing)]
+    pub reference_outline: bool,
+    pub reference_color: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub side: Option<u16>,
+    pub whole_photo_with_mask: bool,
+}
+impl VectorscopeLayout {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// The session as the editor keeps it while it runs: the preferences it holds, the

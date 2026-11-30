@@ -1411,7 +1411,8 @@ impl Editor {
             self.tx.clone(),
             ctx,
             move |tx| {
-                let planned = crate::catalog::Catalog::open(&location)
+                let planned = crate::environment::catalogs()
+                    .open(&location)
                     .map_err(|e| format!("{e:#}"))
                     .and_then(|catalog| {
                         // The Trash runs put files in, which is asked
@@ -1691,7 +1692,8 @@ impl Editor {
             self.tx.clone(),
             self.context.clone(),
             move |tx| {
-                let done = crate::catalog::Catalog::open(&catalog)
+                let done = crate::environment::catalogs()
+                    .open(&catalog)
                     .map_err(|e| format!("{e:#}"))
                     .and_then(|mut catalog| {
                         file_ops::execute(

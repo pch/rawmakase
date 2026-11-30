@@ -1273,7 +1273,7 @@ fn undoing_a_proposal_whose_photo_is_gone_names_the_command() {
     e.undo_log
         .push(crate::app::shell::undo::Command::Sync(Box::new(
             SyncCommand {
-                sequence: crate::edit_session::sequence(),
+                sequence: crate::app::shell::undo::sequence(),
                 change: BatchChange::Proposed(Box::new(ProposedSettings {
                     name: "Brighten".into(),
                     settings: Vec::new(),

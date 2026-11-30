@@ -54,6 +54,7 @@ fn export(photo: &job::Photo, format: Format, gain_map: bool, dir: &Path) -> Res
         &s,
         &target,
         Replace::NoClobber,
+        None,
         Cancel::NEVER,
         |_| {},
     )?;

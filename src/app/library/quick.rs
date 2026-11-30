@@ -199,7 +199,7 @@ impl Library {
         let change = self.change_collection(collection, &add, &remove)?;
         self.messages.note(summary.clone());
         self.collection_done.push(CollectionCommand {
-            sequence: crate::edit_session::sequence(),
+            sequence: crate::app::shell::undo::sequence(),
             collection,
             added: change.added,
             removed: change.removed,

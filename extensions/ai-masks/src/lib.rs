@@ -35,7 +35,7 @@ use models::{Models, Pack};
 use rawmakase_extension::protocol::method::{CommandRun, EmptyMask, MaskGenerated};
 use rawmakase_extension::protocol::viewer::ViewerInput;
 use rawmakase_extension::{Context, ErrorCode, Extension, MaskAsk, MaskGenerator, RemoteError};
-use rawmakase_model_install::{InstallError, Progress};
+use rawmakase_install::models::{InstallError, Progress};
 use rawmakase_selection::{Point, Prompt as ModelPrompt, RgbImage};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -131,7 +131,10 @@ struct Masks {
 impl Masks {
     /// The packs, in `<local data>/models`.
     fn models(&self) -> Models {
-        Models::new(self.local_data.join("models"))
+        Models::new(
+            self.local_data
+                .join(rawmakase_model::storage::pinned::MODELS),
+        )
     }
 }
 

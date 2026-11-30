@@ -1,5 +1,6 @@
 //! Installing and removing AI Denoise's model pack on its own thread, only on
-//! the user's choice. What an install does is in [`crate::model_install`]. The
+//! the user's choice. What an install does is [`crate::model_install::install`]'s,
+//! and which files the pack holds [`crate::ai_denoise::pack`]'s. The
 //! [`Installer`] is kept on the editor beside the AI Denoise service. Subject's
 //! and Sky's models are the AI masks extension's to install.
 use crate::app::task::Stopping;
@@ -12,7 +13,7 @@ use std::time::Duration;
 
 /// The pack on disk and the install in progress, if any.
 pub(crate) struct Installer {
-    /// The pack's folder: [`crate::model_install::dir`] in the app. A test passes
+    /// The pack's folder: [`crate::environment::ai_denoise_model`] in the app. A test passes
     /// one of its own, so it never sees or changes this computer's installed model.
     dir: PathBuf,
     /// What the folder held when last looked at, and when: the files on disk decide
@@ -45,7 +46,7 @@ impl Installer {
         match self.seen.get() {
             Some((at, installed)) if at.elapsed() < Duration::from_secs(1) => installed,
             _ => {
-                let installed = crate::model_install::is_installed_in(&self.dir);
+                let installed = crate::ai_denoise::pack::is_installed_in(&self.dir);
                 self.seen.set(Some((std::time::Instant::now(), installed)));
                 installed
             }
@@ -65,7 +66,7 @@ impl Installer {
     pub(in crate::app) fn progress(&self) -> Option<(u64, u64)> {
         self.progress
             .as_ref()
-            .map(|p| (p.fetched(), crate::model_install::bytes()))
+            .map(|p| (p.fetched(), crate::ai_denoise::pack::bytes()))
     }
     pub(in crate::app) fn cancel(&mut self) {
         if let Some(p) = &self.progress {
@@ -104,7 +105,12 @@ impl Installer {
             .name("model-install".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    crate::model_install::install(&dir, import.as_deref(), &progress)
+                    crate::model_install::install(
+                        &dir,
+                        &crate::ai_denoise::pack::files(),
+                        import.as_deref(),
+                        &progress,
+                    )
                 }))
                 .unwrap_or_else(|_| {
                     Err(InstallError::Failed(
@@ -183,12 +189,12 @@ mod tests {
     /// elsewhere on this computer is not its, and one placed in its folder is.
     #[test]
     fn the_installer_looks_only_in_its_own_folder() {
-        use rawmakase_model_install::{RECEIPT, receipt};
+        use crate::storage::pinned::{RECEIPT, receipt};
         let dir = tempfile::tempdir().unwrap();
         let installer = Installer::new(dir.path().to_path_buf());
         assert!(!installer.installed());
         assert_eq!(installer.path(), None);
-        let files = rawmakase_inference::manifest::denoise_files();
+        let files = crate::ai_denoise::pack::files();
         for file in &files {
             std::fs::File::create(dir.path().join(file.name))
                 .unwrap()

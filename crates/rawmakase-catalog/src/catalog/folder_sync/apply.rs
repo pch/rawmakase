@@ -190,7 +190,7 @@ impl Catalog {
                 Err(_) => skip(&mut applied, file, "no longer there"),
             }
         }
-        let computer = self.computer.id.clone();
+        let computer = self.opener.computer.id.clone();
         let (moved, protected, removed, folders_removed, skipped) = self.db.write(|w| {
             // Where each destination goes, by this transaction's locations.
             let placing = crate::catalog::ingest::Matcher::read(w, &computer)?;

@@ -16,16 +16,16 @@ use std::sync::Arc;
 /// an app makes one and keeps it. A clone is the same context; it is `Send` and
 /// `Sync`.
 ///
-/// Each value is the context's only once the library reads it from here; one
-/// that nothing reads yet is not offered. Today that is the data folders,
+/// Each value is one the library reads from here; one that nothing reads is
+/// not offered. They are the data folders,
 /// from which the lens profile, camera profile and preset libraries and
 /// Lensfun's database are made; and the cache folder, its limits and its
 /// build id, from which the decode, AI Denoise and Camera Look caches are
 /// made. What a new photo starts from is not the context's: an app's
 /// preferences change it while photos are open, so each photo is given it
-/// ([`Context::raw_defaults`]). With a `gpu-*` feature, the GPU its renderers use
-/// (`ContextBuilder::gpu`). The ONNX Runtime and the rest join as the crates
-/// under the library take them as values (`docs/embedding-plan.md`).
+/// ([`Context::raw_defaults`]). With a `gpu-*` feature, the GPU its renderers
+/// and exports use (`ContextBuilder::gpu`). With `ai-denoise`, the local data
+/// folder AI Denoise's model is kept in and the ONNX Runtime library it runs on.
 #[derive(Clone, Debug)]
 pub struct Context {
     inner: Arc<Inner>,
@@ -35,8 +35,19 @@ pub struct Context {
 struct Inner {
     data_dirs: Vec<PathBuf>,
     libraries: Libraries,
+    decodes_unkept: bool,
+    #[cfg(feature = "ai-denoise")]
+    local_data_dir: Option<PathBuf>,
+    #[cfg(feature = "ai-denoise")]
+    onnx_runtimes: Vec<PathBuf>,
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
     gpu: crate::gpu::GpuState,
+    /// Whether exports render on the GPU too.
+    #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+    gpu_exports: bool,
+    /// What exports render with, made when the first one starts.
+    #[cfg(feature = "export")]
+    export: std::sync::OnceLock<rawmakase_engine::develop::ExportBackend>,
 }
 
 /// Builds a [`Context`]; made by [`Context::builder`].
@@ -45,8 +56,17 @@ struct Inner {
 pub struct ContextBuilder {
     data_dirs: Vec<PathBuf>,
     cache: Option<(PathBuf, CacheLimits, String)>,
+    cache_folder: Option<PathBuf>,
+    /// An app's full decodes are not added to the cache.
+    decodes_unkept: bool,
+    #[cfg(feature = "ai-denoise")]
+    local_data_dir: Option<PathBuf>,
+    #[cfg(feature = "ai-denoise")]
+    onnx_runtimes: Vec<PathBuf>,
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
     gpu: Option<crate::Gpu>,
+    #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+    gpu_exports: bool,
 }
 
 impl ContextBuilder {
@@ -76,6 +96,56 @@ impl ContextBuilder {
         self
     }
 
+    /// This computer's own data folder, never one synced between computers:
+    /// AI Denoise's model pack is kept in its `models`, where the desktop
+    /// installs it. Without one, AI Denoise has no model. With the
+    /// `ai-denoise` feature.
+    #[cfg(feature = "ai-denoise")]
+    pub fn local_data_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.local_data_dir = Some(dir.into());
+        self
+    }
+
+    /// The ONNX Runtime libraries AI Denoise may run on, tried in order
+    /// until one loads: each the library file itself, by its absolute path
+    /// (`onnxruntime.dll`, `libonnxruntime.dylib` or `libonnxruntime.so`),
+    /// which the library never looks for. An app that found several (its own
+    /// download, then the one it was installed with) gives them all, so one
+    /// that won't load gives way to the next. A process runs one ONNX
+    /// Runtime: once one has loaded, a context none of whose libraries is
+    /// that one is refused when it first runs a model. With the `ai-denoise`
+    /// feature.
+    #[cfg(feature = "ai-denoise")]
+    pub fn onnx_runtimes<P: Into<PathBuf>>(
+        mut self,
+        libraries: impl IntoIterator<Item = P>,
+    ) -> Self {
+        self.onnx_runtimes = libraries.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// A folder chosen for the cache's decoded photos and AI Denoise's
+    /// results, in place of the cache folder's own, as the desktop's
+    /// Preferences choose one: they are kept in its `RAWmakase Cache` and
+    /// `RAWmakase AI Denoise`. Only with a [`cache`](Self::cache), whose
+    /// limits and build id still hold, and whose folder keeps Camera Look's
+    /// fits: [`build`](Self::build) refuses it without one.
+    pub fn cache_folder(mut self, folder: impl Into<PathBuf>) -> Self {
+        self.cache_folder = Some(folder.into());
+        self
+    }
+
+    /// Whether an app's full decodes ([`Photo::decode`](crate::Photo::decode))
+    /// are added to the cache, as the desktop's are, so that the photo opens
+    /// fast next time: on by default. A program that renders each photo once,
+    /// such as `rawmakase render`, turns it off, to read the cache without
+    /// adding a photo's whole decode to it (hundreds of megabytes for a large
+    /// RAW) or evicting another program's entries for it.
+    pub fn keep_decodes(mut self, on: bool) -> Self {
+        self.decodes_unkept = !on;
+        self
+    }
+
     /// The GPU the context's renderers use: a device of its own, opened as
     /// the options say ([`Gpu::Open`](crate::Gpu::Open), the default), or
     /// none ([`Gpu::Off`](crate::Gpu::Off)). Only with a `gpu-*` feature:
@@ -86,8 +156,27 @@ impl ContextBuilder {
         self
     }
 
-    /// The context, or [`ErrorKind::Invalid`] for an empty build id.
+    /// Whether exports render on the context's GPU too, where they are the
+    /// CPU's otherwise: faster, as the desktop's exports are, with the CPU
+    /// for what the GPU port doesn't cover, but their pixels are the GPU's,
+    /// within its tolerances of the CPU's, not the reference's
+    /// (`rawmakase render` without `--gpu`). Off by default. Only with a
+    /// `gpu-*` feature.
+    #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+    pub fn gpu_exports(mut self, on: bool) -> Self {
+        self.gpu_exports = on;
+        self
+    }
+
+    /// The context, or [`ErrorKind::Invalid`] for an empty build id or a
+    /// chosen cache folder without a cache.
     pub fn build(self) -> Result<Context> {
+        if self.cache_folder.is_some() && self.cache.is_none() {
+            return Err(Error::new(
+                ErrorKind::Invalid,
+                "A chosen cache folder needs a cache: its limits and build id",
+            ));
+        }
         if let Some((_, _, build_id)) = &self.cache
             && build_id.trim().is_empty()
         {
@@ -98,12 +187,26 @@ impl ContextBuilder {
         }
         let cache =
             (self.cache.as_ref()).map(|(dir, limits, id)| (dir.as_path(), *limits, id.as_str()));
+        let libraries = Libraries::new(&self.data_dirs, cache);
+        if let Some(folder) = &self.cache_folder {
+            libraries.decoded.set_folder(Some(folder));
+            libraries.ai_denoise.set_folder(Some(folder));
+        }
         Ok(Context {
             inner: Arc::new(Inner {
-                libraries: Libraries::new(&self.data_dirs, cache),
+                libraries,
+                decodes_unkept: self.decodes_unkept,
                 data_dirs: self.data_dirs,
+                #[cfg(feature = "ai-denoise")]
+                local_data_dir: self.local_data_dir,
+                #[cfg(feature = "ai-denoise")]
+                onnx_runtimes: self.onnx_runtimes,
                 #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
                 gpu: crate::gpu::GpuState::new(self.gpu.unwrap_or_default()),
+                #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+                gpu_exports: self.gpu_exports,
+                #[cfg(feature = "export")]
+                export: std::sync::OnceLock::new(),
             }),
         })
     }
@@ -120,7 +223,9 @@ impl Context {
         &self.inner.data_dirs
     }
 
-    /// The cache folder as given.
+    /// The cache folder as given. A chosen cache folder
+    /// ([`ContextBuilder::cache_folder`]) holds the decodes and AI Denoise's
+    /// results in its place; Camera Look's fits stay here.
     pub fn cache_dir(&self) -> Option<&Path> {
         self.inner.libraries.cache_dir.as_deref()
     }
@@ -149,6 +254,14 @@ impl Context {
 
 /// What the operations read of the context.
 impl Context {
+    /// Whether `other` is this context, or a clone of it.
+    #[cfg(feature = "ai-denoise")]
+    pub(crate) fn is(&self, other: &Context) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+    pub(crate) fn keeps_decodes(&self) -> bool {
+        !self.inner.decodes_unkept
+    }
     pub(crate) fn lenses(&self) -> &LensProfiles {
         &self.inner.libraries.lenses
     }
@@ -170,8 +283,39 @@ impl Context {
     pub(crate) fn gpu_device(&self) -> Option<crate::gpu::Device> {
         self.inner.gpu.device()
     }
+    /// What the context's exports render with: on the CPU, unless it was
+    /// asked to export on its GPU (`ContextBuilder::gpu_exports`) and has
+    /// one; then on the backend the context's device opened on, through a
+    /// headless device of the export's own, falling back to the CPU for what
+    /// it doesn't cover, as the desktop's export does.
+    #[cfg(feature = "export")]
+    pub(crate) fn export_backend(&self) -> &rawmakase_engine::develop::ExportBackend {
+        self.inner.export.get_or_init(|| {
+            #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+            if self.inner.gpu_exports
+                && let Some(options) = self.inner.gpu.export_options()
+            {
+                use rawmakase_engine::develop::{ExportBackend, ExportBackendPolicy};
+                return ExportBackend::with_switch(ExportBackendPolicy::Auto, None, false)
+                    .with_gpu(move || options.clone());
+            }
+            rawmakase_engine::develop::ExportBackend::cpu_only()
+        })
+    }
     pub(crate) fn fits(&self) -> FitCache {
         self.inner.libraries.fits.clone()
+    }
+    #[cfg(feature = "ai-denoise")]
+    pub(crate) fn libraries(&self) -> &Libraries {
+        &self.inner.libraries
+    }
+    #[cfg(feature = "ai-denoise")]
+    pub(crate) fn local_data_dir(&self) -> Option<&Path> {
+        self.inner.local_data_dir.as_deref()
+    }
+    #[cfg(feature = "ai-denoise")]
+    pub(crate) fn onnx_runtimes(&self) -> &[PathBuf] {
+        &self.inner.onnx_runtimes
     }
 }
 
@@ -199,6 +343,36 @@ mod tests {
         assert_eq!(decoded.dir(), root().join("decoded"));
         assert_eq!(decoded.limit(), 7);
         assert_eq!(ctx.inner.libraries.ai_denoise.limit(), 9);
+    }
+
+    /// A chosen folder holds both caches' entries, in the subfolders the
+    /// desktop's Preferences keep them in.
+    #[test]
+    fn a_chosen_cache_folder_holds_the_entries() {
+        let ctx = Context::builder()
+            .cache(root(), CacheLimits::default(), "build-1")
+            .cache_folder("/chosen")
+            .build()
+            .unwrap();
+        assert!(
+            ctx.decoded()
+                .unwrap()
+                .dir()
+                .starts_with("/chosen/RAWmakase Cache")
+        );
+        assert!(
+            ctx.inner
+                .libraries
+                .ai_denoise
+                .dir()
+                .starts_with("/chosen/RAWmakase AI Denoise")
+        );
+        assert_eq!(ctx.cache_dir(), Some(root().as_path()));
+        let e = Context::builder()
+            .cache_folder("/chosen")
+            .build()
+            .unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Invalid, "without a cache: {e}");
     }
 
     #[test]

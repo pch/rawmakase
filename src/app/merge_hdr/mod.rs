@@ -648,7 +648,8 @@ impl Editor {
             self.tx.clone(),
             self.context.clone(),
             move |tx| {
-                let result = crate::catalog::Catalog::open(&location)
+                let result = crate::environment::catalogs()
+                    .open(&location)
                     .with_context(|| {
                         format!(
                             "The merge was saved at {}, but couldn't be added to the catalog",

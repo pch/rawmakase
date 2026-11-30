@@ -1,5 +1,6 @@
 use super::{
-    Event, Latest, Pane, Preview, RenderJob, RenderStage, RetiredTextures, TaskKind, send,
+    Event, Latest, Pane, Preview, RenderJob, RenderStage, RetiredTextures, ScopeFrame, TaskKind,
+    send,
 };
 use crate::model::recipe::Recipe;
 use crate::{
@@ -27,6 +28,26 @@ pub(in crate::app) enum RenderBackend {
 const NAVIGATOR: u32 = 360;
 const THUMBNAIL: u32 = 640;
 use crate::develop::draft::{Drafts, draft_edge};
+/// The long edge of the vectorscope's copy ([`ScopeFrame`]).
+const SCOPE: u32 = crate::app::develop::vectorscope::EDGE;
+
+/// CPU pixels of the whole photo as the vectorscope measures them ([`ScopeFrame`]).
+fn scope_frame(out: &crate::rendered::Rendered) -> ScopeFrame {
+    Arc::new(develop::quality::reduced(out, SCOPE))
+}
+/// A presented frame's copy for the vectorscope, read back as 8-bit RGB.
+fn scope_bytes((width, height, rgb): (u32, u32, Vec<u8>)) -> ScopeFrame {
+    Arc::new(crate::rendered::Rendered {
+        width,
+        height,
+        pixels: rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|p| p.map(|v| f32::from(v) / 255.))
+            .collect(),
+    })
+}
 
 /// Which image a kept frame or histogram was rendered from, without keeping it
 /// alive: its address, which stays its own while this exists (the allocation
@@ -80,6 +101,8 @@ enum Shot {
         generation: u64,
         preview: Presented,
         histogram: Box<crate::rendered::Histogram>,
+        /// The vectorscope's copy, when the job that rendered it asked.
+        scope: Option<ScopeFrame>,
         hdr: Option<Box<(wgpu::Texture, u64)>>,
     },
 }
@@ -120,6 +143,7 @@ impl Shown {
                 texture,
                 generation,
                 preview,
+                scope,
                 hdr,
                 ..
             } => {
@@ -128,6 +152,10 @@ impl Shown {
                 };
                 // A cached frame kept no loupe samples.
                 same && !job.samples
+                    // Its vectorscope copy, when one is asked for: none is read
+                    // back from a kept frame. A region has none: the whole
+                    // photo's comes with its histogram.
+                    && (scope.is_some() || !job.scope || self.region.is_some())
                     && self.clipping == job.clipping
                     && self.monitor == job.monitor
                     && self.navigator == job.navigator
@@ -385,21 +413,22 @@ fn render(
                 .map(|(texture, _)| texture.clone())
                 .collect()
         });
-        let display = |slot, navigator: bool, thumbnail: bool| {
+        let display = |slot, navigator: bool, thumbnail: bool, scope: bool| {
             (textures.is_some() && !overlay).then(|| gpu::Display {
                 slot,
                 clipping: job.clipping,
                 monitor: monitor.clone(),
                 navigator: navigator.then_some(NAVIGATOR),
                 thumbnail: thumbnail.then_some(THUMBNAIL),
+                scope: scope.then_some(SCOPE),
                 samples: job.samples,
                 pixels: false,
                 drawn: drawn.clone(),
             })
         };
-        let whole = display(whole_slot, job.navigator, job.thumbnail);
-        let whole_draft = display(whole_slot, false, false);
-        let zoomed_display = display(region_slot, false, false);
+        let whole = display(whole_slot, job.navigator, job.thumbnail, job.scope);
+        let whole_draft = display(whole_slot, false, false, job.scope);
+        let zoomed_display = display(region_slot, false, false, false);
         let status = |stage: RenderStage, backend: &str, warning: &str| {
             format!(
                 "{} • {backend} • {:.0} ms{warning}",
@@ -429,6 +458,8 @@ fn render(
             let thumbnail = (job.thumbnail && stage == RenderStage::Fit)
                 .then(|| reduce(&rgb, THUMBNAIL))
                 .flatten();
+            // A region's is the whole photo's, from `whole_histogram`.
+            let scope = (job.scope && job.region.is_none()).then(|| scope_frame(&out));
             let mut warning = String::new();
             if let Some(p) = &job.monitor
                 && let Err(e) = color_management::display_transform(p, &mut rgb)
@@ -483,6 +514,7 @@ fn render(
                     },
                     thumbnail,
                     samples,
+                    scope,
                     stage,
                     status: status(stage, if gpu { "GPU finish" } else { "CPU" }, &warning),
                 },
@@ -533,6 +565,7 @@ fn render(
                         navigator: frame.navigator.as_ref().map(|t| textures.id(t)),
                         hdr: hdr.as_ref().map(|h| h.0),
                     };
+                    let scope = frame.scope.map(scope_bytes);
                     if !job.cancel.load(Ordering::Relaxed) {
                         send(
                             tx,
@@ -548,6 +581,7 @@ fn render(
                                 samples: frame
                                     .samples
                                     .and_then(|(w, h, rgb)| image::RgbImage::from_raw(w, h, rgb)),
+                                scope: scope.clone(),
                                 stage,
                                 status: status(stage, gpu_label(&presented), &warning),
                             },
@@ -558,15 +592,9 @@ fn render(
                         generation: frame.generation,
                         preview: presented,
                         histogram: frame.histogram,
+                        scope,
                         hdr: hdr.map(|h| Box::new(h.1)),
                     })
-                }
-                // SDR renders never present an HDR master.
-                Output::Hdr(frame) => {
-                    if let Some(textures) = textures.as_mut() {
-                        textures.release(frame.released);
-                    }
-                    None
                 }
             };
             // The HDR master's preview of a view an SDR frame was just presented for;
@@ -592,7 +620,10 @@ fn render(
                 match &shown.out {
                     Shot::Pixels(out) => publish_pixels(out.clone(), stage, false),
                     Shot::Frame {
-                        preview, histogram, ..
+                        preview,
+                        histogram,
+                        scope,
+                        ..
                     } => send(
                         tx,
                         ctx,
@@ -603,6 +634,7 @@ fn render(
                             histogram: histogram.clone(),
                             thumbnail: None,
                             samples: None,
+                            scope: scope.clone().filter(|_| job.scope),
                             stage,
                             status: status(stage, gpu_label(preview), &warning),
                         },
@@ -774,20 +806,22 @@ fn render(
 }
 
 type Histogram = Box<crate::rendered::Histogram>;
-/// A whole photo's histogram and what it was rendered from: the image, its AI Denoise
-/// source, the edit, and any negative measurement crop override.
+/// A whole photo's histogram, its frame for the vectorscope if one was made, and
+/// what they were rendered from: the image, its AI Denoise source, the edit, and
+/// any negative measurement crop override.
 type WholeHistogram = (
     Origin,
     Option<Origin>,
     Recipe,
     Option<develop::MeasureCrop>,
     Histogram,
+    Option<ScopeFrame>,
 );
 
-/// At 100% the view shows a region, but the histogram describes the whole
-/// photo, as Lightroom's does: from the Fit render of the same edit when there
-/// is one, and otherwise from a render at the Fit's size, which reuses the Fit
-/// view's cached stages.
+/// At 100% the view shows a region, but the histogram and the vectorscope
+/// describe the whole photo, as Lightroom's do: from the Fit render of the same
+/// edit when there is one, and otherwise from a render at the Fit's size, which
+/// reuses the Fit view's cached stages.
 fn whole_histogram(
     job: &RenderJob,
     processor: &mut develop::PreviewRenderer,
@@ -805,28 +839,41 @@ fn whole_histogram(
             && *recipe == job.recipe
             && measure_crop == job.measure_crop
     };
-    let histogram = if let Some((.., histogram)) =
-        whole.as_ref().filter(|(i, a, r, mc, _)| same(i, a, r, *mc))
-    {
-        histogram.clone()
-    } else if let Some(shown) = fit
+    let wanted = |scope: &Option<ScopeFrame>| scope.is_some() || !job.scope;
+    let kept = whole
         .as_ref()
-        .filter(|s| same(&s.image, &s.ai, &s.recipe, s.measure_crop))
-    {
+        .filter(|(i, a, r, mc, _, scope)| same(i, a, r, *mc) && wanted(scope));
+    let fitted = fit.as_ref().filter(|s| {
+        same(&s.image, &s.ai, &s.recipe, s.measure_crop)
+            && match &s.out {
+                Shot::Pixels(_) => true,
+                Shot::Frame { scope, .. } => wanted(scope),
+            }
+    });
+    let (histogram, scope) = if let Some((.., histogram, scope)) = kept {
+        (histogram.clone(), scope.clone())
+    } else if let Some(shown) = fitted {
         match &shown.out {
-            Shot::Pixels(out) => Box::new(out.histogram()),
-            Shot::Frame { histogram, .. } => histogram.clone(),
+            Shot::Pixels(out) => (
+                Box::new(out.histogram()),
+                job.scope.then(|| scope_frame(out)),
+            ),
+            Shot::Frame {
+                histogram, scope, ..
+            } => (histogram.clone(), scope.clone()),
         }
     } else {
-        let out = processor.render_to(
+        let out = processor.render(
             &job.image,
             &job.recipe,
             job.max_edge,
             None,
             Cancel::new(&job.cancel),
-            None,
         )?;
-        Box::new(out.pixels().histogram())
+        (
+            Box::new(out.histogram()),
+            job.scope.then(|| scope_frame(&out)),
+        )
     };
     *whole = Some((
         Origin::of(&job.image),
@@ -834,6 +881,7 @@ fn whole_histogram(
         job.recipe.clone(),
         job.measure_crop,
         histogram.clone(),
+        scope.clone(),
     ));
     if !job.cancel.load(Ordering::Relaxed) {
         send(
@@ -842,6 +890,7 @@ fn whole_histogram(
             Event::Histogram {
                 id: job.id,
                 histogram,
+                scope: scope.filter(|_| job.scope),
             },
         );
     }
@@ -930,6 +979,7 @@ mod tests {
             navigator: region.is_none(),
             thumbnail: false,
             samples: false,
+            scope: false,
             overlay: Default::default(),
             ai,
             drawn: Vec::new(),
@@ -1057,7 +1107,9 @@ mod tests {
             );
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
-                    Event::Histogram { id: i, histogram } if i == id => return histogram,
+                    Event::Histogram {
+                        id: i, histogram, ..
+                    } if i == id => return histogram,
                     _ => {}
                 }
             }
@@ -1180,6 +1232,7 @@ mod tests {
             navigator: true,
             thumbnail: false,
             samples: false,
+            scope: false,
             overlay: Default::default(),
             ai: None,
             drawn: Vec::new(),
@@ -1220,6 +1273,7 @@ mod tests {
                 navigator: region.is_none(),
                 thumbnail: false,
                 samples: false,
+                scope: false,
                 overlay: Default::default(),
                 ai: None,
                 drawn: Vec::new(),
@@ -1236,7 +1290,9 @@ mod tests {
                     } if i == id && region.is_none() && stage != RenderStage::Draft => {
                         return histogram;
                     }
-                    Event::Histogram { id: i, histogram } if i == id => return histogram,
+                    Event::Histogram {
+                        id: i, histogram, ..
+                    } if i == id => return histogram,
                     Event::Failed { error, .. } => panic!("{error}"),
                     _ => {}
                 }
@@ -1249,5 +1305,96 @@ mod tests {
         let edited = histogram(3, &recipe, region);
         assert_ne!(edited, fit);
         assert_eq!(histogram(4, &recipe, None), edited);
+    }
+    /// A job asking for the vectorscope's frame gets it with each render of the
+    /// whole photo, as finished and without overlays, and at 100% with the whole
+    /// photo's histogram rather than the region; a job not asking gets none, and
+    /// a whole histogram kept without one is not reused for a job asking.
+    #[test]
+    fn the_scope_frame_comes_with_the_whole_photo() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = renderer(tx, egui::Context::default());
+        let image = image();
+        let recipe = Recipe::default();
+        let region = Some([10, 10, 80, 60]);
+        // What each event of a job carried: the stage (none for the whole
+        // histogram), the frame's pixels, and the scope's frame.
+        let frames = |id: u64, region: Option<[u32; 4]>, scope: bool| {
+            worker.submit(RenderJob {
+                id,
+                pane: Pane::After,
+                image: image.clone(),
+                max_edge: 60,
+                cancel: Arc::new(AtomicBool::new(false)),
+                recipe: recipe.clone(),
+                region,
+                monitor: None,
+                clipping: crate::rendered::ClipOverlay {
+                    shadows: true,
+                    highlights: true,
+                },
+                navigator: region.is_none(),
+                thumbnail: false,
+                samples: false,
+                scope,
+                overlay: Default::default(),
+                ai: None,
+                drawn: Vec::new(),
+                hdr: None,
+                measure_crop: None,
+            });
+            let mut seen = Vec::new();
+            loop {
+                match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+                    Event::Rendered {
+                        id: i,
+                        stage,
+                        preview: Preview::Pixels { image, .. },
+                        scope,
+                        ..
+                    } if i == id => {
+                        seen.push((Some(stage), Some(image), scope));
+                        if region.is_none() && stage != RenderStage::Draft {
+                            return seen;
+                        }
+                    }
+                    Event::Histogram { id: i, scope, .. } if i == id => {
+                        seen.push((None, None, scope));
+                        return seen;
+                    }
+                    Event::Failed { error, .. } => panic!("{error}"),
+                    _ => {}
+                }
+            }
+        };
+        let fit = frames(1, None, true);
+        for (_, out, scope) in &fit {
+            let (out, scope) = (out.as_ref().unwrap(), scope.as_ref().expect("a frame"));
+            // Within the scope's edge already: the render as it is, unpainted.
+            assert_eq!((scope.width, scope.height), (out.width, out.height));
+            assert_eq!(scope.pixels, develop::quality::reduced(out, SCOPE).pixels);
+        }
+        let zoomed = frames(2, region, true);
+        let (last, regions) = zoomed.split_last().unwrap();
+        assert!(
+            regions
+                .iter()
+                .all(|(stage, _, scope)| stage.is_some() && scope.is_none())
+        );
+        let whole = last.2.as_ref().expect("the whole photo's frame at 100%");
+        assert_eq!(whole.width.max(whole.height), 60);
+        assert!(
+            frames(3, region, false)
+                .iter()
+                .all(|(.., scope)| scope.is_none())
+        );
+        assert!(
+            frames(4, None, false)
+                .iter()
+                .all(|(.., scope)| scope.is_none())
+        );
+        // The whole histogram kept from job 3 had no frame: one is made.
+        let again = frames(5, region, true);
+        assert!(again.last().unwrap().2.is_some());
     }
 }

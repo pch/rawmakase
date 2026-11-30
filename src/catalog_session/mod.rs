@@ -14,28 +14,20 @@ use crate::catalog::{
     Catalog, CatalogLocation, Collection, CollectionId, Folder, FolderId, Photo, PhotoId, RootId,
 };
 use anyhow::Result;
-/// A file's photo info as the catalog reads it for photos added from
-/// folders; export names read a photo's without a catalog the same way.
-pub(crate) use backfill::{
-    capture_time as file_capture_time, read_info as file_photo_info, read_sequence as file_sequence,
-};
+/// A file's sequence as the catalog reads it for photos added from folders;
+/// export names read a photo's without a catalog the same way.
+pub(crate) use backfill::read_sequence as file_sequence;
 pub(crate) use import_stacks::{BurstRead, BurstsRead};
 
-/// What photos added from folders get where their files have none: the
-/// Preferences' Creator and Copyright, giving way to the camera's own,
-/// which the RAW decoders also find in a CR3, MRW or X3F, and to a CR3's
-/// own XMP, which they find too; with the Preferences' other choices for
-/// photos added (Stack Camera Bursts), read once, when adding starts.
+/// What photos added from folders get where their files and their camera
+/// have none: the Preferences' Creator and Copyright, with their other
+/// choices for photos added (Stack Camera Bursts), read once, when adding
+/// starts. The camera's EXIF and a CR3's own XMP are read by the catalog's
+/// opener's readers ([`environment::catalogs`](crate::environment::catalogs)).
 pub(crate) fn new_photo_defaults() -> crate::catalog::NewPhotoDefaults {
-    photo_defaults(crate::catalog::MetadataDefaults::load())
-        .with_options(crate::catalog::ImportOptions::load())
-}
-fn photo_defaults(metadata: crate::catalog::MetadataDefaults) -> crate::catalog::NewPhotoDefaults {
-    crate::catalog::NewPhotoDefaults::new(
-        metadata,
-        crate::photo::camera_exif,
-        crate::photo::raw_xmp,
-    )
+    let data = crate::environment::data_dir();
+    crate::catalog::NewPhotoDefaults::new(crate::catalog::MetadataDefaults::load_in(&data))
+        .with_options(crate::catalog::ImportOptions::load_in(&data))
 }
 /// Read Metadata from Files' read of one photo: its sidecar and its own
 /// XMP, a CR3's found by the RAW decoders, as adding it reads them.
@@ -352,11 +344,8 @@ impl CatalogSession {
         progress: &mut dyn FnMut(crate::catalog::OpeningProgress),
     ) -> Result<Opened> {
         crate::platform::network::prepare_filesystem_bridge();
-        let mut catalog = Catalog::open_reporting(
-            location.clone(),
-            &crate::catalog::locations::Computer::this(),
-            progress,
-        )?;
+        let mut catalog =
+            crate::environment::catalogs().open_reporting(location.clone(), progress)?;
         let upgraded = catalog.upgraded().cloned();
         // Masks made from a selection are read back from this catalog wherever they
         // are rendered: Develop, the Library's thumbnails, previews and exports.
@@ -756,12 +745,9 @@ mod tests {
         )?;
         std::fs::write(folder.join("unread.tif.xmp"), b"<x:xmpmeta><rdf:RDF>")?;
         let path = directory.path().join("library.rawmakase");
-        let defaults = crate::catalog::NewPhotoDefaults::new(
-            Default::default(),
-            crate::photo::camera_exif,
-            crate::photo::raw_xmp,
-        );
-        Catalog::create(&path)?.add_folder_with(&folder, &defaults)?;
+        crate::environment::catalogs()
+            .create(&path)?
+            .add_folder_with(&folder, &Default::default())?;
         let Opened { mut session, .. } = CatalogSession::open(&CatalogLocation::from(&path))?;
         let id = |session: &CatalogSession, name: &str| {
             session
@@ -1195,11 +1181,11 @@ mod tests {
         std::fs::write(&cr3, dated_cr3("2024:03:02 10:00:01", "12"))?;
         std::fs::write(&crw, dated_crw(1_083_408_238))?;
         assert_eq!(
-            file_capture_time(&cr3).as_deref(),
+            crate::file_info::capture_time(&cr3).as_deref(),
             Some("2024-03-02T10:00:01.120")
         );
         assert_eq!(
-            file_capture_time(&crw).as_deref(),
+            crate::file_info::capture_time(&crw).as_deref(),
             Some("2004-05-01T10:43:58.000")
         );
         Ok(())
@@ -1226,8 +1212,9 @@ mod tests {
         std::fs::write(folder.join("own.CR3"), camera_raw(Container::Cr3, own))?;
         let none = camera(vec![Field::ascii(tag::MAKE, "Canon")]);
         std::fs::write(folder.join("none.CR3"), camera_raw(Container::Cr3, none))?;
-        let mut catalog = Catalog::create(&directory.path().join("Photos.rawmakase"))?;
-        let defaults = photo_defaults(crate::catalog::MetadataDefaults {
+        let mut catalog =
+            crate::environment::catalogs().create(&directory.path().join("Photos.rawmakase"))?;
+        let defaults = crate::catalog::NewPhotoDefaults::new(crate::catalog::MetadataDefaults {
             creator: "Default Creator".into(),
             copyright: "© Default".into(),
         });
@@ -1266,8 +1253,9 @@ mod tests {
         cr3.extend(body);
         let file = folder.join("rated.CR3");
         std::fs::write(&file, cr3)?;
-        let mut catalog = Catalog::create(&directory.path().join("Photos.rawmakase"))?;
-        catalog.add_folder_with(&folder, &photo_defaults(Default::default()))?;
+        let mut catalog =
+            crate::environment::catalogs().create(&directory.path().join("Photos.rawmakase"))?;
+        catalog.add_folder_with(&folder, &Default::default())?;
         let photo = catalog.photos()?.into_iter().next().expect("added");
         assert_eq!(photo.rating, 3);
         let title = crate::metadata::Value::Set(crate::metadata::LangAlt::new("Rated in camera"));

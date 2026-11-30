@@ -2,7 +2,7 @@
 use super::{
     gpu,
     pyramid::Pyramid,
-    quality::{self, Output},
+    quality::{self, Output, Rendering},
     stage_cache::StageCache,
 };
 use crate::rendered::Rendered;
@@ -227,8 +227,8 @@ impl PreviewRenderer {
         region: Option<[u32; 4]>,
         cancel: Cancel<'_>,
     ) -> Result<Rendered> {
-        self.render_to(image, recipe, max_edge, region, cancel, None)
-            .map(Output::pixels)
+        self.render_in(image, recipe, max_edge, region, cancel, None, None)?
+            .into_pixels()
     }
     /// As [`Self::render`], presented into a texture for `display` when the GPU renders
     /// the recipe, and otherwise as pixels.
@@ -241,7 +241,8 @@ impl PreviewRenderer {
         cancel: Cancel<'_>,
         display: Option<&gpu::Display>,
     ) -> Result<Output> {
-        self.render_in(image, recipe, max_edge, region, cancel, display, None)
+        self.render_in(image, recipe, max_edge, region, cancel, display, None)?
+            .sdr()
     }
     /// The HDR master of an edit with HDR on, as [`Self::render_to`] views it (the
     /// whole photo within `max_edge`, or a 100% `region`), presented for `display`
@@ -295,7 +296,7 @@ impl PreviewRenderer {
         cancel: Cancel<'_>,
         display: Option<&gpu::Display>,
         hdr: Option<f32>,
-    ) -> Result<Output> {
+    ) -> Result<Rendering> {
         let out = self.render_view(image, recipe, max_edge, region, cancel, display, hdr);
         self.forget_gone();
         out
@@ -310,7 +311,7 @@ impl PreviewRenderer {
         cancel: Cancel<'_>,
         display: Option<&gpu::Display>,
         hdr: Option<f32>,
-    ) -> Result<Output> {
+    ) -> Result<Rendering> {
         let shown = recipe.as_rendered();
         let recipe = shown.as_ref();
         self.backend.used_gpu = false;
@@ -374,7 +375,7 @@ impl PreviewRenderer {
         cancel: Cancel<'_>,
         display: Option<&gpu::Display>,
         hdr: Option<f32>,
-    ) -> Result<Option<Output>> {
+    ) -> Result<Option<Rendering>> {
         let full = resolved.geometry;
         let long = full.width.max(full.height);
         if long <= max_edge {
@@ -399,8 +400,8 @@ impl PreviewRenderer {
         region: [u32; 4],
         cancel: Cancel<'_>,
     ) -> Result<Rendered> {
-        self.render_region_preview_to(image, recipe, region, cancel, None)
-            .map(Output::pixels)
+        self.region_preview_in(image, recipe, region, cancel, None, None)?
+            .into_pixels()
     }
     /// As [`Self::render_region_preview`], presented for `display` when possible.
     pub fn render_region_preview_to(
@@ -411,7 +412,8 @@ impl PreviewRenderer {
         cancel: Cancel<'_>,
         display: Option<&gpu::Display>,
     ) -> Result<Output> {
-        self.region_preview_in(image, recipe, region, cancel, display, None)
+        self.region_preview_in(image, recipe, region, cancel, display, None)?
+            .sdr()
     }
     /// As [`Self::render_region_preview_to`] for an HDR master, as
     /// [`Self::render_hdr_to`] presents it.
@@ -441,7 +443,7 @@ impl PreviewRenderer {
         cancel: Cancel<'_>,
         display: Option<&gpu::Display>,
         hdr: Option<f32>,
-    ) -> Result<Output> {
+    ) -> Result<Rendering> {
         let out = self.region_preview_view(image, recipe, region, cancel, display, hdr);
         self.forget_gone();
         out
@@ -454,7 +456,7 @@ impl PreviewRenderer {
         cancel: Cancel<'_>,
         display: Option<&gpu::Display>,
         hdr: Option<f32>,
-    ) -> Result<Output> {
+    ) -> Result<Rendering> {
         let shown = recipe.as_rendered();
         let recipe = shown.as_ref();
         self.backend.used_gpu = false;
@@ -514,7 +516,7 @@ impl PreviewRenderer {
         headroom: f32,
         cancel: Cancel<'_>,
         display: Option<&gpu::Display>,
-    ) -> Result<Output> {
+    ) -> Result<Rendering> {
         let mut resolved = recipe.resolved_hdr(&image.metadata);
         let gain = quality::hdr_file_recipe(resolved.to_mut(), &image.metadata);
         if crate::model::hdr::check_for(recipe, &image.metadata).is_err()
@@ -634,9 +636,9 @@ enum HdrFilePart {
     Preview([u32; 4]),
 }
 /// An HDR render's frame, or `None` where the GPU port doesn't render it.
-fn hdr_frame(out: Result<Output>) -> Result<Option<gpu::HdrFrame>> {
+fn hdr_frame(out: Result<Rendering>) -> Result<Option<gpu::HdrFrame>> {
     match out {
-        Ok(Output::Hdr(frame)) => Ok(Some(*frame)),
+        Ok(Rendering::Hdr(frame)) => Ok(Some(*frame)),
         Ok(_) => Err(anyhow::anyhow!("An HDR render gave an SDR frame")),
         Err(e) if e.is::<quality::HdrNotOnGpu>() => Ok(None),
         Err(e) => Err(e),

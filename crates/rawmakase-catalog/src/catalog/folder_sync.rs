@@ -264,7 +264,7 @@ impl Catalog {
                     "SELECT r.id, r.original_path, l.path FROM roots r LEFT JOIN folder_locations l
                      ON l.root = r.id AND l.relative_path = '' AND l.computer = ?"
                 ),
-                &[&self.computer.id],
+                &[&self.opener.computer.id],
             )?;
             Ok((
                 self.locate_folders(s)?,
@@ -366,7 +366,7 @@ impl Catalog {
     }
     /// Every catalog folder and where it is on this computer, read in `db`.
     pub(super) fn locate_folders(&self, db: &impl Reads) -> Result<HashMap<FolderId, Located>> {
-        locate_folders(db, &self.computer.id)
+        locate_folders(db, &self.opener.computer.id)
     }
 }
 

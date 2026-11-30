@@ -85,7 +85,7 @@ fn main() -> Result<()> {
         Cancel::new(&cancel),
     )?;
     let (profiles, _) =
-        rawmakase::camera_profiles::ProfileLibrary::for_tests().installed(&image.metadata);
+        rawmakase::camera_profiles::ProfileLibrary::none().installed(&image.metadata);
     let mut recipe = Recipe::with_profiles(&image.metadata, &profiles);
     recipe.contrast = -0.76;
     recipe.highlights = -0.03;
@@ -107,6 +107,7 @@ fn main() -> Result<()> {
         monitor: None,
         navigator: Some(360),
         thumbnail: None,
+        scope: None,
         samples: false,
         pixels: false,
         drawn: Vec::new(),

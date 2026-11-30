@@ -137,7 +137,7 @@ impl Library {
             return Ok(if advance { next } else { moved });
         }
         self.done.push(MetadataCommand {
-            sequence: crate::edit_session::sequence(),
+            sequence: crate::app::shell::undo::sequence(),
             before,
             after: changes,
             place_before,

@@ -6,7 +6,7 @@
 use crate::export_settings::ExportOptions;
 use crate::model::recipe::{LocalEdits, Recipe};
 use crate::model::saved_format::{migrate_recipe, schema_for};
-use crate::storage::{Identity, atomic_json, bitmaps, data_dir};
+use crate::storage::{Identity, atomic_json, bitmaps};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -85,18 +85,20 @@ fn parse_sidecar(path: &Path, id: &Identity) -> Result<Sidecar> {
     let mut v: serde_json::Value = serde_json::from_reader(File::open(path)?)?;
     migrate_recipe(&mut v)?;
     let s: Sidecar = serde_json::from_value(v)?;
-    ensure!(
-        &s.source == id,
-        "RAW identity differs from saved edits: sidecar preserved"
-    );
+    if &s.source != id {
+        return Err(rawmakase_model::error::Changed::new(
+            "RAW identity differs from saved edits: sidecar preserved",
+        )
+        .into());
+    }
     s.recipe.validate()?;
     s.export.validate()?;
     Ok(s)
 }
-pub fn load(raw: &Path) -> Result<Option<Sidecar>> {
-    load_at(raw, &data_dir())
-}
-fn load_at(raw: &Path, store: &Path) -> Result<Option<Sidecar>> {
+/// The edit an older release saved for `raw`: beside it, or in `store`'s
+/// `sidecars` (the data folder's) when it couldn't write there, whichever is
+/// newer.
+pub fn load(raw: &Path, store: Option<&Path>) -> Result<Option<Sidecar>> {
     Ok(chosen(raw, store, None)?.map(|(mut sidecar, companion)| {
         if let Some(companion) = companion {
             sidecar.recipe = sidecar.recipe.with_local(companion.local);
@@ -111,13 +113,7 @@ fn load_at(raw: &Path, store: &Path) -> Result<Option<Sidecar>> {
 /// can, without asking the file system.
 pub(in crate::catalog) fn import(
     raw: &Path,
-    listing: Option<&super::sidecar::Listing>,
-) -> Result<Option<(Sidecar, Vec<bitmaps::Bitmap>)>> {
-    import_at(raw, &data_dir(), listing)
-}
-fn import_at(
-    raw: &Path,
-    store: &Path,
+    store: Option<&Path>,
     listing: Option<&super::sidecar::Listing>,
 ) -> Result<Option<(Sidecar, Vec<bitmaps::Bitmap>)>> {
     let Some((mut sidecar, companion)) = chosen(raw, store, listing)? else {
@@ -137,12 +133,12 @@ fn import_at(
 /// The newer of the photo's two sidecar stores, and the spots and masks saved there.
 fn chosen(
     raw: &Path,
-    store: &Path,
+    store: Option<&Path>,
     listing: Option<&super::sidecar::Listing>,
 ) -> Result<Option<(Sidecar, Option<Companion>)>> {
     let id = Identity::read(raw)?;
     let primary = sidecar_path(raw);
-    let backup = fallback_at(&id, store, "json");
+    let backup = store.map(|store| fallback_at(&id, store, "json"));
     // Beside the photo, on its volume: the folder's listing answers where it can.
     let primary_exists = match (listing, primary.file_name()) {
         (Some(listing), Some(name)) => listing.settles(name).unwrap_or_else(|| primary.exists()),
@@ -154,18 +150,20 @@ fn chosen(
     } else {
         None
     };
-    let b = if backup.exists() {
-        Some(parse_sidecar(&backup, &id)?)
-    } else {
-        None
+    let (b, backup) = match (store, backup) {
+        (Some(store), Some(backup)) if backup.exists() => {
+            (Some(parse_sidecar(&backup, &id)?), Some((store, backup)))
+        }
+        _ => (None, None),
     };
-    let use_backup = b.is_some()
-        && (a.is_none()
-            || fs::metadata(&backup)?.modified()? > fs::metadata(&primary)?.modified()?);
-    let (chosen, local) = if use_backup {
-        (b, fallback_at(&id, store, "local.json"))
-    } else {
-        (a, local_path(raw))
+    let (chosen, local) = match backup {
+        Some((store, backup))
+            if a.is_none()
+                || fs::metadata(&backup)?.modified()? > fs::metadata(&primary)?.modified()? =>
+        {
+            (b, fallback_at(&id, store, "local.json"))
+        }
+        _ => (a, local_path(raw)),
     };
     let Some(sidecar) = chosen else {
         return Ok(None);
@@ -177,10 +175,10 @@ fn chosen(
     };
     Ok(Some((sidecar, companion)))
 }
-pub fn save(raw: &Path, recipe: &Recipe, export: &ExportOptions) -> Result<PathBuf> {
-    save_at(raw, recipe, export, &data_dir())
-}
-fn save_at(raw: &Path, recipe: &Recipe, export: &ExportOptions, store: &Path) -> Result<PathBuf> {
+/// Saves `raw`'s edit as an older release did: beside it, or in `store`'s
+/// `sidecars` where its folder can't be written. RAWmakase no longer writes
+/// these; the persistence tests do.
+pub fn save(raw: &Path, recipe: &Recipe, export: &ExportOptions, store: &Path) -> Result<PathBuf> {
     recipe.validate()?;
     export.validate()?;
     let source = Identity::read(raw)?;

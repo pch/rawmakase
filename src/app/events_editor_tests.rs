@@ -31,6 +31,7 @@ fn stale_preview_results_are_discarded() {
         histogram: Box::new(crate::rendered::Histogram::EMPTY),
         thumbnail: None,
         samples: None,
+        scope: None,
         stage: worker::RenderStage::Fit,
         status: "stale".into(),
     })
@@ -89,6 +90,7 @@ fn a_render_overtaken_by_an_edit_still_shows_with_its_own_settings() {
         histogram: Box::new(crate::rendered::Histogram::EMPTY),
         thumbnail: None,
         samples: None,
+        scope: None,
         stage: worker::RenderStage::Fit,
         status: status.into(),
     };
@@ -175,6 +177,7 @@ fn only_the_latest_render_becomes_the_library_thumbnail() -> anyhow::Result<()> 
         histogram: Box::new(crate::rendered::Histogram::EMPTY),
         thumbnail: Some(image::RgbImage::new(4, 4)),
         samples: None,
+        scope: None,
         stage: worker::RenderStage::Fit,
         status: status.into(),
     };
@@ -242,6 +245,7 @@ fn develop_renders_with_ai_denoise_are_kept_apart_from_plain_previews() -> anyho
             histogram: Box::new(crate::rendered::Histogram::EMPTY),
             thumbnail: Some(image::RgbImage::new(4, 4)),
             samples: None,
+            scope: None,
             stage: worker::RenderStage::Fit,
             status: "rendered".into(),
         })
@@ -303,6 +307,7 @@ fn before_and_after_renders_go_to_their_own_side() {
         histogram: Box::new(crate::rendered::Histogram::EMPTY),
         thumbnail: None,
         samples: None,
+        scope: None,
         stage: worker::RenderStage::Fit,
         status: "rendered".into(),
     };
@@ -522,6 +527,7 @@ fn worker_failures_are_scoped_and_render_stages_do_not_depend_on_status_text() {
                 histogram: Box::new(crate::rendered::Histogram::EMPTY),
                 thumbnail: None,
                 samples: None,
+                scope: None,
                 stage,
                 status: status.into(),
             })
@@ -702,6 +708,7 @@ fn a_region_overtaken_by_a_pan_still_shows_where_it_was_rendered() {
         histogram: Box::new(crate::rendered::Histogram::EMPTY),
         thumbnail: None,
         samples: None,
+        scope: None,
         stage: worker::RenderStage::Region,
         status: status.into(),
     };
@@ -768,6 +775,7 @@ fn after_render(id: u64, stage: worker::RenderStage) -> Event {
         histogram: Box::new(crate::rendered::Histogram::EMPTY),
         thumbnail: None,
         samples: None,
+        scope: None,
         stage,
         status: String::new(),
     }
@@ -799,7 +807,7 @@ fn editor_with_a_neighbour_waiting(
         ctx.clone(),
         cache.clone(),
         crate::libraries::Libraries {
-            profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
+            profiles: crate::camera_profiles::ProfileLibrary::none(),
             ..Default::default()
         },
     );
@@ -934,6 +942,7 @@ fn a_turned_photo_shows_its_last_render_turned_until_the_new_one_lands() {
         histogram: Box::new(crate::rendered::Histogram::EMPTY),
         thumbnail: None,
         samples: None,
+        scope: None,
         stage: worker::RenderStage::Fit,
         status: "landscape".into(),
     })
@@ -1009,6 +1018,7 @@ fn a_region_rendered_after_a_turn_shows_at_once() {
         histogram: Box::new(crate::rendered::Histogram::EMPTY),
         thumbnail: None,
         samples: None,
+        scope: None,
         stage: worker::RenderStage::Fit,
         status: String::new(),
     };
@@ -1111,6 +1121,7 @@ fn a_region_alone_is_drawn_turned_until_the_one_for_the_turn_lands() {
         histogram: Box::new(crate::rendered::Histogram::EMPTY),
         thumbnail: None,
         samples: None,
+        scope: None,
         stage: worker::RenderStage::Fit,
         status: String::new(),
     })
@@ -1176,6 +1187,7 @@ fn the_minimap_turns_its_picture_from_before_a_turn() {
         histogram: Box::new(crate::rendered::Histogram::EMPTY),
         thumbnail: None,
         samples: None,
+        scope: None,
         stage: worker::RenderStage::Fit,
         status: String::new(),
     })
@@ -1222,6 +1234,7 @@ fn a_flip_leaves_the_region_drawn() {
         histogram: Box::new(crate::rendered::Histogram::EMPTY),
         thumbnail: None,
         samples: None,
+        scope: None,
         stage: worker::RenderStage::Fit,
         status: String::new(),
     };
@@ -1335,6 +1348,7 @@ fn the_minimap_thumbnail_counts_turns_from_the_edit_opened() {
         histogram: Box::new(crate::rendered::Histogram::EMPTY),
         thumbnail: None,
         samples: None,
+        scope: None,
         stage: worker::RenderStage::Fit,
         status: String::new(),
     })
@@ -1396,6 +1410,7 @@ fn a_turn_with_the_crop_tool_open_renders_the_library_thumbnail() -> anyhow::Res
             // Develop asks for no thumbnail while the Crop tool is open.
             thumbnail: None,
             samples: None,
+            scope: None,
             stage: worker::RenderStage::Fit,
             status: "rendered".into(),
         })
@@ -1416,4 +1431,84 @@ fn a_turn_with_the_crop_tool_open_renders_the_library_thumbnail() -> anyhow::Res
     render(&mut e);
     assert_eq!(sent.render_tags().len(), 1, "asked for once");
     Ok(())
+}
+
+/// The vectorscope measures the frames the preview renders: a whole-photo
+/// render's frame, or at 100% the whole photo's that comes with its histogram,
+/// each with the edit it was rendered from; a stale render's is dropped, and
+/// showing the scope renders the photo again so its frames carry one.
+#[test]
+fn the_vectorscope_follows_the_previews_frames() {
+    let ctx = egui::Context::default();
+    let (mut e, _) = editor_with_blue_photo(
+        &ctx,
+        crate::app::preferences::session::Session::default(),
+        true,
+    );
+    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    let (taken_tx, _taken) = std::sync::mpsc::channel();
+    let (_release, release) = std::sync::mpsc::channel();
+    e.renderer = worker::holding(taken_tx, release);
+    e.view.viewport = Vec2::new(40., 40.);
+    let before = e.preview.task.id();
+    e.toggle_vectorscope();
+    assert!(
+        e.preview.task.id() > before,
+        "shown: the photo renders again"
+    );
+    let id = e.preview.task.id();
+    let frame = |v: f32| -> worker::ScopeFrame {
+        Arc::new(crate::rendered::Rendered {
+            width: 1,
+            height: 1,
+            pixels: vec![[v; 3]],
+        })
+    };
+    let rendered = |id, scope| Event::Rendered {
+        id,
+        pane: worker::Pane::After,
+        preview: worker::Preview::Pixels {
+            image: crate::rendered::Rendered {
+                width: 1,
+                height: 1,
+                pixels: vec![[0.5; 3]],
+            },
+            display_rgb: vec![128; 3],
+            navigator: None,
+        },
+        histogram: Box::new(crate::rendered::Histogram::EMPTY),
+        thumbnail: None,
+        samples: None,
+        scope,
+        stage: worker::RenderStage::Draft,
+        status: String::new(),
+    };
+    e.tx.send(rendered(id, Some(frame(0.2)))).unwrap();
+    e.events(&ctx);
+    let kept = e.preview.scope.clone().expect("the frame kept");
+    let key = e.vectorscope_due().unwrap().0;
+    assert!(key == crate::app::develop::vectorscope::Key::of_frame(&kept));
+    // At 100%, the whole photo's frame comes with its histogram.
+    e.tx.send(Event::Histogram {
+        id,
+        histogram: Box::new(crate::rendered::Histogram::EMPTY),
+        scope: Some(frame(0.4)),
+    })
+    .unwrap();
+    e.events(&ctx);
+    let whole = e.vectorscope_due().unwrap().0;
+    assert!(whole != key, "the newer frame");
+    // A render overtaken by a view change is stale: its frame is dropped.
+    e.schedule();
+    e.tx.send(rendered(id, Some(frame(0.9)))).unwrap();
+    e.events(&ctx);
+    assert!(
+        e.vectorscope_due().unwrap().0 == whole,
+        "the stale frame dropped"
+    );
+    // The scope hidden, a whole render brings none, and none stays.
+    e.toggle_vectorscope();
+    e.tx.send(rendered(e.preview.task.id(), None)).unwrap();
+    e.events(&ctx);
+    assert!(e.vectorscope_due().is_none());
 }

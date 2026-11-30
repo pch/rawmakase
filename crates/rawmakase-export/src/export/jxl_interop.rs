@@ -139,6 +139,7 @@ fn jxl_interop_exports() -> Result<()> {
                 &s,
                 &target,
                 Replace::Overwrite,
+                None,
                 Cancel::NEVER,
                 |_| {},
             )

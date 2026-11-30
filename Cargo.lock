@@ -3945,7 +3945,6 @@ dependencies = [
  "anyhow",
  "apple-native-keyring-store",
  "block2 0.6.2",
- "bzip2-rs",
  "clap",
  "directories",
  "dispatch2",
@@ -3973,6 +3972,7 @@ dependencies = [
  "rawmakase-ai-masks",
  "rawmakase-cancel",
  "rawmakase-catalog",
+ "rawmakase-core",
  "rawmakase-ctl",
  "rawmakase-decode",
  "rawmakase-denoise",
@@ -3985,10 +3985,10 @@ dependencies = [
  "rawmakase-fs",
  "rawmakase-hdr-merge",
  "rawmakase-inference",
+ "rawmakase-install",
  "rawmakase-interop",
  "rawmakase-midi",
  "rawmakase-model",
- "rawmakase-model-install",
  "rawmakase-pano",
  "rawmakase-protocol",
  "rayon",
@@ -3999,7 +3999,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "tar",
  "tempfile",
  "tiff",
  "toml_edit",
@@ -4025,7 +4024,8 @@ dependencies = [
  "rawmakase-cancel",
  "rawmakase-extension",
  "rawmakase-inference",
- "rawmakase-model-install",
+ "rawmakase-install",
+ "rawmakase-model",
  "rawmakase-protocol",
  "rawmakase-remote",
  "rawmakase-selection",
@@ -4065,6 +4065,7 @@ dependencies = [
  "image",
  "rawmakase-cancel",
  "rawmakase-decode",
+ "rawmakase-denoise",
  "rawmakase-editing",
  "rawmakase-engine",
  "rawmakase-export",
@@ -4123,14 +4124,11 @@ name = "rawmakase-denoise"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "image",
  "rawmakase-cancel",
  "rawmakase-decode",
  "rawmakase-engine",
  "rawmakase-inference",
  "rawmakase-model",
- "rawmakase-model-install",
- "serde_json",
  "tempfile",
 ]
 
@@ -4193,8 +4191,6 @@ dependencies = [
  "tempfile",
  "tiff",
  "unicode-normalization",
- "zune-core",
- "zune-jpegxl",
 ]
 
 [[package]]
@@ -4282,11 +4278,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "rawmakase-install"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bzip2-rs",
+ "rawmakase-model",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "ureq",
+]
+
+[[package]]
 name = "rawmakase-interop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "brotli-decompressor 6.3.2",
+ "image",
  "rawmakase-model",
  "roxmltree 0.21.2",
  "serde",
@@ -4332,7 +4343,6 @@ dependencies = [
  "libc",
  "md-5",
  "png 0.18.1",
- "rawmakase-protocol",
  "rawmakase-tiff",
  "rayon",
  "roxmltree 0.21.2",
@@ -4342,17 +4352,6 @@ dependencies = [
  "tempfile",
  "toml",
  "unicode-normalization",
-]
-
-[[package]]
-name = "rawmakase-model-install"
-version = "0.1.0"
-dependencies = [
- "rawmakase-inference",
- "rawmakase-model",
- "sha2",
- "tempfile",
- "ureq",
 ]
 
 [[package]]
@@ -7008,15 +7007,6 @@ name = "zune-jpeg"
 version = "0.5.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
-dependencies = [
- "zune-core",
-]
-
-[[package]]
-name = "zune-jpegxl"
-version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cba11ecd07cc23351500e840ae03841b7e4997923ec8e4832ee3ae199ea0b6b4"
 dependencies = [
  "zune-core",
 ]

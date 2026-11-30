@@ -595,7 +595,9 @@ impl Editor {
             move |tx| {
                 let catalog = match reader {
                     Some(catalog) => Ok(catalog),
-                    None => crate::catalog::Catalog::open(&location).map_err(|e| format!("{e:#}")),
+                    None => crate::environment::catalogs()
+                        .open(&location)
+                        .map_err(|e| format!("{e:#}")),
                 };
                 let done = match catalog {
                     Ok(catalog) => ImportPlanned {
@@ -722,7 +724,8 @@ impl Editor {
             move |tx| {
                 #[cfg(test)]
                 assert!(!panics, "the import's worker panicked");
-                let done = crate::catalog::Catalog::open(&location)
+                let done = crate::environment::catalogs()
+                    .open(&location)
                     .map_err(|e| format!("{e:#}"))
                     .and_then(|mut catalog| {
                         file_ops::execute_import(
@@ -1908,8 +1911,8 @@ impl Editor {
         #[cfg(not(test))]
         settings.save().map_err(|e| format!("{e:#}"))
     }
-    /// What photos imported get: Preferences' defaults and readers, as Add
-    /// Folder gives them.
+    /// What photos imported get of Preferences, as Add Folder gives them;
+    /// the catalog's opener reads their files.
     fn import_defaults(&self) -> NewPhotoDefaults {
         #[cfg(test)]
         return NewPhotoDefaults::default();

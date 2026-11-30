@@ -1717,10 +1717,7 @@ impl Host {
         // serves the protocol of the API its manifest declares.
         launch.set_api(e.manifest.extension.api);
         if e.origin == Origin::Bundled {
-            pass_runtime_dirs(
-                &mut launch,
-                &rawmakase_inference::runtime::runtime_search_dirs(),
-            );
+            pass_runtime_dirs(&mut launch, &crate::environment::onnx_runtime_dirs());
         }
         let devices = std::sync::Arc::new(Devices::default());
         let adapters: Vec<String> = e

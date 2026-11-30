@@ -287,7 +287,7 @@ impl Editor {
             self.document.before = Some(before);
         }
         if let Some((edit, step)) = out.after
-            && self.document.edit.replace_as_step(edit, step)
+            && self.document.edit.replace_as_step(edit, Some(step))
         {
             self.ensure_analysis();
         }
@@ -405,6 +405,7 @@ impl Editor {
             navigator: false,
             thumbnail: false,
             samples: false,
+            scope: false,
             overlay: crate::app::worker::Overlay::None,
             ai: job.ai,
             drawn,

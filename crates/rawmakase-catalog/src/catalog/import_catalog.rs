@@ -193,7 +193,7 @@ impl Catalog {
         let staging = tempfile::tempdir_in(parent)?;
         let working = staging.path().join("import.rawmakase");
         super::db::Db::copy_file(source, &working).context("Could not read the catalog")?;
-        let mut copy = Catalog::open_as(working.as_path(), &self.computer)?;
+        let mut copy = self.opener.open(working.as_path())?;
         let unknown = copy.unknown_tables()?;
         ensure!(
             unknown.is_empty(),
@@ -210,7 +210,7 @@ impl Catalog {
             return Ok(None);
         }
         let mut report = report;
-        let computer = self.computer.id.clone();
+        let computer = self.opener.computer.id.clone();
         report.added = self
             .db
             .with_catalog(&working, |w| copy_rows(w, &targets, &computer))?;

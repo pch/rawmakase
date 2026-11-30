@@ -35,11 +35,9 @@ skrifa = "0.50"
 tempfile.workspace = true
 tiff.workspace = true
 unicode-normalization.workspace = true
-# JPEG XL exports: lossless modular encoding in pure Rust; RAWmakase writes the
-# image header (color encoding, tone mapping) and the container itself.
-zune-jpegxl = { version = "0.5.2", default-features = false, features = ["std", "threads"] }
-zune-core = { version = "0.5.3", default-features = false, features = ["std"] }
-# Lossy JPEG XL exports: a pure-Rust VarDCT encoder (a port of libjxl-tiny).
+# JPEG XL exports, lossy and lossless: a pure-Rust VarDCT encoder (a port of
+# libjxl-tiny) and libjxl's fast lossless encoder, ported; RAWmakase writes the
+# image header of lossless files (color encoding, tone mapping) and the container.
 # Pinned exactly: it is young and its API changes between releases, so each
 # upgrade is reviewed (docs/dependencies.md). Without its default features it
 # leaves out the metric crates and the experimental splines; the SIMD paths are

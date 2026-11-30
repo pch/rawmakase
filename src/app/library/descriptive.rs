@@ -60,7 +60,7 @@ impl DescriptiveCommand {
         summary: String,
     ) -> Self {
         Self {
-            sequence: crate::edit_session::sequence(),
+            sequence: crate::app::shell::undo::sequence(),
             before,
             after,
             place_before,

@@ -576,7 +576,7 @@ impl CurveSet {
                 lut.scene.global.set_shadow_black(r.shadows, &keys);
             }
         }
-        if let Ok(path) = std::env::var("RAWMAKASE_RULE_DUMP") {
+        if let Some(path) = crate::develop::rule_dump::path() {
             // Diagnostics, beside the rule's own (`local_tone_rule`): the white curve
             // the rule's gains go through, as raw f32 pairs of scene value and output
             // at sixteenth-stops from 2^-6 to 2^5. `scene-tone-rule.py` undoes it in

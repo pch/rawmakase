@@ -408,7 +408,7 @@ impl Editor {
         let loaded = (|| {
             let photo = self.ctx.open(&path, Cancel::NEVER)?;
             let image = photo.decode(Decode::Full, Cancel::NEVER)?;
-            let recipe = photo.starting_recipe(&self.defaults)?;
+            let recipe = photo.starting_recipe(&self.defaults)?.recipe;
             Ok::<_, rawmakase_core::Error>((photo, image, recipe))
         })();
         let mut inner = self.inner();
@@ -560,18 +560,18 @@ impl Editor {
         }))
     }
 
-    /// Saves the recipe of the photo opened as edit `photo`, as it is when the
-    /// write's turn comes, as a RAWmakase preset at `path`, which leaves no
-    /// unsaved changes unless the recipe changes while it is written. The
+    /// Saves the edit of the photo opened as edit `photo`, as it is when the
+    /// write's turn comes, at `path`: the whole recipe in RAWmakase's saved
+    /// form ([`Recipe::save_to`], written whole or not at all), which leaves
+    /// no unsaved changes unless the
+    /// recipe changes while it is written. The
     /// photo is named when Save is pressed, before its panel, as
     /// [`Editor::snapshot`]'s is: once another has taken its place, the save
     /// is refused as [`EditorError::Superseded`] and writes nothing. A save
     /// waits for one already writing. Takes as long as the write: call it off
     /// the main thread.
-    pub fn save_recipe(&self, path: String, photo: u32) -> Result<History> {
-        self.save_with(photo, Path::new(&path), |photo, recipe, path| {
-            photo.save_recipe(recipe, path)
-        })
+    pub fn save_edit(&self, path: String, photo: u32) -> Result<History> {
+        self.save_with(photo, Path::new(&path), |recipe, path| recipe.save_to(path))
     }
 }
 
@@ -587,32 +587,33 @@ pub struct Snapshot {
 impl Snapshot {
     /// Exports the photo to `path`, in the format its extension names,
     /// replacing a file there: the user chose it in the save panel, which
-    /// asked. Returns a warning, if the export had one. Takes as long as a
+    /// asked. Returns its warnings, if the export had any, one to a line. Takes as long as a
     /// full-size render: call it off the main thread.
     pub fn export(&self, path: String) -> Result<Option<String>> {
         let request = ExportRequest {
             existing: Existing::Replace,
             ..ExportRequest::new(path)
         };
-        let notice = self
+        let exported = self
             .photo
             .export(&self.recipe, &request, Cancel::NEVER, |_| {})?;
-        Ok(notice.map(|n| n.to_string()))
+        let notices: Vec<String> = exported.notices.iter().map(ToString::to_string).collect();
+        Ok((!notices.is_empty()).then(|| notices.join("\n")))
     }
 }
 
 impl Editor {
-    /// [`Editor::save_recipe`], writing with `write`: for a test to hold a
+    /// [`Editor::save_edit`], writing with `write`: for a test to hold a
     /// write while another save begins.
     #[doc(hidden)]
     pub fn save_with(
         &self,
         asked: u32,
         path: &Path,
-        write: impl FnOnce(&Photo, &Recipe, &Path) -> rawmakase_core::Result<()>,
+        write: impl FnOnce(&Recipe, &Path) -> rawmakase_core::Result<()>,
     ) -> Result<History> {
         let _ordered = self.saves.lock().unwrap_or_else(|e| e.into_inner());
-        let (photo, save, recipe) = {
+        let (save, recipe) = {
             let mut inner = self.inner();
             let document = inner.document.as_mut().ok_or(EditorError::NoPhoto)?;
             if document.asked != asked {
@@ -623,9 +624,9 @@ impl Editor {
             let recipe = save
                 .as_ref()
                 .map_or_else(|| document.session.recipe().clone(), |s| s.recipe().clone());
-            (document.photo.clone(), save, recipe)
+            (save, recipe)
         };
-        let written = write(&photo, &recipe, path);
+        let written = write(&recipe, path);
         let mut inner = self.inner();
         let document = inner.document.as_mut().ok_or(EditorError::NoPhoto)?;
         // A save of a photo since replaced counts for nothing in the new one's

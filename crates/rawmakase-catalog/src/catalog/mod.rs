@@ -13,8 +13,9 @@ use value::row;
 pub struct Catalog {
     location: CatalogLocation,
     db: Db,
-    /// The computer it is open on, whose folder locations apply.
-    computer: locations::Computer,
+    /// What it was opened with: the computer whose folder locations apply,
+    /// the folders file operations protect and the readers recovery uses.
+    opener: std::sync::Arc<Opener>,
     /// The file object the catalog was when it opened, if that could be
     /// told; file operations check it is still the one at its path.
     file: Option<crate::fsops::FileId>,
@@ -52,6 +53,7 @@ pub mod locations;
 mod mask_assets;
 mod models;
 mod naming;
+mod opener;
 mod photo_ids;
 mod photo_uuids;
 mod recipe_assets;
@@ -72,9 +74,7 @@ pub use collections::{
     CollectionOptions, Member, MembershipChange, Position, RemovedCollections, SmartRules,
 };
 pub use db::assert_shape as assert_sql_shape;
-pub use defaults::{
-    CameraExifReader, ImportOptions, MetadataDefaults, NewPhotoDefaults, install_file_readers,
-};
+pub use defaults::{CameraExifReader, ImportOptions, MetadataDefaults, NewPhotoDefaults};
 pub use descriptive::MetadataSnapshot;
 pub use develop_history::{HistoryUpdate, SavedHistory, SavedStep};
 pub use editable_previews::{
@@ -97,6 +97,7 @@ pub use lightroom::HistoryStep;
 pub use location::CatalogLocation;
 pub use locations::{Override, Overrides, RootLocations};
 pub use models::{Collection, CollectionKind, Folder, Photo, QUICK_COLLECTION};
+pub use opener::{FileReaders, Opener};
 pub use rule_inputs::{KeywordNode, RuleTexts};
 pub use sequences::SavedSequence;
 pub use sidecar::{RawXmpReader, SidecarReport, read_file as read_file_metadata, sidecars};
@@ -106,7 +107,8 @@ pub use stacks::{
     auto_stacks_with_bursts,
 };
 impl Catalog {
-    pub fn create(path: &Path) -> Result<Self> {
+    /// [`Opener::create`].
+    fn create_with(path: &Path, opener: std::sync::Arc<Opener>) -> Result<Self> {
         if path.exists() {
             return Err(rawmakase_model::error::Exists::new(format!(
                 "Catalog already exists: {}",
@@ -119,46 +121,62 @@ impl Catalog {
         let file = crate::storage::staging_file(parent)?;
         Db::create(file.path())?;
         crate::storage::persist_noclobber(file, path)?;
-        Self::open(path)
+        Self::open_with(path.into(), opener, &mut |_| {})
     }
-    /// Opens a catalog on this computer.
-    pub fn open(location: impl Into<CatalogLocation>) -> Result<Self> {
-        Self::open_as(location, &locations::Computer::this())
-    }
-    /// Opens a catalog on `computer`, whose folder locations apply.
-    ///
-    /// The format is checked before anything is written, and a catalog this
-    /// release can't read is left as it was. A catalog of an earlier format is
-    /// upgraded first, after a verified backup beside it
-    /// ([`Catalog::upgraded`]); when that fails, it is left unchanged and not
-    /// opened. An open writes only what is missing: this computer's folder
-    /// locations, and the UUIDs of photos an older release added (see
-    /// [`Catalog::photo_uuid`]). A catalog that can't be readied isn't opened.
-    pub fn open_as(
-        location: impl Into<CatalogLocation>,
-        computer: &locations::Computer,
-    ) -> Result<Self> {
-        Self::open_reporting(location, computer, &mut |_| {})
-    }
-    /// [`Catalog::open_as`], telling `progress` how far an upgrade has got.
-    pub fn open_reporting(
-        location: impl Into<CatalogLocation>,
-        computer: &locations::Computer,
+    /// [`Opener::open_reporting`].
+    fn open_with(
+        location: CatalogLocation,
+        opener: std::sync::Arc<Opener>,
         progress: &mut dyn FnMut(OpeningProgress),
     ) -> Result<Self> {
-        let location = location.into();
         let (db, file) = file_ops::opening(&location, || Db::open(&location));
         let mut catalog = Self {
             db: db?,
             assets: recipe_assets::shared_source(&location),
             location,
-            computer: computer.clone(),
+            opener,
             file,
             upgraded: None,
         };
         catalog.upgrade_on_open(progress)?;
         catalog.prepare()?;
         Ok(catalog)
+    }
+    /// A new catalog at `path`, opened as tests open one
+    /// ([`Opener::for_tests`]).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn create(path: &Path) -> Result<Self> {
+        Opener::for_tests().create(path)
+    }
+    /// A new catalog at `path`, opened as tests open one with `readers` of
+    /// the photos it adds.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn create_reading(path: &Path, readers: FileReaders) -> Result<Self> {
+        Opener {
+            readers: Some(readers),
+            ..Opener::for_tests()
+        }
+        .create(path)
+    }
+    /// The catalog at `location`, opened as tests open one
+    /// ([`Opener::for_tests`]).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open(location: impl Into<CatalogLocation>) -> Result<Self> {
+        Opener::for_tests().open(location)
+    }
+    /// The catalog at `location`, opened on `computer` and otherwise as
+    /// tests open one.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_as(
+        location: impl Into<CatalogLocation>,
+        computer: &locations::Computer,
+    ) -> Result<Self> {
+        Opener::new(computer.clone()).open(location)
+    }
+    /// What the catalog was opened with, which the catalogs it makes are
+    /// opened with too.
+    pub fn opener(&self) -> &Opener {
+        &self.opener
     }
     /// Where the catalog is, to name it and open it again.
     pub fn location(&self) -> &CatalogLocation {
@@ -171,7 +189,7 @@ impl Catalog {
         // The schema is idempotent: a catalog from an earlier release gains the
         // tables added since.
         self.db.apply_schema()?;
-        locations::prepare(&mut self.db, &self.computer)?;
+        locations::prepare(&mut self.db, &self.opener.computer)?;
         photo_uuids::prepare(&mut self.db)
     }
     pub fn photos(&self) -> Result<Vec<Photo>> {
@@ -307,7 +325,7 @@ impl Catalog {
                 "SELECT r.id,r.original_path,l.path FROM roots r LEFT JOIN folder_locations l
                  ON l.root=r.id AND l.relative_path='' AND l.computer=? ORDER BY r.id"
             ),
-            &[&self.computer.id],
+            &[&self.opener.computer.id],
         )?;
         Ok(rows
             .into_iter()

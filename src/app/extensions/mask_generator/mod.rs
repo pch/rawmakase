@@ -36,7 +36,6 @@ use crate::camera_data::CameraImage;
 use crate::model::masks::{BitmapSource, FEATURE_SKY, FEATURE_SUBJECT};
 use crate::model::recipe::Recipe;
 use crate::storage::mask_assets::MAX_SIDE;
-use crate::storage::{FNV_OFFSET, fnv1a};
 use rawmakase_extensions::protocol::buffer::{Access, Buffer, Meaning, Region, Sample, Space};
 use rawmakase_extensions::protocol::manifest::{AI_MASKS, Input, LEGACY_PROVENANCE};
 use rawmakase_extensions::protocol::message::NeedsSetup;
@@ -576,46 +575,39 @@ pub(in crate::app) fn copy_out(
     }
 }
 
-/// The app's digest of a request's image: its size, its pixels and the
-/// version of how they were rendered (`SELECTION_INPUT_VERSION`).
+/// The digest of a request's image: its size, its pixels and the version of
+/// how they were rendered
+/// ([`selection_image_key`](crate::develop::masks::selection_image_key)).
 pub(in crate::app) fn image_key(width: u32, height: u32, rgb: &[u8]) -> String {
-    let header = [
-        width.to_le_bytes(),
-        height.to_le_bytes(),
-        crate::develop::masks::SELECTION_INPUT_VERSION.to_le_bytes(),
-    ]
-    .concat();
-    let hash = |seed| fnv1a(fnv1a(seed, &header), rgb);
-    format!("{:016x}{:016x}", hash(FNV_OFFSET), hash(0x84222325cbf29ce4))
+    crate::develop::masks::selection_image_key(width, height, rgb)
 }
 
 /// What a raster records as made from: the image, the model's `model_key`,
-/// the generator and the input, so its provenance names exactly what made
-/// it. Saved values are only read, never recomputed.
+/// the generator and the input
+/// ([`selection_input_identity`](crate::develop::masks::selection_input_identity)),
+/// with what the viewer collected written as its text.
 pub(in crate::app) fn input_identity(asked: &MaskGenerate, model_key: &str) -> String {
-    let source = format!(
-        "{:016x}",
-        fnv1a(
-            fnv1a(FNV_OFFSET, asked.image_key.as_bytes()),
-            model_key.as_bytes()
-        )
-    );
-    let mut text = format!("{source}|{}", asked.generator);
-    match &asked.input {
-        None => text.push_str("|auto"),
+    let input = match &asked.input {
+        None => "auto".to_owned(),
         Some(ViewerInput::Prompt { clicks, bounds }) => {
-            text.push_str("|prompt");
+            let mut text = "prompt".to_owned();
             for c in clicks {
                 text.push_str(&format!("|{:.4},{:.4},{}", c.x, c.y, c.positive));
             }
             if let Some(b) = bounds {
                 text.push_str(&format!("|{:.4?}", [b.x0, b.y0, b.x1, b.y1]));
             }
+            text
         }
         // Only `prompt` is collected for mask generators so far.
-        Some(other) => text.push_str(&format!("|{}", serde_json::json!(other))),
-    }
-    format!("{:016x}", fnv1a(FNV_OFFSET, text.as_bytes()))
+        Some(other) => serde_json::json!(other).to_string(),
+    };
+    crate::develop::masks::selection_input_identity(
+        &asked.image_key,
+        model_key,
+        &asked.generator,
+        &input,
+    )
 }
 
 #[cfg(test)]

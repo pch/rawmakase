@@ -40,6 +40,7 @@ fn start(ctx: &Context, photo: &rawmakase_core::Photo) -> Recipe {
     photo
         .starting_recipe(&ctx.raw_defaults(&RawDefaults::default()))
         .unwrap()
+        .recipe
 }
 
 /// The edit the tests make: a slider, white balance and a curve point.
@@ -76,10 +77,11 @@ fn every_chart_opens_decodes_renders_and_exports() {
         let full = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
         let size = full.output_size(&recipe).unwrap();
         let out = dir.path().join(format!("{name}.png"));
-        photo
+        let exported = photo
             .export(&recipe, &ExportRequest::new(&out), Cancel::NEVER, |_| {})
             .unwrap();
         assert_eq!(image::image_dimensions(&out).unwrap(), size, "{name}");
+        assert_eq!((exported.width, exported.height), size, "{name}");
     }
 }
 
@@ -138,9 +140,9 @@ fn an_export_has_the_desktop_s_pixels() {
     let photo = ctx.open(&chart, Cancel::NEVER).unwrap();
     let recipe = edited(&ctx, &photo);
     let saved = dir.path().join("recipe.json");
-    photo.save_recipe(&recipe, &saved).unwrap();
+    photo.save_as_preset(&recipe, &saved).unwrap();
     let ours = dir.path().join("library.tif");
-    let loaded = ctx.load_recipe(&saved).unwrap();
+    let loaded = ctx.recipe_from_preset(&saved).unwrap();
     photo
         .export(&loaded, &ExportRequest::new(&ours), Cancel::NEVER, |_| {})
         .unwrap();

@@ -113,12 +113,7 @@ impl Editor {
                         ))
                     });
                     match loaded {
-                        Ok(r) => {
-                            let old = self.document.edit.replace(r);
-                            // Before the step is taken, as the Presets panel does.
-                            self.ensure_analysis();
-                            self.commit_edit(old, None);
-                        }
+                        Ok(r) => self.replace_edit(r, None),
                         Err(e) => self.messages.fail(e.to_string()),
                     }
                 }
@@ -351,6 +346,7 @@ impl Editor {
                     histogram,
                     thumbnail,
                     samples,
+                    scope,
                     stage,
                     status,
                 } => {
@@ -366,9 +362,11 @@ impl Editor {
                         crate::app::develop::state::TextureMode::Region(_)
                     );
                     // A region's own histogram would describe only what is
-                    // visible; the whole photo's follows as `Histogram`.
+                    // visible; the whole photo's follows as `Histogram`, with its
+                    // vectorscope frame.
                     if !region {
                         self.preview.histogram = *histogram;
+                        self.keep_scope_frame(request.recipe.as_ref(), scope);
                     }
                     let orientation = request
                         .recipe
@@ -422,8 +420,15 @@ impl Editor {
                     self.preview.status = status;
                     self.messages.settle(Topic::Render);
                 }
-                Event::Histogram { id, histogram } if self.preview.request(id).is_some() => {
-                    self.preview.histogram = *histogram;
+                Event::Histogram {
+                    id,
+                    histogram,
+                    scope,
+                } => {
+                    if let Some(request) = self.preview.request(id) {
+                        self.preview.histogram = *histogram;
+                        self.keep_scope_frame(request.recipe.as_ref(), scope);
+                    }
                 }
                 Event::Failed {
                     id,

@@ -352,13 +352,17 @@ fn read_file(photo: &ToRead) -> Result<FileFields, String> {
     };
     // A photo whose folder isn't on this computer has only the catalog's
     // path for it, which names no file here.
-    if !path.is_absolute() || !crate::catalog_session::background::can_read(path) {
+    if !path.is_absolute() || !crate::file_info::can_read(path) {
         return Err(unreadable());
     }
     let (captured, info) = if photo.standalone {
-        let info =
-            crate::catalog_session::file_photo_info(path, &photo.lenses).ok_or_else(unreadable)?;
-        (crate::catalog_session::file_capture_time(path), info)
+        let info = crate::file_info::read_info(
+            path,
+            &photo.lenses,
+            crate::platform::preview_reads::in_pieces(),
+        )
+        .ok_or_else(unreadable)?;
+        (crate::file_info::capture_time(path), info)
     } else {
         (None, None)
     };
@@ -420,10 +424,11 @@ pub(in crate::app) fn read_new_photo(
         keywords.dedup();
         fields.keywords = keywords.join(", ");
     }
-    fields.captured = crate::catalog_session::file_capture_time(path);
-    fields.info = crate::catalog_session::file_photo_info(path, lenses)
-        .flatten()
-        .unwrap_or_default();
+    fields.captured = crate::file_info::capture_time(path);
+    fields.info =
+        crate::file_info::read_info(path, lenses, crate::platform::preview_reads::in_pieces())
+            .flatten()
+            .unwrap_or_default();
     Ok(fields)
 }
 

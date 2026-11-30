@@ -8,11 +8,12 @@
 # formats, the RAW decoders, the catalog or the app, and decoding crates/rawmakase-decode. A rule may
 # name a module the app re-exports from those crates: the app crate depends on
 # all of them, so only this check keeps an app module from using one.
-# `render`, `render-batch` and `merge-hdr` run without the desktop app: the
+# `render`, `render-batch`, `merge-hdr` and `denoise` run without the desktop app: the
 # binary passes in what the session keeps.
 render_command never app platform catalog_session edit_session
 catalog_command never app platform catalog_session edit_session
 merge_command never app platform catalog_session edit_session
+denoise_command never app platform catalog_session edit_session
 # `rawmakase merge-pano` solves, stitches and writes a panorama without the
 # desktop app.
 pano_command never app platform catalog_session edit_session
@@ -21,3 +22,11 @@ merge_hdr never app platform catalog_session edit_session
 # platform and the environment say, for the app and the command line alike:
 # it has no window in it.
 environment never app platform catalog_session edit_session
+# The desktop shares the crates under the library, not the library: it
+# presents frames as textures and keeps its own scheduling
+# (docs/embedding-plan.md, "Its users in the tree"). Only the command line's
+# `render` and `render-batch`, which make their context from the values the
+# environment reads, are written over it.
+app never library
+catalog_session never library
+platform never library

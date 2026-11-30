@@ -26,12 +26,7 @@ use crate::process::{self, Coverage, Prompt, RgbImage};
 pub struct Subject;
 
 impl Subject {
-    /// Opens the runtime (searching [`RUNTIME_ENV`](rawmakase_inference::RUNTIME_ENV)
-    /// and the package locations) and the model in folder `dir`.
-    pub fn load(dir: &Path) -> Result<Session, InferenceError> {
-        Self::load_with(dir, &LoadOptions::default())
-    }
-
+    /// Opens the runtime `options` names and the model in folder `dir`.
     pub fn load_with(dir: &Path, options: &LoadOptions) -> Result<Session, InferenceError> {
         let environment = load_runtime_with(options)?;
         let spec = SUBJECT;

@@ -443,6 +443,10 @@ impl Profiles {
     pub fn dirs(&self) -> &[PathBuf] {
         &self.0.dirs
     }
+    /// The folder imports write to: the first, if there is one.
+    pub fn destination(&self) -> Option<&Path> {
+        self.0.dirs.first().map(PathBuf::as_path)
+    }
     /// The profiles as the files are now.
     pub fn current(&self) -> Arc<Library> {
         self.0.cache.current(&self.0.dirs)
@@ -753,12 +757,9 @@ pub struct EachImported {
     /// Files left out, with why.
     pub refused: Vec<(PathBuf, String)>,
 }
-/// Validates and copies each lens profile into the data directory, going on
-/// past the ones that can't be imported.
-pub fn import_each(paths: &[PathBuf]) -> EachImported {
-    import_each_into(paths, &crate::storage::data_dir().join("lens-profiles"))
-}
-fn import_each_into(paths: &[PathBuf], destination: &Path) -> EachImported {
+/// [`import_into`] each lens profile on its own, going on past the ones that
+/// can't be imported.
+pub fn import_each(paths: &[PathBuf], destination: &Path) -> EachImported {
     let mut out = EachImported::default();
     for path in paths {
         match import_into(std::slice::from_ref(path), destination) {
@@ -768,11 +769,11 @@ fn import_each_into(paths: &[PathBuf], destination: &Path) -> EachImported {
     }
     out
 }
-/// Validates and copies lens profiles into the data directory.
-pub fn import_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
-    import_into(paths, &crate::storage::data_dir().join("lens-profiles"))
-}
-fn import_into(paths: &[PathBuf], destination: &Path) -> Result<Vec<PathBuf>> {
+/// Copies the lens profiles `paths` into the lens profile library
+/// `destination`, once every one of them has been read and validated. A file
+/// already there with the same bytes counts as imported; a different one
+/// under its name refuses the batch.
+pub fn import_into(paths: &[PathBuf], destination: &Path) -> Result<Vec<PathBuf>> {
     use std::io::Write;
     ensure!(
         !paths.is_empty() && paths.len() <= 4096,
@@ -917,7 +918,7 @@ mod tests {
         let paths = vec![empty.clone(), good];
         // Importing them together is all or nothing.
         assert!(import_into(&paths, &destination).is_err());
-        let done = import_each_into(&paths, &destination);
+        let done = import_each(&paths, &destination);
         assert_eq!(done.imported, [destination.join("good.lcp")]);
         assert_eq!(done.refused.len(), 1);
         assert_eq!(done.refused[0].0, empty);

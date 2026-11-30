@@ -223,15 +223,17 @@ fn defaults_fill_only_what_neither_file_nor_sidecar_has() -> Result<()> {
             "<dc:creator><rdf:Seq><rdf:li>From sidecar</rdf:li></rdf:Seq></dc:creator>",
         ),
     )?;
-    let mut cat = Catalog::create(&dir.path().join("Photos.rawmakase"))?;
-    let defaults = crate::catalog::NewPhotoDefaults::new(
-        crate::catalog::MetadataDefaults {
-            creator: "Default Creator".into(),
-            copyright: "© Default".into(),
+    let mut cat = Catalog::create_reading(
+        &dir.path().join("Photos.rawmakase"),
+        crate::catalog::FileReaders {
+            camera_exif: crate::exif::read,
+            raw_xmp: |_| None,
         },
-        crate::exif::read,
-        |_| None,
-    );
+    )?;
+    let defaults = crate::catalog::NewPhotoDefaults::new(crate::catalog::MetadataDefaults {
+        creator: "Default Creator".into(),
+        copyright: "© Default".into(),
+    });
     cat.add_folder_with(&folder, &defaults)?;
     let (a, b) = (id_of(&cat, "A.NEF")?, id_of(&cat, "B.NEF")?);
     assert_eq!(
@@ -442,15 +444,17 @@ fn defaults_give_way_to_the_camera_exif_the_apps_reader_finds() -> Result<()> {
             ..Default::default()
         })
     }
-    let mut cat = Catalog::create(&dir.path().join("Photos.rawmakase"))?;
-    let defaults = crate::catalog::NewPhotoDefaults::new(
-        crate::catalog::MetadataDefaults {
-            creator: "Default Creator".into(),
-            copyright: "© Default".into(),
+    let mut cat = Catalog::create_reading(
+        &dir.path().join("Photos.rawmakase"),
+        crate::catalog::FileReaders {
+            camera_exif: reader,
+            raw_xmp: |_| None,
         },
-        reader,
-        |_| None,
-    );
+    )?;
+    let defaults = crate::catalog::NewPhotoDefaults::new(crate::catalog::MetadataDefaults {
+        creator: "Default Creator".into(),
+        copyright: "© Default".into(),
+    });
     cat.add_folder_with(&folder, &defaults)?;
     let a = cat.descriptive(id_of(&cat, "A.CR3")?)?;
     assert_eq!((a.creator, a.copyright), (None, None));
@@ -492,15 +496,17 @@ fn a_cr3s_own_xmp_the_apps_reader_finds_is_read_below_its_sidecar() -> Result<()
             _ => None,
         }
     }
-    let mut cat = Catalog::create(&dir.path().join("Photos.rawmakase"))?;
-    let defaults = crate::catalog::NewPhotoDefaults::new(
-        crate::catalog::MetadataDefaults {
-            creator: "Default Creator".into(),
-            copyright: String::new(),
+    let mut cat = Catalog::create_reading(
+        &dir.path().join("Photos.rawmakase"),
+        crate::catalog::FileReaders {
+            camera_exif: |_| None,
+            raw_xmp: reader,
         },
-        |_| None,
-        reader,
-    );
+    )?;
+    let defaults = crate::catalog::NewPhotoDefaults::new(crate::catalog::MetadataDefaults {
+        creator: "Default Creator".into(),
+        copyright: String::new(),
+    });
     let (_, report) = cat.add_folder_with(&folder, &defaults)?;
     assert_eq!(
         report.unreadable.iter().map(|(p, _)| p).collect::<Vec<_>>(),

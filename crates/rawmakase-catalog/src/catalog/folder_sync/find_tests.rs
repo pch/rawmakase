@@ -200,6 +200,22 @@ fn a_verified_file_outside_every_root_relinks_into_a_new_root() -> Result<()> {
     Ok(())
 }
 
+/// Find on Disk stopped by its caller is a cancelled job, not a failure,
+/// and says what it said before it had a type.
+#[test]
+fn find_on_disk_stopped_is_cancelled() -> Result<()> {
+    let f = fixture()?;
+    let a = f.id("IMG_1001.dng");
+    let out = f.outside();
+    f.move_out("IMG_1001.dng", &out.join("IMG_1001.dng"))?;
+    let inputs = f.cat.find_inputs(a, &out.join("IMG_1001.dng"))?;
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    let stopped = find_on_disk(&inputs, &|_| true, Cancel::new(&stop), &|_| {}).unwrap_err();
+    assert!(stopped.is::<rawmakase_cancel::Cancelled>(), "{stopped:#}");
+    assert_eq!(format!("{stopped:#}"), "Find on Disk stopped");
+    Ok(())
+}
+
 #[test]
 fn the_new_root_resolves_on_every_computer_and_in_older_releases() -> Result<()> {
     let mut f = fixture()?;
@@ -218,7 +234,10 @@ fn the_new_root_resolves_on_every_computer_and_in_older_releases() -> Result<()>
         let cat = Catalog::open_as(&catalog, &computer)?;
         Ok(cat.photos()?.into_iter().find(|p| p.id == a).unwrap().path)
     };
-    assert_eq!(path(&Computer::this().id)?, out.join("IMG_1001.dng"));
+    assert_eq!(
+        path(&crate::catalog::Opener::for_tests().computer.id)?,
+        out.join("IMG_1001.dng")
+    );
     // Where it was added, on a computer that has no location of it.
     assert_eq!(path("another")?, out.join("IMG_1001.dng"));
     // As an older release reads it.

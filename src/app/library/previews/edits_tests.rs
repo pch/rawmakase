@@ -33,7 +33,7 @@ fn rendering_with(
         background: None,
         full: None,
         cache: Arc::new(Mutex::new(cache)),
-        cache_path: PathBuf::new(),
+        previews: crate::catalog::preview_cache::Previews::new(PathBuf::new()),
         wanted,
         results: Results {
             tx,

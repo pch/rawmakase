@@ -255,11 +255,12 @@ impl Fixture {
             watermark: None,
             watermarks: Default::default(),
             demosaic: Default::default(),
-            cache: Default::default(),
+            cache: rawmakase_decode::decode_cache::DecodeCache::none(),
             lenses: crate::photo::LensProfiles::none(),
-            profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
+            profiles: crate::camera_profiles::ProfileLibrary::none(),
             fits: Default::default(),
             ai: crate::ai_denoise::AiService::refusing("no AI Denoise in tests"),
+            in_flight: Default::default(),
         }
     }
 }
@@ -303,7 +304,7 @@ fn every_photo_is_exported_with_its_own_edit_or_said_why_not() -> Result<()> {
         panic!("five photos");
     };
     let m = crate::photo::open(a_path, &crate::photo::LensProfiles::none())?.metadata;
-    let (profiles, _) = crate::camera_profiles::ProfileLibrary::for_tests().installed(&m);
+    let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&m);
     let mut brighter = Recipe::with_profiles(&m, &profiles);
     brighter.exposure = 1.;
     let mut save = |id: PhotoId, path: &Path| {
@@ -500,7 +501,7 @@ fn a_batch_exports_the_edits_as_they_were_when_export_was_pressed() -> Result<()
     let mut f = fixture(&["a.dng"])?;
     let (id, path) = &f.photos[0];
     let m = crate::photo::open(path, &crate::photo::LensProfiles::none())?.metadata;
-    let (profiles, _) = crate::camera_profiles::ProfileLibrary::for_tests().installed(&m);
+    let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&m);
     let mut edit = Recipe::with_profiles(&m, &profiles);
     edit.exposure = 0.5;
     f.catalog.save_edit(
@@ -850,11 +851,12 @@ fn exporting_a_jpeg_never_replaces_it() -> Result<()> {
             watermark: None,
             watermarks: Default::default(),
             demosaic: Default::default(),
-            cache: Default::default(),
+            cache: rawmakase_decode::decode_cache::DecodeCache::none(),
             lenses: crate::photo::LensProfiles::none(),
-            profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
+            profiles: crate::camera_profiles::ProfileLibrary::none(),
             fits: Default::default(),
             ai: crate::ai_denoise::AiService::refusing("no AI Denoise in tests"),
+            in_flight: Default::default(),
         };
         run_all(&batch)
     };
@@ -911,11 +913,12 @@ fn exporting_never_replaces_another_photos_original() -> Result<()> {
         watermark: None,
         watermarks: Default::default(),
         demosaic: Default::default(),
-        cache: Default::default(),
+        cache: rawmakase_decode::decode_cache::DecodeCache::none(),
         lenses: crate::photo::LensProfiles::none(),
-        profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
+        profiles: crate::camera_profiles::ProfileLibrary::none(),
         fits: Default::default(),
         ai: crate::ai_denoise::AiService::refusing("no AI Denoise in tests"),
+        in_flight: Default::default(),
     };
     assert_eq!(batch.plan.entries[0].target, jpeg);
     let outcomes = run_all(&batch);
@@ -1015,7 +1018,7 @@ fn a_photo_without_its_ai_result_fails_and_the_batch_carries_on() -> Result<()> 
         panic!("two photos");
     };
     let m = crate::photo::open(a_path, &crate::photo::LensProfiles::none())?.metadata;
-    let (profiles, _) = crate::camera_profiles::ProfileLibrary::for_tests().installed(&m);
+    let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&m);
     let mut denoised = Recipe::with_profiles(&m, &profiles);
     denoised.ai_denoise = crate::model::ai_denoise::AiDenoise {
         enabled: true,
@@ -1052,7 +1055,7 @@ fn hdr_jpeg_xl_exports_cancel_fail_and_publish_as_sdr_ones_do() -> Result<()> {
     use crate::color::hdr_output::{HdrGamut, HdrOutput, HdrTransfer};
     let mut f = fixture(&["a.dng", "b.dng"])?;
     let m = crate::photo::open(&f.photos[0].1, &crate::photo::LensProfiles::none())?.metadata;
-    let (profiles, _) = crate::camera_profiles::ProfileLibrary::for_tests().installed(&m);
+    let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&m);
     let mut hdr = Recipe::with_profiles(&m, &profiles);
     hdr.hdr.enabled = true;
     hdr.hdr.limit = 4.;
@@ -1666,7 +1669,7 @@ fn queue_with_backend_runs_batches_and_closes_cleanly() -> Result<()> {
 #[test]
 fn profile_cache_matches_installed_and_separates_distinct_cameras() {
     let cache = ProfileCache::default();
-    let library = crate::camera_profiles::ProfileLibrary::for_tests();
+    let library = crate::camera_profiles::ProfileLibrary::none();
     let base = crate::camera_data::Metadata {
         make: "TestMake".into(),
         model: "TestModel".into(),

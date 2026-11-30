@@ -133,7 +133,7 @@ impl Editor {
                     }
                     self.document
                         .edit
-                        .replace_as_step(recipe, crate::app::history::Step::new(name, ""));
+                        .replace_as_step(recipe, Some(crate::app::history::Step::new(name, "")));
                 }
                 Err(e) => self
                     .messages
