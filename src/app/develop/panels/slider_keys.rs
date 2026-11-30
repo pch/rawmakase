@@ -558,7 +558,7 @@ impl Editor {
             .order(egui::Order::Foreground)
             .interactable(false)
             .pivot(egui::Align2::CENTER_TOP)
-            .fixed_pos(top + egui::vec2(0., 16.))
+            .fixed_pos(top + egui::vec2(0., crate::app::ui::design::space::XL))
             .show(ctx, |ui| {
                 // Flat, as the rest of the photo's overlays.
                 egui::Frame::popup(ui.style())
