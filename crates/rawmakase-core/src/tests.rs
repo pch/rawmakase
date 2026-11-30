@@ -53,6 +53,99 @@ fn handles_are_send_and_sync_where_the_docs_say() {
     movable::<Frame>();
 }
 
+/// Whether this system decodes a HEIC's pixels: macOS, and Linux with
+/// libheif; not Windows, whose extensions CI lacks. Where
+/// RAWMAKASE_REQUIRE_HEIF is set, a missing decoder fails rather than skips.
+fn heic_decodes() -> bool {
+    let decoder = rawmakase_decode::raster::heif_decoder();
+    let decodes = !cfg!(windows) && decoder.is_ok();
+    if !decodes {
+        assert!(
+            std::env::var_os("RAWMAKASE_REQUIRE_HEIF").is_none(),
+            "a HEIC decoder is required: {decoder:?}"
+        );
+        eprintln!("HEIC not tested: {decoder:?}");
+    }
+    decodes
+}
+
+/// Runs `work` on a thread of `kb` kilobytes of stack, as an app's own
+/// thread would call the library.
+fn on_a_stack_of(kb: usize, work: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(kb * 1024)
+        .spawn(work)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// The library's whole path, opening, a full decode, an edit of the tones and
+/// local contrast, a render and an export, runs on a thread of a quarter
+/// megabyte of stack, so an app may call it from any thread it has (Swift's
+/// secondary threads have half a megabyte). Pixel work runs on rayon's pool.
+#[test]
+#[cfg(feature = "export")]
+fn the_whole_path_runs_on_a_small_stack() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("small-stack.jpg");
+    on_a_stack_of(256, move || {
+        let ctx = context();
+        let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+        let mut recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
+        for (parameter, value) in [
+            (Parameter::Exposure, 0.5),
+            (Parameter::Contrast, 0.4),
+            (Parameter::Highlights, -0.6),
+            (Parameter::Shadows, 0.5),
+            (Parameter::Clarity, 0.3),
+            (Parameter::Dehaze, 0.2),
+            (Parameter::Texture, 0.2),
+        ] {
+            photo.set(&mut recipe, parameter, value).unwrap();
+        }
+        let image = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
+        ctx.render(&image, &recipe, View::Fit(2048), Cancel::NEVER)
+            .unwrap();
+        photo
+            .export(&recipe, &ExportRequest::new(&out), Cancel::NEVER, |_| {})
+            .unwrap();
+        assert!(out.exists());
+    });
+}
+
+/// A rendered file opens, decodes and renders on the same quarter megabyte,
+/// and an AVIF, whose AV1 decoder opens with a larger frame (about 336 KB
+/// measured, 400 KB built at `opt-level` 3), on the half megabyte Swift's
+/// secondary threads have. The HEIC is opened where this system decodes one:
+/// macOS, and Linux with libheif, which CI's Arch job requires
+/// (RAWMAKASE_REQUIRE_HEIF).
+#[test]
+fn a_rendered_file_runs_on_a_small_stack() {
+    let formats = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/formats");
+    for (name, kb) in [
+        ("ultrahdr.jpg", 256),
+        ("corners.png", 256),
+        ("metadata.heic", 256),
+        ("metadata.jxl", 256),
+        ("metadata.webp", 256),
+        ("ten-bit.avif", 512),
+    ] {
+        if name.ends_with(".heic") && !heic_decodes() {
+            continue;
+        }
+        let path = formats.join(name);
+        on_a_stack_of(kb, move || {
+            let ctx = context();
+            let photo = ctx.open(&path, Cancel::NEVER).unwrap();
+            let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
+            let image = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
+            ctx.render(&image, &recipe, View::Fit(2048), Cancel::NEVER)
+                .unwrap();
+        });
+    }
+}
+
 #[test]
 fn a_photo_opens_with_its_metadata_and_a_valid_starting_recipe() {
     let photo = context().open(chart(), Cancel::NEVER).unwrap();
