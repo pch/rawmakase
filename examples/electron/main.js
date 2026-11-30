@@ -38,71 +38,76 @@ function folders() {
   }
 }
 
-// When the newest edit reached this process, for the measures.
+// When each change reached this process, by the revision it answered with,
+// for the measures.
 const received = new Map()
 
 function onRendered({ pixels, ...frame }) {
   if (!win || win.isDestroyed()) return
-  frame.receivedAt = received.get(frame.edit)
+  frame.receivedAt = received.get(frame.revision)
   frame.renderedAt = now()
-  for (const edit of received.keys()) if (edit < frame.edit) received.delete(edit)
+  for (const revision of received.keys()) if (revision < frame.revision) received.delete(revision)
   win.webContents.send('rendered', frame, pixels)
 }
 
-async function open(file, edit) {
-  const state = await editor.open(file, edit)
+// A call that came too late is `Cancelled`: an open superseded by a later
+// one, or a change, save or export of a photo another has replaced. It changed
+// nothing, and the page hears nothing of it: it gets null.
+function tooLate(error) {
+  if (error?.code === 'Cancelled') return null
+  throw error
+}
+
+async function open(file) {
+  const state = await editor.open(file)
   win.setTitle(`${path.basename(file)} — RAWmakase Electron example`)
   return state
 }
 
 function handle(channel, handler) {
-  ipcMain.handle(channel, (_event, ...args) => handler(...args))
+  ipcMain.handle(channel, async (_event, ...args) => {
+    try {
+      return await handler(...args)
+    } catch (error) {
+      return tooLate(error)
+    }
+  })
+}
+
+// A change of the photo the page names: the editor's answer, after noting
+// when the change arrived under the revision it answered with.
+function change(call) {
+  const at = now()
+  const answer = call()
+  const { revision } = JSON.parse(answer)
+  if (revision !== undefined) received.set(revision, at)
+  return answer
 }
 
 function wire() {
-  const edited = (edit) => received.set(edit, now())
-  handle('open', async (edit) => {
+  handle('open', async () => {
     const { canceled, filePaths } = await dialog.showOpenDialog(win, {
       title: 'Open a photo',
       properties: ['openFile'],
     })
-    return canceled ? null : open(filePaths[0], edit)
+    return canceled ? null : open(filePaths[0])
   })
-  handle('set', (name, value, held, edit) => {
-    edited(edit)
-    return editor.setParameter(name, value, held, edit)
-  })
-  handle('reset', (name, edit) => {
-    edited(edit)
-    return editor.resetParameter(name, edit)
-  })
-  handle('curve-insert', (x, y, edit) => {
-    edited(edit)
-    return editor.curveInsert(x, y, edit)
-  })
-  handle('curve-move', (index, x, y, held, edit) => {
-    edited(edit)
-    return editor.curveMove(index, x, y, held, edit)
-  })
-  handle('curve-remove', (index, edit) => {
-    edited(edit)
-    return editor.curveRemove(index, edit)
-  })
-  handle('curve-reset', (edit) => {
-    edited(edit)
-    return editor.curveReset(edit)
-  })
-  handle('release', () => editor.release())
-  handle('undo', (edit) => {
-    edited(edit)
-    return editor.undo(edit)
-  })
-  handle('redo', (edit) => {
-    edited(edit)
-    return editor.redo(edit)
-  })
-  // `photo` is the edit that opened the photo Save was pressed for: a photo
-  // that replaced it meanwhile is not saved in its place.
+  // `photo` is the key of the photo the page shows, which every change names.
+  handle('set', (photo, name, value, held) =>
+    change(() => editor.setParameter(photo, name, value, held)),
+  )
+  handle('reset', (photo, name) => change(() => editor.resetParameter(photo, name)))
+  handle('curve-insert', (photo, x, y) => change(() => editor.curveInsert(photo, x, y)))
+  handle('curve-move', (photo, index, x, y, held) =>
+    change(() => editor.curveMove(photo, index, x, y, held)),
+  )
+  handle('curve-remove', (photo, index) => change(() => editor.curveRemove(photo, index)))
+  handle('curve-reset', (photo) => change(() => editor.curveReset(photo)))
+  handle('release', (photo) => editor.release(photo))
+  handle('undo', (photo) => change(() => editor.undo(photo)))
+  handle('redo', (photo) => change(() => editor.redo(photo)))
+  // `photo` is the photo shown when Save was pressed: a photo that replaced
+  // it meanwhile is not saved in its place.
   handle('save-edit', async (photo) => {
     let file = probeFolder && path.resolve(probeFolder, 'edit.json')
     if (!file) {
@@ -116,7 +121,7 @@ function wire() {
     }
     return editor.saveEdit(file, photo)
   })
-  // `photo`, as for a save: the edit that opened the photo Export was pressed for.
+  // `photo`, as for a save: the photo shown when Export was pressed.
   handle('export', async (photo) => {
     let file = probeFolder && path.resolve(probeFolder, 'export.jpg')
     if (!file) {
@@ -135,14 +140,14 @@ function wire() {
     const note = await editor.export(file, photo)
     return { file, note }
   })
-  ipcMain.on('view', (_event, maxEdge, edit) => editor.setView(maxEdge, edit))
+  ipcMain.on('view', (_event, maxEdge) => editor.setView(maxEdge))
   // The probe's steps that need this process: the photo named at launch, a
   // screenshot, its report.
   handle('probe', async (step, payload) => {
     if (!probeFolder) return null
     fs.mkdirSync(probeFolder, { recursive: true })
     if (step === 'open') {
-      return open(path.resolve(photoAtLaunch), payload)
+      return open(path.resolve(photoAtLaunch))
     } else if (step === 'shot') {
       const image = await win.webContents.capturePage()
       fs.writeFileSync(path.join(probeFolder, `${payload}.png`), image.toPNG())
@@ -179,7 +184,9 @@ app.whenReady().then(async () => {
     win.webContents.send('probe')
   } else if (photoAtLaunch) {
     try {
-      win.webContents.send('opened', await open(path.resolve(photoAtLaunch), 0))
+      // Null when a photo opened from the page meanwhile superseded it.
+      const state = await open(path.resolve(photoAtLaunch)).catch(tooLate)
+      if (state) win.webContents.send('opened', state)
     } catch (error) {
       dialog.showErrorBox('Could not open the photo', error.message)
     }
