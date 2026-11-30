@@ -657,7 +657,7 @@ fn main() -> Result<()> {
         }
         Some(Command::HalfCheck { files, reference }) => {
             for path in &files {
-                let check = rawmakase::half_check::check(path, lenses, reference);
+                let check = rawmakase::half_check::check(path, reference);
                 println!("{}", serde_json::to_string(&check)?);
             }
         }
@@ -765,7 +765,10 @@ fn main() -> Result<()> {
                 "Iterations must be 1–1000"
             );
             let t = Instant::now();
-            let im = rawmakase::photo::open(&input, lenses)?
+            // Without the imported lens profiles: its edit leaves profile
+            // corrections off, so they would only add their reading to the
+            // time measured.
+            let im = rawmakase::photo::open(&input, &rawmakase::photo::LensProfiles::none())?
                 .develop(camera_data::Decode::full(Default::default()), Cancel::NEVER)?;
             let decode = t.elapsed();
             let small = develop::preview(&im, 1600);
