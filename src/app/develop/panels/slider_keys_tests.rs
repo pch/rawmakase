@@ -1014,7 +1014,6 @@ fn a_window_opened_before_the_steps_apply_leaves_the_photo_alone() {
     assert!(close(e.document.edit.recipe().exposure, 0.));
 }
 
-/// Develop with a photo and Slider Keys on, as the app draws it.
 #[test]
 fn an_arrow_held_past_its_letter_is_its_commands_again_once_the_mode_is_off() {
     let mut e = develop();
@@ -1036,6 +1035,7 @@ fn an_arrow_held_past_its_letter_is_its_commands_again_once_the_mode_is_off() {
     assert!(e.view.slider_keys.arrows.is_empty());
 }
 
+/// Develop with a photo and Slider Keys on, as the app draws it.
 fn shot_window(e: &mut Editor, ctx: &egui::Context) {
     let mut ui = egui::Ui::new(
         ctx.clone(),
@@ -1275,8 +1275,17 @@ fn on_a_monochrome_photo_a_masks_temp_and_tint_move_and_the_photos_do_not() {
 fn dependency_source(package: &str, file: &str) -> String {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let out = std::process::Command::new(cargo)
-        // Online when a package of another platform isn't fetched yet.
-        .args(["metadata", "--format-version", "1", "--locked"])
+        // Only this platform's packages, which the build has already fetched,
+        // so it works offline, as in a `cargo test --frozen` package build.
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--locked",
+            "--offline",
+            "--filter-platform",
+            "host-tuple",
+        ])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .expect("cargo metadata runs");
