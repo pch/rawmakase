@@ -478,7 +478,7 @@ fn three_starts_that_crash_after_connecting_fail_the_extension() {
 
 /// A scripted adapter: answers `hello`, then sends a burst of operations, a
 /// disconnection and a reconnection, without waiting, and writes the replies
-/// it gets to `replies.json` in its folder.
+/// it gets to `replies.json` in its folder, which appears complete.
 #[test]
 fn scripted_adapter() {
     let Some(dir) = std::env::var_os(SCRIPT).map(PathBuf::from) else {
@@ -519,7 +519,11 @@ fn scripted_adapter() {
             _ => std::process::exit(2),
         }
     }
-    std::fs::write(dir.join("replies.json"), Value::Object(replies).to_string()).unwrap();
+    // Written whole under another name, then renamed: the test reads the
+    // file as soon as it appears, which must not be before it is complete.
+    let part = dir.join("replies.json.part");
+    std::fs::write(&part, Value::Object(replies).to_string()).unwrap();
+    std::fs::rename(&part, dir.join("replies.json")).unwrap();
     // Until the app ends the session.
     while let Ok(Some(_)) = lines.next_message() {}
     std::process::exit(0);
