@@ -54,7 +54,7 @@ pub(crate) type Copies = Arc<dyn CopyFiles>;
 
 /// The copy files export writes and the decoder reads, opened with the
 /// libraries it holds.
-pub(crate) struct Decoder(crate::environment::Libraries);
+pub(crate) struct Decoder(crate::libraries::Libraries);
 
 impl CopyFiles for Decoder {
     fn open(&self, path: &Path, cancel: Cancel<'_>) -> anyhow::Result<OpenedCopy> {
@@ -103,7 +103,7 @@ impl CopyFiles for Decoder {
 }
 
 /// The copy files the app uses, opening photos with `libraries`.
-pub(crate) fn decoder(libraries: crate::environment::Libraries) -> Copies {
+pub(crate) fn decoder(libraries: crate::libraries::Libraries) -> Copies {
     Arc::new(Decoder(libraries))
 }
 

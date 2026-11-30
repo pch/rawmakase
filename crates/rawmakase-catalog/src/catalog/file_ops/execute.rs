@@ -78,7 +78,7 @@ pub(super) fn execute_with(
     cancel: Cancel<'_>,
     disk: &dyn Disk,
 ) -> Result<Outcome, FileOpError> {
-    if plan.location != catalog.location || plan.computer != catalog.computer.id {
+    if plan.location != catalog.location || plan.computer != catalog.opener.computer.id {
         return Err(FileOpError::WrongCatalog);
     }
     // Photos an unfinished operation involves are left alone. Remove from
@@ -111,7 +111,7 @@ pub(super) fn execute_with(
             (Some(lock), busy)
         }
     };
-    let computer = catalog.computer.id.clone();
+    let computer = catalog.opener.computer.id.clone();
     let folders = Folders::index(&catalog.db.snapshot(|s| locate_folders(s, &computer))?);
     let run = Run {
         batch: &plan.batch.0,

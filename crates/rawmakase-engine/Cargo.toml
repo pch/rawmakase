@@ -10,6 +10,12 @@ publish = false
 [features]
 # Helpers the app's own tests build on.
 test-support = ["rawmakase-model/test-support"]
+# The GPU backends previews and exports render with, one per wgpu backend, none
+# by default (develop::gpu); OpenGL is not one, as compute refuses it. Each is
+# compiled only on its own systems: Metal on Apple's, DirectX 12 on Windows.
+metal = ["wgpu/metal"]
+vulkan = ["wgpu/vulkan"]
+dx12 = ["wgpu/dx12"]
 
 [dependencies]
 rawmakase-cancel = { path = "../rawmakase-cancel", version = "0.1.0" }

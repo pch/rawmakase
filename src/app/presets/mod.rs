@@ -17,7 +17,7 @@ impl Editor {
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         let scan = self.presets.next_scan();
-        let presets = self.preset_library().clone();
+        let presets = self.libraries.presets.clone();
         crate::app::task::spawn(
             tx,
             ctx,
@@ -74,9 +74,15 @@ impl Editor {
             .presets
             .iter()
             .map(|p| {
-                p.apply(&base, m, &self.document.profiles, None, self.lensfun_db())
-                    .err()
-                    .map(|e| format!("{e:#}"))
+                p.apply(
+                    &base,
+                    m,
+                    &self.document.profiles,
+                    None,
+                    &self.libraries.lensfun,
+                )
+                .err()
+                .map(|e| format!("{e:#}"))
             })
             .collect();
         self.presets.substitutes = self
@@ -93,7 +99,7 @@ impl Editor {
         let mut clicked = None;
         let mut hovered = None;
         let mut user_action = None;
-        let user = crate::presets::user::UserPresets::default();
+        let user = crate::presets::user::UserPresets::in_data_dir(&crate::environment::data_dir());
         let mut manage = false;
         let mut view_chosen = None;
         ui.spacing_mut().item_spacing.y = 0.;
@@ -272,7 +278,7 @@ impl Editor {
                                     thumbnail_inputs(
                                         &self.document,
                                         &self.presets.library,
-                                        crate::environment::lensfun(&self.core),
+                                        &self.libraries.lensfun,
                                         self.view.display_profile(),
                                     )
                                 })
@@ -458,8 +464,10 @@ impl Editor {
                                     self.presets.favorites.insert(id);
                                 }
                                 self.presets.revision += 1;
-                                if let Err(e) =
-                                    crate::presets::save_favorites(&self.presets.favorites)
+                                if let Err(e) = self
+                                    .libraries
+                                    .presets
+                                    .save_favorites(&self.presets.favorites)
                                 {
                                     self.messages.fail(e.to_string());
                                 }
@@ -505,7 +513,7 @@ impl Editor {
                         .measures()
                         .as_ref()
                         .map(|m| m as &dyn crate::xmp::PhotoMeasures),
-                    self.lensfun_db(),
+                    &self.libraries.lensfun,
                 )
             {
                 self.presets.preview = Some(applied.recipe);
@@ -627,9 +635,10 @@ impl Editor {
                 .measures()
                 .as_ref()
                 .map(|m| m as &dyn crate::xmp::PhotoMeasures),
-            self.lensfun_db(),
+            &self.libraries.lensfun,
         )?;
-        let before = self.document.edit.replace(recipe);
+        let before = self.document.edit.recipe().clone();
+        self.document.edit.replace_as_step(recipe, None);
         self.ensure_analysis();
         // The settings before it are kept once, and every Amount is computed
         // from them again, so dragging never drifts.
@@ -673,20 +682,16 @@ impl Editor {
             .upright
             .corrections
             .clone_from(&self.document.edit.recipe().upright.corrections);
-        // Named only when it changes the photo: a label left over would name the
-        // next edit.
-        if session.shown == *self.document.edit.recipe() {
+        let step = crate::app::history::Step::new("Preset Amount", format!("{:.0}", amount * 100.));
+        if !self
+            .document
+            .edit
+            .replace_as_step(session.shown.clone(), Some(step))
+        {
             // The slider named a step; with nothing changed it would name the next edit.
             self.step_name.discard();
             return AmountChange::Same;
         }
-        self.document.edit.replace(session.shown.clone());
-        self.document
-            .edit
-            .name_next_step(crate::app::history::Step::new(
-                "Preset Amount",
-                format!("{:.0}", amount * 100.),
-            ));
         AmountChange::Changed
     }
     /// Ends the Amount once anything else has changed the photo, as Lightroom hides it.

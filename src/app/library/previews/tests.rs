@@ -38,7 +38,7 @@ fn an_edited_jpeg_renders_with_its_edit() -> anyhow::Result<()> {
     let edit = edited_jpeg(&path)?;
     let image = render_edited(
         &path,
-        &crate::environment::Libraries::default(),
+        &crate::libraries::Libraries::default(),
         &edit,
         Cancel::NEVER,
     )?;
@@ -78,13 +78,13 @@ fn an_edited_preview_is_rendered_as_develops_fit_draws_it() -> anyhow::Result<()
     let cancel = AtomicBool::new(false);
     let preview = render_edited(
         &path,
-        &crate::environment::Libraries::default(),
+        &crate::libraries::Libraries::default(),
         &edit,
         Cancel::new(&cancel),
     )?;
     let (image, recipe) = open_quickly(
         &path,
-        &crate::environment::Libraries::default(),
+        &crate::libraries::Libraries::default(),
         Some(&edit),
         Cancel::new(&cancel),
     )?;
@@ -133,7 +133,7 @@ fn worker_persists_previews_and_reuses_them_when_original_is_offline() -> anyhow
     image::RgbImage::new(720, 480).save(&source)?;
     let cache_path = directory.path().join("previews.sqlite3");
     let (tx, rx, _) = spawn(
-        cache_path.clone(),
+        crate::catalog::preview_cache::Previews::new(cache_path.clone()),
         egui::Context::default(),
         ShownFiles::default(),
     );
@@ -143,7 +143,11 @@ fn worker_persists_previews_and_reuses_them_when_original_is_offline() -> anyhow
     assert!(result.cache_error.is_none());
     // Reopen through another worker: a memory-only result cannot pass this.
     std::fs::remove_file(&source)?;
-    let (tx, rx, _) = spawn(cache_path, egui::Context::default(), ShownFiles::default());
+    let (tx, rx, _) = spawn(
+        crate::catalog::preview_cache::Previews::new(cache_path),
+        egui::Context::default(),
+        ShownFiles::default(),
+    );
     tx.try_send(source.clone().into())?;
     let result = rx.recv_timeout(Duration::from_secs(10))?;
     assert_eq!(result.path, source);
@@ -164,7 +168,7 @@ fn a_panicking_preview_is_unavailable_and_the_next_one_is_made() -> anyhow::Resu
         Ok(image::open(path)?.to_rgb8())
     }
     let (tx, rx, _) = spawn_with(
-        directory.path().join("previews.sqlite3"),
+        crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         egui::Context::default(),
         thumbnail,
         ShownFiles::default(),
@@ -194,7 +198,7 @@ fn a_panicking_edited_preview_fails_and_the_next_one_is_rendered() -> anyhow::Re
     }
     fn render(
         path: &Path,
-        _: &crate::environment::Libraries,
+        _: &crate::libraries::Libraries,
         _: &EditSource,
         _: Cancel<'_>,
     ) -> anyhow::Result<image::RgbImage> {
@@ -204,7 +208,7 @@ fn a_panicking_edited_preview_fails_and_the_next_one_is_rendered() -> anyhow::Re
     let wanted = Wanted::default();
     wanted.lock().unwrap().extend([PhotoId(1), PhotoId(2)]);
     let (tx, rx, _) = spawn_edited_with(
-        directory.path().join("previews.sqlite3"),
+        crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         wanted,
         egui::Context::default(),
         render,
@@ -243,7 +247,11 @@ fn a_stored_render_of_a_file_replaced_since_is_not_kept() -> anyhow::Result<()> 
     let rendered = Stamp::read(&source)?;
     image::RgbImage::new(24, 24).save(&source)?;
     let cache = directory.path().join("previews.sqlite3");
-    let (tx, rx, _) = spawn_edited(cache.clone(), Wanted::default(), egui::Context::default());
+    let (tx, rx, _) = spawn_edited(
+        crate::catalog::preview_cache::Previews::new(cache.clone()),
+        Wanted::default(),
+        egui::Context::default(),
+    );
     tx.send(EditJob::Store {
         path: source.clone(),
         family: "edit".into(),
@@ -285,7 +293,7 @@ fn render_of_the_defaults(
     profiles: &str,
     render: fn(
         &Path,
-        &crate::environment::Libraries,
+        &crate::libraries::Libraries,
         &EditSource,
         Cancel<'_>,
     ) -> anyhow::Result<image::RgbImage>,
@@ -296,7 +304,7 @@ fn render_of_the_defaults(
     let wanted = Wanted::default();
     wanted.lock().unwrap().insert(PhotoId(1));
     let (tx, rx, _) = spawn_edited_with_profiles(
-        cache.clone(),
+        crate::catalog::preview_cache::Previews::new(cache.clone()),
         wanted,
         egui::Context::default(),
         render,
@@ -347,7 +355,7 @@ fn a_render_of_the_defaults_is_kept_only_under_the_library_it_was_resolved_again
     }
     fn renders(
         _: &Path,
-        _: &crate::environment::Libraries,
+        _: &crate::libraries::Libraries,
         _: &EditSource,
         _: Cancel<'_>,
     ) -> anyhow::Result<image::RgbImage> {
@@ -365,7 +373,7 @@ fn a_render_of_the_defaults_is_kept_only_under_the_library_it_was_resolved_again
     // Profiles imported as the render resolves the defaults.
     fn renders_as_profiles_are_imported(
         _: &Path,
-        _: &crate::environment::Libraries,
+        _: &crate::libraries::Libraries,
         _: &EditSource,
         _: Cancel<'_>,
     ) -> anyhow::Result<image::RgbImage> {
@@ -401,7 +409,7 @@ fn a_render_from_an_editable_preview_is_found_only_under_the_copy() -> anyhow::R
     let wanted = Wanted::default();
     wanted.lock().unwrap().insert(PhotoId(1));
     let (tx, rx, _) = spawn_edited(
-        directory.path().join("previews.sqlite3"),
+        crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         wanted,
         egui::Context::default(),
     );
@@ -458,7 +466,7 @@ fn renders_of(path: &Path, kind: PreviewAi) -> usize {
 
 fn plain(
     path: &Path,
-    _: &crate::environment::Libraries,
+    _: &crate::libraries::Libraries,
     _: &EditSource,
     _: Cancel<'_>,
 ) -> anyhow::Result<image::RgbImage> {
@@ -471,7 +479,7 @@ fn plain(
 
 fn with_ai(
     path: &Path,
-    _: &crate::environment::Libraries,
+    _: &crate::libraries::Libraries,
     _: &crate::storage::Identity,
     _: &EditSource,
     _: &rawmakase_decode::ai::cache::AiEntry,
@@ -500,7 +508,11 @@ fn finish_ai(cache: &AiCache, path: &Path) -> anyhow::Result<()> {
         rgb: vec![0.5; 3 * layout.output_pixels()],
         clipped: vec![false; layout.packed_width * layout.packed_height],
     };
-    let key = crate::ai_denoise::key(cache, path, rawmakase_inference::Provider::Cpu)?;
+    let key = crate::ai_denoise::key(
+        cache,
+        &crate::storage::Identity::read(path)?,
+        rawmakase_inference::Provider::Cpu,
+    );
     cache.store(&key, &entry)
 }
 
@@ -543,7 +555,7 @@ fn an_ai_denoise_preview_follows_its_finished_result_and_stays_offline() -> anyh
     let wanted = Wanted::default();
     wanted.lock().unwrap().insert(PhotoId(1));
     let (tx, rx, _) = spawn_edited_with_ai(
-        directory.path().join("previews.sqlite3"),
+        crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         wanted,
         egui::Context::default(),
         plain,
@@ -597,7 +609,11 @@ fn a_raw_renders_its_preview_from_a_finished_result() -> anyhow::Result<()> {
         clipped: packed.clipped,
     };
     let ai = AiCache::new(directory.path().join("ai"), u64::MAX, "test");
-    let key = crate::ai_denoise::key(&ai, &path, rawmakase_inference::Provider::Cpu)?;
+    let key = crate::ai_denoise::key(
+        &ai,
+        &crate::storage::Identity::read(&path)?,
+        rawmakase_inference::Provider::Cpu,
+    );
     ai.store(&key, &entry)?;
     let mut recipe = Recipe::default();
     recipe.switch_ai_denoise(true);
@@ -605,7 +621,7 @@ fn a_raw_renders_its_preview_from_a_finished_result() -> anyhow::Result<()> {
     let source = EditSource::saved(recipe.clone());
     let (plain, shows) = develop_for_preview(
         &path,
-        &crate::environment::Libraries::default(),
+        &crate::libraries::Libraries::default(),
         &source,
         256,
         None,
@@ -614,7 +630,7 @@ fn a_raw_renders_its_preview_from_a_finished_result() -> anyhow::Result<()> {
     assert_eq!(shows, PreviewAi::Plain);
     let (denoised, shows) = develop_for_preview(
         &path,
-        &crate::environment::Libraries::default(),
+        &crate::libraries::Libraries::default(),
         &source,
         256,
         Some(&ai),
@@ -653,8 +669,13 @@ fn a_preview_of_another_models_result_is_made_again() -> anyhow::Result<()> {
     )?;
     let wanted = Wanted::default();
     wanted.lock().unwrap().insert(PhotoId(1));
-    let (tx, rx, _) =
-        spawn_edited_with_ai(previews, wanted, egui::Context::default(), plain, with_ai);
+    let (tx, rx, _) = spawn_edited_with_ai(
+        crate::catalog::preview_cache::Previews::new(previews),
+        wanted,
+        egui::Context::default(),
+        plain,
+        with_ai,
+    );
     tx.set_ai_cache(ai);
     assert!(
         preview_of(&tx, &rx, &path, &source, 0)?,
@@ -670,7 +691,7 @@ fn edited_preview_cache_failures_are_reported() -> anyhow::Result<()> {
     let source = directory.path().join("photo.png");
     image::RgbImage::new(16, 16).save(&source)?;
     let (tx, rx, _) = spawn_edited(
-        directory.path().join("previews.sqlite3"),
+        crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         Wanted::default(),
         egui::Context::default(),
     );
@@ -696,7 +717,7 @@ fn cache_failure_does_not_stop_previews_or_completion() -> anyhow::Result<()> {
     image::RgbImage::new(16, 16).save(&source)?;
     // A directory cannot be opened as a SQLite database.
     let (tx, rx, _) = spawn(
-        directory.path().into(),
+        crate::catalog::preview_cache::Previews::new(directory.path()),
         egui::Context::default(),
         ShownFiles::default(),
     );
@@ -769,7 +790,7 @@ fn edited_previews_render_side_by_side_at_full_pace() -> anyhow::Result<()> {
     // Ends once the other render is under way too.
     fn render(
         path: &Path,
-        _: &crate::environment::Libraries,
+        _: &crate::libraries::Libraries,
         _: &EditSource,
         _: Cancel<'_>,
     ) -> anyhow::Result<image::RgbImage> {
@@ -781,7 +802,7 @@ fn edited_previews_render_side_by_side_at_full_pace() -> anyhow::Result<()> {
     let wanted = Wanted::default();
     wanted.lock().unwrap().extend([PhotoId(1), PhotoId(2)]);
     let (tx, rx, _) = spawn_edited_with(
-        directory.path().join("previews.sqlite3"),
+        crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         wanted,
         egui::Context::default(),
         render,
@@ -809,7 +830,7 @@ fn edited_previews_render_one_at_a_time_in_the_background() -> anyhow::Result<()
     static MOST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     fn render(
         path: &Path,
-        _: &crate::environment::Libraries,
+        _: &crate::libraries::Libraries,
         _: &EditSource,
         _: Cancel<'_>,
     ) -> anyhow::Result<image::RgbImage> {
@@ -823,7 +844,7 @@ fn edited_previews_render_one_at_a_time_in_the_background() -> anyhow::Result<()
     let wanted = Wanted::default();
     wanted.lock().unwrap().extend((1..=3).map(PhotoId));
     let (tx, rx, _) = spawn_edited_with(
-        directory.path().join("previews.sqlite3"),
+        crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         wanted,
         egui::Context::default(),
         render,
@@ -850,7 +871,7 @@ fn full_pace_renders_give_way_when_the_pace_drops() -> anyhow::Result<()> {
     static STARTED: AtomicBool = AtomicBool::new(false);
     fn render(
         _: &Path,
-        _: &crate::environment::Libraries,
+        _: &crate::libraries::Libraries,
         _: &EditSource,
         cancel: Cancel<'_>,
     ) -> anyhow::Result<image::RgbImage> {
@@ -862,7 +883,7 @@ fn full_pace_renders_give_way_when_the_pace_drops() -> anyhow::Result<()> {
     let wanted = Wanted::default();
     wanted.lock().unwrap().insert(PhotoId(1));
     let (tx, rx, _) = spawn_edited_with(
-        directory.path().join("previews.sqlite3"),
+        crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         wanted,
         egui::Context::default(),
         render,
@@ -888,7 +909,7 @@ fn photos_asked_ahead_are_kept_and_then_shown_from_the_cache() -> anyhow::Result
     static RENDERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     fn render(
         path: &Path,
-        _: &crate::environment::Libraries,
+        _: &crate::libraries::Libraries,
         _: &EditSource,
         _: Cancel<'_>,
     ) -> anyhow::Result<image::RgbImage> {
@@ -899,7 +920,7 @@ fn photos_asked_ahead_are_kept_and_then_shown_from_the_cache() -> anyhow::Result
     let path = edited_png(directory.path(), "1.png")?;
     let wanted = Wanted::default();
     let (tx, rx, _) = spawn_edited_with(
-        directory.path().join("previews.sqlite3"),
+        crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         wanted.clone(),
         egui::Context::default(),
         render,
@@ -947,7 +968,7 @@ fn thumbnails_are_made_side_by_side() -> anyhow::Result<()> {
     }
     let directory = tempfile::tempdir()?;
     let (tx, rx, _) = spawn_with(
-        directory.path().join("previews.sqlite3"),
+        crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         egui::Context::default(),
         thumbnail,
         ShownFiles::default(),
@@ -966,7 +987,7 @@ fn closing_cancels_the_edited_preview_under_way() -> anyhow::Result<()> {
     static STARTED: AtomicBool = AtomicBool::new(false);
     fn render(
         _: &Path,
-        _: &crate::environment::Libraries,
+        _: &crate::libraries::Libraries,
         _: &EditSource,
         cancel: Cancel<'_>,
     ) -> anyhow::Result<image::RgbImage> {
@@ -983,7 +1004,7 @@ fn closing_cancels_the_edited_preview_under_way() -> anyhow::Result<()> {
     let wanted = Wanted::default();
     wanted.lock().unwrap().insert(PhotoId(1));
     let (tx, rx, thread) = spawn_edited_with(
-        directory.path().join("previews.sqlite3"),
+        crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         wanted,
         egui::Context::default(),
         render,
@@ -1035,7 +1056,7 @@ fn thumbnails_no_longer_shown_are_skipped() -> anyhow::Result<()> {
         .map(Result::unwrap);
     let wanted = ShownFiles::default();
     let (tx, rx, _) = spawn_with(
-        directory.path().join("previews.sqlite3"),
+        crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         egui::Context::default(),
         thumbnail,
         wanted.clone(),
@@ -1169,7 +1190,12 @@ fn successive_edits_of_a_photo_keep_eight_previews() -> anyhow::Result<()> {
     let previews = directory.path().join("previews.sqlite3");
     let wanted = Wanted::default();
     wanted.lock().unwrap().extend([PhotoId(1), PhotoId(2)]);
-    let (tx, rx, _) = spawn_edited_with(previews.clone(), wanted, egui::Context::default(), plain);
+    let (tx, rx, _) = spawn_edited_with(
+        crate::catalog::preview_cache::Previews::new(previews.clone()),
+        wanted,
+        egui::Context::default(),
+        plain,
+    );
     let edits: Vec<EditSource> = (0..10)
         .map(|n| {
             EditSource::saved(Recipe {
@@ -1208,7 +1234,7 @@ fn edited_previews_are_converted_for_the_monitor_and_cached_as_srgb() -> anyhow:
     const RED: [u8; 3] = [200, 40, 30];
     fn render(
         _: &Path,
-        _: &crate::environment::Libraries,
+        _: &crate::libraries::Libraries,
         _: &EditSource,
         _: Cancel<'_>,
     ) -> anyhow::Result<image::RgbImage> {
@@ -1229,7 +1255,7 @@ fn edited_previews_are_converted_for_the_monitor_and_cached_as_srgb() -> anyhow:
     let wanted = Wanted::default();
     wanted.lock().unwrap().insert(PhotoId(1));
     let (tx, rx, _) = spawn_edited_with(
-        directory.path().join("previews.sqlite3"),
+        crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         wanted,
         egui::Context::default(),
         render,
@@ -1302,7 +1328,7 @@ fn thumbnails_are_converted_for_the_monitor_and_cached_as_srgb() -> anyhow::Resu
     let directory = tempfile::tempdir()?;
     let path = edited_png(directory.path(), "1.png")?;
     let (tx, rx, _) = spawn_with(
-        directory.path().join("previews.sqlite3"),
+        crate::catalog::preview_cache::Previews::new(directory.path().join("previews.sqlite3")),
         egui::Context::default(),
         thumbnail,
         ShownFiles::default(),

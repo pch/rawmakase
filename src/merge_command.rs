@@ -69,7 +69,7 @@ impl From<DeghostLevel> for Deghost {
 /// `cancel` is set.
 pub fn merge_hdr(
     args: &MergeHdr,
-    libraries: &crate::environment::Libraries,
+    libraries: &crate::libraries::Libraries,
     raw_defaults: &dyn Fn() -> DevelopDefaults,
     cancel: Cancel<'_>,
     err: &mut (dyn Write + Send),
@@ -207,9 +207,7 @@ fn add(
 ) -> Result<Vec<String>> {
     let path = &published.path;
     let defaults = crate::catalog::NewPhotoDefaults::new(
-        crate::catalog::MetadataDefaults::load(),
-        crate::photo::camera_exif,
-        crate::photo::raw_xmp,
+        crate::catalog::MetadataDefaults::load_in(&crate::environment::data_dir()),
     );
     let added = crate::merge_hdr::import(catalog, published, &defaults)?;
     let mut notes = Vec::new();
@@ -259,7 +257,7 @@ mod tests {
         let mut err = Vec::new();
         let got = merge_hdr(
             &args,
-            &crate::environment::Libraries::default(),
+            &crate::libraries::Libraries::default(),
             &Default::default,
             Cancel::NEVER,
             &mut err,
@@ -277,7 +275,7 @@ mod tests {
         };
         let got = merge_hdr(
             &args,
-            &crate::environment::Libraries::default(),
+            &crate::libraries::Libraries::default(),
             &Default::default,
             Cancel::NEVER,
             &mut err,
@@ -313,7 +311,7 @@ mod tests {
                     metadata: &m,
                 },
                 &Default::default(),
-                &crate::environment::Libraries::default(),
+                &crate::libraries::Libraries::default(),
                 &Destination::beside(&merged.inputs[0].path),
                 "RAWmakase test",
                 Cancel::NEVER,

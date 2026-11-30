@@ -252,6 +252,24 @@ impl Editor {
             recipe: loaded.recipe.clone(),
         })
     }
+    /// Shows `image` with `recipe` as the reference `photo`, in Reference View, as
+    /// if it had been developed: for tests and shots of what draws beside it.
+    #[cfg(test)]
+    pub(in crate::app) fn show_reference(
+        &mut self,
+        photo: PhotoId,
+        image: Arc<CameraImage>,
+        recipe: Recipe,
+    ) {
+        self.reference.photo = Some(photo);
+        self.reference.loaded = Some(Loaded {
+            photo,
+            tag: String::new(),
+            image,
+            recipe,
+        });
+        self.view.compare = Compare::Reference(self.reference.layout);
+    }
     /// No reference photo any more; Reference View, if shown, waits for another.
     pub(in crate::app) fn clear_reference(&mut self) {
         self.reference.clear();
@@ -337,8 +355,10 @@ impl Editor {
     }
     /// Clicks, drags and drops on the Reference side: a click zooms the reference
     /// alone between Fit and 100%, a drag pans it, and a photo dragged from the
-    /// filmstrip becomes the reference. Returns whether the pointer is the
-    /// reference's, so the Active side leaves it alone.
+    /// filmstrip becomes the reference. While a click places the sample points,
+    /// the press is theirs instead ([`Editor::sample_points_ui`]). Returns
+    /// whether the pointer is the reference's, so the Active side leaves it
+    /// alone.
     pub(in crate::app) fn reference_pointer(
         &mut self,
         ui: &egui::Ui,
@@ -371,6 +391,10 @@ impl Editor {
         if !ours {
             return false;
         }
+        // The sample points take the press instead (`Editor::sample_points_ui`).
+        if self.places_sample_points() && !ui.input(|i| i.key_down(egui::Key::Space)) {
+            return true;
+        }
         let (Some(rect), Some(side)) = (photo, self.reference_side()) else {
             return true;
         };
@@ -392,6 +416,21 @@ impl Editor {
         }
         self.schedule_before();
         true
+    }
+}
+
+impl Editor {
+    /// The reference photo as drawn at `photo` in its pane, in Reference View.
+    pub(in crate::app) fn reference_shown(
+        &self,
+        panes: &Panes,
+        photo: Option<Rect>,
+    ) -> Option<crate::app::develop::sample_points::Shown> {
+        let pane = panes.before.filter(|_| self.reference_view())?;
+        Some(crate::app::develop::sample_points::Shown {
+            photo: photo?,
+            clip: pane.clip,
+        })
     }
 }
 

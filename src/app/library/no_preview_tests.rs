@@ -135,8 +135,10 @@ fn library_with(make: impl FnOnce(&Path) -> PathBuf) -> Result<(tempfile::TempDi
     let path = directory.path().join("library.rawmakase");
     Catalog::create(&path)?.add_folder(&folder)?;
     let mut library = Library::load(&path, egui::Context::default())?;
-    library.cache =
-        textures::PreviewTextures::with_cache(&library.ctx, directory.path().join("previews"));
+    library.cache = textures::PreviewTextures::with_cache(
+        &library.ctx,
+        crate::catalog::preview_cache::Previews::new(directory.path().join("previews")),
+    );
     library.set_defaults(PreviewDefaults {
         develop: Default::default(),
         profiles: crate::camera_profiles::ProfileLibrary::default()

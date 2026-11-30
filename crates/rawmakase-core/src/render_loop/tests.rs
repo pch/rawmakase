@@ -21,7 +21,8 @@ fn photo() -> (Context, Image, Recipe) {
     let image = photo.decode(Decode::Half, Cancel::NEVER).unwrap();
     let recipe = photo
         .starting_recipe(&ctx.raw_defaults(&RawDefaults::default()))
-        .unwrap();
+        .unwrap()
+        .recipe;
     (ctx, image, recipe)
 }
 
@@ -102,7 +103,7 @@ impl Thread {
             tag,
             image: self.image.clone(),
             recipe: self.recipe.clone(),
-            view: if drafted { DRAFTED } else { View::Fit(0) },
+            view: if drafted { DRAFTED } else { View::Full },
             cancel: cancel.clone(),
         });
         cancel

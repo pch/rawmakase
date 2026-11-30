@@ -10,7 +10,7 @@
 //!
 //! What it shares with a HEIC (color, orientation, CICP) is in [`super::heif`].
 use super::heif::{self, Nclx};
-use super::{Unsupported, av1};
+use super::{Refused, Unsupported, av1};
 use anyhow::{Result, anyhow, bail};
 use image::ImageDecoder;
 use image::metadata::Orientation;
@@ -42,11 +42,12 @@ impl AvifFile {
             .ok_or_else(|| anyhow!("The AVIF file has no image"))?;
         let tiled = &primary.kind == b"grid";
         if !tiled && &primary.kind != b"av01" {
-            bail!("The AVIF image is not AV1");
+            return Err(Refused("The AVIF image is not AV1".into()).into());
         }
         if let Some(kind) = heif.unread_essential(heif.primary) {
             let kind = String::from_utf8_lossy(&kind);
-            bail!("The AVIF image needs `{kind}`, which RAWmakase can't read");
+            let why = format!("The AVIF image needs `{kind}`, which RAWmakase can't read");
+            return Err(Refused(why).into());
         }
         let props = heif.properties(heif.primary);
         // An essential crop is read (a HEIC applies it), but an AVIF's is not
@@ -56,7 +57,8 @@ impl AvifFile {
             .iter()
             .any(|p| matches!(p, Property::CleanAperture(_)))
         {
-            bail!("The AVIF image needs `clap`, which RAWmakase can't read");
+            let why = "The AVIF image needs `clap`, which RAWmakase can't read";
+            return Err(Refused(why.into()).into());
         }
         let (width, height) = props
             .iter()

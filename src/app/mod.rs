@@ -44,14 +44,14 @@ pub(crate) struct Editor {
     tx: Sender<Event>,
     rx: Receiver<Event>,
     loader: worker::Loader,
-    /// The library's context, which the workers take their caches from.
-    core: rawmakase_core::Context,
-    /// The saved watermarks and the fonts they draw with, made from the
-    /// context once, so the fonts are listed once.
+    /// What photos are opened, decoded and resolved with: the libraries and
+    /// caches the environment configured, which the workers are given.
+    pub(in crate::app) libraries: crate::libraries::Libraries,
+    /// The saved watermarks and the fonts they draw with, made once, so the
+    /// fonts are listed once.
     watermarks: crate::watermark::Watermarks,
-    /// The user's Desktop and Pictures folders, which exports can go to,
-    /// found once at startup.
-    user_folders: crate::export_settings::UserFolders,
+    /// The keyword sets the Library offers each catalog it opens.
+    keyword_sets: crate::keyword_sets::KeywordSets,
     /// AI Denoise's queue, worker and cache, shared with exports.
     ai_denoise: crate::ai_denoise::Service,
     /// AI Denoise's model pack: installed, being installed or removed.
@@ -67,6 +67,10 @@ pub(crate) struct Editor {
     hdr_histogram: crate::app::develop::hdr_histogram::HdrHistograms,
     /// The Tone Curve panel's histogram of what the curves take in, and its worker.
     curve_histogram: crate::app::develop::curve_histogram::CurveHistograms,
+    /// Develop's vectorscope, and its worker.
+    vectorscope: crate::app::develop::vectorscope::Vectorscopes,
+    /// The Reference View photo's scope, and its worker.
+    reference_scope: crate::app::develop::vectorscope::Vectorscopes,
     /// The Presets panel's tiles in Grid view, and their worker.
     preset_thumbnails: crate::app::presets::thumbnails::Thumbnails,
     /// The window's wgpu state this frame, for the HDR preview's texture.
@@ -175,7 +179,7 @@ pub(crate) struct Editor {
     /// Library's previews.
     raw_defaults: std::sync::Arc<crate::raw_defaults::DevelopDefaults>,
     /// The profile library as unedited photos' previews were last built from
-    /// (`ProfileLibrary::fingerprint` of the context's): read at start and after every
+    /// (`ProfileLibrary::fingerprint` of the editor's libraries): read at start and after every
     /// profile import, rather than scanned for each preview.
     profile_library: String,
     /// Shared automation queue and independently configured input adapters.
@@ -210,34 +214,23 @@ pub(crate) struct Editor {
     test_models: Option<tempfile::TempDir>,
 }
 impl Editor {
-    /// The decode cache Develop, neighbour prefetch and Reference View share:
-    /// the context's.
-    pub(in crate::app) fn decode_cache(&self) -> &crate::decode_cache::DecodeCache {
-        crate::environment::decode_cache(&self.core)
+    /// The user's Desktop and Pictures folders as they are now, for an export
+    /// to `destination`: asked at each use, so a folder moved while the app
+    /// runs (a OneDrive backup, an edited user-dirs.dirs) is followed, and
+    /// only for those two destinations, so the Export dialog's every frame
+    /// asks the system nothing otherwise.
+    pub(crate) fn user_folders(
+        destination: crate::export_settings::Destination,
+    ) -> crate::export_settings::UserFolders {
+        use crate::export_settings::Destination::{Desktop, Folder, Pictures, SameFolder};
+        match destination {
+            Desktop | Pictures => crate::environment::user_folders(),
+            SameFolder | Folder => Default::default(),
+        }
     }
-    /// The imported lens profiles every photo is opened with: the context's.
-    pub(in crate::app) fn lens_profiles(&self) -> &crate::photo::LensProfiles {
-        crate::environment::lens_profiles(&self.core)
-    }
-    /// The libraries a photo is opened and fitted with: the context's.
-    pub(in crate::app) fn libraries(&self) -> crate::environment::Libraries {
-        crate::environment::libraries(&self.core)
-    }
-    /// The saved watermarks, the context's data folder's, and their fonts.
+    /// The saved watermarks, the data folder's, and their fonts.
     pub(in crate::app) fn watermarks(&self) -> crate::watermark::Watermarks {
         self.watermarks.clone()
-    }
-    /// The installed XMP presets and their layout: the context's.
-    pub(in crate::app) fn preset_library(&self) -> &crate::presets::PresetLibrary {
-        crate::environment::presets(&self.core)
-    }
-    /// Lensfun's database as it is installed now: the context's.
-    pub(in crate::app) fn lensfun_db(&self) -> &crate::lens::lensfun::installed::Handle {
-        crate::environment::lensfun(&self.core)
-    }
-    /// The installed camera profiles: the context's.
-    pub(in crate::app) fn camera_profiles(&self) -> &crate::camera_profiles::ProfileLibrary {
-        crate::environment::camera_profiles(&self.core)
     }
 }
 impl Editor {
@@ -246,6 +239,7 @@ impl Editor {
         path: Option<PathBuf>,
         session: crate::app::preferences::session::Session,
         launch: crate::updates::Launch,
+        libraries: crate::libraries::Libraries,
     ) -> Self {
         // The desktop's hinting and antialiasing, read once (a D-Bus call on
         // Linux) and applied to the fonts here and to the visuals below.
@@ -259,13 +253,14 @@ impl Editor {
         // interface, now and when it changes. The whole interface zooms rather
         // than only its fonts, so panels sized for their labels grow with them.
         follow_text_scale(&cc.egui_ctx);
-        library::remember_drives_in(crate::storage::data_dir().join("drives.json"));
+        library::remember_drives_in(crate::environment::data_dir().join("drives.json"));
         let mut editor = Self::with_backend(
             &cc.egui_ctx,
             path,
             session,
-            Some(crate::storage::data_dir().join("session.json")),
+            Some(crate::environment::data_dir().join("session.json")),
             worker::RenderBackend::Gpu(cc.wgpu_render_state.clone()),
+            libraries,
         );
         editor.controls = crate::app::shell::automation::Hub::start(&cc.egui_ctx);
         editor.keymap = crate::app::shell::keymap::file::KeymapFile::load(
@@ -297,8 +292,14 @@ impl Editor {
         session: crate::app::preferences::session::Session,
         session_file: Option<PathBuf>,
     ) -> Self {
-        let mut editor =
-            Self::with_backend(ctx, path, session, session_file, worker::RenderBackend::Cpu);
+        let mut editor = Self::with_backend(
+            ctx,
+            path,
+            session,
+            session_file,
+            worker::RenderBackend::Cpu,
+            crate::environment::libraries(),
+        );
         // The models folder is this computer's own and never moves with
         // RAWMAKASE_DATA_DIR (on macOS, nor with XDG_DATA_HOME), so a test editor
         // gets an empty one of its own instead.
@@ -314,6 +315,7 @@ impl Editor {
         session: crate::app::preferences::session::Session,
         session_file: Option<PathBuf>,
         backend: worker::RenderBackend,
+        libraries: crate::libraries::Libraries,
     ) -> Self {
         crate::app::ui::theme::apply(
             ctx,
@@ -403,19 +405,17 @@ impl Editor {
         let first_catalog = session.last_path.is_none() && session_file.is_some();
         let (tx, rx) = mpsc::channel();
         let copy_groups = session.copy_groups();
-        // The library's context, as the environment configures it: the caches
-        // are its, with the limits and folder the session chose.
-        let core = crate::environment::context();
-        let decode_cache = crate::environment::decode_cache(&core).clone();
+        // The caches of what photos are opened with, with the limits and folder
+        // the session chose.
+        let decode_cache = libraries.decoded.clone();
         decode_cache.set_limit(u64::from(session.decoded_cache_size_gib()) << 30);
-        crate::catalog::preview_cache::set_thumbnail_budget(
-            u64::from(session.thumbnail_cache_size_mib()) << 20,
-        );
+        crate::environment::previews()
+            .set_thumbnail_budget(u64::from(session.thumbnail_cache_size_mib()) << 20);
         decode_cache.set_folder(session.decoded_cache_folder.as_deref());
-        let ai_cache = crate::environment::ai_denoise_cache(&core).clone();
+        let ai_cache = libraries.ai_denoise.clone();
         ai_cache.set_folder(session.decoded_cache_folder.as_deref());
         let ai_denoise =
-            crate::ai_denoise::Service::new(ai_cache, crate::model_install::runtime_dir());
+            crate::ai_denoise::Service::new(ai_cache, crate::environment::onnx_runtime());
         ai_denoise.set_neural_engine(session.ai_denoise_neural_engine);
         let ai_loupe = crate::app::develop::ai_denoise::cached_loader(tx.clone(), ctx.clone());
         let (stored_tx, stored_ctx) = (std::sync::Mutex::new(tx.clone()), ctx.clone());
@@ -426,9 +426,8 @@ impl Editor {
                 .send(worker::Event::AiDenoiseStored(path.to_path_buf()));
             stored_ctx.request_repaint();
         }));
-        let libraries = crate::environment::libraries(&core);
         let lensfun = libraries.lensfun.clone();
-        let profile_library = crate::environment::camera_profiles(&core).fingerprint();
+        let profile_library = libraries.profiles.fingerprint();
         let loader = worker::Loader::new(
             tx.clone(),
             ctx.clone(),
@@ -444,7 +443,7 @@ impl Editor {
         let stand_ins = crate::app::develop::stand_in::StandIns::new(
             tx.clone(),
             ctx.clone(),
-            crate::catalog::preview_cache::PreviewCache::path(),
+            crate::environment::previews().clone(),
         );
         let mut session_state = crate::app::preferences::session::SessionState::new(
             &session,
@@ -464,8 +463,8 @@ impl Editor {
             native_menu: false,
             activity: Default::default(),
             presets: PresetBrowser {
-                favorites: crate::presets::load_favorites(),
-                layout: crate::environment::presets(&core).load_layout(),
+                favorites: libraries.presets.load_favorites(),
+                layout: libraries.presets.load_layout(),
                 view: if session.preset_list {
                     crate::app::presets::PresetView::List
                 } else {
@@ -491,6 +490,10 @@ impl Editor {
                 crop_guides: crate::app::develop::tools::crop_tool::CropGuides::from_session(
                     &session.crop_guides,
                 ),
+                histogram_shown: !session.histogram_hidden,
+                vectorscope: crate::app::develop::vectorscope::VectorscopeView::from_session(
+                    &session.vectorscope,
+                ),
                 chosen_aspect: crate::app::develop::panels::inspector::aspect_from_key(
                     &session.crop_aspect,
                 ),
@@ -498,7 +501,7 @@ impl Editor {
             },
             step_name: Default::default(),
             preview: Default::default(),
-            document: Default::default(),
+            document: develop::state::Document::with_undo_log(),
             context: ctx.clone(),
             session: session_state,
             library: None,
@@ -508,12 +511,12 @@ impl Editor {
             tx,
             rx,
             loader,
-            watermarks: crate::environment::watermarks(&core),
-            user_folders: crate::environment::user_folders(),
-            core,
+            watermarks: crate::environment::watermarks(),
+            keyword_sets: crate::environment::keyword_sets(),
+            libraries: libraries.clone(),
             ai_denoise,
             ai_denoise_model: crate::app::develop::model_installer::Installer::new(
-                crate::model_install::dir(),
+                crate::environment::ai_denoise_model(),
             ),
             ai_loupe,
             renderer,
@@ -524,6 +527,8 @@ impl Editor {
             curve_histogram: crate::app::develop::curve_histogram::CurveHistograms::new(
                 ctx.clone(),
             ),
+            vectorscope: crate::app::develop::vectorscope::Vectorscopes::new(ctx.clone()),
+            reference_scope: crate::app::develop::vectorscope::Vectorscopes::new(ctx.clone()),
             preset_thumbnails: crate::app::presets::thumbnails::Thumbnails::new(ctx.clone()),
             render_state: None,
             headroom: Default::default(),
@@ -690,17 +695,19 @@ impl Editor {
                 backdrop: self.view.backdrop.key().map(str::to_owned),
                 minimap_corner: Some(self.view.minimap.corner.key().into()),
                 crop_guides: self.view.crop_guides.to_session(),
+                histogram_hidden: !self.view.histogram_shown,
+                vectorscope: self.view.vectorscope.to_session(),
                 crop_aspect: crate::app::develop::panels::inspector::aspect_key(
                     self.view.chosen_aspect,
                 )
                 .into(),
                 raw_defaults: self.raw_defaults.settings().clone(),
                 standard_preview_size: Some(self.preview_builds.standard_size),
-                decoded_cache_size_gib: Some((self.decode_cache().limit() >> 30) as u32),
+                decoded_cache_size_gib: Some((self.libraries.decoded.limit() >> 30) as u32),
                 thumbnail_cache_size_mib: Some(
-                    (crate::catalog::preview_cache::thumbnail_budget() >> 20) as u32,
+                    (crate::environment::previews().thumbnail_budget() >> 20) as u32,
                 ),
-                decoded_cache_folder: self.decode_cache().folder(),
+                decoded_cache_folder: self.libraries.decoded.folder(),
                 one_to_one_discard_days: Some(
                     self.preview_builds.discard_one_to_one_after.unwrap_or(0),
                 ),
@@ -842,6 +849,9 @@ impl eframe::App for Editor {
         self.hdr_preview.sweep(self.render_state.as_ref());
         // The Tone Curve's histogram, when no panel showed it.
         self.curve_histogram.sweep();
+        // The vectorscope and its Reference View ghost, when they didn't show.
+        self.vectorscope.sweep();
+        self.reference_scope.sweep();
         // The Presets panel's tiles, when no grid showed them.
         self.preset_thumbnails.sweep();
         self.follow_hdr_display();
@@ -941,14 +951,23 @@ fn windows_window_icon() -> Option<egui::IconData> {
     })
 }
 
-/// Runs the desktop app. A panic that ends it is an error, and every panic is
-/// recorded in the crash log; see [`crash_log`](shell::crash_log).
-pub fn run(path: Option<PathBuf>, launch: crate::updates::Launch) -> anyhow::Result<()> {
+/// Runs the desktop app, opening photos with `libraries`. A panic that ends it
+/// is an error, and every panic is recorded in the crash log; see
+/// [`crash_log`](shell::crash_log).
+pub fn run(
+    path: Option<PathBuf>,
+    launch: crate::updates::Launch,
+    libraries: crate::libraries::Libraries,
+) -> anyhow::Result<()> {
     crate::app::shell::crash_log::install();
-    crate::app::shell::crash_log::run_catching(|| run_window(path, launch))
+    crate::app::shell::crash_log::run_catching(|| run_window(path, launch, libraries))
 }
 
-fn run_window(path: Option<PathBuf>, launch: crate::updates::Launch) -> anyhow::Result<()> {
+fn run_window(
+    path: Option<PathBuf>,
+    launch: crate::updates::Launch,
+    libraries: crate::libraries::Libraries,
+) -> anyhow::Result<()> {
     let session = crate::app::preferences::session::load_session();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -990,7 +1009,7 @@ fn run_window(path: Option<PathBuf>, launch: crate::updates::Launch) -> anyhow::
             // The event loop has built the app menu by now.
             crate::platform::quit::through_close_guard(cc);
             #[allow(unused_mut)]
-            let mut editor = Editor::new(cc, path, session, launch);
+            let mut editor = Editor::new(cc, path, session, launch, libraries);
             #[cfg(target_os = "macos")]
             {
                 let ctx = cc.egui_ctx.clone();
@@ -1124,8 +1143,11 @@ impl winit::application::ApplicationHandler<eframe::UserEvent> for SurfaceGate<'
 fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     let mut options = eframe::egui_wgpu::WgpuConfiguration::default();
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup {
-        setup.instance_descriptor.backends = crate::develop::gpu::backends();
-        setup.instance_descriptor.backend_options = crate::develop::gpu::backend_options();
+        let gpu = crate::environment::gpu_options();
+        setup.instance_descriptor.backends = gpu.backends;
+        setup.instance_descriptor.backend_options = gpu.backend_options.clone();
+        setup.instance_descriptor.flags = gpu.flags;
+        setup.power_preference = gpu.power_preference;
         #[cfg(target_os = "linux")]
         {
             setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters, surface| {
@@ -1254,8 +1276,20 @@ fn survive_surface_errors(device: &wgpu::Device) {
 }
 
 pub use crate::app::develop::ai_denoise::user_ai_denoise_cache;
-pub use crate::app::preferences::raw_defaults::user_raw_defaults;
-pub use crate::app::presets::bulk_import::import_profiles;
+pub use crate::app::preferences::raw_defaults::{user_raw_default_choices, user_raw_defaults};
+
+/// Where Preferences keep decoded photos and AI Denoise's results, and how
+/// much of them: the folder chosen for them, if one was, and the limits the
+/// desktop's caches run with, so the command line keeps them as the app does
+/// and never trims the desktop's cache below what the user chose.
+pub fn user_caches() -> (Option<std::path::PathBuf>, crate::libraries::CacheLimits) {
+    let session = crate::app::preferences::session::load_session();
+    let limits = crate::libraries::CacheLimits {
+        decoded: u64::from(session.decoded_cache_size_gib()) << 30,
+        ..Default::default()
+    };
+    (session.decoded_cache_folder, limits)
+}
 #[cfg(test)]
 mod accessibility_audit_tests;
 pub(crate) mod catalog;

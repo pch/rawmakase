@@ -74,7 +74,7 @@ impl EditSource {
         edit: Option<&Self>,
         m: &crate::camera_data::Metadata,
         path: &Path,
-        libraries: &crate::environment::Libraries,
+        libraries: &crate::libraries::Libraries,
         cancel: Cancel<'_>,
     ) -> anyhow::Result<Recipe> {
         let (profiles, _) = libraries.profiles.installed(m);

@@ -108,7 +108,7 @@ pub fn publish(
     merged: &Merged,
     active: Active<'_>,
     raw_defaults: &DevelopDefaults,
-    libraries: &crate::environment::Libraries,
+    libraries: &crate::libraries::Libraries,
     destination: &Destination,
     software: &str,
     cancel: Cancel<'_>,
@@ -253,7 +253,7 @@ impl ActiveEdit {
         record: &EditRecord,
         path: &Path,
         raw_defaults: &DevelopDefaults,
-        libraries: &crate::environment::Libraries,
+        libraries: &crate::libraries::Libraries,
         cancel: Cancel<'_>,
     ) -> Result<Self> {
         let metadata = crate::photo::header_metadata(path, &libraries.lenses)
@@ -454,7 +454,7 @@ pub(crate) mod tests {
                 metadata: &m,
             },
             &DevelopDefaults::default(),
-            &crate::environment::Libraries::default(),
+            &crate::libraries::Libraries::default(),
             &Destination::beside(&dir.join("IMG_1.CR3")),
             "RAWmakase test",
             cancel,

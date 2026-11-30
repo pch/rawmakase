@@ -75,7 +75,7 @@ impl Regions {
         let (tx, results) = channel();
         let ctx = ctx.clone();
         let mut held: Option<Held> = None;
-        let cache = crate::catalog::preview_cache::PreviewCache::path();
+        let cache = crate::environment::previews().clone();
         let worker = Latest::new(move |job: Option<RegionJob>| {
             // None lets the full decode go.
             let Some(job) = job else {
@@ -221,7 +221,7 @@ impl Regions {
 fn region(
     job: &RegionJob,
     held: &mut Option<Held>,
-    cache: &std::path::Path,
+    cache: &crate::catalog::preview_cache::Previews,
 ) -> anyhow::Result<Region> {
     if !held
         .as_ref()
@@ -231,8 +231,9 @@ fn region(
         *held = None;
         let image = match &job.stored {
             Some(identity) => {
-                use crate::catalog::preview_cache::{PreviewCache, PreviewKind};
-                PreviewCache::open(cache)?
+                use crate::catalog::preview_cache::PreviewKind;
+                cache
+                    .open()?
                     .load_sized(&job.path, identity, PreviewKind::OneToOne)?
                     .ok_or_else(|| {
                         anyhow::anyhow!("no 1:1 preview; build one while the photo is online")
@@ -311,13 +312,22 @@ mod tests {
             cancel: Default::default(),
         };
         let mut held = None;
-        let region = region(&job("edit"), &mut held, &cache).unwrap();
+        let region = region(
+            &job("edit"),
+            &mut held,
+            &crate::catalog::preview_cache::Previews::new(&cache),
+        )
+        .unwrap();
         assert_eq!(region.full, [400, 300]);
         assert_eq!(region.image.dimensions(), (100, 50));
         // Another edit has no 1:1 preview, and says so.
-        let error = super::region(&job("other"), &mut held, &cache)
-            .err()
-            .unwrap();
+        let error = super::region(
+            &job("other"),
+            &mut held,
+            &crate::catalog::preview_cache::Previews::new(&cache),
+        )
+        .err()
+        .unwrap();
         assert!(error.to_string().contains("1:1"));
     }
 }

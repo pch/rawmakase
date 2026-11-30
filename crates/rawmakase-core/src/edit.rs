@@ -86,10 +86,15 @@ impl Preset {
         self.0.builtin
     }
 
-    /// Whether applying it measures the photo (Auto Settings, Auto white
-    /// balance, an automatic B&W mix), so it needs the photo's decode.
+    /// Whether applying it measures the photo, so it needs the photo's full
+    /// decode: Auto Settings, Auto white balance, an automatic B&W mix, or an
+    /// Upright mode, which [`Photo::apply_preset`] measures for this photo on
+    /// a full decode so that a render shows it as an export does. A preset
+    /// that changes a lens setting also drops the photo's own Upright
+    /// corrections, which this can't see from the preset alone: pass the full
+    /// decode whenever the app holds one.
     pub fn measures_photo(&self) -> bool {
-        self.0.measures_photo()
+        self.0.measures_photo() || self.0.names_upright()
     }
 }
 
@@ -142,28 +147,25 @@ impl Photo {
         Ok(())
     }
 
-    /// Chooses `profile`, one of [`Photo::profiles`], as the desktop's
-    /// Profile menu does: a newly chosen profile starts at 100%, as in
+    /// Chooses `profile`, one of [`Photo::profiles`] or one read for this
+    /// photo ([`Photo::load_profile`]), as the desktop's Profile menu does: a newly chosen profile starts at 100%, as in
     /// Lightroom, the camera baseline and white balance controls become the
     /// new profile's, and the treatment follows it: a monochrome profile
     /// turns Black & White on, and a colour one after it turns it off.
     /// Choosing the profile the recipe has changes nothing.
     ///
-    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for a profile that
-    /// isn't this photo's.
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for a profile of
+    /// another camera.
     pub fn set_profile(&self, recipe: &mut Recipe, profile: &crate::Profile) -> Result<()> {
-        if !self
+        let listed = self
             .camera_profiles()
             .iter()
-            .any(|p| std::sync::Arc::ptr_eq(p, &profile.0))
-        {
-            return Err(Error::of(
-                rawmakase_model::error::Invalid::new(format!(
-                    "{} is not one of this photo's profiles",
-                    profile.name()
-                ))
-                .into(),
-            ));
+            .any(|p| std::sync::Arc::ptr_eq(p, &profile.0));
+        if !listed {
+            profile
+                .0
+                .ensure_camera(self.facts())
+                .map_err(|e| Error::of(rawmakase_model::error::Invalid::from_error(e).into()))?;
         }
         let before = recipe.0.clone();
         let r = &mut recipe.0;
@@ -179,6 +181,21 @@ impl Photo {
         }
         turn_on_edited_panel(&before, r);
         Ok(())
+    }
+
+    /// Reads the camera profile at `path` for this photo: a DCP made for its
+    /// camera, or an XMP look over a profile installed for it. Chosen with
+    /// [`Photo::set_profile`].
+    ///
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for a profile of
+    /// another camera, [`ErrorKind::Missing`](crate::ErrorKind::Missing) when
+    /// there is no file.
+    pub fn load_profile(&self, path: impl AsRef<std::path::Path>) -> Result<crate::Profile> {
+        self.context()
+            .profiles()
+            .load(path.as_ref(), self.facts())
+            .map(crate::Profile)
+            .map_err(Error::of)
     }
 
     /// `parameter`'s value in `recipe`, in the recipe's units, for the setting
@@ -204,13 +221,29 @@ impl Photo {
     /// `preset` applied at 100% to `recipe`, as Develop applies one: what
     /// fits this photo, the rest reported. Its Auto settings (Auto Tone, Auto
     /// White Balance, an automatic B&W mix) are measured on `image`, this
-    /// photo's decode; without it they leave the settings as they are.
+    /// photo's decode; without it they leave the settings as they are. A
+    /// preset's Upright mode, or its Straighten Auto, is measured for this
+    /// photo on `image` when it is a full decode, as Develop measures it once
+    /// the full image is there, so a render shows what an export writes.
+    /// Measured on nothing or on a half-size draft, which gives other
+    /// corrections, it is left without them: a render leaves it out and
+    /// [`Photo::export`](crate::Photo::export) measures it on its full decode.
+    /// So is a Guided Upright whose guides correct nothing, which the export
+    /// measures and says why
+    /// ([`Notice::GuidedUpright`](crate::Notice::GuidedUpright)); guides that
+    /// correct only as nearly as they allow are measured here, and say
+    /// nothing. Pass the full decode whenever the app holds one: a preset that
+    /// changes a lens setting drops this photo's Upright corrections too.
+    ///
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
+    /// not this photo's decode.
     pub fn apply_preset(
         &self,
         recipe: &Recipe,
         preset: &Preset,
         image: Option<&Image>,
     ) -> Result<Applied> {
+        image.map(|i| self.decoded_here(i)).transpose()?;
         let measures = image.map(|i| Measures(i.camera()));
         let applied = presets::apply_to_photo(
             &preset.0,
@@ -223,22 +256,71 @@ impl Photo {
             self.context().lensfun(),
         )
         .map_err(Error::of)?;
+        let mut done = turned_on(&recipe.0, applied.recipe);
+        measured_on(&mut done, image);
         Ok(Applied {
-            recipe: Recipe(turned_on(&recipe.0, applied.recipe)),
+            recipe: Recipe(done),
             skipped: applied.skipped,
             substitute: applied.substitute,
         })
     }
 
+    /// The XMP's settings as they stand, applied over `recipe` whole or not
+    /// at all: what they record is kept, Upright's corrections and the panel
+    /// switches among them, where [`Photo::apply_preset`] applies what fits
+    /// this photo, with its own Upright, as Develop applies a preset. Whether
+    /// the XMP is a photo's own settings (a sidecar, as Camera Raw writes
+    /// one) or a preset is the file's to say, and the settings mean what it
+    /// says. Its Auto settings are measured on `image`, this photo's decode,
+    /// which only a preset that [measures the photo](Preset::measures_photo)
+    /// needs; without it they leave the settings as they are, as
+    /// [`Photo::apply_preset`]'s do. An Upright mode recorded without its
+    /// corrections is measured on a full decode, as `apply_preset` measures
+    /// one; settings that change a lens setting drop the photo's own
+    /// corrections too, so pass the full decode whenever the app holds one.
+    ///
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
+    /// not this photo's decode; settings that can't be applied whole (a
+    /// profile this camera lacks, a setting RAWmakase doesn't render) are
+    /// refused saying why, as `Missing(Profile)` for a profile and otherwise
+    /// `Other`.
+    pub fn apply_settings(
+        &self,
+        recipe: &Recipe,
+        settings: &Preset,
+        image: Option<&Image>,
+    ) -> Result<Recipe> {
+        image.map(|i| self.decoded_here(i)).transpose()?;
+        let measures = image.map(|i| Measures(i.camera()));
+        settings
+            .0
+            .apply(
+                &recipe.0,
+                self.facts(),
+                self.camera_profiles(),
+                measures
+                    .as_ref()
+                    .map(|m| m as &dyn rawmakase_interop::xmp::PhotoMeasures),
+                self.context().lensfun(),
+            )
+            .map(|mut done| {
+                measured_on(&mut done, image);
+                Recipe(done)
+            })
+            .map_err(Error::of)
+    }
+
     /// Saves `recipe`, this photo's edit, as a RAWmakase preset at `path`,
-    /// which [`Context::load_recipe`](crate::Context::load_recipe) and
+    /// for other photos to start from: what
+    /// [`Context::recipe_from_preset`](crate::Context::recipe_from_preset) and
     /// `rawmakase render --recipe` read.
     ///
     /// A preset is not the whole edit: spot removal stays with its photo, and
-    /// a mask made from a selection is refused.
+    /// a mask made from a selection is refused. An app that keeps a photo's
+    /// edit keeps [`Recipe::to_json`](crate::Recipe::to_json), the whole of it.
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for a recipe that does
     /// not validate.
-    pub fn save_recipe(&self, recipe: &Recipe, path: impl AsRef<std::path::Path>) -> Result<()> {
+    pub fn save_as_preset(&self, recipe: &Recipe, path: impl AsRef<std::path::Path>) -> Result<()> {
         recipe.validate()?;
         presets::save_preset(path.as_ref(), &recipe.0, self.facts()).map_err(Error::of)
     }
@@ -246,7 +328,11 @@ impl Photo {
     /// `recipe` with Exposure, Contrast, Highlights, Shadows, Whites, Blacks
     /// and Vibrance estimated from `image`, this photo's decode, as the Basic
     /// panel's Auto applies them; white balance and the rest are kept.
+    ///
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
+    /// not this photo's decode.
     pub fn auto_tone(&self, recipe: &Recipe, image: &Image, cancel: Cancel<'_>) -> Result<Recipe> {
+        self.decoded_here(image)?;
         develop::auto_tone(image.camera(), &recipe.0, cancel)
             .map(|r| Recipe(turned_on(&recipe.0, r)))
             .map_err(Error::of)
@@ -254,16 +340,58 @@ impl Photo {
 
     /// `recipe` with the white balance that renders `image`'s near-neutral
     /// areas neutral, as the As Shot menu's Auto.
+    ///
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
+    /// not this photo's decode.
     pub fn auto_white_balance(
         &self,
         recipe: &Recipe,
         image: &Image,
         cancel: Cancel<'_>,
     ) -> Result<Recipe> {
+        self.decoded_here(image)?;
         develop::auto_white_balance(image.camera(), &recipe.0, cancel)
             .map(|r| Recipe(turned_on(&recipe.0, r)))
             .map_err(Error::of)
     }
+}
+
+/// Measures what `recipe` has yet to measure of the photo on `image`, its
+/// full decode: a Straighten Auto copied from another photo, and Upright's
+/// corrections, as the desktop measures them once a photo's full image is
+/// there and its batch export measures them. Returns why a Guided Upright's
+/// guides could not be solved, in Develop's words, if they couldn't.
+pub(crate) fn measure(
+    recipe: &mut rawmakase_model::model::recipe::Recipe,
+    image: &rawmakase_model::camera_data::CameraImage,
+) -> Option<rawmakase_engine::develop::guided::Issue> {
+    let issue = rawmakase_engine::develop::upright::complete(recipe, image)?;
+    (recipe.upright.mode == rawmakase_model::model::transform::UprightMode::Guided).then_some(issue)
+}
+
+/// [`measure`] on `image` when it is a full decode; a half-size draft gives
+/// other corrections than the full image, so it measures nothing. Guides
+/// that correct nothing, for whatever reason, leave the Upright unmeasured,
+/// for the export to measure and say why
+/// ([`Notice::GuidedUpright`](crate::Notice)); guides that correct as nearly
+/// as they allow are kept, so a render shows what the export writes.
+fn measured_on(recipe: &mut rawmakase_model::model::recipe::Recipe, image: Option<&Image>) {
+    use rawmakase_model::model::transform::UprightMode;
+    const IDENTITY: [f32; 9] = [1., 0., 0., 0., 1., 0., 0., 0., 1.];
+    let Some(image) = image.filter(|i| i.camera().photo_scale() >= 1.) else {
+        return;
+    };
+    let mut measured = recipe.clone();
+    let issue = measure(&mut measured, image.camera());
+    let corrected_nothing = measured
+        .upright
+        .corrections
+        .get(UprightMode::Guided.code())
+        .is_none_or(|m| m.iter().zip(IDENTITY).all(|(a, b)| (a - b).abs() < 1e-6));
+    if issue.is_some() && corrected_nothing {
+        measured.upright = recipe.upright.clone();
+    }
+    *recipe = measured;
 }
 
 /// `after`, an edit of `before`, with a switched-off panel turned back on
@@ -289,19 +417,24 @@ impl crate::Context {
         )
     }
 
-    /// Reads a recipe from the file [`Photo::save_recipe`] writes: a
-    /// RAWmakase preset, as `rawmakase render --recipe` takes.
+    /// The recipe a RAWmakase preset holds, as [`Photo::save_as_preset`]
+    /// writes one and `rawmakase render --recipe` takes, to render as it
+    /// stands, without the Upright corrections of the photo it was saved
+    /// from. [`Context::load_preset`](crate::Context::load_preset) reads XMP
+    /// presets, not this file.
     ///
     /// [`ErrorKind::Missing`](crate::ErrorKind::Missing) when there is no
     /// file.
-    pub fn load_recipe(&self, path: impl AsRef<std::path::Path>) -> Result<Recipe> {
+    pub fn recipe_from_preset(&self, path: impl AsRef<std::path::Path>) -> Result<Recipe> {
         presets::load_preset(path.as_ref())
             .map(|preset| Recipe(preset.recipe))
             .map_err(Error::of)
     }
 
-    /// Reads the preset at `path`: an XMP preset, Lightroom's or Camera
-    /// Raw's, or RAWmakase's own.
+    /// Reads the XMP preset at `path`, Lightroom's or Camera Raw's, to apply
+    /// to a photo with [`Photo::apply_preset`]. A preset
+    /// [`Photo::save_as_preset`] wrote is read by
+    /// [`Context::recipe_from_preset`](crate::Context::recipe_from_preset) instead.
     ///
     /// [`ErrorKind::Missing`](crate::ErrorKind::Missing) when there is no
     /// file.

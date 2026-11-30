@@ -8,14 +8,15 @@ use rawmakase_model::model::recipe::Recipe as Settings;
 /// A photo's edit: every develop setting, as Lightroom and Camera Raw mean
 /// them. Made for a photo by [`Photo::starting_recipe`](crate::Photo::starting_recipe),
 /// [`Photo::apply_preset`](crate::Photo::apply_preset) and
-/// [`Context::load_recipe`](crate::Context::load_recipe), and rendered and
+/// [`Context::recipe_from_preset`](crate::Context::recipe_from_preset), and rendered and
 /// exported with that photo.
 ///
 /// Its settings are changed through the library's rules, which keep what
 /// depends on them consistent: a slider with [`Photo::set`](crate::Photo::set),
 /// so that the white balance the renderer multiplies by follows Temp and
 /// Tint, the profile with [`Photo::set_profile`](crate::Photo::set_profile),
-/// and the point curve through [`Recipe::curve_mut`]'s methods. The rest
+/// the point curve through [`Recipe::curve_mut`]'s methods, and HDR and AI
+/// Denoise with their switches ([`Recipe::set_hdr`], [`Recipe::set_ai_denoise`]). The rest
 /// of the edit (masks, crop, retouching) joins as the library gives it
 /// rules of its own.
 #[derive(Clone, Debug, PartialEq)]
@@ -69,9 +70,107 @@ impl Recipe {
         self.0.validate().map_err(invalid)
     }
 
-    /// Whether the edit renders AI Denoise, which the library doesn't run
-    /// yet: [`Parameter::AiDenoiseAmount`](crate::Parameter::AiDenoiseAmount)
-    /// at 0 turns it off.
+    /// The whole recipe as RAWmakase saves one: its spots, masks and camera
+    /// profile with it, in the versioned form legacy sidecars and native
+    /// presets are written in, which [`Recipe::from_json`] and later
+    /// releases read. A mask made from a selection names its pixels, which
+    /// are kept apart from the recipe. It writes the recipe as it is: one
+    /// that does not [validate](Recipe::validate), as a curve changed through
+    /// [`Recipe::curve_mut`] past its rules can be, is refused by
+    /// `from_json`, so an app that keeps the text over its last save checks
+    /// it first, as [`Recipe::save_to`] does.
+    pub fn to_json(&self) -> String {
+        rawmakase_model::model::saved_format::to_text(&self.0)
+    }
+
+    /// A recipe saved by [`Recipe::to_json`], by this release or an earlier
+    /// one, brought up to date as a saved edit is.
+    ///
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for text that isn't
+    /// a saved recipe, or one of a later release than this.
+    pub fn from_json(text: &str) -> Result<Recipe> {
+        let recipe = rawmakase_model::model::saved_format::from_text(text)
+            .map(Recipe)
+            .map_err(invalid)?;
+        recipe.validate()?;
+        Ok(recipe)
+    }
+
+    /// Saves the whole recipe at `path`, as [`Recipe::to_json`] writes it:
+    /// written beside it first, synced, then put in place, so a write that
+    /// fails or is cut short leaves the file there as it was. Replaces a file
+    /// already at `path`.
+    ///
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for a recipe that
+    /// does not validate, which [`Recipe::load_from`] would refuse: nothing
+    /// is written.
+    pub fn save_to(&self, path: impl AsRef<std::path::Path>) -> Result<()> {
+        use std::io::Write;
+        self.validate()?;
+        rawmakase_model::storage::write_atomic(
+            path.as_ref(),
+            rawmakase_model::storage::Replace::Overwrite,
+            |file| Ok(file.write_all(self.to_json().as_bytes())?),
+        )
+        .map_err(|e| {
+            crate::Error::of(e.context(format!(
+                "The edit could not be saved at {}",
+                path.as_ref().display()
+            )))
+        })
+    }
+
+    /// The recipe [`Recipe::save_to`] saved at `path`, by this release or an
+    /// earlier one, as [`Recipe::from_json`] reads it.
+    ///
+    /// [`ErrorKind::Missing`](crate::ErrorKind::Missing) when there is no
+    /// file; [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for one that
+    /// isn't a saved recipe.
+    pub fn load_from(path: impl AsRef<std::path::Path>) -> Result<Recipe> {
+        let path = path.as_ref();
+        let read = |e: std::io::Error| {
+            anyhow::Error::from(e).context(format!("The edit at {} can't be read", path.display()))
+        };
+        let bytes = std::fs::read(path).map_err(|e| crate::Error::of(read(e)))?;
+        let text = String::from_utf8(bytes).map_err(|e| {
+            invalid(
+                anyhow::Error::from(e).context(format!("{} is not a saved recipe", path.display())),
+            )
+        })?;
+        let not_a_recipe = |e: anyhow::Error| {
+            invalid(e.context(format!("{} is not a saved recipe", path.display())))
+        };
+        let recipe =
+            rawmakase_model::model::saved_format::from_text(&text).map_err(not_a_recipe)?;
+        recipe.validate().map_err(not_a_recipe)?;
+        Ok(Recipe(recipe))
+    }
+
+    /// Whether AI Denoise's switch is on, as the desktop's switch in the
+    /// Detail panel shows it. It renders only with an Amount above 0
+    /// ([`Recipe::uses_ai_denoise`]).
+    pub fn ai_denoise(&self) -> bool {
+        self.0.ai_denoise.enabled
+    }
+
+    /// Switches AI Denoise on or off, as Lightroom's Denoise switch does:
+    /// switched on, Luminance and Color noise reduction go to 0, since the
+    /// denoised photo has no noise left for them; switched off, Color's
+    /// defaults come back if it is still at that 0. Its Amount
+    /// ([`Parameter::AiDenoiseAmount`](crate::Parameter::AiDenoiseAmount),
+    /// 0.5 by default, which the slider shows as 50) is kept either way. A switched-off Detail panel is
+    /// turned back on, as a slider in it turns it on. This is the way to
+    /// switch it on: a saved recipe with only its switch set keeps Color
+    /// noise reduction and renders a little differently.
+    pub fn set_ai_denoise(&mut self, on: bool) {
+        let before = self.0.clone();
+        self.0.switch_ai_denoise(on);
+        rawmakase_model::model::edit::turn_on_edited_panel(&before, &mut self.0);
+    }
+
+    /// Whether the edit renders AI Denoise, which an export runs with the
+    /// `ai-denoise` feature and a renderer doesn't run: switched on
+    /// ([`Recipe::set_ai_denoise`]) with an Amount above 0.
     pub fn uses_ai_denoise(&self) -> bool {
         self.0.as_rendered().ai_denoise.renders()
     }

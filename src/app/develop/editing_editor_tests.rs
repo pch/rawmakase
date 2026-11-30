@@ -324,6 +324,23 @@ fn navigation_during_an_edit_frame_cannot_dirty_the_next_document() {
     assert!(editor.view.crop_drag.is_none());
 }
 
+/// A frame begun on one photo's edit and finished against another's records
+/// nothing in either, however the session it ends against came to be.
+#[test]
+fn a_frame_finished_against_another_session_records_nothing() {
+    use crate::edit_session::{EditSession, Gesture};
+    let mut first = EditSession::default();
+    let frame = first.begin();
+    let mut next = EditSession::default();
+    next.setup_mut().exposure = 1.;
+    assert_eq!(
+        next.finish(frame, Gesture::Released),
+        crate::edit_session::FrameOutcome::Unchanged
+    );
+    assert_eq!(next.history().steps().1, 0);
+    assert!(!next.save_state().needs_save());
+}
+
 #[test]
 fn changing_a_setting_in_a_panel_that_is_off_turns_it_back_on() {
     use crate::model::panels::{Panel, PanelState};
@@ -384,7 +401,7 @@ fn develop_opens_photos_with_the_edit_the_catalog_resolves() -> anyhow::Result<(
     let ids: Vec<(PhotoId, std::path::PathBuf)> =
         c.photos()?.into_iter().map(|p| (p.id, p.path)).collect();
     let metadata = crate::photo::open(&ids[0].1, &crate::photo::LensProfiles::none())?.metadata;
-    let (profiles, _) = crate::camera_profiles::ProfileLibrary::for_tests().installed(&metadata);
+    let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&metadata);
     let mut saved = Recipe::with_profiles(&metadata, &profiles);
     saved.exposure = 0.4;
     saved.masks.push(crate::model::masks::MaskGroup {

@@ -74,7 +74,7 @@ fn a_stale_adobe_profile_shortcut_keeps_no_thumbnail() -> Result<()> {
 }
 
 fn profile_import_keeps_only_the_unchanged_current_thumbnail(import: ProfileImport) -> Result<()> {
-    use crate::app::presets::bulk_import::{ImportKind, Summary};
+    use crate::import::{ImportKind, Summary};
     for (new_defaults, missing_metadata, wrong_path, dirty) in [
         (false, false, false, false),
         (true, false, false, false),
@@ -95,7 +95,7 @@ fn profile_import_keeps_only_the_unchanged_current_thumbnail(import: ProfileImpo
             cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
             ..Default::default()
         };
-        editor.document.profiles = crate::camera_profiles::ProfileLibrary::for_tests()
+        editor.document.profiles = crate::camera_profiles::ProfileLibrary::none()
             .listed(&metadata)
             .profiles;
         editor.document.metadata = Some(metadata.clone());

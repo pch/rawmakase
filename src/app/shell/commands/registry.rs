@@ -186,6 +186,12 @@ pub(in crate::app) static COMMANDS: &[Command] = &[
     command("targeted:luminance", "Targeted adjustment: Luminance"),
     command("targeted:black_white", "Targeted adjustment: B&W mix"),
     command("reference_view", "Reference View"),
+    command("histogram", "Show the histogram"),
+    command("vectorscope", "Show the vectorscope"),
+    command(
+        "vectorscope_sample_points",
+        "Show the vectorscope's sample points",
+    ),
     command("guided_upright", "Guided Upright: draw guides"),
     command("tool:finish", "Finish the crop or the guides"),
     command("tool:close", "Put the open tool away"),
@@ -718,6 +724,12 @@ pub(in crate::app) mod bindings {
         REFERENCE_VIEW = b("reference_view", Develop, &[d(&[Key::R], SHIFT)]);
         DEVELOP_INFO = b("info", Develop, &[d(&[Key::I], NONE).once_per_press()]);
         CLIPPING = b("clipping", Develop, &[d(&[Key::J], NONE)]);
+        // No key by default: Lightroom's Ctrl+0 shows or hides its Histogram
+        // panel, a panel RAWmakase's histogram isn't.
+        HISTOGRAM = b("histogram", Develop, &[]);
+        // No key by default: Lightroom has no vectorscope to take one from.
+        VECTORSCOPE = b("vectorscope", Develop, &[]);
+        VECTORSCOPE_SAMPLE_POINTS = b("vectorscope_sample_points", Develop, &[]);
         // Shift+\ arrives as | on most layouts. A German Mac types | with
         // Option+7 and \ with Option+Shift+7: Alt is free on punctuation.
         CAMERA_THUMBNAIL = b("camera_thumbnail", Develop, &[
@@ -883,6 +895,9 @@ pub(in crate::app) mod bindings {
     pub(in crate::app) fn keyless(binding: &Binding) -> bool {
         std::ptr::eq(binding, &CLOSE_MASKING)
             || std::ptr::eq(binding, &MERGE_HDR)
+            || std::ptr::eq(binding, &HISTOGRAM)
+            || std::ptr::eq(binding, &VECTORSCOPE)
+            || std::ptr::eq(binding, &VECTORSCOPE_SAMPLE_POINTS)
             || METADATA
                 .iter()
                 .any(|b| std::ptr::eq(*b, binding) && b.defaults.is_empty())

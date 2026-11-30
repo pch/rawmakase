@@ -6,9 +6,10 @@
 //! their sequences when it needs them. Checksums are read beside them (see
 //! `checksums`).
 use super::CatalogSession;
-use super::background::{Reader, can_read};
+use super::background::Reader;
 use crate::catalog::{PhotoId, SavedSequence};
 use crate::exif::Sequence;
+use crate::file_info::{can_read, capture_time_and_location, has_capture_time, read_info};
 use crate::metadata::PhotoInfo;
 
 use std::collections::{HashMap, HashSet};
@@ -195,6 +196,11 @@ impl CatalogSession {
     pub(crate) fn set_lens_profiles(&mut self, lenses: crate::photo::LensProfiles) {
         self.lenses = lenses;
     }
+    /// The lens profiles photo info is read with.
+    #[cfg(test)]
+    pub(crate) fn lens_profiles(&self) -> &crate::photo::LensProfiles {
+        &self.lenses
+    }
     pub(crate) fn start_photo_info(&mut self, available: impl Fn(&Path) -> bool) {
         if self.backfill.info.is_some() {
             self.backfill.info_again = true;
@@ -266,26 +272,6 @@ enum CaptureRead {
     Unreadable,
 }
 
-/// Whether a capture time can be read from this kind of file at all, so
-/// files that never yield one are not opened on every launch: JPEG, TIFF,
-/// PNG, WebP, AVIF, HEIF and JPEG XL, and every RAW (the EXIF reader's, and the
-/// CR3, CRW, MRW and X3F files RAWmakase's own decoders date).
-fn has_capture_time(path: &Path) -> bool {
-    use crate::storage::RasterFormat;
-    match RasterFormat::of(path) {
-        Some(
-            RasterFormat::Jpeg
-            | RasterFormat::Tiff
-            | RasterFormat::Png
-            | RasterFormat::Webp
-            | RasterFormat::Avif
-            | RasterFormat::Heif
-            | RasterFormat::Jxl,
-        ) => true,
-        None => crate::storage::is_raw(path),
-    }
-}
-
 /// What the capture-time backfill reads of a file: its date, and where its
 /// camera's EXIF GPS says it was taken, when that counts
 /// ([`super::camera_location`]).
@@ -310,19 +296,6 @@ fn read_dates(path: &Path) -> FileDates {
         super::camera_location(xmp.as_ref(), &found, || Some(camera))
     });
     FileDates { capture, location }
-}
-
-/// When the photo in the file at `path` was taken ([`capture_time`]), and
-/// where its camera's EXIF GPS says, from one read of its EXIF; a CR3's,
-/// MRW's or X3F's GPS from the RAW decoders' read of its EXIF.
-fn capture_time_and_location(path: &Path) -> (Option<String>, Option<crate::metadata::Location>) {
-    match crate::exif::capture_time_and_location(path) {
-        Some((time, location)) => (time.or_else(|| crate::raw::capture_time(path)), location),
-        None => (
-            crate::raw::capture_time(path),
-            crate::photo::camera_exif(path).and_then(|e| e.location()),
-        ),
-    }
 }
 
 /// The date [`read_dates`] reads, read with `read`, which can't tell a file
@@ -355,13 +328,6 @@ fn read_capture_with(path: &Path, read: impl Fn(&Path) -> Option<String>) -> Cap
     }
 }
 
-/// When the photo in the file at `path` was taken, in Lightroom's form: from
-/// its EXIF, else from the containers whose dates the EXIF reader can't read
-/// (the RAW decoders tell CR3, CRW, MRW and X3F files by their first bytes).
-pub(crate) fn capture_time(path: &Path) -> Option<String> {
-    crate::exif::capture_time(path).or_else(|| crate::raw::capture_time(path))
-}
-
 /// What the photo-info backfill reads of a file.
 struct InfoRead {
     info: Option<PhotoInfo>,
@@ -372,7 +338,7 @@ struct InfoRead {
 /// The file's info and sequence, read in one pass over new photos; `None`
 /// when the file cannot be read now.
 fn read_info_and_sequence(path: &Path, lenses: &crate::photo::LensProfiles) -> Option<InfoRead> {
-    let info = read_info(path, lenses)?;
+    let info = read_info(path, lenses, crate::platform::preview_reads::in_pieces())?;
     Some(InfoRead {
         info,
         sequence: read_sequence(path, crate::exif::sequence),
@@ -395,47 +361,6 @@ pub(crate) fn read_sequence(
     (crate::storage::Stamp::read(path).ok()? == stamp).then_some(SavedSequence { stamp, sequence })
 }
 
-/// The file's info: `None` when it cannot be read now, `Some(None)` when it
-/// has none.
-/// The file's info, read with `lenses`: a RAW that names its lens only by an id
-/// (Pentax's, an older Nikon's) has it named by the imported profile of that
-/// id, as opening it does.
-pub(crate) fn read_info(
-    path: &Path,
-    lenses: &crate::photo::LensProfiles,
-) -> Option<Option<PhotoInfo>> {
-    if !can_read(path) {
-        return None;
-    }
-    Some(if crate::photo::source(path).is_raw() {
-        // An X3F's, which RAWmakase doesn't decode, from its header alone.
-        // One with none may not have been read whole (its preview); its
-        // header is read again later, which costs little.
-        if let Some(undecoded) = crate::raw::undecoded(path) {
-            return (undecoded.info != PhotoInfo::default()).then_some(Some(undecoded.info));
-        }
-        // From the header alone: the whole RAW is most of the cost and none of
-        // the info. When that can't be read, from the file opened whole. A RAW
-        // that cannot be opened now (still copying, a network error) is tried
-        // again later.
-        let header = crate::platform::preview_reads::in_pieces()
-            .then(|| crate::photo::header_metadata(path, lenses).ok())
-            .flatten();
-        let metadata = match header {
-            Some(metadata) => metadata,
-            None => crate::photo::open(path, lenses).ok()?.metadata,
-        };
-        Some(PhotoInfo::from_metadata(&metadata))
-    } else {
-        let mut info = crate::exif::photo_info(path).unwrap_or_default();
-        // A rendered file's size as shown, after its orientation, from its
-        // header alone. A header that cannot be read yet (a file still being copied) is
-        // tried again later.
-        info.dimensions = Some(crate::raster::dimensions(path)?);
-        (info != PhotoInfo::default()).then_some(info)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,40 +374,12 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = crate::platform::preview_reads::fixture::dng(dir.path());
         let before = crate::raw::whole_file_reads();
-        let info = read_info(&path, &crate::photo::LensProfiles::none())
+        let info = read_info(&path, &crate::photo::LensProfiles::none(), true)
             .flatten()
             .expect("the header's info");
         assert_eq!(crate::raw::whole_file_reads(), before, "read whole");
         assert_eq!(info.exposure_text().as_deref(), Some("1/250 sec at f/2.8"));
         assert_eq!(info.iso_text().as_deref(), Some("ISO 200"));
-        Ok(())
-    }
-
-    /// A header that gives no exposure may be one whose EXIF lies beyond the
-    /// parts read: that RAW is still read whole.
-    #[test]
-    fn a_raw_whose_header_has_no_exposure_is_read_whole() {
-        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/corpus/charts/synthetic-d65.dng");
-        let before = crate::raw::whole_file_reads();
-        assert!(read_info(&chart, &crate::photo::LensProfiles::none()).is_some());
-        assert_eq!(crate::raw::whole_file_reads(), before + 1);
-    }
-
-    /// A JPEG saved under a RAW's name has a JPEG's info, its size among it.
-    /// Read as a RAW, it could never be read, and so was read whole again on
-    /// every pass.
-    #[test]
-    fn a_jpeg_named_as_a_raw_has_a_jpeg_s_info() -> anyhow::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("IMG_1.CR2");
-        image::RgbImage::new(8, 4).save_with_format(&path, image::ImageFormat::Jpeg)?;
-        let before = crate::raw::whole_file_reads();
-        let info = read_info(&path, &crate::photo::LensProfiles::none())
-            .expect("read now")
-            .expect("its info");
-        assert_eq!(info.dimensions, Some((8, 4)));
-        assert_eq!(crate::raw::whole_file_reads(), before, "read as a RAW");
         Ok(())
     }
 
@@ -510,7 +407,7 @@ mod tests {
             gps: Vec::new(),
         };
         std::fs::write(&quattro, camera_raw(Container::X3f, camera))?;
-        let info = read_info(&quattro, &crate::photo::LensProfiles::none())
+        let info = read_info(&quattro, &crate::photo::LensProfiles::none(), true)
             .flatten()
             .expect("the preview's info");
         assert_eq!(info.camera.as_deref(), Some("SIGMA dp2 Quattro"));
@@ -531,7 +428,7 @@ mod tests {
                 ("FLENGTH", "53"),
             ]),
         )?;
-        let info = read_info(&sd9, &crate::photo::LensProfiles::none())
+        let info = read_info(&sd9, &crate::photo::LensProfiles::none(), true)
             .flatten()
             .expect("the property list's info");
         assert_eq!(info.camera.as_deref(), Some("SIGMA SD9"));
@@ -543,10 +440,16 @@ mod tests {
         // tried again later, not kept as a photo without info.
         let blank = dir.path().join("blank.X3F");
         std::fs::write(&blank, x3f_with_properties(&[]))?;
-        assert_eq!(read_info(&blank, &crate::photo::LensProfiles::none()), None);
+        assert_eq!(
+            read_info(&blank, &crate::photo::LensProfiles::none(), true),
+            None
+        );
         // Gone, it is tried again later.
         std::fs::remove_file(&sd9)?;
-        assert_eq!(read_info(&sd9, &crate::photo::LensProfiles::none()), None);
+        assert_eq!(
+            read_info(&sd9, &crate::photo::LensProfiles::none(), true),
+            None
+        );
         Ok(())
     }
     #[test]
@@ -578,18 +481,5 @@ mod tests {
         });
         assert_eq!(flaky, CaptureRead::Dated("2024-03-02T10:00:01.000".into()));
         Ok(())
-    }
-    #[test]
-    fn capture_times_are_read_from_rendered_files_and_raws() {
-        for name in [
-            "A.jpg", "A.JPG", "A.jpeg", "A.JPEG", "A.tif", "A.TIF", "A.tiff", "A.png", "A.PNG",
-            "A.NEF", "A.dng", "A.ARW", "A.raf", "A.webp", "A.avif", "A.heic", "A.HIF", "A.jxl",
-            "A.CR3", "A.crw", "A.X3F", "A.mrw",
-        ] {
-            assert!(has_capture_time(Path::new(name)), "{name}");
-        }
-        for name in ["A.gif", "A.xmp", "A", "._A.NEF"] {
-            assert!(!has_capture_time(Path::new(name)), "{name}");
-        }
     }
 }

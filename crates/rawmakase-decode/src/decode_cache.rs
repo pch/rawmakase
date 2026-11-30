@@ -38,46 +38,6 @@ pub const DEFAULT_LIMIT: u64 = 4 << 30;
 /// The subfolder of a chosen folder that holds the entries.
 pub const CHOSEN_SUBFOLDER: &str = "RAWmakase Cache";
 
-/// The per-user cache directory: ~/Library/Caches/RAWmakase on macOS,
-/// %LOCALAPPDATA%\RAWmakase\Cache on Windows and $XDG_CACHE_HOME/rawmakase (default
-/// ~/.cache/rawmakase) elsewhere. RAWMAKASE_CACHE_DIR overrides all of them. A
-/// folder chosen with [`DecodeCache::set_folder`] overrides this for decoded images.
-pub fn cache_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("RAWMAKASE_CACHE_DIR") {
-        return PathBuf::from(dir);
-    }
-    if cfg!(windows)
-        && let Some(local) = std::env::var_os("LOCALAPPDATA")
-    {
-        return PathBuf::from(local).join("RAWmakase").join("Cache");
-    }
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    if cfg!(target_os = "macos") {
-        return home.join("Library/Caches/RAWmakase");
-    }
-    std::env::var_os("XDG_CACHE_HOME")
-        .map(|p| PathBuf::from(p).join("rawmakase"))
-        .unwrap_or_else(|| home.join(".cache/rawmakase"))
-}
-
-/// The running executable's size and modification time: what the desktop app
-/// and the command line key their cache entries by, so another build never
-/// reads them. A cache is given the build it keys by ([`DecodeCache::new`]);
-/// this is the app's choice of one, not the caches'.
-pub fn build_identity() -> String {
-    std::env::current_exe()
-        .and_then(fs::metadata)
-        .map(|m| {
-            let modified = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_nanos());
-            format!("{}-{modified}", m.len())
-        })
-        .unwrap_or_default()
-}
-
 /// The key of a result build `build` made from file version `id`: the file's
 /// identity ([`Identity::key`](crate::storage::Identity::key)), then `own`, what
 /// the cache's result depends on beyond the file (a decode's demosaic, AI
@@ -103,6 +63,8 @@ struct Shared {
     /// The build whose entries the cache reads and writes.
     build: String,
     limit: AtomicU64,
+    /// False for [`DecodeCache::none`], which keeps nothing.
+    kept: bool,
 }
 /// Where one kind of cache entry lives: its subfolder of the default directory and of a
 /// chosen folder, and its file extension. Decoded images and AI Denoise results each
@@ -163,12 +125,6 @@ struct Header {
     /// Pixels changed by highlight recovery, stored after the image.
     recovered: u64,
 }
-impl Default for DecodeCache {
-    /// The desktop's: the platform's cache folder, keyed by this executable.
-    fn default() -> Self {
-        Self::under(&cache_dir(), DEFAULT_LIMIT, &build_identity())
-    }
-}
 impl DecodeCache {
     /// Decoded images in their subfolder of the cache folder `cache`, up to
     /// `limit` bytes, made by `build`.
@@ -187,6 +143,22 @@ impl DecodeCache {
             }),
             build: build.into(),
             limit: AtomicU64::new(limit),
+            kept: true,
+        }))
+    }
+    /// No cache: nothing is stored or found, and moving or purging it does
+    /// nothing, but an image a cache would refuse to store is still refused.
+    /// What a library context without a cache folder has.
+    pub fn none() -> Self {
+        Self(Arc::new(Shared {
+            default: PathBuf::new(),
+            dir: RwLock::new(Dir {
+                path: PathBuf::new(),
+                chosen: None,
+            }),
+            build: String::new(),
+            limit: AtomicU64::new(0),
+            kept: false,
         }))
     }
     /// The build whose entries this cache reads and writes.
@@ -209,6 +181,9 @@ impl DecodeCache {
     /// directory for `None`, for this cache and its clones. Entries already in
     /// the previous directory stay there.
     pub fn set_folder(&self, folder: Option<&Path>) {
+        if !self.0.kept {
+            return;
+        }
         *self.0.dir.write().unwrap_or_else(|e| e.into_inner()) =
             Dir::of_in(DECODED, folder, &self.0.default);
     }
@@ -217,6 +192,9 @@ impl DecodeCache {
     /// The new directory is created and written to first: if either fails,
     /// the cache and its entries stay where they are.
     pub fn relocate(&self, folder: Option<&Path>) -> std::io::Result<usize> {
+        if !self.0.kept {
+            return Ok(0);
+        }
         let next = Dir::of_in(DECODED, folder, &self.0.default);
         next.create()?;
         tempfile::tempfile_in(&next.path)?;
@@ -230,6 +208,9 @@ impl DecodeCache {
     /// Removes every entry, and nothing else in the directory. Returns how
     /// many were removed.
     pub fn purge(&self) -> usize {
+        if !self.0.kept {
+            return 0;
+        }
         purge(&self.dir(), DECODED.extension)
     }
     /// The size cap in bytes, shared with clones used by existing workers.
@@ -254,11 +235,14 @@ impl DecodeCache {
         file_in(&self.dir(), key)
     }
     pub fn contains(&self, key: &str) -> bool {
-        self.file(key).is_file()
+        self.0.kept && self.file(key).is_file()
     }
     /// The cached image for `key`, with its recovered image set; `metadata` comes
     /// from opening the RAW, which is cheap. `None` on a miss or an unusable entry.
     pub fn load(&self, key: &str, metadata: &Metadata) -> Option<CameraImage> {
+        if !self.0.kept {
+            return None;
+        }
         let path = self.file(key);
         let image = Self::read(&path, key, metadata).ok()?;
         // Mark as recently used for eviction.
@@ -354,6 +338,10 @@ impl DecodeCache {
             recovered.pixels.len() == image.pixels.len(),
             "Recovered size mismatch"
         );
+        // Refused as a kept one would be, then not kept.
+        if !self.0.kept {
+            return Ok(());
+        }
         let change = |i: usize| Change {
             index: i as u32,
             value: recovered.pixels[i],
@@ -588,6 +576,16 @@ mod tests {
         one.set_folder(None);
         assert_eq!(one.dir(), dir.path().join("decoded"));
         Ok(())
+    }
+    /// No cache keeps nothing, but refuses what a cache refuses.
+    #[test]
+    fn no_cache_refuses_an_image_a_cache_would() {
+        let mut rendered = image(4, 3, 0.2);
+        rendered.metadata.source = rawmakase_model::camera_data::Source::Rendered;
+        let none = DecodeCache::none();
+        assert!(none.store("r", &rendered).is_err(), "RAWs only");
+        none.store("a", &image(4, 3, 0.2)).unwrap();
+        assert!(!none.contains("a") && none.load("a", &image(4, 3, 0.2).metadata).is_none());
     }
     #[test]
     fn changed_limit_reaches_existing_workers_and_controls_eviction() -> Result<()> {

@@ -404,6 +404,9 @@ pub struct Batch {
     pub fits: rawmakase_decode::camera_look::cache::FitCache,
     /// Where AI Denoise sources come from.
     pub ai: crate::ai_denoise::AiService,
+    /// Where the program records the temporary files the batch writes, to
+    /// delete those left as it ends.
+    pub in_flight: super::InFlight,
 }
 
 /// How far a batch is: `done` photos of `total`, and how far the current one is.
@@ -746,9 +749,10 @@ fn export(
             &prepared.metadata,
             &prepared.options,
             &prepared.embed,
+            Some(&batch.in_flight),
         )?;
         progress(0.95);
-        notes.extend(staged.note);
+        notes.extend(staged.note.map(|n| n.to_string()));
         let (path, note) = commit(
             staged.file,
             &shared.sources,

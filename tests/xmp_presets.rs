@@ -2,7 +2,8 @@ use rawmakase::{camera_data::Metadata, camera_profiles, model::recipe::Recipe, p
 #[test]
 #[ignore = "Private XMP library installed in user data directory"]
 fn supplied_library_audit() -> anyhow::Result<()> {
-    let library = presets::PresetLibrary::in_data_dirs(&rawmakase::storage::asset_dirs()).load();
+    let library =
+        presets::PresetLibrary::in_data_dirs(&rawmakase::environment::asset_dirs()).load();
     println!(
         "{} presets; {} parse failures",
         library.presets.len(),
@@ -19,7 +20,9 @@ fn supplied_library_audit() -> anyhow::Result<()> {
             model: model.into(),
             ..Default::default()
         };
-        let (profiles, _) = camera_profiles::ProfileLibrary::for_tests().installed(&m);
+        let (profiles, _) =
+            camera_profiles::ProfileLibrary::in_data_dirs(&rawmakase::environment::asset_dirs())
+                .installed(&m);
         let base = Recipe::for_metadata(&m);
         let mut okay = 0;
         let mut errors = std::collections::BTreeMap::<String, usize>::new();

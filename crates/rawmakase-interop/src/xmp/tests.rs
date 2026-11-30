@@ -2743,7 +2743,10 @@ fn adobe_standard_resolves_to_the_phone_module_that_took_the_photo() -> Result<(
         )
         .unwrap_err();
     assert!(format!("{e:#}").contains("Missing camera profile ‘Adobe Standard’"));
-    assert!(e.chain().any(|c| c.is::<rawmakase_model::error::Missing>()));
+    assert!(
+        e.chain()
+            .any(|c| c.is::<rawmakase_model::error::MissingProfile>())
+    );
     Ok(())
 }
 
@@ -2757,7 +2760,7 @@ fn rendered() -> Metadata {
 #[test]
 fn xmp_reads_and_writes_relative_white_balance_for_a_jpeg() -> Result<()> {
     let m = rendered();
-    let profiles = crate::camera_profiles::ProfileLibrary::for_tests()
+    let profiles = crate::camera_profiles::ProfileLibrary::none()
         .installed(&m)
         .0;
     let attrs = r#"c:IncrementalTemperature="+25" c:IncrementalTint="-10" c:WhiteBalance="Custom" c:CameraProfile="Embedded""#;

@@ -170,10 +170,11 @@ pub struct Watermarks {
 }
 
 impl Watermarks {
-    /// The presets saved in `dir`, their images in its `images` folder.
-    pub fn in_dir(dir: PathBuf) -> Self {
+    /// The presets saved in the data folder `data`'s `watermarks`, their
+    /// images in its `images` folder.
+    pub fn in_data_dir(data: &std::path::Path) -> Self {
         Self {
-            dir: Some(dir),
+            dir: Some(data.join("watermarks")),
             ..Self::default()
         }
     }
@@ -201,6 +202,19 @@ impl Watermarks {
     /// The saved presets, by name.
     pub fn presets(&self) -> Vec<Watermark> {
         self.dir().map(presets_in).unwrap_or_default()
+    }
+    /// The watermark an export's settings name (`watermark_name`): Simple
+    /// Copyright, which is always there and draws the photo's own copyright
+    /// as its text, or the saved preset of that name; `None` when no preset
+    /// has it.
+    pub fn named(&self, name: &str) -> Option<Watermark> {
+        if name == SIMPLE_COPYRIGHT {
+            return Some(Watermark {
+                name: SIMPLE_COPYRIGHT.into(),
+                ..Default::default()
+            });
+        }
+        self.presets().into_iter().find(|w| w.name == name)
     }
     /// Saves `watermark` as [`save_in`] does, in this folder.
     pub fn save(

@@ -2,7 +2,7 @@
 //! library, starts from its raw defaults, sets Exposure, and exports OUT in
 //! the format its extension names, printing what each step took.
 use rawmakase_core::{
-    CacheLimits, Cancel, Context, Decode, ExportSettings, Parameter, RawDefaults, View,
+    CacheLimits, Cancel, Context, Decode, ExportRequest, Parameter, RawDefaults, View,
 };
 use std::time::Instant;
 
@@ -43,7 +43,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let photo = ctx.open(&photo, Cancel::NEVER)?;
     // Adobe Default: an app with preferences gives its own raw defaults.
     let defaults = ctx.raw_defaults(&RawDefaults::default());
-    let mut recipe = photo.starting_recipe(&defaults)?;
+    let mut recipe = photo.starting_recipe(&defaults)?.recipe;
     if let Some(exposure) = exposure {
         photo.set(&mut recipe, Parameter::Exposure, exposure)?;
     }
@@ -66,26 +66,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let started = Instant::now();
     let frame = ctx.render(&image, &recipe, View::Fit(2048), Cancel::NEVER)?;
     println!(
-        "rendered {}×{} in {:?}",
+        "rendered {}×{} in {:?} on the {} (an editor's renderer uses {})",
         frame.width(),
         frame.height(),
-        started.elapsed()
+        started.elapsed(),
+        if frame.on_gpu() { "GPU" } else { "CPU" },
+        match ctx.gpu_adapter() {
+            Ok(adapter) => adapter.name,
+            Err(_) => "the CPU too".into(),
+        }
     );
 
     let started = Instant::now();
-    let note = ctx.export(
-        &photo,
-        &recipe,
-        &ExportSettings::default(),
-        &out,
-        false,
-        Cancel::NEVER,
-        |_| {},
-    )?;
-    println!(
-        "exported in {:?}{}",
-        started.elapsed(),
-        note.map(|n| format!(": {n}")).unwrap_or_default()
-    );
+    let exported = photo.export(&recipe, &ExportRequest::new(&out), Cancel::NEVER, |_| {})?;
+    println!("exported in {:?}", started.elapsed());
+    for notice in &exported.notices {
+        println!("  {notice}");
+    }
     Ok(())
 }

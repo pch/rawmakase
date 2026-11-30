@@ -270,3 +270,46 @@ fn escape_in_filter_folders_leaves_a_develop_tool_open() -> anyhow::Result<()> {
     assert_eq!(e.view.tool(), Tool::None);
     Ok(())
 }
+
+/// A Library a catalog job opens has the editor's libraries and keyword sets
+/// from the moment it is made, on the job's thread: a photo whose info is
+/// read before the editor receives it is read with the imported lens
+/// profiles, never with none.
+#[test]
+fn a_library_opened_by_a_job_has_the_editors_libraries_from_the_start() -> anyhow::Result<()> {
+    let d = tempfile::tempdir()?;
+    let path = d.path().join("test.rawmakase");
+    crate::catalog::Catalog::create(&path)?;
+    let data = d.path().join("data");
+    let sets = crate::keyword_sets::KeywordSets {
+        dir: Some(data.join("Keyword Sets")),
+        lightroom: None,
+    };
+    sets.save("Studio", &Default::default(), false)?;
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.libraries = crate::libraries::Libraries::new(std::slice::from_ref(&data), None);
+    e.keyword_sets = sets;
+    e.load_catalog(path, &ctx);
+    // The job's own event, as it arrives, before the editor handles it.
+    let mut library = loop {
+        match e.rx.recv_timeout(std::time::Duration::from_secs(10))? {
+            worker::Event::CatalogReady(opened) => break opened.map_err(anyhow::Error::msg)?,
+            _ => continue,
+        }
+    };
+    assert_eq!(
+        library.session.lens_profiles().dirs(),
+        [data.join("lens-profiles")]
+    );
+    let names: Vec<_> = (library.keyword_sets.sets().sets.iter())
+        .map(|set| set.name.clone())
+        .collect();
+    assert!(names.iter().any(|n| n == "Studio"), "{names:?}");
+    Ok(())
+}

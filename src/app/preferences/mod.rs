@@ -8,7 +8,7 @@ use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{form_row, modal_frame, plural, pretty_path, primary_button};
 use crate::catalog::CatalogLocation;
-use crate::catalog::preview_cache::{PreviewCache, PreviewKind};
+use crate::catalog::preview_cache::PreviewKind;
 use eframe::egui::{self, Color32, Sense, Stroke, Vec2};
 use std::path::{Path, PathBuf};
 
@@ -120,14 +120,15 @@ const SIDEBAR: f32 = 196.;
 /// The height of the bar over the page.
 const BAR: f32 = 52.;
 
-fn camera_profiles_dir() -> PathBuf {
-    crate::storage::data_dir().join("camera-profiles")
-}
-fn lens_profiles_dir() -> PathBuf {
-    crate::storage::data_dir().join("lens-profiles")
-}
-fn presets_dir() -> PathBuf {
-    crate::storage::data_dir().join("xmp-presets")
+/// The folders the libraries import into: camera profiles, lens profiles and
+/// presets. None while a library has no folder.
+fn import_folders(libraries: &crate::libraries::Libraries) -> [Option<PathBuf>; 3] {
+    [
+        libraries.profiles.destination(),
+        libraries.lenses.destination(),
+        libraries.presets.destination(),
+    ]
+    .map(|dir| dir.map(Path::to_path_buf))
 }
 
 /// Files under `dir` (with one of `extensions`, if any) and their total size.
@@ -181,9 +182,11 @@ impl Editor {
         self.preferences.status_at_open = self.messages.line().to_string();
         // Edits not saved yet are kept, not replaced by the file's.
         if !self.preferences.defaults_dirty {
-            self.preferences.defaults = crate::catalog::MetadataDefaults::load();
+            self.preferences.defaults =
+                crate::catalog::MetadataDefaults::load_in(&crate::environment::data_dir());
         }
-        self.preferences.import = crate::catalog::ImportOptions::load();
+        self.preferences.import =
+            crate::catalog::ImportOptions::load_in(&crate::environment::data_dir());
         self.measure_usage();
         self.measure_raw_defaults();
         if tab == Tab::Extensions {
@@ -192,13 +195,16 @@ impl Editor {
     }
     fn measure_usage(&mut self) {
         let catalog = self.library.as_ref().map(|l| l.session.catalog());
+        let [profiles, lenses, _] = import_folders(&self.libraries);
+        let count = |dir: Option<PathBuf>, kinds| dir.map_or(0, |dir| files(&dir, kinds).0);
         self.preferences.usage = Usage {
-            camera_profiles: files(&camera_profiles_dir(), &["dcp", "xmp"]).0,
-            lens_profiles: files(&lens_profiles_dir(), &["lcp"]).0,
-            decode_cache: files(&self.decode_cache().dir(), &["decoded"]),
+            camera_profiles: count(profiles, &["dcp", "xmp"]),
+            lens_profiles: count(lenses, &["lcp"]),
+            decode_cache: files(&self.libraries.decoded.dir(), &["decoded"]),
             ai_cache: files(&self.ai_denoise_cache().dir(), &["aidenoise"]),
-            previews: std::fs::metadata(PreviewCache::path()).map_or(0, |m| m.len()),
-            preview_kinds: PreviewCache::open(&PreviewCache::path())
+            previews: std::fs::metadata(crate::environment::previews().path())
+                .map_or(0, |m| m.len()),
+            preview_kinds: (crate::environment::previews().open())
                 .and_then(|cache| cache.usage())
                 .ok(),
             catalog: catalog.and_then(|c| {
@@ -231,7 +237,11 @@ impl Editor {
         if !self.preferences.defaults_dirty || self.preferences.defaults_failed {
             return;
         }
-        match self.preferences.defaults.save() {
+        match self
+            .preferences
+            .defaults
+            .save_in(&crate::environment::data_dir())
+        {
             Ok(()) => self.preferences.defaults_dirty = false,
             Err(e) => {
                 self.preferences.defaults_failed = true;
@@ -543,7 +553,7 @@ impl Editor {
         }
         gap(ui);
         group(ui, "Locations");
-        let data = crate::storage::data_dir();
+        let data = crate::environment::data_dir();
         form_row(ui, "App data", |ui| path_value(ui, &data));
         form_row(ui, "", |ui| reveal_button(ui, &data));
         gap(ui);
@@ -728,7 +738,7 @@ impl Editor {
         }
         gap(ui);
         group(ui, "Decoded images");
-        let mut cache_size = (self.decode_cache().limit() >> 30) as u32;
+        let mut cache_size = (self.libraries.decoded.limit() >> 30) as u32;
         let mut field = None;
         form_row(ui, "Cache size limit", |ui| {
             // A typed size applies once entered, so a cache write while typing
@@ -743,8 +753,10 @@ impl Editor {
                 "Cache size limit",
             ));
         });
-        if u64::from(cache_size) << 30 != self.decode_cache().limit() {
-            self.decode_cache().set_limit(u64::from(cache_size) << 30);
+        if u64::from(cache_size) << 30 != self.libraries.decoded.limit() {
+            self.libraries
+                .decoded
+                .set_limit(u64::from(cache_size) << 30);
         }
         // A drag changes the size every frame; the session is written once it ends.
         if field.is_some_and(|r| r.drag_stopped() || (r.changed() && !r.dragged())) {
@@ -799,7 +811,7 @@ impl Editor {
             if ui
                 .checkbox(&mut import.stack_bursts, "Stack camera bursts")
                 .changed()
-                && let Err(e) = import.save()
+                && let Err(e) = import.save_in(&crate::environment::data_dir())
             {
                 self.messages.fail(format!("Preferences not saved: {e:#}"));
             }
@@ -855,6 +867,7 @@ impl Editor {
         let usage = &self.preferences.usage;
         let (cameras, lenses) = (usage.camera_profiles, usage.lens_profiles);
         let presets = self.presets.library.presets.len();
+        let [profiles_dir, lenses_dir, presets_dir] = import_folders(&self.libraries);
         let mut chosen = None;
         let mut luts = false;
         let mut manage = false;
@@ -866,7 +879,9 @@ impl Editor {
             if ui.button("Import Profiles…").clicked() {
                 chosen = Some(FileDialog::CameraProfile);
             }
-            reveal_button(ui, &camera_profiles_dir());
+            if let Some(dir) = &profiles_dir {
+                reveal_button(ui, dir);
+            }
         });
         // On a row of its own: with the folder's button beside it, the row is too
         // wide where that button is "Show in File Manager".
@@ -891,7 +906,9 @@ impl Editor {
             if ui.button("Import Lens Profiles…").clicked() {
                 chosen = Some(FileDialog::LensProfile);
             }
-            reveal_button(ui, &lens_profiles_dir());
+            if let Some(dir) = &lenses_dir {
+                reveal_button(ui, dir);
+            }
         });
         gap(ui);
         self.lensfun_block(ui);
@@ -904,7 +921,9 @@ impl Editor {
             if ui.button("Import Preset…").clicked() {
                 chosen = Some(FileDialog::ImportXmp);
             }
-            reveal_button(ui, &presets_dir());
+            if let Some(dir) = &presets_dir {
+                reveal_button(ui, dir);
+            }
         });
         form_row(ui, "", |ui| {
             hint(
@@ -1054,8 +1073,8 @@ impl Editor {
     fn performance_page(&mut self, ui: &mut egui::Ui) {
         group(ui, "Decoded photo cache");
         let (entries, size) = self.preferences.usage.decode_cache;
-        let dir = self.decode_cache().dir();
-        let folder = self.decode_cache().folder();
+        let dir = self.libraries.decoded.dir();
+        let folder = self.libraries.decoded.folder();
         form_row(ui, "Location", |ui| path_value(ui, &dir));
         form_row(ui, "Size", |ui| {
             value(
@@ -1063,7 +1082,7 @@ impl Editor {
                 &format!(
                     "{} of {} GiB · {}",
                     bytes(size),
-                    self.decode_cache().limit() >> 30,
+                    self.libraries.decoded.limit() >> 30,
                     plural(entries, "photo", "photos")
                 ),
             );
@@ -1111,7 +1130,7 @@ impl Editor {
             );
         });
         if purge {
-            let removed = self.decode_cache().purge();
+            let removed = self.libraries.decoded.purge();
             let denoised = self.ai_denoise_cache().purge();
             self.messages.done(format!(
                 "Purged {} and {} from the cache",
@@ -1145,7 +1164,7 @@ impl Editor {
         }
         gap(ui);
         group(ui, "Thumbnail cache");
-        let thumbnail_budget = crate::catalog::preview_cache::thumbnail_budget();
+        let thumbnail_budget = crate::environment::previews().thumbnail_budget();
         let mut budget = thumbnail_budget;
         form_row(ui, "Size limit", |ui| {
             crate::app::ui::widgets::named_menu(
@@ -1178,7 +1197,7 @@ impl Editor {
             );
         });
         if budget != thumbnail_budget {
-            crate::catalog::preview_cache::set_thumbnail_budget(budget);
+            crate::environment::previews().set_thumbnail_budget(budget);
             let _ = self.save_session();
             if budget < thumbnail_budget {
                 // Opening prunes to the budget, and the space freed is given
@@ -1188,9 +1207,7 @@ impl Editor {
                 // prunes. Nothing waits for this thread, and a failure leaves the
                 // file as large as it was.
                 std::thread::spawn(|| {
-                    let path = crate::catalog::preview_cache::PreviewCache::path();
-                    if let Ok(mut cache) = crate::catalog::preview_cache::PreviewCache::open(&path)
-                    {
+                    if let Ok(mut cache) = crate::environment::previews().open() {
                         let _ = cache.release_free_space();
                     }
                 });
@@ -1201,7 +1218,7 @@ impl Editor {
     /// and removes those in the old location: moving is usually meant to free
     /// that drive. A folder that cannot be written keeps the cache where it is.
     pub(in crate::app) fn move_decode_cache(&mut self, folder: Option<PathBuf>) {
-        let removed = match self.decode_cache().relocate(folder.as_deref()) {
+        let removed = match self.libraries.decoded.relocate(folder.as_deref()) {
             Ok(removed) => removed,
             Err(e) => {
                 self.messages
@@ -1220,12 +1237,12 @@ impl Editor {
         let moved = match &saved {
             Ok(()) if removed > 0 => format!(
                 "Photos are now cached in {}; {} removed from the old location",
-                self.decode_cache().dir().display(),
+                self.libraries.decoded.dir().display(),
                 plural(removed, "decoded photo", "decoded photos")
             ),
             Ok(()) => format!(
                 "Photos are now cached in {}",
-                self.decode_cache().dir().display()
+                self.libraries.decoded.dir().display()
             ),
             Err(e) => format!("Cache folder not saved: {e:#}"),
         };
@@ -1514,8 +1531,8 @@ mod tests {
         };
         let mut e = Editor::with_context(&egui::Context::default(), None, session, None);
         e.session.set_file(Some(path.clone()));
-        assert_eq!(e.decode_cache().limit(), 32 << 30);
-        e.decode_cache().set_limit(1 << 50);
+        assert_eq!(e.libraries.decoded.limit(), 32 << 30);
+        e.libraries.decoded.set_limit(1 << 50);
         e.save_session().unwrap();
         let saved: crate::app::preferences::session::Session =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -1539,12 +1556,12 @@ mod tests {
         e.session.set_file(Some(path.clone()));
         // Set, not relocated: relocating would purge the user's real cache.
         let old = dir.path().join("old");
-        e.decode_cache().set_folder(Some(&old));
+        e.libraries.decoded.set_folder(Some(&old));
         std::fs::create_dir(&old).unwrap();
-        std::fs::create_dir(e.decode_cache().dir()).unwrap();
-        let entry = e.decode_cache().dir().join("0123456789abcdef.decoded");
+        std::fs::create_dir(e.libraries.decoded.dir()).unwrap();
+        let entry = e.libraries.decoded.dir().join("0123456789abcdef.decoded");
         std::fs::write(&entry, "pixels").unwrap();
-        let worker = e.decode_cache().clone();
+        let worker = e.libraries.decoded.clone();
         let chosen = dir.path().join("other drive");
         std::fs::create_dir(&chosen).unwrap();
         e.move_decode_cache(Some(chosen.clone()));
@@ -1560,7 +1577,7 @@ mod tests {
             Some(chosen.as_path())
         );
         let restarted = Editor::with_context(&ctx, None, saved, None);
-        assert_eq!(restarted.decode_cache().dir(), worker.dir());
+        assert_eq!(restarted.libraries.decoded.dir(), worker.dir());
 
         // Moving back purges only the chosen folder, never the default one.
         e.move_decode_cache(None);
@@ -1583,9 +1600,9 @@ mod tests {
         );
         let current = dir.path().join("current");
         std::fs::create_dir(&current).unwrap();
-        e.decode_cache().set_folder(Some(&current));
+        e.libraries.decoded.set_folder(Some(&current));
         e.move_decode_cache(Some(dir.path().join("missing")));
-        assert_eq!(e.decode_cache().folder(), Some(current));
+        assert_eq!(e.libraries.decoded.folder(), Some(current));
         assert!(
             e.messages.line().contains("can't be moved"),
             "{}",
@@ -1652,7 +1669,7 @@ mod tests {
         // Part way through typing 128, neither 1 GiB nor 12 GiB evicts or is saved.
         for text in ["1", "2"] {
             frame(&mut e, vec![egui::Event::Text(text.into())]);
-            assert_eq!(e.decode_cache().limit(), 4 << 30);
+            assert_eq!(e.libraries.decoded.limit(), 4 << 30);
             assert!(saved().is_none_or(|size| size == 4));
         }
         frame(&mut e, vec![egui::Event::Text("8".into())]);
@@ -1667,7 +1684,7 @@ mod tests {
             }],
         );
         frame(&mut e, vec![]);
-        assert_eq!(e.decode_cache().limit(), 128 << 30);
+        assert_eq!(e.libraries.decoded.limit(), 128 << 30);
         assert_eq!(saved(), Some(128));
         // A drag applies as it goes and is saved when released.
         frame(&mut e, vec![egui::Event::PointerMoved(pos), button(true)]);
@@ -1675,7 +1692,7 @@ mod tests {
             let to = pos + Vec2::new(x as f32 * 5., 0.);
             frame(&mut e, vec![egui::Event::PointerMoved(to)]);
         }
-        let dragged = e.decode_cache().limit() >> 30;
+        let dragged = e.libraries.decoded.limit() >> 30;
         assert!(dragged > 128);
         assert_eq!(saved(), Some(128));
         frame(

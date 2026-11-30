@@ -29,7 +29,7 @@ with the four more; Shadows −100 0.216 and 0.215, its worst tenth 0.54 and 0.4
                               run after `taps` has the photos' maps, and `taps` again after
   gaps ROOT                   renders the gap probes in Camera Raw into ROOT/gaps
   taps ROOT RAWMAKASE         dumps the engine's measurement map of every probe, photo,
-                              scene and gap probe into ROOT/maps (RAWMAKASE_RULE_DUMP; needs
+                              scene and gap probe into ROOT/maps (render --rule-dump; needs
                               RAWMAKASE_DATA_DIR), with its white curve there, and each
                               photo's four rule curves into ROOT/curves (a build of the
                               ensembles `pair` is for: run it again after `train`)
@@ -832,7 +832,7 @@ def scene_sets(root):
 def engine_map(rawmakase, dng, out, settings):
     """The engine's own measurement map of `dng` (log luminance and base level, 512 px)
     and its white curve there (scene value against output, from 2^-6 to 2^5, so also
-    above the photo's top), dumped under RAWMAKASE_RULE_DUMP by `local_tone_rule.rs`
+    above the photo's top), dumped by `render --rule-dump` from `local_tone_rule.rs`
     and `pipeline/tone.rs`, as `out` (npz). The scene tone stage applies the rule's
     gain before that curve, which is fitted per photo and compresses everything near
     the photo's top. A map from before the engine wrote the curve is made again."""
@@ -842,9 +842,9 @@ def engine_map(rawmakase, dng, out, settings):
     for p in (tmp, tmp.with_suffix('.map'), tmp.with_suffix('.white'), tmp.with_suffix('.measures')):
         p.unlink(missing_ok=True)
     tmp.with_suffix('.xmp').write_text(camera_raw.xmp({**settings, 'Shadows2012': '100'}))
-    env = dict(os.environ, RAWMAKASE_RULE_DUMP=str(tmp))
     subprocess.run([str(rawmakase), 'render', str(dng), str(tmp.with_suffix('.tif')), '--tap', 'scene-input',
-                    '--overwrite', '--xmp', str(tmp.with_suffix('.xmp'))], env=env, capture_output=True)
+                    '--rule-dump', str(tmp), '--overwrite', '--xmp', str(tmp.with_suffix('.xmp'))],
+                   capture_output=True)
     raw = np.fromfile(tmp.with_suffix('.map'), dtype=np.float32)
     w, h = int(raw[0]), int(raw[1])
     n = w * h
@@ -863,9 +863,9 @@ def engine_curves(rawmakase, dng, out, settings):
     for p in (tmp, tmp.with_suffix('.map'), tmp.with_suffix('.white')):
         p.unlink(missing_ok=True)
     tmp.with_suffix('.xmp').write_text(camera_raw.xmp({**settings, 'Shadows2012': '100'}))
-    env = dict(os.environ, RAWMAKASE_RULE_DUMP=str(tmp))
     subprocess.run([str(rawmakase), 'render', str(dng), str(tmp.with_suffix('.tif')), '--tap', 'scene-input',
-                    '--overwrite', '--xmp', str(tmp.with_suffix('.xmp'))], env=env, capture_output=True)
+                    '--rule-dump', str(tmp), '--overwrite', '--xmp', str(tmp.with_suffix('.xmp'))],
+                   capture_output=True)
     lines = [json.loads(line) for line in tmp.read_text().splitlines() if line.strip()][-4:]
     if len(lines) != 4 or not lines[0]['shadows'] or any(line['shadows'] for line in lines[1:]):
         raise SystemExit(f'{dng}: the dump does not end with the four curves of one map')

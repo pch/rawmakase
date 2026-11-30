@@ -159,7 +159,7 @@ pub(super) fn plan(
         return Err(refuse(ROOT));
     }
     known(catalog, root, folder)?;
-    let computer = &catalog.computer.id;
+    let computer = &catalog.opener.computer.id;
     let db = &catalog.db;
     let (anchor, from_path) = logical_anchored(db, computer, root, folder)?
         .ok_or_else(|| refuse("The folder is offline or missing."))?;
@@ -181,7 +181,10 @@ pub(super) fn plan(
         _ => listed.clone(),
     };
     let spellings = [&listed, &source];
-    if spellings.iter().any(|s| super::plan::protected(s)) {
+    if spellings
+        .iter()
+        .any(|s| super::plan::protected(&catalog.opener, s))
+    {
         return Err(refuse(PROTECTED));
     }
     if spellings.iter().any(|s| holds_own(catalog, s)) {

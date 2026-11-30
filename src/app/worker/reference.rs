@@ -52,7 +52,7 @@ pub(in crate::app) fn reference_loader(
     tx: Sender<Event>,
     ctx: egui::Context,
     cache: DecodeCache,
-    libraries: crate::environment::Libraries,
+    libraries: crate::libraries::Libraries,
 ) -> Latest<ReferenceJob> {
     Latest::new(move |job: ReferenceJob| {
         let ticket = job.ticket;
@@ -80,7 +80,7 @@ pub(in crate::app) fn reference_loader(
 fn develop(
     job: &ReferenceJob,
     cache: &DecodeCache,
-    libraries: &crate::environment::Libraries,
+    libraries: &crate::libraries::Libraries,
     mut ready: impl FnMut(ReferenceImage),
 ) -> anyhow::Result<()> {
     let raw =
@@ -172,7 +172,7 @@ mod tests {
             develop(
                 job,
                 &cache,
-                &crate::environment::Libraries::default(),
+                &crate::libraries::Libraries::default(),
                 |image| stages.push(image.resolution),
             )?;
             Ok(stages)
@@ -215,7 +215,7 @@ mod tests {
             develop(
                 &job,
                 &cache,
-                &crate::environment::Libraries::default(),
+                &crate::libraries::Libraries::default(),
                 |image| {
                     if image.resolution == Resolution::Full {
                         renamed.push(
@@ -250,7 +250,7 @@ mod tests {
         develop(
             &job,
             &cache,
-            &crate::environment::Libraries::default(),
+            &crate::libraries::Libraries::default(),
             |image| images.push(image),
         )?;
         let [image] = &images[..] else {

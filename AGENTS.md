@@ -228,7 +228,9 @@ calibration tests, formatting, clippy, every crate's tests, the docs build
 (`cargo doc`) and the MSRV build. The Makefile lists what only CI covers (the
 other platforms, the Arch package, Postgres). Where rustup's `cargo
 +toolchain` proxy doesn't work, set `MSRV_BIN` to the MSRV toolchain's `bin`
-folder.
+folder. It checks `examples/embed`; when a change touches `examples/electron`,
+`examples/swift` or `crates/rawmakase-core`, run `make check-examples` too, as
+their own workflows do in CI.
 
 Docs-only commits and `Release x.y.z` commits that change no code are the
 exception: push them straight to `main` without a pull request, subagent

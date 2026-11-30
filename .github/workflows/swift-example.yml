@@ -1,0 +1,106 @@
+name: Swift example
+
+# examples/swift, the SwiftUI editor on the library (docs/embedding-plan.md,
+# "Reference apps"): its Rust side formatted, linted and tested, the Swift
+# tests run on macOS and in the iOS simulator, which shows the library runs on
+# iOS and not only that it compiles, and its iPad and iPhone app built. Not
+# every pull request's: those that change the example, the library crate or
+# this workflow, and the pushes to main that do; weekly against main for what
+# changes under the library; and on demand. CI's macOS job checks the
+# library for iOS on every pull request.
+on:
+  # On main too, which keeps the cache the pull requests read warm.
+  push:
+    branches: [main]
+    paths:
+      - 'examples/swift/**'
+      - '!examples/swift/**.md'
+      - 'crates/rawmakase-core/**'
+      - '.github/workflows/swift-example.yml'
+  pull_request:
+    paths:
+      - 'examples/swift/**'
+      - '!examples/swift/**.md'
+      - 'crates/rawmakase-core/**'
+      - '.github/workflows/swift-example.yml'
+  schedule:
+    - cron: '41 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request (or branch) supersedes its run.
+concurrency:
+  group: swift-example-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  rust:
+    name: Swift example's Rust side
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: examples/swift
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: examples/swift
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked --all-targets --features bindgen -- -D warnings
+      - run: cargo test --locked
+
+  ios:
+    name: Swift example on iOS
+    runs-on: macos-15
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: examples/swift
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-apple-ios-sim
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: examples/swift
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: The Rust side and the binding
+        run: scripts/build.sh
+      - name: The Swift tests on macOS
+        run: swift test
+      - name: The Swift tests in the iOS simulator
+        run: scripts/test-simulator.sh -quiet
+      # The app bundle and its UI tests, built for the simulator of the
+      # runner's processor, which scripts/build.sh built the Rust side for,
+      # and the app walked through its states on an iPhone held upright. A
+      # UI test whose runner a loaded machine kills before it connects runs
+      # once more.
+      # scripts/screenshots.sh runs the whole walk, for its pictures.
+      - name: The iPad and iPhone app
+        run: |
+          picked=$(python3 scripts/simulator.py iPhone)
+          device=$(echo "$picked" | cut -f1)
+          xcodebuild test -project App/RAWmakase.xcodeproj -scheme RAWmakase \
+            -destination "platform=iOS Simulator,id=$device" -derivedDataPath build/DerivedData \
+            -only-testing:RAWmakaseUITests/ScreensTests/testPortrait \
+            -only-testing:RAWmakaseUITests/ScreensTests/testEachDragIsOneStep \
+            -retry-tests-on-failure -test-iterations 2 CODE_SIGNING_ALLOWED=NO -quiet

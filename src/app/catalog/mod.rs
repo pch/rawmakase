@@ -148,7 +148,7 @@ impl Editor {
         self.session
             .file()
             .and_then(std::path::Path::parent)
-            .map_or_else(crate::storage::data_dir, std::path::Path::to_path_buf)
+            .map_or_else(crate::environment::data_dir, std::path::Path::to_path_buf)
             .join("Photos.rawmakase")
     }
     /// Whether no work in progress stops a catalog change and the open edit
@@ -177,7 +177,8 @@ impl Editor {
         let place = self.default_catalog();
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-        let libraries = crate::environment::libraries(&self.core);
+        let libraries = self.libraries.clone();
+        let keyword_sets = self.keyword_sets.clone();
         crate::app::task::spawn(
             tx,
             ctx.clone(),
@@ -205,13 +206,18 @@ impl Editor {
                     )));
                     ctx.request_repaint();
                     Ok(Some(CatalogLocation::File(
-                        crate::catalog::lightroom::import_lightroom(&source, &destination)?,
+                        crate::catalog::lightroom::import_lightroom(
+                            crate::environment::catalogs(),
+                            &source,
+                            &destination,
+                        )?,
                     )))
                 })();
                 let event = match result {
                     Ok(Some(location)) => imported(reopened(
                         &location,
                         &libraries,
+                        &keyword_sets,
                         true,
                         Default::default(),
                         tx,
@@ -236,6 +242,7 @@ impl Editor {
         }
         self.messages.note("Opening catalog…");
         let tx = self.tx.clone();
+        let (libraries, keyword_sets) = (self.libraries.clone(), self.keyword_sets.clone());
         let ctx = ctx.clone();
         crate::app::task::spawn(
             tx,
@@ -243,14 +250,23 @@ impl Editor {
             move |tx| {
                 let result = (|| -> anyhow::Result<_> {
                     if create && !path.exists() {
-                        crate::catalog::Catalog::create(&path)?.add_default_smart_collections()?;
+                        crate::environment::catalogs()
+                            .create(&path)?
+                            .add_default_smart_collections()?;
                     }
                     open_for_user(
                         &CatalogLocation::File(path),
                         &mut upgrade_progress(tx, &ctx),
                     )
                 })()
-                .map(|opened| Box::new(crate::app::library::Library::new(opened, ctx.clone())))
+                .map(|opened| {
+                    Box::new(crate::app::library::Library::new(
+                        opened,
+                        ctx.clone(),
+                        &libraries,
+                        &keyword_sets,
+                    ))
+                })
                 .map_err(|e| format!("{e:#}"));
                 let _ = tx.send(Event::CatalogReady(result));
             },
@@ -272,7 +288,8 @@ impl Editor {
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone());
-        let libraries = crate::environment::libraries(&self.core);
+        let libraries = self.libraries.clone();
+        let keyword_sets = self.keyword_sets.clone();
         crate::app::task::spawn(
             tx,
             ctx.clone(),
@@ -301,7 +318,8 @@ impl Editor {
                             else {
                                 return Ok(None);
                             };
-                            crate::catalog::Catalog::create(&path)?
+                            crate::environment::catalogs()
+                                .create(&path)?
                                 .add_default_smart_collections()?;
                             Some(CatalogLocation::File(path))
                         }
@@ -330,7 +348,11 @@ impl Editor {
                             )));
                             ctx.request_repaint();
                             Some(CatalogLocation::File(
-                                crate::catalog::lightroom::import_lightroom(&source, &destination)?,
+                                crate::catalog::lightroom::import_lightroom(
+                                    crate::environment::catalogs(),
+                                    &source,
+                                    &destination,
+                                )?,
                             ))
                         }
                         CatalogDialog::ImportCatalog => {
@@ -352,7 +374,7 @@ impl Editor {
                             crate::platform::network::prepare_filesystem_bridge();
                             let current =
                                 current.ok_or_else(|| anyhow::anyhow!("Open a catalog first"))?;
-                            let mut cat = crate::catalog::Catalog::open(&current)?;
+                            let mut cat = crate::environment::catalogs().open(&current)?;
                             let mut dialog = rfd::FileDialog::new().set_title(match action {
                                 FolderAction::Add => "Add photo folder",
                                 _ => "Find missing folder on this computer",
@@ -441,7 +463,15 @@ impl Editor {
                             report,
                             conflicts,
                         };
-                        let event = reopened(&location, &libraries, chosen, change, tx, &ctx);
+                        let event = reopened(
+                            &location,
+                            &libraries,
+                            &keyword_sets,
+                            chosen,
+                            change,
+                            tx,
+                            &ctx,
+                        );
                         if import { imported(event) } else { event }
                     }
                     Ok(None) => Event::DialogClosed,
@@ -476,14 +506,17 @@ impl Editor {
         self.catalog_work = Some(format!("Importing {name}…"));
         let tx = self.tx.clone();
         let ctx = ctx.clone();
-        let libraries = crate::environment::libraries(&self.core);
+        let libraries = self.libraries.clone();
+        let keyword_sets = self.keyword_sets.clone();
         crate::app::task::spawn(
             tx,
             ctx.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<_> {
                     crate::platform::network::prepare_filesystem_bridge();
-                    crate::catalog::Catalog::open(&current)?.import_catalog(&source, || true)
+                    crate::environment::catalogs()
+                        .open(&current)?
+                        .import_catalog(&source, || true)
                 })();
                 let event = match result {
                     Ok(Some(added)) => {
@@ -492,8 +525,15 @@ impl Editor {
                             current.name()
                         )));
                         ctx.request_repaint();
-                        let event =
-                            reopened(&current, &libraries, false, Default::default(), tx, &ctx);
+                        let event = reopened(
+                            &current,
+                            &libraries,
+                            &keyword_sets,
+                            false,
+                            Default::default(),
+                            tx,
+                            &ctx,
+                        );
                         catalog_imported(event, &name, &added)
                     }
                     Ok(None) => Event::DialogClosed,
@@ -552,6 +592,7 @@ impl Editor {
         self.messages
             .note(format!("Adding {} folders to the Library…", folders.len()));
         let tx = self.tx.clone();
+        let (libraries, keyword_sets) = (self.libraries.clone(), self.keyword_sets.clone());
         let ctx = self.context.clone();
         crate::app::task::spawn(
             tx,
@@ -559,7 +600,7 @@ impl Editor {
             move |tx| {
                 let mut imported = Vec::new();
                 let result = (|| -> anyhow::Result<_> {
-                    let mut catalog = crate::catalog::Catalog::open(&current)?;
+                    let mut catalog = crate::environment::catalogs().open(&current)?;
                     let defaults = crate::catalog_session::new_photo_defaults();
                     let mut report = crate::catalog::SidecarReport::default();
                     let mut conflicts = Vec::new();
@@ -589,6 +630,8 @@ impl Editor {
                     let mut library = crate::app::library::Library::new(
                         crate::catalog_session::CatalogSession::open(&current)?,
                         ctx.clone(),
+                        &libraries,
+                        &keyword_sets,
                     );
                     folder_added(&mut library, &report, &conflicts);
                     let mut not_added = Vec::new();
@@ -669,17 +712,20 @@ impl Editor {
                 .note(format!("Adding {name}'s folder to the Library…"));
         }
         let tx = self.tx.clone();
+        let (libraries, keyword_sets) = (self.libraries.clone(), self.keyword_sets.clone());
         let ctx = self.context.clone();
         crate::app::task::spawn(
             tx,
             ctx.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<_> {
-                    let added = crate::catalog::Catalog::open(&current)?.import_folder(
-                        &folder,
-                        &crate::catalog_session::new_photo_defaults(),
-                        &[],
-                    )?;
+                    let added = crate::environment::catalogs()
+                        .open(&current)?
+                        .import_folder(
+                            &folder,
+                            &crate::catalog_session::new_photo_defaults(),
+                            &[],
+                        )?;
                     anyhow::ensure!(
                         added.ambiguous.is_empty(),
                         "{} matches more than one folder of the catalog; add it with Add Folder…",
@@ -688,6 +734,8 @@ impl Editor {
                     let mut library = crate::app::library::Library::new(
                         crate::catalog_session::CatalogSession::open(&current)?,
                         ctx.clone(),
+                        &libraries,
+                        &keyword_sets,
                     );
                     // Says why the photo wasn't added when its folder is linked elsewhere.
                     folder_added(&mut library, &added.report, &added.conflicts);
@@ -802,7 +850,8 @@ impl Editor {
         self.open_raw(p.path, Some(id));
     }
     /// Starts the open photo from its Lightroom settings `text`, converted as every
-    /// photo's Lightroom edit is (`crate::edits`).
+    /// photo's Lightroom edit is (`crate::edits`): the starting point, not an
+    /// unsaved change.
     pub(in crate::app) fn apply_lightroom_edits(&mut self, text: &str) {
         let Some(m) = &self.document.metadata else {
             return;
@@ -815,7 +864,7 @@ impl Editor {
                 warnings,
                 ..
             }) => {
-                self.document.edit.replace(r);
+                self.document.edit.settle_start(r);
                 // Short for the status bar; the full list shows on hover.
                 self.document.lightroom_notice = if warnings.is_empty() {
                     "Lightroom edit applied".into()
@@ -831,7 +880,7 @@ impl Editor {
                 // Lightroom's edit starts from Adobe Default, not the raw defaults.
                 self.document
                     .edit
-                    .replace(crate::model::recipe::Recipe::with_profiles(
+                    .settle_start(crate::model::recipe::Recipe::with_profiles(
                         m,
                         &self.document.profiles,
                     ));

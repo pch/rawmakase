@@ -1,4 +1,4 @@
-//! A frame edits exactly one document generation, even when navigation happens mid-frame.
+//! A frame edits exactly one photo's edit, even when navigation happens mid-frame.
 use crate::app::Editor;
 use crate::edit_session::FrameOutcome;
 use crate::model::recipe::Recipe;
@@ -6,12 +6,10 @@ use eframe::egui;
 
 pub(in crate::app) struct EditFrame {
     pub(in crate::app) command_adjust: bool,
-    generation: u64,
     edit: crate::edit_session::Frame,
     modes: RenderModes,
     overlay: crate::app::worker::Overlay,
     aspect: f32,
-    export: (u8, u32),
 }
 /// The view modes a render depends on.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,7 +36,7 @@ impl Editor {
     /// drawn after edits the new photo, in a frame of its own. The old photo's
     /// frame ends with its document.
     pub(in crate::app) fn follow_edit_frame(&mut self, frame: &mut EditFrame) {
-        if frame.generation != self.document.load_id() {
+        if !self.document.edit.owns(&frame.edit) {
             *frame = self.begin_edit_frame();
         }
     }
@@ -49,12 +47,10 @@ impl Editor {
         self.sync_command_revision();
         let frame = EditFrame {
             command_adjust: false,
-            generation: self.document.load_id(),
             edit: self.document.edit.begin(),
             modes: self.render_modes(),
             overlay: self.overlay(),
             aspect: self.view.aspect,
-            export: (self.document.export.quality, self.document.export.max_edge),
         };
         // The histogram sets it again while a triangle stays hovered, so the
         // warning goes once the pointer leaves or the histogram is not drawn.
@@ -84,7 +80,7 @@ impl Editor {
     }
     pub(in crate::app) fn finish_edit_frame(&mut self, frame: EditFrame, ctx: &egui::Context) {
         let step = self.step_name.take();
-        if frame.generation != self.document.load_id() {
+        if !self.document.edit.owns(&frame.edit) {
             return;
         }
         // Something other than the wheel changing the edit ends a scroll first, as its
@@ -188,16 +184,14 @@ impl Editor {
                 self.schedule();
             }
         }
-        if frame.export != (self.document.export.quality, self.document.export.max_edge) {
-            self.document.edit.save_state_mut().mark_changed();
-        }
     }
 }
 
 impl Editor {
-    /// Records an edit made outside an edit frame (a preset loaded from a file, a
-    /// result computed off the UI thread) as one History step, `step` or one named
-    /// for what changed, with what an edit frame does after a slider moves.
+    /// Records an edit a test made outside an edit frame as one History step,
+    /// `step` or one named for what changed, with what an edit frame does
+    /// after a slider moves.
+    #[cfg(test)]
     pub(in crate::app) fn commit_edit(
         &mut self,
         before: Recipe,
@@ -206,6 +200,22 @@ impl Editor {
         if self.document.edit.commit(before, step) {
             self.edited();
         }
+        self.end_stale_preset_amount();
+        self.schedule();
+    }
+    /// Sets the settings as a whole outside an edit frame (a preset loaded from
+    /// a file) as one History step, `step` or one named for what changed, with
+    /// what an edit frame does after a slider moves, and then measures what the
+    /// new settings need of the photo. Settings already `recipe` are no step.
+    pub(in crate::app) fn replace_edit(
+        &mut self,
+        recipe: Recipe,
+        step: Option<crate::app::history::Step>,
+    ) {
+        if self.document.edit.replace_as_step(recipe, step) {
+            self.edited();
+        }
+        self.ensure_analysis();
         self.end_stale_preset_amount();
         self.schedule();
     }

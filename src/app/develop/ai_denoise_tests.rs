@@ -318,9 +318,17 @@ fn command_line_renders_use_the_cache_folder_preferences_chose() {
         decoded_cache_folder: Some(chosen.path().to_path_buf()),
         ..Default::default()
     };
-    assert!(user_cache(&session).dir().starts_with(chosen.path()));
+    let libraries = crate::environment::libraries();
+    assert!(
+        user_cache(&libraries, &session)
+            .dir()
+            .starts_with(chosen.path())
+    );
     let default = crate::app::preferences::session::Session::default();
-    assert_eq!(user_cache(&default).dir(), AiCache::default().dir());
+    assert_eq!(
+        user_cache(&libraries, &default).dir(),
+        crate::environment::cache_dir().join("ai-denoise")
+    );
 }
 
 /// The Library's Loupe shows a finished result of any provider's run, found once
@@ -353,7 +361,11 @@ fn the_loupe_loads_a_finished_result_of_any_provider_without_running_the_model()
     f.service
         .cache()
         .store(
-            &key(f.service.cache(), &path, Provider::Cpu).unwrap(),
+            &key(
+                f.service.cache(),
+                &crate::storage::Identity::read(&path).unwrap(),
+                Provider::Cpu,
+            ),
             &entry,
         )
         .unwrap();

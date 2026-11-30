@@ -18,13 +18,31 @@ use crate::camera_data::{
 pub use own::whole_file_reads;
 
 /// A file RAWmakase's decoders don't read: not a RAW file they recognise, or
-/// a variant of one (an encoding, a layout, a sensor) they don't decode. It
-/// says what the decoders say.
+/// a variant of one (an encoding, a layout, a sensor) they don't decode, or
+/// sensor data they read but RAWmakase can't develop. It says what the
+/// decoders say, or that.
 #[derive(Debug)]
-pub struct Unsupported(rawmakase_raw::Error);
+pub struct Unsupported(Why);
+#[derive(Debug)]
+enum Why {
+    Decoders(rawmakase_raw::Error),
+    Develop(&'static str),
+}
+impl Unsupported {
+    fn decoders(error: rawmakase_raw::Error) -> Self {
+        Self(Why::Decoders(error))
+    }
+    /// Sensor data the decoders gave, which no development of RAWmakase's takes.
+    fn sensor_data() -> anyhow::Error {
+        anyhow::Error::new(Self(Why::Develop("Sensor data RAWmakase cannot develop")))
+    }
+}
 impl std::fmt::Display for Unsupported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        std::fmt::Display::fmt(&self.0, f)
+        match &self.0 {
+            Why::Decoders(error) => std::fmt::Display::fmt(error, f),
+            Why::Develop(message) => f.write_str(message),
+        }
     }
 }
 impl std::error::Error for Unsupported {}
@@ -139,6 +157,13 @@ pub(crate) fn camera_exif(path: &Path) -> Option<rawmakase_interop::exif::Camera
 /// `rawmakase_raw::embedded_xmp`; nothing decoded. `None` for other files.
 pub(crate) fn embedded_xmp(path: &Path) -> Option<Vec<u8>> {
     rawmakase_raw::embedded_xmp(&mut std::fs::File::open(path).ok()?)
+}
+/// Whether the file at `path` starts as a TIFF does, or as the RAWs whose
+/// container is a TIFF with a header of its own (Olympus's ORF and ORI,
+/// Panasonic's RW2), as the TIFF reader knows them; `false` when it can't be
+/// read. Reads its first eight bytes.
+pub(crate) fn starts_as_tiff(path: &Path) -> bool {
+    std::fs::File::open(path).is_ok_and(|file| rawmakase_model::tiff::Tiff::open(file, 0).is_some())
 }
 /// Whether the file at `path` is a JPEG or a PNG and not a RAW, whatever its
 /// name says ([`rawmakase_raw::is_rendered`]). `false` when it can't be read.
@@ -469,10 +494,7 @@ impl Raw {
                 return Err(anyhow::Error::new(crate::ai::denoise::Unsupported(why)));
             }
         };
-        let cfa = self
-            .own
-            .cfa(cancel)?
-            .ok_or_else(|| anyhow::anyhow!("Sensor data RAWmakase cannot develop"))?;
+        let cfa = self.own.cfa(cancel)?.ok_or_else(Unsupported::sensor_data)?;
         cancel.check("Development cancelled")?;
         Ok(crate::ai::denoise::PackedBayer::pack(
             cfa.width as usize,
@@ -526,7 +548,7 @@ impl Raw {
         // allocates its planes, not after: 130 MB of a 61-megapixel ARW.
         self.own.release_file();
         self.develop_mosaic(cfa, decode == Decode::Half, cancel)?
-            .ok_or_else(|| anyhow::anyhow!("Sensor data RAWmakase cannot develop"))
+            .ok_or_else(Unsupported::sensor_data)
     }
     /// The mosaic white balanced and demosaiced, or at half size (`half`,
     /// `demosaic::half`); `None` without a mosaic.
@@ -754,6 +776,14 @@ pub fn thumbnail(raw: &mut Raw) -> anyhow::Result<image::RgbImage> {
     let bytes = raw.thumbnail()?;
     preview_image(bytes, raw.metadata.flip)
 }
+/// [`thumbnail`]'s preview within `edge` pixels on its long side, for
+/// Develop's placeholder: shrunk before it is turned upright, as turning costs
+/// by the pixel. Turning an EOS R5's 8192 × 5464 JPEG took 200 ms, three
+/// times its decoding, against 4 ms once it was shrunk to 2560 (M4 Pro).
+pub fn thumbnail_within(raw: &mut Raw, edge: u32) -> anyhow::Result<image::RgbImage> {
+    let bytes = raw.thumbnail()?;
+    preview_image_within(bytes, raw.metadata.flip, Some(edge))
+}
 /// A camera JPEG's color space as its maker notes, or the writer of its file,
 /// give it ([`rawmakase_raw::PreviewSpace`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -795,16 +825,27 @@ pub fn thumbnail_reaching_from_file(path: &Path, edge: u32) -> anyhow::Result<im
     preview_image(partial.preview, partial.info.flip)
 }
 /// [`thumbnail`]'s preview of the RAW at `path`, its largest, read without
-/// its sensor data (see [`rawmakase_raw::largest_preview_from_file`]): for
-/// Develop's placeholder on a network volume. An error when the file can't be
-/// read that way.
+/// its sensor data (see [`rawmakase_raw::largest_preview_from_file`]). An
+/// error when the file can't be read that way.
 pub fn largest_thumbnail_from_file(path: &Path) -> anyhow::Result<image::RgbImage> {
+    largest_from_file(path, None)
+}
+/// [`largest_thumbnail_from_file`]'s preview within `edge` pixels, shrunk
+/// before it is turned as [`thumbnail_within`]'s: for Develop's placeholder on
+/// a network volume.
+pub fn largest_thumbnail_within_from_file(
+    path: &Path,
+    edge: u32,
+) -> anyhow::Result<image::RgbImage> {
+    largest_from_file(path, Some(edge))
+}
+fn largest_from_file(path: &Path, edge: Option<u32>) -> anyhow::Result<image::RgbImage> {
     // Unbuffered: each piece is read whole, and a buffer would read past it.
     let mut file = std::fs::File::open(path)?;
     let partial = rawmakase_raw::largest_preview_from_file(&mut file).ok_or_else(|| {
         anyhow::anyhow!("No embedded preview found without reading the whole file")
     })?;
-    preview_image(partial.preview, partial.info.flip)
+    preview_image_within(partial.preview, partial.info.flip, edge)
 }
 /// The most pixels a JPEG XL preview may claim: a 100-megapixel camera's.
 /// Its header is read before any pixel, so a hostile one is refused before
@@ -813,6 +854,15 @@ const PREVIEW_PIXELS: u64 = 120_000_000;
 /// An embedded preview's `bytes` decoded upright (see [`thumbnail`]); `flip`
 /// is the RAW's orientation.
 fn preview_image(bytes: Vec<u8>, flip: i32) -> anyhow::Result<image::RgbImage> {
+    preview_image_within(bytes, flip, None)
+}
+/// As [`preview_image`], shrunk within `edge` pixels on its long side when
+/// given, before it is turned (see [`thumbnail_within`]).
+fn preview_image_within(
+    bytes: Vec<u8>,
+    flip: i32,
+    edge: Option<u32>,
+) -> anyhow::Result<image::RgbImage> {
     use image::{ImageDecoder, metadata::Orientation};
     let by_raw = match flip {
         3 => Orientation::Rotate180,
@@ -820,7 +870,7 @@ fn preview_image(bytes: Vec<u8>, flip: i32) -> anyhow::Result<image::RgbImage> {
         6 => Orientation::Rotate90,
         _ => Orientation::NoTransforms,
     };
-    let (mut im, orientation) = if rawmakase_raw::is_jpeg_xl(&bytes, 0) {
+    let (im, orientation) = if rawmakase_raw::is_jpeg_xl(&bytes, 0) {
         // jxl-oxide renders the codestream's own orientation; the RAW's only
         // applies to one without.
         let header = jxl_oxide::JxlImage::builder()
@@ -847,8 +897,27 @@ fn preview_image(bytes: Vec<u8>, flip: i32) -> anyhow::Result<image::RgbImage> {
         };
         (image::DynamicImage::from_decoder(decoder)?, orientation)
     };
+    let im = match edge {
+        Some(edge) => shrunk(im.into_rgb8(), edge),
+        None => im.into_rgb8(),
+    };
+    let mut im = image::DynamicImage::ImageRgb8(im);
     im.apply_orientation(orientation);
-    Ok(im.to_rgb8())
+    Ok(im.into_rgb8())
+}
+/// `im` within `edge` pixels on its long side; never enlarged.
+fn shrunk(im: image::RgbImage, edge: u32) -> image::RgbImage {
+    let long = im.width().max(im.height());
+    if long <= edge {
+        return im;
+    }
+    let k = edge as f32 / long as f32;
+    image::imageops::resize(
+        &im,
+        ((im.width() as f32 * k) as u32).max(1),
+        ((im.height() as f32 * k) as u32).max(1),
+        image::imageops::FilterType::Triangle,
+    )
 }
 
 #[cfg(test)]
@@ -866,6 +935,14 @@ mod tests {
         let typed = error.downcast_ref::<super::Unsupported>().unwrap();
         assert_eq!(typed.to_string(), rawmakase_raw::Error::NotRaw.to_string());
         assert_eq!(error.to_string(), "Unsupported file format or not RAW file");
+    }
+    /// Sensor data the decoders read and RAWmakase can't develop is refused
+    /// as unsupported too, in its own words.
+    #[test]
+    fn sensor_data_that_cannot_be_developed_is_unsupported() {
+        let error = super::Unsupported::sensor_data();
+        assert!(error.is::<super::Unsupported>());
+        assert_eq!(error.to_string(), "Sensor data RAWmakase cannot develop");
     }
     /// A JPEG XL preview (Lightroom's DNGs embed one, of 1024 pixels, beside
     /// a 256-pixel JPEG) decodes, turned by the RAW's orientation:
@@ -885,6 +962,44 @@ mod tests {
         let turned = super::preview_image(jxl.to_vec(), 6).unwrap();
         assert_eq!(turned.dimensions(), (4, 8));
         assert_eq!(turned.get_pixel(3, 0), im.get_pixel(0, 0));
+    }
+
+    /// A preview shrunk for Develop's placeholder is shrunk before it is turned,
+    /// and comes out as turning it first made it: upright, of the same size, its
+    /// colours where they were. A 64 × 32 JPEG, red on the left and blue on the
+    /// right, of a RAW turned a quarter clockwise.
+    #[test]
+    fn a_preview_shrunk_before_it_is_turned_is_upright() {
+        let source = image::RgbImage::from_fn(64, 32, |x, _| {
+            image::Rgb(if x < 32 { [255, 0, 0] } else { [0, 0, 255] })
+        });
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
+            .encode_image(&source)
+            .unwrap();
+        let shrunk = super::preview_image_within(jpeg.clone(), 6, Some(16)).unwrap();
+        let turned_first = super::shrunk(super::preview_image(jpeg.clone(), 6).unwrap(), 16);
+        assert_eq!(shrunk.dimensions(), (8, 16));
+        assert_eq!(shrunk.dimensions(), turned_first.dimensions());
+        // The left half is now on top.
+        let near = |p: &image::Rgb<u8>, want: [u8; 3]| {
+            p.0.iter().zip(want).all(|(&a, b)| a.abs_diff(b) <= 24)
+        };
+        assert!(
+            near(shrunk.get_pixel(4, 2), [255, 0, 0]),
+            "{:?}",
+            shrunk.get_pixel(4, 2)
+        );
+        assert!(
+            near(shrunk.get_pixel(4, 13), [0, 0, 255]),
+            "{:?}",
+            shrunk.get_pixel(4, 13)
+        );
+        // A preview within the edge already is only turned.
+        assert_eq!(
+            super::preview_image_within(jpeg.clone(), 6, Some(64)).unwrap(),
+            super::preview_image(jpeg, 6).unwrap()
+        );
     }
 
     #[cfg(target_os = "linux")]

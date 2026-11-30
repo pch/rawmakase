@@ -137,7 +137,7 @@ pub fn recover(catalog: &mut Catalog, trash: &dyn Trash) -> Result<Recovery, Fil
 /// left undecided, which [`recover`] is for; read without the lock, so
 /// opening a catalog needn't hold it when there are none.
 pub fn unfinished_here(catalog: &Catalog) -> anyhow::Result<bool> {
-    Ok(!journal::unresolved(&catalog.db, &catalog.computer.id)?.is_empty())
+    Ok(!journal::unresolved(&catalog.db, &catalog.opener.computer.id)?.is_empty())
 }
 
 /// Forgets finished items older than 30 days; the lock held.
@@ -156,7 +156,7 @@ fn now() -> i64 {
 
 /// Applies the rules to every unresolved item, the lock held.
 pub(super) fn run(catalog: &mut Catalog, disk: &dyn Disk, trash: &dyn Trash) -> Result<Recovery> {
-    let computer = catalog.computer.id.clone();
+    let computer = catalog.opener.computer.id.clone();
     let items = journal::unresolved(&catalog.db, &computer)?;
     let mut recovery = Recovery::default();
     if items.is_empty() {
@@ -196,7 +196,7 @@ pub(super) fn resolve_with(
     trash: &dyn Trash,
 ) -> Result<ItemOutcome, FileOpError> {
     let _lock = super::lock::acquire(catalog)?;
-    let computer = catalog.computer.id.clone();
+    let computer = catalog.opener.computer.id.clone();
     let item = journal::item(&catalog.db, operation)?.context("No such file operation")?;
     if item.computer != computer {
         return Err(FileOpError::OtherComputer);

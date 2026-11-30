@@ -1,0 +1,20 @@
+[package]
+name = "rawmakase-editing"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Editing a RAWmakase photo apart from any window: the edit session, with its History, gestures and save state, over the model's settings"
+license.workspace = true
+publish = false
+
+[features]
+# Lets a test set up the state it starts from directly: the settings, History
+# and save state, which callers otherwise change only through the session.
+test-support = []
+
+[dependencies]
+rawmakase-interop = { path = "../rawmakase-interop", version = "0.1.0" }
+rawmakase-model = { path = "../rawmakase-model", version = "0.1.0" }
+
+[lints]
+workspace = true

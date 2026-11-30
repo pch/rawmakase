@@ -130,6 +130,18 @@ pub(in crate::app) struct MaskTool {
     live: Option<LiveBrush>,
     /// Strokes painted before it whose render hasn't shown yet, oldest first.
     painted: Vec<LiveBrush>,
+    /// The mask the vectorscope stays on with any tool, once its label there is
+    /// clicked ([`Editor::scope_pin`]).
+    scope_pin: Option<ScopePin>,
+}
+/// A mask the vectorscope is pinned to: its index, and the mask list's identity
+/// when it was pinned. Deleting or duplicating a mask moves the index with it;
+/// once an Undo, a History click, a preset or another photo brings other masks,
+/// the index may name another mask, so the pin no longer holds.
+#[derive(Clone, Copy, Debug)]
+struct ScopePin {
+    mask: usize,
+    settings: (u64, u64),
 }
 /// A mask's name as it is being typed.
 struct Renaming {
@@ -163,6 +175,7 @@ impl Default for MaskTool {
             hovered_row: None,
             live: None,
             painted: Vec::new(),
+            scope_pin: None,
         }
     }
 }
@@ -188,6 +201,7 @@ impl MaskTool {
         self.pending = None;
         self.drag = Drag::None;
         self.renaming = None;
+        self.scope_pin = None;
         self.forget_strokes();
         self.leave();
     }
@@ -266,6 +280,46 @@ impl MaskTool {
 }
 
 impl Editor {
+    /// The mask the vectorscope is pinned to, while the pin still names it.
+    pub(in crate::app) fn scope_pin(&self) -> Option<usize> {
+        let pin = self.view.masking.scope_pin?;
+        (pin.settings == settings_identity(&self.document.edit)
+            && pin.mask < self.document.edit.recipe().masks.len())
+        .then_some(pin.mask)
+    }
+    /// Pins the vectorscope to `mask`, or with `None` lets it follow the
+    /// selected mask again.
+    pub(in crate::app) fn set_scope_pin(&mut self, mask: Option<usize>) {
+        let settings = settings_identity(&self.document.edit);
+        self.view.masking.scope_pin = mask.map(|mask| ScopePin { mask, settings });
+    }
+    /// Deletes mask `m` and selects none, keeping the vectorscope's pin on its
+    /// own mask: it goes with `m`, and moves up when an earlier mask goes.
+    fn delete_mask(&mut self, m: usize) {
+        self.document.edit.recipe_mut().masks.remove(m);
+        self.view.masking.select(None, None);
+        let pin = &mut self.view.masking.scope_pin;
+        match pin.map(|p| p.mask.cmp(&m)) {
+            Some(std::cmp::Ordering::Equal) => *pin = None,
+            Some(std::cmp::Ordering::Greater) => pin.as_mut().unwrap().mask -= 1,
+            _ => {}
+        }
+    }
+    /// Puts a copy of mask `i` after it and selects the copy, keeping the
+    /// vectorscope's pin on its own mask.
+    fn duplicate_mask(&mut self, i: usize) {
+        let mut copy = self.document.edit.recipe().masks[i].clone();
+        if !copy.name.is_empty() {
+            copy.name.push_str(" copy");
+        }
+        self.document.edit.recipe_mut().masks.insert(i + 1, copy);
+        self.view.masking.select(Some(i + 1), Some(0));
+        if let Some(pin) = &mut self.view.masking.scope_pin
+            && pin.mask > i
+        {
+            pin.mask += 1;
+        }
+    }
     fn selected_mask(&self) -> Option<usize> {
         self.view
             .masking
@@ -388,8 +442,7 @@ impl Editor {
         if keys.take(&b::MASK_DELETE).is_some()
             && let Some(m) = self.selected_mask()
         {
-            self.document.edit.recipe_mut().masks.remove(m);
-            self.view.masking.select(None, None);
+            self.delete_mask(m);
         }
     }
     /// Pointer handling and drawing on the photo; returns whether the tool owns the
@@ -1189,20 +1242,14 @@ impl Editor {
                 .add_enabled(!full, egui::Button::new("Duplicate"))
                 .clicked()
             {
-                let mut copy = self.document.edit.recipe().masks[i].clone();
-                if !copy.name.is_empty() {
-                    copy.name.push_str(" copy");
-                }
-                self.document.edit.recipe_mut().masks.insert(i + 1, copy);
-                self.view.masking.select(Some(i + 1), Some(0));
+                self.duplicate_mask(i);
             }
             if ui
                 .button("Delete")
                 .on_hover_text("Delete this mask · Delete")
                 .clicked()
             {
-                self.document.edit.recipe_mut().masks.remove(i);
-                self.view.masking.select(None, None);
+                self.delete_mask(i);
             }
         });
     }
@@ -1391,8 +1438,7 @@ impl Editor {
             let mask = &mut self.document.edit.recipe_mut().masks[m];
             mask.components.remove(c);
             if mask.components.is_empty() {
-                self.document.edit.recipe_mut().masks.remove(m);
-                self.view.masking.select(None, None);
+                self.delete_mask(m);
             } else {
                 self.view.masking.component = Some(0);
             }
@@ -1478,7 +1524,7 @@ fn drawn_live(recipe: &crate::model::recipe::Recipe, (m, ..): StrokeAt, s: &Brus
             .all(|c| c.op == MaskOp::Add && !c.invert)
 }
 /// "Mask 2", or the name the user gave it.
-fn mask_name(m: &MaskGroup, i: usize) -> String {
+pub(in crate::app) fn mask_name(m: &MaskGroup, i: usize) -> String {
     if m.name.is_empty() {
         format!("Mask {}", i + 1)
     } else {
@@ -2043,6 +2089,58 @@ mod tests {
         e
     }
 
+    /// The vectorscope's pin stays on its mask as masks before it are deleted
+    /// or duplicated, goes with it, and is dropped once an Undo or another
+    /// photo may have put another mask at its index; edits in place keep it.
+    #[test]
+    fn the_scope_pin_stays_on_its_own_mask() {
+        let pinned_name = |e: &Editor| e.scope_pin().map(|m| names(e)[m].to_owned());
+        // As the mask list's buttons do, inside an editor frame.
+        let edit = |e: &mut Editor, f: fn(&mut Editor, usize), i: usize| {
+            let frame = e.begin_edit_frame();
+            f(e, i);
+            let ctx = e.context.clone();
+            e.finish_edit_frame(frame, &ctx);
+        };
+        let mut e = editor(&["A", "B", "C"]);
+        assert_eq!(e.scope_pin(), None);
+        e.set_scope_pin(Some(2));
+        assert_eq!(pinned_name(&e).as_deref(), Some("C"));
+        edit(&mut e, Editor::duplicate_mask, 0);
+        assert_eq!(names(&e), ["A", "A copy", "B", "C"]);
+        assert_eq!(pinned_name(&e).as_deref(), Some("C"));
+        edit(&mut e, Editor::duplicate_mask, 3);
+        assert_eq!(pinned_name(&e).as_deref(), Some("C"), "a copy after it");
+        edit(&mut e, Editor::delete_mask, 0);
+        edit(&mut e, Editor::delete_mask, 0);
+        assert_eq!(names(&e), ["B", "C", "C copy"]);
+        assert_eq!(pinned_name(&e).as_deref(), Some("C"));
+        edit(&mut e, Editor::delete_mask, 2);
+        assert_eq!(pinned_name(&e).as_deref(), Some("C"), "a mask after it");
+        // Its own sliders and the whole photo's, the reason to pin it.
+        e.document.edit.change(None, |r| {
+            r.exposure = 0.5;
+            r.masks[1].adjust.exposure = 0.3;
+        });
+        assert_eq!(pinned_name(&e).as_deref(), Some("C"));
+        edit(&mut e, Editor::delete_mask, 1);
+        assert_eq!(e.scope_pin(), None, "deleted with its mask");
+
+        // Undo may bring back masks the index then names, even alike ones.
+        let mut e = editor(&["", ""]);
+        e.document.edit.change(None, |r| {
+            r.masks.remove(0);
+        });
+        e.set_scope_pin(Some(0));
+        e.undo();
+        assert_eq!(e.document.edit.recipe().masks.len(), 2);
+        assert_eq!(e.scope_pin(), None, "after Undo");
+
+        let mut e = editor(&["A"]);
+        e.set_scope_pin(Some(0));
+        e.view.masking.clear_document();
+        assert_eq!(e.scope_pin(), None, "another photo");
+    }
     #[test]
     fn enter_keeps_a_typed_mask_name() {
         let mut e = renaming(&["Old"]);

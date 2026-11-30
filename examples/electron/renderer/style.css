@@ -82,8 +82,14 @@ body {
 }
 
 #photo-info {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+#unsaved {
+  color: var(--text);
 }
 
 #panel {
@@ -112,8 +118,20 @@ body {
   border-bottom: 1px solid var(--line);
 }
 
-#panel > header button {
+#panel > header button,
+#history button {
   flex: 1;
+}
+
+#history {
+  display: flex;
+  gap: var(--gap);
+  padding: 0 12px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+#panel > header:has(+ #history) {
+  border-bottom: 0;
 }
 
 section {

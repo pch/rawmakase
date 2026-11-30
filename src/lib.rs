@@ -12,10 +12,12 @@
 //! and exports ([`export`], crates/rawmakase-export).
 //!
 //! AI Denoise's service, shared by the app and the command line, is [`ai_denoise`]
-//! (crates/rawmakase-denoise), with `model_install`, the model pack it runs.
+//! (crates/rawmakase-denoise), with `ai_denoise::pack`, the files its model pack holds.
+//!
+//! `edit_session` (crates/rawmakase-editing) keeps an open photo's edits, history
+//! and saved state together.
 //!
 //! This crate's own modules compose those APIs: [`app`] is the desktop editor,
-//! `edit_session` keeps an open photo's edits, history and saved state together,
 //! `catalog_session` holds the open catalog, [`comparison`] provides
 //! reference-image validation and `platform` isolates OS integration.
 //!
@@ -33,16 +35,25 @@ pub use rawmakase_export::{export, watermark};
 // reached by its crate path: this crate's own `ai_denoise` is the service.
 pub use rawmakase_decode::ai::cache as ai_cache;
 pub use rawmakase_decode::dev::{decode_dump, fingerprint, half_check};
-pub use rawmakase_decode::{camera_look, color_management, decode_cache, photo, raw};
-pub(crate) use rawmakase_decode::{decode, editable_preview, raster};
+pub use rawmakase_decode::{camera_look, color_management, decode_cache, libraries, photo, raw};
+pub(crate) use rawmakase_decode::{decode, editable_preview, file_info, raster};
 // AI Denoise's service, shared by the app and the command line, and the model pack
 // it runs (crates/rawmakase-denoise).
 pub use rawmakase_denoise as ai_denoise;
-pub(crate) use rawmakase_denoise::model_install;
+// What is downloaded on request (crates/rawmakase-install): model packs, and
+// Lensfun's lens database, which the command line's `lensfun` installs too.
+pub use rawmakase_install::lensfun as lensfun_install;
+pub(crate) use rawmakase_install::models as model_install;
+// The library other apps link (crates/rawmakase-core), which the command line's
+// `render` and `render-batch` are written over; the desktop never uses it.
+pub use rawmakase_core as library;
+// The edit session, apart from the window (crates/rawmakase-editing).
+pub(crate) use rawmakase_editing as edit_session;
 // File formats and presets over the model, and which edit a photo develops with
 // (crates/rawmakase-interop).
 pub use rawmakase_interop::{
-    edits, exif, export_settings, jpeg, keyword_sets, lr_develop, presets, raw_defaults, xmp,
+    edits, exif, export_settings, import, jpeg, keyword_sets, lr_develop, presets, raw_defaults,
+    xmp,
 };
 // The values a photo's edit is made of, built on their own (crates/rawmakase-model).
 pub(crate) use rawmakase_model::time;
@@ -54,10 +65,9 @@ pub mod app;
 pub mod catalog_command;
 pub(crate) mod catalog_session;
 pub mod comparison;
+pub mod denoise_command;
 pub mod diagnostics;
-pub(crate) mod edit_session;
 pub mod environment;
-pub mod lensfun_install;
 pub mod merge_command;
 pub mod merge_hdr;
 pub(crate) mod platform;

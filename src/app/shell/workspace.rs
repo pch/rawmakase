@@ -1834,6 +1834,15 @@ impl Editor {
             if self.keys(ctx).take(&b::CLIPPING).is_some() {
                 self.view.clipping.toggle_both();
             }
+            if self.keys(ctx).take(&b::HISTOGRAM).is_some() {
+                self.toggle_histogram();
+            }
+            if self.keys(ctx).take(&b::VECTORSCOPE).is_some() {
+                self.toggle_vectorscope();
+            }
+            if self.keys(ctx).take(&b::VECTORSCOPE_SAMPLE_POINTS).is_some() {
+                self.sample_points_command();
+            }
             if self.keys(ctx).take(&b::CAMERA_THUMBNAIL).is_some() {
                 self.toggle_camera_thumbnail();
             } else if self.keys(ctx).take(&b::BEFORE_ONLY).is_some() {
@@ -1871,6 +1880,10 @@ impl Editor {
                         // AI Retouch's Escape forgets the area painted first.
                         if self.view.is(Tool::AiRetouch) && !self.ai_remove.draft.is_empty() {
                             self.clear_ai_draft();
+                        } else if self.places_sample_points() {
+                            // With no tool open, the points are what takes the
+                            // photo's clicks: Escape puts them away.
+                            self.toggle_sample_points();
                         } else {
                             self.view.set_tool(Tool::None);
                         }
@@ -2142,6 +2155,99 @@ impl Editor {
             .rect;
         self.drop_area = Some(area);
     }
+    /// The Histogram, and under it the vectorscope, each when shown, above the
+    /// panels that scroll, so both stay in view while editing; neither has a
+    /// header to fold or pin it. Develop has no Navigator: the toolbar's zoom
+    /// slider and the minimap over the photo do its work. Both share one card of
+    /// their well's tone, padded as the panels' contents are, at the panel
+    /// headers' side margins; with the vectorscope shown, the card's bottom edge
+    /// resizes it. A right-click anywhere on the card that no scope takes for
+    /// its own menu offers Show Histogram and Show Vectorscope; with neither
+    /// shown, an empty band where the card was offers them.
+    pub(in crate::app) fn scope_cards(&mut self, ui: &mut egui::Ui, enabled: bool) {
+        let histogram = self.view.histogram_shown;
+        if !histogram {
+            // The readout falls back on the HDR histogram's master where no HDR
+            // preview shows, so it is still measured while the histogram hides.
+            let _ = self.histogram_source();
+        }
+        if !histogram && !self.view.vectorscope.shown {
+            self.hidden_scopes_band(ui);
+            return;
+        }
+        let palette = theme::palette(ui.ctx());
+        // A Ui that senses clicks takes them beneath its contents, so the
+        // histogram's and the vectorscope's own menus still win over them.
+        let area = egui::UiBuilder::new().sense(egui::Sense::click());
+        let scoped = ui.scope_builder(area, |ui| {
+            egui::Frame::new()
+                .fill(palette.tone(Tone::WELL))
+                .corner_radius(design::radius::CARD)
+                // Its graph lines up with the sections' contents below.
+                .inner_margin(design::margin(design::inset::ADJUSTMENT_CONTENT, space::M))
+                .outer_margin(egui::Margin {
+                    left: 0,
+                    right: 0,
+                    top: space::S as i8,
+                    bottom: 0,
+                })
+                .show(ui, |ui| {
+                    let axis = histogram
+                        .then(|| ui.add_enabled_ui(enabled, |ui| self.histogram_ui(ui)).inner)
+                        .flatten();
+                    self.view.vectorscope.shown.then(|| {
+                        if histogram {
+                            // Clear of the histogram's EXIF line so it reads
+                            // as the histogram's caption and balances the gap
+                            // below the card to the first section header.
+                            ui.add_space(space::XL);
+                        }
+                        ui.add_enabled_ui(enabled, |ui| {
+                            let (side, widest, marks) = self.vectorscope_ui(ui);
+                            // The sample points' brightness under the
+                            // histogram, drawn after the scope so they come
+                            // from the colors it marked in this frame, and
+                            // disabled with it.
+                            if let Some(axis) = axis {
+                                crate::app::develop::panels::vectorscope_panel::brightness_ticks(
+                                    ui, axis, marks,
+                                );
+                            }
+                            (side, widest)
+                        })
+                        .inner
+                    })
+                })
+        });
+        crate::app::ui::widgets::context_menu(&scoped.response, |ui| {
+            crate::app::ui::widgets::menu_width(ui, 200.);
+            self.scope_menu_items(ui);
+        });
+        let card = scoped.inner;
+        if let Some((side, widest)) = card.inner {
+            // The card's outer margin is only above it, so its response ends at
+            // the card's painted bottom edge.
+            self.vectorscope_resize_grip(ui, card.response.rect, side, widest);
+        }
+    }
+    /// What is left of the scope card while both scopes hide: an empty band
+    /// where its top was. Nothing is drawn, but a right-click there shows the
+    /// scopes again, as it hid them, and a pointer that rests there is told so:
+    /// Linux and Windows have no View menu to show them from.
+    fn hidden_scopes_band(&mut self, ui: &mut egui::Ui) {
+        let (_, response) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), space::S + design::size::ROW),
+            egui::Sense::click(),
+        );
+        let response = response.on_hover_text("Right-click to show the histogram or vectorscope");
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Hidden scopes")
+        });
+        crate::app::ui::widgets::context_menu(&response, |ui| {
+            crate::app::ui::widgets::menu_width(ui, 200.);
+            self.scope_menu_items(ui);
+        });
+    }
     pub(in crate::app) fn develop_right_panel(&mut self, ui: &mut egui::Ui) {
         // Dark as the catalog's sidebar, around the lighter photo.
         let fill = theme::palette(ui.ctx()).tone(Tone::WINDOW);
@@ -2156,27 +2262,7 @@ impl Editor {
                     crate::app::ui::widgets::SectionGroup::DevelopRight,
                 );
                 let enabled = self.document.full().is_some() && !self.view.compare.before_only();
-                // The Histogram is always shown, above the panels that scroll;
-                // it has no header to fold or pin it. Develop has no Navigator:
-                // the toolbar's zoom slider and the minimap over the photo do
-                // its work.
-                // In a card of its well's tone, padded as the panels' contents
-                // are, at the panel headers' side margins.
-                let palette = theme::palette(ui.ctx());
-                egui::Frame::new()
-                    .fill(palette.tone(Tone::WELL))
-                    .corner_radius(design::radius::CARD)
-                    // Its graph lines up with the sections' contents below.
-                    .inner_margin(design::margin(design::inset::ADJUSTMENT_CONTENT, space::M))
-                    .outer_margin(egui::Margin {
-                        left: 0,
-                        right: 0,
-                        top: space::S as i8,
-                        bottom: 0,
-                    })
-                    .show(ui, |ui| {
-                        ui.add_enabled_ui(enabled, |ui| self.histogram_ui(ui));
-                    });
+                self.scope_cards(ui, enabled);
                 if crate::app::develop::panels::inspector::has_drawer(self.view.tool()) {
                     // The drawers' labels are short: their controls take the room.
                     let _labels = crate::app::ui::widgets::LabelColumn::enter(
@@ -2325,7 +2411,7 @@ impl Editor {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 if waits_for.is_none() && ui.button("Close without saving").clicked() {
-                    self.document.edit.save_state_mut().saved();
+                    self.document.edit.forget_unsaved_changes();
                     if let Some(library) = &mut self.library {
                         library.discard_drafts();
                     }

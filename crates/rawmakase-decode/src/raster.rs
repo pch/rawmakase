@@ -847,8 +847,9 @@ pub(crate) fn open(path: &Path, cancel: Cancel<'_>) -> Result<CameraImage> {
 }
 
 /// Whether this system can decode a HEIF (HEIC) photo's pixels, or what to
-/// install: macOS can; Windows says so only when decoding; elsewhere, as on
-/// Linux, it takes the system's libheif with its HEVC decoder.
+/// install: Apple's systems can; Windows says so only when decoding;
+/// elsewhere, as on Linux, it takes the system's libheif with its HEVC
+/// decoder.
 pub fn heif_decoder() -> std::result::Result<(), String> {
     heic::decoder()
 }
@@ -881,6 +882,18 @@ impl std::fmt::Display for Unsupported {
     }
 }
 impl std::error::Error for Unsupported {}
+
+/// A file of a kind the readers know but don't read, saying which in its own
+/// words: an AVIF that isn't AV1, a HEIF image that needs a property they
+/// don't apply.
+#[derive(Debug)]
+pub struct Refused(pub String);
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Refused {}
 
 /// How pixels of type `color` in `profile` are read: RGB, or grey for a colorless
 /// image. `None` for a grey profile on a color image, which does not describe
@@ -3345,15 +3358,15 @@ mod tests {
         assert_eq!(decode(&path).unwrap().dimensions(), (64, 48));
     }
 
-    /// A HEIC with alpha (an auxiliary image) is listed by its size; on macOS
-    /// it is decoded composited over black, a transparent one as black rather
+    /// A HEIC with alpha (an auxiliary image) is listed by its size; with
+    /// ImageIO it is decoded composited over black, a transparent one as black rather
     /// than refused as a decode that drew nothing.
     #[test]
     fn a_heic_with_alpha_is_shown_over_black() {
         for name in ["transparent.heic", "half-alpha.heic"] {
             assert_eq!(super::dimensions(&fixture(name)), Some((16, 12)), "{name}");
         }
-        if cfg!(target_os = "macos") {
+        if cfg!(target_vendor = "apple") {
             let image = decode(&fixture("transparent.heic")).unwrap();
             assert!(image.pixels().all(|p| p.0 == [0; 3]));
             let image = decode(&fixture("half-alpha.heic")).unwrap();
@@ -3573,7 +3586,7 @@ mod tests {
                     "{error}"
                 );
                 // libheif refuses it itself, by its own check of the size.
-                assert!(!cfg!(target_os = "macos") || error.contains("not the size"));
+                assert!(!cfg!(target_vendor = "apple") || error.contains("not the size"));
             }
         }
     }

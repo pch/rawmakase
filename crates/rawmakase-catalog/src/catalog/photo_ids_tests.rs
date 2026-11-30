@@ -79,7 +79,7 @@ fn a_photo_added_after_a_lightroom_import_takes_an_id_above_lightrooms() -> Resu
     let source = dir.path().join("lightroom.lrcat");
     super::tests::fixture(&source)?;
     let destination = dir.path().join("Photos.rawmakase");
-    import_lightroom(&source, &destination)?;
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &destination)?;
     let mut c = Catalog::open(&destination)?;
     // Lightroom's ids are kept: 40, and its virtual copy 41.
     assert_eq!(ids(&c)?, [PhotoId(40), PhotoId(41)]);
@@ -89,7 +89,7 @@ fn a_photo_added_after_a_lightroom_import_takes_an_id_above_lightrooms() -> Resu
 
     // Removed by a release that keeps no mark, the import's own still holds.
     let destination = dir.path().join("Older.rawmakase");
-    import_lightroom(&source, &destination)?;
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &destination)?;
     let mut c = Catalog::open(&destination)?;
     c.db_for_tests().execute_batch(
         "DELETE FROM collection_photos WHERE photo=41;

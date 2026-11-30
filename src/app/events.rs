@@ -109,16 +109,11 @@ impl Editor {
                             preset,
                             self.document.edit.recipe(),
                             m,
-                            self.lensfun_db(),
+                            &self.libraries.lensfun,
                         ))
                     });
                     match loaded {
-                        Ok(r) => {
-                            let old = self.document.edit.replace(r);
-                            // Before the step is taken, as the Presets panel does.
-                            self.ensure_analysis();
-                            self.commit_edit(old, None);
-                        }
+                        Ok(r) => self.replace_edit(r, None),
                         Err(e) => self.messages.fail(e.to_string()),
                     }
                 }
@@ -228,8 +223,6 @@ impl Editor {
                     self.refresh_preset_support();
                     if let Some(text) = self.document.pending_lightroom.take() {
                         self.apply_lightroom_edits(&text);
-                        // The Lightroom edit is the starting point, not an unsaved change.
-                        self.document.edit.save_state_mut().saved();
                     }
                     if imported {
                         let current = self.unchanged_current_photo(&before);
@@ -353,6 +346,7 @@ impl Editor {
                     histogram,
                     thumbnail,
                     samples,
+                    scope,
                     stage,
                     status,
                 } => {
@@ -368,9 +362,11 @@ impl Editor {
                         crate::app::develop::state::TextureMode::Region(_)
                     );
                     // A region's own histogram would describe only what is
-                    // visible; the whole photo's follows as `Histogram`.
+                    // visible; the whole photo's follows as `Histogram`, with its
+                    // vectorscope frame.
                     if !region {
                         self.preview.histogram = *histogram;
+                        self.keep_scope_frame(request.recipe.as_ref(), scope);
                     }
                     let orientation = request
                         .recipe
@@ -424,8 +420,15 @@ impl Editor {
                     self.preview.status = status;
                     self.messages.settle(Topic::Render);
                 }
-                Event::Histogram { id, histogram } if self.preview.request(id).is_some() => {
-                    self.preview.histogram = *histogram;
+                Event::Histogram {
+                    id,
+                    histogram,
+                    scope,
+                } => {
+                    if let Some(request) = self.preview.request(id) {
+                        self.preview.histogram = *histogram;
+                        self.keep_scope_frame(request.recipe.as_ref(), scope);
+                    }
                 }
                 Event::Failed {
                     id,
@@ -558,9 +561,6 @@ impl Editor {
                 self.onboarding.catalog_error = None;
                 self.messages.absorb(&mut l.messages);
                 l.set_defaults(self.preview_defaults());
-                l.set_ai_cache(self.ai_denoise_cache());
-                l.set_cache_dir(self.core.cache_dir());
-                l.set_libraries(&crate::environment::libraries(&self.core));
                 let selected = self.document.catalog_photo;
                 self.library = Some(l);
                 if let (Some(library), Some(id)) = (&mut self.library, selected) {
@@ -601,9 +601,6 @@ impl Editor {
                     self.clear_reference();
                 }
                 l.set_defaults(self.preview_defaults());
-                l.set_ai_cache(self.ai_denoise_cache());
-                l.set_cache_dir(self.core.cache_dir());
-                l.set_libraries(&crate::environment::libraries(&self.core));
                 // A catalog opened (not read again) may have file
                 // operations a crash left unfinished.
                 if !reloaded {
@@ -670,12 +667,11 @@ impl Editor {
         self.document.file = file;
         self.document.from = from;
         self.document.metadata = Some(m);
-        self.document.edit.replace(r);
-        self.document.export = ex;
-        self.document.edit.save_state_mut().saved();
         self.messages.settle(Topic::Save);
         self.messages.note(status);
-        if let (Some(l), Some(photo)) = (&self.library, self.document.catalog_photo) {
+        self.document.export = ex;
+        use crate::edit_session::{Opening, Stored};
+        let opening = if let (Some(l), Some(photo)) = (&self.library, self.document.catalog_photo) {
             self.document.lightroom_history = l
                 .session
                 .catalog()
@@ -699,63 +695,13 @@ impl Editor {
             match start {
                 Ok(crate::edits::Start::Saved(saved)) => {
                     self.document.origin = crate::app::develop::state::EditOrigin::Saved;
-                    self.document.edit.replace(saved.recipe);
                     self.document.export = saved.export;
-                    // A stored History that cannot be read (a newer release's, or one
-                    // holding HDR states this release refuses) leaves the edit as it
-                    // is, but protected: saving would replace that History for good.
-                    let catalog = l.session.catalog();
-                    let unreadable = match catalog.load_history(photo) {
-                        Ok(Some(history)) => {
-                            self.document.edit.restore_history(history);
-                            None
-                        }
-                        Ok(None) => catalog
-                            .has_history(photo)
-                            .unwrap_or(true)
-                            .then(|| "Its History is from a newer RAWmakase".to_string()),
-                        Err(e) => Some(format!("{e:#}")),
-                    };
-                    self.document.edit.save_state_mut().saved();
-                    self.document.lightroom_notice.clear();
-                    if let Some(why) = unreadable {
-                        let why = format!("{why}; edit protected");
-                        self.document.edit.save_state_mut().protect(why.clone());
-                        self.document.lightroom_notice = why;
-                    }
-                    // Masks made from a selection, and AI Remove's patches, are read from
-                    // the catalog now. One that cannot be leaves the edit and its History
-                    // as they are, but protected: saving it would lose it for good.
-                    let refs: Vec<(String, u32, u32)> =
-                        crate::model::masks::bitmap_refs(&self.document.edit.recipe().masks)
-                            .map(|(id, w, h)| (id.to_owned(), w, h))
-                            .collect();
-                    // An AI Remove spot's patch likewise.
-                    let checked = crate::storage::mask_assets::ensure_shaped(
-                        refs.iter().map(|(id, w, h)| (id.as_str(), *w, *h)),
-                    )
-                    .and_then(|()| {
-                        // Read and checked as mask rasters are, not decoded: that
-                        // waits for the first render, off this thread.
-                        crate::storage::mask_assets::ensure_patches(
-                            self.document
-                                .edit
-                                .recipe()
-                                .retouch
-                                .iter()
-                                .filter_map(|op| op.patch.as_ref())
-                                .map(|p| (p.id.as_str(), p.width, p.height)),
-                        )
-                    });
-                    if let Err(e) = checked {
-                        self.document.edit.save_state_mut().protect(e.to_string());
-                        self.document.lightroom_notice = e.to_string();
+                    Opening {
+                        recipe: saved.recipe,
+                        stored: Stored::Edit(stored_history(l.session.catalog(), photo)),
                     }
                 }
                 Ok(start) => {
-                    self.document.export = ExportOptions::default();
-                    self.document.edit.save_state_mut().saved();
-                    self.document.lightroom_notice.clear();
                     // No RAWmakase edit yet: start from the Lightroom edit, as
                     // Lightroom shows it, once camera profiles are known. Without
                     // one, the raw defaults the photo opened with stay.
@@ -766,15 +712,28 @@ impl Editor {
                     if self.document.pending_lightroom.is_some() {
                         self.document.origin = crate::app::develop::state::EditOrigin::Lightroom;
                     }
+                    self.document.export = ExportOptions::default();
+                    Opening {
+                        recipe: r,
+                        stored: Stored::Nothing,
+                    }
                 }
                 Err(e) => {
                     // Unreadable is not unedited: it must not follow the defaults.
                     self.document.origin = crate::app::develop::state::EditOrigin::Saved;
-                    self.document.edit.save_state_mut().protect(e.to_string());
-                    self.document.lightroom_notice = e.to_string();
+                    Opening {
+                        recipe: r,
+                        stored: Stored::Unreadable(e.to_string()),
+                    }
                 }
             }
-        }
+        } else {
+            Opening {
+                recipe: r,
+                stored: Stored::Nothing,
+            }
+        };
+        self.document.lightroom_notice = self.document.edit.open(opening).unwrap_or_default();
         // The Library thumbnail the minimap stands in with was made from this edit.
         self.preview.opened_orientation = Some(crate::app::develop::state::Orientation::of(
             self.document.edit.recipe(),
@@ -782,6 +741,23 @@ impl Editor {
         self.preview.library_thumbnail = Some(self.document.edit.recipe().clone());
         self.document.path = Some(p);
         let _ = self.save_session();
+    }
+}
+/// The History stored with catalog photo `photo`'s edit. One that can't be
+/// read (a newer release's, or one holding HDR states this release refuses)
+/// leaves the edit protected: saving would replace that History for good.
+fn stored_history(
+    catalog: &crate::catalog::Catalog,
+    photo: crate::catalog::PhotoId,
+) -> crate::edit_session::StoredHistory {
+    use crate::edit_session::StoredHistory;
+    match catalog.load_history(photo) {
+        Ok(Some(history)) => StoredHistory::Saved(Box::new(history)),
+        Ok(None) if catalog.has_history(photo).unwrap_or(true) => {
+            StoredHistory::Unreadable("Its History is from a newer RAWmakase".into())
+        }
+        Ok(None) => StoredHistory::None,
+        Err(e) => StoredHistory::Unreadable(format!("{e:#}")),
     }
 }
 impl Editor {

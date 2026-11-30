@@ -196,15 +196,14 @@ impl Editor {
         let Some(recipe) = self.snapshot_settings(id) else {
             return;
         };
-        // Already the edit: nothing to record, and no label left for the next step.
-        if recipe == *self.document.edit.recipe() {
-            return;
-        }
-        self.document
+        // Already the edit: nothing to record.
+        if self
+            .document
             .edit
-            .name_next_step(Step::new(format!("Snapshot: {name}"), ""));
-        self.document.edit.replace(recipe);
-        self.ensure_analysis();
+            .replace_as_step(recipe, Some(Step::new(format!("Snapshot: {name}"), "")))
+        {
+            self.ensure_analysis();
+        }
     }
     /// A snapshot's settings for this photo; one from Lightroom is converted, and
     /// what it could not render is said in the top bar.
@@ -301,9 +300,7 @@ mod tests {
         assert_eq!(e.document.snapshots.list[0].name, "Bright");
         // Applying it is one History step, which Undo takes back.
         e.document.edit.replace(Recipe::default());
-        let before = e.document.edit.recipe().clone();
         e.snapshot_action(SnapshotAction::Apply(id));
-        e.commit_edit(before, None);
         assert_eq!(e.document.edit.recipe().exposure, 0.8);
         let (steps, _) = e.document.edit.history().steps();
         assert_eq!(steps.last().unwrap().name, "Snapshot: Bright");

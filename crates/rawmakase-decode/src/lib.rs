@@ -6,7 +6,8 @@
 //! JPEG XL, which is not developed ([`raster`]). It also holds what AI Denoise needs
 //! from a decode, with no model knowledge ([`ai`]), fitting Camera Look to a RAW's
 //! embedded JPEG ([`camera_look`]), and the command line's regression and diagnosis
-//! tools ([`dev`]). Editable previews, the reduced copies Develop edits an
+//! tools ([`dev`]). What a file says of itself without being developed (its
+//! info and capture time) is [`file_info`]. Editable previews, the reduced copies Develop edits an
 //! offline photo from, are opened by [`editable_preview`]; export writes them.
 //!
 //! No C library is built or bundled: a HEIC's pixels come from the operating
@@ -25,6 +26,8 @@ pub mod decode_cache;
 mod demosaic;
 pub mod dev;
 pub mod editable_preview;
+pub mod file_info;
+pub mod libraries;
 pub mod photo;
 pub mod raster;
 pub mod raw;

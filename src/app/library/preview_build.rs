@@ -20,7 +20,7 @@ use crate::app::ui::design::{Tone, radius, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::plural;
 use crate::camera_data::{Decode, Demosaic, Metadata};
-use crate::catalog::preview_cache::{PreviewCache, PreviewKind, Stamp};
+use crate::catalog::preview_cache::{PreviewCache, PreviewKind, Previews, Stamp};
 use crate::catalog::{CatalogLocation, PhotoId};
 use crate::develop::ExportBackend;
 use crate::edits::EditRecord;
@@ -106,7 +106,7 @@ pub(in crate::app) struct Item {
     /// Where a full-size decode is looked up first.
     pub decode_cache: crate::decode_cache::DecodeCache,
     /// What the photo is opened with and its edit resolved among.
-    pub libraries: crate::environment::Libraries,
+    pub libraries: crate::libraries::Libraries,
     pub identity: String,
     pub kind: PreviewKind,
     /// The long edge asked for; 0 for full size.
@@ -354,11 +354,11 @@ pub(in crate::app) struct Builder {
 }
 
 impl Builder {
-    /// Starts the worker on the cache at `cache_path`, rendering through `backend`;
+    /// Starts the worker on the cache at `previews`, rendering through `backend`;
     /// `changed` is called after each photo, and when a refresh queues photos:
     /// what the interface paces by and shows changes then too.
     pub(in crate::app) fn start(
-        cache_path: PathBuf,
+        previews: Previews,
         render: Render,
         backend: Arc<ExportBackend>,
         changed: impl Fn() + Send + 'static,
@@ -371,7 +371,7 @@ impl Builder {
         let worker = shared.clone();
         let thread = crate::raw::spawn_background(move || {
             let pool = crate::raw::background_pool(2, "preview-build").ok();
-            let mut cache = PreviewCache::open(&cache_path).ok();
+            let mut cache = previews.open().ok();
             // Discarded previews leave space in the file, given back while
             // nothing else is waiting, a short write at a time.
             let mut release = false;
@@ -423,7 +423,7 @@ impl Builder {
                     }));
                 let outcome = caught.unwrap_or_else(|panic| {
                     // The cache may have been left mid-write.
-                    cache = PreviewCache::open(&cache_path).ok();
+                    cache = previews.open().ok();
                     let message = crate::app::worker::panic_message(&*panic);
                     Outcome::Failed(format!("stopped unexpectedly: {message}"))
                 });
@@ -739,7 +739,7 @@ pub(in crate::app) struct PreviewBuilds {
     render: Render,
     /// The export queue's backend, which builds render through.
     backend: Arc<ExportBackend>,
-    cache_path: PathBuf,
+    previews: Previews,
 }
 
 impl PreviewBuilds {
@@ -755,16 +755,16 @@ impl PreviewBuilds {
             discard_one_to_one_after,
             render,
             backend,
-            cache_path: PreviewCache::path(),
+            previews: crate::environment::previews().clone(),
         }
     }
-    /// Builds in the cache at `cache_path`, rendered by `render` through a CPU-only
+    /// Builds in the cache at `previews`, rendered by `render` through a CPU-only
     /// backend.
     #[cfg(test)]
-    pub(in crate::app) fn for_tests(cache_path: PathBuf, render: Render) -> Self {
+    pub(in crate::app) fn for_tests(previews: Previews, render: Render) -> Self {
         Self {
             render,
-            cache_path,
+            previews,
             ..Self::new(
                 DEFAULT_STANDARD_SIZE,
                 DEFAULT_DISCARD_DAYS,
@@ -773,7 +773,7 @@ impl PreviewBuilds {
         }
     }
     fn builder(&mut self, ctx: &egui::Context) -> &Builder {
-        let (path, render, ctx) = (self.cache_path.clone(), self.render, ctx.clone());
+        let (path, render, ctx) = (self.previews.clone(), self.render, ctx.clone());
         let backend = self.backend.clone();
         self.builder.get_or_insert_with(|| {
             Builder::start(path, render, backend, move || ctx.request_repaint())
@@ -922,7 +922,7 @@ impl Editor {
             .map_err(|e| format!("The catalog could not be read: {e:#}"))?;
         let edge = self.preview_builds.edge(kind);
         let mut items = Vec::with_capacity(chosen.len());
-        let libraries = crate::environment::libraries(&self.core);
+        let libraries = self.libraries.clone();
         for ((photo, name, path), record) in chosen.into_iter().zip(records) {
             let edited = has_edit(&record.edit);
             // A JPEG, PNG, TIFF, WebP, AVIF, HEIF or JPEG XL without an edit is its own
@@ -946,7 +946,7 @@ impl Editor {
                 path,
                 defaults: self.raw_defaults.clone(),
                 demosaic: self.session.demosaic,
-                decode_cache: self.decode_cache().clone(),
+                decode_cache: self.libraries.decoded.clone(),
                 libraries: libraries.clone(),
                 kind,
                 edge,

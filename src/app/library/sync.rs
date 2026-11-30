@@ -226,7 +226,7 @@ pub(in crate::app) struct Decoding {
     pub demosaic: crate::camera_data::Demosaic,
     pub cache: Option<crate::decode_cache::DecodeCache>,
     /// What each photo is opened with and its edit resolved among.
-    pub libraries: crate::environment::Libraries,
+    pub libraries: crate::libraries::Libraries,
 }
 #[cfg(test)]
 impl Default for Decoding {
@@ -235,8 +235,8 @@ impl Default for Decoding {
         Self {
             demosaic: Default::default(),
             cache: None,
-            libraries: crate::environment::Libraries {
-                profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
+            libraries: crate::libraries::Libraries {
+                profiles: crate::camera_profiles::ProfileLibrary::none(),
                 ..Default::default()
             },
         }
@@ -1019,7 +1019,7 @@ fn photo_settings(
     catalog: &Catalog,
     photo: &SyncTarget,
     defaults: &DevelopDefaults,
-    libraries: &crate::environment::Libraries,
+    libraries: &crate::libraries::Libraries,
 ) -> Result<(Settings, Vec<String>)> {
     let opened = crate::photo::open_source(&photo.path, &libraries.lenses, Cancel::NEVER)
         .with_context(|| format!("{} can't be read", photo.name))?;
@@ -1055,7 +1055,7 @@ pub(in crate::app) fn starting_recipe(
     catalog: &Catalog,
     target: &SyncTarget,
     defaults: &Arc<DevelopDefaults>,
-    libraries: &crate::environment::Libraries,
+    libraries: &crate::libraries::Libraries,
     cancel: Cancel<'_>,
 ) -> Result<Recipe> {
     let record = catalog.edit_record(target.id)?;
@@ -1387,8 +1387,8 @@ impl Editor {
         let defaults = self.raw_defaults.clone();
         let decoding = Decoding {
             demosaic: self.session.demosaic,
-            cache: Some(self.decode_cache().clone()),
-            libraries: crate::environment::libraries(&self.core),
+            cache: Some(self.libraries.decoded.clone()),
+            libraries: self.libraries.clone(),
         };
         let progress = Arc::new(BatchProgress::new(change.name(), targets.len()));
         // Moving to another photo or catalog waits, so neither can see an edit change
@@ -1405,7 +1405,7 @@ impl Editor {
             // A panic (in Upright's analysis, say) still finishes the batch.
             let result = finished(
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    Catalog::open(&catalog).map(|mut c| {
+                    crate::environment::catalogs().open(&catalog).map(|mut c| {
                         synchronize(
                             &mut c,
                             source.as_ref(),
@@ -1431,7 +1431,7 @@ impl Editor {
             && ids.contains(&open)
             && let Some(path) = self.document.path.clone()
         {
-            self.document.edit.save_state_mut().saved();
+            self.document.edit.forget_unsaved_changes();
             self.load_raw(path, Some(open));
         }
     }
@@ -1468,7 +1468,7 @@ impl Editor {
             self.undo_log
                 .push(crate::app::shell::undo::Command::Sync(Box::new(
                     SyncCommand {
-                        sequence: crate::edit_session::sequence(),
+                        sequence: crate::app::shell::undo::sequence(),
                         change: result.change.clone(),
                         edits: result.synced,
                     },
@@ -1589,8 +1589,7 @@ mod tests {
         let id = c.photos()?.into_iter().find(|p| p.path == jpeg).unwrap().id;
         let metadata =
             crate::photo::open(&photos[0].1, &crate::photo::LensProfiles::none())?.metadata;
-        let (profiles, _) =
-            crate::camera_profiles::ProfileLibrary::for_tests().installed(&metadata);
+        let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&metadata);
         let mut source = Recipe::with_profiles(&metadata, &profiles);
         source.exposure = 0.5;
         let source = Settings {
@@ -1689,8 +1688,7 @@ mod tests {
         } = catalog()?;
         let metadata =
             crate::photo::open(&photos[0].1, &crate::photo::LensProfiles::none())?.metadata;
-        let (profiles, _) =
-            crate::camera_profiles::ProfileLibrary::for_tests().installed(&metadata);
+        let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&metadata);
         let mut source = Recipe::with_profiles(&metadata, &profiles);
         source.exposure = 0.5;
         source.effects.clarity = 0.2;
@@ -1822,8 +1820,7 @@ mod tests {
         } = catalog()?;
         let metadata =
             crate::photo::open(&photos[0].1, &crate::photo::LensProfiles::none())?.metadata;
-        let (profiles, _) =
-            crate::camera_profiles::ProfileLibrary::for_tests().installed(&metadata);
+        let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&metadata);
         let mut source = Recipe::with_profiles(&metadata, &profiles);
         source.exposure = 0.5;
         let (id, path) = &photos[1];
@@ -1883,8 +1880,7 @@ mod tests {
         } = catalog()?;
         let metadata =
             crate::photo::open(&photos[0].1, &crate::photo::LensProfiles::none())?.metadata;
-        let (profiles, _) =
-            crate::camera_profiles::ProfileLibrary::for_tests().installed(&metadata);
+        let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&metadata);
         let mut source = Recipe::with_profiles(&metadata, &profiles);
         source.exposure = 0.5;
         let (edited, unedited) = (&photos[1], &photos[2]);
@@ -2023,8 +2019,7 @@ mod tests {
                 Cancel::NEVER,
             )?;
             let metadata = opened.metadata().clone();
-            let (profiles, _) =
-                crate::camera_profiles::ProfileLibrary::for_tests().installed(&metadata);
+            let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&metadata);
             let image = match opened {
                 crate::photo::Opened::Raw(raw) => raw.develop(
                     crate::camera_data::Decode::full(Default::default()),
@@ -2373,8 +2368,7 @@ mod tests {
         } = catalog()?;
         let metadata =
             crate::photo::open(&photos[0].1, &crate::photo::LensProfiles::none())?.metadata;
-        let (profiles, _) =
-            crate::camera_profiles::ProfileLibrary::for_tests().installed(&metadata);
+        let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&metadata);
         let mut source = Recipe::with_profiles(&metadata, &profiles);
         source.sharpening = 0.9;
         source.panels.set(Panel::Detail, PanelState::Off);
@@ -2496,8 +2490,7 @@ mod tests {
         let (source_id, source_path) = photos[0].clone();
         let metadata =
             crate::photo::open(&source_path, &crate::photo::LensProfiles::none())?.metadata;
-        let (profiles, _) =
-            crate::camera_profiles::ProfileLibrary::for_tests().installed(&metadata);
+        let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&metadata);
         let mut edit = Recipe::with_profiles(&metadata, &profiles);
         edit.exposure = 0.7;
         c.save_edit(
@@ -2683,8 +2676,7 @@ mod tests {
         )?;
         let metadata =
             crate::photo::open(&photos[0].1, &crate::photo::LensProfiles::none())?.metadata;
-        let (profiles, _) =
-            crate::camera_profiles::ProfileLibrary::for_tests().installed(&metadata);
+        let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&metadata);
         let mut source = Recipe::with_profiles(&metadata, &profiles);
         source.effects.clarity = 0.2;
         let source = Settings {

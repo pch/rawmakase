@@ -14,18 +14,20 @@
 //!
 //! # Backends and devices
 //!
-//! Portable WGSL compute through wgpu: Metal on macOS, Vulkan on supported Linux
-//! drivers, including NVIDIA and AMD, and DirectX 12 on Windows. Windows leaves
-//! Vulkan out while a DirectX 12 device can be created, because an Intel Vulkan
-//! driver crashed the app at launch where DirectX 12 worked (#623). If that device
-//! fails, it tries Vulkan and then OpenGL before opening the window (#768);
-//! `WGPU_BACKEND` overrides all of this. The UI and standalone processors share that
-//! choice ([`backends`]) and the DirectX 12 shader compiler choice
-//! ([`backend_options`]): on Windows, wgpu's default searches `PATH` for
-//! `dxcompiler.dll`, so we load only the copy bundled beside our executable by
-//! absolute path and fall back to Windows' built-in FXC when the DLL is absent or
-//! fails to start a DirectX 12 device (#1254). The desktop creates the UI's device
-//! with the storage limits
+//! Portable WGSL compute through wgpu: Metal on Apple's systems, Vulkan on supported
+//! Linux drivers, including NVIDIA and AMD, and DirectX 12 on Windows, each compiled
+//! in by the engine's feature of its name (`metal`, `vulkan`, `dx12`), none by
+//! default; a build without one renders on the CPU. How a device is opened is given
+//! as [`Options`], never read from the environment. The desktop builds its options
+//! once at startup from wgpu's variables (`WGPU_BACKEND` and the rest) and its own
+//! choice on Windows ([`windows_choice`]): Windows leaves Vulkan out while a DirectX
+//! 12 device can be created, because an Intel Vulkan driver crashed the app at launch
+//! where DirectX 12 worked (#623); if that device fails, it tries Vulkan and then
+//! OpenGL before opening the window (#768). The UI and standalone processors share
+//! those options, the DirectX 12 shader compiler among them: only a `dxcompiler.dll`
+//! loaded by absolute path from a folder the caller names ([`dx12_compiler_in`]),
+//! with Windows' built-in FXC when the DLL is absent or fails to start a DirectX 12
+//! device (#1254). The desktop creates the UI's device with the storage limits
 //! previews need ([`required_limits`]) and a high-performance adapter. On Linux the
 //! window's adapter is the first GPU the system lists instead: the display's GPU, or
 //! the discrete one under `prime-run` or `DRI_PRIME=1`, because a render-offload GPU
@@ -250,59 +252,85 @@ struct Buffers {
     output: wgpu::Buffer,
     staging: wgpu::Buffer,
 }
-struct WindowsChoice {
-    backends: wgpu::Backends,
-    compiler: wgpu::Dx12Compiler,
+/// How the engine opens a GPU device of its own (a preview's, an export's): the
+/// backends, the instance's flags, the power preference and the backends' own options,
+/// the DirectX 12 shader compiler among them. Given by the caller as values: the engine
+/// reads no environment variable for them, and what wgpu, a driver or the dynamic
+/// linker read on their own is theirs. A caller's own device is made by the caller,
+/// and [`Processor::with_device`] takes it.
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub backends: wgpu::Backends,
+    pub flags: wgpu::InstanceFlags,
+    pub power_preference: wgpu::PowerPreference,
+    pub backend_options: wgpu::BackendOptions,
 }
-/// The wgpu backends the UI and previews may use, unless `WGPU_BACKEND` names
-/// others. Windows uses DirectX 12 with OpenGL as the fallback and leaves Vulkan out
-/// while DirectX 12 works: wgpu prefers Vulkan when both are available, and Intel's
-/// Vulkan driver for HD Graphics 530 (igvk64.dll 31.0.101.2125) crashes the process
-/// at most launches, while DirectX 12 and OpenGL start reliably there (#623).
-pub fn backends() -> wgpu::Backends {
-    wgpu::Backends::from_env().unwrap_or_else(|| windows_choice().backends)
-}
-/// Backend options the UI, previews and GPU export share.
-///
-/// On Windows, wgpu's default [`wgpu::Dx12Compiler::Auto`] loads `"dxcompiler.dll"`
-/// by bare name, so Windows searches `PATH` and can load another application's
-/// incompatible build (#1254). Unless `WGPU_DX12_COMPILER` overrides the compiler,
-/// load `dxcompiler.dll` only by absolute path beside this executable, and fall back
-/// to Windows' built-in FXC compiler when the DLL is absent or fails to start a
-/// DirectX 12 device (for example on Shader Model 5.1 drivers or if the DLL cannot
-/// load).
-pub fn backend_options() -> wgpu::BackendOptions {
-    if !cfg!(windows) || wgpu::Dx12Compiler::from_env().is_some() {
-        return wgpu::BackendOptions::from_env_or_default();
+impl Default for Options {
+    /// Every backend this build has (wgpu's primary ones: OpenGL is not used for
+    /// compute), wgpu's flags for this build, a high-performance adapter, and DirectX
+    /// 12 with Windows' built-in FXC compiler, which needs no file of its own.
+    fn default() -> Self {
+        Self {
+            backends: wgpu::Backends::PRIMARY,
+            flags: wgpu::InstanceFlags::from_build_config(),
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            backend_options: backend_options_with(wgpu::Dx12Compiler::Fxc),
+        }
     }
-    let compiler = if wgpu::Backends::from_env()
-        .is_some_and(|backends| !backends.contains(wgpu::Backends::DX12))
-    {
-        preferred_dx12_compiler()
-    } else {
-        windows_choice().compiler.clone()
-    };
-    backend_options_with(compiler).with_env()
 }
-fn windows_choice() -> &'static WindowsChoice {
-    static CHOICE: std::sync::OnceLock<WindowsChoice> = std::sync::OnceLock::new();
-    CHOICE.get_or_init(|| {
-        let env_compiler = wgpu::Dx12Compiler::from_env();
-        let allow_fxc_fallback = env_compiler.is_none();
-        let preferred = env_compiler.unwrap_or_else(preferred_dx12_compiler);
-        choose_windows(
-            cfg!(windows),
-            preferred,
-            allow_fxc_fallback,
-            |backends, compiler| device_starts(backends, backend_options_with(compiler).with_env()),
-        )
-    })
+impl Options {
+    /// These options with DirectX 12's shader compiler loaded from `dir`: its
+    /// `dxcompiler.dll` by absolute path when it is there ([`dx12_compiler_in`]).
+    #[must_use]
+    pub fn dxc_in(mut self, dir: Option<&std::path::Path>) -> Self {
+        self.backend_options.dx12.shader_compiler = dx12_compiler_in(dir);
+        self
+    }
+    pub(crate) fn instance(&self) -> wgpu::Instance {
+        wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: self.backends,
+            flags: self.flags,
+            backend_options: self.backend_options.clone(),
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        })
+    }
+    fn with_compiler(&self, compiler: wgpu::Dx12Compiler) -> Self {
+        let mut options = self.clone();
+        options.backend_options.dx12.shader_compiler = compiler;
+        options
+    }
 }
-fn preferred_dx12_compiler() -> wgpu::Dx12Compiler {
-    let exe = cfg!(windows)
-        .then(|| std::env::current_exe().ok())
-        .flatten();
-    dx12_compiler(cfg!(windows), exe.as_deref(), |path| path.is_file())
+/// DirectX 12's shader compiler from the folder `dir`: on Windows its
+/// `dxcompiler.dll`, loaded by absolute path when it is there, and Windows' built-in
+/// FXC otherwise. wgpu's default ([`wgpu::Dx12Compiler::Auto`]) loads the DLL by bare
+/// name, so Windows searches `PATH` and can load another application's incompatible
+/// build (#1254). The desktop gives the folder of its executable, beside which it
+/// ships the DLL; a library's caller names its own, since the executable may be
+/// another program's (Electron's, say). Elsewhere wgpu's default, which no backend
+/// there reads.
+pub fn dx12_compiler_in(dir: Option<&std::path::Path>) -> wgpu::Dx12Compiler {
+    dx12_compiler(cfg!(windows), dir, |path| path.is_file())
+}
+/// On Windows, the backends and DirectX 12 compiler a device starts with, tried in
+/// order with `options`' flags, power preference and other backend options: DirectX
+/// 12 with `options`' compiler, then (when `allow_fxc_fallback`) with FXC, then Vulkan,
+/// then OpenGL (#623, #768), each with OpenGL beside it for the window. Elsewhere
+/// `options`' own, untried. The desktop's choice, made once at startup.
+pub fn windows_choice(
+    options: &Options,
+    allow_fxc_fallback: bool,
+) -> (wgpu::Backends, wgpu::Dx12Compiler) {
+    choose_windows(
+        cfg!(windows),
+        options.backends,
+        options.backend_options.dx12.shader_compiler.clone(),
+        allow_fxc_fallback,
+        |backends, compiler| {
+            let mut tried = options.with_compiler(compiler);
+            tried.backends = backends;
+            device_starts(&tried)
+        },
+    )
 }
 fn backend_options_with(shader_compiler: wgpu::Dx12Compiler) -> wgpu::BackendOptions {
     wgpu::BackendOptions {
@@ -318,34 +346,30 @@ fn backend_options_with(shader_compiler: wgpu::Dx12Compiler) -> wgpu::BackendOpt
 /// (for example on a Shader Model 5.1 driver where wgpu hides the adapter under DXC,
 /// or if the DLL is damaged), DirectX 12 is retried with FXC before moving on to
 /// Vulkan (#623) or OpenGL. Vulkan comes before OpenGL because previews don't use
-/// OpenGL for compute. With nothing working, the usual choice reports why.
+/// OpenGL for compute. With nothing working, the usual choice reports why. Wgpu
+/// prefers Vulkan when both are available, and Intel's Vulkan driver for HD Graphics
+/// 530 (igvk64.dll 31.0.101.2125) crashes the process at most launches, while DirectX
+/// 12 and OpenGL start reliably there (#623), so Vulkan is left out while DirectX 12
+/// works.
 fn choose_windows(
     windows: bool,
+    elsewhere: wgpu::Backends,
     preferred: wgpu::Dx12Compiler,
     allow_fxc_fallback: bool,
     mut starts: impl FnMut(wgpu::Backends, wgpu::Dx12Compiler) -> bool,
-) -> WindowsChoice {
+) -> (wgpu::Backends, wgpu::Dx12Compiler) {
     use wgpu::{Backends, Dx12Compiler};
     if !windows {
-        return WindowsChoice {
-            backends: Backends::PRIMARY | Backends::GL,
-            compiler: preferred,
-        };
+        return (elsewhere, preferred);
     }
     if starts(Backends::DX12, preferred.clone()) {
-        return WindowsChoice {
-            backends: Backends::DX12 | Backends::GL,
-            compiler: preferred,
-        };
+        return (Backends::DX12 | Backends::GL, preferred);
     }
     if allow_fxc_fallback
         && !matches!(preferred, Dx12Compiler::Fxc)
         && starts(Backends::DX12, Dx12Compiler::Fxc)
     {
-        return WindowsChoice {
-            backends: Backends::DX12 | Backends::GL,
-            compiler: Dx12Compiler::Fxc,
-        };
+        return (Backends::DX12 | Backends::GL, Dx12Compiler::Fxc);
     }
     let backends = if starts(Backends::VULKAN, preferred.clone()) {
         Backends::VULKAN | Backends::GL
@@ -354,22 +378,17 @@ fn choose_windows(
     } else {
         Backends::DX12 | Backends::GL
     };
-    WindowsChoice {
-        backends,
-        compiler: preferred,
-    }
+    (backends, preferred)
 }
 fn dx12_compiler(
     windows: bool,
-    exe: Option<&std::path::Path>,
+    dir: Option<&std::path::Path>,
     exists: impl FnOnce(&std::path::Path) -> bool,
 ) -> wgpu::Dx12Compiler {
     if !windows {
         return wgpu::Dx12Compiler::default();
     }
-    if let Some(dxc) = exe
-        .and_then(|exe| exe.parent())
-        .map(|dir| dir.join("dxcompiler.dll"))
+    if let Some(dxc) = dir.map(|dir| dir.join("dxcompiler.dll"))
         && dxc.is_absolute()
         && let Some(path) = dxc.to_str()
         && exists(&dxc)
@@ -380,27 +399,25 @@ fn dx12_compiler(
     }
     wgpu::Dx12Compiler::Fxc
 }
-/// Whether `backends` has an adapter whose device can be created, chosen and limited
+/// Whether `options` give an adapter whose device can be created, chosen and limited
 /// as the window's will be (egui's defaults and [`required_limits`]). DirectX 12 and
 /// Vulkan need real hardware: their software adapters must not hide a usable OpenGL
 /// driver.
-fn device_starts(backends: wgpu::Backends, backend_options: wgpu::BackendOptions) -> bool {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends,
-        flags: wgpu::InstanceFlags::from_build_config().with_env(),
-        backend_options,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
+fn device_starts(options: &Options) -> bool {
+    // wgpu refuses to make an instance with no backend compiled in.
+    if !wgpu::Instance::enabled_backend_features().intersects(options.backends) {
+        return false;
+    }
+    let instance = options.instance();
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference:
-            wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance),
+        power_preference: options.power_preference,
         force_fallback_adapter: false,
         compatible_surface: None,
         ..Default::default()
     })) else {
         return false;
     };
-    let gl = backends == wgpu::Backends::GL;
+    let gl = options.backends == wgpu::Backends::GL;
     if !gl && adapter.get_info().device_type == wgpu::DeviceType::Cpu {
         return false;
     }
@@ -419,42 +436,60 @@ fn device_starts(backends: wgpu::Backends, backend_options: wgpu::BackendOptions
     }))
     .is_ok()
 }
+/// A hardware compute device of its own, opened as `options` say, with the limits
+/// previews need ([`required_limits`]), named `label`: what [`Processor::new`] and a
+/// library's context open. Fails cleanly when no hardware adapter of a backend this
+/// build has is found.
+pub fn open(
+    options: &Options,
+    label: &str,
+) -> Result<(wgpu::Device, wgpu::Queue, wgpu::AdapterInfo)> {
+    ensure!(
+        wgpu::Instance::enabled_backend_features().intersects(options.backends),
+        "No GPU backend asked for is in this build"
+    );
+    let instance = options.instance();
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: options.power_preference,
+        force_fallback_adapter: false,
+        compatible_surface: None,
+        ..Default::default()
+    }))?;
+    let info = adapter.get_info();
+    ensure!(
+        info.device_type != wgpu::DeviceType::Cpu,
+        "Software GPU adapter"
+    );
+    ensure!(
+        info.backend != wgpu::Backend::Gl,
+        "OpenGL adapters are not used for compute"
+    );
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some(label),
+        required_limits: required_limits(&adapter),
+        ..Default::default()
+    }))?;
+    Ok((device, queue, info))
+}
 /// Device limits previews need: storage buffers for a whole photo kept on the device
-/// (735 MB for 61 megapixels), up to 2 GB where the adapter allows.
+/// (735 MB for 61 megapixels), up to 2 GB where the adapter allows. The rest are
+/// wgpu's defaults, lowered to what the adapter has where it has less: the iOS
+/// simulator's Metal allows 15 inter-stage shader variables, not 16, and a device
+/// asked for with 16 is refused, where the engine's compute passes use none.
 pub fn required_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
     let limits = adapter.limits();
     wgpu::Limits {
         max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size.min(2 << 30),
         max_buffer_size: limits.max_buffer_size.min(2 << 30),
         max_texture_dimension_2d: limits.max_texture_dimension_2d,
-        ..wgpu::Limits::default()
+        ..wgpu::Limits::default().or_worse_values_from(&limits)
     }
 }
 impl Processor {
-    /// A device of its own. Fails cleanly if no hardware compute adapter is available.
-    pub fn new() -> Result<Self> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: backends(),
-            backend_options: backend_options(),
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: false,
-            compatible_surface: None,
-            ..Default::default()
-        }))?;
-        let info = adapter.get_info();
-        ensure!(
-            info.device_type != wgpu::DeviceType::Cpu,
-            "Software GPU adapter"
-        );
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                label: Some("RAWmakase preview compute"),
-                required_limits: required_limits(&adapter),
-                ..Default::default()
-            }))?;
+    /// A device of its own, opened as `options` say ([`open`]). Fails cleanly if no
+    /// hardware compute adapter is available.
+    pub fn new(options: &Options) -> Result<Self> {
+        let (device, queue, info) = open(options, "RAWmakase preview compute")?;
         Self::with_device(device, queue, &info)
     }
     /// Uses the UI's device and queue, so previews can be presented into textures it
@@ -679,34 +714,9 @@ impl Processor {
                 && image.pixels.len() as u64 == image.width as u64 * image.height as u64,
             "Invalid GPU image dimensions"
         );
-        let (width, height) = super::quality::output_size(image.width, image.height, max_edge);
-        let dimensions = [image.width, image.height, width, height];
-        let source_bytes = image.pixels.len() as u64 * 12;
-        let output_bytes = width as u64 * height as u64 * 12;
-        let resize = (width, height) != (image.width, image.height);
-        let scratch_bytes = (image.pixels.len() as u64 * 4).max(if resize {
-            image.width as u64 * height as u64 * 12
-        } else {
-            0
-        });
-        let limit = self.device.limits().max_storage_buffer_binding_size;
-        ensure!(
-            [source_bytes, output_bytes, scratch_bytes]
-                .into_iter()
-                .all(|n| n <= limit && n <= self.device.limits().max_buffer_size),
-            "Image exceeds GPU buffer limits"
-        );
-        ensure!(
-            source_bytes + scratch_bytes + output_bytes + if resize { output_bytes } else { 4 }
-                <= 1024 * 1024 * 1024,
-            "Preview exceeds GPU memory budget"
-        );
-        ensure!(
-            image.width.div_ceil(16) <= self.device.limits().max_compute_workgroups_per_dimension
-                && image.height.div_ceil(16)
-                    <= self.device.limits().max_compute_workgroups_per_dimension,
-            "Image exceeds GPU dispatch limits"
-        );
+        let (dimensions, [source_bytes, scratch_bytes, output_bytes]) = self
+            .finish_sizes(image.width, image.height, max_edge)
+            .map_err(|refused| anyhow::anyhow!(refused))?;
         let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
         let allocation = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -726,6 +736,53 @@ impl Processor {
             anyhow::bail!("{error}");
         }
         result
+    }
+    /// Whether a rendered image of `width` × `height` can be finished here at
+    /// `max_edge`: checked before [`Self::finish`], so one too large for the device's
+    /// buffers or dispatches is finished on the CPU without turning the GPU off.
+    /// [`Self::finish`] refuses what it refuses.
+    pub(crate) fn fits_finish(&self, width: u32, height: u32, max_edge: u32) -> bool {
+        self.finish_sizes(width, height, max_edge).is_ok()
+    }
+    /// The input and output sizes of finishing `width` × `height` at `max_edge`, and its
+    /// source, scratch and output buffers' bytes, or why the device can't.
+    fn finish_sizes(
+        &self,
+        w: u32,
+        h: u32,
+        max_edge: u32,
+    ) -> std::result::Result<([u32; 4], [u64; 3]), &'static str> {
+        let (width, height) = super::quality::output_size(w, h, max_edge);
+        let pixels = w as u64 * h as u64;
+        let source_bytes = pixels * 12;
+        let output_bytes = width as u64 * height as u64 * 12;
+        let resize = (width, height) != (w, h);
+        let scratch_bytes = (pixels * 4).max(if resize {
+            w as u64 * height as u64 * 12
+        } else {
+            0
+        });
+        let limits = self.device.limits();
+        if ![source_bytes, output_bytes, scratch_bytes]
+            .into_iter()
+            .all(|n| n <= limits.max_storage_buffer_binding_size && n <= limits.max_buffer_size)
+        {
+            return Err("Image exceeds GPU buffer limits");
+        }
+        if source_bytes + scratch_bytes + output_bytes + if resize { output_bytes } else { 4 }
+            > 1024 * 1024 * 1024
+        {
+            return Err("Preview exceeds GPU memory budget");
+        }
+        if w.div_ceil(16) > limits.max_compute_workgroups_per_dimension
+            || h.div_ceil(16) > limits.max_compute_workgroups_per_dimension
+        {
+            return Err("Image exceeds GPU dispatch limits");
+        }
+        Ok((
+            [w, h, width, height],
+            [source_bytes, scratch_bytes, output_bytes],
+        ))
     }
     fn finish_inner(
         &mut self,

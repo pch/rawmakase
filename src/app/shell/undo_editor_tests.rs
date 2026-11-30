@@ -246,7 +246,8 @@ fn leaving_a_photo_mid_drag_saves_the_drag_as_a_history_step() -> anyhow::Result
     assert_eq!(history.steps[0].recipe.exposure, 0.6);
     // Undo on the next photo reaches it.
     assert_eq!(editor.undo_log.len(), (1, 0));
-    // A save that fails keeps the drag going, as one step.
+    // The drag is its step before the save, which may fail: the step stays,
+    // still to be saved, and Undo reaches it.
     editor.document.catalog_photo = Some(PhotoId(id.0 + 1000));
     let frame = editor.document.edit.begin();
     editor.document.edit.setup_mut().exposure = 0.9;
@@ -255,8 +256,9 @@ fn leaving_a_photo_mid_drag_saves_the_drag_as_a_history_step() -> anyhow::Result
         .edit
         .finish(frame, crate::edit_session::Gesture::Held);
     assert!(!editor.flush());
-    assert!(editor.document.edit.history().in_gesture());
-    assert_eq!(editor.undo_log.len(), (1, 0));
+    assert!(!editor.document.edit.history().in_gesture());
+    assert!(editor.document.edit.save_state().needs_save());
+    assert_eq!(editor.undo_log.len(), (2, 0));
     Ok(())
 }
 

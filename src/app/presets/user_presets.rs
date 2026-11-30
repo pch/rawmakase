@@ -61,7 +61,11 @@ enum RenameChoice {
 impl Editor {
     /// Saves the open photo's `groups` as a new preset in the user library.
     pub(in crate::app) fn create_preset(&mut self, form: &PresetForm, groups: &GroupSelection) {
-        self.create_preset_in(&UserPresets::default(), form, groups);
+        self.create_preset_in(
+            &UserPresets::in_data_dir(&crate::environment::data_dir()),
+            form,
+            groups,
+        );
     }
     /// A photo is open and loaded, so its settings are the ones shown, not the
     /// defaults a document holds while the next photo loads.
@@ -104,7 +108,7 @@ impl Editor {
     /// Carries out a preset menu's choice.
     pub(in crate::app) fn preset_action(&mut self, action: PresetAction) {
         let library = self.presets.library.clone();
-        let user = UserPresets::default();
+        let user = UserPresets::in_data_dir(&crate::environment::data_dir());
         let result = match action {
             PresetAction::Update(_) if !self.settings_ready() => {
                 self.messages.warn("Preset not updated: no photo is open");
@@ -132,7 +136,10 @@ impl Editor {
                     // A new preset later saved at the same place starts unfavored.
                     if self.presets.favorites.remove(&p.id) {
                         self.presets.revision += 1;
-                        let _ = crate::presets::save_favorites(&self.presets.favorites);
+                        let _ = self
+                            .libraries
+                            .presets
+                            .save_favorites(&self.presets.favorites);
                     }
                     format!("Preset {} deleted", p.name)
                 })
@@ -230,19 +237,22 @@ impl Editor {
         let Some(preset) = library.presets.iter().find(|p| p.path == path) else {
             return;
         };
-        match UserPresets::default().rename(preset, name) {
+        match UserPresets::in_data_dir(&crate::environment::data_dir()).rename(preset, name) {
             Ok(path) => {
                 let old = preset.id.clone();
                 let new = path.to_string_lossy().to_string();
                 if self.presets.favorites.remove(&old) {
                     self.presets.favorites.insert(new.clone());
                     self.presets.revision += 1;
-                    let _ = crate::presets::save_favorites(&self.presets.favorites);
+                    let _ = self
+                        .libraries
+                        .presets
+                        .save_favorites(&self.presets.favorites);
                 }
                 if self.presets.layout.hidden.remove(&old) {
                     self.presets.layout.hidden.insert(new.clone());
                     self.presets.revision += 1;
-                    let _ = self.preset_library().save_layout(&self.presets.layout);
+                    let _ = self.libraries.presets.save_layout(&self.presets.layout);
                 }
                 let mut defaults = self.raw_defaults.settings().clone();
                 defaults.rename_preset(&old, &new, name.trim());

@@ -10,20 +10,25 @@ pub struct Library {
     pub errors: Vec<String>,
 }
 /// The XMP presets installed in a set of folders, beside the built-in ones,
-/// and how the user arranged them (their layout file, in the first data
-/// folder): what the Presets panel lists. Cheap to clone.
+/// how the user arranged them and which they marked as favorites (their
+/// layout and favorites files, in the first data folder): what the Presets
+/// panel lists. Cheap to clone.
 #[derive(Clone, Debug, Default)]
 pub struct PresetLibrary {
     dirs: Vec<PathBuf>,
     layout: Option<PathBuf>,
+    favorites: Option<PathBuf>,
 }
 impl PresetLibrary {
+    /// The folder of a data folder the presets are kept in.
+    pub(crate) const FOLDER: &str = "xmp-presets";
     /// The presets in the `xmp-presets` folder of each data folder, where
-    /// RAWmakase imports them, and the layout file in the first.
+    /// RAWmakase imports them, and the layout and favorites files in the first.
     pub fn in_data_dirs(data_dirs: &[PathBuf]) -> Self {
         Self {
-            dirs: data_dirs.iter().map(|d| d.join("xmp-presets")).collect(),
+            dirs: data_dirs.iter().map(|d| d.join(Self::FOLDER)).collect(),
             layout: data_dirs.first().map(|d| d.join("preset-layout.json")),
+            favorites: data_dirs.first().map(|d| d.join("preset-favorites.json")),
         }
     }
     /// The built-in presets alone, arranged as they come.
@@ -33,6 +38,10 @@ impl PresetLibrary {
     /// The folders searched, in order.
     pub fn dirs(&self) -> &[PathBuf] {
         &self.dirs
+    }
+    /// The folder imports write to: the first, if there is one.
+    pub fn destination(&self) -> Option<&std::path::Path> {
+        self.dirs.first().map(PathBuf::as_path)
     }
     /// Every preset: the built-in ones first, as in Lightroom, then the
     /// installed ones by group and name, with the files that failed to read.
@@ -53,6 +62,21 @@ impl PresetLibrary {
             .as_deref()
             .context("The presets have no data folder to keep their order in")?;
         crate::storage::atomic_json(path, layout)
+    }
+    /// The ids of the presets marked as favorites; none when nothing was saved.
+    pub fn load_favorites(&self) -> BTreeSet<String> {
+        self.favorites
+            .as_deref()
+            .map(crate::storage::read_json_or_default)
+            .unwrap_or_default()
+    }
+    /// Saves which presets are favorites.
+    pub fn save_favorites(&self, favorites: &BTreeSet<String>) -> Result<()> {
+        let path = self
+            .favorites
+            .as_deref()
+            .context("The presets have no data folder to keep their favorites in")?;
+        crate::storage::atomic_json(path, favorites)
     }
 }
 fn load_from(dirs: &[PathBuf]) -> Library {
@@ -123,15 +147,6 @@ pub fn find_preset(id: &str) -> Option<Preset> {
     }
     parse(path, &std::fs::read_to_string(path).ok()?).ok()
 }
-pub(super) fn favorite_path() -> PathBuf {
-    crate::storage::data_dir().join("preset-favorites.json")
-}
-pub fn load_favorites() -> BTreeSet<String> {
-    crate::storage::read_json_or_default(&favorite_path())
-}
-pub fn save_favorites(favorites: &BTreeSet<String>) -> Result<()> {
-    crate::storage::atomic_json(&favorite_path(), favorites)
-}
 /// How the user arranged the preset list in Manage Presets: the groups' order, by
 /// `PresetLayout::group_key`, and the presets hidden from it, by `Preset::id`.
 /// Groups not in `order` keep their default place after those that are.
@@ -190,6 +205,23 @@ mod library_tests {
         assert_eq!(first.load_layout(), layout);
         assert_eq!(second.load_layout(), PresetLayout::default());
         assert!(PresetLibrary::none().save_layout(&layout).is_err());
+        Ok(())
+    }
+
+    /// Favorites are kept beside the layout, in the first data folder, where
+    /// earlier releases kept them: each library reads its own.
+    #[test]
+    fn each_library_keeps_its_own_favorites() -> Result<()> {
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let first = PresetLibrary::in_data_dirs(&[a.path().to_path_buf()]);
+        let second = PresetLibrary::in_data_dirs(&[b.path().to_path_buf()]);
+        let favorites = BTreeSet::from(["builtin:BandW/Neutral".to_string()]);
+        first.save_favorites(&favorites)?;
+        assert!(a.path().join("preset-favorites.json").is_file());
+        assert_eq!(first.load_favorites(), favorites);
+        assert!(second.load_favorites().is_empty());
+        assert!(PresetLibrary::none().load_favorites().is_empty());
+        assert!(PresetLibrary::none().save_favorites(&favorites).is_err());
         Ok(())
     }
 }

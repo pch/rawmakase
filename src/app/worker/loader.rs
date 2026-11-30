@@ -6,7 +6,7 @@ use crate::{
     decode_cache::DecodeCache,
     export_settings::ExportOptions,
     photo::Opened,
-    raw::thumbnail,
+    raw::thumbnail_within,
 };
 use eframe::egui;
 use rawmakase_cancel::Cancel;
@@ -241,7 +241,7 @@ impl Loader {
         tx: Sender<Event>,
         ctx: egui::Context,
         cache: DecodeCache,
-        libraries: crate::environment::Libraries,
+        libraries: crate::libraries::Libraries,
     ) -> Self {
         let (ahead, between) = (Ahead::default(), Between::default());
         Self::with_parts(tx, ctx, cache, libraries, ahead, between)
@@ -252,7 +252,7 @@ impl Loader {
         tx: Sender<Event>,
         ctx: egui::Context,
         cache: DecodeCache,
-        libraries: crate::environment::Libraries,
+        libraries: crate::libraries::Libraries,
         ahead: Ahead,
         between: Between,
     ) -> Self {
@@ -282,27 +282,15 @@ impl Loader {
         [self.open.stop(), self.full.stop(), self.prefetch.stop()]
     }
 }
-/// The camera's embedded preview as Develop's placeholder shows it: some cameras
-/// embed a full-size JPEG (60 MP on a Sony A7CR), and a screen-sized copy is all
-/// the placeholder needs.
-fn placeholder(im: image::RgbImage) -> image::RgbImage {
-    let edge = im.width().max(im.height());
-    if edge <= 2560 {
-        return im;
-    }
-    let k = 2560. / edge as f32;
-    image::imageops::resize(
-        &im,
-        (im.width() as f32 * k) as u32,
-        (im.height() as f32 * k) as u32,
-        image::imageops::FilterType::Triangle,
-    )
-}
+/// The long edge of the camera's embedded preview as Develop's placeholder
+/// shows it: some cameras embed a full-size JPEG (60 MP on a Sony A7CR), and a
+/// screen-sized copy is all the placeholder needs.
+const PLACEHOLDER_EDGE: u32 = 2560;
 fn opener(
     tx: Sender<Event>,
     ctx: egui::Context,
     cache: DecodeCache,
-    libraries: crate::environment::Libraries,
+    libraries: crate::libraries::Libraries,
     ahead: Ahead,
     full: Mailbox<FullJob>,
 ) -> Latest<LoadJob> {
@@ -341,7 +329,7 @@ fn opener(
             if prefetched.is_none()
                 && crate::storage::is_raw(&path)
                 && crate::platform::preview_reads::previews_only(&path)
-                && let Ok(im) = crate::raw::largest_thumbnail_from_file(&path)
+                && let Ok(im) = crate::raw::largest_thumbnail_within_from_file(&path, PLACEHOLDER_EDGE)
                 // As every image sent: of this file, not one replaced meanwhile.
                 && unchanged(&path, file.as_ref()).is_ok()
             {
@@ -350,7 +338,7 @@ fn opener(
                     &ctx,
                     Event::Embedded {
                         id: job.id,
-                        image: placeholder(im),
+                        image: im,
                     },
                 );
                 embedded_sent = true;
@@ -436,13 +424,13 @@ fn opener(
                     return Ok(());
                 }
             };
-            if !embedded_sent && let Ok(im) = thumbnail(&mut raw) {
+            if !embedded_sent && let Ok(im) = thumbnail_within(&mut raw, PLACEHOLDER_EDGE) {
                 send(
                     &tx,
                     &ctx,
                     Event::Embedded {
                         id: job.id,
-                        image: placeholder(im),
+                        image: im,
                     },
                 );
             }
@@ -620,8 +608,8 @@ pub(in crate::app) mod tests {
             tx,
             egui::Context::default(),
             DecodeCache::new(cache.into(), u64::MAX, "test"),
-            crate::environment::Libraries {
-                profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
+            crate::libraries::Libraries {
+                profiles: crate::camera_profiles::ProfileLibrary::none(),
                 ..Default::default()
             },
             ahead,
@@ -961,8 +949,8 @@ pub(in crate::app) mod tests {
             tx,
             egui::Context::default(),
             cache.clone(),
-            crate::environment::Libraries {
-                profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
+            crate::libraries::Libraries {
+                profiles: crate::camera_profiles::ProfileLibrary::none(),
                 ..Default::default()
             },
         );

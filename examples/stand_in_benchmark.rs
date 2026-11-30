@@ -39,8 +39,7 @@ fn main() -> Result<()> {
 
     // Building the Standard preview, as Build Standard-Sized Previews does for a
     // photo with the default edit: the half-size decode when it is large enough.
-    let (profiles, _) =
-        rawmakase::camera_profiles::ProfileLibrary::for_tests().installed(&raw.metadata);
+    let (profiles, _) = rawmakase::camera_profiles::ProfileLibrary::none().installed(&raw.metadata);
     let recipe = Recipe::with_profiles(&raw.metadata, &profiles);
     let g = develop::Geometry::for_metadata(&raw.metadata, &recipe);
     // FULL=1 builds from the full decode, to tell its share of the handoff difference.
@@ -114,7 +113,7 @@ fn main() -> Result<()> {
         (loaded, ms(t))
     };
     let image = std::sync::Arc::new(cached.0);
-    let mut gpu = develop::PreviewRenderer::with_gpu();
+    let mut gpu = develop::PreviewRenderer::with_gpu(rawmakase::environment::gpu_options());
     // BUSY=1 keeps a build running meanwhile, as a background build would.
     let stop = std::sync::Arc::new(AtomicBool::new(false));
     let busy = std::env::var_os("BUSY").filter(|v| !v.is_empty()).map(|_| {

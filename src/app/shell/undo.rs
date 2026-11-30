@@ -17,6 +17,15 @@ use std::collections::VecDeque;
 /// Commands kept, as many as History keeps steps.
 const LIMIT: usize = 100;
 
+/// A number that orders the commands made in the same frame, Develop's
+/// edits and the catalog's commands alike: the clock of Develop's undo log
+/// ([`EditSession::with_undo_log`](crate::edit_session::EditSession::with_undo_log)).
+pub(in crate::app) fn sequence() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) enum Command {
     /// Rating, flag or label of one or more photos. `develop` is the photo
@@ -327,11 +336,6 @@ impl Editor {
         self.document.edit.finish_gesture();
         self.sync_undo();
     }
-    /// [`Self::finish_gesture`] for a gesture whose state was just saved.
-    pub(in crate::app) fn finish_saved_gesture(&mut self) {
-        self.document.edit.finish_saved_gesture();
-        self.sync_undo();
-    }
     /// Waits while Sync writes edits, which Undo could otherwise race.
     /// In AI Retouch, the area painted and not sent comes first: its newest
     /// stroke, until it is empty.
@@ -551,7 +555,6 @@ impl Editor {
                     }
                     // Not a change of its own for the log.
                     self.document.edit.take_recorded();
-                    self.document.edit.save_state_mut().mark_changed();
                     self.ensure_analysis();
                     self.schedule();
                     self.messages.note(match synced {

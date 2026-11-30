@@ -5,7 +5,7 @@ use super::source::{EditSource, PreviewAi};
 use super::thumbnails::Worker;
 use crate::app::preferences::monitor::DisplayProfile;
 use crate::catalog::PhotoId;
-use crate::catalog::preview_cache::{PreviewCache, Stamp, StoreOutcome};
+use crate::catalog::preview_cache::{PreviewCache, Previews, Stamp, StoreOutcome};
 use eframe::egui;
 use rawmakase_cancel::Cancel;
 use rawmakase_decode::ai::cache::AiCache;
@@ -96,7 +96,7 @@ pub(in crate::app) enum Pace {
 /// Renders a 640 px edited preview, giving up once the flag is set.
 type RenderEdited = fn(
     &Path,
-    &crate::environment::Libraries,
+    &crate::libraries::Libraries,
     &EditSource,
     Cancel<'_>,
 ) -> anyhow::Result<image::RgbImage>;
@@ -104,7 +104,7 @@ type RenderEdited = fn(
 /// version the result was made for, and the result.
 type RenderWithAi = fn(
     &Path,
-    &crate::environment::Libraries,
+    &crate::libraries::Libraries,
     &crate::storage::Identity,
     &EditSource,
     &rawmakase_decode::ai::cache::AiEntry,
@@ -134,9 +134,9 @@ struct State {
     /// Where AI Denoise's results are, which an edit with it renders from once
     /// finished; none until the app sets it.
     ai: Option<AiCache>,
-    /// The imported lens profiles photos are opened with: the app's context's,
-    /// set before anything is asked for; none until then.
-    libraries: crate::environment::Libraries,
+    /// What photos are opened with: the editor's libraries, given as the
+    /// Library is made.
+    libraries: crate::libraries::Libraries,
 }
 struct Queued {
     job: EditJob,
@@ -212,7 +212,7 @@ impl EditQueue {
         self.0.lock().ai = Some(cache);
     }
     /// Photos are opened with `libraries` from now on.
-    pub(in crate::app::library) fn set_libraries(&self, libraries: crate::environment::Libraries) {
+    pub(in crate::app::library) fn set_libraries(&self, libraries: crate::libraries::Libraries) {
         self.0.lock().libraries = libraries;
     }
     /// Drops the photos asked ahead and not started, for a list shown no
@@ -336,29 +336,29 @@ enum Step {
 /// Closing the queue cancels the renders under way; the worker ends once
 /// they have stopped.
 pub(in crate::app::library) fn spawn_edited(
-    cache_path: PathBuf,
+    previews: Previews,
     wanted: Wanted,
     ctx: egui::Context,
 ) -> Worker<EditQueue, EditResult> {
-    spawn_edited_with(cache_path, wanted, ctx, render_edited)
+    spawn_edited_with(previews, wanted, ctx, render_edited)
 }
 pub(super) fn spawn_edited_with(
-    cache_path: PathBuf,
+    previews: Previews,
     wanted: Wanted,
     ctx: egui::Context,
     render: RenderEdited,
 ) -> Worker<EditQueue, EditResult> {
-    spawn_edited_with_ai(cache_path, wanted, ctx, render, render_edited_with_ai)
+    spawn_edited_with_ai(previews, wanted, ctx, render, render_edited_with_ai)
 }
 pub(super) fn spawn_edited_with_ai(
-    cache_path: PathBuf,
+    previews: Previews,
     wanted: Wanted,
     ctx: egui::Context,
     render: RenderEdited,
     render_ai: RenderWithAi,
 ) -> Worker<EditQueue, EditResult> {
     spawn_edited_with_profiles(
-        cache_path,
+        previews,
         wanted,
         ctx,
         render,
@@ -367,7 +367,7 @@ pub(super) fn spawn_edited_with_ai(
     )
 }
 pub(super) fn spawn_edited_with_profiles(
-    cache_path: PathBuf,
+    previews: Previews,
     wanted: Wanted,
     ctx: egui::Context,
     render: RenderEdited,
@@ -387,8 +387,8 @@ pub(super) fn spawn_edited_with_profiles(
         let renders = Renders {
             background: crate::raw::background_pool(2, "edited-preview").ok(),
             full: crate::raw::background_pool(full_threads, "edited-preview-full").ok(),
-            cache: Arc::new(Mutex::new(PreviewCache::open(&cache_path).ok())),
-            cache_path,
+            cache: Arc::new(Mutex::new(previews.open().ok())),
+            previews,
             wanted,
             results,
             render,
@@ -434,7 +434,7 @@ struct Renders {
     background: Option<rayon::ThreadPool>,
     full: Option<rayon::ThreadPool>,
     cache: Arc<Mutex<Option<PreviewCache>>>,
-    cache_path: PathBuf,
+    previews: Previews,
     wanted: Wanted,
     results: Results,
     render: RenderEdited,
@@ -448,8 +448,8 @@ fn cache(cache: &Mutex<Option<PreviewCache>>) -> std::sync::MutexGuard<'_, Optio
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 /// After a panic the cache, which it may have left mid-write, is opened again.
-fn reopen(at: &Mutex<Option<PreviewCache>>, path: &Path) {
-    *cache(at) = PreviewCache::open(path).ok();
+fn reopen(at: &Mutex<Option<PreviewCache>>, previews: &Previews) {
+    *cache(at) = previews.open().ok();
 }
 impl Renders {
     /// Keeps `image`, rendered from the file at `path` as `stamp` gives it,
@@ -468,7 +468,7 @@ impl Renders {
         match stored {
             Ok(Some(error)) => self.results.send(EditResult::CacheError(error)),
             Ok(None) => {}
-            Err(_) => reopen(&self.cache, &self.cache_path),
+            Err(_) => reopen(&self.cache, &self.previews),
         }
     }
     /// Answers the job at `index` from the cache, else renders it when
@@ -516,7 +516,7 @@ impl Renders {
                 .find_map(|(at, tag)| cache.load_tagged(at, tag).ok().flatten())
         }))
         .unwrap_or_else(|_| {
-            reopen(&self.cache, &self.cache_path);
+            reopen(&self.cache, &self.previews);
             None
         });
         let mut state = self.results.shared.lock();
@@ -584,9 +584,9 @@ impl Renders {
             path: path.clone(),
         });
         drop(state);
-        let (cache_at, cache_path, wanted, results, render, render_ai, profiles) = (
+        let (cache_at, previews, wanted, results, render, render_ai, profiles) = (
             self.cache.clone(),
-            self.cache_path.clone(),
+            self.previews.clone(),
             self.wanted.clone(),
             self.results.clone(),
             self.render,
@@ -648,7 +648,7 @@ impl Renders {
                 Some(image)
             }));
             let image = rendered.unwrap_or_else(|_| {
-                reopen(&cache_at, &cache_path);
+                reopen(&cache_at, &previews);
                 None
             });
             if let Some(error) = cache_error {

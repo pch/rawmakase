@@ -4,7 +4,7 @@
 //! headless export --home <dir> <photo> <out> [--recipe <file>]
 //!                 [--set <control>=<value>]... [--curve <x>,<y>]...
 //! headless bench --home <dir> <photo> [--edge <pixels>] [--runs <count>]
-//!                [--pause <ms>]
+//!                [--pause <ms>] [--device gpu|cpu]
 //! ```
 //!
 //! `export` drives the same editor the Node addon wraps: it opens the photo,
@@ -15,9 +15,10 @@
 //! called directly (the frame, and the draft the library would show before
 //! it), back to back or with a pause between renders, as an editor's come;
 //! and the same editor the addon wraps, from a slider's change to the frame's
-//! RGBA reaching the editor's sink, with no Node.
+//! RGBA reaching the editor's sink, with no Node. `--device cpu` renders on
+//! the CPU where the GPU would (the default), for the two side by side.
 #![forbid(unsafe_code)]
-use rawmakase_core::{Cancel, Context, Decode, Parameter, RawDefaults, View};
+use rawmakase_core::{Cancel, Context, Decode, Gpu, Parameter, RawDefaults};
 use rawmakase_electron::editor::{self, Config, Editor, Update, Work};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -70,6 +71,8 @@ fn export(args: &[String]) -> Result<(), Failure> {
             data_dir: home.join("data"),
             cache_dir: home.join("cache"),
             build_id: "headless".into(),
+            dxc_dir: None,
+            gpu: true,
         },
         |_| {},
     )?;
@@ -78,24 +81,26 @@ fn export(args: &[String]) -> Result<(), Failure> {
         edit += 1;
         edit
     };
-    editor.open(Path::new(photo), next())?;
+    let asked = next();
+    editor.open(Path::new(photo), asked)?;
     for (name, value) in &flags {
         match *name {
             "set" => {
                 let (control, value) = value.split_once('=').ok_or("--set takes name=value")?;
-                editor.set_parameter(control, value.parse()?, next())?;
+                editor.set_parameter(control, value.parse()?, false, next())?;
             }
             "curve" => {
                 let (x, y) = value.split_once(',').ok_or("--curve takes x,y")?;
                 editor.curve_insert(x.parse()?, y.parse()?, next())?;
+                editor.release()?;
             }
             _ => {}
         }
     }
     if let Some(recipe) = flag("recipe") {
-        editor.save_recipe(Path::new(recipe))?;
+        editor.save_as_preset(asked, Path::new(recipe))?;
     }
-    if let Some(note) = editor.export(Path::new(out))? {
+    if let Some(note) = editor.export(asked, Path::new(out))? {
         eprintln!("{note}");
     }
     Ok(())
@@ -119,10 +124,20 @@ fn bench(args: &[String]) -> Result<(), Failure> {
         .find(|(flag, _)| *flag == "home")
         .map(|(_, home)| PathBuf::from(home))
         .ok_or("bench needs --home <dir>")?;
-    let ctx = Context::builder().data_dirs([home.join("data")]).build()?;
+    let gpu = match flags.iter().find(|(flag, _)| *flag == "device") {
+        None | Some((_, "gpu")) => true,
+        Some((_, "cpu")) => false,
+        Some((_, other)) => return Err(format!("--device is gpu or cpu, not {other}").into()),
+    };
+    let ctx = Context::builder()
+        .data_dirs([home.join("data")])
+        .gpu(if gpu { Gpu::default() } else { Gpu::Off })
+        .build()?;
     let opened = ctx.open(photo, Cancel::NEVER)?;
     let image = opened.decode(Decode::Full, Cancel::NEVER)?;
-    let mut recipe = opened.starting_recipe(&ctx.raw_defaults(&RawDefaults::default()))?;
+    let mut recipe = opened
+        .starting_recipe(&ctx.raw_defaults(&RawDefaults::default()))?
+        .recipe;
     let mut renderer = ctx.renderer();
     // The first render of a photo also reduces it for the view; an editor pays
     // that once, when the photo opens.
@@ -138,7 +153,7 @@ fn bench(args: &[String]) -> Result<(), Failure> {
             let work = Work {
                 image: image.clone(),
                 recipe: recipe.clone(),
-                view: View::Fit(edge),
+                view: editor::view_at(edge),
             };
             std::thread::sleep(pause);
             let started = Instant::now();
@@ -148,18 +163,20 @@ fn bench(args: &[String]) -> Result<(), Failure> {
             }
             size = [pixels.width, pixels.height];
         }
-        let due = renderer.draft_due(&image, &recipe, View::Fit(edge));
+        let due = renderer.draft_due(&image, &recipe, editor::view_at(edge));
         Ok((times, size, due.is_some()))
     };
     let (frame, frame_size, draft_due) = times(false)?;
     let (draft, draft_size, _) = times(true)?;
-    let (to_pixels, editor_size) = through_editor(&home, Path::new(photo), edge, runs, pause)?;
+    let gpu_name = ctx.gpu_adapter().ok().map(|a| a.name);
+    let (to_pixels, editor_size) = through_editor(&home, Path::new(photo), edge, runs, pause, gpu)?;
     println!(
         "{}",
         serde_json::json!({
             "photo": photo,
             "runs": runs,
             "pauseMs": pause.as_millis(),
+            "gpu": gpu_name,
             "frame": { "size": frame_size, "ms": frame },
             "draft": { "size": draft_size, "ms": draft, "due": draft_due },
             "sliderToPixels": { "size": editor_size, "ms": to_pixels },
@@ -176,6 +193,7 @@ fn through_editor(
     edge: u32,
     runs: u32,
     pause: Duration,
+    gpu: bool,
 ) -> Result<(Vec<f64>, [u32; 2]), Failure> {
     let (frames_tx, frames) = channel();
     let editor = Editor::new(
@@ -183,6 +201,8 @@ fn through_editor(
             data_dir: home.join("data"),
             cache_dir: home.join("cache"),
             build_id: "headless".into(),
+            dxc_dir: None,
+            gpu,
         },
         move |update| {
             if let Update::Frame {
@@ -211,7 +231,7 @@ fn through_editor(
         let exposure = -1. + 2. * (run % 21) as f32 / 20.;
         std::thread::sleep(pause);
         let started = Instant::now();
-        editor.set_parameter("exposure", exposure, edit)?;
+        editor.set_parameter("exposure", exposure, false, edit)?;
         let (_, shown, at) = wait(edit)?;
         times.push((shown - started).as_secs_f64() * 1000.);
         size = at;

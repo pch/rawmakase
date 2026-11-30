@@ -45,7 +45,7 @@ fn lightroom_smart_collections_sort_target_and_synonyms_are_imported() -> Result
     let source = d.path().join("smart.lrcat");
     lightroom(&source, "50.0")?;
     let destination = d.path().join("smart.rawmakase");
-    import_lightroom(&source, &destination)?;
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &destination)?;
     let cat = Catalog::open(&destination)?;
     let rules = cat.smart_rules()?;
     let five = &rules[&CollectionId(17)];
@@ -78,7 +78,7 @@ fn lightroom_quick_collection_target_is_imported() -> Result<()> {
     let source = d.path().join("quick.lrcat");
     lightroom(&source, "'qc'")?;
     let destination = d.path().join("quick.rawmakase");
-    import_lightroom(&source, &destination)?;
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &destination)?;
     let cat = Catalog::open(&destination)?;
     assert!(cat.has_target_collection()?);
     assert_eq!(cat.target_collection()?, None);
@@ -156,7 +156,7 @@ fn export_as_catalog_keeps_smart_collections() -> Result<()> {
     let source = d.path().join("smart.lrcat");
     lightroom(&source, "50.0")?;
     let imported = d.path().join("smart.rawmakase");
-    import_lightroom(&source, &imported)?;
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &imported)?;
     let cat = Catalog::open(&imported)?;
     let export = cat.export_catalog(
         &ExportScope::Photos(vec![PhotoId(41)]),

@@ -31,7 +31,7 @@ fn a_batch_export_matches_develops_export_pixel_for_pixel() -> anyhow::Result<()
     let mut ids: Vec<(PhotoId, std::path::PathBuf)> =
         c.photos()?.into_iter().map(|p| (p.id, p.path)).collect();
     let metadata = crate::photo::open(&ids[0].1, &crate::photo::LensProfiles::none())?.metadata;
-    let (profiles, _) = crate::camera_profiles::ProfileLibrary::for_tests().installed(&metadata);
+    let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&metadata);
     let base = Recipe::with_profiles(&metadata, &profiles);
     let save = |c: &mut crate::catalog::Catalog,
                 (id, path): &(PhotoId, std::path::PathBuf),
@@ -159,6 +159,7 @@ fn a_batch_export_matches_develops_export_pixel_for_pixel() -> anyhow::Result<()
             &settings("develop"),
             &develop,
             Replace::NoClobber,
+            None,
             Cancel::NEVER,
             |_| {},
         )?;
@@ -181,13 +182,14 @@ fn a_batch_export_matches_develops_export_pixel_for_pixel() -> anyhow::Result<()
                 settings,
                 defaults: defaults.clone(),
                 lenses: crate::photo::LensProfiles::none(),
-                profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
+                profiles: crate::camera_profiles::ProfileLibrary::none(),
                 fits: Default::default(),
                 watermark: None,
                 watermarks: Default::default(),
                 demosaic: Default::default(),
-                cache: editor.decode_cache().clone(),
+                cache: editor.libraries.decoded.clone(),
                 ai: rawmakase_decode::ai::denoise::AiService::refusing("no AI Denoise in tests"),
+                in_flight: Default::default(),
             },
             batch::Lanes::for_machine(2, None),
             Cancel::NEVER,

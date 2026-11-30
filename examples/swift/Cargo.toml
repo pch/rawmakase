@@ -1,0 +1,46 @@
+[package]
+name = "rawmakase-swift"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+description = "A single-view photo editor in SwiftUI on RAWmakase's library: the Rust side, a UniFFI binding"
+license = "MIT"
+publish = false
+
+# A workspace of its own, outside RAWmakase's: this is an app built on the
+# library as a stranger's would be, with its own lock file.
+[workspace]
+
+[lib]
+# A static library for the Swift package's XCFramework; `lib` for the tests.
+crate-type = ["staticlib", "lib"]
+
+[[bin]]
+# UniFFI's generator, which writes the Swift side of the binding from the
+# built library (scripts/build.sh). Built only with the `bindgen` feature, so
+# its command-line parser is no part of the app.
+name = "uniffi-bindgen"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+# The one RAWmakase crate this app depends on, with Metal, the GPU backend of
+# Apple's systems, which its renderers use when there is a hardware adapter,
+# and the CPU otherwise (as where the Rust side is linted on Linux).
+rawmakase-core = { path = "../../crates/rawmakase-core", features = ["gpu-metal"] }
+uniffi = "0.33"
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["tiff", "png"] }
+# Reads a saved recipe back.
+serde_json = "1"
+tempfile = "3"
+
+# The renderer is unusable unoptimized.
+[profile.dev]
+opt-level = 3
+
+[profile.release]
+lto = "thin"

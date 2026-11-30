@@ -11,12 +11,17 @@ use crate::raw_defaults::{
 };
 use crate::xmp::Preset;
 
+/// The raw defaults chosen in Preferences, as choices: what the command line
+/// gives the library.
+pub fn user_raw_default_choices() -> RawDefaults {
+    crate::app::preferences::session::load_session().raw_defaults
+}
+
 /// The raw defaults chosen in Preferences, as the app opens a photo with no edit,
-/// for the command line.
-pub fn user_raw_defaults() -> DevelopDefaults {
-    let lensfun = crate::environment::lensfun(&crate::environment::context()).clone();
+/// for the command line, resolving Lensfun lenses in its `libraries`.
+pub fn user_raw_defaults(libraries: &crate::libraries::Libraries) -> DevelopDefaults {
     DevelopDefaults::load(crate::app::preferences::session::load_session().raw_defaults)
-        .with_lensfun(lensfun)
+        .with_lensfun(libraries.lensfun.clone())
 }
 use eframe::egui;
 use std::sync::Arc;
@@ -56,7 +61,8 @@ impl Editor {
                 self.messages.note(note.clone());
             }
             if *self.document.edit.recipe() != resolved.recipe {
-                self.document.edit.replace(resolved.recipe.clone());
+                // The photo's starting point moved: no change of the user's.
+                self.document.edit.settle_start(resolved.recipe.clone());
                 changed = true;
             }
         }
@@ -94,7 +100,7 @@ impl Editor {
     /// photos without an edit with them. They apply even when the session
     /// cannot be saved, which is returned.
     pub(in crate::app) fn set_raw_defaults(&mut self, settings: RawDefaults) -> anyhow::Result<()> {
-        let defaults = DevelopDefaults::load(settings).with_lensfun(self.lensfun_db().clone());
+        let defaults = DevelopDefaults::load(settings).with_lensfun(self.libraries.lensfun.clone());
         if defaults == *self.raw_defaults {
             return Ok(());
         }
@@ -532,7 +538,7 @@ mod tests {
     }
 
     #[test]
-    fn export_options_alone_make_a_saved_edit_that_defaults_leave_alone() -> anyhow::Result<()> {
+    fn a_saved_edit_equal_to_the_defaults_is_left_alone_by_them() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let raw = dir.path().join("photo.ARW");
         std::fs::write(&raw, b"identity fixture")?;
@@ -565,7 +571,6 @@ mod tests {
             })))
             .unwrap();
         editor.events(&ctx);
-        editor.document.export.quality = 50;
         editor.document.edit.save_state_mut().mark_changed();
         assert!(editor.flush());
         editor.set_raw_defaults(lighten()).unwrap();
@@ -719,9 +724,9 @@ mod tests {
         let loader = crate::app::worker::Loader::new(
             tx,
             egui::Context::default(),
-            crate::decode_cache::DecodeCache::default(),
-            crate::environment::Libraries {
-                profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
+            crate::decode_cache::DecodeCache::none(),
+            crate::libraries::Libraries {
+                profiles: crate::camera_profiles::ProfileLibrary::none(),
                 ..Default::default()
             },
         );
@@ -743,7 +748,7 @@ mod tests {
             }
         };
         let (profiles, _) =
-            crate::camera_profiles::ProfileLibrary::for_tests().installed(&header.metadata);
+            crate::camera_profiles::ProfileLibrary::none().installed(&header.metadata);
         assert_eq!(header.recipe.exposure, 0.7);
         assert_eq!(
             header.recipe,

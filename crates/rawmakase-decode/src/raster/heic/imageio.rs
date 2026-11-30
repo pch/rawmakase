@@ -1,5 +1,5 @@
-//! A HEIC's pixels decoded by macOS's ImageIO, whose HEVC decoder is the
-//! system's, so RAWmakase ships none there.
+//! A HEIC's pixels decoded by ImageIO, on macOS and Apple's other systems,
+//! whose HEVC decoder is the system's, so RAWmakase ships none there.
 //!
 //! ImageIO decodes the file's primary image, grid and all. It is drawn into a
 //! bitmap of the color space the header says (its ICC profile, one built
@@ -61,6 +61,13 @@ use objc2_image_io::{
     kCGImagePropertyPixelFormat, kCGImagePropertyWidth, kCGImageSourceShouldCacheImmediately,
 };
 
+/// The system a failure names: the one whose ImageIO decoded the file.
+const SYSTEM: &str = if cfg!(target_os = "macos") {
+    "macOS"
+} else {
+    "The system"
+};
+
 pub(super) fn pixels(mut file: HeicFile) -> Result<Pixels> {
     // Read through the file the header was read from, not opened again by
     // its path, so ImageIO decodes what the header's checks passed.
@@ -117,7 +124,7 @@ fn drawn(image: &CGImage) -> Result<bool> {
     const SIDE: usize = 16;
     // SAFETY: a constant CoreGraphics defines.
     let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))
-        .ok_or_else(|| anyhow!("macOS can't make an sRGB color space"))?;
+        .ok_or_else(|| anyhow!("{SYSTEM} can't make an sRGB color space"))?;
     let draw = |background: u8| -> Result<Vec<u8>> {
         let mut rgbx = vec![background; SIDE * SIDE * 4];
         // SAFETY: `rgbx` holds SIDE rows of SIDE * 4 bytes, outlives the
@@ -133,7 +140,7 @@ fn drawn(image: &CGImage) -> Result<bool> {
                 CGImageAlphaInfo::NoneSkipLast.0,
             )
         }
-        .ok_or_else(|| anyhow!("macOS could not decode the HEIF image"))?;
+        .ok_or_else(|| anyhow!("{SYSTEM} could not decode the HEIF image"))?;
         let side = SIDE as f64;
         CGContext::draw_image(
             Some(&context),
@@ -183,7 +190,7 @@ fn decoded(image: &CGImage) -> bool {
 }
 
 fn decode(file: &HeicFile, bytes: &[u8]) -> Result<Pixels> {
-    let failed = || anyhow!("macOS could not decode the HEIF image");
+    let failed = || anyhow!("{SYSTEM} could not decode the HEIF image");
     // SAFETY: no options are passed.
     let source =
         unsafe { CGImageSource::with_data(&CFData::from_bytes(bytes), None) }.ok_or_else(failed)?;
@@ -193,7 +200,7 @@ fn decode(file: &HeicFile, bytes: &[u8]) -> Result<Pixels> {
     let status = unsafe { source.status_at_index(index) };
     ensure!(
         status == CGImageSourceStatus::StatusComplete,
-        "macOS could not read the HEIF image"
+        "{SYSTEM} could not read the HEIF image"
     );
     // Decoded now, so a decode that fails can fail here.
     // SAFETY: a constant ImageIO defines, and CoreFoundation's true.
@@ -204,7 +211,7 @@ fn decode(file: &HeicFile, bytes: &[u8]) -> Result<Pixels> {
     // an ImageIO key to a CFBoolean, as it takes.
     let image =
         unsafe { source.image_at_index(index, Some(options.as_ref())) }.ok_or_else(failed)?;
-    ensure!(drawn(&image)?, "macOS could not decode the HEIF image");
+    ensure!(drawn(&image)?, "{SYSTEM} could not decode the HEIF image");
     if let Ok(Some(map)) = &file.map {
         let _ = map
             .decoded
@@ -218,9 +225,11 @@ fn decode(file: &HeicFile, bytes: &[u8]) -> Result<Pixels> {
     let space = if file.hdr_decodes() {
         CGImage::color_space(Some(&image))
             .filter(|space| CGColorSpace::model(Some(space)) == CGColorSpaceModel::RGB)
-            .ok_or_else(|| anyhow!("macOS decoded the HDR HEIF image without an RGB color space"))?
+            .ok_or_else(|| {
+                anyhow!("{SYSTEM} decoded the HDR HEIF image without an RGB color space")
+            })?
     } else {
-        space(file).ok_or_else(|| anyhow!("macOS can't make an sRGB color space"))?
+        space(file).ok_or_else(|| anyhow!("{SYSTEM} can't make an sRGB color space"))?
     };
     // RGB with an unused fourth sample, as CoreGraphics draws no packed RGB:
     // 8-bit, or 16-bit in the Mac's own (little-endian) order.

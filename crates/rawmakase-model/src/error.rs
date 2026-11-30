@@ -53,7 +53,11 @@ macro_rules! kind {
                 Self(Cause::Over(message.into(), cause))
             }
             /// `error`, which already says what happened, as this kind: it
-            /// prints as `error` does, causes and all.
+            /// prints as `error` does, causes and all. `error` itself is not
+            /// in the chain after this kind (it would print twice), so its type
+            /// is hidden from a caller that looks for one: it must not be a
+            /// failure of another kind, a cancelled job above all, which would
+            /// then read as this one. Wrap such an error with `over` instead.
             pub fn from_error(error: anyhow::Error) -> Self {
                 Self(Cause::Error(error))
             }
@@ -84,8 +88,16 @@ kind!(
     Invalid
 );
 kind!(
-    /// Something a job needs isn't there: a camera profile, a preset.
-    Missing
+    /// A camera profile a job needs isn't there.
+    MissingProfile
+);
+kind!(
+    /// A saved preset a job names isn't there.
+    MissingPreset
+);
+kind!(
+    /// A model pack a job runs isn't installed, or was removed while it ran.
+    MissingModel
 );
 kind!(
     /// The file is no longer the one the job was made for.
@@ -108,14 +120,14 @@ mod tests {
 
     #[test]
     fn each_prints_what_the_error_it_replaces_printed() {
-        let message = anyhow::Error::new(Missing::new("No preset is called “Warm”"));
+        let message = anyhow::Error::new(MissingPreset::new("No preset is called “Warm”"));
         assert_eq!(
             printed(&message),
             printed(&anyhow!("No preset is called “Warm”"))
         );
 
         let plain: anyhow::Result<()> = Err(anyhow!("not in the library"));
-        let over = anyhow::Error::new(Missing::over(
+        let over = anyhow::Error::new(MissingProfile::over(
             "Missing camera profile ‘X’",
             anyhow!("not in the library"),
         ));

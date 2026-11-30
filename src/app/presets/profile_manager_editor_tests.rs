@@ -231,7 +231,7 @@ fn changes_and_imports_never_overlap() {
     );
     assert!(editor.managing_profiles());
     editor.import(
-        crate::app::presets::bulk_import::ImportKind::CameraProfiles,
+        crate::import::ImportKind::CameraProfiles,
         vec![temp.path().join("Film/Portra.cube")],
         &ctx,
     );
@@ -350,7 +350,7 @@ fn closing_the_window_keeps_a_running_change_in_charge() {
     editor.profile_manager = None;
     assert!(editor.managing_profiles());
     editor.import(
-        crate::app::presets::bulk_import::ImportKind::CameraProfiles,
+        crate::import::ImportKind::CameraProfiles,
         vec![temp.path().join("Film/Portra.cube")],
         &ctx,
     );

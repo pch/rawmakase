@@ -338,7 +338,7 @@ fn every_camera_raw_key_reads_writes_and_groups_as_before() -> Result<()> {
         source: crate::camera_data::Source::Rendered,
         ..Default::default()
     };
-    let rendered_profiles = crate::camera_profiles::ProfileLibrary::for_tests()
+    let rendered_profiles = crate::camera_profiles::ProfileLibrary::none()
         .installed(&rendered)
         .0;
     let jpeg =

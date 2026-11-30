@@ -443,7 +443,7 @@ impl Preset {
         } else {
             if let Some(name) = self.requested_profile() {
                 r.profile = Some(self.resolve_profile(name, m, profiles).ok_or_else(|| {
-                    rawmakase_model::error::Missing::new(format!(
+                    rawmakase_model::error::MissingProfile::new(format!(
                         "Missing camera profile ‘{name}’ for {}",
                         m.model
                     ))
@@ -933,6 +933,15 @@ impl Preset {
         self.auto_tone_pending().unwrap_or(true)
             || boolean(v, "AutoGrayscaleMix").unwrap_or(Some(true)) == Some(true)
             || v.get("WhiteBalance").is_some_and(|wb| wb == "Auto")
+    }
+
+    /// Whether these settings name an Upright mode, which a preset applied
+    /// to a photo keeps without the corrections it records, the photo being
+    /// analysed for its own. Settings that can't be read count as naming one.
+    pub fn names_upright(&self) -> bool {
+        number(&self.settings, "PerspectiveUpright")
+            .unwrap_or(Some(1.))
+            .is_some_and(|mode| mode != 0.)
     }
 
     /// Lightroom's panel switches. A panel is off when any of its keys says so, and

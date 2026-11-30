@@ -878,12 +878,13 @@ impl Editor {
         // master's family.
         let relink = open.map(|id| (id, open_master.unwrap_or(id), open_move));
         let ctx = ctx.clone();
+        let (libraries, keyword_sets) = (self.libraries.clone(), self.keyword_sets.clone());
         crate::app::task::spawn(
             self.tx.clone(),
             ctx.clone(),
             move |tx| {
                 let result = (|| -> anyhow::Result<Synced> {
-                    let mut catalog = crate::catalog::Catalog::open(&location)?;
+                    let mut catalog = crate::environment::catalogs().open(&location)?;
                     let applied = catalog.apply_folder_sync(
                         &plan,
                         &accepted,
@@ -894,8 +895,15 @@ impl Editor {
                     drop(catalog);
                     // Applied: what follows must not lose it, nor where the
                     // open photo's file went.
-                    let opened = crate::catalog_session::CatalogSession::open(&location)
-                        .map(|opened| crate::app::library::Library::new(opened, ctx.clone()));
+                    let opened =
+                        crate::catalog_session::CatalogSession::open(&location).map(|opened| {
+                            crate::app::library::Library::new(
+                                opened,
+                                ctx.clone(),
+                                &libraries,
+                                &keyword_sets,
+                            )
+                        });
                     let library = match opened {
                         Ok(mut library) => {
                             synced_message(&mut library, &plan, &applied);

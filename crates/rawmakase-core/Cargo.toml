@@ -11,11 +11,17 @@ publish = false
 rawmakase-cancel = { path = "../rawmakase-cancel", version = "0.1.0" }
 rawmakase-decode = { path = "../rawmakase-decode", version = "0.1.0" }
 rawmakase-engine = { path = "../rawmakase-engine", version = "0.1.0" }
+# Editing with History and save state (`edit`, on by default).
+rawmakase-editing = { path = "../rawmakase-editing", version = "0.1.0", optional = true }
+# AI Denoise's service (`ai-denoise`).
+rawmakase-denoise = { path = "../rawmakase-denoise", version = "0.1.0", optional = true }
 # Writing files (`export`, on by default).
 rawmakase-export = { path = "../rawmakase-export", version = "0.1.0", optional = true }
 rawmakase-interop = { path = "../rawmakase-interop", version = "0.1.0" }
 rawmakase-model = { path = "../rawmakase-model", version = "0.1.0" }
 anyhow.workspace = true
+# The GPU's options and adapter, which the `gpu-*` features show.
+wgpu = { workspace = true, optional = true }
 # A frame's RGBA is converted across cores.
 rayon.workspace = true
 
@@ -25,12 +31,20 @@ image.workspace = true
 tempfile.workspace = true
 
 [features]
-default = ["export"]
+default = ["edit", "export"]
+# An edit session: Undo, Redo and unsaved changes over the library's changes
+# to a recipe.
+edit = ["dep:rawmakase-editing"]
 # Writing files: JPEG, TIFF, PNG, JPEG XL, HDR masters and gain maps.
 export = ["dep:rawmakase-export"]
-# The crates' handles on what a context holds, for RAWmakase's own app
-# (`workspace`, no part of the library's surface).
-workspace = []
+# AI Denoise: its service, run on the ONNX Runtime library an app gives,
+# for exports of edits that have it on. Brings the ONNX Runtime binding.
+ai-denoise = ["dep:rawmakase-denoise", "export"]
+# Rendering on the GPU, one feature per backend, none by default: a renderer
+# is the CPU's without one. Each is compiled only on its own systems.
+gpu-metal = ["dep:wgpu", "rawmakase-engine/metal"]
+gpu-vulkan = ["dep:wgpu", "rawmakase-engine/vulkan"]
+gpu-dx12 = ["dep:wgpu", "rawmakase-engine/dx12"]
 
 [lints]
 workspace = true

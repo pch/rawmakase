@@ -25,7 +25,7 @@ use crate::app::library::sync::{
 };
 use crate::app::worker::AutoKind;
 use crate::app::{Editor, Module};
-use crate::catalog::{Catalog, CatalogLocation, PhotoId};
+use crate::catalog::{CatalogLocation, PhotoId};
 use crate::model::settings_groups::GroupSelection;
 use std::collections::VecDeque;
 use std::sync::mpsc;
@@ -298,8 +298,8 @@ impl Editor {
         let defaults = self.raw_defaults.clone();
         let decoding = Decoding {
             demosaic: self.session.demosaic,
-            cache: Some(self.decode_cache().clone()),
-            libraries: crate::environment::libraries(&self.core),
+            cache: Some(self.libraries.decoded.clone()),
+            libraries: self.libraries.clone(),
         };
         let change = BatchChange::AutoSync(Box::new(waiting.change));
         let source = SyncSource::Open(Box::new(waiting.source));
@@ -320,7 +320,7 @@ impl Editor {
             let progress = BatchProgress::new(change.name(), targets.len());
             // A panic (in Upright's analysis, say) still finishes the batch.
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                Catalog::open(&catalog).map(|mut c| {
+                crate::environment::catalogs().open(&catalog).map(|mut c| {
                     crate::app::library::sync::synchronize(
                         &mut c,
                         Some(&source),
@@ -369,7 +369,7 @@ impl Editor {
         self.load_reference();
         if !result.synced.is_empty() {
             let command = crate::app::library::sync::SyncCommand {
-                sequence: crate::edit_session::sequence(),
+                sequence: crate::app::shell::undo::sequence(),
                 change: result.change.clone(),
                 edits: result.synced,
             };

@@ -99,7 +99,10 @@ fn wait_started(path: &Path) {
 fn editor(names: &[&str]) -> (tempfile::TempDir, Editor, Vec<PhotoId>, PathBuf) {
     let (dir, mut e, ids) = editor_with_catalog(names).unwrap();
     let cache = dir.path().join("previews.sqlite3");
-    e.preview_builds = PreviewBuilds::for_tests(cache.clone(), test_render);
+    e.preview_builds = PreviewBuilds::for_tests(
+        crate::catalog::preview_cache::Previews::new(cache.clone()),
+        test_render,
+    );
     (dir, e, ids, cache)
 }
 fn path_of(e: &Editor, id: PhotoId) -> PathBuf {
@@ -274,12 +277,12 @@ fn a_cancel_seen_after_the_render_still_stores_nothing() {
         path: path.clone(),
         record: EditRecord::default(),
         defaults: Default::default(),
-        libraries: crate::environment::Libraries {
-            profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
+        libraries: crate::libraries::Libraries {
+            profiles: crate::camera_profiles::ProfileLibrary::none(),
             ..Default::default()
         },
         demosaic: Demosaic::default(),
-        decode_cache: Default::default(),
+        decode_cache: crate::decode_cache::DecodeCache::none(),
         identity: "a".into(),
         kind: PreviewKind::Standard,
         edge: 2048,
@@ -1048,12 +1051,12 @@ fn a_photo_too_large_for_a_jpeg_fails_with_why() {
         path,
         record: EditRecord::default(),
         defaults: Default::default(),
-        libraries: crate::environment::Libraries {
-            profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
+        libraries: crate::libraries::Libraries {
+            profiles: crate::camera_profiles::ProfileLibrary::none(),
             ..Default::default()
         },
         demosaic: Demosaic::default(),
-        decode_cache: Default::default(),
+        decode_cache: crate::decode_cache::DecodeCache::none(),
         identity: "a".into(),
         kind: PreviewKind::OneToOne,
         edge: 0,
@@ -1293,12 +1296,12 @@ fn a_jpeg_preview_renders_from_the_file() -> anyhow::Result<()> {
         path,
         record: EditRecord::default(),
         defaults: Default::default(),
-        libraries: crate::environment::Libraries {
-            profiles: crate::camera_profiles::ProfileLibrary::for_tests(),
+        libraries: crate::libraries::Libraries {
+            profiles: crate::camera_profiles::ProfileLibrary::none(),
             ..Default::default()
         },
         demosaic: Demosaic::default(),
-        decode_cache: Default::default(),
+        decode_cache: crate::decode_cache::DecodeCache::none(),
         identity: "a".into(),
         kind: PreviewKind::Standard,
         edge: 2048,
@@ -1363,7 +1366,7 @@ fn a_refresh_that_queues_photos_wakes_the_interface() {
     let woken = Arc::new(AtomicUsize::new(0));
     let count = woken.clone();
     e.preview_builds.builder = Some(Builder::start(
-        cache,
+        crate::catalog::preview_cache::Previews::new(cache),
         test_render,
         Arc::new(ExportBackend::cpu_only()),
         move || {

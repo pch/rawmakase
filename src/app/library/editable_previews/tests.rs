@@ -205,7 +205,7 @@ fn a_finished_build_not_yet_taken_keeps_cleanup_waiting() {
         name: "a.ARW".into(),
         path: PathBuf::from("a.ARW"),
         demosaic: Demosaic::default(),
-        decode_cache: crate::decode_cache::DecodeCache::default(),
+        decode_cache: crate::decode_cache::DecodeCache::none(),
         folder: PathBuf::from("copies"),
         recorded: None,
         discards: 0,

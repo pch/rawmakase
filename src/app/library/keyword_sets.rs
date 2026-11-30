@@ -152,7 +152,7 @@ impl KeywordSetPanel {
         }
     }
     /// The sets, read from their folders the first time.
-    fn sets(&mut self) -> &KeywordSetList {
+    pub(super) fn sets(&mut self) -> &KeywordSetList {
         self.list.get_or_insert_with(|| self.store.list())
     }
     /// What the section shows, as the layout keeps it: the set's name, or
@@ -854,10 +854,10 @@ mod tests {
     }
 
     #[test]
-    fn the_library_lists_the_keyword_sets_its_libraries_give() -> anyhow::Result<()> {
+    fn the_library_lists_the_keyword_sets_it_is_given() -> anyhow::Result<()> {
         let (d, mut e, _) = crate::app::testing::editor_with_catalog(&["a.RAF"])?;
-        let data = e.core.data_dirs().first().cloned();
-        let libraries = crate::environment::libraries(&e.core);
+        let data = crate::environment::data_dir();
+        let keyword_sets = e.keyword_sets.clone();
         let library = e.library.as_mut().unwrap();
         // A list read before the catalog's libraries arrive is read again.
         library.keyword_sets.store = KeywordSets::default();
@@ -867,16 +867,13 @@ mod tests {
             lightroom: None,
         };
         own.save("Studio", &Default::default(), false)?;
-        library.set_libraries(&crate::environment::Libraries {
-            keyword_sets: own,
-            ..libraries.clone()
-        });
+        library.keyword_sets.set_store(own);
         assert_eq!(library.keyword_sets.sets().sets.len(), built_in + 1);
-        // The context's own, in its data folder.
-        library.set_libraries(&libraries);
+        // The editor's own, in its data folder.
+        library.keyword_sets.set_store(keyword_sets);
         assert_eq!(
             library.keyword_sets.store.dir,
-            data.map(|d| d.join("Keyword Sets"))
+            Some(data.join("Keyword Sets"))
         );
         Ok(())
     }

@@ -67,7 +67,7 @@ fn main() -> Result<()> {
         ms(start)
     );
     let (profiles, _) =
-        rawmakase::camera_profiles::ProfileLibrary::for_tests().installed(&image.metadata);
+        rawmakase::camera_profiles::ProfileLibrary::none().installed(&image.metadata);
     let recipe = Recipe::with_profiles(&image.metadata, &profiles);
     println!(
         "Camera: {} {}; profile: {:?}",
@@ -101,7 +101,7 @@ fn main() -> Result<()> {
         println!("Open from decode cache: {:.1} ms", ms(t));
         anyhow::ensure!(loaded.pixels == image.pixels, "Decode cache changed pixels");
     }
-    let mut gpu = develop::PreviewRenderer::with_gpu();
+    let mut gpu = develop::PreviewRenderer::with_gpu(rawmakase::environment::gpu_options());
     println!(
         "GPU: {:?}; fallback: {:?}",
         gpu.adapter_name(),
@@ -167,7 +167,9 @@ fn main() -> Result<()> {
                     monitor: None,
                     navigator: None,
                     thumbnail: None,
+                    scope: None,
                     samples: false,
+                    pixels: false,
                     drawn: Vec::new(),
                 };
                 let t = Instant::now();
@@ -242,7 +244,9 @@ fn main() -> Result<()> {
                     monitor: None,
                     navigator: (slot == develop::gpu::Slot::Whole).then_some(360),
                     thumbnail: None,
+                    scope: None,
                     samples: false,
+                    pixels: false,
                     drawn: Vec::new(),
                 };
                 for i in 0..=iterations {

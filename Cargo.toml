@@ -10,7 +10,7 @@ repository = "https://github.com/pch/rawmakase"
 # The control protocol and its command-line client build on their own, without
 # the app's GUI, GPU or native libraries.
 [workspace]
-members = ["crates/rawmakase-cancel", "crates/rawmakase-catalog", "crates/rawmakase-core", "crates/rawmakase-decode", "crates/rawmakase-denoise", "crates/rawmakase-engine", "crates/rawmakase-export", "crates/rawmakase-extension", "crates/rawmakase-extension-protocol", "crates/rawmakase-extensions", "crates/rawmakase-fs", "crates/rawmakase-hdr-merge", "crates/rawmakase-inference", "crates/rawmakase-interop", "crates/rawmakase-model", "crates/rawmakase-model-install", "crates/rawmakase-protocol", "crates/rawmakase-raw", "crates/rawmakase-remote", "crates/rawmakase-selection", "crates/rawmakase-tiff", "extensions/ai-masks", "extensions/example", "extensions/mcp", "extensions/midi", "tools/cargo-rawmakase", "tools/rawmakase-ctl"]
+members = ["crates/rawmakase-cancel", "crates/rawmakase-catalog", "crates/rawmakase-core", "crates/rawmakase-decode", "crates/rawmakase-denoise", "crates/rawmakase-editing", "crates/rawmakase-engine", "crates/rawmakase-export", "crates/rawmakase-extension", "crates/rawmakase-extension-protocol", "crates/rawmakase-extensions", "crates/rawmakase-fs", "crates/rawmakase-hdr-merge", "crates/rawmakase-inference", "crates/rawmakase-interop", "crates/rawmakase-model", "crates/rawmakase-install", "crates/rawmakase-protocol", "crates/rawmakase-raw", "crates/rawmakase-remote", "crates/rawmakase-selection", "crates/rawmakase-tiff", "extensions/ai-masks", "extensions/example", "extensions/mcp", "extensions/midi", "tools/cargo-rawmakase", "tools/rawmakase-ctl"]
 
 # What every crate of the workspace shares. CI and `make check` read the minimum
 # Rust version from the `rust-version` line here.
@@ -57,17 +57,21 @@ tempfile = "3"
 tiff = "0.11.3"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 unicode-normalization = "0.1"
-wgpu = { version = "30", default-features = false, features = ["wgsl"] }
+# `std` for thread-local error scopes and unwinding checks, which eframe turned
+# on for the app; the library builds wgpu without eframe.
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
 
 [dependencies]
 rawmakase-cancel = { path = "crates/rawmakase-cancel", version = "0.1.0" }
-# The library; the app also takes the crates' handles on what its context holds.
-rawmakase-core = { path = "crates/rawmakase-core", version = "0.1.0", features = ["workspace"] }
 rawmakase-catalog = { path = "crates/rawmakase-catalog", version = "0.1.0" }
 rawmakase-decode = { path = "crates/rawmakase-decode", version = "0.1.0" }
 # AI Denoise's service and model pack, shared by the app and the command line.
 rawmakase-denoise = { path = "crates/rawmakase-denoise", version = "0.1.0" }
-rawmakase-engine = { path = "crates/rawmakase-engine", version = "0.1.0" }
+# The library, which `render` and `render-batch` are written over (each GPU
+# backend compiled on its own systems, as the engine's are).
+rawmakase-core = { path = "crates/rawmakase-core", version = "0.1.0", features = ["ai-denoise", "gpu-metal", "gpu-vulkan", "gpu-dx12"] }
+# The GPU backends the app ships, each compiled only on its own systems.
+rawmakase-engine = { path = "crates/rawmakase-engine", version = "0.1.0", features = ["metal", "vulkan", "dx12"] }
 rawmakase-export = { path = "crates/rawmakase-export", version = "0.1.0" }
 # Extensions' secret settings (src/platform/credentials.rs): the system's
 # credential store, behind each platform's store below.
@@ -75,12 +79,14 @@ keyring-core = "1"
 # Installed extensions, for `rawmakase extensions`, and the bundled MCP
 # program `rawmakase mcp` runs.
 rawmakase-extensions = { path = "crates/rawmakase-extensions", version = "0.1.0" }
+# The edit session: History, gestures and save state.
+rawmakase-editing = { path = "crates/rawmakase-editing", version = "0.1.0" }
 rawmakase-fs = { path = "crates/rawmakase-fs", version = "0.1.0" }
 rawmakase-hdr-merge = { path = "crates/rawmakase-hdr-merge", version = "0.1.0" }
 rawmakase-inference = { path = "crates/rawmakase-inference", version = "0.1.0" }
 rawmakase-interop = { path = "crates/rawmakase-interop", version = "0.1.0" }
 rawmakase-model = { path = "crates/rawmakase-model", version = "0.1.0" }
-rawmakase-model-install = { path = "crates/rawmakase-model-install", version = "0.1.0" }
+rawmakase-install = { path = "crates/rawmakase-install", version = "0.1.0" }
 rawmakase-protocol = { path = "crates/rawmakase-protocol", version = "0.1.0" }
 rawmakase-ctl = { path = "tools/rawmakase-ctl", version = "0.1.0" }
 # Verifies a downloaded or imported selection model against its pinned digest.
@@ -117,12 +123,8 @@ notify = "8.2"
 # The HTTP client behind fastframe-update; rustls with bundled roots needs no
 # system TLS library.
 ureq = { version = "3.4", default-features = false, features = ["rustls"] }
-# Lensfun's database comes as a .tar.bz2 (lensfun_install): both read in pure Rust,
-# no libbz2; tar without extended attributes, nothing is unpacked to disk by it.
-bzip2-rs = "0.1"
 # Export Group in Manage Presets writes a .zip, as Lightroom does.
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
-tar = { version = "0.4", default-features = false }
 # Shared egui app foundation (github.com/crmne/fastframe). Not on crates.io
 # yet: pin a tag and update it deliberately.
 fastframe-update = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1", version = "0.17.1" }
@@ -204,6 +206,7 @@ windows-core = "0.62"
 rawmakase-catalog = { path = "crates/rawmakase-catalog", version = "0.1.0", features = ["test-support", "unsynced-commits"] }
 rawmakase-decode = { path = "crates/rawmakase-decode", version = "0.1.0", features = ["test-support"] }
 rawmakase-denoise = { path = "crates/rawmakase-denoise", version = "0.1.0", features = ["test-support"] }
+rawmakase-editing = { path = "crates/rawmakase-editing", version = "0.1.0", features = ["test-support"] }
 rawmakase-engine = { path = "crates/rawmakase-engine", version = "0.1.0", features = ["test-support"] }
 rawmakase-export = { path = "crates/rawmakase-export", version = "0.1.0", features = ["test-support"] }
 rawmakase-interop = { path = "crates/rawmakase-interop", version = "0.1.0", features = ["test-support"] }

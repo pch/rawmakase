@@ -15,6 +15,15 @@ publish = false
 # The one RAWmakase crate this app depends on.
 rawmakase-core = { path = "../../crates/rawmakase-core" }
 
+# The GPU backend of each system the app is built for, which its renderers use
+# when there is a hardware adapter, and the CPU otherwise.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+rawmakase-core = { path = "../../crates/rawmakase-core", features = ["gpu-metal"] }
+[target.'cfg(windows)'.dependencies]
+rawmakase-core = { path = "../../crates/rawmakase-core", features = ["gpu-dx12"] }
+[target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
+rawmakase-core = { path = "../../crates/rawmakase-core", features = ["gpu-vulkan"] }
+
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["tiff", "png"] }
 tempfile = "3"

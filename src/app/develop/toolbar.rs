@@ -513,17 +513,19 @@ impl Editor {
     }
     /// Back to the raw defaults, like Lightroom's Reset.
     pub(in crate::app) fn reset_settings(&mut self) {
-        self.document
-            .edit
-            .name_next_step(crate::app::history::Step::new("Reset Settings", ""));
+        let step = crate::app::history::Step::new("Reset Settings", "");
         let Some(defaults) = self.photo_defaults() else {
-            self.document.edit.replace(Recipe::default());
+            self.document
+                .edit
+                .replace_as_step(Recipe::default(), Some(step));
             return;
         };
         if let Some(note) = defaults.note {
             self.messages.note(note);
         }
-        self.document.edit.replace(defaults.recipe);
+        self.document
+            .edit
+            .replace_as_step(defaults.recipe, Some(step));
     }
 }
 

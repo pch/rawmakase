@@ -30,6 +30,11 @@ function folders() {
     dataDir: path.join(home, 'data'),
     cacheDir: path.join(home, 'cache'),
     buildId: `${built.size}-${Math.round(built.mtimeMs)}`,
+    // Where DirectX 12's shader compiler would ship, beside the addon: the
+    // executable's folder is Electron's own.
+    dxcDir: path.dirname(addonPath),
+    // `--cpu` renders on the CPU, for the measures.
+    gpu: !process.argv.includes('--cpu'),
   }
 }
 
@@ -63,9 +68,9 @@ function wire() {
     })
     return canceled ? null : open(filePaths[0], edit)
   })
-  handle('set', (name, value, edit) => {
+  handle('set', (name, value, held, edit) => {
     edited(edit)
-    return editor.setParameter(name, value, edit)
+    return editor.setParameter(name, value, held, edit)
   })
   handle('reset', (name, edit) => {
     edited(edit)
@@ -75,9 +80,9 @@ function wire() {
     edited(edit)
     return editor.curveInsert(x, y, edit)
   })
-  handle('curve-move', (index, x, y, edit) => {
+  handle('curve-move', (index, x, y, held, edit) => {
     edited(edit)
-    return editor.curveMove(index, x, y, edit)
+    return editor.curveMove(index, x, y, held, edit)
   })
   handle('curve-remove', (index, edit) => {
     edited(edit)
@@ -87,7 +92,32 @@ function wire() {
     edited(edit)
     return editor.curveReset(edit)
   })
-  handle('export', async () => {
+  handle('release', () => editor.release())
+  handle('undo', (edit) => {
+    edited(edit)
+    return editor.undo(edit)
+  })
+  handle('redo', (edit) => {
+    edited(edit)
+    return editor.redo(edit)
+  })
+  // `photo` is the edit that opened the photo Save was pressed for: a photo
+  // that replaced it meanwhile is not saved in its place.
+  handle('save-edit', async (photo) => {
+    let file = probeFolder && path.resolve(probeFolder, 'edit.json')
+    if (!file) {
+      const chosen = await dialog.showSaveDialog(win, {
+        title: 'Save Edit',
+        defaultPath: 'edit.json',
+        filters: [{ name: 'RAWmakase recipe', extensions: ['json'] }],
+      })
+      if (chosen.canceled) return null
+      file = chosen.filePath
+    }
+    return editor.saveEdit(file, photo)
+  })
+  // `photo`, as for a save: the edit that opened the photo Export was pressed for.
+  handle('export', async (photo) => {
     let file = probeFolder && path.resolve(probeFolder, 'export.jpg')
     if (!file) {
       const chosen = await dialog.showSaveDialog(win, {
@@ -102,7 +132,7 @@ function wire() {
       if (chosen.canceled) return null
       file = chosen.filePath
     }
-    const note = await editor.export(file)
+    const note = await editor.export(file, photo)
     return { file, note }
   })
   ipcMain.on('view', (_event, maxEdge, edit) => editor.setView(maxEdge, edit))

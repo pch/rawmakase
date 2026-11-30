@@ -17,14 +17,17 @@ pub struct MetadataDefaults {
     pub copyright: String,
 }
 impl MetadataDefaults {
-    fn path() -> PathBuf {
-        crate::storage::data_dir().join("metadata-defaults.json")
+    fn path(dir: &Path) -> PathBuf {
+        dir.join("metadata-defaults.json")
     }
-    pub fn load() -> Self {
-        crate::storage::read_json_or_default(&Self::path())
+    /// The defaults saved in `dir` (the data folder), or none.
+    pub fn load_in(dir: &Path) -> Self {
+        crate::storage::read_json_or_default(&Self::path(dir))
     }
-    pub fn save(&self) -> Result<()> {
-        crate::storage::atomic_json(&Self::path(), self)
+    /// Saves these defaults in `dir`, where [`MetadataDefaults::load_in`]
+    /// reads them.
+    pub fn save_in(&self, dir: &Path) -> Result<()> {
+        crate::storage::atomic_json(&Self::path(dir), self)
     }
     pub fn is_empty(&self) -> bool {
         self.creator.trim().is_empty() && self.copyright.trim().is_empty()
@@ -44,14 +47,18 @@ pub struct ImportOptions {
     pub later_fields: rawmakase_interop::export_settings::LaterFields,
 }
 impl ImportOptions {
-    fn path() -> PathBuf {
-        crate::storage::data_dir().join("import-options.json")
+    fn path(dir: &Path) -> PathBuf {
+        dir.join("import-options.json")
     }
-    pub fn load() -> Self {
-        crate::storage::read_json_or_default(&Self::path())
+    /// The options saved in `dir` (the data folder), or the defaults; the
+    /// choices a later release added are kept to be saved back.
+    pub fn load_in(dir: &Path) -> Self {
+        crate::storage::read_json_or_default(&Self::path(dir))
     }
-    pub fn save(&self) -> Result<()> {
-        crate::storage::atomic_json(&Self::path(), self)
+    /// Saves these options in `dir`, where [`ImportOptions::load_in`]
+    /// reads them.
+    pub fn save_in(&self, dir: &Path) -> Result<()> {
+        crate::storage::atomic_json(&Self::path(dir), self)
     }
 }
 
@@ -60,31 +67,24 @@ impl ImportOptions {
 /// RAW decoders), so the app passes its reader in: `photo::camera_exif`.
 pub type CameraExifReader = fn(&Path) -> Option<crate::exif::CameraExif>;
 
-/// What photos added from folders get where their files have none: the
-/// Preferences' Creator and Copyright, which give way to the camera's own,
-/// read by the reader given; and the reader of the XMP a RAW's camera
-/// embeds, which the defaults give way to as well. The default is none,
-/// which reads nothing. Also the Preferences' choices for what is done with
-/// the photos added, taken once when adding starts.
+/// What Preferences give photos added from folders, taken once when adding
+/// starts: the Creator and Copyright, where neither the photo's files nor
+/// its camera's EXIF (read by the catalog's
+/// [`FileReaders`](super::FileReaders)) has one, and the choices for what is
+/// done with the photos added. The default is none of either.
 #[derive(Clone, Debug, Default)]
 pub struct NewPhotoDefaults {
     metadata: MetadataDefaults,
-    camera_exif: Option<CameraExifReader>,
-    raw_xmp: Option<super::RawXmpReader>,
     options: ImportOptions,
 }
 impl NewPhotoDefaults {
-    /// `metadata` where `camera_exif` finds no Artist or Copyright of the
-    /// camera's; new photos' RAWs' own XMP read by `raw_xmp`.
-    pub fn new(
-        metadata: MetadataDefaults,
-        camera_exif: CameraExifReader,
-        raw_xmp: super::RawXmpReader,
-    ) -> Self {
+    /// `metadata` where a photo and its camera have none. Whether the camera
+    /// has one is read by the catalog's [`FileReaders`](super::FileReaders):
+    /// a catalog opened without them writes no defaults, rather than put the
+    /// Preferences' Creator or Copyright over a camera's own it can't read.
+    pub fn new(metadata: MetadataDefaults) -> Self {
         Self {
             metadata,
-            camera_exif: Some(camera_exif),
-            raw_xmp: Some(raw_xmp),
             options: ImportOptions::default(),
         }
     }
@@ -96,43 +96,28 @@ impl NewPhotoDefaults {
     pub(super) fn snapshot(&self) -> (MetadataDefaults, ImportOptions) {
         (self.metadata.clone(), self.options.clone())
     }
-    /// These readers, with the Preferences an import journalled.
-    pub(super) fn with_snapshot(&self, metadata: MetadataDefaults, options: ImportOptions) -> Self {
-        Self {
-            metadata,
-            options,
-            ..self.clone()
-        }
-    }
-    /// The readers [`install_file_readers`] installed, with no metadata
-    /// defaults: what recovery of an import starts from, which journalled
-    /// its Preferences but can't journal the readers.
-    pub(super) fn installed() -> Self {
-        match READERS.get() {
-            Some((camera_exif, raw_xmp)) => Self {
-                camera_exif: Some(*camera_exif),
-                raw_xmp: Some(*raw_xmp),
-                ..Self::default()
-            },
-            None => Self::default(),
-        }
+    /// The Preferences an import journalled.
+    pub(super) fn from_snapshot(metadata: MetadataDefaults, options: ImportOptions) -> Self {
+        Self { metadata, options }
     }
     /// Whether the bursts of the photos added are to be stacked.
     pub(super) fn stack_bursts(&self) -> bool {
         self.options.stack_bursts
     }
-    /// What reads the XMP a new photo's RAW embeds; nothing by default.
-    pub(super) fn raw_xmp(&self) -> super::RawXmpReader {
-        self.raw_xmp.unwrap_or(|_| None)
-    }
     /// What of the defaults a photo added from `file` gets: each one the
-    /// metadata read from its files (`read`) and its camera's EXIF both lack.
-    pub(super) fn for_file(&self, file: &Path, read: Option<&Read>) -> Fill {
+    /// metadata read from its files (`read`) and its camera's EXIF, read by
+    /// `camera_exif`, both lack.
+    pub(super) fn for_file(
+        &self,
+        file: &Path,
+        read: Option<&Read>,
+        camera_exif: Option<CameraExifReader>,
+    ) -> Fill {
         let defaults = &self.metadata;
         let (creator, copyright) = (defaults.creator.trim(), defaults.copyright.trim());
         let creator = !creator.is_empty() && read.is_none_or(|r| r.creator.is_none());
         let copyright = !copyright.is_empty() && read.is_none_or(|r| r.copyright.is_none());
-        let Some(camera_exif) = self.camera_exif.filter(|_| creator || copyright) else {
+        let Some(camera_exif) = camera_exif.filter(|_| creator || copyright) else {
             return Fill::default();
         };
         // Read once for both.
@@ -149,19 +134,6 @@ impl NewPhotoDefaults {
                 .then(|| Value::Set(LangAlt::new(defaults.copyright.trim()))),
         }
     }
-}
-
-/// The readers the app gives every photo added (see [`NewPhotoDefaults::new`]),
-/// for what is added when no request carries them: an import recovery
-/// finishes after a crash.
-static READERS: std::sync::OnceLock<(CameraExifReader, super::RawXmpReader)> =
-    std::sync::OnceLock::new();
-
-/// Installs the app's readers of a photo's camera EXIF and a RAW's own XMP,
-/// once per process, for imports recovery finishes. Later calls change
-/// nothing.
-pub fn install_file_readers(camera_exif: CameraExifReader, raw_xmp: super::RawXmpReader) {
-    let _ = READERS.set((camera_exif, raw_xmp));
 }
 
 /// The defaults one added photo gets, worked out before it is written.

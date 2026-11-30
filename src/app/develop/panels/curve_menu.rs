@@ -41,7 +41,7 @@ impl Editor {
     /// The saved curves, read from the Curves folder the first time.
     pub(in crate::app) fn saved_curves(&mut self) -> Vec<SavedCurve> {
         if self.curves.saved.is_none() {
-            self.reload_saved_curves(&SavedCurves::default());
+            self.reload_saved_curves(&SavedCurves::in_data_dir(&crate::environment::data_dir()));
         }
         self.curves.saved.clone().unwrap_or_default()
     }
@@ -152,7 +152,10 @@ impl Editor {
         };
         let saving = self.curves.saving.take().expect("open above");
         if choice == SaveChoice::Save {
-            self.save_point_curve(&SavedCurves::default(), &saving.name);
+            self.save_point_curve(
+                &SavedCurves::in_data_dir(&crate::environment::data_dir()),
+                &saving.name,
+            );
         }
     }
     /// Saves the photo's point curve as `name` in `store`, and lists it.

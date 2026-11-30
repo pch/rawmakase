@@ -85,12 +85,12 @@ fn main() -> Result<()> {
         Cancel::new(&cancel),
     )?;
     let (profiles, _) =
-        rawmakase::camera_profiles::ProfileLibrary::for_tests().installed(&image.metadata);
+        rawmakase::camera_profiles::ProfileLibrary::none().installed(&image.metadata);
     let mut recipe = Recipe::with_profiles(&image.metadata, &profiles);
     recipe.contrast = -0.76;
     recipe.highlights = -0.03;
     let image = std::sync::Arc::new(image);
-    let mut gpu = develop::PreviewRenderer::with_gpu();
+    let mut gpu = develop::PreviewRenderer::with_gpu(rawmakase::environment::gpu_options());
     println!(
         "{} {}, {}x{}, profile {:?}; GPU {:?}, fallback {:?}; Fit {fit} px",
         image.metadata.make,
@@ -107,7 +107,9 @@ fn main() -> Result<()> {
         monitor: None,
         navigator: Some(360),
         thumbnail: None,
+        scope: None,
         samples: false,
+        pixels: false,
         drawn: Vec::new(),
     };
     // Opening the photo: pyramid, device copy, caches.

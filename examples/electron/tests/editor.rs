@@ -30,6 +30,8 @@ fn editor(home: &Path) -> (Editor, Receiver<Frame>) {
         data_dir: home.join("data"),
         cache_dir: home.join("cache"),
         build_id: "test".into(),
+        dxc_dir: None,
+        gpu: true,
     };
     let editor = Editor::new(config, move |update| match update {
         Update::Frame {
@@ -138,12 +140,16 @@ fn edits_cross_as_a_name_and_a_value_and_come_back_as_the_controls_state() {
     let (editor, frames) = editor(home.path());
     editor.open(&chart(), 1).unwrap();
     editor.set_view(300, 1);
-    let control = json(&editor.set_parameter("exposure", 0.5, 2).unwrap());
+    let control = json(&editor.set_parameter("exposure", 0.5, false, 2).unwrap());
     assert_eq!(
         (&control["value"], &control["text"]),
         (&0.5.into(), &"+0.50".into())
     );
-    let control = json(&editor.set_parameter("temperature", 4000., 3).unwrap());
+    let control = json(
+        &editor
+            .set_parameter("temperature", 4000., false, 3)
+            .unwrap(),
+    );
     assert_eq!(control["text"], "4000");
     frame_of(&frames, 3);
     let reset = json(&editor.reset_parameter("exposure", 4).unwrap());
@@ -163,7 +169,7 @@ fn edits_cross_as_a_name_and_a_value_and_come_back_as_the_controls_state() {
     );
     assert_eq!(again["curve"], added["curve"]);
     // A point stays between its neighbours however far it is dragged.
-    let moved = json(&editor.curve_move(1, 2., 0.3, 6).unwrap());
+    let moved = json(&editor.curve_move(1, 2., 0.3, false, 6).unwrap());
     let x = moved["points"][1][0].as_f64().unwrap();
     assert!(x > 0.99 && x < 1., "{x}");
     let removed = json(&editor.curve_remove(1, 7).unwrap());
@@ -171,21 +177,70 @@ fn edits_cross_as_a_name_and_a_value_and_come_back_as_the_controls_state() {
     frame_of(&frames, 7);
 
     assert!(matches!(
-        editor.set_parameter("no such control", 0., 8),
+        editor.set_parameter("no such control", 0., false, 8),
         Err(Error::UnknownControl(_))
     ));
-    match editor.set_parameter("exposure", 99., 8) {
+    match editor.set_parameter("exposure", 99., false, 8) {
         Err(Error::Library(e)) => assert_eq!(e.kind(), rawmakase_core::ErrorKind::Invalid),
         other => panic!("{other:?}"),
     }
     assert!(matches!(
-        editor.curve_move(9, 0.5, 0.5, 8),
+        editor.curve_move(9, 0.5, 0.5, false, 8),
         Err(Error::NoSuchPoint(9))
     ));
     // Reset puts a moved end back too.
-    editor.curve_move(0, 0., 0.2, 9).unwrap();
+    editor.curve_move(0, 0., 0.2, false, 9).unwrap();
     let reset = json(&editor.curve_reset(10).unwrap());
     assert_eq!(reset["points"], serde_json::json!([[0.0, 0.0], [1.0, 1.0]]));
+}
+
+/// Undo, Redo and whether there are unsaved changes come from the edit
+/// session: a drag is one step once let go, and saving the recipe leaves none.
+#[test]
+fn history_and_unsaved_changes_cross_from_the_edit_session() {
+    let home = tempfile::tempdir().unwrap();
+    let (editor, frames) = editor(home.path());
+    let state = json(&editor.open(&chart(), 1).unwrap());
+    let history = |canundo: bool, canredo: bool, unsaved: bool| serde_json::json!({ "canUndo": canundo, "canRedo": canredo, "unsaved": unsaved });
+    assert_eq!(state["history"], history(false, false, false));
+    editor.set_view(300, 1);
+    // A slider dragged and let go: one step.
+    editor.set_parameter("exposure", 0.2, true, 2).unwrap();
+    let held = json(&editor.set_parameter("exposure", 0.5, true, 3).unwrap());
+    assert_eq!(held["history"], history(true, false, true));
+    assert_eq!(json(&editor.release().unwrap()), history(true, false, true));
+    // A curve point added and dragged: another.
+    editor.curve_insert(0.5, 0.4, 4).unwrap();
+    let moved = json(&editor.curve_move(1, 0.5, 0.6, false, 5).unwrap());
+    assert_eq!(moved["history"], history(true, false, true));
+
+    let undone = json(&editor.undo(6).unwrap());
+    assert_eq!(undone["curve"]["points"].as_array().unwrap().len(), 2);
+    assert_eq!(undone["controls"][2]["text"], "+0.50");
+    frame_of(&frames, 6);
+    let undone = json(&editor.undo(7).unwrap());
+    assert_eq!(undone["controls"][2]["text"], "0.00");
+    assert_eq!(undone["history"], history(false, true, true));
+    let redone = json(&editor.redo(8).unwrap());
+    assert_eq!(redone["controls"][2]["text"], "+0.50");
+    assert_eq!(redone["history"], history(true, true, true));
+    frame_of(&frames, 8);
+
+    let saved = home.path().join("edit.json");
+    assert_eq!(
+        json(&editor.save_edit(1, &saved).unwrap()),
+        history(true, true, false)
+    );
+    assert!(saved.exists());
+    // A new change drops the step undone, and needs saving again.
+    let changed = json(&editor.set_parameter("contrast", 0.1, false, 9).unwrap());
+    assert_eq!(changed["history"], history(true, false, true));
+    // A save that fails (onto a folder) leaves it unsaved.
+    assert!(editor.save_edit(1, home.path()).is_err());
+    assert_eq!(
+        json(&editor.describe())["history"],
+        history(true, false, true)
+    );
 }
 
 /// A new view or photo cancels the renders of the old one; whatever of them was
@@ -198,7 +253,7 @@ fn a_change_of_view_or_photo_leaves_only_the_new_ones_frames() {
     for (edge, edit) in [(900, 1), (850, 2), (800, 3), (333, 4)] {
         editor.set_view(edge, edit);
         editor
-            .set_parameter("contrast", edge as f32 / 2000., edit)
+            .set_parameter("contrast", edge as f32 / 2000., false, edit)
             .unwrap();
     }
     assert_eq!(frame_of(&frames, 4).edge, 333);
@@ -220,4 +275,118 @@ fn a_change_of_view_or_photo_leaves_only_the_new_ones_frames() {
         json(&editor.describe())["photo"]["name"],
         "synthetic-d50.dng"
     );
+}
+
+/// A save started while another is writing waits for it, so writes land in
+/// the order their recipes were taken: the file ends with the newest recipe,
+/// never an older one whose write finished last, and nothing is left unsaved.
+#[test]
+fn a_save_during_another_leaves_the_file_with_the_newer_recipe() {
+    let home = tempfile::tempdir().unwrap();
+    let (editor, _frames) = editor(home.path());
+    editor.open(&chart(), 1).unwrap();
+    let saved = home.path().join("edit.json");
+    editor.set_parameter("exposure", 0.5, false, 2).unwrap();
+    // The first save's write is held until the test lets it go.
+    let (started, has_started) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let first = {
+        let (editor, saved) = (editor.clone(), saved.clone());
+        std::thread::spawn(move || {
+            editor
+                .save_with(1, &saved, |recipe, path| {
+                    started.send(()).unwrap();
+                    released.recv().unwrap();
+                    recipe.save_to(path)
+                })
+                .unwrap()
+        })
+    };
+    has_started.recv().unwrap();
+    editor.set_parameter("exposure", 1., false, 3).unwrap();
+    let (done, second_done) = std::sync::mpsc::channel();
+    let second = {
+        let (editor, saved) = (editor.clone(), saved.clone());
+        std::thread::spawn(move || {
+            let history = editor.save_edit(1, &saved).unwrap();
+            done.send(()).unwrap();
+            history
+        })
+    };
+    // The second waits for the first: it does not finish while the first
+    // write is held (unordered, it would, and the first would then land last).
+    let finished_first = second_done
+        .recv_timeout(std::time::Duration::from_millis(500))
+        .is_ok();
+    release.send(()).unwrap();
+    first.join().unwrap();
+    second.join().unwrap();
+    assert!(!finished_first, "the second save did not wait");
+    let file = json(&std::fs::read_to_string(&saved).unwrap());
+    assert_eq!(file["recipe"]["exposure"].as_f64().unwrap() as f32, 1.);
+    assert_eq!(json(&editor.describe())["history"]["unsaved"], false);
+}
+
+/// A save names its photo when it is asked for: one waiting behind another's
+/// write while another photo opens writes nothing and marks nothing, rather
+/// than that photo's recipe to the file chosen for the first.
+#[test]
+fn a_save_whose_photo_was_replaced_writes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let (editor, _frames) = editor(home.path());
+    editor.open(&chart(), 1).unwrap();
+    editor.set_parameter("exposure", 0.5, false, 2).unwrap();
+    let held = home.path().join("held.json");
+    let saved = home.path().join("edit.json");
+    let (started, has_started) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let first = {
+        let (editor, held) = (editor.clone(), held.clone());
+        std::thread::spawn(move || {
+            editor
+                .save_with(1, &held, |recipe, path| {
+                    started.send(()).unwrap();
+                    released.recv().unwrap();
+                    recipe.save_to(path)
+                })
+                .unwrap()
+        })
+    };
+    has_started.recv().unwrap();
+    // Another photo opens while the save asked for the first (edit 1) waits.
+    let other = chart().with_file_name("synthetic-d50.dng");
+    editor.open(&other, 3).unwrap();
+    let second = {
+        let (editor, saved) = (editor.clone(), saved.clone());
+        std::thread::spawn(move || editor.save_edit(1, &saved))
+    };
+    editor.set_parameter("exposure", 1., false, 4).unwrap();
+    release.send(()).unwrap();
+    first.join().unwrap();
+    assert!(matches!(second.join().unwrap(), Err(Error::Superseded)));
+    assert!(!saved.exists());
+    assert_eq!(json(&editor.describe())["history"]["unsaved"], true);
+    // Asked for the photo shown, it saves.
+    let shown = json(&editor.describe())["photo"]["asked"].as_u64().unwrap() as u32;
+    assert_eq!(shown, 3);
+    editor.save_edit(shown, &saved).unwrap();
+    assert_eq!(json(&editor.describe())["history"]["unsaved"], false);
+}
+
+/// An export names its photo when it is asked for, as a save does: once
+/// another photo has opened in its place (as one opening at launch can while
+/// Export's dialog is up), it writes nothing.
+#[test]
+fn an_export_whose_photo_was_replaced_writes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let (editor, _frames) = editor(home.path());
+    editor.open(&chart(), 1).unwrap();
+    let out = home.path().join("out.png");
+    editor
+        .open(&chart().with_file_name("synthetic-d50.dng"), 3)
+        .unwrap();
+    assert!(matches!(editor.export(1, &out), Err(Error::Superseded)));
+    assert!(!out.exists());
+    editor.export(3, &out).unwrap();
+    assert!(out.exists());
 }

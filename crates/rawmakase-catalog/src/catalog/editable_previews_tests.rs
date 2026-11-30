@@ -443,7 +443,7 @@ fn a_copy_found_elsewhere_than_read_before_the_transaction_is_left() -> Result<(
     let (a, path) = fx.photos[0].clone();
     record(&mut fx.cat, a, &path)?;
     let root = fx.cat.roots()?[0].0;
-    let computer = fx.cat.computer.id.clone();
+    let computer = fx.cat.opener.computer.id.clone();
     let other = fx.dir.join("other");
     std::fs::create_dir(&other)?;
     std::fs::write(other.join("a.NEF"), b"another photo")?;

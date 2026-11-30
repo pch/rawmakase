@@ -11,7 +11,7 @@
 //! scale is arbitrary (medians reach 10⁵, beyond half precision's 65,504). Every value is
 //! checked finite when stored and when loaded. Saved edits never need the cache.
 use crate::ai::denoise::Layout;
-use crate::decode_cache::{Dir, Namespace, cache_dir, entry_in, purge, read_at, trim};
+use crate::decode_cache::{Dir, Namespace, entry_in, purge, read_at, trim};
 use anyhow::{Result, ensure};
 use half::f16;
 use rayon::prelude::*;
@@ -84,16 +84,8 @@ struct Shared {
     /// The build whose entries the cache reads and writes.
     build: String,
     limit: AtomicU64,
-}
-impl Default for AiCache {
-    /// The desktop's: the platform's cache folder, keyed by this executable.
-    fn default() -> Self {
-        Self::under(
-            &cache_dir(),
-            DEFAULT_LIMIT,
-            &crate::decode_cache::build_identity(),
-        )
-    }
+    /// False for [`AiCache::none`], which keeps nothing.
+    kept: bool,
 }
 impl AiCache {
     /// AI Denoise's results in their subfolder of the cache folder `cache`, up
@@ -112,6 +104,21 @@ impl AiCache {
             }),
             build: build.into(),
             limit: AtomicU64::new(limit),
+            kept: true,
+        }))
+    }
+    /// No cache, as [`crate::decode_cache::DecodeCache::none`]: a result a
+    /// cache would refuse to store is still refused.
+    pub fn none() -> Self {
+        Self(Arc::new(Shared {
+            default: PathBuf::new(),
+            dir: RwLock::new(Dir {
+                path: PathBuf::new(),
+                chosen: None,
+            }),
+            build: String::new(),
+            limit: AtomicU64::new(0),
+            kept: false,
         }))
     }
     /// The build whose results this cache reads and writes.
@@ -128,12 +135,18 @@ impl AiCache {
     /// Keeps entries in this cache's subfolder of `folder` (the decode cache's chosen
     /// folder), or in the default directory for `None`.
     pub fn set_folder(&self, folder: Option<&Path>) {
+        if !self.0.kept {
+            return;
+        }
         *self.0.dir.write().unwrap_or_else(|e| e.into_inner()) =
             Dir::of_in(AI, folder, &self.0.default);
     }
     /// [`set_folder`](Self::set_folder), then removes the previous directory's entries,
     /// as [`crate::decode_cache::DecodeCache::relocate`] does.
     pub fn relocate(&self, folder: Option<&Path>) -> std::io::Result<usize> {
+        if !self.0.kept {
+            return Ok(0);
+        }
         let next = Dir::of_in(AI, folder, &self.0.default);
         next.create()?;
         tempfile::tempfile_in(&next.path)?;
@@ -146,6 +159,9 @@ impl AiCache {
     }
     /// Removes every entry, and nothing else. Returns how many.
     pub fn purge(&self) -> usize {
+        if !self.0.kept {
+            return 0;
+        }
         purge(&self.dir(), AI.extension)
     }
     pub fn limit(&self) -> u64 {
@@ -158,11 +174,14 @@ impl AiCache {
         entry_in(&self.dir(), key, AI.extension)
     }
     pub fn contains(&self, key: &str) -> bool {
-        self.file(key).is_file()
+        self.0.kept && self.file(key).is_file()
     }
     /// The entry for `key`; `None` on a miss or an unusable entry (truncated, another
     /// key, a value that is not finite).
     pub fn load(&self, key: &str) -> Option<AiEntry> {
+        if !self.0.kept {
+            return None;
+        }
         let path = self.file(key);
         let entry = read(&path, key).ok()?;
         let _ = fs::File::options()
@@ -188,6 +207,10 @@ impl AiCache {
             .collect();
         if !half.par_iter().all(|b| f16::from_bits(*b).is_finite()) {
             return Err(BeyondHalfPrecision.into());
+        }
+        // Refused as a kept one would be, then not kept.
+        if !self.0.kept {
+            return Ok(());
         }
         let header = serde_json::to_vec(&Header {
             format: FORMAT,
@@ -320,6 +343,18 @@ mod tests {
         }
         assert!(cache.load("other").is_none());
         Ok(())
+    }
+
+    /// No cache keeps nothing, but refuses what a cache refuses: the service
+    /// fails a job on a result beyond half precision either way.
+    #[test]
+    fn no_cache_refuses_a_result_a_cache_would() {
+        let raw = entry(8, 8, [0, 0], 1.3e5);
+        let error = AiCache::none().store("raw", &raw).unwrap_err();
+        assert!(error.is::<BeyondHalfPrecision>());
+        let fine = entry(8, 8, [0, 0], 1.);
+        AiCache::none().store("fine", &fine).unwrap();
+        assert!(!AiCache::none().contains("fine"));
     }
 
     #[test]

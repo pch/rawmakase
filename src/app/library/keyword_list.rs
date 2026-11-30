@@ -404,7 +404,7 @@ impl Library {
                 if committed.value.before != committed.value.after {
                     self.messages.note(summary.to_string());
                     self.keyword_done.push(KeywordCommand {
-                        sequence: crate::edit_session::sequence(),
+                        sequence: crate::app::shell::undo::sequence(),
                         change: committed.value,
                         place: self.place(),
                         summary: summary.to_string(),

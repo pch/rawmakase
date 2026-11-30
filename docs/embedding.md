@@ -3,12 +3,20 @@
 `rawmakase-core` is RAWmakase for other apps: one crate an app links to open,
 decode, edit, render and export photos as RAWmakase does, without the desktop
 interface. This guide is for the programmer writing that app. How the library
-is being built, and what comes next, is the [library plan](embedding-plan.md).
+was built, and what was deliberately left for later, is the
+[library plan](embedding-plan.md).
 
-**Status: being built.** One photo, start to finish: opening it, decoding,
-editing its settings, presets and Auto, rendering a view and exporting a
-file. Catalogs, the edit session, the GPU and AI Denoise come in the plan's
-later steps. Nothing is stable before 1.0: pin a release tag.
+**What it does:** one photo, start to finish: opening it, decoding, editing
+its settings, presets and Auto, with Undo, Redo and unsaved changes in an
+edit session, rendering a view on the CPU or the GPU and exporting a file,
+with AI Denoise (the `ai-denoise` feature). Catalogs, Merge to HDR and
+downloading model packs come when an app asks for them. Nothing is stable
+before 1.0: pin a release tag. The library's public items are listed in
+[`crates/rawmakase-core/public-api.txt`](../crates/rawmakase-core/public-api.txt),
+which CI compares with the code. The listing names the library's own
+items; a type it re-exports from a crate under it (`ToneCurve`, `Control`,
+`OutputSpace` and the others the listing's `pub use` lines name) is listed
+by name only, so a change to one of their methods is not seen there.
 
 ## Depending on it
 
@@ -23,6 +31,14 @@ rawmakase-core = { git = "https://github.com/pch/rawmakase", tag = "vX.Y.Z" }
 That is the only RAWmakase crate an app names. The crates under it
 (`rawmakase-model`, `rawmakase-decode` and the others) are how it is built;
 their own public items promise nothing.
+
+It builds for Linux, Windows, macOS, and iOS and iPadOS (`aarch64-apple-ios`,
+and `aarch64-apple-ios-sim` for the simulator). On Apple's systems a HEIC is
+decoded by ImageIO, and the library links ImageIO's name for an ISO gain map,
+which macOS 15 and iOS and iPadOS 18 added: an app built on it runs on those
+or later.
+[`examples/swift`](../examples/swift/README.md) shows it from SwiftUI
+through UniFFI, with tests that run in the iOS simulator.
 
 ## The context
 
@@ -45,15 +61,18 @@ What the context takes today:
 | --- | --- | --- |
 | The data folders, in order | Imported lens profiles, camera profiles and XMP presets are looked for in each one's `lens-profiles`, `camera-profiles` and `xmp-presets`; Lensfun's database and the presets' order are kept in the first | None: only RAWmakase's own profiles and presets |
 | The cache folder, its limits and a build id, given together | Decoded photos and AI Denoise's results are kept there, up to the limits (4 GiB and 10 GiB by default), and Camera Look's fits | No cache |
+| A folder chosen for the cache's entries (`ContextBuilder::cache_folder`) | Decoded photos and AI Denoise's results are kept in it instead, as the desktop's Preferences choose one | The cache folder's own |
+| The GPU, with a `gpu-*` feature (`ContextBuilder::gpu`) | What renderers render on: a device of the context's own, opened with the backends, flags, power preference and DirectX compiler's folder an app gives (`Gpu::Open`), or none (`Gpu::Off`) | A device of its own, with every backend compiled in |
+| This computer's own data folder, with `ai-denoise` (`ContextBuilder::local_data_dir`) | AI Denoise's model pack is looked for in its `models`, where the desktop installs it | None: no model |
+| The ONNX Runtime library, with `ai-denoise` (`ContextBuilder::onnx_runtimes`) | The library files AI Denoise may run on, by their absolute paths, tried in order until one loads; never looked for | None: AI Denoise fails saying so |
 
 The build id names the build that made a cache's entries; entries of another
 id are not read. There is no default, since a default would let a newer
 library read an older one's results: give one that changes whenever your app
 or the library changes, such as your app's version and build number.
 
-More values join as the library takes them (fonts, the GPU, the ONNX
-Runtime's path); a value is offered only once the library reads it from the
-context.
+More values join as the library takes them (fonts, catalogs' folders); a
+value is offered only once the library reads it from the context.
 
 What a photo without an edit starts from is not the context's, since an
 app's preferences change it while photos are open: `Context::raw_defaults`
@@ -64,20 +83,56 @@ ones keeps what it started from.
 
 ## A photo, start to finish
 
+A whole program: open a photo, edit it in a session with Undo, save the
+edit, read it back and export it. A context needs nothing to start with: no
+data folder means only RAWmakase's own profiles and presets, and no cache
+means each decode reads the file again. `Cancel::NEVER` is the `Cancel` of
+work nothing will cancel; an app's own is `Cancel::new(&flag)`, over an
+`AtomicBool` it sets.
+
 ```rust
-use rawmakase_core::{Cancel, Decode, ExportSettings, Parameter, RawDefaults, View};
+use rawmakase_core::{
+    Cancel, Context, EditSession, Existing, ExportRequest, Gesture, Parameter, RawDefaults,
+    Recipe, View,
+};
 
-let defaults = ctx.raw_defaults(&RawDefaults::default()); // Adobe Default
-let photo = ctx.open(path, cancel)?;            // metadata and the profiles that fit
-let mut recipe = photo.starting_recipe(&defaults)?;
-photo.set(&mut recipe, Parameter::Temperature, 5200.)?; // white balance follows
-recipe.curve_mut().insert([0.25, 0.2]);         // the point curve, by its methods
+fn main() -> rawmakase_core::Result<()> {
+    let ctx = Context::builder().build()?;
+    let photo = ctx.open("photo.dng", Cancel::NEVER)?; // metadata and the profiles that fit
+    let defaults = ctx.raw_defaults(&RawDefaults::default()); // Adobe Default
+    let started = photo.starting_recipe(&defaults)?; // and a note if the defaults couldn't be used
+    let mut session = EditSession::new(started.recipe);
 
-let image = photo.decode(Decode::Full, cancel)?; // reads the file again
-let frame = ctx.render(&image, &recipe, View::Fit(2048), cancel)?;
-let rgba = frame.rgba8();
+    // Each change is one History step; `edit` returns what the change returns.
+    let exposure = photo.value(session.recipe(), Parameter::Exposure);
+    session.edit(Gesture::Released, |r| photo.set(r, Parameter::Exposure, exposure + 0.5))?;
+    session.edit(Gesture::Released, |r| photo.set(r, Parameter::Temperature, 5200.))?; // kelvin
+    session.edit(Gesture::Released, |r| r.curve_mut().insert([0.25, 0.2]));
+    session.undo(); // the curve point
+    session.redo();
 
-ctx.export(&photo, &recipe, &ExportSettings::default(), "out.jpg", false, cancel, |_| {})?;
+    // Where the edit is kept is the app's: the recipe to write, then how
+    // the write went. A file of it is written whole or not at all.
+    if let Some(save) = session.begin_save() {
+        let written = save.recipe().save_to("photo.edit.json");
+        session.finish_save(save, written.map_err(|e| format!("{e:#}")));
+    }
+    let recipe = Recipe::load_from("photo.edit.json")?;
+
+    let image = photo.decode(rawmakase_core::Decode::Full, Cancel::NEVER)?;
+    let frame = ctx.render(&image, &recipe, View::Fit(1024), Cancel::NEVER)?;
+    println!("{}x{} on screen", frame.width(), frame.height());
+
+    let request = ExportRequest {
+        existing: Existing::Replace, // without it, a file already there is `Exists`
+        ..ExportRequest::new("photo.jpg")
+    };
+    let exported = photo.export(&recipe, &request, Cancel::NEVER, |_| {})?;
+    for notice in &exported.notices {
+        eprintln!("photo.jpg: {notice}");
+    }
+    Ok(())
+}
 ```
 
 - **A photo** keeps its metadata and the camera profiles that fit, not a
@@ -86,23 +141,166 @@ ctx.export(&photo, &recipe, &ExportSettings::default(), "out.jpg", false, cancel
   opened (`Changed`).
 - **A recipe** is the library's `Recipe`, changed by the library's rules.
   Change a slider with
-  `Photo::set`, which brings along what depends on it, and draw it from
-  `Photo::control`: its range, step, scale, value and text. Each
+  `Photo::set`, which brings along what depends on it, in the units its
+  slider shows (Temperature in kelvin for a RAW, relative for a rendered
+  file), read it with `Photo::value`, and draw it from `Photo::control`: its
+  range, step, scale, value and text. A profile is
+  one of `Photo::profiles`, or a file read for the photo
+  (`Photo::load_profile`), chosen with `Photo::set_profile`. Each
   `Parameter` has a name (`exposure`, `temperature`) for a binding.
-  Presets apply with `Photo::apply_preset`, measuring their Auto settings
-  on a decode, and `Photo::auto_tone` and `auto_white_balance` are the
-  Basic panel's Auto.
+  HDR and AI Denoise are switches on the recipe itself (`set_hdr`,
+  `set_ai_denoise`), which need nothing of the photo. Presets apply with
+  `Photo::apply_preset`, measuring their Auto settings on a decode and
+  their Upright on a full one, and `Photo::auto_tone` and `auto_white_balance` are the Basic
+  panel's Auto.
+- **An edit session** (`EditSession`, the `edit` feature, on by default)
+  holds the recipe while it is edited, with its History and whether it has
+  changes not yet saved. Each change is `EditSession::edit` with the same
+  calls on the recipe it is given (`Photo::set`, the curve's methods), and
+  a `Gesture` saying whether the control is still held: a drag is one
+  History step once it is released (or `release` is called), and a change
+  that changes nothing is none. `undo`, `redo`, `can_undo`, `can_redo` and
+  `has_unsaved_changes` are what an Edit menu shows. Where the recipe is
+  saved is the app's: `begin_save` gives a `Save` with the recipe to write,
+  and `finish_save` takes it back with how the write went, so an edit made
+  while it is written, on another thread, still needs saving afterwards, and
+  the result of a save another has replaced counts for nothing.
 - **A renderer** (`Context::renderer`) is kept by the thread that renders
   a view: the whole photo at a size, or a region at 100%. Before an edit's
   frame, `Renderer::draft_due` says whether a reduced draft should be shown
   first, as the desktop does, and `render_draft` renders it.
-- **An export** develops the photo in full, using a full decode the app
-  holds, and writes the format its file's extension names, as its
+- **An export** (`Photo::export`) develops the photo in full, using a full
+  decode the app holds, and writes what an `ExportRequest` asks: its
+  target, in the format the file's extension names, encoded as its
   `ExportSettings` choose (quality, color space, HDR, size, metadata). It
-  never replaces a file unless asked, and never the photo's own.
+  never replaces a file unless the request says `Existing::Replace`, and
+  never the photo's own. It returns what it wrote (`Exported`: the size,
+  an HDR export's peak) and what it has to say of the file as `Notice`s (a
+  JPEG over its size limit, a Guided Upright whose guides couldn't be
+  solved), which print in the desktop's words. A preset's Upright mode or
+  Straighten Auto is measured for the photo by `apply_preset` and
+  `apply_settings` when they are given its full decode, so a render shows
+  what the export writes; given a half-size draft or nothing, they leave it
+  unmeasured, a render leaves it out, and the export measures it on its full
+  decode, as the desktop's batch export does. It renders on the CPU, the reference, unless the context was built
+  with `gpu_exports(true)` (a `gpu-*` feature): faster, with the GPU's
+  pixels.
+- **A recipe's saved form** (`Recipe::to_json`, `Recipe::from_json`) is the
+  whole edit, spots, masks and profile with it, in the versioned form
+  RAWmakase saves edits in, which later releases read: what an app keeps
+  as a photo's edit, in a file with `Recipe::save_to` (written beside it
+  and put in place, so a failed save leaves the last one) and
+  `Recipe::load_from`, or wherever else it keeps them. A preset
+  (`Photo::save_as_preset`) is what is shared between photos, and leaves
+  the photo's own parts out; `Context::recipe_from_preset` reads it back as
+  a recipe to render as it stands. `Context::load_preset` reads XMP presets
+  (Lightroom's, Camera Raw's) to apply to a photo with `apply_preset`, not
+  this file: applying a RAWmakase preset over a photo's own edit waits for
+  an app that asks.
 
 A context is cheap to clone, and a clone is the same context. It is `Send` and
 `Sync`.
+
+## AI Denoise
+
+With the `ai-denoise` feature, an export of an edit with AI Denoise on runs
+it, as the desktop's export does. Its service is the app's:
+`Context::ai_denoise` makes one, with one worker thread that loads the model
+once and runs one photo at a time, and the app keeps it, gives it to each
+export that needs it (`ExportRequest::ai_denoise`), and stops it when it is
+done (`AiDenoise::stop`, which waits until the deadline it is given and no
+longer). Its results are kept in the context's cache, so an export of the
+same file again, with any setting changed, reuses the result.
+
+An edit has AI Denoise on through `Recipe::set_ai_denoise(true)`, as the
+Detail panel's switch does it: Luminance and Color noise reduction go to 0,
+since the denoised photo has no noise left for them, and its Amount
+(`Parameter::AiDenoiseAmount`) is kept. That is the edit to make. An edit
+whose saved form has only the switch on keeps its Color noise reduction and
+renders a little differently (on one test photo, by up to 3 of 255 on 8% of
+its pixels).
+
+```rust
+let ctx = Context::builder()
+    .local_data_dir(&app.local_data)       // models/ holds the model pack
+    .onnx_runtimes([&app.onnx_runtime_library]) // the library files themselves
+    .cache(&app.cache_dir, CacheLimits::default(), app.build_id())
+    .build()?;
+let ai = ctx.ai_denoise();
+let request = ExportRequest { ai_denoise: Some(ai.clone()), ..ExportRequest::new(out) };
+photo.export(&recipe, &request, cancel, |_| {})?;
+ai.stop(Duration::from_secs(3));
+```
+
+The library downloads nothing: the model pack is installed in the local
+data folder's `models` by the desktop app (or, once the plan's `install`
+feature joins, by the app through the library). Without it, an export of an
+edit with AI Denoise on is `Missing(Model)`; without a service in the request,
+with another context's, or with a context given no local data folder or no
+ONNX Runtime library, it is `Invalid`; with a service that was stopped,
+`Other`; and without the feature, `Unsupported`. Each is refused before the
+photo decodes. Libraries given none of which loads (no such file, not an
+ONNX Runtime library, or a version this build can't use) are `Invalid` too,
+as giving none is: they are the app's values, and the message names each
+with why. That is found out when the model first loads, after the photo has
+decoded. The library looks for none: an app that found several, such as its
+own download and the one it was installed with, gives each
+(`ContextBuilder::onnx_runtimes`), and they are tried in that order
+until one loads. A renderer does not
+run AI Denoise: a frame of an edit with it on renders as if it were off.
+
+A process runs one ONNX Runtime, loaded the first time a model runs: a
+second context none of whose libraries is the one loaded is refused, naming
+them and the one loaded, when it first runs one.
+
+## The GPU
+
+Renderers render on the GPU with one of the `gpu-*` features: `gpu-metal`,
+`gpu-vulkan` or `gpu-dx12`, each wgpu's backend of that name, none on by
+default and each compiled only on its own systems. An app turns on its
+target's, as the examples do:
+
+```toml
+[target.'cfg(target_vendor = "apple")'.dependencies]
+rawmakase-core = { git = "…", tag = "…", features = ["gpu-metal"] }
+[target.'cfg(windows)'.dependencies]
+rawmakase-core = { git = "…", tag = "…", features = ["gpu-dx12"] }
+[target.'cfg(all(unix, not(target_vendor = "apple")))'.dependencies]
+rawmakase-core = { git = "…", tag = "…", features = ["gpu-vulkan"] }
+```
+
+Without one, there is no GPU to configure and every renderer is the CPU's.
+With one, the context opens a device of its own when its first renderer is
+made, unless told not to (`Gpu::Off`). Its backends are tried in the
+order `GpuOptions::backends` gives, by default DirectX 12 before Vulkan as
+the desktop tries them (#623). Nothing is read from the
+environment: DirectX 12's shader compiler is loaded from the folder
+`GpuOptions::dxc_dir` names, never from beside the executable, which in an
+Electron app is Electron's, and FXC compiles without it.
+`Context::gpu_adapter` names the adapter, or says why there is none.
+
+A renderer on the GPU renders what the GPU port covers there and the rest on
+the CPU; `Frame::on_gpu` says which. A frame asked for as pixels
+(`Renderer::render`) is finished on the GPU and read back as 8-bit RGBA, so
+its `rgb16` is the 8-bit values widened. A frame is pixels, never a texture
+on the app's own device: no app on the library draws with wgpu yet (Electron
+and SwiftUI can't use its textures), so the plan defers that until one asks.
+
+A frame larger than the device's textures or buffers is finished on the CPU,
+and the next one that fits is the GPU's again. A device
+that is lost or destroyed is not recovered: renders on it fail, and today
+may panic inside wgpu, so an app that loses its device makes a new context.
+
+Each renderer compiles its shaders as it first needs them, which costs more
+than a small frame on the CPU: `Context::render`, which keeps nothing,
+renders a frame of up to a megapixel on the CPU and a larger one on a new
+renderer on the GPU (on a 24 MP photo on a Radeon 780M, 339 ms on the CPU
+against 404 ms on the GPU at 512 pixels, and 1,759 against 512 ms in full).
+An editor, or an app rendering many thumbnails on one thread, keeps a
+`Renderer`, which renders on the GPU every time. The GPU
+port's agreement with the CPU is validated on an Apple M1 Pro; other GPUs
+can differ a little more (an AMD Radeon 780M exceeds two of its test
+tolerances slightly).
 
 ## Errors
 
@@ -113,7 +311,7 @@ happened, for the kinds an app treats differently:
 | --- | --- | --- |
 | `Cancelled` | The `Cancel` the call was given was set | Nothing: the app asked for it |
 | `Unsupported` | A file or request RAWmakase doesn't handle (a CMYK JPEG) | Says so, with the message |
-| `Missing` | A file, camera profile or preset that isn't there | Offers to find or install it |
+| `Missing(what)` | Something named isn't there: a `File`, a `Profile` an edit names, the `Raster` a mask or AI Remove spot was made from, or the `Model` AI Denoise runs | Offers to find or install it |
 | `Changed` | The file is not the one the work was made for | Opens the photo again |
 | `Exists` | The destination is already there | Asks whether to replace it |
 | `Invalid` | A recipe, setting or value that doesn't validate | Shows the message |
@@ -127,7 +325,9 @@ the `rawmakase` command line prints its errors. `ErrorKind` is
 
 The API is synchronous. Long operations take a `Cancel`; an export reports
 progress through a callback; pixel work runs on rayon's pools. The library
-starts no thread of its own.
+starts one thread of its own: AI Denoise's worker, when its service is first
+asked for a result. It ends when the app stops the service, or when the last
+handle on it is dropped, and nothing waits for it as it ends.
 
 `Context`, `Photo`, `Image` and `Error` are `Send` and `Sync`; a `Renderer`
 is `Send` and belongs to one thread. An editor that renders while its
@@ -145,17 +345,49 @@ after the render it is in; nothing joins the thread.
 
 ## What is shared in a process
 
-Two contexts in one process, with different folders, each have their own
-caches. What the library keeps once per process, and why sharing it can't
-change a result, is listed in the plan
-([What stays process-wide](embedding-plan.md#what-stays-process-wide)) and
-moves here as each part is built.
+Two contexts in one process, with different folders, each see their own
+profiles, presets, lens corrections and caches. The library keeps a few
+things once per process, each where sharing can't change a result:
+
+- **The mask store**: a raster is named by the digest of its pixels and
+  checked against it when read, so whichever reader has it gives the same
+  pixels. Two contexts share rasters and nothing else.
+- **Content-addressed caches**: the recipe asset cache and the look
+  sources, verified the same way (the look sources are never freed, which a
+  long-running process will notice before a desktop does); a color
+  transform, the parsed profile catalogue and a Camera Look fit being made;
+  and the last AI Remove patches decoded, four at most and up to 192 MiB
+  together.
+- **The ONNX Runtime library**, which a process loads once: a context none
+  of whose libraries is the one loaded is refused, naming them and the one
+  loaded, when it first runs a model.
+- **The lock that keeps GPU work off a surface being resized.**
+- **Two things a process can only do once.** Where HEIC is decoded by the
+  system's libheif (Unix other than Apple's), the library is opened once and
+  a handler registered for the process's exit waits up to two seconds for
+  decodes still running, then ends the process at once rather than let
+  libheif's own teardown crash under them. On Apple platforms, a Core ML
+  load that stalls past a minute turns the Neural Engine off for the rest
+  of the process.
+
+## Selections
+
+Select Subject, Sky and Background run models the library doesn't link:
+they are `rawmakase-selection`'s, beside it, which the desktop runs through
+its AI masks extension. A mask made from a selection names its pixels,
+which RAWmakase keeps in its catalog, apart from the recipe: a render or an
+export of a recipe with one whose pixels this process hasn't been given is
+`Missing(Raster)`, and `Photo::save_as_preset` refuses one as `Invalid`.
+Giving the library coverage as a mask, and the selection crate's own
+documented surface, come when an app asks for them.
 
 ## Changes
 
-The library's public items are listed in
-[`crates/rawmakase-core/public-api.txt`](../crates/rawmakase-core/public-api.txt),
-which CI compares with the code. Each change to them is noted here.
+Each change to the library's public items is noted here. Nothing is
+promised before 1.0. The items are listed in
+`crates/rawmakase-core/public-api.txt` and compared in CI, which also checks
+that every type an item names is one an app can name from the library; a
+change to the listing comes with a line here.
 
 - **Started**: `Context` with its cache (folder, limits, build id), `Error`
   and `ErrorKind`.
@@ -165,7 +397,8 @@ which CI compares with the code. Each change to them is noted here.
   `Context::open`, `presets`, `load_preset`, `renderer`, `render` and
   `export` (the `export` feature, on by default); `Photo`, `Decode`, `Image`
   and `DecodeStats`; `Parameter`, `Control`, `Scale`, `Preset` and `Applied`;
-  `Photo::save_recipe` and `Context::load_recipe`;
+  `Photo::save_recipe` and `Context::load_recipe` (now `save_as_preset`
+  and `recipe_from_preset`);
   `Renderer`, `Frame` and `View`; `Mailbox`, `Numbered`, `Taken` and `Shown`; and the
   model's `Recipe`, `Metadata`, `CameraProfile`, `ToneCurve` and `Inserted`,
   interop's `RawDefaults` and `ExportSettings`, and `Cancel`, re-exported.
@@ -204,8 +437,7 @@ which CI compares with the code. Each change to them is noted here.
   `CameraDefault` are the library's values. `Cancelled`, which
   `Cancel::check` returns, is re-exported. The model's methods on these,
   which took the decoder's metadata and camera profiles, are no longer
-  shown, and the listing check refuses any item that names a type an app
-  can't name from the library.
+  shown, and no item names a type an app can't name from the library.
 - **Raw defaults given to each photo**: `ContextBuilder::raw_defaults` is
   gone. `Context::raw_defaults` reads raw defaults into `Defaults`, which
   `Photo::starting_recipe` takes, so an app whose preferences change gives
@@ -217,3 +449,80 @@ which CI compares with the code. Each change to them is noted here.
   `Rendered` run what an editor's render thread does, which the Electron
   example had written out; `Mailbox`, `Numbered`, `Taken` and `Shown` are
   no longer shown.
+- **The GPU**: the `gpu-metal`, `gpu-vulkan` and `gpu-dx12` features, and
+  with them `Gpu`, `GpuOptions` and `GpuBackend`, `ContextBuilder::gpu`,
+  `Context::gpu_adapter`, and wgpu, re-exported as `wgpu`.
+  `Frame::on_gpu` and `into_rgba8` are there with or without them.
+- **No texture path yet**: `Renderer::present` and `present_draft`,
+  `Presented`, `reconfiguring_surface`, `Gpu::Device` and `Gpu::limits`
+  are gone, before any release had them: no app on the library drew with
+  wgpu. A frame is pixels, finished on the GPU.
+- **Kinds the docs promised**: a recipe with another camera's profile is
+  `Invalid`, `Photo::save_recipe`'s refusal of a mask made from a selection
+  is `Invalid`, and sensor data RAWmakase can't develop is `Unsupported`,
+  where each was `Other`.
+- **One-off frames by size**: `Context::render` renders a frame of up to a
+  megapixel on the CPU, with or without a GPU feature, and a larger one on
+  the GPU; a kept `Renderer` uses the GPU.
+- **A named full-size view**: `View::Full` renders the whole photo at its
+  full size, which `View::Fit(0)` did; a `Fit` within 0 pixels is
+  `Invalid`.
+- **Export from the photo, as a request**: `Context::export` is gone.
+  `Photo::export` takes the recipe, an `ExportRequest` (its `target`,
+  `settings` and `existing`, an `Existing` in place of a `bool`), the
+  `Cancel` and the progress callback, and returns an `Option<Notice>` in
+  place of an `Option<String>`. A photo exports through the context it was
+  opened with; a second context is no longer passed.
+- **What is missing**: `ErrorKind::Missing` carries a `Missing`: a `File`,
+  a `Profile` (a camera profile an edit names, or a calibration or look
+  that a catalog's edit names) or a `Raster` (a mask's or an AI Remove
+  spot's pixels).
+  Nothing the library does can miss a preset or a model yet; `Missing` is
+  `#[non_exhaustive]` for when they can.
+- **Files the readers refuse are unsupported**: an AVIF that isn't AV1 or
+  needs a crop applied, and a HEIF image that isn't HEVC or needs a
+  property RAWmakase doesn't apply, are `Unsupported`, where they were
+  `Other`.
+- **Auto measures its own photo**: `Photo::auto_tone`,
+  `auto_white_balance` and `apply_preset` refuse an image that is not a
+  decode of the photo's file (the same file, and, where both were read, the
+  same size and first 64 KB as opened) as `Invalid`, where they measured
+  whatever they were given.
+- **An edit session**: the `edit` feature, on by default, with
+  `EditSession`, its `Gesture` and the `Save` a save begins with.
+- **What `render` needed** (step 20, the command line written over the
+  library): `Photo::starting_recipe` returns `Started`, the recipe and the
+  note the desktop shows when a photo's raw defaults could not be used;
+  `Photo::export` returns `Exported` (the size written, an HDR export's
+  peak and the `Notice`), and with `ContextBuilder::gpu_exports` renders
+  on the context's GPU; `Photo::load_profile` reads a profile file for the photo, and
+  `Photo::set_profile` takes one, as it refuses only another camera's;
+  `Recipe::to_json` and `Recipe::from_json`, the whole edit as RAWmakase
+  saves one; `ContextBuilder::cache_folder`, a folder chosen for the
+  cache's entries, which `build` refuses without a cache;
+  `ContextBuilder::keep_decodes`, for a program that reads the cache but
+  adds no photo's decode to it; and
+  `Photo::apply_settings`, an XMP's settings applied as they stand, whole or
+  refused, keeping the Upright corrections they record, where
+  `apply_preset` applies what fits the photo, as Develop does.
+- **AI Denoise**: the `ai-denoise` feature, with `ContextBuilder::local_data_dir`
+  and `onnx_runtimes`, `Context::ai_denoise`, `AiDenoise` (`is_installed`,
+  `stop`) and `ExportRequest::ai_denoise`; `Missing::Model`. An export of an
+  edit with AI Denoise on runs it with the request's service, where it was
+  refused as `Unsupported`; without the feature it still is. AI Denoise is
+  switched on with `Recipe::set_ai_denoise` (read with `ai_denoise`), which
+  zeroes Luminance and Color as Lightroom's switch does; a context may be
+  given several runtimes, tried in order.
+- **Finishing** (stages 5 and 6): `Photo::save_recipe` and
+  `Context::load_recipe` are `Photo::save_as_preset` and
+  `Context::recipe_from_preset`, named for the preset they write and read.
+  `Exported::notice` is `Exported::notices`, a list, with
+  `Notice::GuidedUpright`: an export measures what the edit has yet to
+  measure (a preset's Upright or Straighten Auto) on its full decode,
+  where it left it out. `EditSession::begin_save` is `#[must_use]`.
+  `Recipe::save_to` and `Recipe::load_from` keep the whole edit in a file,
+  written whole or not at all. `apply_preset` and `apply_settings` measure
+  a preset's Upright on a full decode they are given, and
+  `Preset::measures_photo` says so for one that names an Upright mode (a
+  preset changing a lens setting needs the full decode too, which it can't
+  see: pass the full decode whenever the app holds one).

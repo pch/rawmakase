@@ -21,7 +21,9 @@ fn js_error(error: editor::Error) -> napi::Error {
         editor::Error::Superseded => Status::Cancelled,
         editor::Error::Library(e) => match e.kind() {
             ErrorKind::Cancelled => Status::Cancelled,
-            ErrorKind::Invalid | ErrorKind::Unsupported | ErrorKind::Missing => Status::InvalidArg,
+            ErrorKind::Invalid | ErrorKind::Unsupported | ErrorKind::Missing(_) => {
+                Status::InvalidArg
+            }
             _ => Status::GenericFailure,
         },
         _ => Status::InvalidArg,
@@ -35,6 +37,10 @@ pub struct Folders {
     pub data_dir: String,
     pub cache_dir: String,
     pub build_id: String,
+    /// The folder DirectX 12's shader compiler is looked for in, on Windows.
+    pub dxc_dir: Option<String>,
+    /// Whether frames render on the GPU, where there is one.
+    pub gpu: bool,
 }
 
 /// A rendered frame, or a render's failure, as JavaScript receives it.
@@ -48,6 +54,8 @@ pub struct Rendered {
     pub height: u32,
     /// The render on the Rust side, in milliseconds.
     pub render_ms: f64,
+    /// Whether the GPU rendered it.
+    pub gpu: bool,
     /// RGBA, 8 bits a channel; absent when the render failed.
     pub pixels: Option<Buffer>,
     pub error: Option<String>,
@@ -73,6 +81,8 @@ impl Addon {
             data_dir: folders.data_dir.into(),
             cache_dir: folders.cache_dir.into(),
             build_id: folders.build_id,
+            dxc_dir: folders.dxc_dir.map(Into::into),
+            gpu: folders.gpu,
         };
         let editor = Editor::new(config, move |update| {
             let message = match update {
@@ -87,6 +97,7 @@ impl Addon {
                     width: pixels.width,
                     height: pixels.height,
                     render_ms,
+                    gpu: pixels.gpu,
                     pixels: Some(pixels.rgba.into()),
                     error: None,
                 },
@@ -96,6 +107,7 @@ impl Addon {
                     width: 0,
                     height: 0,
                     render_ms: 0.,
+                    gpu: false,
                     pixels: None,
                     error: Some(message),
                 },
@@ -122,9 +134,15 @@ impl Addon {
     }
 
     #[napi]
-    pub fn set_parameter(&self, name: String, value: f64, edit: u32) -> napi::Result<String> {
+    pub fn set_parameter(
+        &self,
+        name: String,
+        value: f64,
+        held: bool,
+        edit: u32,
+    ) -> napi::Result<String> {
         self.editor
-            .set_parameter(&name, value as f32, edit)
+            .set_parameter(&name, value as f32, held, edit)
             .map_err(js_error)
     }
 
@@ -141,9 +159,16 @@ impl Addon {
     }
 
     #[napi]
-    pub fn curve_move(&self, index: u32, x: f64, y: f64, edit: u32) -> napi::Result<String> {
+    pub fn curve_move(
+        &self,
+        index: u32,
+        x: f64,
+        y: f64,
+        held: bool,
+        edit: u32,
+    ) -> napi::Result<String> {
         self.editor
-            .curve_move(index, x as f32, y as f32, edit)
+            .curve_move(index, x as f32, y as f32, held, edit)
             .map_err(js_error)
     }
 
@@ -158,16 +183,44 @@ impl Addon {
     }
 
     #[napi]
+    pub fn release(&self) -> napi::Result<String> {
+        self.editor.release().map_err(js_error)
+    }
+
+    #[napi]
+    pub fn undo(&self, edit: u32) -> napi::Result<String> {
+        self.editor.undo(edit).map_err(js_error)
+    }
+
+    #[napi]
+    pub fn redo(&self, edit: u32) -> napi::Result<String> {
+        self.editor.redo(edit).map_err(js_error)
+    }
+
+    #[napi]
     pub fn describe(&self) -> String {
         self.editor.describe()
     }
 
-    /// Exports the photo; resolves with what the export has to say, if anything.
+    /// Saves the edit of the photo opened as edit `photo`; resolves with the
+    /// session's history.
     #[napi]
-    pub fn export(&self, path: String) -> AsyncTask<Export> {
+    pub fn save_edit(&self, path: String, photo: u32) -> AsyncTask<SaveEdit> {
+        AsyncTask::new(SaveEdit {
+            editor: self.editor.clone(),
+            path: path.into(),
+            photo,
+        })
+    }
+
+    /// Exports the photo opened as edit `photo`; resolves with what the export
+    /// has to say, if anything.
+    #[napi]
+    pub fn export(&self, path: String, photo: u32) -> AsyncTask<Export> {
         AsyncTask::new(Export {
             editor: self.editor.clone(),
             path: path.into(),
+            photo,
         })
     }
 }
@@ -194,6 +247,7 @@ impl Task for Open {
 pub struct Export {
     editor: Editor,
     path: PathBuf,
+    photo: u32,
 }
 
 impl Task for Export {
@@ -201,10 +255,31 @@ impl Task for Export {
     type JsValue = Option<String>;
 
     fn compute(&mut self) -> napi::Result<Option<String>> {
-        self.editor.export(&self.path).map_err(js_error)
+        self.editor.export(self.photo, &self.path).map_err(js_error)
     }
 
     fn resolve(&mut self, _env: Env, note: Option<String>) -> napi::Result<Option<String>> {
         Ok(note)
+    }
+}
+
+pub struct SaveEdit {
+    editor: Editor,
+    path: PathBuf,
+    photo: u32,
+}
+
+impl Task for SaveEdit {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> napi::Result<String> {
+        self.editor
+            .save_edit(self.photo, &self.path)
+            .map_err(js_error)
+    }
+
+    fn resolve(&mut self, _env: Env, history: String) -> napi::Result<String> {
+        Ok(history)
     }
 }

@@ -10,7 +10,7 @@ fn counting(
 ) -> (Renders, Receiver<EditResult>) {
     fn render(
         _: &Path,
-        _: &crate::environment::Libraries,
+        _: &crate::libraries::Libraries,
         _: &EditSource,
         _: Cancel<'_>,
     ) -> anyhow::Result<image::RgbImage> {
@@ -33,7 +33,7 @@ fn rendering_with(
         background: None,
         full: None,
         cache: Arc::new(Mutex::new(cache)),
-        cache_path: PathBuf::new(),
+        previews: crate::catalog::preview_cache::Previews::new(PathBuf::new()),
         wanted,
         results: Results {
             tx,
@@ -397,7 +397,7 @@ fn a_file_changed_while_its_edited_preview_renders_is_shown_not_kept() -> anyhow
     /// Changes the file it renders, as a save to it mid-render does.
     fn render(
         path: &Path,
-        _: &crate::environment::Libraries,
+        _: &crate::libraries::Libraries,
         _: &EditSource,
         _: Cancel<'_>,
     ) -> anyhow::Result<image::RgbImage> {
@@ -439,7 +439,7 @@ fn a_file_changed_while_its_edited_preview_renders_is_shown_not_kept() -> anyhow
 fn an_edited_preview_the_cache_fails_to_keep_is_reported() -> anyhow::Result<()> {
     fn render(
         _: &Path,
-        _: &crate::environment::Libraries,
+        _: &crate::libraries::Libraries,
         _: &EditSource,
         _: Cancel<'_>,
     ) -> anyhow::Result<image::RgbImage> {

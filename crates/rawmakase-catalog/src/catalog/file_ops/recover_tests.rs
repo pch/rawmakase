@@ -773,7 +773,7 @@ fn where_a_member_is_is_decided_by_the_exact_name_in_its_folder() -> Result<()> 
             id: fsops::entry(&from)?.id,
             identity: Identity::read(&from)?,
         };
-        let computer = fx.cat.computer.id.clone();
+        let computer = fx.cat.opener.computer.id.clone();
         fx.cat.db.write(|w| {
             journal::insert(
                 w,

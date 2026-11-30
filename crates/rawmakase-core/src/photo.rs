@@ -45,14 +45,16 @@ pub struct Photo {
     /// A rendered file (JPEG, PNG, TIFF…), which opening decodes.
     rendered: Option<Arc<CameraImage>>,
     /// A RAW's last full decode by [`Photo::decode`], while an [`Image`] of
-    /// it is held: the next full decode through the same context is that
-    /// one.
+    /// it is held: the next full decode, and an export's, is that one.
     full: Mutex<Weak<CameraImage>>,
 }
 
 impl Context {
-    /// Opens the photo at `path`: a RAW by its extension, anything else as a
-    /// rendered file (JPEG, PNG, TIFF, WebP, AVIF, HEIF, JPEG XL).
+    /// Opens the photo at `path`: a RAW by its extension, unless its content
+    /// is a JPEG or a PNG, and anything else as a rendered file (JPEG, PNG,
+    /// TIFF, WebP, AVIF, HEIF, JPEG XL). A TIFF under a name listed neither
+    /// way (an Olympus ORI, a Sinarback STI) opens as the RAW it is when the
+    /// RAW decoders read it.
     ///
     /// A RAW's header and metadata are read, and its pixels are left for
     /// [`Photo::decode`]. A rendered file is decoded here, which is why opening
@@ -148,27 +150,32 @@ impl Photo {
     }
 
     /// The settings this photo starts from when it has no edit: `defaults`,
-    /// with the profiles that fit, as the desktop opens a new photo. A
-    /// rendered file (a JPEG, say) starts from its own look whatever they
-    /// say.
+    /// with the profiles that fit, as the desktop opens a new photo, and why
+    /// the defaults chosen for it could not be used, when they could not (a
+    /// preset that is gone, a profile this camera lacks). A rendered file (a
+    /// JPEG, say) starts from its own look whatever they say.
     ///
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) when they don't make a
     /// valid recipe.
-    pub fn starting_recipe(&self, defaults: &crate::Defaults) -> Result<Recipe> {
+    pub fn starting_recipe(&self, defaults: &crate::Defaults) -> Result<Started> {
         let resolved = edits::Start::Defaults(defaults.0.clone())
             .resolve(&self.metadata, &self.profiles)
             .map_err(Error::of)?;
         let recipe = Recipe(resolved.recipe);
         recipe.validate()?;
-        Ok(recipe)
+        Ok(Started {
+            recipe,
+            note: resolved.warnings.into_iter().next(),
+        })
     }
 
     /// Decodes the photo's pixels. A long operation: seconds for a large RAW
     /// that is not in the cache.
     ///
-    /// A full decode is kept in the context's cache, when it has one, and comes
+    /// A full decode is kept in the context's cache, when it has one and
+    /// keeps decodes ([`ContextBuilder::keep_decodes`](crate::ContextBuilder::keep_decodes)), and comes
     /// from there next time. While an [`Image`] of the last full decode is
-    /// held, a full decode, and [`Context::export`](crate::Context), use it
+    /// held, a full decode, and an export, use it
     /// and read nothing; otherwise each decode reads the file again. Each
     /// checks that the file is still the one opened.
     ///
@@ -176,61 +183,56 @@ impl Photo {
     /// is no longer the one opened, [`ErrorKind::Missing`](crate::ErrorKind::Missing)
     /// when it is gone, and [`ErrorKind::Cancelled`](crate::ErrorKind::Cancelled).
     pub fn decode(&self, decode: Decode, cancel: Cancel<'_>) -> Result<Image> {
-        self.decode_in(&self.ctx, decode, true, cancel)
+        self.decode_in(decode, false, cancel)
     }
 
-    /// [`Photo::decode`] with `ctx`'s lens profiles and cache, keeping a
-    /// full decode there only when `keep`: an export reads the cache and
-    /// leaves it as it was, as the desktop's does.
+    /// [`Photo::decode`], or an export's decode (`for_export`), which reads
+    /// the context's cache and leaves it as it was, as the desktop's does, and
+    /// isn't held for the next decode. An app's own full decode is kept in the
+    /// cache unless the context keeps none
+    /// ([`ContextBuilder::keep_decodes`](crate::ContextBuilder::keep_decodes)),
+    /// and is held either way.
     pub(crate) fn decode_in(
         &self,
-        ctx: &Context,
         decode: Decode,
-        keep: bool,
+        for_export: bool,
         cancel: Cancel<'_>,
     ) -> Result<Image> {
+        let keep = !for_export && self.ctx.keeps_decodes();
         cancelled(cancel, "Decoding cancelled")?;
         self.still_the_file_opened()?;
         let held = || {
             let full = self.full.lock().unwrap_or_else(PoisonError::into_inner);
-            // Decoded with this context's lens profiles, as asked.
-            full.upgrade().filter(|_| ctx.is(&self.ctx))
+            full.upgrade()
         };
         let image = match (&self.rendered, decode) {
             (Some(image), _) => image.clone(),
             (None, Decode::Full) if let Some(image) = held() => image,
             (None, _) => {
-                let image = Arc::new(self.decode_raw(ctx, decode, keep, cancel)?);
-                // Only a decode the cache has kept: one an export made isn't,
-                // and a decode that used it would leave the cache without it.
-                if decode == Decode::Full && keep && ctx.is(&self.ctx) {
+                let image = Arc::new(self.decode_raw(decode, keep, cancel)?);
+                // An app's decode, which the next decode and an export use
+                // while the app holds it; an export's own is let go of.
+                if decode == Decode::Full && !for_export {
                     *self.full.lock().unwrap_or_else(PoisonError::into_inner) =
                         Arc::downgrade(&image);
                 }
                 image
             }
         };
-        Ok(Image::new(image, &self.path))
+        Ok(Image::new(image, &self.path, self.identity.clone()))
     }
 
-    fn decode_raw(
-        &self,
-        ctx: &Context,
-        decode: Decode,
-        keep: bool,
-        cancel: Cancel<'_>,
-    ) -> Result<CameraImage> {
+    fn decode_raw(&self, decode: Decode, keep: bool, cancel: Cancel<'_>) -> Result<CameraImage> {
+        let ctx = &self.ctx;
         let demosaic = Demosaic::default();
         // Keyed by the file as opened, not as it is now.
         let full = ctx
             .decoded()
             .map(|cache| FullSize::of_version(self.identity.as_ref(), demosaic, cache.clone()));
         // The cache's copy is looked for before the file is read, which it
-        // spares. Its metadata is the photo's as opened, which holds this
-        // context's lens profiles only when it is the one the photo was
-        // opened with.
+        // spares. Its metadata is the photo's as opened, with the context's
+        // lens profiles.
         if decode == Decode::Full
-            && ctx.is(&self.ctx)
             && let Some(image) = full.as_ref().and_then(|full| full.cached(&self.metadata))
         {
             cancelled(cancel, "Decoding cancelled")?;
@@ -253,6 +255,23 @@ impl Photo {
         Ok(image)
     }
 
+    /// Refuses an image that is not a decode of this photo's file, as
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid): what is measured
+    /// on it would be another photo's.
+    pub(crate) fn decoded_here(&self, image: &Image) -> Result<()> {
+        if image.is_of(&self.path, self.identity.as_ref()) {
+            return Ok(());
+        }
+        Err(Error::of(
+            rawmakase_model::error::Invalid::new(format!(
+                "{} is not a decode of {}",
+                image.source().display(),
+                self.path.display()
+            ))
+            .into(),
+        ))
+    }
+
     /// Refuses a file that is no longer the one opened: one replaced or
     /// changed since would be decoded in place of the photo shown.
     pub(crate) fn still_the_file_opened(&self) -> Result<()> {
@@ -273,6 +292,17 @@ impl Photo {
             Err(e) => Err(Error::of(e)),
         }
     }
+}
+
+/// Where a photo starts, from [`Photo::starting_recipe`].
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Started {
+    /// The settings.
+    pub recipe: Recipe,
+    /// Why the raw defaults chosen for this photo could not be used, and
+    /// what it started from instead, as the desktop says it.
+    pub note: Option<String>,
 }
 
 impl std::fmt::Debug for Photo {

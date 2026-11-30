@@ -47,6 +47,7 @@ fn export(
         settings,
         &target,
         Replace::NoClobber,
+        None,
         Cancel::NEVER,
         |_| {},
     )?;
@@ -198,6 +199,7 @@ fn an_hdr_jpeg_xl_carries_the_same_light_as_the_tiff() -> Result<()> {
         &jxl_settings,
         &target,
         Replace::NoClobber,
+        None,
         Cancel::NEVER,
         |_| {},
     )?;
@@ -243,6 +245,7 @@ fn an_hdr_jpeg_xl_carries_the_same_light_as_the_tiff() -> Result<()> {
         &sdr,
         &sdr_jxl,
         Replace::NoClobber,
+        None,
         Cancel::NEVER,
         |_| {},
     )?;
@@ -254,6 +257,7 @@ fn an_hdr_jpeg_xl_carries_the_same_light_as_the_tiff() -> Result<()> {
         &png,
         &sdr_png,
         Replace::NoClobber,
+        None,
         Cancel::NEVER,
         |_| {},
     )?;
@@ -318,6 +322,7 @@ fn a_lossy_hdr_jpeg_xl_carries_the_tiffs_light() -> Result<()> {
             &s,
             &target,
             Replace::NoClobber,
+            None,
             Cancel::NEVER,
             |_| {},
         )?;
@@ -446,6 +451,7 @@ fn a_lossless_hdr_jpeg_xl_declares_level_10() -> Result<()> {
             &s,
             &target,
             Replace::NoClobber,
+            None,
             Cancel::NEVER,
             |_| {},
         )?;
@@ -495,6 +501,7 @@ fn an_hdr_export_checks_its_own_encoding_in_the_targets_format() -> Result<()> {
         &s,
         &target,
         Replace::NoClobber,
+        None,
         Cancel::NEVER,
         |_| {},
     )?;
@@ -510,6 +517,7 @@ fn an_hdr_export_checks_its_own_encoding_in_the_targets_format() -> Result<()> {
         &linear,
         &wrong,
         Replace::NoClobber,
+        None,
         Cancel::NEVER,
         |_| {},
     )
@@ -542,6 +550,7 @@ fn a_gain_map_jpeg_rebuilds_the_master_from_its_sdr_base() -> Result<()> {
         &s,
         &target,
         Replace::NoClobber,
+        None,
         Cancel::NEVER,
         |_| {},
     )?;
@@ -578,6 +587,7 @@ fn a_gain_map_jpeg_rebuilds_the_master_from_its_sdr_base() -> Result<()> {
         &sdr,
         &plain,
         Replace::NoClobber,
+        None,
         Cancel::NEVER,
         |_| {},
     )?;
@@ -631,6 +641,7 @@ fn gain_map_jpeg_xl(lossy: bool) -> Result<()> {
         &s,
         &target,
         Replace::NoClobber,
+        None,
         Cancel::NEVER,
         |_| {},
     )?;
@@ -643,6 +654,7 @@ fn gain_map_jpeg_xl(lossy: bool) -> Result<()> {
         &sdr,
         &plain,
         Replace::NoClobber,
+        None,
         Cancel::NEVER,
         |_| {},
     )?;
