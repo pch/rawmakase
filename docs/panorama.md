@@ -28,7 +28,9 @@ multiband blending, lens profiles for vignetting, and the Photo Merge window.
 ## The solve
 
 `rawmakase_pano::solve` takes the photos in the order they were taken, from
-one camera and of one size (either way up):
+one camera and of one size (either way up), each given once. A photo whose
+EXIF names another lens, or a focal length more than 2% from the first
+photo's, is refused: the solve fits one lens to them all.
 
 1. **Proxies.** Each photo is decoded at half size, four at a time
    (`Raw::develop_frame_half`: each pixel a 2 × 2 block of the mosaic,
@@ -171,7 +173,10 @@ into place without replacing a file, as `--output` says or beside the first
 photo as `<name>-Pano.dng` (`-Pano-2` and on, the first free when it is put
 in place). Nothing is published after a cancel, a changed RAW or a failure. Canvases over 1.2 gigapixels
 are refused: their half-precision samples would likely compress past the 4 GiB
-a TIFF's offsets reach.
+a TIFF's offsets reach. So are canvases over 65,000 pixels on a side,
+Lightroom's limit for its panoramas, which also keeps a band's 256 rows within
+about half a gigabyte while they render on the CPU. A folder the DNG can't be
+written to is refused before any photo is read.
 
 The handheld panorama above stitches to 21390 × 8170 pixels, an 800 MB DNG,
 in 35 s on an M4 Pro (3.7 GB at most) with the machine otherwise idle:

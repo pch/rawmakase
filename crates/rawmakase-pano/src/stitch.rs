@@ -29,6 +29,17 @@ use std::path::PathBuf;
 /// likely compress past the 4 GiB TIFF's offsets reach.
 const MAX_PIXELS: u64 = 1_200_000_000;
 
+/// The longest side a stitch writes, Lightroom's panoramas' limit. It also
+/// bounds a band: [`rawmakase_hdr_merge::TILE`] rows of this many pixels, about
+/// half a gigabyte while they render on the CPU.
+const MAX_EDGE: u64 = 65_000;
+
+/// Whether a canvas of `w` × `h` pixels is within [`MAX_EDGE`] and
+/// [`MAX_PIXELS`].
+fn fits([w, h]: [u64; 2]) -> bool {
+    w <= MAX_EDGE && h <= MAX_EDGE && w.checked_mul(h).is_some_and(|n| n <= MAX_PIXELS)
+}
+
 /// Where a stitch is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum StitchStage {
@@ -108,7 +119,7 @@ pub fn stitch(
         cancel,
     )?;
     let [w, h] = solution.canvas;
-    if w * h > MAX_PIXELS || w > u64::from(u32::MAX) || h > u64::from(u32::MAX) {
+    if !fits([w, h]) {
         return Err(Error::TooLarge([w, h]));
     }
     let size = [w as u32, h as u32];
@@ -651,5 +662,14 @@ mod tests {
                 "{q:?}: {got:?} for {expected:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_canvas_too_long_or_too_large_is_refused() {
+        assert!(fits([60_000, 8_000]));
+        assert!(!fits([65_001, 2_000]), "one side past the limit");
+        assert!(!fits([2_000, 65_001]), "one side past the limit");
+        assert!(!fits([40_000, 40_000]), "too many pixels");
+        assert!(!fits([u64::MAX, 2]), "would overflow");
     }
 }

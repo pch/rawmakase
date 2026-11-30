@@ -190,6 +190,90 @@ fn a_row_with_a_burst_and_a_bracket() {
 }
 
 #[test]
+fn a_photo_given_twice_is_refused_before_decoding() {
+    let a = PathBuf::from("no-such-folder/IMG_1.CR3");
+    let b = PathBuf::from("no-such-folder/IMG_2.CR3");
+    let error = solve(
+        &[a.clone(), b, a],
+        &Options {
+            demosaic: Demosaic::Rawmakase,
+            projection: None,
+            hdr: false,
+        },
+        &no_progress,
+        Cancel::NEVER,
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "IMG_1.CR3 is given twice");
+}
+
+#[test]
+fn photos_of_another_lens_or_focal_length_are_refused() {
+    let first = Camera {
+        make: "Canon".into(),
+        model: "EOS R5".into(),
+        size: [8192, 5464],
+        lens: "RF24-105mm F4 L IS USM".into(),
+        focal_mm: 40.,
+    };
+    let like = |change: &dyn Fn(&mut Camera)| {
+        let mut c = Camera {
+            make: first.make.clone(),
+            model: first.model.clone(),
+            lens: first.lens.clone(),
+            ..first
+        };
+        change(&mut c);
+        first.unlike(&c)
+    };
+    assert_eq!(like(&|_| {}), None);
+    assert_eq!(like(&|c| c.size = [5464, 8192]), None, "portrait");
+    assert_eq!(like(&|c| c.focal_mm = 40.4), None, "EXIF rounding");
+    assert_eq!(like(&|c| c.lens.clear()), None, "lens unknown");
+    assert_eq!(like(&|c| c.focal_mm = 0.), None, "focal length unknown");
+    assert_eq!(
+        like(&|c| c.lens = "RF50mm F1.8 STM".into()),
+        Some("was taken with another lens")
+    );
+    assert_eq!(
+        like(&|c| c.focal_mm = 50.),
+        Some("was taken at another focal length")
+    );
+    assert_eq!(
+        like(&|c| c.model = "EOS R6".into()),
+        Some("is from another camera")
+    );
+}
+
+/// A place whose overlap can't be measured (a night sky, all below
+/// [`DARK`]) takes its gain from its EXIF exposure, not the fixed place's.
+#[test]
+fn an_unmeasured_place_keeps_its_exif_exposure() {
+    let scene = Scene::new(7, 600);
+    let f = 420.;
+    let inputs = vec![
+        input(&scene, "0", &camera(-10., 0., 0.), f, 1., 0.),
+        input(&scene, "1", &camera(10., 0., 0.), f, 2., 1.),
+        input(&scene, "2", &camera(30., 0., 0.), f, 2., 1.),
+    ];
+    let unmeasured = |a, b| solve::Link {
+        a,
+        b,
+        h: crate::linalg::IDENTITY,
+        matches: Vec::new(),
+    };
+    let g = gains(
+        &inputs,
+        &[0, 1, 2],
+        &[unmeasured(0, 1), unmeasured(1, 2)],
+        0,
+    );
+    // Places 1 and 2 were exposed a stop more than place 0: half its gain.
+    assert!((g[1] / g[0] - 0.5).abs() < 1e-3, "{g:?}");
+    assert!((g[2] / g[0] - 0.5).abs() < 1e-3, "{g:?}");
+}
+
+#[test]
 fn a_photo_that_overlaps_nothing_is_named() {
     let scene = Scene::new(7, 6000);
     let f = 420.;

@@ -170,7 +170,8 @@ pub enum Error {
         photo: String,
         why: String,
     },
-    /// The photos are from different cameras or of different sizes.
+    /// A photo is given twice, or differs from the first in its camera, size,
+    /// lens or focal length.
     Mismatched {
         photo: String,
         why: &'static str,
@@ -180,8 +181,8 @@ pub enum Error {
     /// The matches don't agree with any one set of cameras turning about a
     /// point.
     Unsolved(String),
-    /// The canvas, in pixels, is larger than a DNG of half-precision samples
-    /// can hold.
+    /// The canvas, in pixels, is longer than a panorama's side may be, or
+    /// larger than a DNG of half-precision samples can hold.
     TooLarge([u64; 2]),
     /// A file couldn't be written: the DNG, or the scratch store.
     Write {
@@ -212,7 +213,7 @@ impl std::fmt::Display for Error {
             Self::Unsolved(why) => write!(f, "The photos can't be stitched: {why}"),
             Self::TooLarge([w, h]) => write!(
                 f,
-                "The panorama would be {w} × {h} pixels, more than a DNG can hold"
+                "The panorama would be {w} × {h} pixels, too large to write"
             ),
             Self::Write { path, why } => write!(f, "{} couldn't be written: {why}", path.display()),
             Self::Encode(why) => write!(f, "The panorama's DNG couldn't be made: {why}"),
@@ -221,6 +222,10 @@ impl std::fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// How far a photo's EXIF focal length may be from the first photo's, as a
+/// fraction of it: the one lens the solve fits can't serve both.
+const MAX_FOCAL_OFF: f64 = 0.02;
 
 /// A photo ready for the solve: its proxy, features and what its EXIF says.
 struct Input {
@@ -247,6 +252,16 @@ pub fn solve(
     if paths.len() < 2 {
         return Err(Error::TooFew);
     }
+    // The same photo twice would be stitched as a burst of itself.
+    let mut seen = std::collections::HashSet::new();
+    for path in paths {
+        if !seen.insert(std::fs::canonicalize(path).unwrap_or_else(|_| path.clone())) {
+            return Err(Error::Mismatched {
+                photo: name(path),
+                why: "is given twice",
+            });
+        }
+    }
     // Half-size frames are small: four decode at a time.
     const AT_ONCE: usize = 4;
     let mut read_in = Vec::with_capacity(paths.len());
@@ -264,28 +279,22 @@ pub fn solve(
         }
     }
     let mut inputs = Vec::with_capacity(paths.len());
-    let mut first: Option<(String, String, [u32; 2])> = None;
-    for input in read_in {
-        let camera = (
-            input.1.make.clone(),
-            input.1.model.clone(),
-            input.0.proxy.full,
-        );
-        let input = input.0;
+    let mut first: Option<Camera> = None;
+    for (input, m) in read_in {
+        let camera = Camera {
+            make: m.make,
+            model: m.model,
+            size: input.proxy.full,
+            lens: m.lens_model,
+            focal_mm: input.focal_mm,
+        };
         match &first {
             None => first = Some(camera),
-            Some((make, model, size)) => {
-                if (make, model) != (&camera.0, &camera.1) {
+            Some(first) => {
+                if let Some(why) = first.unlike(&camera) {
                     return Err(Error::Mismatched {
                         photo: input.name,
-                        why: "is from another camera",
-                    });
-                }
-                let turned = [size[1], size[0]];
-                if camera.2 != *size && camera.2 != turned {
-                    return Err(Error::Mismatched {
-                        photo: input.name,
-                        why: "is of another size",
+                        why,
                     });
                 }
             }
@@ -293,6 +302,40 @@ pub fn solve(
         inputs.push(input);
     }
     solve_inputs(inputs, options.projection, options.hdr, progress, cancel)
+}
+
+/// What a panorama's photos must share, as their files say: the solve fits one
+/// camera and one lens to them all.
+struct Camera {
+    make: String,
+    model: String,
+    size: [u32; 2],
+    lens: String,
+    /// In millimetres, 0 unknown.
+    focal_mm: f64,
+}
+
+impl Camera {
+    /// How `other` differs from this camera, said of its photo; `None` when it
+    /// doesn't. An unknown lens or focal length differs from none.
+    fn unlike(&self, other: &Camera) -> Option<&'static str> {
+        if (&self.make, &self.model) != (&other.make, &other.model) {
+            return Some("is from another camera");
+        }
+        if other.size != self.size && other.size != [self.size[1], self.size[0]] {
+            return Some("is of another size");
+        }
+        if !self.lens.is_empty() && !other.lens.is_empty() && self.lens != other.lens {
+            return Some("was taken with another lens");
+        }
+        if self.focal_mm > 0.
+            && other.focal_mm > 0.
+            && (other.focal_mm / self.focal_mm - 1.).abs() > MAX_FOCAL_OFF
+        {
+            return Some("was taken at another focal length");
+        }
+        None
+    }
 }
 
 /// The photo at `path` decoded at half size (all the proxy needs, at a
@@ -814,9 +857,16 @@ fn gains(inputs: &[Input], reference: &[usize], links: &[solve::Link], fixed: us
             }
         }
     }
-    // A place no measured link reaches keeps its exposure.
-    for i in 0..n {
+    // A place no measured link reaches, alone or with others, takes the gain
+    // its EXIF exposure gives against the fixed place's: a photo exposed a
+    // stop more holds twice the light, so its gain is half. The pull is too
+    // weak to move a place that measured links reach.
+    for p in (0..m).filter(|&p| p != fixed) {
+        let i = index(p).expect("every place but the fixed one is unknown");
+        let exif =
+            -(inputs[reference[p]].ev - inputs[reference[fixed]].ev) * std::f64::consts::LN_2;
         ata[i * n + i] += 1e-6;
+        atb[i] += 1e-6 * exif;
     }
     let logs = linalg::cholesky_solve(&ata, &atb, n).unwrap_or_else(|| vec![0.; n]);
     let g: Vec<f64> = (0..m)

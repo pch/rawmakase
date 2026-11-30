@@ -269,8 +269,7 @@ mod tests {
         }
     }
 
-    /// A sensor that clips below its stated white clips there, whatever hot
-    /// pixel lies above; a bright, smooth, unclipped area clips nowhere.
+    /// A half-size pixel is clipped where any pixel of its 2 × 2 block is.
     #[test]
     fn half_size_marks_take_their_blocks() {
         // 3 × 3: the odd row and column reach back one pixel.
@@ -284,6 +283,8 @@ mod tests {
         assert_eq!(blocks(&marks, 2, 2), vec![true]);
     }
 
+    /// A sensor that clips below its stated white clips there, whatever hot
+    /// pixel lies above; a bright, smooth, unclipped area clips nowhere.
     #[test]
     fn saturation_is_where_samples_pile_up() {
         // A quarter of a million samples at 0.95 of white: hundreds of them

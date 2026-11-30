@@ -288,11 +288,13 @@ pub fn merge_light(
     if given.is_some_and(|g| g.alignments.len() != inputs.len()) {
         return Err(Error::Invalid("one alignment per photo"));
     }
-    if given
-        .and_then(|g| g.exposures)
-        .is_some_and(|e| e.len() != inputs.len() || e.iter().any(|v| !v.is_finite()))
-    {
-        return Err(Error::Invalid("one exposure per photo"));
+    if let Some(e) = given.and_then(|g| g.exposures) {
+        if e.len() != inputs.len() {
+            return Err(Error::Invalid("one exposure per photo"));
+        }
+        if e.iter().any(|v| !v.is_finite()) {
+            return Err(Error::Invalid("an exposure isn't a number"));
+        }
     }
     let exposures = given.and_then(|g| g.exposures);
     let given = given.map(|g| g.alignments);
