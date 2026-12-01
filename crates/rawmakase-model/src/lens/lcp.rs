@@ -473,10 +473,9 @@ impl Profiles {
         self.0.dirs.first().map(PathBuf::as_path)
     }
     /// The profiles as the files are now. A profile added, removed or renamed
-    /// into place, as imports write them, is seen at once. A change that
-    /// leaves the folder's modification time as it was is seen within a
-    /// second: a file rewritten in place, the file a link names, or a change
-    /// within the same tick of a coarse folder clock (FAT keeps two seconds).
+    /// into place, as imports write them, is seen at once. A file rewritten
+    /// in place, or the file a link names, changes no folder's modification
+    /// time and is seen within a second.
     pub fn current(&self) -> Arc<Library> {
         self.0.cache.current(&self.0.dirs, self.0.index.as_ref())
     }
@@ -717,6 +716,12 @@ fn stamp(dirs: &[PathBuf]) -> Stamp {
 /// modification times, which change when a file is created, removed or
 /// renamed in them, and stamps every file again at most once per
 /// [`Self::RECHECK`], for the changes that leave a folder's time as it was.
+///
+/// A folder's clock is coarse (Windows' ticks every ~15.6 ms, FAT's every two
+/// seconds), so a file added in the tick of the folder's last change leaves
+/// its time as it was. As git does with its index, a folder's time is trusted
+/// only once it was [`Self::SETTLED`] older than the last full stamp; until
+/// then every call stamps every file.
 #[derive(Debug, Default)]
 struct LibraryCache {
     cached: Mutex<Option<Cached>>,
@@ -727,11 +732,29 @@ struct Cached {
     library: Arc<Library>,
     /// When every file was last stamped and found as `stamp` has them.
     stamped: Instant,
+    /// Whether every folder's time was [`LibraryCache::SETTLED`] older than
+    /// the wall clock then, so a change since must have moved it.
+    settled: bool,
+}
+/// Whether every folder `stamp` lists was last changed at least
+/// [`LibraryCache::SETTLED`] before `wall`. A folder that is missing has no
+/// time to trust, and its creation changes what is read; one dated after
+/// `wall` (a clock set back) is not settled.
+fn settled(stamp: &Stamp, wall: SystemTime) -> bool {
+    stamp.dirs.iter().all(|(_, modified)| {
+        modified.is_none_or(|m| {
+            wall.duration_since(m)
+                .is_ok_and(|age| age >= LibraryCache::SETTLED)
+        })
+    })
 }
 impl LibraryCache {
     /// How long a change that leaves the folders' times as they were may go
     /// unseen.
     const RECHECK: Duration = Duration::from_secs(1);
+    /// How much older than a full stamp a folder's time must be to be
+    /// trusted: longer than the coarsest folder clock's tick (FAT's).
+    const SETTLED: Duration = Duration::from_secs(3);
     const fn new() -> Self {
         Self {
             cached: Mutex::new(None),
@@ -751,6 +774,7 @@ impl LibraryCache {
         // Stat'ed outside the lock, as a folder on a network share can be slow.
         let folders: Vec<Option<SystemTime>> = dirs.iter().map(|d| folder_modified(d)).collect();
         if let Some(c) = self.lock().as_ref()
+            && c.settled
             && now.saturating_duration_since(c.stamped) < Self::RECHECK
             && c.stamp
                 .dirs
@@ -760,11 +784,14 @@ impl LibraryCache {
         {
             return Arc::clone(&c.library);
         }
+        // Before the folders' times, which `stamp` takes first.
+        let wall = SystemTime::now();
         let stamp = stamp(dirs);
+        let settled = settled(&stamp, wall);
         if let Some(c) = self.lock().as_mut()
             && c.stamp == stamp
         {
-            c.stamped = now;
+            (c.stamped, c.settled) = (now, settled);
             return Arc::clone(&c.library);
         }
         // Read without the lock: a low-priority preview thread reading every profile
@@ -774,6 +801,7 @@ impl LibraryCache {
             stamp,
             library: Arc::clone(&library),
             stamped: now,
+            settled,
         });
         library
     }
@@ -1718,6 +1746,32 @@ mod tests {
         std::fs::remove_file(dir.join("b.lcp")).unwrap();
         assert_eq!(lenses_at(&profiles, now), [one("a.lcp", "A2")]);
     }
+    /// Sets the modification time of the folder `dir`.
+    #[cfg(unix)]
+    fn set_folder_modified(dir: &Path, time: SystemTime) {
+        std::fs::File::open(dir)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+    /// A profile added within the tick of the folder's clock its last change
+    /// fell in leaves the folder's time as it was: Windows' clock ticks every
+    /// ~15.6 ms, FAT's every two seconds. It is still seen at once.
+    #[cfg(unix)]
+    #[test]
+    fn a_profile_added_within_the_folder_clocks_tick_is_seen_at_once() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("lens-profiles");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("a.lcp"), lens_file("A")).unwrap();
+        let profiles = Profiles::in_data_dirs(&[d.path().to_path_buf()]);
+        let now = std::time::Instant::now();
+        assert_eq!(lenses_at(&profiles, now).len(), 1);
+        let tick = std::fs::metadata(&dir).unwrap().modified().unwrap();
+        std::fs::write(dir.join("b.lcp"), lens_file("B")).unwrap();
+        set_folder_modified(&dir, tick);
+        assert_eq!(lenses_at(&profiles, now).len(), 2);
+    }
     /// A profile rewritten in place leaves its folder as it was, and is seen
     /// once [`LibraryCache::RECHECK`] has passed.
     #[test]
@@ -1726,6 +1780,9 @@ mod tests {
         let dir = d.path().join("lens-profiles");
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("a.lcp"), lens_file("A")).unwrap();
+        // A folder last changed long ago, whose time is trusted.
+        #[cfg(unix)]
+        set_folder_modified(&dir, SystemTime::now() - Duration::from_secs(60));
         let profiles = Profiles::in_data_dirs(&[d.path().to_path_buf()]);
         let now = std::time::Instant::now();
         assert_eq!(lenses_at(&profiles, now)[0].1, "SONY A");
