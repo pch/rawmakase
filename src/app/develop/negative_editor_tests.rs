@@ -216,6 +216,77 @@ fn each_negative_panel_action_is_one_named_step() {
     assert!(editor.document.edit.recipe().negative.is_some());
 }
 
+/// The mean of `editor`'s photo rendered with its edit, 0–1.
+fn mean_brightness(editor: &Editor) -> f32 {
+    let image = editor.document.full().unwrap().clone();
+    let r = editor.document.edit.recipe().checked().unwrap();
+    let out = crate::develop::render(&image, &r, 64, rawmakase_cancel::Cancel::NEVER).unwrap();
+    let rgb = out.rgb8();
+    rgb.iter().map(|v| *v as f32).sum::<f32>() / rgb.len() as f32 / 255.
+}
+
+/// Picking the film base after Auto makes it the black point and leaves the frame's
+/// brightness as Auto set it (it used to darken the frame by stops, as the base moved
+/// every density but the levels); the base renders black. Picked before Auto or after
+/// it, the conversion is the same.
+#[test]
+fn picking_the_base_after_auto_keeps_the_frame_and_the_order_doesnt_matter() {
+    use crate::model::negative::UNPICKED_BASE;
+    let ctx = egui::Context::default();
+    let crop = [0.3, 0.2, 1., 1.];
+    // Auto, then the base.
+    let mut after = editor_with_scan(&ctx, false, true);
+    click(&ctx, &mut after, "Color");
+    in_edit_frame(&ctx, &mut after, |e| {
+        e.document.edit.recipe_mut().crop = crop
+    });
+    click(&ctx, &mut after, "Auto levels");
+    finish_auto(&ctx, &mut after);
+    let auto = after.document.edit.recipe().negative.clone().unwrap();
+    assert!(!auto.base_picked() && auto.levels_measured(), "{auto:?}");
+    let before_pick = mean_brightness(&after);
+    // The picker reads the photo as shown: the edge, outside the crop, is shown
+    // while the crop is off, as the panel says to pick before cropping.
+    in_edit_frame(&ctx, &mut after, |e| {
+        e.document.edit.recipe_mut().crop = [0., 0., 1., 1.]
+    });
+    in_edit_frame(&ctx, &mut after, |e| e.pick_film_base(8. / 64., 0.6));
+    in_edit_frame(&ctx, &mut after, |e| {
+        e.document.edit.recipe_mut().crop = crop
+    });
+    let picked = after.document.edit.recipe().negative.clone().unwrap();
+    assert!(picked.base_picked());
+    let after_pick = mean_brightness(&after);
+    assert!(
+        (after_pick / before_pick - 1.).abs() < 0.1,
+        "{before_pick} -> {after_pick}"
+    );
+    assert_eq!(picked, auto.with_base(picked.base));
+    assert_eq!(picked.levels().render([0.; 3]), [0.; 3]);
+    // The base, then Auto.
+    let mut first = editor_with_scan(&ctx, false, true);
+    click(&ctx, &mut first, "Color");
+    in_edit_frame(&ctx, &mut first, |e| e.pick_film_base(8. / 64., 0.6));
+    in_edit_frame(&ctx, &mut first, |e| {
+        e.document.edit.recipe_mut().crop = crop
+    });
+    click(&ctx, &mut first, "Auto levels");
+    finish_auto(&ctx, &mut first);
+    assert_eq!(first.document.edit.recipe().negative, Some(picked.clone()));
+    // Clearing the base: the frame's thin end is black again, one step.
+    let steps = last_step(&after).2;
+    click(&ctx, &mut after, "Clear film base");
+    let cleared = after.document.edit.recipe().negative.clone().unwrap();
+    assert_eq!(cleared, picked.with_base(UNPICKED_BASE));
+    assert_eq!(
+        last_step(&after),
+        ("Negative".into(), "Film Base".into(), steps + 1)
+    );
+    assert!((mean_brightness(&after) / before_pick - 1.).abs() < 0.1);
+    let shown = controls_frame(&ctx, &mut after, vec![]);
+    assert!(!has(&shown, "Clear film base"));
+}
+
 /// A clipped patch holds no film base: nothing changes, the picker stays out, and
 /// the panel and the status line say why. Turning the conversion off, or undoing
 /// it, puts the picker away.
@@ -717,11 +788,12 @@ fn the_negative_panel_lines_up_its_rows() {
 }
 
 /// The Negative panel in each state it is met in, for `RAWMAKASE_UI_SHOTS`
-/// ([`crate::app::ui::shots`]): off; a colour negative nothing has measured yet; a
-/// black & white one picked and levelled; the picker out; the picker after a
-/// clipped click; Auto off before the photo decodes; while Auto runs; after an Auto
-/// that found part of the film holder in the crop; and an HDR
-/// file with HDR on, whose master renders no conversion.
+/// ([`crate::app::ui::shots`]): off; a colour negative nothing has measured yet; one
+/// Auto levelled with no base picked; a black & white one picked and levelled, with
+/// its base's clear button; the picker out; the picker after a clipped click; Auto
+/// off before the photo decodes; while Auto runs; after an Auto that found part of
+/// the film holder in the crop; and an HDR file with HDR on, whose master renders no
+/// conversion.
 #[test]
 fn shots_of_the_negative_panel() {
     use crate::app::develop::state::Tool;
@@ -732,10 +804,16 @@ fn shots_of_the_negative_panel() {
         ..NegativeConversion::new(FilmType::BlackWhite)
     };
     let colour = Some(NegativeConversion::new(FilmType::Colour));
+    let from_auto = NegativeConversion {
+        dmin: [0.9, 0.75, 0.6],
+        dmax: [1.9, 1.7, 1.55],
+        ..NegativeConversion::new(FilmType::Colour)
+    };
     type Setup = fn(&mut Editor);
-    let states: [(&str, Option<NegativeConversion>, bool, Setup); 9] = [
+    let states: [(&str, Option<NegativeConversion>, bool, Setup); 10] = [
         ("negative-off", None, true, |_| {}),
         ("negative-colour", colour.clone(), true, |_| {}),
+        ("negative-from-auto", Some(from_auto), true, |_| {}),
         ("negative-black-white", Some(measured.clone()), true, |_| {}),
         ("negative-picking", colour.clone(), true, |e| {
             e.view.set_tool(Tool::FilmBase)

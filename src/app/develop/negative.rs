@@ -24,9 +24,11 @@ pub(in crate::app) fn refusal_text(refusal: FilmBaseRefusal) -> &'static str {
 impl Editor {
     /// The film base picker's click at (`u`, `v`) of the photo as shown, during the
     /// edit frame: the conversion's base read from the decoded scan there
-    /// (`develop::film_base_pick`), as one History step, and the picker put away. A
-    /// patch that holds no base changes nothing and leaves the picker out, and the
-    /// panel and the status line say why.
+    /// (`develop::film_base_pick`), as one History step, and the picker put away. The
+    /// base becomes the black point and nothing else changes: the levels move onto it
+    /// ([`crate::model::negative::NegativeConversion::with_base`]), so the midtones stay
+    /// where they were, before Auto or after it. A patch that holds no base changes
+    /// nothing and leaves the picker out, and the panel and the status line say why.
     pub(in crate::app) fn pick_film_base(&mut self, u: f32, v: f32) {
         let Some(im) = self.document.full().cloned() else {
             return;
@@ -41,7 +43,7 @@ impl Editor {
                 if let Some(n) = recipe.negative.as_mut()
                     && n.base != base
                 {
-                    n.base = base;
+                    *n = n.with_base(base);
                     self.step_name.name(STEP.into(), "Film Base".into());
                 }
                 self.view.set_tool(Tool::None);
