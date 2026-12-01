@@ -1795,6 +1795,64 @@ fn aiming_does_not_take_up_a_result_from_a_masks_menu() {
     );
 }
 
+/// Edits to a mask's values, not to which masks and components there are,
+/// leave an aimed click and a failed selection's Try again alone: the mask
+/// named by place is still the same one.
+#[test]
+fn edits_to_a_masks_values_refuse_no_aimed_or_retried_selection() {
+    type Edit = (&'static str, fn(&mut MaskGroup));
+    let edits: [Edit; 5] = [
+        ("name", |g| g.name = "Renamed".into()),
+        ("Amount", |g| g.amount = 0.5),
+        ("hidden", |g| g.hidden = true),
+        ("exposure", |g| g.adjust.exposure = 1.),
+        ("opacity", |g| g.components[0].opacity = 0.5),
+    ];
+    for (what, edit) in edits {
+        // A click while refining B.
+        let mut f = fixture(0.22);
+        let e = &mut f.editor;
+        three_masks(e, [true, true]);
+        e.begin_refining(1, 0);
+        e.change_edit(None, |r| edit(&mut r.masks[1]));
+        e.prompt_box([0.2, 0.2], [0.7, 0.7]);
+        assert_eq!(
+            e.selection.running().map(|r| r.target),
+            Some(Target::Regenerate {
+                mask: 1,
+                component: 0
+            }),
+            "{what}: {}",
+            e.messages.line()
+        );
+        answered(e);
+
+        // Try again on the card of a Subtract from B that failed.
+        let mut f = fixture(0.22);
+        let e = &mut f.editor;
+        three_masks(e, [true, true]);
+        let request = tile(
+            e,
+            "Subject",
+            Target::Component {
+                mask: 1,
+                op: MaskOp::Subtract,
+            },
+        );
+        let g = begin(e, request.clone());
+        finish(e, g, Err(Failure::NoSubject));
+        e.change_edit(None, |r| edit(&mut r.masks[1]));
+        e.retry_failed_selection();
+        assert_eq!(
+            e.selection.running(),
+            Some(&request),
+            "{what}: {}",
+            e.messages.line()
+        );
+        answered(e);
+    }
+}
+
 /// Only a raster is refined: a request naming a gradient is refused before
 /// it runs.
 #[test]
