@@ -520,20 +520,13 @@ impl Editor {
     /// spot's, which Heal and Clone trade places on. A Generate spot, AI
     /// Retouch's, never becomes Heal or Clone.
     pub(in crate::app) fn choose_retouch_mode(&mut self, mode: RetouchMode) {
-        if mode == RetouchMode::Generate {
-            return;
-        }
-        self.view.retouch.brush.mode = mode;
         let selected = self
             .view
             .retouch
             .selected
-            .filter(|i| *i < self.document.edit.recipe().retouch.len());
-        if let Some(i) = selected
-            && !self.document.edit.recipe().retouch[i].is_generated()
-        {
-            self.document.edit.recipe_mut().retouch[i].mode = mode;
-        }
+            .filter(|i| *i < self.document.edit.recipe().retouch.len())
+            .map(|i| &mut self.document.edit.recipe_mut().retouch[i]);
+        self.view.retouch.brush.choose_mode(mode, selected);
     }
     /// Whether AI Retouch is the open tool: new spots go to a generator, and
     /// only generated spots are shown and taken.
@@ -646,7 +639,8 @@ impl Editor {
         crate::app::ui::widgets::set_edit_context(ui, "Spot");
         let generating = self.ai_retouching();
         let selected = selected.filter(|i| self.spot_in_tool(*i));
-        let selected_generated = generating && selected.is_some();
+        let size_fixed = selected
+            .is_some_and(|i| edit_retouch::size_fixed(&self.document.edit.recipe().retouch[i]));
         if generating {
             // An extension's generators share one rail tool, a tab each;
             // a generator's panel holds any modes it has.
@@ -658,10 +652,11 @@ impl Editor {
             control_label(ui, "Mode", |ui| {
                 // What a stroke now makes, or the selected spot's mode, which
                 // Mode changes.
-                let mut mode = match selected {
-                    Some(i) => self.document.edit.recipe().retouch[i].mode,
-                    None => self.view.retouch.brush.mode,
-                };
+                let mut mode = self
+                    .view
+                    .retouch
+                    .brush
+                    .shown_mode(selected.map(|i| &self.document.edit.recipe().retouch[i]));
                 let w = ui.available_width();
                 let modes = [(RetouchMode::Heal, "Heal"), (RetouchMode::Clone, "Clone")];
                 if segmented(ui, &mut mode, &modes, w) {
@@ -680,27 +675,21 @@ impl Editor {
         } else {
             ui.add_space(space::S);
         }
-        let (mut size, mut feather, mut opacity) = match selected {
-            Some(i) => {
-                let op = &self.document.edit.recipe().retouch[i];
-                (op.radius(), op.feather, op.opacity)
-            }
-            None => {
-                let t = &self.view.retouch.brush;
-                (t.size, t.feather, t.opacity)
-            }
-        };
+        let mut shown = self
+            .view
+            .retouch
+            .brush
+            .shown(selected.map(|i| &self.document.edit.recipe().retouch[i]));
         // Without a spot, these are the next one's: nothing to peek at.
         let no_peek = selected
             .is_none()
             .then(|| crate::app::ui::widgets::PeekScope::forbid(ui));
-        // A Generate spot keeps the size its patch was made for.
-        ui.add_enabled_ui(!selected_generated, |ui| {
+        ui.add_enabled_ui(!size_fixed, |ui| {
             slider_with(
                 ui,
                 &mut self.step_name,
                 "Size",
-                &mut size,
+                &mut shown.size,
                 retouch_model::MIN_SIZE..=retouch_model::MAX_SIZE,
                 retouch_model::DEFAULT_SIZE,
                 Some((long, 0)),
@@ -711,7 +700,7 @@ impl Editor {
             ui,
             &mut self.step_name,
             "Feather",
-            &mut feather,
+            &mut shown.feather,
             0. ..=1.,
             retouch_model::DEFAULT_FEATHER,
             Some((100., 0)),
@@ -721,7 +710,7 @@ impl Editor {
             ui,
             &mut self.step_name,
             "Opacity",
-            &mut opacity,
+            &mut shown.opacity,
             0. ..=1.,
             retouch_model::DEFAULT_OPACITY,
             Some((100., 0)),
@@ -729,21 +718,9 @@ impl Editor {
         );
         drop(no_peek);
         // The next spot takes the settings, but not those only peeked at.
-        if !crate::app::ui::widgets::peeked(ui) {
-            let t = &mut self.view.retouch.brush;
-            (t.feather, t.opacity) = (feather, opacity);
-            // A Generate spot keeps the size its patch was made for.
-            if !selected_generated {
-                t.size = size;
-            }
-        }
-        if let Some(i) = selected {
-            let op = &mut self.document.edit.recipe_mut().retouch[i];
-            if !op.is_generated() {
-                op.set_radius(size);
-            }
-            (op.feather, op.opacity) = (feather, opacity);
-        }
+        let follow = !crate::app::ui::widgets::peeked(ui);
+        let op = selected.map(|i| &mut self.document.edit.recipe_mut().retouch[i]);
+        self.view.retouch.brush.set(shown, op, follow);
         // Painting and sending: below the brush that paints.
         if generating && let Some((offer, _)) = self.ai_remove_offer() {
             ui.add_space(space::L);

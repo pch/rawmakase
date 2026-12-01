@@ -2,7 +2,8 @@
 //! new spots are made with, what `[`, `]` and the mouse wheel do to it and to
 //! the selected spot ([`crate::steps`]), what a press on the photo starts
 //! ([`press`]) and what its drag does to a spot or its source ([`SpotDrag`]),
-//! the dabs a drag paints ([`Stroke`]), the spot a click or a stroke adds
+//! what the drawer shows and sets ([`Brush::shown`], [`Brush::set`]), the dabs
+//! a drag paints ([`Stroke`]), the spot a click or a stroke adds
 //! ([`spot_to_add`]) and the sources `/` looks past ([`TriedSources`]). The
 //! spots' limits and defaults, and where a spot copies from when no source is
 //! found, are the model's
@@ -76,13 +77,13 @@ impl Brush {
         }
     }
     /// What `[`, `]` or the wheel does: steps this brush's Size or Feather,
-    /// and `selected`'s, the selected spot's, when there is one. A Generate
-    /// spot keeps the size its patch was made for; its Feather steps.
+    /// and `selected`'s, the selected spot's, when there is one. A spot whose
+    /// size is fixed ([`size_fixed`]) keeps it; its Feather steps.
     pub fn step(&mut self, adjust: Adjust, steps: Steps, selected: Option<&mut RetouchOp>) {
         match adjust {
             Adjust::Size => {
                 self.size = retouch::clamp_size(steps.scale(self.size));
-                if let Some(op) = selected.filter(|op| !op.is_generated()) {
+                if let Some(op) = selected.filter(|op| !size_fixed(op)) {
                     op.set_radius(retouch::clamp_size(steps.scale(op.radius())));
                 }
             }
@@ -94,6 +95,83 @@ impl Brush {
             }
         }
     }
+}
+
+impl Brush {
+    /// The Mode the drawer shows: the selected spot's, or with none selected
+    /// this brush's, the next spot's.
+    pub fn shown_mode(&self, selected: Option<&RetouchOp>) -> RetouchMode {
+        match selected {
+            Some(op) => op.mode,
+            None => self.mode,
+        }
+    }
+    /// The Mode chosen in the drawer: new spots' mode, and `selected`'s, the
+    /// selected spot's, which Heal and Clone trade places on. Generate is no
+    /// mode the drawer gives, and a Generate spot never becomes Heal or
+    /// Clone, so choosing it changes nothing.
+    pub fn choose_mode(&mut self, mode: RetouchMode, selected: Option<&mut RetouchOp>) {
+        if mode == RetouchMode::Generate {
+            return;
+        }
+        self.mode = mode;
+        if let Some(op) = selected
+            && !op.is_generated()
+        {
+            op.mode = mode;
+        }
+    }
+    /// The Size, Feather and Opacity the drawer shows: the selected spot's,
+    /// or with none selected this brush's, the next spot's.
+    pub fn shown(&self, selected: Option<&RetouchOp>) -> Settings {
+        match selected {
+            Some(op) => Settings {
+                size: op.radius(),
+                feather: op.feather,
+                opacity: op.opacity,
+            },
+            None => Settings {
+                size: self.size,
+                feather: self.feather,
+                opacity: self.opacity,
+            },
+        }
+    }
+    /// The drawer set `settings`. `selected`, the selected spot, takes them,
+    /// but keeps a fixed size ([`size_fixed`]). This brush follows them when
+    /// `follow` is set, so the next spot is made alike (a front end only
+    /// previewing a value leaves it), except for a fixed spot's size, which
+    /// isn't the brush's.
+    pub fn set(&mut self, settings: Settings, selected: Option<&mut RetouchOp>, follow: bool) {
+        let fixed = selected.as_deref().is_some_and(size_fixed);
+        if follow {
+            (self.feather, self.opacity) = (settings.feather, settings.opacity);
+            if !fixed {
+                self.size = settings.size;
+            }
+        }
+        if let Some(op) = selected {
+            if !fixed {
+                op.set_radius(settings.size);
+            }
+            (op.feather, op.opacity) = (settings.feather, settings.opacity);
+        }
+    }
+}
+
+/// The Size, Feather and Opacity of a spot or of the brush, as the drawer
+/// shows and sets them: Size a fraction of the long edge, the others 0–1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings {
+    pub size: f32,
+    pub feather: f32,
+    pub opacity: f32,
+}
+
+/// Whether `op`'s size is fixed: a Generate spot keeps the size its patch was
+/// made for. Its Feather and Opacity still change.
+pub fn size_fixed(op: &RetouchOp) -> bool {
+    op.is_generated()
 }
 
 /// How far apart a stroke's dabs are, as a fraction of the brush's size.
@@ -499,5 +577,54 @@ mod tests {
         assert_eq!(tried.next(&spot(RetouchMode::Generate, 0.02)), None);
         tried.clear();
         assert_eq!(tried, TriedSources::default());
+    }
+
+    #[test]
+    fn the_drawer_shows_and_sets_the_selected_spot_and_the_brush_follows() {
+        let mut brush = Brush::default();
+        let mut op = spot(RetouchMode::Clone, 0.02);
+        assert_eq!(brush.shown_mode(Some(&op)), RetouchMode::Clone);
+        assert_eq!(brush.shown_mode(None), RetouchMode::Heal);
+        assert_eq!(
+            brush.shown(Some(&op)),
+            Settings {
+                size: 0.02,
+                feather: 0.5,
+                opacity: 1.
+            }
+        );
+        let set = Settings {
+            size: 0.03,
+            feather: 0.2,
+            opacity: 0.6,
+        };
+        brush.set(set, Some(&mut op), true);
+        assert_eq!(brush.shown(Some(&op)), set);
+        assert_eq!(brush.shown(None), set);
+        // A value only previewed leaves the brush.
+        let previewed = Settings { size: 0.04, ..set };
+        brush.set(previewed, Some(&mut op), false);
+        assert_eq!((op.radius(), brush.size), (0.04, 0.03));
+        // A Generate spot keeps its size, and the brush keeps its own.
+        let mut generated = spot(RetouchMode::Generate, 0.02);
+        brush.set(previewed, Some(&mut generated), true);
+        assert_eq!((generated.radius(), generated.feather), (0.02, 0.2));
+        assert_eq!(brush.size, 0.03);
+        // Heal and Clone trade places; Generate is no choice.
+        brush.choose_mode(RetouchMode::Heal, Some(&mut op));
+        assert_eq!(
+            (brush.mode, op.mode),
+            (RetouchMode::Heal, RetouchMode::Heal)
+        );
+        brush.choose_mode(RetouchMode::Clone, Some(&mut generated));
+        assert_eq!(
+            (brush.mode, generated.mode),
+            (RetouchMode::Clone, RetouchMode::Generate)
+        );
+        brush.choose_mode(RetouchMode::Generate, Some(&mut op));
+        assert_eq!(
+            (brush.mode, op.mode),
+            (RetouchMode::Clone, RetouchMode::Heal)
+        );
     }
 }
