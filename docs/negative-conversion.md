@@ -64,18 +64,15 @@ d   = mean(d) in every channel              B&W only
 R   = mean(dmax - dmin) / 0.6               decades of scene from the thin end to dmax
 s   = R / (dmax - dmin)                     each channel's contrast
 E   = 10 ^ ((d - black) · s) - 1            scene exposure above the black point
-out = value · max(E, 0) / E(pivot)
+out = max(E, 0) / E(dmax)
 ```
 
-`dmin` and `dmax` are the frame's levels whether or not a base is picked: its thin
-end and the density at 1.0. With no base picked the black point is the thin end
-(`black = dmin`) and `dmax` renders at 1.0 before white balance (`pivot = dmax`,
-`value = 1`), with denser film above it. A picked film base is the black point
-instead (`black = 0`); each channel keeps its slope and is pinned at the density the
-frame's levels put at middle grey (`value` is that grey: 0.18 before the camera's
-baseline exposure, as Auto places it), so a grey there renders as it did, in every
-channel. The output is bounded at 2<sup>16</sup> times the pivot's, so a valid recipe
-stays finite against film that let no light through.
+`dmax` renders at 1.0 before white balance, with denser film above it, as in 0.10.0.
+The black point is the frame's thin end (`black = dmin`), or a picked film base
+(`black = 0`). With no base picked, `dmin` and `dmax` are the frame's levels: its thin
+end and its white. With one, they are set when the base is picked (see below), and
+`dmin` then only sets the range. The output is bounded at 2<sup>16</sup>, so a valid
+recipe stays finite against film that let no light through.
 
 The black point renders black, as a black point does anywhere else: a subtraction in
 linear light, so film thinner than it renders black too. A colour negative's channels
@@ -99,16 +96,16 @@ conversion's, not the file's, so a rendered file's own white doesn't apply to it
 ## The film base and Auto
 
 **The film base sets the black point and nothing else.** Picking it moves the black
-point to the base; the levels are the frame's and only move above the new base, so
-each channel keeps its contrast, and a grey at the frame's middle grey (Auto's, after
-the camera's baseline exposure) renders as it did, in every channel. Picking the base
-before Auto or after it gives the same conversion. A scene's darkest shadows are
-usually a little denser than the base (the film's fog, the lens's flare), so with the
-base picked they render a little above black, and in colour a little differently per
-channel where the layers' fog differs: a softer print than Auto's, whose black point
-is the frame's thinnest film. **Clear film base** (the × beside "Picked") puts the
-black point back at the frame's thin end and gives back the levels the base was
-picked on.
+point to the base. Each channel keeps its contrast, and its `dmax` is set where that
+contrast keeps the frame's middle grey (Auto's: 0.18 before the camera's baseline
+exposure) where the frame's levels put it, so a grey there renders as it did, in every
+channel. Picking the base before Auto or after it gives the same conversion. A
+scene's darkest shadows are usually a little denser than the base (the film's fog,
+the lens's flare), so with the base picked they render a little above black, and in
+colour a little differently per channel where the layers' fog differs: a softer print
+than Auto's, whose black point is the frame's thinnest film. **Clear film base** (the
+× beside "Picked") puts the black point back at the frame's thin end and gives back
+the levels the base was picked on.
 
 **Auto sets the brightness from the frame's range.** It samples a reduced copy of the
 scan inside the crop, leaving out 5% at each side and any clipped sample, and measures
@@ -218,10 +215,10 @@ The black point and the midtone meter came after 0.10.0, and the conversion keep
 a field it doesn't know inside the conversion, and would then not read the photo's
 edit at all. The fields keep their meaning where they can:
 
-- **0.10.0's edits in this release.** `dmin` is still the frame's thin end and `dmax`
-  the density at 1.0 (with a picked base, the frame's middle grey stays where those
-  levels put it), so the frame's brightness stays close, but the thin end now renders
-  black (the picked base, if one was picked), where 0.10.0 rendered it at a dark
+- **0.10.0's edits in this release.** `dmax` still renders at 1.0 and the range still
+  sets the contrast, with a picked base or without, so the frame's brightness stays
+  close from the midtones up. But the black point is new: the thin end, or the picked
+  base if one was picked, now renders black, where 0.10.0 rendered it at a dark
   grey. Negative edits made with 0.10.0 therefore have a black point and look
   different: deeper shadows and a little more contrast, and Blacks pulled down to
   make up for the missing black point now darkens them further. Set Blacks back

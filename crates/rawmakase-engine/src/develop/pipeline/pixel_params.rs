@@ -17,7 +17,7 @@ pub(crate) mod slot {
         CAMERA_CLIP: 3,
         // A scanned negative's conversion (`negative::Inversion::gpu`): on, black &
         // white, the film base's log2, the black point in base-2 units, the stretch,
-        // the pivot and the scale; 0 when off.
+        // the white and the scale; 0 when off.
         NEGATIVE: 17,
         WB: 3,
         HUE: 5,

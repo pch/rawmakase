@@ -5,6 +5,7 @@
 use crate::app::Editor;
 use crate::app::develop::state::Tool;
 use crate::develop::FilmBaseRefusal;
+use crate::model::negative::grey_before;
 
 /// The Negative panel's History steps are named this, with what changed as their
 /// value.
@@ -46,7 +47,7 @@ impl Editor {
                 if let Some(n) = recipe.negative.as_mut()
                     && n.base != base
                 {
-                    *n = n.with_base(base);
+                    *n = n.with_base(base, grey_before(recipe.camera_exposure));
                     self.step_name.name(STEP.into(), "Film Base".into());
                 }
                 self.view.set_tool(Tool::None);

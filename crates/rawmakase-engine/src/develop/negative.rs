@@ -11,16 +11,14 @@
 //! d   = log10(base / max(v, EPS))            density above the film base
 //! d   = mean(d) in every channel             black & white film only
 //! E   = 10 ^ ((d - black) · slope) - 1       scene exposure above the black point
-//! out = value · max(E, 0) / E(pivot)
+//! out = max(E, 0) / E(white)
 //! ```
 //!
-//! with each channel's black point, slope, pivot and value from the recipe's levels
+//! with each channel's black point, slope and white from the recipe's levels
 //! ([`NegativeConversion::levels`]): the black point (the picked base, or the frame's
-//! thin end) renders black, the pivot (`dmax` with no base picked, else the frame's
-//! middle grey) at its value, and denser film above it, up to `2^16` times the
-//! pivot's. The slope reads density back through the film's contrast, so a thin
-//! (underexposed or flat) negative gives a short scene range rather than being
-//! stretched to a fixed one.
+//! thin end) renders black, `dmax` at 1.0, and denser film above it, up to `2^16`. The
+//! slope reads density back through the film's contrast, so a thin (underexposed or
+//! flat) negative gives a short scene range rather than being stretched to a fixed one.
 //! With a picked base, a gain on `v` before the conversion (the light, the scan's
 //! exposure) cancels, as `base` is measured in the same values and scales alike.
 //!
@@ -29,8 +27,7 @@
 //! averages transmitted light, as a scan at a lower resolution would record it.
 use crate::camera_data::{CameraImage, Metadata};
 use crate::model::negative::{
-    FILM_GAMMA, FilmType, MID_GREY, MIN_DENSITY_RANGE, NegativeConversion, UNPICKED_BASE,
-    grey_before,
+    FILM_GAMMA, FilmType, MIN_DENSITY_RANGE, NegativeConversion, UNPICKED_BASE, grey_before,
 };
 use crate::model::recipe::Recipe;
 use anyhow::{Result, bail, ensure};
@@ -40,7 +37,7 @@ use rawmakase_cancel::Cancel;
 /// scan that recorded no light is the densest film there is.
 const EPS: f32 = 1e-6;
 /// Bounds on the base-2 exponent in [`Inversion::apply`], matching `develop.wgsl`: the
-/// output, as a multiple of the pivot's, is at most `2^16`, which keeps it finite on
+/// output, as a multiple of the white's, is at most `2^16`, which keeps it finite on
 /// valid recipes with a narrow channel density range against an unlit sample without
 /// clipping normal film densities or HDR highlights; the lower bound keeps `2^-x`
 /// finite.
@@ -72,10 +69,10 @@ pub(crate) struct Inversion {
     black: [f32; 3],
     /// The levels' slope: base-2 logs of scene exposure per base-2 unit of density.
     stretch: [f32; 3],
-    /// The levels' pivot, as base-2 log of scene exposure above the black point:
-    /// `(pivot − black) · slope · log2 10`.
-    pivot: [f32; 3],
-    /// `value / (1 − 2^−pivot)`: the output at the pivot is the levels' value.
+    /// The levels' white, as base-2 log of scene exposure above the black point:
+    /// `(white − black) · slope · log2 10`.
+    white: [f32; 3],
+    /// `1 / (1 − 2^−white)`: the output at the white is 1.
     scale: [f32; 3],
 }
 
@@ -85,41 +82,39 @@ impl Inversion {
     pub(crate) fn of(r: &Recipe, metadata: &Metadata) -> Option<Self> {
         r.negative
             .as_ref()
-            .map(|n| Self::new(n, metadata.is_rendered(), grey_before(r.camera_exposure)))
+            .map(|n| Self::new(n, metadata.is_rendered()))
     }
 
-    /// `n` prepared, its middle grey at `grey` ([`grey_before`] the photo's baseline
-    /// exposure: [`NegativeConversion::levels`]).
-    pub(crate) fn new(n: &NegativeConversion, rendered: bool, grey: f32) -> Self {
-        let levels = n.levels(grey);
+    pub(crate) fn new(n: &NegativeConversion, rendered: bool) -> Self {
+        let levels = n.levels();
         Self {
             black_white: n.film == FilmType::BlackWhite,
             rendered,
             log_base: n.base.map(f32::log2),
             black: levels.black.map(|d| d * std::f32::consts::LOG2_10),
             stretch: levels.slope,
-            pivot: std::array::from_fn(|c| {
-                (levels.pivot[c] - levels.black[c]) * levels.slope[c] * std::f32::consts::LOG2_10
+            white: std::array::from_fn(|c| {
+                (levels.white[c] - levels.black[c]) * levels.slope[c] * std::f32::consts::LOG2_10
             }),
             scale: std::array::from_fn(|c| {
-                let pivot = f64::from((levels.pivot[c] - levels.black[c]) * levels.slope[c]);
-                (f64::from(levels.value) / (1. - 10f64.powf(-pivot))) as f32
+                let white = f64::from((levels.white[c] - levels.black[c]) * levels.slope[c]);
+                (1. / (1. - 10f64.powf(-white))) as f32
             }),
         }
     }
 
     /// The positive of camera sample `v`: scene-linear values, 0 at the black point and
-    /// below it, the levels' value at their pivot, and denser film above it, at most
-    /// `2^16` times the pivot's so valid narrow-range recipes stay finite. Computed
-    /// relative to the pivot, `(2^(x − pivot) − 2^−pivot) · scale`, so the bound applies
-    /// to the output as rendered.
+    /// below it, 1 at the film's `dmax`, and denser film above it, at most `2^16` so
+    /// valid narrow-range recipes stay finite. Computed relative to the white,
+    /// `(2^(x − white) − 2^−white) · scale`, so the bound applies to the output as
+    /// rendered.
     #[inline]
     pub(crate) fn apply(&self, v: [f32; 3]) -> [f32; 3] {
         let d = self.density_log2(v);
         std::array::from_fn(|c| {
             let x = ((d[c] - self.black[c]) * self.stretch[c])
-                .clamp(MIN_EXPONENT, self.pivot[c] + MAX_EXPONENT);
-            ((x - self.pivot[c]).exp2() - (-self.pivot[c]).exp2()).max(0.) * self.scale[c]
+                .clamp(MIN_EXPONENT, self.white[c] + MAX_EXPONENT);
+            ((x - self.white[c]).exp2() - (-self.white[c]).exp2()).max(0.) * self.scale[c]
         })
     }
 
@@ -137,7 +132,7 @@ impl Inversion {
     }
 
     /// The constants the GPU port reads (`slot::NEGATIVE`): on, black & white, the base's
-    /// log2, the black point in base-2 units, the stretch, the pivot and the scale.
+    /// log2, the black point in base-2 units, the stretch, the white and the scale.
     pub(crate) fn gpu(&self) -> [f32; 17] {
         let mut out = [0.; 17];
         out[0] = 1.;
@@ -145,7 +140,7 @@ impl Inversion {
         out[2..5].copy_from_slice(&self.log_base);
         out[5..8].copy_from_slice(&self.black);
         out[8..11].copy_from_slice(&self.stretch);
-        out[11..14].copy_from_slice(&self.pivot);
+        out[11..14].copy_from_slice(&self.white);
         out[14..17].copy_from_slice(&self.scale);
         out
     }
@@ -291,7 +286,6 @@ fn denser_than_the_frame(im: &CameraImage, r: &Recipe, base: [f32; 3]) -> bool {
     let scan = Inversion::new(
         &NegativeConversion::new(FilmType::BlackWhite),
         im.metadata.is_rendered(),
-        MID_GREY,
     );
     let grid = super::auto::crop_grid_at(im, r, BASE_CHECK_EDGE, AUTO_INSET);
     let samples: Vec<Density> = grid
@@ -314,11 +308,7 @@ fn denser_than_the_frame(im: &CameraImage, r: &Recipe, base: [f32; 3]) -> bool {
     }
     // The patch's density as the frame's samples' is taken, its values already the
     // light the film let through.
-    let as_scan = Inversion::new(
-        &NegativeConversion::new(FilmType::BlackWhite),
-        false,
-        MID_GREY,
-    );
+    let as_scan = Inversion::new(&NegativeConversion::new(FilmType::BlackWhite), false);
     as_scan.density(base)[0] > percentiles(&medians, BASE_SHARE)[0] + BASE_TOLERANCE
 }
 
@@ -460,7 +450,7 @@ pub fn auto_negative(im: &CameraImage, base: &Recipe, cancel: Cancel<'_>) -> Res
         base: UNPICKED_BASE,
         ..n.clone()
     };
-    let inversion = Inversion::new(&scan, small.metadata.is_rendered(), MID_GREY);
+    let inversion = Inversion::new(&scan, small.metadata.is_rendered());
     let grid = crop_grid(&small, base, AUTO_INSET);
     let samples: Vec<Density> = grid
         .samples
@@ -504,7 +494,7 @@ pub fn auto_negative(im: &CameraImage, base: &Recipe, cancel: Cancel<'_>) -> Res
     // to film on a light: middle grey is placed so that it renders at middle grey once
     // the baseline is applied, as a positive's does.
     let grey = grey_before(base.camera_exposure);
-    let conversion = levels(n.film, thin, dense, metered, grey).with_base(n.base);
+    let conversion = levels(n.film, thin, dense, metered, grey).with_base(n.base, grey);
     conversion.validate()?;
     Ok(AutoLevels {
         conversion,
@@ -783,7 +773,8 @@ pub(crate) mod synthetic {
         /// [`Self::conversion`] with this film's base picked: the black point at the
         /// base, midtones where they were.
         pub(crate) fn picked(&self, film: FilmType) -> NegativeConversion {
-            self.conversion(film).with_base(self.base)
+            self.conversion(film)
+                .with_base(self.base, crate::model::negative::MID_GREY)
         }
         /// The scan of this film's negative of `positive`, whose values are scene
         /// exposures within the film's range.

@@ -13,12 +13,12 @@
 //! densities are then of the scan itself.
 //!
 //! The levels are stored in the fields 0.10.0 stored them in, and keep what they
-//! meant there where they can: `dmin` is the frame's thin end and `dmax` the density
-//! that renders at 1.0 before white balance. What changed is the black point: the thin
-//! end renders black unless a film base is picked, and then the base does, the levels
-//! pinned at the frame's middle grey rather than at `dmax`. A release that
-//! predates the black point reads the same fields, so it opens, renders and saves the
-//! edit, only without the black point.
+//! meant there: `dmax` is the density that renders at 1.0 before white balance, and its
+//! range to `dmin` sets the contrast. What changed is the black point: the frame's thin
+//! end (`dmin`) renders black unless a film base is picked, and then the base does. So
+//! an edit renders in either release as it was made, from the midtones up, and only
+//! the black point differs. A release that predates the black point reads the same
+//! fields, so it opens, renders and saves the edit, only without the black point.
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
@@ -61,7 +61,7 @@ pub const FILM_GAMMA: f32 = 0.6;
 /// baseline exposure, [`grey_before`]), and where a picked film base keeps them.
 pub const MID_GREY: f32 = 0.18;
 /// The fewest decades of scene exposure a channel renders between its black point and
-/// its pivot, so a base picked denser than the frame still renders a positive.
+/// its white, so a base picked denser than the frame still renders a positive.
 const MIN_WHITE: f32 = 0.01;
 
 /// A film negative conversion (see the module documentation).
@@ -78,13 +78,13 @@ pub struct NegativeConversion {
     /// values: density 0, and the black point once picked. [`UNPICKED_BASE`] when
     /// nobody picked one.
     pub base: [f32; 3],
-    /// The density above the base of the frame's thin end, per channel: the black
-    /// point while no base is picked. Its range to `dmax` sets each channel's share of
-    /// the contrast ([`Levels::slope`]).
+    /// The density above the base of the frame's thin end, per channel, while no base
+    /// is picked, which is then the black point. Its range to `dmax` sets each
+    /// channel's share of the contrast ([`Levels::slope`]); with a base picked, that is
+    /// all it sets ([`NegativeConversion::with_base`]).
     pub dmin: [f32; 3],
-    /// The density above the base that renders at 1.0 before white balance while no
-    /// base is picked, per channel; with one, the frame's levels' white, where the
-    /// pick keeps their middle grey ([`NegativeConversion::levels`]).
+    /// The density above the base that renders at 1.0 before white balance, per
+    /// channel.
     pub dmax: [f32; 3],
 }
 
@@ -93,7 +93,7 @@ pub struct NegativeConversion {
 ///
 /// ```text
 /// E(d) = 10^((d − black) · slope) − 1                  scene exposure above the black point
-/// out  = value · max(E(d), 0) / E(pivot)               `value` at `pivot`
+/// out  = max(E(d), 0) / E(white)                       1.0 at `white`
 /// ```
 ///
 /// The black point is a subtraction in linear light, as a black point is anywhere
@@ -108,11 +108,8 @@ pub struct Levels {
     /// ([`FILM_GAMMA`]) on average over the channels, each channel's share of it from
     /// its range `dmax - dmin`, so a grey renders grey whatever the layers' gammas.
     pub slope: [f32; 3],
-    /// The density above the base each channel is pinned at: `dmax` with no base
-    /// picked; with one, the density that rendered at `value` before it was picked.
-    pub pivot: [f32; 3],
-    /// What `pivot` renders at: 1 with no base picked, the frame's middle grey with one.
-    pub value: f32,
+    /// The density above the base that renders at 1.0: `dmax`.
+    pub white: [f32; 3],
 }
 
 impl Levels {
@@ -121,16 +118,28 @@ impl Levels {
     pub fn render(&self, d: [f32; 3]) -> [f32; 3] {
         std::array::from_fn(|c| {
             let at = |d: f32| 10f64.powf(f64::from((d - self.black[c]) * self.slope[c])) - 1.;
-            (f64::from(self.value) * at(d[c]).max(0.) / at(self.pivot[c])) as f32
+            (at(d[c]).max(0.) / at(self.white[c])) as f32
         })
     }
 }
 
 /// The value a frame's middle grey renders at, before the camera's baseline
 /// exposure `camera_exposure` (`Recipe::camera_exposure`) is applied: [`MID_GREY`] once
-/// it is. Auto places a frame's middle grey there, and a picked base keeps it there.
+/// it is. Auto places a frame's middle grey there, and picking a base keeps it there.
 pub fn grey_before(camera_exposure: f32) -> f32 {
     MID_GREY * (-camera_exposure).exp2()
+}
+
+/// Decades of scene exposure a frame with density ranges `range` spans: their mean
+/// through the film's gamma.
+fn decades(range: [f32; 3]) -> f32 {
+    range.iter().sum::<f32>() / 3. / FILM_GAMMA
+}
+
+/// Decades of scene exposure above a frame's black point at which levels spanning
+/// `decades` render `grey`.
+fn above_black(decades: f64, grey: f64) -> f64 {
+    (1. + grey * (10f64.powf(decades) - 1.)).log10()
 }
 
 impl NegativeConversion {
@@ -188,63 +197,102 @@ impl NegativeConversion {
         }
     }
 
-    /// How this conversion renders ([`Levels`]), its middle grey at `grey`
-    /// ([`grey_before`] the photo's baseline exposure).
+    /// How this conversion renders ([`Levels`]). `dmax` renders at 1.0 and each
+    /// channel's slope comes from its range, as in 0.10.0; the black point is the
+    /// picked base, or with none the frame's thin end, `dmin`.
     ///
-    /// `dmin` and `dmax` are the frame's levels whether or not a base is picked: its thin
-    /// end and the density at 1. With no base picked the thin end is the black point,
-    /// `dmax` renders at 1, and each channel's slope comes from its range. A picked base
-    /// is the black point instead, the slopes stay, and each channel is pinned at the
-    /// density the frame's levels render at `grey`: a grey there renders at `grey` in
-    /// every channel, as it did. Moving the black point down to the base lifts what
-    /// lies between them a little, and differently in each channel where the base sits
-    /// off the greys' line (the layers' fog): the shadows, not the midtones.
-    pub fn levels(&self, grey: f32) -> Levels {
+    /// So a 0.10.0 edit renders as it did there from the midtones up, only with a black
+    /// point. Without a base `dmin` and `dmax` are the frame's levels (its thin end and
+    /// its white); with one, [`Self::with_base`] sets them so the frame's middle grey
+    /// renders where those levels put it.
+    pub fn levels(&self) -> Levels {
         let n = self.averaged_for(self.film);
         let range: [f32; 3] = std::array::from_fn(|c| n.dmax[c] - n.dmin[c]);
-        let decades = range.iter().sum::<f32>() / 3. / FILM_GAMMA;
-        let slope = range.map(|r| decades / r);
+        let slope = range.map(|r| decades(range) / r);
         if !self.base_picked() {
             return Levels {
                 black: n.dmin,
                 slope,
-                pivot: n.dmax,
-                value: 1.,
+                white: n.dmax,
             };
         }
-        // The density the frame's own levels render at `grey`, in each channel.
-        let above = (1. + f64::from(grey) * (10f64.powf(decades.into()) - 1.)).log10() as f32;
         Levels {
             black: [0.; 3],
             slope,
-            pivot: std::array::from_fn(|c| {
-                (n.dmin[c] + above / slope[c]).max(MIN_WHITE / slope[c])
-            }),
-            value: grey,
+            white: std::array::from_fn(|c| n.dmax[c].max(MIN_WHITE / slope[c])),
         }
     }
 
     /// This conversion with film base `base`: one picked from the scan, or
-    /// [`UNPICKED_BASE`] to go back to the frame's thin end as the black point. The
-    /// levels are the frame's and stay: they are re-expressed above the new base, as
-    /// density above it is, and only the black point moves ([`Self::levels`]). So
-    /// picking a base, or clearing it, keeps the midtones where they were, in every
-    /// channel, and clearing gives back the levels the base was picked on (to a float's
-    /// rounding). Levels nothing measured stay unmeasured.
+    /// [`UNPICKED_BASE`] to go back to the frame's thin end as the black point. Only
+    /// the black point moves: the frame's levels are re-expressed above the new base,
+    /// as density above it is, and with a base picked, each channel's white is set
+    /// where its slope puts the frame's middle grey at `grey` ([`grey_before`] the
+    /// photo's baseline exposure, where Auto places it). So a grey there renders as it
+    /// did, in every channel; each channel keeps its contrast; and clearing gives back
+    /// the levels the base was picked on (to a float's rounding). Moving the black
+    /// point down to the base lifts what lies between them a little, and differently in
+    /// each channel where the base sits off the greys' line (the layers' fog): the
+    /// shadows, not the midtones. Levels nothing measured stay unmeasured.
     ///
-    /// Deterministic, so the same levels with the same base give the same conversion
-    /// however they got there: Auto measures the scan's own densities and moves them
-    /// onto a picked base through this.
-    pub fn with_base(&self, base: [f32; 3]) -> Self {
+    /// Deterministic, so the same levels with the same base and grey give the same
+    /// conversion however they got there: Auto measures the scan's own densities and
+    /// moves them onto a picked base through this.
+    pub fn with_base(&self, base: [f32; 3], grey: f32) -> Self {
+        if base == self.base {
+            return self.clone();
+        }
         if !self.levels_measured() {
             return Self::new(self.film).shifted(base);
         }
-        self.shifted(base)
+        let frame = self.frame(grey).shifted(base);
+        if base == UNPICKED_BASE {
+            frame
+        } else {
+            frame.picked(grey)
+        }
     }
 
-    /// This conversion's levels above `base` instead of its own base, kept valid: each
-    /// channel's range stays at least [`MIN_DENSITY_RANGE`] as `f32`s and within
-    /// [`MAX_DENSITY`].
+    /// The frame's levels this conversion's were set from: its own without a picked
+    /// base, else what [`Self::picked`] took them from.
+    fn frame(&self, grey: f32) -> Self {
+        if !self.base_picked() {
+            return self.averaged_for(self.film);
+        }
+        let n = self.averaged_for(self.film);
+        let range: [f32; 3] = std::array::from_fn(|c| n.dmax[c] - n.dmin[c]);
+        let (decades, grey) = (f64::from(decades(range)), f64::from(grey));
+        let above = above_black(decades, grey);
+        let (mut dmin, mut dmax) = ([0f64; 3], [0f64; 3]);
+        for c in 0..3 {
+            let slope = decades / f64::from(range[c]);
+            let white = f64::from(n.dmax[c]) * slope;
+            let mid = (1. + grey * (10f64.powf(white) - 1.)).log10();
+            dmin[c] = (mid - above) / slope;
+            dmax[c] = dmin[c] + f64::from(range[c]);
+        }
+        n.stored(dmin, dmax)
+    }
+
+    /// Frame levels above a picked base (`self.base`) as the base renders them: each
+    /// channel's slope as the frame's, and its white where that slope puts the density
+    /// the frame's levels render at `grey` at `grey`.
+    fn picked(&self, grey: f32) -> Self {
+        let range: [f32; 3] = std::array::from_fn(|c| self.dmax[c] - self.dmin[c]);
+        let (decades, grey) = (f64::from(decades(range)), f64::from(grey));
+        let above = above_black(decades, grey);
+        let (mut dmin, mut dmax) = ([0f64; 3], [0f64; 3]);
+        for c in 0..3 {
+            let slope = decades / f64::from(range[c]);
+            let mid = (f64::from(self.dmin[c]) * slope + above).max(f64::from(MIN_WHITE));
+            let white = (1. + (10f64.powf(mid) - 1.) / grey).log10();
+            dmax[c] = white / slope;
+            dmin[c] = dmax[c] - f64::from(range[c]);
+        }
+        self.stored(dmin, dmax)
+    }
+
+    /// This conversion's levels above `base` instead of its own base, as they are.
     fn shifted(&self, base: [f32; 3]) -> Self {
         if base == self.base {
             return self.clone();
@@ -258,24 +306,29 @@ impl NegativeConversion {
             FilmType::Colour => std::array::from_fn(|c| to[c] - from[c]),
             FilmType::BlackWhite => [(0..3).map(|c| to[c] - from[c]).sum::<f64>() / 3.; 3],
         };
-        let mut dmin = [0f32; 3];
-        let mut dmax = [0f32; 3];
+        Self {
+            base,
+            ..n.stored(
+                std::array::from_fn(|c| f64::from(n.dmin[c]) + shift[c]),
+                std::array::from_fn(|c| f64::from(n.dmax[c]) + shift[c]),
+            )
+        }
+    }
+
+    /// This conversion with levels `dmin` and `dmax`, kept valid: each channel's
+    /// range at least [`MIN_DENSITY_RANGE`] as `f32`s, and within [`MAX_DENSITY`].
+    fn stored(&self, dmin: [f64; 3], dmax: [f64; 3]) -> Self {
+        let limit = f64::from(MAX_DENSITY - 2. * MIN_DENSITY_RANGE);
+        let mut n = self.clone();
         for c in 0..3 {
-            let limit = f64::from(MAX_DENSITY - 2. * MIN_DENSITY_RANGE);
-            dmin[c] = (f64::from(n.dmin[c]) + shift[c]).clamp(-limit, limit) as f32;
-            dmax[c] =
-                (f64::from(n.dmax[c]) + shift[c]).clamp(-limit, f64::from(MAX_DENSITY)) as f32;
+            n.dmin[c] = dmin[c].clamp(-limit, limit) as f32;
+            n.dmax[c] = dmax[c].clamp(-limit, f64::from(MAX_DENSITY)) as f32;
             // The range as `f32`s, which `validate` checks, not as the sums were.
-            while dmax[c] - dmin[c] < MIN_DENSITY_RANGE {
-                dmax[c] = dmax[c].next_up();
+            while n.dmax[c] - n.dmin[c] < MIN_DENSITY_RANGE {
+                n.dmax[c] = n.dmax[c].next_up();
             }
         }
-        Self {
-            film: self.film,
-            base,
-            dmin,
-            dmax,
-        }
+        n
     }
 
     /// Refuses values the conversion can't render: a base that isn't a positive
@@ -373,7 +426,7 @@ mod tests {
             }
         );
         assert_eq!(colour.with_film(FilmType::Colour), colour);
-        let unmeasured = NegativeConversion::new(FilmType::Colour).with_base(colour.base);
+        let unmeasured = NegativeConversion::new(FilmType::Colour).with_base(colour.base, MID_GREY);
         assert!(unmeasured.base_picked() && !unmeasured.levels_measured());
         let bw = unmeasured.with_film(FilmType::BlackWhite);
         assert_eq!(bw.base, colour.base);
@@ -423,7 +476,7 @@ mod tests {
             dmax: [1.4, 1.5, 1.7],
             ..NegativeConversion::new(FilmType::Colour)
         }
-        .with_base([0.4, 0.3, 0.2]);
+        .with_base([0.4, 0.3, 0.2], MID_GREY);
         let written = serde_json::to_value(&n).unwrap();
         let old: Release0_10 = serde_json::from_value(written.clone()).unwrap();
         assert_eq!((old.base, old.dmin, old.dmax), (n.base, n.dmin, n.dmax));
@@ -438,7 +491,6 @@ mod tests {
 
     /// A 0.10.0 conversion keeps its meaning where it can: `dmax` still renders at 1.0,
     /// and the frame's thin end (`dmin`), which rendered dark grey, now renders black.
-    /// Picked, the base renders black, and the frame's middle grey stays.
     #[test]
     fn a_0_10_conversion_renders_black_at_its_thin_end_and_white_at_dmax() {
         let saved: NegativeConversion = serde_json::from_value(serde_json::json!({
@@ -448,7 +500,7 @@ mod tests {
             "dmax": [1.8913952, 1.8913952, 1.8913952],
         }))
         .unwrap();
-        let levels = saved.levels(MID_GREY);
+        let levels = saved.levels();
         assert_eq!(levels.black, saved.dmin);
         assert!(
             levels
@@ -458,17 +510,64 @@ mod tests {
         );
         assert_eq!(levels.render(saved.dmin), [0.; 3]);
         assert!(close(levels.render(saved.dmax), [1.; 3], 1e-5));
-        // Picked, as 0.10.0 saved a base picked after Auto: the same levels, now above
-        // the base. The density they put at middle grey stays there.
-        let mid = density_at(&levels, MID_GREY);
-        let picked = NegativeConversion {
-            base: [0.0557; 3],
-            ..saved
-        };
-        let after = picked.levels(MID_GREY);
-        assert_eq!(after.black, [0.; 3]);
-        assert_eq!(after.render([0.; 3]), [0.; 3]);
-        assert!(close(after.render(mid), [MID_GREY; 3], 1e-4));
+    }
+
+    /// 0.10.0's conversion as it rendered it: `10^((d − dmax) · slope)`, with the
+    /// slope from the channel's range as here.
+    fn release_0_10_render(n: &NegativeConversion, d: [f32; 3]) -> [f32; 3] {
+        let n = n.averaged_for(n.film);
+        let range: [f32; 3] = std::array::from_fn(|c| n.dmax[c] - n.dmin[c]);
+        let decades = range.iter().sum::<f32>() / 3. / FILM_GAMMA;
+        std::array::from_fn(|c| {
+            10f64.powf(f64::from((d[c] - n.dmax[c]) * decades / range[c])) as f32
+        })
+    }
+
+    /// A conversion 0.10.0 saved with a picked base renders as it did there, with the
+    /// base as its black point added and nothing else: `dmax` at 1.0, and from the
+    /// midtones up within the black point's subtraction of 0.10.0's values. The
+    /// review's case: a black & white edit, `dmin` 0.3 and `dmax` 0.6 above a base of
+    /// 0.5, rendered a stop darker once picks were pinned at middle grey.
+    #[test]
+    fn a_0_10_conversion_with_a_picked_base_keeps_its_brightness() {
+        let cases = [
+            NegativeConversion {
+                film: FilmType::BlackWhite,
+                base: [0.5; 3],
+                dmin: [0.3; 3],
+                dmax: [0.6; 3],
+            },
+            NegativeConversion {
+                film: FilmType::Colour,
+                base: [0.42, 0.3, 0.17],
+                dmin: [0.05, 0.1, 0.15],
+                dmax: [1.1, 1.3, 1.5],
+            },
+        ];
+        for n in &cases {
+            n.validate().unwrap();
+            let levels = n.levels();
+            assert_eq!(levels.black, [0.; 3]);
+            assert!(close(levels.render(n.dmax), [1.; 3], 1e-6), "{n:?}");
+            for i in 0..=20 {
+                let d: [f32; 3] =
+                    std::array::from_fn(|c| n.dmin[c] + (n.dmax[c] - n.dmin[c]) * i as f32 / 20.);
+                let then = release_0_10_render(n, d);
+                // The black point subtracts 0.10.0's value at the base, scaled so
+                // `dmax` stays at 1.
+                let black = release_0_10_render(n, [0.; 3]);
+                let want: [f32; 3] =
+                    std::array::from_fn(|c| (then[c] - black[c]) / (1. - black[c]));
+                assert!(close(levels.render(d), want, 1e-4), "{n:?} at {d:?}");
+            }
+        }
+        // The review's numbers: 0.10.0 rendered 0.45 at 0.562 and 0.6 at 1.
+        let bw = cases[0].levels();
+        assert!(
+            close(bw.render([0.45; 3]), [0.514; 3], 0.002),
+            "{:?}",
+            bw.render([0.45; 3])
+        );
     }
 
     fn close(a: [f32; 3], b: [f32; 3], tolerance: f32) -> bool {
@@ -528,10 +627,10 @@ mod tests {
                         dmax,
                     }
                     .with_film(film);
-                    let picked = measured.with_base(base);
+                    let picked = measured.with_base(base, grey);
                     picked.validate().unwrap();
                     assert_eq!(picked.base, base);
-                    let (before, after) = (measured.levels(grey), picked.levels(grey));
+                    let (before, after) = (measured.levels(), picked.levels());
                     assert_eq!(after.black, [0.; 3]);
                     // The base itself, a density of 0 above it, renders black.
                     assert_eq!(after.render([0.; 3]), [0.; 3]);
@@ -550,9 +649,9 @@ mod tests {
                         after.render(moved)
                     );
                     assert!(close(after.slope, before.slope, 1e-5), "{film:?}");
-                    let cleared = picked.with_base(UNPICKED_BASE);
+                    let cleared = picked.with_base(UNPICKED_BASE, grey);
                     cleared.validate().unwrap();
-                    let restored = cleared.levels(grey);
+                    let restored = cleared.levels();
                     for c in 0..3 {
                         assert!(
                             (cleared.dmin[c] - measured.dmin[c]).abs() < 1e-6,
@@ -564,7 +663,7 @@ mod tests {
                         );
                     }
                     assert!(close(restored.render(mid), [grey; 3], 1e-4), "{film:?}");
-                    assert_eq!(picked.with_base(base), picked);
+                    assert_eq!(picked.with_base(base, grey), picked);
                 }
             }
         }
@@ -605,19 +704,19 @@ mod tests {
                         [0.01; 3],
                         [0.5; 3],
                     ] {
-                        let moved = n.with_base(to);
-                        moved
-                            .validate()
-                            .unwrap_or_else(|e| panic!("{n:?} to {to:?}: {e}"));
-                        let back = moved.with_base(from);
-                        back.validate()
-                            .unwrap_or_else(|e| panic!("{moved:?} back: {e}"));
                         for grey in [MID_GREY, grey_before(2.)] {
-                            let levels = moved.levels(grey);
-                            let out = levels.render(levels.pivot);
+                            let moved = n.with_base(to, grey);
+                            moved
+                                .validate()
+                                .unwrap_or_else(|e| panic!("{n:?} to {to:?}: {e}"));
+                            let back = moved.with_base(from, grey);
+                            back.validate()
+                                .unwrap_or_else(|e| panic!("{moved:?} back: {e}"));
+                            let levels = moved.levels();
+                            let out = levels.render(levels.white);
                             assert!(out.iter().all(|v| v.is_finite()), "{moved:?}");
+                            checked += 1;
                         }
-                        checked += 1;
                     }
                 }
             }
@@ -630,7 +729,7 @@ mod tests {
             dmin: [0.1; 3],
             dmax: [0.2; 3],
         };
-        n.with_base(UNPICKED_BASE).validate().unwrap();
+        n.with_base(UNPICKED_BASE, MID_GREY).validate().unwrap();
     }
 
     /// Picked and cleared, a conversion nothing measured stays unmeasured: the panel
@@ -638,9 +737,9 @@ mod tests {
     #[test]
     fn an_unmeasured_conversion_stays_unmeasured_through_a_pick() {
         for film in [FilmType::Colour, FilmType::BlackWhite] {
-            let picked = NegativeConversion::new(film).with_base([0.8, 0.4, 0.2]);
+            let picked = NegativeConversion::new(film).with_base([0.8, 0.4, 0.2], MID_GREY);
             assert!(!picked.levels_measured());
-            let cleared = picked.with_base(UNPICKED_BASE);
+            let cleared = picked.with_base(UNPICKED_BASE, MID_GREY);
             assert_eq!(cleared, NegativeConversion::new(film));
         }
     }

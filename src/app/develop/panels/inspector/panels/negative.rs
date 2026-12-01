@@ -11,7 +11,7 @@ use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{collapsed_adjustment_section, segmented, toolbar_action_sized};
 use crate::app::worker::AutoKind;
-use crate::model::negative::{FilmType, NegativeConversion, UNPICKED_BASE};
+use crate::model::negative::{FilmType, NegativeConversion, UNPICKED_BASE, grey_before};
 use crate::model::recipe::Recipe;
 use eframe::egui::{self, Sense, Vec2};
 
@@ -108,7 +108,8 @@ pub(in crate::app::develop::panels::inspector) fn show(
                             "Clear the picked base: the frame's thinnest film is black again",
                         );
                     if clear.clicked() {
-                        r.negative = Some(n.with_base(UNPICKED_BASE));
+                        r.negative =
+                            Some(n.with_base(UNPICKED_BASE, grey_before(r.camera_exposure)));
                         step.name(STEP.into(), "Film Base".into());
                     }
                 }

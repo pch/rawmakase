@@ -19,19 +19,13 @@ pub struct ColorSpread {
 impl ColorSpread {
     /// Measures every `step`-th pixel in each direction of a photo up to about 1024
     /// pixels on its long edge, through `negative`'s conversion when there is one:
-    /// the positive, which the white balance and profile render (for a photo with no
-    /// baseline exposure; [`Self::for_recipe`] takes the recipe's).
+    /// the positive, which the white balance and profile render.
     pub fn measure(
         im: &CameraImage,
         negative: Option<&crate::model::negative::NegativeConversion>,
     ) -> Self {
-        let inversion = negative.map(|n| {
-            super::negative::Inversion::new(
-                n,
-                im.metadata.is_rendered(),
-                crate::model::negative::MID_GREY,
-            )
-        });
+        let inversion =
+            negative.map(|n| super::negative::Inversion::new(n, im.metadata.is_rendered()));
         let step = (im.width.max(im.height) / 1024).max(1) as usize;
         let (mut n, mut sum, mut products) = (0f64, [0f64; 3], [[0f64; 3]; 3]);
         let width = im.width as usize;
@@ -79,11 +73,7 @@ impl ColorSpread {
         let Some(negative) = r.negative.as_ref() else {
             return Self::measure(im, None);
         };
-        let inversion = super::negative::Inversion::new(
-            negative,
-            im.metadata.is_rendered(),
-            crate::model::negative::grey_before(r.camera_exposure),
-        );
+        let inversion = super::negative::Inversion::new(negative, im.metadata.is_rendered());
         let grid = super::auto::crop_grid_at(im, r, 1024, 0.);
         let (mut n, mut sum, mut products) = (0f64, [0f64; 3], [[0f64; 3]; 3]);
         for (_, p) in grid.samples {

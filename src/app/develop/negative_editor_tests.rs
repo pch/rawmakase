@@ -3,7 +3,7 @@
 use crate::app::testing::{centre, controls_frame, in_edit_frame, press_and_release};
 use crate::app::*;
 use crate::camera_data::{CameraImage, Metadata};
-use crate::model::negative::{FilmType, NegativeConversion};
+use crate::model::negative::{FilmType, MID_GREY, NegativeConversion};
 use std::sync::Arc;
 
 /// The clear film edge of [`negative_scan`], in camera values.
@@ -261,13 +261,8 @@ fn picking_the_base_after_auto_keeps_the_frame_and_the_order_doesnt_matter() {
         (after_pick / before_pick - 1.).abs() < 0.1,
         "{before_pick} -> {after_pick}"
     );
-    assert_eq!(picked, auto.with_base(picked.base));
-    assert_eq!(
-        picked
-            .levels(crate::model::negative::MID_GREY)
-            .render([0.; 3]),
-        [0.; 3]
-    );
+    assert_eq!(picked, auto.with_base(picked.base, MID_GREY));
+    assert_eq!(picked.levels().render([0.; 3]), [0.; 3]);
     // The base, then Auto.
     let mut first = editor_with_scan(&ctx, false, true);
     click(&ctx, &mut first, "Color");
@@ -282,7 +277,7 @@ fn picking_the_base_after_auto_keeps_the_frame_and_the_order_doesnt_matter() {
     let steps = last_step(&after).2;
     click(&ctx, &mut after, "Clear film base");
     let cleared = after.document.edit.recipe().negative.clone().unwrap();
-    assert_eq!(cleared, picked.with_base(UNPICKED_BASE));
+    assert_eq!(cleared, picked.with_base(UNPICKED_BASE, MID_GREY));
     assert_eq!(
         last_step(&after),
         ("Negative".into(), "Film Base".into(), steps + 1)
