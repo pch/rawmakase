@@ -599,13 +599,7 @@ impl Editor {
                     .on_hover_text("Remove the crop, straightening, rotation and flips")
                     .clicked()
                 {
-                    r.crop = [0., 0., 1., 1.];
-                    // An angle Reset sets is not Auto's, even when Auto's was 0.
-                    r.straighten = 0.;
-                    r.straighten_auto = None;
-                    r.rotation = 0;
-                    r.flip_x = false;
-                    r.flip_y = false;
+                    crate::develop::reset_crop(r);
                 }
                 if ui
                     .add_sized(

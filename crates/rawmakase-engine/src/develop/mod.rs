@@ -68,7 +68,7 @@ pub use black_white::{AutoMix, ColorSpread};
 pub use geometry::{Geometry, rendered_crop};
 pub use image_space::ViewMapping;
 pub use negative::{AutoLevels, FilmBaseRefusal, auto_negative, film_base_pick};
-pub use orientation::{Mirror, QuarterTurn, mirror, turn, turned_crop};
+pub use orientation::{Mirror, QuarterTurn, mirror, reset_crop, turn, turned_crop};
 pub(crate) use pipeline::{Camera, camera_stage, render_base};
 pub use pipeline::{
     MeasureCrop, neutral_pick, pick_fringe, preview, render, render_export, render_region,
