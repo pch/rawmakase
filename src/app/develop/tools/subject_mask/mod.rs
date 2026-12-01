@@ -271,8 +271,10 @@ pub(in crate::app) fn content(recipe: &Recipe) -> u64 {
 struct Pending {
     request: Request,
     guard: Guard,
-    /// Started by aiming's click or box: its result is the one aiming
-    /// refines next. A selection from a mask's menu meanwhile is not.
+    /// Started by the open aiming's click or box: its result is the one
+    /// aiming refines next. A selection from a mask's menu meanwhile is
+    /// not, nor one of an aiming that has since been replaced
+    /// ([`Selection::begin_prompting`]).
     aimed: bool,
     /// From its input rendered until its answer is kept.
     call: Call,
@@ -420,6 +422,15 @@ impl Selection {
     /// The extensions' requests to cancel at the program.
     pub(in crate::app) fn take_withdrawn(&mut self) -> Vec<(String, u64)> {
         std::mem::take(&mut self.withdrawn)
+    }
+    /// Starts aiming as `prompting` says. A click of an earlier aiming
+    /// still running is not this one's: its result is applied, but not
+    /// refined by this aiming's clicks.
+    fn begin_prompting(&mut self, prompting: Prompting) {
+        if let Some(pending) = &mut self.pending {
+            pending.aimed = false;
+        }
+        self.prompting = Some(prompting);
     }
     /// Stops aiming (Done, Escape, a new photo).
     pub(in crate::app) fn end_prompting(&mut self) {
@@ -572,11 +583,8 @@ impl Editor {
             Target::Regenerate { mask, component } => Some((mask, component)),
             _ => None,
         };
-        self.selection.prompting = Some(Prompting::new(
-            request,
-            applied,
-            self.document.edit.recipe(),
-        ));
+        let prompting = Prompting::new(request, applied, self.document.edit.recipe());
+        self.selection.begin_prompting(prompting);
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
         self.messages.note(hint);
     }
@@ -617,11 +625,12 @@ impl Editor {
             return;
         }
         self.selection.failure = None;
-        self.selection.prompting = Some(Prompting::new(
+        let prompting = Prompting::new(
             request,
             Some((mask, component)),
             self.document.edit.recipe(),
-        ));
+        );
+        self.selection.begin_prompting(prompting);
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
         self.messages
             .note("Click the part of the photo to add, Alt-click to leave out");

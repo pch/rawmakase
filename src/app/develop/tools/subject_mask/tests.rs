@@ -995,6 +995,52 @@ fn the_drawer_draws_in_every_state_a_selection_can_be_in() {
     draw_masking_panel(e); // disabled with its reason
 }
 
+/// A click's result belongs to the aiming that clicked. Aiming that begins
+/// while it runs (a setup finishing, waiting to aim) takes up nothing of it:
+/// its first click makes its own mask, rather than refining the one the
+/// earlier aiming's click made or refined.
+#[test]
+fn a_new_aiming_takes_up_nothing_of_an_earlier_aimings_result() {
+    let mut f = fixture(0.27);
+    let e = &mut f.editor;
+    three_masks(e, [true, true]);
+    let waiting = subject(e);
+    e.selection.prompt = Some(Prompt::Setup {
+        request: waiting.clone(),
+        setup: NeedsSetup {
+            what: "the selection models".into(),
+            bytes: 270_000_000,
+        },
+        guard: Guard::of(e.document.edit.recipe(), Target::NewMask),
+        then: Resume::Aim,
+    });
+    // Refining B by hand, a click in flight.
+    e.begin_refining(1, 0);
+    let g = begin_aimed(
+        e,
+        tile(
+            e,
+            "Subject",
+            Target::Regenerate {
+                mask: 1,
+                component: 0,
+            },
+        ),
+    );
+    // The setup finishes: aiming for a new mask begins.
+    e.mask_setup_done(
+        &waiting.generator.extension,
+        &waiting.generator.generator,
+        Ok(serde_json::Value::Null),
+    );
+    let p = e.selection.prompting.as_ref().expect("aiming again");
+    assert_eq!(p.request, waiting);
+    finish(e, g, Ok(generated(120)));
+    let p = e.selection.prompting.as_ref().expect("still aiming");
+    assert_eq!(p.applied, None);
+    assert_eq!(p.target(), Target::NewMask);
+}
+
 /// A setup that finishes while another selection runs (one started from a
 /// component's Refine or Regenerate, which the setup card doesn't hide) can't
 /// go on by itself: the user is told to ask again, rather than seeing
