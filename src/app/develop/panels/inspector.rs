@@ -557,8 +557,7 @@ impl Editor {
                                     .selectable_label(guides.guide == guide, guide.name())
                                     .clicked()
                                 {
-                                    guides.guide = guide;
-                                    guides.orientation = 0;
+                                    guides.pick(guide);
                                 }
                             }
                         }),

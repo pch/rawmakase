@@ -110,14 +110,19 @@ pub struct CropGuides {
     pub show: GuideShow,
 }
 impl CropGuides {
+    /// `guide`, picked from a menu, the right way round, even when it is the one
+    /// already shown.
+    pub fn pick(&mut self, guide: Guide) {
+        self.guide = guide;
+        self.orientation = 0;
+    }
     /// O: the next overlay, the right way round.
     pub fn cycle(&mut self) {
         let at = Guide::ALL
             .iter()
             .position(|g| *g == self.guide)
             .unwrap_or(0);
-        self.guide = Guide::ALL[(at + 1) % Guide::ALL.len()];
-        self.orientation = 0;
+        self.pick(Guide::ALL[(at + 1) % Guide::ALL.len()]);
     }
     /// Shift+O: the overlay's next orientation.
     pub fn turn(&mut self) {
@@ -308,6 +313,14 @@ mod tests {
         g.turn();
         g.turn();
         assert_eq!(g.orientation, 0, "the triangle has two");
+        // Picked from a menu, an overlay starts upright too, even the one shown.
+        g.turn();
+        g.pick(Triangle);
+        assert_eq!((g.guide, g.orientation), (Triangle, 0));
+        g.guide = GoldenSpiral;
+        g.turn();
+        g.pick(Diagonal);
+        assert_eq!((g.guide, g.orientation), (Diagonal, 0));
     }
 
     #[test]

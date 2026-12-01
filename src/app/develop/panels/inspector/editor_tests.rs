@@ -361,6 +361,86 @@ fn clicking_the_crop_padlock_locks_and_unlocks_the_aspect() {
     assert_eq!(e.crop_constraint(), None);
 }
 
+/// Picking an overlay from the Crop panel's menu starts it the right way round, as
+/// O does, even when it is the overlay already shown.
+#[test]
+fn picking_an_overlay_from_the_crop_panel_starts_it_upright() {
+    use crate::app::develop::tools::crop_tool::{CropGuides, Guide};
+    use egui::accesskit::Role;
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    crate::app::ui::icons::install(&ctx);
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.view.toggle(crate::app::develop::state::Tool::Crop);
+    let frame = |e: &mut Editor, events: Vec<egui::Event>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400., 800.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let frame = e.begin_edit_frame();
+                e.tool_drawer(ui);
+                e.finish_edit_frame(frame, &ctx);
+            },
+        );
+        output.textures_delta.clear();
+        output
+            .platform_output
+            .accesskit_update
+            .expect("accessibility is on")
+    };
+    let press = |e: &mut Editor, at: Pos2| {
+        let [down, up] = press_and_release(at);
+        frame(e, down);
+        frame(e, up);
+        frame(e, vec![])
+    };
+    let pick = |e: &mut Editor, name: &str| {
+        let tree = frame(e, vec![]);
+        let menu = tree
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.role() == Role::ComboBox && n.label() == Some("Overlay"))
+            .expect("the Overlay menu");
+        let tree = press(e, centre(menu));
+        let item = tree
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.role() != Role::ComboBox && n.label() == Some(name))
+            .unwrap_or_else(|| panic!("no {name} in the menu"));
+        press(e, centre(item));
+    };
+    let turned = |guide| CropGuides {
+        guide,
+        orientation: 1,
+        ..Default::default()
+    };
+    // Another overlay starts upright.
+    e.set_crop_guides(turned(Guide::GoldenSpiral));
+    pick(&mut e, "Triangle");
+    assert_eq!(
+        (e.view.crop_guides.guide, e.view.crop_guides.orientation),
+        (Guide::Triangle, 0)
+    );
+    // So does the one already shown, turned.
+    e.set_crop_guides(turned(Guide::Triangle));
+    pick(&mut e, "Triangle");
+    assert_eq!(
+        (e.view.crop_guides.guide, e.view.crop_guides.orientation),
+        (Guide::Triangle, 0)
+    );
+}
+
 /// At the adjustments panel's narrowest, the Tone Curve's toolbar in Point mode
 /// fits its column: the channel dots never pass the contents' edge, which keeps
 /// them clear of the scroll bar.
