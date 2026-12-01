@@ -28,9 +28,9 @@ pub fn step(region: Region) -> &'static str {
 }
 
 /// How far a [`Precision::Fine`] drag moves the puck for the pointer's movement.
-pub const FINE: f32 = 0.1;
+const FINE: f32 = 0.1;
 /// How far (in wheel radii) a constrained drag goes before it picks hue or saturation.
-pub const LOCK_DISTANCE: f32 = 0.03;
+const LOCK_DISTANCE: f32 = 0.03;
 
 /// A wheel's color: hue 0–1 (red at the right, turning counter-clockwise as on
 /// Lightroom's wheels) and saturation 0–1 (the centre to the rim).
@@ -83,11 +83,11 @@ impl HueSat {
 }
 
 /// A hue in whole degrees, 0 to 359.
-pub fn round_hue(hue: f32) -> f32 {
+fn round_hue(hue: f32) -> f32 {
     (hue.rem_euclid(1.) * 360.).round() % 360. / 360.
 }
 /// A saturation in whole percent, 0 to 100.
-pub fn round_saturation(saturation: f32) -> f32 {
+fn round_saturation(saturation: f32) -> f32 {
     (saturation.clamp(0., 1.) * 100.).round() / 100.
 }
 
@@ -132,17 +132,38 @@ enum Lock {
     Saturation,
 }
 
-/// Whether a press at `press` picks up the puck at `puck` (both in radii) on a
-/// wheel of `radius`: it does within `reach` of it, in the same units as `radius`.
-pub fn on_puck(puck: [f32; 2], press: [f32; 2], radius: f32, reach: f32) -> bool {
-    length(sub(press, puck)) * radius <= reach
+/// What a press, or the click it becomes, does with a wheel's puck.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pickup {
+    /// The puck jumps under the pointer, as in Lightroom.
+    Jump,
+    /// The puck keeps its color, to drag from.
+    Keep,
+}
+impl Pickup {
+    /// How a press at `press` (in radii from the centre) takes the puck of a
+    /// wheel of color `start` and `radius`. A press within `reach` of the puck
+    /// (in `radius`'s units) keeps it, as does one with a key held that the
+    /// front end gives that meaning to (`keep_key_held`); any other jumps.
+    pub fn of(
+        start: HueSat,
+        press: [f32; 2],
+        radius: f32,
+        reach: f32,
+        keep_key_held: bool,
+    ) -> Self {
+        if keep_key_held || length(sub(press, start.offset())) * radius <= reach {
+            Pickup::Keep
+        } else {
+            Pickup::Jump
+        }
+    }
 }
 
 /// The color a click at `at` (in radii) sets on a wheel of color `start`, if
-/// any. A plain click away from the puck moves it there, as in Lightroom; one
-/// on the puck (see [`on_puck`]), or with any modifier key held, sets nothing.
-pub fn click(start: HueSat, at: [f32; 2], on_puck: bool, modified: bool) -> Option<HueSat> {
-    (!modified && !on_puck).then(|| HueSat::at(at, start.hue))
+/// any: where it is when the puck jumps there, none when it keeps.
+pub fn click(start: HueSat, at: [f32; 2], pickup: Pickup) -> Option<HueSat> {
+    (pickup == Pickup::Jump).then(|| HueSat::at(at, start.hue))
 }
 
 /// A wheel drag in progress, which a front end keeps between pointer events.
@@ -160,7 +181,7 @@ pub struct WheelDrag {
 impl WheelDrag {
     /// A drag from `pointer` (in radii from the centre): the puck jumps under the
     /// pointer, or is picked up where it is when `grab` says how far away it is.
-    pub fn new(start: HueSat, pointer: [f32; 2], grab: [f32; 2]) -> Self {
+    fn new(start: HueSat, pointer: [f32; 2], grab: [f32; 2]) -> Self {
         Self {
             start,
             puck: add(pointer, grab),
@@ -168,15 +189,13 @@ impl WheelDrag {
             lock: None,
         }
     }
-    /// A drag from a press at `press` (in radii) on a wheel of color `start`. A
-    /// plain press away from the puck moves it under the pointer, as a click
-    /// does; a press on it (see [`on_puck`]), or with any modifier key held,
-    /// keeps its color to start from.
-    pub fn pressed(start: HueSat, press: [f32; 2], on_puck: bool, modified: bool) -> Self {
-        let grab = if on_puck || modified {
-            sub(start.offset(), press)
-        } else {
-            [0., 0.]
+    /// A drag from a press at `press` (in radii) on a wheel of color `start`,
+    /// taking the puck as [`Pickup::of`] said: under the pointer, or from its
+    /// color.
+    pub fn pressed(start: HueSat, press: [f32; 2], pickup: Pickup) -> Self {
+        let grab = match pickup {
+            Pickup::Keep => sub(start.offset(), press),
+            Pickup::Jump => [0., 0.],
         };
         Self::new(start, press, grab)
     }
@@ -420,20 +439,20 @@ mod tests {
             saturation: 0.5,
         };
         // 8 points from the puck on a 100-point wheel is on it; 9 is not.
-        assert!(on_puck(start.offset(), [0.58, 0.], 100., 8.));
-        assert!(!on_puck(start.offset(), [0.59, 0.], 100., 8.));
+        assert_eq!(Pickup::of(start, [0.58, 0.], 100., 8., false), Pickup::Keep);
+        assert_eq!(Pickup::of(start, [0.59, 0.], 100., 8., false), Pickup::Jump);
         let left = [-0.3, 0.];
+        assert_eq!(Pickup::of(start, left, 100., 8., true), Pickup::Keep);
         assert_eq!(
-            click(start, left, false, false),
+            click(start, left, Pickup::Jump),
             Some(HueSat {
                 hue: 0.5,
                 saturation: 0.3
             })
         );
-        assert_eq!(click(start, left, true, false), None);
-        assert_eq!(click(start, left, false, true), None);
+        assert_eq!(click(start, left, Pickup::Keep), None);
         // A press away from the puck starts the drag from under the pointer.
-        let mut drag = WheelDrag::pressed(start, left, false, false);
+        let mut drag = WheelDrag::pressed(start, left, Pickup::Jump);
         assert_eq!(
             drag.update(left, [0., 0.], Precision::Normal, Constraint::Free),
             HueSat {
@@ -441,15 +460,13 @@ mod tests {
                 saturation: 0.3
             }
         );
-        // A press on the puck, or with a modifier, starts it from the puck.
-        for (on_puck, modified) in [(true, false), (false, true)] {
-            let mut drag = WheelDrag::pressed(start, left, on_puck, modified);
-            assert_eq!(
-                drag.update(left, [0., 0.], Precision::Normal, Constraint::Free),
-                start
-            );
-            assert_eq!(drag.start(), start);
-        }
+        // A press that keeps the puck starts the drag from its color.
+        let mut drag = WheelDrag::pressed(start, left, Pickup::Keep);
+        assert_eq!(
+            drag.update(left, [0., 0.], Precision::Normal, Constraint::Free),
+            start
+        );
+        assert_eq!(drag.start(), start);
     }
 
     #[test]

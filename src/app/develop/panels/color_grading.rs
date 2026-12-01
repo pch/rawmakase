@@ -15,7 +15,7 @@ use crate::app::ui::widgets::{
     SliderStyle, set_edit_context, setting_slider, slider_styled, slider_with,
 };
 use crate::edit_session::color_grading::{
-    self as rules, Constraint, HueSat, Precision, Region, WheelDrag,
+    self as rules, Constraint, HueSat, Pickup, Precision, Region, WheelDrag,
 };
 use crate::edit_session::history::Step;
 use crate::model::color_grading::{HUE_DEGREES, LUMINANCE_PERCENT, SATURATION_PERCENT};
@@ -319,16 +319,13 @@ fn wheel(ui: &mut egui::Ui, step: &mut StepName, rect: Rect, grade: &mut [f32; 3
         HueSat::NEUTRAL.store(grade);
         drag = None;
     } else if let Some(pointer) = response.interact_pointer_pos() {
-        let on_puck = |p: Pos2| rules::on_puck(before.offset(), to_offset(p), radius, PUCK_GRAB);
+        // Any modifier keeps the puck: Shift and Cmd for the drags they change,
+        // and today Alt and Ctrl too.
+        let pickup = |p: Pos2| Pickup::of(before, to_offset(p), radius, PUCK_GRAB, modifiers.any());
         let mut delta = response.drag_delta() / radius;
         if response.clicked()
             && accepted
-            && let Some(color) = rules::click(
-                before,
-                to_offset(pointer),
-                on_puck(pointer),
-                modifiers.any(),
-            )
+            && let Some(color) = rules::click(before, to_offset(pointer), pickup(pointer))
         {
             click = Some(WheelClick {
                 color,
@@ -345,8 +342,7 @@ fn wheel(ui: &mut egui::Ui, step: &mut StepName, rect: Rect, grade: &mut [f32; 3
             drag = Some(WheelDrag::pressed(
                 before,
                 to_offset(origin),
-                on_puck(origin),
-                modifiers.any(),
+                pickup(origin),
             ));
             delta = Vec2::from(to_offset(pointer)) - Vec2::from(to_offset(origin));
         }
