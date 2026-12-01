@@ -261,6 +261,9 @@ pub(in crate::app) fn content(recipe: &Recipe) -> u64 {
 struct Pending {
     request: Request,
     guard: Guard,
+    /// Started by aiming's click or box: its result is the one aiming
+    /// refines next. A selection from a mask's menu meanwhile is not.
+    aimed: bool,
     /// From its input rendered until its answer is kept.
     call: Call,
 }
@@ -761,6 +764,7 @@ impl Editor {
         let recipe = self.document.edit.recipe().clone();
         self.selection.pending = Some(Pending {
             guard: Guard::of(&recipe, request.target),
+            aimed: input.is_some(),
             request,
             call: Call {
                 load,
@@ -1092,6 +1096,7 @@ impl Editor {
             return;
         };
         let request = pending.request;
+        let aimed = pending.aimed;
         let generated = match result {
             Ok(generated) => generated,
             Err(Failure::Cancelled) => return,
@@ -1205,7 +1210,7 @@ impl Editor {
             self.discard_raster(&id);
         }
         if let Some((mask, component)) = selected {
-            if let Some(p) = &mut self.selection.prompting {
+            if aimed && let Some(p) = &mut self.selection.prompting {
                 p.applied = Some((mask, component));
                 p.guard = Guard::of(self.document.edit.recipe(), p.target());
             }

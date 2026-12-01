@@ -248,6 +248,13 @@ fn generated(seed: u8) -> Generated {
 }
 /// Starts a selection as a request would, without sending it.
 fn begin(editor: &mut Editor, request: Request) -> u64 {
+    start(editor, request, false)
+}
+/// As [`begin`], as aiming's click or box starts it.
+fn begin_aimed(editor: &mut Editor, request: Request) -> u64 {
+    start(editor, request, true)
+}
+fn start(editor: &mut Editor, request: Request, aimed: bool) -> u64 {
     let (generation, cancel) = editor.selection.task.start();
     let guard = Guard::of(editor.document.edit.recipe(), request.target);
     let lifecycle = editor
@@ -257,6 +264,7 @@ fn begin(editor: &mut Editor, request: Request) -> u64 {
     editor.selection.pending = Some(Pending {
         request,
         guard,
+        aimed,
         call: Call {
             load: editor.document.load_id(),
             generation,
@@ -1067,13 +1075,13 @@ fn aiming_starts_with_nothing_and_each_click_refines_the_same_mask() {
             .is_empty()
     );
     // A first result makes the mask and remembers it; later ones replace its raster.
-    let g = begin(e, subject(e));
+    let g = begin_aimed(e, subject(e));
     finish(e, g, Ok(generated(110)));
     assert_eq!(
         e.selection.prompting.as_ref().unwrap().applied,
         Some((0, 0))
     );
-    let g = begin(e, tile(e, "Subject", REFINE));
+    let g = begin_aimed(e, tile(e, "Subject", REFINE));
     finish(e, g, Ok(generated(111)));
     assert_eq!(e.document.edit.recipe().masks.len(), 1);
     assert_eq!(
@@ -1742,6 +1750,43 @@ fn trying_a_refine_again_after_the_masks_moved_changes_nothing() {
         e.document.edit.recipe().masks,
         before,
         "C is left as it was"
+    );
+    assert!(e.selection.prompting.is_none());
+    assert_eq!(
+        e.messages.line(),
+        "The masks changed; choose where to use Subject again"
+    );
+}
+
+/// A selection made from a mask's menu while aiming at another is not the
+/// aiming's: the next click refines neither it nor the mask it joined, as
+/// the masks have changed since aiming began.
+#[test]
+fn aiming_does_not_take_up_a_result_from_a_masks_menu() {
+    let mut f = fixture(0.22);
+    let e = &mut f.editor;
+    three_masks(e, [true, true]);
+    e.begin_refining(1, 0);
+    assert!(e.selection.prompting.is_some());
+    // C's Add menu ▸ Sky.
+    let sky = tile(
+        e,
+        "Sky",
+        Target::Component {
+            mask: 2,
+            op: MaskOp::Add,
+        },
+    );
+    e.request_selection(sky);
+    answered(e);
+    let before = e.document.edit.recipe().masks.clone();
+    assert_eq!(before[2].components.len(), 2, "{}", e.messages.line());
+    e.prompt_box([0.2, 0.2], [0.7, 0.7]);
+    settle(e);
+    assert_eq!(
+        e.document.edit.recipe().masks,
+        before,
+        "B and C's Sky are left as they were"
     );
     assert!(e.selection.prompting.is_none());
     assert_eq!(
