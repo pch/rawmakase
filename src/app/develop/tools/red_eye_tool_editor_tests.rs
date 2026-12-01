@@ -343,3 +343,89 @@ fn red_eye_tool_refuses_a_red_area_too_large_to_be_a_pupil() {
     );
     editor.document.edit.recipe().validate().unwrap();
 }
+
+#[test]
+fn the_drawer_leaves_a_fitted_catchlight_and_history_alone() {
+    use crate::model::red_eye::{DEFAULT_CATCHLIGHT, EyeKind, RedEyeOp};
+    // The drawer fits the selected catchlight every frame. Lightroom's default
+    // catchlight on a tilted pupil a search found, and one dragged past the rim of a
+    // tilted pupil, each as the tool first fits it.
+    for (catchlight, correlation) in [(DEFAULT_CATCHLIGHT, 0.944_209_3), ([-3., -2.34], 0.9)] {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        let image = Arc::new(CameraImage {
+            recovered: Default::default(),
+            width: 200,
+            height: 200,
+            pixels: vec![[0.3f32, 0.25, 0.2]; 40000].into(),
+            metadata: Metadata {
+                width: 200,
+                height: 200,
+                wb: [1.; 3],
+                ..Default::default()
+            },
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+        });
+        editor.document.set_image(image);
+        editor
+            .view
+            .set_tool(crate::app::develop::state::Tool::RedEye);
+        let mut op = RedEyeOp {
+            kind: EyeKind::Pet {
+                catchlight: Some(catchlight),
+            },
+            center: [0.5, 0.5],
+            radius: [0.05, 0.03],
+            correlation,
+            pupil_size: crate::model::red_eye::DEFAULT_PUPIL_SIZE,
+            darken: crate::model::red_eye::DEFAULT_DARKEN,
+        };
+        op.fit_catchlight();
+        op.validate().unwrap();
+        in_edit_frame(&ctx, &mut editor, |e| {
+            e.document.edit.recipe_mut().red_eye.push(op.clone());
+            e.select_red_eye(Some(0));
+        });
+        let drawer = |editor: &mut Editor| {
+            let edit = editor.begin_edit_frame();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.))),
+                    ..Default::default()
+                },
+                |ui| editor.red_eye_panel(ui),
+            );
+            editor.finish_edit_frame(edit, &ctx);
+            output.textures_delta.clear();
+            let (steps, applied) = editor.document.edit.history().steps();
+            (
+                editor.document.edit.recipe().red_eye[0].clone(),
+                applied,
+                steps.len(),
+            )
+        };
+        // Undo a change, as the menu does between frames, back to the catchlight as
+        // first fitted: the next frame keeps it and Redo still has the change.
+        in_edit_frame(&ctx, &mut editor, |e| {
+            e.document.edit.recipe_mut().red_eye[0].pupil_size = 0.7;
+        });
+        assert_eq!(editor.document.edit.history().steps().0.len(), 2);
+        editor.undo();
+        assert_eq!(drawer(&mut editor), (op.clone(), 1, 2), "at {correlation}");
+        assert!(editor.can_redo());
+        // Frames with no input record nothing.
+        editor.redo();
+        op.pupil_size = 0.7;
+        for _ in 0..4 {
+            assert_eq!(drawer(&mut editor), (op.clone(), 2, 2), "at {correlation}");
+        }
+    }
+}
