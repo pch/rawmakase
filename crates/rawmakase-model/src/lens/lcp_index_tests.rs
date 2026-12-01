@@ -978,10 +978,11 @@ fn imports_and_removals_take_effect_at_once_and_rewrites_within_the_recheck() {
     // Written in place, which leaves the folder as it was: the library in use
     // sees it once its recheck is due; a new one reads it at once.
     let later = std::time::Instant::now() + LibraryCache::RECHECK;
+    let settled_wall = SystemTime::now() + LibraryCache::SETTLED + Duration::from_secs(1);
     let seen = app
         .0
         .cache
-        .current_at(&app.0.dirs, app.0.index.as_ref(), later);
+        .current_at(&app.0.dirs, app.0.index.as_ref(), later, settled_wall);
     assert_eq!(lenses(seen), ["Testcam 85mm F1.8 replaced"]);
     assert_eq!(lenses(profiles().current()), ["Testcam 85mm F1.8 replaced"]);
 }
