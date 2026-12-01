@@ -1,7 +1,11 @@
 //! The Crop tool's guide overlays, Straighten ruler and aspect swap, as in Lightroom's
 //! Crop & Straighten (docs/transform.md#crop-and-straighten). The overlays' rules and
 //! lines are [`crate::edit_session::crop_guides`]'s; this takes their keys and keeps
-//! them in the session file, and `viewport.rs` and `guided_tool.rs` draw them.
+//! them in the session file, and `viewport.rs` and `guided_tool.rs` draw them. The
+//! aspect presets, the ratio they lock and X's swap are [`crate::edit_session::crop`]'s,
+//! and the ruler's angle and History step [`crate::edit_session::straighten`]'s; this
+//! measures the straightened photo they work on and keeps the ruler's state in points.
+use crate::edit_session::crop;
 use crate::model::recipe::Recipe;
 use eframe::egui::{self, Pos2, Vec2};
 
@@ -47,73 +51,6 @@ pub(in crate::app) enum Ruler {
 /// pointer is not a line.
 pub(in crate::app) const MIN_RULER: f32 = 10.;
 
-/// The Straighten angle that makes the ruler drawn from `from` to `to` on the photo as
-/// shown level or, when it is nearer upright, plumb; `current` is the angle the photo is
-/// shown at. None for a ruler too short to go by. Positions are in screen points, y down.
-pub(in crate::app) fn ruler_angle(from: Pos2, to: Pos2, current: f32) -> Option<f32> {
-    let d = to - from;
-    if d.length() < MIN_RULER {
-        return None;
-    }
-    // The ruler's angle, clockwise from level, folded to within a quarter turn of it.
-    let angle = d.y.atan2(d.x).to_degrees();
-    let off = (angle + 45.).rem_euclid(90.) - 45.;
-    // Straighten turns the photo clockwise, so turning it back by `off` levels the line.
-    Some((current - off).clamp(-45., 45.))
-}
-
-/// The crop with its width and height swapped (X), as large as fits on the photo and
-/// centred where it was. `photo` is the straightened photo's width and height, which
-/// the crop's 0–1 coordinates span.
-pub(in crate::app) fn swap_orientation(crop: [f32; 4], photo: Vec2) -> [f32; 4] {
-    let (cx, cy) = ((crop[0] + crop[2]) / 2., (crop[1] + crop[3]) / 2.);
-    // Width and height in pixels, swapped, then shrunk to fit the photo.
-    let (w, h) = ((crop[3] - crop[1]) * photo.y, (crop[2] - crop[0]) * photo.x);
-    let k = (photo.x / w).min(photo.y / h).min(1.);
-    let (w, h) = (w * k / photo.x, h * k / photo.y);
-    let cx = cx.clamp(w / 2., 1. - w / 2.);
-    let cy = cy.clamp(h / 2., 1. - h / 2.);
-    [cx - w / 2., cy - h / 2., cx + w / 2., cy + h / 2.]
-}
-
-/// The aspect preset value after X: presets are long side over short in the photo's
-/// own orientation, and their reciprocal stands for the other one. The photo's own
-/// ratio (negative) becomes the ratio of the swapped photo; Free stays Free.
-pub(in crate::app) fn swapped_aspect(aspect: f32, photo: Vec2) -> f32 {
-    if aspect > 0. {
-        1. / aspect
-    } else if aspect < 0. {
-        // As `fit_aspect` reads a preset: for a portrait photo it is short over long.
-        let ratio = photo.x / photo.y;
-        if photo.y > photo.x { ratio } else { 1. / ratio }
-    } else {
-        aspect
-    }
-}
-
-/// The aspect the Crop tool's menu names for `crop`, in the menu's values: Original
-/// at the photo's own ratio, a preset either way round (X swaps them), or else the
-/// crop's exact ratio, shown as Custom. `photo` is the straightened photo's width and
-/// height, which the crop's 0–1 coordinates span. Presets are long side over short
-/// for a landscape photo and short over long for a portrait one, as
-/// [`crate::app::Editor::crop_constraint`] reads them.
-pub(in crate::app) fn crop_aspect_shown(crop: [f32; 4], photo: Vec2) -> f32 {
-    let photo = photo.x / photo.y;
-    let ratio = (crop[2] - crop[0]) / (crop[3] - crop[1]) * photo;
-    let aspect = if photo < 1. { 1. / ratio } else { ratio };
-    let near = |a: f32, b: f32| (a / b - 1.).abs() < 0.005;
-    if near(ratio, photo) {
-        return -1.;
-    }
-    crate::app::develop::panels::inspector::ASPECTS
-        .iter()
-        .map(|(a, ..)| *a)
-        .filter(|a| *a > 0.)
-        .flat_map(|a| [a, 1. / a])
-        .find(|a| near(aspect, *a))
-        .unwrap_or(aspect)
-}
-
 impl crate::app::Editor {
     /// The straightened photo's width and height, which the crop's 0–1 coordinates span.
     pub(in crate::app) fn crop_frame(&self) -> Option<Vec2> {
@@ -137,18 +74,10 @@ impl crate::app::Editor {
     ///
     /// [`ViewState::aspect`]: crate::app::develop::state::ViewState::aspect
     pub(in crate::app) fn crop_constraint(&self) -> Option<f32> {
-        if self.view.aspect == 0. {
+        if self.view.aspect == crop::FREE {
             return None;
         }
-        let photo = self.crop_frame()?;
-        let aspect = if self.view.aspect < 0. {
-            photo.x / photo.y
-        } else if photo.y > photo.x {
-            1. / self.view.aspect
-        } else {
-            self.view.aspect
-        };
-        Some(aspect * photo.y / photo.x)
+        crop::constraint(self.view.aspect, self.crop_frame()?.into())
     }
     /// X: swaps the crop between portrait and landscape, keeping its aspect.
     pub(in crate::app) fn swap_crop_orientation(&mut self) {
@@ -156,8 +85,8 @@ impl crate::app::Editor {
             return;
         };
         let r = self.document.edit.recipe_mut();
-        r.crop = swap_orientation(r.crop, photo);
-        self.view.aspect = swapped_aspect(self.view.aspect, photo);
+        r.crop = crop::swap_orientation(r.crop, photo.into());
+        self.view.aspect = crop::swapped_aspect(self.view.aspect, photo.into());
     }
     /// The Crop tool's keys: X swaps the crop's orientation, A locks or unlocks its
     /// aspect, O cycles the guide overlay
@@ -206,21 +135,16 @@ impl crate::app::Editor {
     /// for it, and an uncropped photo opening locked is then left uncropped rather than
     /// cropped to a ratio from another photo.
     pub(in crate::app) fn toggle_aspect_lock(&mut self) {
-        if self.view.chosen_aspect != 0. {
-            self.choose_aspect(0.);
+        if self.view.chosen_aspect != crop::FREE {
+            self.choose_aspect(crop::FREE);
             return;
         }
         let Some(photo) = self.crop_frame() else {
             return;
         };
-        let shown = crop_aspect_shown(self.document.edit.recipe().crop, photo);
-        let chosen = crate::app::develop::panels::inspector::ASPECTS
-            .iter()
-            .map(|(a, ..)| *a)
-            .find(|a| *a == shown || (*a > 0. && 1. / *a == shown))
-            .unwrap_or(-1.);
+        let shown = crop::aspect_shown(self.document.edit.recipe().crop, photo.into());
         self.view.aspect = shown;
-        self.view.chosen_aspect = chosen;
+        self.view.chosen_aspect = crop::chosen_aspect(shown);
         let _ = self.save_session();
     }
     /// Changes the guide overlay, saved in the session as a view preference.
@@ -370,80 +294,6 @@ impl crate::app::Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ruler_sets_the_angle_that_levels_or_plumbs_the_line() {
-        let at = |x: f32, y: f32| Pos2::new(x, y);
-        let near = |a: Option<f32>, b: f32| a.is_some_and(|a| (a - b).abs() < 1e-3);
-        // A horizon falling 5° to the right (clockwise) is levelled by turning back 5°,
-        // drawn either way.
-        let fall = 5f32.to_radians().tan() * 300.;
-        assert!(near(ruler_angle(at(0., 0.), at(300., fall), 0.), -5.));
-        assert!(near(ruler_angle(at(300., fall), at(0., 0.), 0.), -5.));
-        // Rising to the right: turned the other way.
-        assert!(near(ruler_angle(at(0., fall), at(300., 0.), 0.), 5.));
-        // On top of the angle the photo is shown at.
-        assert!(near(ruler_angle(at(0., 0.), at(300., fall), 2.), -3.));
-        // Nearly upright lines become plumb, drawn up or down.
-        let lean = 4f32.to_radians().tan() * 300.;
-        assert!(near(ruler_angle(at(0., 0.), at(lean, 300.), 0.), 4.));
-        assert!(near(ruler_angle(at(lean, 300.), at(0., 0.), 0.), 4.));
-        assert!(near(ruler_angle(at(lean, 0.), at(0., 300.), 0.), -4.));
-        // Level and plumb lines change nothing.
-        assert!(near(ruler_angle(at(0., 0.), at(300., 0.), 1.5), 1.5));
-        assert!(near(ruler_angle(at(0., 0.), at(0., 300.), 1.5), 1.5));
-        // Clicks and slips of the pointer are ignored.
-        assert_eq!(ruler_angle(at(5., 5.), at(5., 5.), 0.), None);
-        assert_eq!(ruler_angle(at(5., 5.), at(9., 8.), 0.), None);
-        // Never beyond Straighten's range.
-        assert!(near(ruler_angle(at(0., 290.), at(300., 0.), 40.), 45.));
-    }
-
-    #[test]
-    fn swapping_keeps_the_aspect_and_stays_on_the_photo() {
-        let photo = Vec2::new(6000., 4000.);
-        let ratio = |c: [f32; 4]| (c[2] - c[0]) * photo.x / ((c[3] - c[1]) * photo.y);
-        for crop in [
-            [0., 0., 1., 1.],
-            [0.1, 0.2, 0.5, 0.6],
-            [0.6, 0.05, 0.98, 0.5],
-            [0., 0.223, 1., 0.777],
-        ] {
-            let swapped = swap_orientation(crop, photo);
-            assert!(
-                (ratio(swapped) * ratio(crop) - 1.).abs() < 1e-4,
-                "{crop:?} -> {swapped:?}"
-            );
-            assert!(
-                swapped[0] >= -1e-6 && swapped[1] >= -1e-6,
-                "{crop:?} -> {swapped:?}"
-            );
-            assert!(
-                swapped[2] <= 1. + 1e-6 && swapped[3] <= 1. + 1e-6,
-                "{crop:?} -> {swapped:?}"
-            );
-            // Twice is the same aspect again.
-            let back = swap_orientation(swapped, photo);
-            assert!((ratio(back) / ratio(crop) - 1.).abs() < 1e-4);
-        }
-        // A small crop keeps its size and centre.
-        let small = swap_orientation([0.4, 0.4, 0.5, 0.5], photo);
-        let c = [(small[0] + small[2]) / 2., (small[1] + small[3]) / 2.];
-        assert!((c[0] - 0.45).abs() < 1e-6 && (c[1] - 0.45).abs() < 1e-6);
-        assert!(((small[2] - small[0]) * photo.x - 0.1 * photo.y).abs() < 1e-2);
-    }
-
-    #[test]
-    fn swapped_presets_stand_for_the_other_orientation() {
-        let landscape = Vec2::new(6000., 4000.);
-        let portrait = Vec2::new(4000., 6000.);
-        assert_eq!(swapped_aspect(1.25, landscape), 0.8);
-        assert_eq!(swapped_aspect(0.8, landscape), 1.25);
-        assert_eq!(swapped_aspect(0., landscape), 0.);
-        // Original on a 3:2 photo: 2:3, read as a preset is for each orientation.
-        assert!((swapped_aspect(-1., landscape) - 2. / 3.).abs() < 1e-6);
-        assert!((swapped_aspect(-1., portrait) - 2. / 3.).abs() < 1e-6);
-    }
 
     #[test]
     fn guides_round_trip_through_the_session() {

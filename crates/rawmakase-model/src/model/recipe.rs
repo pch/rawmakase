@@ -320,6 +320,8 @@ impl Recipe {
     /// any but a long panorama turned far needs; such a crop shrinks into the enlarged
     /// frame when read.
     pub const CROP_RANGE: std::ops::RangeInclusive<f32> = -1.0..=2.0;
+    /// The smallest width and height [`Self::crop`] may have, in its 0–1 coordinates.
+    pub const MIN_CROP_SIZE: f32 = 0.01;
     /// The Treatment the photo renders with: Black & White by its own setting or by a
     /// black & white profile.
     pub fn treatment(&self) -> Treatment {
@@ -595,8 +597,8 @@ impl Recipe {
         self.hdr.validate()?;
         ensure!(
             self.crop.iter().all(|v| Self::CROP_RANGE.contains(v))
-                && self.crop[2] - self.crop[0] >= 0.01
-                && self.crop[3] - self.crop[1] >= 0.01,
+                && self.crop[2] - self.crop[0] >= Self::MIN_CROP_SIZE
+                && self.crop[3] - self.crop[1] >= Self::MIN_CROP_SIZE,
             "Invalid crop"
         );
         ensure!(

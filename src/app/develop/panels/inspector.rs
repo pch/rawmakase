@@ -425,18 +425,19 @@ impl Editor {
         let palette = theme::palette(ui.ctx());
         // The chosen aspect is the lock; `view.aspect` is read from the photo only
         // once it is decoded.
-        let locked = self.view.chosen_aspect != 0.;
+        let locked = self.view.chosen_aspect != crate::edit_session::crop::FREE;
         // Unlocked, the menu still names the crop's own ratio, as Lightroom shows
         // Custom beside its open padlock.
         let shown = if locked {
             self.view.aspect
         } else {
-            self.crop_frame().map_or(0., |photo| {
-                crate::app::develop::tools::crop_tool::crop_aspect_shown(
-                    self.document.edit.recipe().crop,
-                    photo,
-                )
-            })
+            self.crop_frame()
+                .map_or(crate::edit_session::crop::FREE, |photo| {
+                    crate::edit_session::crop::aspect_shown(
+                        self.document.edit.recipe().crop,
+                        photo.into(),
+                    )
+                })
         };
         let mut action = None;
         let mut chosen = None;
@@ -467,9 +468,9 @@ impl Editor {
                             CROP_CONTROL,
                         )
                         .width(w)
-                        .selected_text(aspect_name(shown))
+                        .selected_text(crate::edit_session::crop::aspect_name(shown))
                         .show_ui(ui, |ui| {
-                            for (aspect, name, _) in ASPECTS {
+                            for (aspect, name, _) in crate::edit_session::crop::ASPECTS {
                                 if ui
                                     .selectable_label(self.view.aspect == aspect, name)
                                     .clicked()
@@ -1014,43 +1015,6 @@ enum CropAction {
     AutoStraighten,
 }
 
-/// The aspect menu's name for `aspect`: a preset either way round (X swaps them),
-/// Original or Free, or Custom.
-fn aspect_name(aspect: f32) -> &'static str {
-    let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
-    ASPECTS
-        .iter()
-        .find(|(a, ..)| near(*a, aspect) || (*a > 0. && near(1. / *a, aspect)))
-        .map_or("Custom", |(_, name, _)| *name)
-}
-
-/// The crop's aspect presets, long side over short, with their menu and stable
-/// session names.
-pub(in crate::app) const ASPECTS: [(f32, &str, &str); 9] = [
-    (-1., "Original", "original"),
-    (0., "Free", "free"),
-    (1., "1 x 1", "1x1"),
-    (1.25, "4 x 5", "4x5"),
-    (1.4, "5 x 7", "5x7"),
-    (1.5, "2 x 3", "2x3"),
-    (4. / 3., "3 x 4", "3x4"),
-    (16. / 9., "16 x 9", "16x9"),
-    (65. / 24., "65 x 24 (XPan)", "65x24"),
-];
-/// The session's name for a preset `aspect` from the menu.
-pub(in crate::app) fn aspect_key(aspect: f32) -> &'static str {
-    ASPECTS
-        .iter()
-        .find(|(a, ..)| *a == aspect)
-        .map_or("original", |(.., key)| *key)
-}
-/// The preset the session names `key`; Original for a name this version does not know.
-pub(in crate::app) fn aspect_from_key(key: &str) -> f32 {
-    ASPECTS
-        .iter()
-        .find(|(.., k)| *k == key)
-        .map_or(-1., |(a, ..)| *a)
-}
 pub(in crate::app) const BANDS: [&str; 8] = [
     "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta",
 ];
