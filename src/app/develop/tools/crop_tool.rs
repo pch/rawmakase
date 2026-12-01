@@ -9,11 +9,16 @@ pub(in crate::app) use crate::edit_session::crop_guides::{
     Attention, CropGuides, Guide, GuideShow,
 };
 
-/// The overlay chosen in the session `s`, read by [`CropGuides::from_keys`].
+/// The overlay chosen in the session `s`: names it does not know read as the
+/// defaults, and an orientation the overlay doesn't have as its last.
 pub(in crate::app) fn guides_from_session(
     s: &crate::app::preferences::session::CropGuideLayout,
 ) -> CropGuides {
-    CropGuides::from_keys(&s.guide, s.orientation, &s.show)
+    CropGuides::new(
+        Guide::from_key(&s.guide).unwrap_or_default(),
+        s.orientation,
+        GuideShow::from_key(&s.show).unwrap_or_default(),
+    )
 }
 pub(in crate::app) fn guides_to_session(
     g: CropGuides,

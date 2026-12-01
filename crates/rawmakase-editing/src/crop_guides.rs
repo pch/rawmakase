@@ -140,15 +140,13 @@ pub struct CropGuides {
     pub show: GuideShow,
 }
 impl CropGuides {
-    /// The overlay a session file saved by [`Guide::key`], `orientation` and
-    /// [`GuideShow::key`]: names it doesn't know read as the defaults, and an
-    /// orientation the overlay doesn't have as its last.
-    pub fn from_keys(guide: &str, orientation: u32, show: &str) -> Self {
-        let guide = Guide::from_key(guide).unwrap_or_default();
+    /// `guide` turned `orientation` ways round, shown as `show` says. An
+    /// orientation the overlay doesn't have, as a saved one may be, is its last.
+    pub fn new(guide: Guide, orientation: u32, show: GuideShow) -> Self {
         Self {
             guide,
             orientation: orientation.min(u32::from(guide.orientations() - 1)) as u8,
-            show: GuideShow::from_key(show).unwrap_or_default(),
+            show,
         }
     }
     /// `guide`, picked from a menu, the right way round, even when it is the one
@@ -412,29 +410,41 @@ mod tests {
         for show in GuideShow::ALL {
             assert_eq!(GuideShow::from_key(show.key()), Some(show));
         }
+        // Names it doesn't know are no choice; a caller falls back to the defaults.
         assert_eq!(Guide::from_key("aspect-ratios"), None);
         assert_eq!(GuideShow::from_key("Always"), None);
+        assert_eq!(Guide::from_key("spiral").unwrap_or_default(), Guide::Thirds);
         assert_eq!(
-            CropGuides::from_keys("golden-spiral", 3, "never"),
+            GuideShow::from_key("sometimes").unwrap_or_default(),
+            GuideShow::Auto
+        );
+        assert_eq!(
+            CropGuides::new(Guide::default(), 0, GuideShow::default()),
+            CropGuides::default()
+        );
+    }
+
+    #[test]
+    fn a_new_overlay_keeps_an_orientation_it_has_and_clamps_one_it_lacks() {
+        use Guide::*;
+        let new = |guide, orientation| CropGuides::new(guide, orientation, GuideShow::Never);
+        assert_eq!(
+            new(GoldenSpiral, 3),
             CropGuides {
-                guide: Guide::GoldenSpiral,
+                guide: GoldenSpiral,
                 orientation: 3,
                 show: GuideShow::Never,
             }
         );
-        // Unknown names are the defaults; an orientation past the overlay's is its last.
-        assert_eq!(
-            CropGuides::from_keys("aspect-ratios", 0, "sometimes"),
-            CropGuides::default()
-        );
-        assert_eq!(CropGuides::from_keys("triangle", 7, "auto").orientation, 1);
-        assert_eq!(
-            CropGuides::from_keys("golden-spiral", u32::MAX, "auto").orientation,
-            3
-        );
-        assert_eq!(CropGuides::from_keys("grid", 2, "auto").orientation, 0);
-        // An unknown overlay is clamped to the default's one orientation.
-        assert_eq!(CropGuides::from_keys("spiral", 3, "auto").orientation, 0);
+        assert_eq!(new(Triangle, 7).orientation, 1);
+        assert_eq!(new(GoldenSpiral, u32::MAX).orientation, 3);
+        assert_eq!(new(Grid, 2).orientation, 0);
+        // The default overlay, as an unknown saved name reads, has one orientation.
+        assert_eq!(new(Guide::default(), 3).orientation, 0);
+        // Clamped, it turns without running past its orientations.
+        let mut g = new(GoldenSpiral, 255);
+        g.turn();
+        assert_eq!(g.orientation, 0);
     }
 
     #[test]
