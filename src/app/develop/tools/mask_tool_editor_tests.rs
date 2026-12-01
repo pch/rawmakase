@@ -1471,6 +1471,171 @@ fn a_press_held_through_the_undo_that_drops_its_gradient_drags_nothing() {
     );
 }
 
+fn gradient_a() -> crate::model::masks::MaskGroup {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    MaskGroup {
+        name: "A".into(),
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.3, 0.5],
+            to: [0.7, 0.5],
+        })],
+        ..Default::default()
+    }
+}
+fn button(pos: Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+/// Cmd+Z, or Ctrl+Z, pressed and let go.
+fn undo_keys() -> Vec<egui::Event> {
+    let cmd = egui::Modifiers {
+        command: true,
+        mac_cmd: cfg!(target_os = "macos"),
+        ctrl: !cfg!(target_os = "macos"),
+        ..Default::default()
+    };
+    let z = |pressed| egui::Event::Key {
+        key: egui::Key::Z,
+        physical_key: Some(egui::Key::Z),
+        pressed,
+        repeat: false,
+        modifiers: cmd,
+    };
+    vec![
+        egui::Event::ModifiersChanged(cmd),
+        z(true),
+        z(false),
+        egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+    ]
+}
+fn escape_key() -> egui::Event {
+    egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+/// Masks B and C, A deleted before them, and a Subtract gradient waiting
+/// on B, selected with its first component (a brush).
+fn subtract_waiting_after_delete(ctx: &egui::Context) -> Editor {
+    use crate::app::develop::tools::mask_tool::Kind;
+    use crate::model::masks::MaskOp;
+    let mut editor = masking_on_photo(ctx, vec![gradient_a(), brush_mask("B"), brush_mask("C")]);
+    editor.view.masking.select(Some(0), Some(0));
+    photo_frame(&mut editor, vec![delete_key()]);
+    editor.view.masking.select(Some(0), Some(0));
+    in_edit_frame(ctx, &mut editor, |e| {
+        e.create_mask(Kind::Linear, Some(MaskOp::Subtract))
+    });
+    editor
+}
+/// Where A's pin is once Undo puts A back.
+const PIN: Pos2 = Pos2::new(100., 100.);
+
+/// The press held through the Undo that drops its gradient is spent
+/// whichever button made it.
+#[test]
+fn a_secondary_press_held_through_the_undo_drags_nothing() {
+    let ctx = egui::Context::default();
+    let mut editor = subtract_waiting_after_delete(&ctx);
+    let right = egui::PointerButton::Secondary;
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(PIN), button(PIN, right, true)],
+    );
+    shortcut_frame(&mut editor, undo_keys());
+    let restored = editor.document.edit.recipe().masks.clone();
+    assert_eq!(restored, [gradient_a(), brush_mask("B"), brush_mask("C")]);
+    for k in 1..=4 {
+        photo_frame(
+            &mut editor,
+            vec![egui::Event::PointerMoved(
+                PIN + Vec2::new(0., 10. * k as f32),
+            )],
+        );
+    }
+    photo_frame(
+        &mut editor,
+        vec![button(PIN + Vec2::new(0., 40.), right, false)],
+    );
+    assert_eq!(
+        editor.document.edit.recipe().masks,
+        restored,
+        "A is left as it was"
+    );
+}
+
+/// A spent press ends when it is let go, even when the next press comes in
+/// the same frame.
+#[test]
+fn the_press_after_a_spent_one_drags_even_in_the_same_frame() {
+    let ctx = egui::Context::default();
+    let mut editor = subtract_waiting_after_delete(&ctx);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(PIN), primary(PIN, true)],
+    );
+    shortcut_frame(&mut editor, undo_keys());
+    assert_eq!(
+        editor.document.edit.recipe().masks[0],
+        gradient_a(),
+        "undone"
+    );
+    photo_frame(&mut editor, vec![primary(PIN, false), primary(PIN, true)]);
+    drag_on_from(&mut editor, PIN);
+    assert_ne!(
+        editor.document.edit.recipe().masks[0],
+        gradient_a(),
+        "the new press drags A"
+    );
+}
+
+/// A spent press let go while the photo isn't in Masking (Masking closed
+/// with it held) is over all the same: the first press once Masking is
+/// open again drags.
+#[test]
+fn the_press_after_a_spent_one_let_go_outside_masking_drags() {
+    use crate::app::develop::state::Tool;
+    let ctx = egui::Context::default();
+    let mut editor = subtract_waiting_after_delete(&ctx);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(PIN), primary(PIN, true)],
+    );
+    shortcut_frame(&mut editor, undo_keys());
+    assert_eq!(
+        editor.document.edit.recipe().masks[0],
+        gradient_a(),
+        "undone"
+    );
+    // Escape closes Masking, nothing waiting any more, the button held.
+    photo_frame(&mut editor, vec![escape_key()]);
+    assert!(editor.view.is(Tool::None), "Masking closed");
+    // Moved away before the release, so it is no click (which would zoom).
+    let away = PIN + Vec2::new(0., 30.);
+    photo_frame(&mut editor, vec![egui::Event::PointerMoved(away)]);
+    photo_frame(&mut editor, vec![primary(away, false)]);
+    assert!(!editor.view.zoom.on);
+    editor.view.set_tool(Tool::Mask);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(PIN), primary(PIN, true)],
+    );
+    drag_on_from(&mut editor, PIN);
+    assert!(!editor.view.zoom.on, "not zoomed");
+    assert_ne!(
+        editor.document.edit.recipe().masks[0],
+        gradient_a(),
+        "the new press drags A"
+    );
+}
+
 /// A gradient waiting to be drawn as a new mask asks nothing of the masks
 /// there: it outlives an Undo, which also leaves the selected mask selected.
 #[test]

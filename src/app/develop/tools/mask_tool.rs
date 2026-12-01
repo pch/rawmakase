@@ -119,10 +119,15 @@ pub(in crate::app) struct MaskTool {
     /// A, B, or 2 for the erase brush.
     pub(in crate::app) brush: usize,
     pending: Option<Pending>,
-    /// The primary button went down to draw a waiting shape that was then
-    /// dropped ([`Editor::waiting_shape`]): until it is let go, that press
-    /// starts no drag on the photo.
-    spent_press: bool,
+    /// The press under way, of any button, when the photo last ran, by
+    /// when it began ([`egui::PointerState::press_start_time`]).
+    press: Option<f64>,
+    /// A press made to draw a waiting shape that an Undo or another History
+    /// move then dropped ([`Editor::waiting_shape`]): it starts no drag on
+    /// the photo, of any kind. It is known by when it began, so it is over
+    /// once let go, wherever and whenever that is, and the next press drags
+    /// as usual.
+    spent_press: Option<f64>,
     drag: Drag,
     renaming: Option<Renaming>,
     /// The mask whose pin, or row in the mask list, the pointer is over, as found
@@ -173,7 +178,8 @@ impl Default for MaskTool {
             brushes: [Brush::default(); 3],
             brush: 0,
             pending: None,
-            spent_press: false,
+            press: None,
+            spent_press: None,
             drag: Drag::None,
             renaming: None,
             hovered_pin: None,
@@ -204,7 +210,8 @@ impl MaskTool {
         self.selected = None;
         self.component = None;
         self.pending = None;
-        self.spent_press = false;
+        self.press = None;
+        self.spent_press = None;
         self.drag = Drag::None;
         self.renaming = None;
         self.scope_pin = None;
@@ -432,8 +439,10 @@ impl Editor {
     fn drop_stale_shape(&mut self) -> bool {
         let stale = self.view.masking.pending.is_some() && self.waiting_shape().is_none();
         if stale {
-            self.view.masking.pending = None;
-            self.view.masking.select(None, None);
+            let t = &mut self.view.masking;
+            t.pending = None;
+            t.spent_press = t.press;
+            t.select(None, None);
         }
         stale
     }
@@ -554,16 +563,15 @@ impl Editor {
             let [rx, ry] = map.view_radius(p, r);
             (rx * rect.width()).max(ry * rect.height())
         };
-        // Before the selection is read: it goes with a shape that no longer
-        // waits.
+        // The press under way first, for a shape dropped now to spend; then
+        // the drop, before the selection is read: it goes with a shape that
+        // no longer waits.
+        let press = ui.input(|i| i.pointer.press_start_time());
+        self.view.masking.press = press;
         let dropped = self.drop_stale_shape();
-        // A press held as its shape is dropped was made to draw that shape:
-        // it stays spent until it is let go, however many frames later its
-        // drag starts (past the drag threshold, or after a hold).
-        let down = ui.input(|i| i.pointer.primary_down());
-        let t = &mut self.view.masking;
-        t.spent_press = down && (t.spent_press || dropped);
-        let spent = dropped || t.spent_press;
+        // However many frames later its drag starts (past the drag
+        // threshold, or after a hold).
+        let spent = dropped || (press.is_some() && press == self.view.masking.spent_press);
         let selected = self.selected_component();
         let shape = selected.map(|(m, c)| {
             self.document.edit.recipe().masks[m].components[c]
