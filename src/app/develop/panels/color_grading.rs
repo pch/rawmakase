@@ -5,18 +5,27 @@
 //! the puck finely, and double-clicking resets the wheel. Each wheel's Luminance sits
 //! under it, Blending and Balance below them all, and every number can be typed.
 //!
-//! The wheels edit the values the sliders before them did (hue 0–1, saturation 0–1,
-//! luminance −1 to 1), so a grade renders the same however it was set.
+//! What a click, press and drag set, and the History steps, are the editing crate's
+//! [`color_grading`](crate::edit_session::color_grading) rules. The numbers in degrees
+//! and percent, and their limits, are the model's
+//! [`color_grading`](crate::model::color_grading). This draws the wheels and turns
+//! egui's input into their facts.
 use crate::app::develop::step_name::StepName;
 use crate::app::ui::design::{Tone, radius, size, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{
     SliderStyle, set_edit_context, setting_slider, slider_styled, slider_with,
 };
+use crate::edit_session::color_grading::{
+    self as rules, Constraint, HueSat, Pickup, Precision, Region, WheelDrag,
+};
+use crate::edit_session::history::Step;
+use crate::model::color_grading::{
+    self as values, HUE_DEGREES, LUMINANCE_PERCENT, SATURATION_PERCENT,
+};
 use crate::model::params::ParameterId;
 use crate::model::recipe::Recipe;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
-use std::f32::consts::TAU;
 
 /// What the panel shows: the three tonal wheels, or one wheel large.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,44 +33,6 @@ pub(in crate::app) enum GradingView {
     #[default]
     ThreeWay,
     Single(Region),
-}
-
-/// The tonal range a wheel grades.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(in crate::app) enum Region {
-    Shadows,
-    Midtones,
-    Highlights,
-    Global,
-}
-
-impl Region {
-    fn title(self) -> &'static str {
-        match self {
-            Region::Shadows => "Shadows",
-            Region::Midtones => "Midtones",
-            Region::Highlights => "Highlights",
-            Region::Global => "Global",
-        }
-    }
-    /// The word Lightroom's History starts this wheel's steps with: "Shadow Hue".
-    fn step(self) -> &'static str {
-        match self {
-            Region::Shadows => "Shadow",
-            Region::Midtones => "Midtone",
-            Region::Highlights => "Highlight",
-            Region::Global => "Global",
-        }
-    }
-    /// The wheel's [hue, saturation, luminance].
-    fn grade(self, r: &mut Recipe) -> &mut [f32; 3] {
-        match self {
-            Region::Shadows => &mut r.grading[0],
-            Region::Midtones => &mut r.grading[1],
-            Region::Highlights => &mut r.grading[2],
-            Region::Global => &mut r.effects.global_grade,
-        }
-    }
 }
 
 /// The views in the order of Lightroom's buttons.
@@ -75,10 +46,6 @@ const VIEWS: [GradingView; 5] = [
 /// The widest a wheel is in the 3-Way view, and on its own.
 const SMALL_WHEEL: f32 = 128.;
 const LARGE_WHEEL: f32 = 210.;
-/// How far a Fine drag moves the puck for the pointer's movement.
-const FINE: f32 = 0.1;
-/// How far (in wheel radii) a constrained drag goes before it picks hue or saturation.
-const LOCK_DISTANCE: f32 = 0.03;
 /// Pressing this close (in points) to the puck picks it up where it is; pressing
 /// elsewhere moves it under the pointer first.
 const PUCK_GRAB: f32 = 8.;
@@ -203,7 +170,7 @@ fn region_column(
     region: Region,
     diameter: f32,
 ) {
-    let grade = region.grade(r);
+    let grade = region.grade_mut(r);
     ui.painter().text(
         Pos2::new(rect.center().x, rect.top() + CAPTION / 2.),
         egui::Align2::CENTER_CENTER,
@@ -231,7 +198,7 @@ fn region_column(
 /// One large wheel with Hue, Saturation and Luminance sliders.
 fn single(ui: &mut egui::Ui, step: &mut StepName, r: &mut Recipe, region: Region) {
     let palette = theme::palette(ui.ctx());
-    let grade = region.grade(r);
+    let grade = region.grade_mut(r);
     let diameter = ui.available_width().min(LARGE_WHEEL);
     let (row, _) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), diameter), Sense::hover());
@@ -243,14 +210,14 @@ fn single(ui: &mut egui::Ui, step: &mut StepName, r: &mut Recipe, region: Region
         region,
     );
     ui.add_space(space::XS);
-    set_edit_context(ui, region.step());
+    set_edit_context(ui, rules::step(region));
     ui.push_id(("grade", region), |ui| {
         let mut degrees = grade[0] * 360.;
         let wheel = SliderStyle {
             hue_rail: true,
             ..SliderStyle::default()
         };
-        slider_styled(ui, step, "Hue", &mut degrees, 0. ..=360., 0., wheel);
+        slider_styled(ui, step, "Hue", &mut degrees, HUE_DEGREES, 0., wheel);
         if degrees != grade[0] * 360. {
             grade[0] = degrees / 360.;
         }
@@ -278,148 +245,6 @@ fn single(ui: &mut egui::Ui, step: &mut StepName, r: &mut Recipe, region: Region
     });
 }
 
-/// A wheel's color: hue 0–1 (red at the right, turning counter-clockwise as on
-/// Lightroom's wheels) and saturation 0–1 (the centre to the rim).
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct HueSat {
-    hue: f32,
-    saturation: f32,
-}
-
-impl HueSat {
-    const NEUTRAL: HueSat = HueSat {
-        hue: 0.,
-        saturation: 0.,
-    };
-    fn of(grade: &[f32; 3]) -> Self {
-        Self {
-            hue: grade[0],
-            saturation: grade[1],
-        }
-    }
-    fn store(self, grade: &mut [f32; 3]) {
-        grade[0] = self.hue;
-        grade[1] = self.saturation;
-    }
-    /// The direction of this hue, a wheel radius long, y down as on screen.
-    fn direction(hue: f32) -> Vec2 {
-        let angle = hue * TAU;
-        Vec2::new(angle.cos(), -angle.sin())
-    }
-    /// Where the puck sits, in wheel radii from the centre.
-    fn offset(self) -> Vec2 {
-        Self::direction(self.hue) * self.saturation
-    }
-    /// The color at `offset` (in radii, clamped to the rim), in whole degrees and
-    /// percent as Lightroom keeps them. At the centre, where every hue looks the
-    /// same, `hue` stays.
-    fn at(offset: Vec2, hue: f32) -> Self {
-        let hue = if offset.length() < 1e-4 {
-            hue
-        } else {
-            round_hue((-offset.y).atan2(offset.x) / TAU)
-        };
-        Self {
-            hue,
-            saturation: round_saturation(offset.length()),
-        }
-    }
-}
-/// A hue in whole degrees, 0 to 359.
-fn round_hue(hue: f32) -> f32 {
-    (hue.rem_euclid(1.) * 360.).round() % 360. / 360.
-}
-fn round_saturation(saturation: f32) -> f32 {
-    (saturation.clamp(0., 1.) * 100.).round() / 100.
-}
-
-/// How a drag moves the puck: with the pointer, or a tenth as far (Cmd/Ctrl).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Precision {
-    Normal,
-    Fine,
-}
-/// Whether a drag may change both hue and saturation, or only one (Shift).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Constraint {
-    Free,
-    HueOrSaturation,
-}
-/// What a constrained drag changes, picked by the way it first moves.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lock {
-    Hue,
-    Saturation,
-}
-
-/// A wheel drag in progress, kept in egui memory between frames.
-#[derive(Clone, Copy, Debug)]
-struct WheelDrag {
-    /// The wheel's color when the drag began; History names what changed from it.
-    start: HueSat,
-    /// The puck as dragged, in radii from the centre, before any constraint.
-    puck: Vec2,
-    /// `puck` less the pointer, followed while the drag is not fine.
-    grab: Vec2,
-    lock: Option<Lock>,
-}
-
-impl WheelDrag {
-    /// A drag from `pointer` (in radii from the centre): the puck jumps under the
-    /// pointer, or is picked up where it is when `grab` says how far away it is.
-    fn new(start: HueSat, pointer: Vec2, grab: Vec2) -> Self {
-        Self {
-            start,
-            puck: pointer + grab,
-            grab,
-            lock: None,
-        }
-    }
-    /// The color for the pointer now at `pointer`, having moved `delta` since the
-    /// last update (both in radii).
-    fn update(
-        &mut self,
-        pointer: Vec2,
-        delta: Vec2,
-        precision: Precision,
-        constraint: Constraint,
-    ) -> HueSat {
-        match precision {
-            Precision::Fine => {
-                self.puck += delta * FINE;
-                self.grab = self.puck - pointer;
-            }
-            Precision::Normal => self.puck = pointer + self.grab,
-        }
-        if constraint == Constraint::Free {
-            self.lock = None;
-            return HueSat::at(self.puck, self.start.hue);
-        }
-        let direction = HueSat::direction(self.start.hue);
-        let moved = self.puck - self.start.offset();
-        if self.lock.is_none() && moved.length() > LOCK_DISTANCE {
-            let along = moved.dot(direction).abs();
-            let across = moved.dot(direction.rot90()).abs();
-            self.lock = Some(if along >= across {
-                Lock::Saturation
-            } else {
-                Lock::Hue
-            });
-        }
-        match self.lock {
-            None => self.start,
-            Some(Lock::Saturation) => HueSat {
-                hue: self.start.hue,
-                saturation: round_saturation(self.puck.dot(direction)),
-            },
-            Some(Lock::Hue) => HueSat {
-                hue: HueSat::at(self.puck, self.start.hue).hue,
-                saturation: self.start.saturation,
-            },
-        }
-    }
-}
-
 /// A single click waits for egui's double-click window before changing the recipe.
 /// This keeps a double-click reset to one edit, without an intermediate color in Undo.
 #[derive(Clone, Copy)]
@@ -436,7 +261,7 @@ fn wheel(ui: &mut egui::Ui, step: &mut StepName, rect: Rect, grade: &mut [f32; 3
     let response = ui.interact(rect, id, Sense::click_and_drag());
     let center = rect.center();
     let radius = rect.width().min(rect.height()) / 2. - 3.;
-    let to_offset = |p: Pos2| (p - center) / radius;
+    let to_offset = |p: Pos2| <[f32; 2]>::from((p - center) / radius);
     let on_disc = |p: Pos2| p.distance(center) <= radius;
     // Keep the press origin through release (egui clears press_origin on release),
     // including a press and release delivered in the same frame.
@@ -467,16 +292,8 @@ fn wheel(ui: &mut egui::Ui, step: &mut StepName, rect: Rect, grade: &mut [f32; 3
     });
     let before = HueSat::of(grade);
     let modifiers = ui.input(|i| i.modifiers);
-    let precision = if modifiers.command {
-        Precision::Fine
-    } else {
-        Precision::Normal
-    };
-    let constraint = if modifiers.shift {
-        Constraint::HueOrSaturation
-    } else {
-        Constraint::Free
-    };
+    let precision = Precision::with_command(modifiers.command);
+    let constraint = Constraint::with_shift(modifiers.shift);
     let memory = id.with("drag");
     let mut drag: Option<WheelDrag> = ui.data(|d| d.get_temp(memory));
     let click_memory = id.with("click");
@@ -506,12 +323,16 @@ fn wheel(ui: &mut egui::Ui, step: &mut StepName, rect: Rect, grade: &mut [f32; 3
         HueSat::NEUTRAL.store(grade);
         drag = None;
     } else if let Some(pointer) = response.interact_pointer_pos() {
-        let on_puck = |p: Pos2| (to_offset(p) - before.offset()).length() * radius <= PUCK_GRAB;
+        // Any modifier keeps the puck: Shift and Cmd for the drags they change,
+        // and today Alt and Ctrl too.
+        let pickup = |p: Pos2| Pickup::of(before, to_offset(p), radius, PUCK_GRAB, modifiers.any());
         let mut delta = response.drag_delta() / radius;
-        // A plain click away from the puck moves it there, as in Lightroom.
-        if response.clicked() && accepted && modifiers.is_none() && !on_puck(pointer) {
+        if response.clicked()
+            && accepted
+            && let Some(color) = rules::click(before, to_offset(pointer), pickup(pointer))
+        {
             click = Some(WheelClick {
-                color: HueSat::at(to_offset(pointer), before.hue),
+                color,
                 before: *grade,
                 deadline: now + ui.ctx().options(|o| o.input_options.max_double_click_delay),
                 frame,
@@ -522,20 +343,17 @@ fn wheel(ui: &mut egui::Ui, step: &mut StepName, rect: Rect, grade: &mut [f32; 3
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             click = None;
-            // A plain press away from the puck moves it there too; a press on it, or
-            // with Shift or Cmd held, keeps its color to start from.
-            let grab = if on_puck(origin) || !modifiers.is_none() {
-                before.offset() - to_offset(origin)
-            } else {
-                Vec2::ZERO
-            };
-            drag = Some(WheelDrag::new(before, to_offset(origin), grab));
-            delta = to_offset(pointer) - to_offset(origin);
+            drag = Some(WheelDrag::pressed(
+                before,
+                to_offset(origin),
+                pickup(origin),
+            ));
+            delta = Vec2::from(to_offset(pointer)) - Vec2::from(to_offset(origin));
         }
         if response.dragged()
             && let Some(drag) = drag.as_mut()
         {
-            drag.update(to_offset(pointer), delta, precision, constraint)
+            drag.update(to_offset(pointer), delta.into(), precision, constraint)
                 .store(grade);
         }
     }
@@ -554,7 +372,7 @@ fn wheel(ui: &mut egui::Ui, step: &mut StepName, rect: Rect, grade: &mut [f32; 3
             ui.data_mut(|d| d.insert_temp(click_memory, pending));
         }
     }
-    let start = drag.map_or(before, |d| d.start);
+    let start = drag.map_or(before, |d| d.start());
     ui.data_mut(|d| match drag {
         Some(drag) => {
             d.insert_temp(memory, drag);
@@ -563,8 +381,7 @@ fn wheel(ui: &mut egui::Ui, step: &mut StepName, rect: Rect, grade: &mut [f32; 3
     });
     let after = HueSat::of(grade);
     if after != before {
-        let (name, value) = wheel_step(region, start, after);
-        step.name(name, value);
+        name_step(step, rules::wheel_step(region, start, after));
     }
     paint_disc(ui.painter(), center, radius, 72, 10);
     let painter = ui.painter();
@@ -574,7 +391,7 @@ fn wheel(ui: &mut egui::Ui, step: &mut StepName, rect: Rect, grade: &mut [f32; 3
         Stroke::new(1., theme::palette(ui.ctx()).tone(Tone::BAR)),
     );
     painter.circle_filled(center, 1.5, Color32::from_gray(150));
-    let puck = center + after.offset() * radius;
+    let puck = center + Vec2::from(after.offset()) * radius;
     let active = response.hovered() || response.dragged();
     painter.circle(
         puck,
@@ -592,22 +409,6 @@ fn wheel(ui: &mut egui::Ui, step: &mut StepName, rect: Rect, grade: &mut [f32; 3
             "Ctrl"
         },
     ));
-}
-
-/// History's name for a wheel edit from `start` to `end`: "Shadow Hue", "Shadow
-/// Saturation", or both when the puck moved both ways.
-fn wheel_step(region: Region, start: HueSat, end: HueSat) -> (String, String) {
-    let hue = format!("{:.0}", end.hue * 360.);
-    let saturation = format!("{:.0}", end.saturation * 100.);
-    let step = region.step();
-    match (start.hue != end.hue, start.saturation != end.saturation) {
-        (true, false) => (format!("{step} Hue"), hue),
-        (false, true) => (format!("{step} Saturation"), saturation),
-        _ => (
-            format!("{step} Hue & Saturation"),
-            format!("{hue} / {saturation}"),
-        ),
-    }
 }
 
 /// A wheel's hue and saturation as typed or dragged numbers, centred in `rect`.
@@ -628,15 +429,15 @@ fn hue_saturation_fields(
         size,
     );
     let right = left.translate(Vec2::new(size.x + gap, 0.));
-    let mut degrees = (grade[0] * 360.).round();
-    let mut percent = (grade[1] * 100.).round();
-    let caption = region.step();
+    let mut degrees = values::hue_degrees(grade[0]);
+    let mut percent = values::whole_percent(grade[1]);
+    let caption = rules::step(region);
     let (hue_name, saturation_name) = (format!("{caption} Hue"), format!("{caption} Saturation"));
     let hue = crate::app::ui::widgets::named(
         ui.put(
             left,
             egui::DragValue::new(&mut degrees)
-                .range(0. ..=360.)
+                .range(HUE_DEGREES)
                 .speed(1.)
                 .max_decimals(0)
                 .prefix("H "),
@@ -648,7 +449,7 @@ fn hue_saturation_fields(
         ui.put(
             right,
             egui::DragValue::new(&mut percent)
-                .range(0. ..=100.)
+                .range(SATURATION_PERCENT)
                 .speed(0.5)
                 .max_decimals(0)
                 .prefix("S "),
@@ -656,13 +457,24 @@ fn hue_saturation_fields(
         &saturation_name,
     )
     .on_hover_text(saturation_name);
-    if hue.changed() {
-        grade[0] = degrees / 360.;
-        step.name(format!("{caption} Hue"), format!("{degrees:.0}"));
+    // An arrow key past a field's end reports a change the limits undo: only
+    // a value that moved names a step.
+    let before = *grade;
+    if hue.changed()
+        && let Some(hue) = values::hue_from_degrees(degrees)
+    {
+        grade[0] = hue;
+        if hue != before[0] {
+            name_step(step, rules::hue_step(region, hue));
+        }
     }
-    if saturation.changed() {
-        grade[1] = percent / 100.;
-        step.name(format!("{caption} Saturation"), format!("{percent:.0}"));
+    if saturation.changed()
+        && let Some(saturation) = values::saturation_from_percent(percent)
+    {
+        grade[1] = saturation;
+        if saturation != before[1] {
+            name_step(step, rules::saturation_step(region, saturation));
+        }
     }
 }
 
@@ -728,8 +540,8 @@ fn luminance_rail(
     } else if (response.dragged() || response.clicked())
         && let Some(p) = response.interact_pointer_pos()
     {
-        let t = egui::remap_clamp(p.x, rail.left()..=rail.right(), 0. ..=1.);
-        let target = ((t * 2. - 1.) * 100.).round() / 100.;
+        let target =
+            rules::luminance_at(egui::remap_clamp(p.x, rail.left()..=rail.right(), 0. ..=1.));
         if response.dragged() {
             click = None;
             *value = target;
@@ -754,20 +566,21 @@ fn luminance_rail(
             ui.data_mut(|d| d.insert_temp(memory, pending));
         }
     }
-    let mut percent = (*value * 100.).round();
+    let mut percent = values::whole_percent(*value);
     if crate::app::ui::widgets::named(
         ui.put(
             field,
             egui::DragValue::new(&mut percent)
-                .range(-100. ..=100.)
+                .range(LUMINANCE_PERCENT)
                 .speed(0.5)
                 .max_decimals(0),
         ),
         &format!("{} Luminance", region.title()),
     )
     .changed()
+        && let Some(typed) = values::luminance_from_percent(percent)
     {
-        *value = percent / 100.;
+        *value = typed;
     }
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(rail.left_top(), palette.tone(Tone::BAR));
@@ -778,7 +591,10 @@ fn luminance_rail(
     mesh.add_triangle(0, 2, 3);
     let painter = ui.painter();
     painter.add(mesh);
-    let x = egui::lerp(rail.left()..=rail.right(), (*value + 1.) / 2.);
+    let x = egui::lerp(
+        rail.left()..=rail.right(),
+        rules::luminance_fraction(*value),
+    );
     painter.line_segment(
         [
             Pos2::new(rail.center().x, area.center().y - 4.),
@@ -790,11 +606,13 @@ fn luminance_rail(
     painter.circle_filled(thumb, 3.5, palette.tone(Tone::SOFT));
     painter.circle_stroke(thumb, 3.5, Stroke::new(1., palette.tone(Tone::BAR)));
     if *value != before {
-        step.name(
-            format!("{} Luminance", region.step()),
-            format!("{:.0}", *value * 100.),
-        );
+        name_step(step, rules::luminance_step(region, *value));
     }
+}
+
+/// Names the step being made with a rule's [`Step`].
+fn name_step(step: &mut StepName, named: Step) {
+    step.name(named.name, named.value);
 }
 
 /// The color a wheel shows at `hue` and `saturation`: grey at the centre, the hue
@@ -816,7 +634,7 @@ fn paint_disc(painter: &egui::Painter, center: Pos2, radius: f32, sectors: u32, 
         for sector in 0..sectors {
             let hue = sector as f32 / sectors as f32;
             mesh.colored_vertex(
-                center + HueSat::direction(hue) * radius * saturation,
+                center + Vec2::from(HueSat::direction(hue)) * radius * saturation,
                 hue_color(hue, saturation),
             );
         }
@@ -838,89 +656,9 @@ fn paint_disc(painter: &egui::Painter, center: Pos2, radius: f32, sectors: u32, 
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_puck_puts_red_at_the_right_and_turns_counter_clockwise() {
-        let red = HueSat {
-            hue: 0.,
-            saturation: 1.,
-        };
-        assert!((red.offset() - Vec2::new(1., 0.)).length() < 1e-6);
-        // 90° (yellow-green) is straight up: y points down on screen.
-        let up = HueSat::at(Vec2::new(0., -0.5), 0.);
-        assert_eq!(
-            up,
-            HueSat {
-                hue: 0.25,
-                saturation: 0.5
-            }
-        );
-        // Whole degrees and percent, as Lightroom stores them, and the rim at most.
-        let blue = HueSat::at(HueSat::direction(210.4 / 360.) * 1.7, 0.);
-        assert_eq!(
-            blue,
-            HueSat {
-                hue: 210. / 360.,
-                saturation: 1.
-            }
-        );
-        // At the centre the hue stays.
-        assert_eq!(HueSat::at(Vec2::ZERO, 0.6).hue, 0.6);
-    }
-
-    #[test]
-    fn shift_keeps_a_drag_to_saturation_or_hue_and_cmd_moves_it_finely() {
-        let start = HueSat {
-            hue: 0.,
-            saturation: 0.5,
-        };
-        // Outwards along red: saturation only, however the pointer wanders after.
-        let mut drag = WheelDrag::new(start, start.offset(), Vec2::ZERO);
-        let pointer = Vec2::new(0.8, 0.);
-        let end = drag.update(
-            pointer,
-            Vec2::new(0.3, 0.),
-            Precision::Normal,
-            Constraint::HueOrSaturation,
-        );
-        assert_eq!(
-            end,
-            HueSat {
-                hue: 0.,
-                saturation: 0.8
-            }
-        );
-        let end = drag.update(
-            Vec2::new(0.8, -0.3),
-            Vec2::new(0., -0.3),
-            Precision::Normal,
-            Constraint::HueOrSaturation,
-        );
-        assert_eq!((end.hue, end.saturation), (0., 0.8));
-        // Across the radius: hue only.
-        let mut drag = WheelDrag::new(start, start.offset(), Vec2::ZERO);
-        let end = drag.update(
-            Vec2::new(0.5, -0.2),
-            Vec2::new(0., -0.2),
-            Precision::Normal,
-            Constraint::HueOrSaturation,
-        );
-        assert_eq!(end.saturation, 0.5);
-        assert!(end.hue > 0.05 && end.hue < 0.07, "{end:?}");
-        // Fine: a tenth of the pointer's movement.
-        let mut drag = WheelDrag::new(start, start.offset(), Vec2::ZERO);
-        let end = drag.update(
-            Vec2::new(0.8, 0.),
-            Vec2::new(0.3, 0.),
-            Precision::Fine,
-            Constraint::Free,
-        );
-        assert_eq!(
-            end,
-            HueSat {
-                hue: 0.,
-                saturation: 0.53
-            }
-        );
+    /// [`HueSat::direction`] as an egui vector, for the paths below.
+    fn direction(hue: f32) -> Vec2 {
+        HueSat::direction(hue).into()
     }
 
     /// Runs frames of `wheel` in a 200-point square at the window's corner.
@@ -929,6 +667,8 @@ mod tests {
         time: f64,
         rect: Rect,
         luminance: bool,
+        /// Draws the hue and saturation fields in place of the wheel.
+        fields: bool,
         step: StepName,
         /// A shortcut took this frame's keys before the wheel is drawn.
         keys_taken: bool,
@@ -942,6 +682,7 @@ mod tests {
                 ctx,
                 time: 0.,
                 luminance: false,
+                fields: false,
                 step: StepName::default(),
                 keys_taken: false,
                 rect: Rect::from_min_size(corner + Vec2::splat(10.), Vec2::splat(200.)),
@@ -971,6 +712,8 @@ mod tests {
                     }
                     if self.luminance {
                         luminance_rail(ui, &mut self.step, rect, &mut grade[2], Region::Shadows);
+                    } else if self.fields {
+                        hue_saturation_fields(ui, &mut self.step, rect, grade, Region::Shadows);
                     } else {
                         wheel(ui, &mut self.step, rect, grade, Region::Shadows);
                     }
@@ -1012,7 +755,7 @@ mod tests {
         let mut h = Harness::new();
         let mut grade = [0., 0., 0.25];
         // A press away from the puck moves it there, then it follows the pointer.
-        let target = HueSat::direction(210. / 360.) * 0.4;
+        let target = direction(210. / 360.) * 0.4;
         let step = h.drag(
             &mut grade,
             &[Vec2::new(0., -0.5), target * 0.5, target],
@@ -1244,14 +987,57 @@ mod tests {
         let mut grade = [0.; 3];
         h.drag(
             &mut grade,
-            &[Vec2::ZERO, HueSat::direction(40. / 360.) * 0.25],
+            &[Vec2::ZERO, direction(40. / 360.) * 0.25],
             egui::Modifiers::NONE,
         );
         let mut dragged = Recipe::default();
-        *Region::Shadows.grade(&mut dragged) = grade;
+        *Region::Shadows.grade_mut(&mut dragged) = grade;
         let mut typed = Recipe::default();
         typed.grading[0] = [40. / 360., 0.25, 0.];
         assert_eq!(dragged, typed);
+    }
+
+    #[test]
+    fn a_field_edit_that_changes_nothing_names_no_step() {
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (up, down) = (key(egui::Key::ArrowUp), key(egui::Key::ArrowDown));
+        let typed = || egui::Event::Text("x".into());
+        // Tab focuses the hue field, Tab again the saturation field. An arrow
+        // within the limits names its step; one past the hue field's end, or
+        // text that isn't a number, changes nothing, so no step may be named.
+        for (start, tabs, input, named) in [
+            ([0.5, 0.3, 0.], 1, up.clone(), Some(("Shadow Hue", "181"))),
+            ([0., 0.3, 0.], 1, down, None),
+            ([1., 0.3, 0.], 1, up.clone(), None),
+            ([0.5, 0.31, 0.], 2, up, Some(("Shadow Saturation", "32"))),
+            ([0.5, 0.3, 0.], 1, typed(), None),
+            ([0.5, 0.3, 0.], 2, typed(), None),
+        ] {
+            let mut h = Harness::new();
+            h.fields = true;
+            let mut grade = start;
+            h.frame(&mut grade, vec![], egui::Modifiers::NONE);
+            for _ in 0..tabs {
+                h.frame(&mut grade, vec![key(egui::Key::Tab)], egui::Modifiers::NONE);
+            }
+            let what = format!("{start:?} {input:?}");
+            h.frame(&mut grade, vec![input], egui::Modifiers::NONE);
+            let given = h.step.given();
+            assert_eq!(
+                given.as_ref().map(|(n, v)| (n.as_str(), v.as_str())),
+                named,
+                "{what}"
+            );
+            if named.is_none() {
+                assert_eq!(grade, start, "{what}");
+            }
+        }
     }
 
     #[test]
