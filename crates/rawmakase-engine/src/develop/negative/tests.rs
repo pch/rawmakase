@@ -854,6 +854,21 @@ fn the_film_base_picker_refuses_film_denser_than_the_frames_thin_end() {
     assert!(at(40., 40.).is_ok(), "the black square: {:?}", at(40., 40.));
 }
 
+/// A clear base over much of the frame is taken, however bright or dark the scan: the
+/// spot picked and the frame are measured alike. The review's case: half the frame the
+/// base, half film twice as dense, and the base refused as denser than the frame.
+#[test]
+fn the_film_base_picker_takes_a_base_covering_much_of_the_frame() {
+    for b in [0.02, 0.035, 0.055, 0.105, 0.115, 0.5] {
+        let im = image(256, 256, |x, _| [if x < 128 { b } else { b / 2. }; 3]);
+        let got = film_base_pick(&im, &Recipe::default(), 0.25, 0.5);
+        assert!(got.is_ok(), "{b}: {got:?}");
+        // The denser half is no base.
+        let dense = film_base_pick(&im, &Recipe::default(), 0.75, 0.5);
+        assert_eq!(dense, Err(FilmBaseRefusal::Dense), "{b}");
+    }
+}
+
 /// A clipped patch has no film base to read, only the light's colour; nor has a patch
 /// with no light.
 #[test]

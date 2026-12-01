@@ -822,7 +822,8 @@ fn the_negative_panel_lines_up_its_rows() {
 /// The Negative panel in each state it is met in, for `RAWMAKASE_UI_SHOTS`
 /// ([`crate::app::ui::shots`]): off; a colour negative nothing has measured yet; one
 /// Auto levelled with no base picked; a black & white one picked and levelled, with
-/// its base's clear button; the picker out; the picker after a clipped click; Auto
+/// its base's clear button; the picker out; the picker after a clipped click and after
+/// a click on dense film; Auto
 /// off before the photo decodes; while Auto runs; after an Auto that found part of
 /// the film holder in the crop; and an HDR file with HDR on, whose master renders no
 /// conversion.
@@ -842,7 +843,7 @@ fn shots_of_the_negative_panel() {
         ..NegativeConversion::new(FilmType::Colour)
     };
     type Setup = fn(&mut Editor);
-    let states: [(&str, Option<NegativeConversion>, bool, Setup); 10] = [
+    let states: [(&str, Option<NegativeConversion>, bool, Setup); 11] = [
         ("negative-off", None, true, |_| {}),
         ("negative-colour", colour.clone(), true, |_| {}),
         ("negative-from-auto", Some(from_auto), true, |_| {}),
@@ -853,6 +854,10 @@ fn shots_of_the_negative_panel() {
         ("negative-picker-refused", colour.clone(), true, |e| {
             e.view.set_tool(Tool::FilmBase);
             e.view.film_base_refusal = Some(crate::develop::FilmBaseRefusal::Clipped);
+        }),
+        ("negative-picker-refused-dense", colour.clone(), true, |e| {
+            e.view.set_tool(Tool::FilmBase);
+            e.view.film_base_refusal = Some(crate::develop::FilmBaseRefusal::Dense);
         }),
         ("negative-not-decoded", colour, false, |_| {}),
         ("negative-auto-running", Some(measured.clone()), true, |e| {

@@ -223,6 +223,11 @@ const PICK_REACH: i64 = 4;
 /// or a sky is denser than most of it. A tenth leaves the first alone and refuses the
 /// second.
 const BASE_SHARE: f32 = 0.1;
+/// How much denser than [`BASE_SHARE`] of the frame a patch may read before it is
+/// refused, in density: a frame's base reads alike everywhere to within the scan's
+/// noise and the patch's averaging, far below this; film the scene exposed is denser by
+/// tenths.
+const BASE_TOLERANCE: f32 = 0.01;
 /// Long edge of the grid of samples the picker checks the frame on, read from the
 /// decoded image at whole pixels as they are: 128 by about 85 samples, cheap enough
 /// for the click's own frame.
@@ -307,8 +312,14 @@ fn denser_than_the_frame(im: &CameraImage, r: &Recipe, base: [f32; 3]) -> bool {
     if medians.len() < 4 {
         return false;
     }
-    let picked = base.iter().map(|b| -b.max(EPS).log10()).sum::<f32>() / 3.;
-    picked > percentiles(&medians, BASE_SHARE)[0]
+    // The patch's density as the frame's samples' is taken, its values already the
+    // light the film let through.
+    let as_scan = Inversion::new(
+        &NegativeConversion::new(FilmType::BlackWhite),
+        false,
+        MID_GREY,
+    );
+    as_scan.density(base)[0] > percentiles(&medians, BASE_SHARE)[0] + BASE_TOLERANCE
 }
 
 /// The share of the crop's width and height Auto leaves out at each side: a scan
