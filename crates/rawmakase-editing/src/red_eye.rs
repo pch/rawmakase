@@ -1,18 +1,20 @@
 //! The Red Eye tool, apart from whatever draws it: the type the Type menu shows
 //! and a new correction gets, the circle a click looks for a pupil within, with
 //! its sizes, which `[`, `]` and the mouse wheel step ([`crate::steps`]), what
-//! a click ([`click`]) and a drag ([`CorrectionDrag`]) on the photo do, and a
-//! new correction's search for its pupil ([`Search`]). The circle is the
-//! tool's, never stored. What a new correction takes from the selected one, the
-//! largest pupil and the correction limit are the model's
-//! ([`model::red_eye`](rawmakase_model::model::red_eye)); finding the pupil in
-//! the photo's pixels is the engine's.
+//! a click ([`click`]) and a drag ([`CorrectionDrag`]) on the photo do, a new
+//! correction's search for its pupil ([`Search`]), and what the drawer's Type
+//! and Add Catchlight do to the selected correction, with History's name for it
+//! ([`finish_edit`]). The circle is the tool's, never stored. What a new
+//! correction takes from the selected one, the largest pupil and the correction
+//! limit are the model's ([`model::red_eye`](rawmakase_model::model::red_eye));
+//! finding the pupil in the photo's pixels is the engine's.
 //!
 //! The circle's radius is a fraction of the photo's long edge.
+use crate::history::Step;
 use crate::steps::Steps;
 use rawmakase_model::model::image_frame::LongEdge;
 use rawmakase_model::model::red_eye::{
-    CorrectionsFull, EyeKind, EyeType, MAX_RADIUS, RedEyeOp, room_for_another,
+    CorrectionsFull, DEFAULT_CATCHLIGHT, EyeKind, EyeType, MAX_RADIUS, RedEyeOp, room_for_another,
 };
 
 /// The click circle's radius until the user sizes it, and the smallest it is
@@ -137,6 +139,47 @@ impl std::fmt::Display for InvalidCorrection {
 }
 
 impl std::error::Error for InvalidCorrection {}
+
+/// The Type chosen in the drawer for `op`, the selected correction: it
+/// becomes that type, a pet eye with Lightroom's catchlight, pulled in to
+/// the pupil.
+pub fn set_type(op: &mut RedEyeOp, eye: EyeType) {
+    op.kind = eye.new_kind();
+    op.fit_catchlight();
+}
+
+/// Add Catchlight switched for `op`, a pet eye: on at Lightroom's place, or
+/// off. A red eye has none, and is left. [`finish_edit`] pulls the catchlight
+/// in to the pupil.
+pub fn switch_catchlight(op: &mut RedEyeOp, on: bool) {
+    if let EyeKind::Pet { catchlight } = &mut op.kind {
+        *catchlight = on.then_some(DEFAULT_CATCHLIGHT);
+    }
+}
+
+/// Ends a frame of the drawer's edits to `op`, the selected correction,
+/// which was `before` when the frame began: a catchlight past the pupil's
+/// edge is pulled in to it, and a change gets History's step for it
+/// ([`update_step`]). A front end calls it once a frame, after the drawer's
+/// controls.
+///
+/// Pulling a catchlight in is not yet idempotent: on a correction nobody
+/// touched, a catchlight already pulled in to a strongly tilted pupil can
+/// move again by the last bit, and this returns a step for it. A model fix
+/// (`t3/catchlight-settles`) makes the fit settle.
+pub fn finish_edit(op: &mut RedEyeOp, before: &RedEyeOp) -> Option<Step> {
+    op.fit_catchlight();
+    (op != before).then(|| update_step(op.kind))
+}
+
+/// History's step for a change to a correction of `kind` in the drawer:
+/// "Update Red Eye Correction", or "Update Pet Eye Correction".
+pub fn update_step(kind: EyeKind) -> Step {
+    Step::new(
+        crate::history::red_eye_step_name("Update", kind),
+        String::new(),
+    )
+}
 
 /// What a press or a click on the photo is on, as the front end's hit test
 /// finds it: the selected pet eye's catchlight handle, which can lie outside
@@ -325,5 +368,38 @@ mod tests {
         );
         let full = vec![ops[0].clone(); MAX_OPS];
         assert!(Search::new(&full, None, EyeType::Red, [0.5, 0.5], 0.02).is_err());
+    }
+
+    #[test]
+    fn the_drawer_changes_the_type_and_catchlight_and_names_the_step() {
+        let red = RedEyeOp::new(EyeKind::Red, [0.5, 0.5], [0.02, 0.02], 0.95, None);
+        let mut op = red.clone();
+        set_type(&mut op, EyeType::Pet);
+        // Lightroom's catchlight lies past this tilted pupil's edge.
+        let EyeKind::Pet {
+            catchlight: Some(c),
+        } = op.kind
+        else {
+            panic!("{op:?}");
+        };
+        assert_ne!(c, DEFAULT_CATCHLIGHT);
+        op.validate().unwrap();
+        let before = op.clone();
+        switch_catchlight(&mut op, false);
+        assert_eq!(op.kind, EyeKind::Pet { catchlight: None });
+        let step = finish_edit(&mut op, &before).unwrap();
+        assert_eq!(
+            (step.name.as_str(), step.value.as_str()),
+            ("Update Pet Eye Correction", "")
+        );
+        let unchanged = op.clone();
+        assert!(finish_edit(&mut op, &unchanged).is_none());
+        switch_catchlight(&mut op, true);
+        finish_edit(&mut op, &unchanged).unwrap();
+        op.validate().unwrap();
+        let mut red = red;
+        switch_catchlight(&mut red, true);
+        assert_eq!(red.kind, EyeKind::Red);
+        assert_eq!(update_step(EyeKind::Red).name, "Update Red Eye Correction");
     }
 }

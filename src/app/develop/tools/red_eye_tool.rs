@@ -273,9 +273,7 @@ impl Editor {
             ) {
                 self.view.red_eye.pet = pet;
                 if let Some(i) = selected {
-                    let op = &mut self.document.edit.recipe_mut().red_eye[i];
-                    op.kind = pet.new_kind();
-                    op.fit_catchlight();
+                    edit_red_eye::set_type(&mut self.document.edit.recipe_mut().red_eye[i], pet);
                     self.show_red_eye();
                 }
             }
@@ -294,6 +292,7 @@ impl Editor {
                     Some((100., 0)),
                     None,
                 );
+                let mut switched = None;
                 match &mut op.kind {
                     // Camera Raw's Pet Eye is black whatever Darken says.
                     EyeKind::Red => {
@@ -315,15 +314,16 @@ impl Editor {
                             .on_hover_text("Drag the catchlight to place it")
                             .changed()
                         {
-                            *catchlight = on.then_some(red_eye_model::DEFAULT_CATCHLIGHT);
+                            switched = Some(on);
                         }
                     }),
                 }
-                op.fit_catchlight();
-                if *op != before {
-                    let name = format!("Update {} Correction", op.kind.name());
+                if let Some(on) = switched {
+                    edit_red_eye::switch_catchlight(op, on);
+                }
+                if let Some(step) = edit_red_eye::finish_edit(op, &before) {
                     self.show_red_eye();
-                    self.step_name.name(name, String::new());
+                    self.step_name.name(step.name, step.value);
                 }
             }
             None => hint(ui, "Select a correction to change it"),
