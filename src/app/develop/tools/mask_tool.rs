@@ -129,7 +129,13 @@ pub(in crate::app) struct MaskTool {
     /// began, so it is over once let go, wherever and whenever that is,
     /// and the next press drags as usual ([`MaskTool::drop_waiting`]).
     /// A second button pressed while it is held starts a new press, which
-    /// is not spent.
+    /// is not spent. The release is kept from the photo only while Masking
+    /// is open: once Escape or Shift+W closes it, the release can still
+    /// zoom. A short, stationary release counts as an egui click, so a
+    /// click on the same spot within the double-click time doesn't zoom
+    /// either. Neither changes a mask. One limit can: a press that begins
+    /// in the very frame of a Delete or Escape that drops the shape is not
+    /// spent, since the photo has not seen it yet, and can drag a pin.
     spent_press: Option<f64>,
     drag: Drag,
     renaming: Option<Renaming>,
