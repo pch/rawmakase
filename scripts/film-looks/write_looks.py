@@ -37,6 +37,9 @@ SIMS = {
     "acros-g": "Acros +G-ish",
     "sepia": "Sepia-ish",
 }
+NEW_SIMS = {"eterna": "Eterna-ish", "classic-neg": "Classic Neg-ish",
+            "eterna-bleach-bypass": "Eterna Bleach Bypass-ish",
+            "nostalgic-neg": "Nostalgic Neg-ish", "reala-ace": "Reala Ace-ish"}
 GROUP = "Fuji-ish"
 DISCLAIMER = (
     "Measured by RAWmakase from a Fujifilm X100F's own RAW conversion. Not made, "
@@ -111,7 +114,7 @@ def curve_element(tag: str, curve: np.ndarray) -> str:
 """
 
 
-def xmp(name: str, table: np.ndarray, curve: np.ndarray, channels=None) -> str:
+def xmp(name: str, table: np.ndarray, curve: np.ndarray, channels=None, model="X100F") -> str:
     data = table_bytes(table)
     table_id = hashlib.md5(data).hexdigest().upper()
     uuid = hashlib.md5(f"rawmakase fuji-ish {name}".encode() + data).hexdigest().upper()
@@ -140,7 +143,7 @@ def xmp(name: str, table: np.ndarray, curve: np.ndarray, channels=None) -> str:
    crs:Table_{table_id}="{compress(data)}">
    <crs:Name><rdf:Alt><rdf:li xml:lang="x-default">{name}</rdf:li></rdf:Alt></crs:Name>
    <crs:Group><rdf:Alt><rdf:li xml:lang="x-default">{GROUP}</rdf:li></rdf:Alt></crs:Group>
-   <crs:Description><rdf:Alt><rdf:li xml:lang="x-default">{DISCLAIMER}</rdf:li></rdf:Alt></crs:Description>
+   <crs:Description><rdf:Alt><rdf:li xml:lang="x-default">{DISCLAIMER.replace("X100F", model)}</rdf:li></rdf:Alt></crs:Description>
    <crs:ToneCurvePV2012>
     <rdf:Seq>
 {points}
@@ -157,17 +160,17 @@ def slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower().replace("+", "plus ")).strip("-")
 
 
-def main(work, assets):
+def main(work, assets, model="X100F"):
     work, assets = Path(work), Path(assets)
     assets.mkdir(parents=True, exist_ok=True)
-    for sim, name in SIMS.items():
+    for sim, name in {"X100F": SIMS, "X100VI": NEW_SIMS}[model].items():
         table = np.fromfile(work / f"{sim}.table.f32", "<f4").reshape(-1, 3)
         assert len(table) == np.prod(DIMS)
         curve = np.fromfile(work / f"{sim}.curve.f32", "<f4")
         channels = channel_curves(work / "sepia.channels.f32") if sim == "sepia" else None
-        (assets / f"{slug(name)}.xmp").write_text(xmp(name, table, curve, channels))
+        (assets / f"{slug(name)}.xmp").write_text(xmp(name, table, curve, channels, model))
         print(name)
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:3])
+    main(*sys.argv[1:])
