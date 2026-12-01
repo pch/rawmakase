@@ -1,10 +1,12 @@
-//! The Remove tool's brush (Heal and Clone), apart from whatever draws it: the
-//! settings new spots are made with, what `[`, `]` and the mouse wheel do to
-//! them and to the selected spot ([`crate::steps`]), and the dabs a drag
-//! paints. The spots' limits and defaults, and where a spot copies from when
-//! no source is found, are the model's
-//! ([`model::retouch`](rawmakase_model::model::retouch)); finding a source
-//! in the photo's pixels is the engine's.
+//! The Remove tool (Heal and Clone), apart from whatever draws it: the brush
+//! new spots are made with, what `[`, `]` and the mouse wheel do to it and to
+//! the selected spot ([`crate::steps`]), what a press on the photo starts
+//! ([`press`]) and what its drag does to a spot or its source ([`SpotDrag`]),
+//! and the dabs a drag paints ([`Stroke`]). The spots' limits and defaults,
+//! and where a spot copies from when no source is found, are the model's
+//! ([`model::retouch`](rawmakase_model::model::retouch)). What a press is on
+//! is the front end's to find, in its own units; finding a source in the
+//! photo's pixels is the engine's.
 //!
 //! Positions are image-space `[f32; 2]` points, `[x, y]` with y down, 0–1
 //! across the oriented photo; sizes are fractions of its long edge.
@@ -126,6 +128,112 @@ impl Stroke {
     }
     pub fn into_dabs(self) -> Vec<[f32; 2]> {
         self.dabs
+    }
+}
+
+/// What a press on the photo is on, as the front end's hit test finds it: a
+/// spot, by its pin or its shape, or the selected spot's source. Indices are
+/// into the photo's spots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Spot(usize),
+    Source(usize),
+}
+
+/// What a press on the photo starts.
+#[derive(Clone, Debug)]
+pub enum Press {
+    /// Painting a brushed area from the press.
+    Paint(Stroke),
+    /// A new spot at the press, copying from where it is (an offset of
+    /// `[0, 0]`), whose source then follows the pointer with this drag.
+    Place(SpotDrag),
+    /// Spot `.0` is selected, and moves with the drag when there is one. A
+    /// Generate spot is fixed where its patch was made: selected, never moved.
+    Select(usize, Option<SpotDrag>),
+    /// The selected spot's source moves with this drag.
+    Source(SpotDrag),
+}
+
+/// What a press at image-space `at` on `target` starts, among the photo's
+/// spots `ops`. With `place_source`, the command key held where the tool
+/// allows it (Spot Removal, not AI Retouch), a press places a spot and drags
+/// its source by hand, whatever it is on.
+///
+/// # Panics
+///
+/// When `target` is not a spot of `ops`.
+pub fn press(ops: &[RetouchOp], target: Option<Target>, at: [f32; 2], place_source: bool) -> Press {
+    let drag = |kind| SpotDrag { kind };
+    match target {
+        _ if place_source => Press::Place(drag(SpotDragKind::Manual)),
+        Some(Target::Spot(i)) if ops[i].is_generated() => Press::Select(i, None),
+        Some(Target::Spot(i)) => Press::Select(
+            i,
+            Some(drag(SpotDragKind::Move {
+                start: at,
+                original: ops[i].clone(),
+            })),
+        ),
+        Some(Target::Source(i)) => Press::Source(drag(SpotDragKind::Source {
+            start: at,
+            original: ops[i].clone(),
+        })),
+        None => Press::Paint(Stroke::new(at)),
+    }
+}
+
+/// A drag of the selected spot or its source in progress, which a front end
+/// keeps between pointer events; from [`press`]. It doesn't know which spot
+/// it moves: the front end applies it to the selected one, and drops it when
+/// the selection changes some other way, as the desktop does when an AI spot
+/// arrives and is selected mid-drag.
+#[derive(Clone, Debug)]
+pub struct SpotDrag {
+    kind: SpotDragKind,
+}
+#[derive(Clone, Debug)]
+enum SpotDragKind {
+    /// Moving the spot, from the pointer's image-space position at the press
+    /// and the spot then.
+    Move {
+        start: [f32; 2],
+        original: RetouchOp,
+    },
+    /// Moving its source alone.
+    Source {
+        start: [f32; 2],
+        original: RetouchOp,
+    },
+    /// Its source under the pointer (a spot placed with the command key).
+    Manual,
+}
+impl SpotDrag {
+    /// The selected spot for the pointer now at image-space `at`, given
+    /// `current`, the spot as it is now: moved by the pointer's travel since
+    /// the press, its source alone moved by it, or its source put under the
+    /// pointer.
+    pub fn update(&self, at: [f32; 2], current: &RetouchOp) -> RetouchOp {
+        match &self.kind {
+            SpotDragKind::Move { start, original } => {
+                let mut op = original.clone();
+                op.translate([at[0] - start[0], at[1] - start[1]]);
+                op
+            }
+            SpotDragKind::Source { start, original } => {
+                let mut op = original.clone();
+                op.offset[0] += at[0] - start[0];
+                op.offset[1] += at[1] - start[1];
+                op
+            }
+            SpotDragKind::Manual => {
+                let pin = current.pin();
+                RetouchOp {
+                    offset: [at[0] - pin[0], at[1] - pin[1]],
+                    ..current.clone()
+                }
+            }
+        }
     }
 }
 
@@ -274,5 +382,43 @@ mod tests {
             stroke.drag_to([i as f32 * 0.001, 0.], 0.001, LongEdge::new(1.));
         }
         assert_eq!(stroke.dabs().len(), MAX_POINTS);
+    }
+
+    #[test]
+    fn a_press_moves_a_spot_its_source_or_places_one() {
+        let heal = spot(RetouchMode::Heal, 0.02);
+        let generated = spot(RetouchMode::Generate, 0.02);
+        let ops = [heal.clone(), generated];
+        let at = [0.5, 0.5];
+        let Press::Select(0, Some(drag)) = press(&ops, Some(Target::Spot(0)), at, false) else {
+            panic!("a spot moves");
+        };
+        let moved = drag.update([0.6, 0.45], &heal);
+        assert_eq!(moved.pin(), [0.5 + (0.6 - 0.5), 0.5 + (0.45 - 0.5)]);
+        assert_eq!(moved.offset, [0.1 - (0.6 - 0.5), -(0.45 - 0.5)]);
+        // A Generate spot is selected and never moved.
+        assert!(matches!(
+            press(&ops, Some(Target::Spot(1)), at, false),
+            Press::Select(1, None)
+        ));
+        let Press::Source(drag) = press(&ops, Some(Target::Source(0)), at, false) else {
+            panic!("its source moves");
+        };
+        let moved = drag.update([0.55, 0.5], &heal);
+        assert_eq!(
+            (moved.pin(), moved.offset),
+            (heal.pin(), [0.1 + (0.55 - 0.5), 0.])
+        );
+        // The command key places a spot whatever is under the press, and its
+        // source follows the pointer.
+        let Press::Place(drag) = press(&ops, Some(Target::Spot(1)), at, true) else {
+            panic!("a spot is placed");
+        };
+        let placed = Brush::default().spot(at, [0., 0.]);
+        assert_eq!(
+            drag.update([0.7, 0.4], &placed).offset,
+            [0.7 - 0.5, 0.4 - 0.5]
+        );
+        assert!(matches!(press(&ops, None, at, false), Press::Paint(_)));
     }
 }

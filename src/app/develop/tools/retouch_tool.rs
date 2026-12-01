@@ -19,7 +19,7 @@ use crate::app::ui::design::{Tone, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{segmented, slider_with};
 use crate::develop::{ViewMapping, retouch};
-use crate::edit_session::retouch::{Brush, Stroke};
+use crate::edit_session::retouch::{self as edit_retouch, Brush, Press, SpotDrag, Stroke, Target};
 use crate::edit_session::steps::{Adjust, Steps};
 use crate::model::retouch::{self as retouch_model, RetouchMode, RetouchOp, RetouchShape};
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
@@ -59,13 +59,10 @@ impl Default for RetouchTool {
 enum Drag {
     #[default]
     None,
-    /// Moving a spot; image-space pointer position at the start and the spot then.
-    Dest([f32; 2], RetouchOp),
-    Source([f32; 2], RetouchOp),
+    /// Moving the selected spot or its source.
+    Spot(SpotDrag),
     /// Painting a brushed area.
     Stroke(Stroke),
-    /// A spot whose source follows the pointer (Cmd/Ctrl-drag).
-    Manual,
 }
 impl RetouchTool {
     /// Whether a spot, its source or a brush stroke is being dragged.
@@ -75,7 +72,12 @@ impl RetouchTool {
     /// Starts moving `op` from `at`, as a drag on its pin does, for tests.
     #[cfg(test)]
     pub(in crate::app) fn drag_spot_for_tests(&mut self, at: [f32; 2], op: RetouchOp) {
-        self.drag = Drag::Dest(at, op);
+        let Press::Select(_, Some(drag)) =
+            edit_retouch::press(&[op], Some(Target::Spot(0)), at, false)
+        else {
+            panic!("a Heal or Clone spot moves");
+        };
+        self.drag = Drag::Spot(drag);
     }
     /// Forgets a drag of a spot or its source under way, which writes into
     /// the selected spot: its next frames change nothing. A stroke being
@@ -97,13 +99,6 @@ impl RetouchTool {
         self.selected = i;
     }
 }
-/// What the pointer is over.
-#[derive(Clone, Copy, PartialEq)]
-enum Hit {
-    Dest(usize),
-    Source(usize),
-}
-
 impl Editor {
     /// Handles the pointer on the photo and draws the spots. The tool owns the pointer.
     pub(in crate::app) fn retouch_overlay(
@@ -141,13 +136,13 @@ impl Editor {
         let source_of = |op: &RetouchOp, p: [f32; 2]| [p[0] + op.offset[0], p[1] + op.offset[1]];
         let ops = self.document.edit.recipe().retouch.clone();
         let selected = self.view.retouch.selected.filter(|i| *i < ops.len());
-        let hit = |pos: Pos2| -> Option<Hit> {
+        let hit = |pos: Pos2| -> Option<Target> {
             // The selected spot's source first, then pins and shapes, newest on top.
             // A Generate spot has no source to drag.
             if let Some(i) = selected.filter(|i| !ops[*i].is_generated()) {
                 let op = &ops[i];
                 if covers(op, pos, |p| to_screen(source_of(op, p)), &radius_on_screen) {
-                    return Some(Hit::Source(i));
+                    return Some(Target::Source(i));
                 }
             }
             (0..ops.len()).rev().find_map(|i| {
@@ -157,7 +152,7 @@ impl Editor {
                 }
                 let pin = to_screen(op.pin());
                 (pin.distance(pos) < 9. || covers(op, pos, to_screen, &radius_on_screen))
-                    .then_some(Hit::Dest(i))
+                    .then_some(Target::Spot(i))
             })
         };
         let pointer = response.hover_pos();
@@ -179,23 +174,19 @@ impl Editor {
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             let at = to_image(origin);
-            self.view.retouch.drag = match hit(origin) {
-                _ if command && !generating => {
-                    self.add_spot(at, [0., 0.]);
-                    Drag::Manual
-                }
-                // Fixed where its patch was made: selected, never moved.
-                Some(Hit::Dest(i)) if ops[i].is_generated() => {
-                    self.view.retouch.select(Some(i));
-                    Drag::None
-                }
-                Some(Hit::Dest(i)) => {
-                    self.view.retouch.select(Some(i));
-                    Drag::Dest(at, ops[i].clone())
-                }
-                Some(Hit::Source(i)) => Drag::Source(at, ops[i].clone()),
-                None => Drag::Stroke(Stroke::new(at)),
-            };
+            self.view.retouch.drag =
+                match edit_retouch::press(&ops, hit(origin), at, command && !generating) {
+                    Press::Place(drag) => {
+                        self.add_spot(at, [0., 0.]);
+                        Drag::Spot(drag)
+                    }
+                    Press::Select(i, drag) => {
+                        self.view.retouch.select(Some(i));
+                        drag.map_or(Drag::None, Drag::Spot)
+                    }
+                    Press::Source(drag) => Drag::Spot(drag),
+                    Press::Paint(stroke) => Drag::Stroke(stroke),
+                };
         }
         if response.dragged()
             && let Some(pos) = response.interact_pointer_pos()
@@ -205,30 +196,13 @@ impl Editor {
             let size = self.view.retouch.brush.size;
             let units = map.frame().long_edges();
             let moved = match &mut self.view.retouch.drag {
-                Drag::Dest(start, original) => {
-                    let mut op = original.clone();
-                    op.translate([at[0] - start[0], at[1] - start[1]]);
-                    Some(op)
-                }
-                Drag::Source(start, original) => {
-                    let mut op = original.clone();
-                    op.offset[0] += at[0] - start[0];
-                    op.offset[1] += at[1] - start[1];
-                    Some(op)
-                }
+                Drag::Spot(drag) => selected
+                    .and_then(|i| self.document.edit.recipe().retouch.get(i))
+                    .map(|op| drag.update(at, op)),
                 Drag::Stroke(stroke) => {
                     stroke.drag_to(at, size, units);
                     None
                 }
-                Drag::Manual => selected
-                    .and_then(|i| self.document.edit.recipe().retouch.get(i))
-                    .map(|op| {
-                        let pin = op.pin();
-                        RetouchOp {
-                            offset: [at[0] - pin[0], at[1] - pin[1]],
-                            ..op.clone()
-                        }
-                    }),
                 Drag::None => None,
             };
             if let (Some(op), Some(i)) = (moved, selected)
@@ -252,7 +226,7 @@ impl Editor {
             && let Some(pos) = response.interact_pointer_pos()
         {
             match hit(pos) {
-                Some(Hit::Dest(i) | Hit::Source(i)) => self.view.retouch.select(Some(i)),
+                Some(Target::Spot(i) | Target::Source(i)) => self.view.retouch.select(Some(i)),
                 // A click in AI Retouch is a stroke of one dab.
                 None if generating => self.add_ai_stroke(vec![to_image(pos)]),
                 None => self.add_spot(to_image(pos), [f32::NAN; 2]),
@@ -266,7 +240,7 @@ impl Editor {
                 continue;
             }
             let selected = tool.selected == Some(i);
-            if selected || hovered == Some(Hit::Dest(i)) {
+            if selected || hovered == Some(Target::Spot(i)) {
                 draw_shape(&painter, op, to_screen, &radius_on_screen, true);
             }
             if selected && !op.is_generated() {
