@@ -903,40 +903,41 @@ impl Editor {
         response
     }
     /// The crop guide overlay over the crop at `crop` on screen, when it shows: always;
-    /// with the pointer over the photo (`photo`), while something is dragged or just after a new
-    /// overlay is picked; or never. The Straighten ruler shows a grid.
+    /// with the pointer over the photo (`photo`), while something is dragged or just after the
+    /// overlay, its orientation or when it shows changes; or never. The Straighten ruler shows a grid.
     fn crop_guides_ui(&self, ui: &egui::Ui, crop: Rect, photo: Rect) {
         let drawing = matches!(self.view.ruler, Ruler::Drawing { .. });
-        const SHOWN_AFTER_CHANGE: std::time::Duration = std::time::Duration::from_millis(1500);
         let since_change = self.view.crop_guides_changed.map(|at| at.elapsed());
-        let attention = if drawing || self.view.crop_drag.is_some() {
-            Attention::Dragging
-        } else if ui.rect_contains_pointer(photo) {
-            Attention::Hovered
-        } else if let Some(since) = since_change.filter(|s| *s < SHOWN_AFTER_CHANGE) {
-            ui.ctx().request_repaint_after(SHOWN_AFTER_CHANGE - since);
-            Attention::JustChanged
-        } else {
-            Attention::Away
-        };
-        let guides = if drawing {
-            crate::app::develop::tools::crop_tool::CropGuides {
-                guide: Guide::Grid,
-                ..self.view.crop_guides
-            }
-        } else {
-            self.view.crop_guides
-        };
-        if !guides.visible(attention) {
+        let attention = Attention::of(
+            drawing || self.view.crop_drag.is_some(),
+            ui.rect_contains_pointer(photo),
+            since_change,
+        );
+        if attention == Attention::JustChanged
+            && let Some(left) = since_change.and_then(Attention::hides_in)
+        {
+            // Drawn again as the overlay stops showing.
+            ui.ctx().request_repaint_after(left);
+        }
+        if !self.view.crop_guides.visible(attention) {
             return;
         }
         let painter = ui.painter().with_clip_rect(crop);
-        for line in guides.lines(crop.size()) {
-            let points: Vec<Pos2> = line.iter().map(|p| crop.min + p.to_vec2()).collect();
+        for line in self.crop_guide_lines(crop.size().into()) {
+            let points: Vec<Pos2> = line.iter().map(|&p| crop.min + Vec2::from(p)).collect();
             painter.add(egui::Shape::line(
                 points,
                 Stroke::new(1., Color32::from_white_alpha(110)),
             ));
+        }
+    }
+    /// The lines the crop guides draw over a crop `size` across, from its top-left corner:
+    /// a grid while the Straighten ruler is drawn, else the overlay chosen.
+    fn crop_guide_lines(&self, size: [f32; 2]) -> Vec<Vec<[f32; 2]>> {
+        if matches!(self.view.ruler, Ruler::Drawing { .. }) {
+            Guide::Grid.lines(0, size)
+        } else {
+            self.view.crop_guides.lines(size)
         }
     }
     /// The Straighten ruler on the Crop tool: picked in the panel, or a Cmd-drag as in
