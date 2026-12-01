@@ -33,19 +33,24 @@
 //!
 //! The image is decoded when it is made, and checked to have drawn
 //! ([`drawn`]), as a decode that fails draws nothing.
-use super::super::imageio::{SYSTEM, drawn};
+//!
+//! A thumbnail ([`thumbnail`]) is ImageIO's, made at the size asked for and
+//! drawn the same way: for an SDR image without alpha or a crop
+//! ([`HeicFile::reaching`]), the photos a phone takes. Made from the image,
+//! ImageIO still decodes every tile, but nothing is drawn, converted or turned
+//! at the full size; made from the file's own thumbnail, where that reaches
+//! the size, no tile is decoded.
+use super::super::imageio::{SYSTEM, draw, drawn};
 use super::super::{Unsupported, gain_map, heif};
 use super::{HeicFile, Map, MapKind, Pixels};
 use anyhow::{Result, anyhow, ensure};
 use moxcms::{ColorProfile, DataColorSpace};
 use objc2::rc::autoreleasepool;
 use objc2_core_foundation::{
-    CFBoolean, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect,
-    CGSize, kCFBooleanTrue,
+    CFBoolean, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType, kCFBooleanTrue,
 };
 use objc2_core_graphics::{
-    CGBitmapContextCreate, CGColorSpace, CGColorSpaceModel, CGContext, CGImage, CGImageAlphaInfo,
-    CGImageByteOrderInfo, CGInterpolationQuality, kCGColorSpaceDisplayP3_HLG,
+    CGColorSpace, CGColorSpaceModel, CGImage, kCGColorSpaceDisplayP3_HLG,
     kCGColorSpaceDisplayP3_PQ, kCGColorSpaceITUR_709_HLG, kCGColorSpaceITUR_709_PQ,
     kCGColorSpaceITUR_2100_HLG, kCGColorSpaceITUR_2100_PQ, kCGColorSpaceSRGB,
 };
@@ -53,7 +58,10 @@ use objc2_image_io::{
     CGImageSource, CGImageSourceStatus, kCGImageAuxiliaryDataInfoData,
     kCGImageAuxiliaryDataInfoDataDescription, kCGImageAuxiliaryDataTypeHDRGainMap,
     kCGImageAuxiliaryDataTypeISOGainMap, kCGImagePropertyBytesPerRow, kCGImagePropertyHeight,
-    kCGImagePropertyPixelFormat, kCGImagePropertyWidth, kCGImageSourceShouldCacheImmediately,
+    kCGImagePropertyPixelFormat, kCGImagePropertyWidth,
+    kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailFromImageIfAbsent,
+    kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceShouldCacheImmediately,
+    kCGImageSourceThumbnailMaxPixelSize,
 };
 
 pub(super) fn pixels(mut file: HeicFile) -> Result<Pixels> {
@@ -61,6 +69,16 @@ pub(super) fn pixels(mut file: HeicFile) -> Result<Pixels> {
     // its path, so ImageIO decodes what the header's checks passed.
     let bytes = file.bytes()?;
     autoreleasepool(|_| decode(&file, &bytes))
+}
+
+/// The image `size` pixels large, from ImageIO's thumbnail of it made that
+/// size: from the file's own thumbnail where the header found one that reaches
+/// it ([`HeicFile::reaching`]) and ImageIO's does too, else from the image
+/// itself; not turned, as [`pixels`]' image isn't. Drawn as [`pixels`] draws,
+/// into the color space and depth the header says. Only for an SDR image.
+pub(super) fn thumbnail(mut file: HeicFile, size: (u32, u32)) -> Result<Pixels> {
+    let bytes = file.bytes()?;
+    autoreleasepool(|_| decode_thumbnail(&file, &bytes, size))
 }
 
 /// The color space the header says: CoreGraphics' own for an HDR CICP in
@@ -146,47 +164,82 @@ fn decode(file: &HeicFile, bytes: &[u8]) -> Result<Pixels> {
     } else {
         space(file).ok_or_else(|| anyhow!("{SYSTEM} can't make an sRGB color space"))?
     };
-    // RGB with an unused fourth sample, as CoreGraphics draws no packed RGB:
-    // 8-bit, or 16-bit in the Mac's own (little-endian) order.
-    let (bits, order) = if file.deep {
-        (16, CGImageByteOrderInfo::Order16Little)
-    } else {
-        (8, CGImageByteOrderInfo::OrderDefault)
-    };
-    let sample = bits / 8;
-    let row = width * 4 * sample;
-    let mut rgbx = vec![0u8; row * height];
-    // SAFETY: `rgbx` holds `height` rows of `row` bytes, outlives the
-    // context, and nothing else uses it while the context draws.
-    let context = unsafe {
-        CGBitmapContextCreate(
-            rgbx.as_mut_ptr().cast(),
-            width,
-            height,
-            bits,
-            row,
-            Some(&space),
-            CGImageAlphaInfo::NoneSkipLast.0 | order.0,
-        )
-    }
-    .ok_or_else(failed)?;
-    CGContext::set_interpolation_quality(Some(&context), CGInterpolationQuality::None);
-    let size = CGSize::new(width as f64, height as f64);
-    CGContext::draw_image(
-        Some(&context),
-        CGRect::new(CGPoint::new(0., 0.), size),
-        Some(&image),
-    );
-    drop(context);
-    let rgb = rgbx
-        .chunks_exact(4 * sample)
-        .flat_map(|pixel| &pixel[..3 * sample])
-        .copied()
-        .collect();
     Ok(Pixels {
         width: u32::try_from(width)?,
         height: u32::try_from(height)?,
-        rgb,
+        rgb: draw(&image, &space, (width, height), file.deep, 0)?,
+    })
+}
+
+/// How many thumbnails were made from the file's own, for tests.
+#[cfg(test)]
+pub(in crate::raster) static OWN_THUMBNAILS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+fn decode_thumbnail(file: &HeicFile, bytes: &[u8], size: (u32, u32)) -> Result<Pixels> {
+    let failed = || anyhow!("{SYSTEM} could not decode the HEIF image");
+    // SAFETY: no options are passed.
+    let source =
+        unsafe { CGImageSource::with_data(&CFData::from_bytes(bytes), None) }.ok_or_else(failed)?;
+    // SAFETY: the source is a live CGImageSource.
+    let index = unsafe { source.primary_image_index() };
+    // SAFETY: the index is the source's own.
+    let status = unsafe { source.status_at_index(index) };
+    ensure!(
+        status == CGImageSourceStatus::StatusComplete,
+        "{SYSTEM} could not read the HEIF image"
+    );
+    // SAFETY: constants ImageIO and CoreFoundation define.
+    let (always, if_absent, transform, cache, max, yes, no) = unsafe {
+        (
+            kCGImageSourceCreateThumbnailFromImageAlways,
+            kCGImageSourceCreateThumbnailFromImageIfAbsent,
+            kCGImageSourceCreateThumbnailWithTransform,
+            kCGImageSourceShouldCacheImmediately,
+            kCGImageSourceThumbnailMaxPixelSize,
+            kCFBooleanTrue.ok_or_else(failed)?,
+            objc2_core_foundation::kCFBooleanFalse.ok_or_else(failed)?,
+        )
+    };
+    let edge = CFNumber::new_i64(i64::from(size.0.max(size.1)));
+    // ImageIO's thumbnail made from the image (`always`) or, `if_absent`, from
+    // the file's own where it has one, which ImageIO only shrinks: a smaller one
+    // comes back smaller than asked.
+    let make = |from: &CFString| -> Result<CFRetained<CGImage>> {
+        let options = CFDictionary::<CFString, CFType>::from_slices(
+            &[from, transform, cache, max],
+            &[yes.as_ref(), no.as_ref(), yes.as_ref(), edge.as_ref()],
+        );
+        // SAFETY: the index is the source's own; the options are a dictionary
+        // of ImageIO keys to the CFBoolean or CFNumber each takes.
+        let image = unsafe { source.thumbnail_at_index(index, Some(options.as_ref())) }
+            .ok_or_else(failed)?;
+        ensure!(drawn(&image)?, "{SYSTEM} could not decode the HEIF image");
+        Ok(image)
+    };
+    let reaches = |image: &CGImage| {
+        let (w, h) = (CGImage::width(Some(image)), CGImage::height(Some(image)));
+        let (sw, sh) = (size.0 as usize, size.1 as usize);
+        w.max(h) >= sw.max(sh) && (w >= h) == (sw >= sh)
+    };
+    let own = match file.own_thumbnail {
+        Some(_) => make(if_absent).ok().filter(|image| reaches(image)),
+        None => None,
+    };
+    #[cfg(test)]
+    if own.is_some() {
+        OWN_THUMBNAILS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    let image = match own {
+        Some(image) => image,
+        None => make(always)?,
+    };
+    let space = space(file).ok_or_else(|| anyhow!("{SYSTEM} can't make an sRGB color space"))?;
+    let (width, height) = (size.0 as usize, size.1 as usize);
+    Ok(Pixels {
+        width: size.0,
+        height: size.1,
+        rgb: draw(&image, &space, (width, height), file.deep, 0)?,
     })
 }
 

@@ -16,7 +16,10 @@ use std::path::Path;
 /// whole only when it doesn't.
 pub(crate) fn within(path: &Path, edge: u32) -> Result<RgbImage> {
     if !crate::photo::source(path).is_raw() {
-        return Ok(downscale(&crate::raster::decode(path)?, edge));
+        return Ok(downscale(
+            &crate::raster::decode_reaching(path, edge)?,
+            edge,
+        ));
     }
     if crate::platform::preview_reads::in_pieces()
         && let Ok(image) = crate::raw::thumbnail_reaching_from_file(path, edge)
@@ -207,6 +210,52 @@ mod tests {
         assert_eq!(super::within(&path, 512)?.dimensions(), (341, 512));
         assert_eq!(super::whole(&path)?.dimensions(), (480, 720));
         assert_eq!(crate::raw::whole_file_reads(), before, "read whole");
+        Ok(())
+    }
+
+    /// A JPEG's or HEIC's thumbnail, decoded small where its format allows
+    /// (`raster::decode_reaching`), is upright and has the colors of the whole
+    /// photo shrunk: a JPEG turned by its EXIF and in Adobe RGB, and a HEIC
+    /// turned by its header and made from its own thumbnail, as an iPhone's.
+    #[test]
+    fn a_rendered_photo_s_thumbnail_is_the_whole_photo_shrunk() -> anyhow::Result<()> {
+        use image::ImageEncoder;
+        let dir = tempfile::tempdir()?;
+        let jpeg = dir.path().join("turned.jpg");
+        let image = image::RgbImage::from_fn(1200, 800, |x, y| match (x < 600, y < 400) {
+            (true, true) => image::Rgb([220, 40, 30]),
+            (false, true) => image::Rgb([30, 200, 60]),
+            (true, false) => image::Rgb([40, 60, 210]),
+            (false, false) => image::Rgb([230, 230, 220]),
+        });
+        let mut encoder =
+            image::codecs::jpeg::JpegEncoder::new_with_quality(std::fs::File::create(&jpeg)?, 95);
+        let adobe_rgb = rawmakase_model::color::OutputSpace::AdobeRgb;
+        encoder.set_icc_profile(crate::color_management::output_profile(adobe_rgb).to_vec())?;
+        // Big-endian TIFF: one IFD entry, Orientation (0x0112), SHORT, 1, 6.
+        let mut exif = b"MM\0\x2a\0\0\0\x08\0\x01".to_vec();
+        exif.extend([0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]);
+        encoder.set_exif_metadata(exif)?;
+        encoder.write_image(image.as_raw(), 1200, 800, image::ExtendedColorType::Rgb8)?;
+        let heic = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/formats/thumbnailed.heic");
+        let heic_decodes = !cfg!(windows) && crate::raster::heif_decoder().is_ok();
+        for (path, edge, upright) in [(&jpeg, 240, (160, 240)), (&heic, 240, (180, 240))] {
+            if path == &heic && !heic_decodes {
+                continue;
+            }
+            let small = super::within(path, edge)?;
+            assert_eq!(small.dimensions(), upright, "{}", path.display());
+            let whole = super::downscale(&crate::raster::decode(path)?, edge);
+            let apart = small
+                .as_raw()
+                .iter()
+                .zip(whole.as_raw())
+                .map(|(a, b)| f64::from(a.abs_diff(*b)))
+                .sum::<f64>()
+                / small.as_raw().len() as f64;
+            assert!(apart <= 4., "{} on average {apart} apart", path.display());
+        }
         Ok(())
     }
 

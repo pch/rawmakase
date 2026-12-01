@@ -24,6 +24,9 @@
 //! nothing else (docs/hdr.md#hdr-heic). [`heif::hdr_refusal`] says when it doesn't.
 //! Alpha, depth maps and thumbnails are not shown; an alpha image, which a
 //! system decoder decodes with the image, is held to the image's limits with it.
+//! A Library thumbnail of an 8-bit SDR photo is ImageIO's, made at the
+//! thumbnail's size from the image or from the file's own thumbnail where that
+//! reaches it ([`HeicFile::reaching`]).
 //!
 //! With ImageIO and with libheif, a gain map ([`Map`]) makes the photo an HDR edit: an
 //! ISO 21496-1 `tmap` item over the primary image and its map, or else Apple's own
@@ -46,8 +49,10 @@ use std::sync::{Arc, OnceLock};
 
 #[cfg(target_vendor = "apple")]
 mod imageio;
+#[cfg(all(test, target_vendor = "apple"))]
+pub(super) use imageio::OWN_THUMBNAILS;
 #[cfg(target_vendor = "apple")]
-use imageio::pixels;
+use imageio::{pixels, thumbnail};
 #[cfg(windows)]
 mod wic;
 #[cfg(windows)]
@@ -60,6 +65,11 @@ use libheif::pixels;
 #[cfg(not(any(unix, windows)))]
 fn pixels(_: HeicFile) -> Result<Pixels> {
     anyhow::bail!("RAWmakase can't show HEIF images on this system")
+}
+/// No thumbnail decoded small: [`HeicFile::reaching`] asks for none here.
+#[cfg(not(target_vendor = "apple"))]
+fn thumbnail(_: HeicFile, _: (u32, u32)) -> Result<Pixels> {
+    anyhow::bail!("This system makes no HEIF thumbnails")
 }
 
 /// Whether this system can decode a HEIC's pixels, or what to install:
@@ -318,6 +328,12 @@ pub(super) struct HeicFile {
     /// The map's pictures, which the system decoder decodes with the image's when
     /// asked for the map.
     map_pictures: Vec<(u32, Arc<hevc::Config>)>,
+    /// The size it decodes at, smaller than its own, when
+    /// [`HeicFile::reaching`] decodes it so.
+    reduced: Option<(u32, u32)>,
+    /// The file's own thumbnail of the image (a `thmb` item), when it reaches
+    /// that size and is the image in small ([`HeicFile::reaching`]).
+    own_thumbnail: Option<(u32, Arc<hevc::Config>)>,
 }
 
 impl HeicFile {
@@ -402,7 +418,71 @@ impl HeicFile {
             refused,
             map,
             map_pictures,
+            reduced: None,
+            own_thumbnail: None,
         })
+    }
+
+    /// Decode it within `edge` pixels on its long side, as the system decoder
+    /// makes a thumbnail, where that decoder makes one ImageIO's way (on Apple's
+    /// systems) and the image is larger: an 8-bit SDR image, its whole picture
+    /// shown (no clean aperture cropping it) and without alpha, as phones take
+    /// them. Its size is then the thumbnail's ([`ImageDecoder::dimensions`]),
+    /// and its gain map isn't decoded. An HDR image is decoded whole, as its
+    /// light decodes ([`HeicFile::hdr_decodes`]) only from the picture ImageIO
+    /// decodes whole; a cropped, deeper or transparent one too, which no test
+    /// file shows ImageIO's thumbnail of to be the image.
+    ///
+    /// The file's own thumbnail is used where it reaches the size, as an
+    /// iPhone 13 Pro's 320×240 does for Import Photos' 240 pixels (4 ms where
+    /// ImageIO took 121 to make one from the image, on an M4 Pro): an 8-bit HEVC picture,
+    /// uncropped and turned as the image is, of its shape to within a pixel.
+    pub(super) fn reaching(&mut self, edge: u32) {
+        let (width, height) = (self.layout.width, self.layout.height);
+        let whole = Crop {
+            left: 0,
+            top: 0,
+            width,
+            height,
+        };
+        let alpha = self.pictures.len() != self.layout.tiles.len();
+        if !cfg!(target_vendor = "apple")
+            || heif::names_hdr(self.nclx, self.icc.as_deref())
+            || self.deep
+            || self.crop != whole
+            || alpha
+            || width.max(height) <= edge
+        {
+            return;
+        }
+        // The size the thumbnail module fits an image to, so its own shrink
+        // leaves this one as it is.
+        let scale = edge as f32 / width.max(height) as f32;
+        let side = |s: u32| ((s as f32 * scale).round() as u32).max(1);
+        let size = (side(width), side(height));
+        self.reduced = Some(size);
+        self.map = Ok(None);
+        self.map_pictures.clear();
+        let reaches = |(w, h): (u32, u32)| {
+            let shape =
+                (u64::from(w) * u64::from(height)).abs_diff(u64::from(h) * u64::from(width));
+            w.max(h) >= size.0.max(size.1) && shape <= u64::from(width.max(height))
+        };
+        self.own_thumbnail = self
+            .heif
+            .describing(*b"thmb", self.heif.primary)
+            .into_iter()
+            .find_map(|id| {
+                let (hvcc, thumbnail) = picture(&self.heif, id, false).ok()?;
+                let config = config(hvcc).ok()?;
+                let props = self.heif.properties(id);
+                let cropped = props
+                    .iter()
+                    .any(|p| matches!(p, Property::CleanAperture(_)));
+                let turned = heif::transforms(&props) == self.orientation;
+                (config.depth == 8 && !cropped && turned && reaches(thumbnail))
+                    .then(|| (id, Arc::new(config)))
+            });
     }
 
     pub(super) fn refusal(&self) -> Option<Unsupported> {
@@ -713,7 +793,7 @@ fn crop(props: &[&Property], width: u32, height: u32) -> Result<Crop> {
 
 impl ImageDecoder for HeicFile {
     fn dimensions(&self) -> (u32, u32) {
-        (self.crop.width, self.crop.height)
+        self.reduced.unwrap_or((self.crop.width, self.crop.height))
     }
     fn color_type(&self) -> image::ColorType {
         if self.deep {
@@ -739,6 +819,24 @@ impl ImageDecoder for HeicFile {
         let full = (self.layout.width, self.layout.height);
         self.stored().map_err(failed)?;
         self.coded_within().map_err(failed)?;
+        if let Some(size) = self.reduced {
+            // The file's own thumbnail passes the image's checks before ImageIO
+            // may read it; one that doesn't is left, and the image's made.
+            if let Some(own) = self.own_thumbnail.clone() {
+                let own = [own];
+                if self.stored_in(&own).is_err() || self.coded_in(&own).is_err() {
+                    self.own_thumbnail = None;
+                }
+            }
+            let Pixels { width, height, rgb } = thumbnail(self, size).map_err(failed)?;
+            if (width, height) != size || rgb.len() != buf.len() {
+                return Err(failed(anyhow!(
+                    "The HEIF thumbnail is not the size asked for"
+                )));
+            }
+            buf.copy_from_slice(&rgb);
+            return Ok(());
+        }
         // The map's pictures pass the same checks, with the image's, before the decoder
         // is asked for them; a map that doesn't is damaged, and the image still
         // decodes without it.

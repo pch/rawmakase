@@ -1,5 +1,6 @@
 //! Drawing what ImageIO decodes, on Apple's systems, for the decoders that
-//! use it: a HEIC's (`heic::imageio`).
+//! use it: a HEIC's (`heic::imageio`), and a JPEG decoded small for a
+//! thumbnail ([`super::jpeg`]).
 //!
 //! ImageIO decodes lazily, when the image is drawn, and a decode that fails
 //! then (its decoding service unreachable, say, as in a sandbox) draws
@@ -16,7 +17,7 @@ use anyhow::{Result, anyhow};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGDataProvider, CGImage, CGImageAlphaInfo,
-    kCGColorSpaceSRGB,
+    CGImageByteOrderInfo, CGInterpolationQuality, kCGColorSpaceSRGB,
 };
 
 /// The system a failure names: the one whose ImageIO decoded the file.
@@ -97,4 +98,61 @@ fn decoded(image: &CGImage) -> bool {
     CGImage::data_provider(Some(image))
         .and_then(|provider| CGDataProvider::data(Some(&provider)))
         .is_some_and(|data| size.is_some_and(|size| size > 0 && data.length() as usize >= size))
+}
+
+/// `image` drawn `width` × `height` large into a bitmap of `space` filled with
+/// `background` first: its samples, RGB interleaved row by row, of 8 bits, or
+/// of 16 (`deep`, native endian).
+pub(super) fn draw(
+    image: &CGImage,
+    space: &CGColorSpace,
+    (width, height): (usize, usize),
+    deep: bool,
+    background: u8,
+) -> Result<Vec<u8>> {
+    let failed = || anyhow!("{SYSTEM} could not draw the image");
+    // RGB with an unused fourth sample, as CoreGraphics draws no packed RGB:
+    // 8-bit, or 16-bit in the Mac's own (little-endian) order.
+    let (bits, order) = if deep {
+        (16, CGImageByteOrderInfo::Order16Little)
+    } else {
+        (8, CGImageByteOrderInfo::OrderDefault)
+    };
+    let sample = bits / 8;
+    let row = width * 4 * sample;
+    let mut rgbx = vec![background; row * height];
+    // SAFETY: `rgbx` holds `height` rows of `row` bytes, outlives the
+    // context, and nothing else uses it while the context draws.
+    let context = unsafe {
+        CGBitmapContextCreate(
+            rgbx.as_mut_ptr().cast(),
+            width,
+            height,
+            bits,
+            row,
+            Some(space),
+            CGImageAlphaInfo::NoneSkipLast.0 | order.0,
+        )
+    }
+    .ok_or_else(failed)?;
+    // Drawn at its own size, a pixel to a pixel; a thumbnail a pixel off the
+    // size asked for is smoothed to it.
+    let own = (CGImage::width(Some(image)), CGImage::height(Some(image))) == (width, height);
+    let quality = match own {
+        true => CGInterpolationQuality::None,
+        false => CGInterpolationQuality::High,
+    };
+    CGContext::set_interpolation_quality(Some(&context), quality);
+    let size = CGSize::new(width as f64, height as f64);
+    CGContext::draw_image(
+        Some(&context),
+        CGRect::new(CGPoint::new(0., 0.), size),
+        Some(image),
+    );
+    drop(context);
+    Ok(rgbx
+        .chunks_exact(4 * sample)
+        .flat_map(|pixel| &pixel[..3 * sample])
+        .copied()
+        .collect())
 }
