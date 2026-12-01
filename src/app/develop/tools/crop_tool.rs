@@ -79,7 +79,8 @@ impl crate::app::Editor {
         }
         crop::constraint(self.view.aspect, self.crop_frame()?.into())
     }
-    /// X: swaps the crop between portrait and landscape, keeping its aspect.
+    /// X: swaps the crop between portrait and landscape, keeping its aspect. A sliver
+    /// too thin to swap whole is held to the minimum size instead of its ratio.
     pub(in crate::app) fn swap_crop_orientation(&mut self) {
         let Some(photo) = self.crop_frame() else {
             return;
