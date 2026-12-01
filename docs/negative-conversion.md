@@ -36,9 +36,9 @@ The original file is never changed: the conversion is part of the photo's edit.
    it is shown, so pick the base before cropping the edge away. It reads the scan's own
    values in a 9 × 9 pixel patch; a patch with a clipped pixel (the light around the
    film) or no light is refused, and so is one denser than a tenth of the frame inside
-   the crop (on a grid of block medians, as Auto measures): the base is the thinnest
-   film there is, and denser film as the black point would render most of the frame
-   black. The panel and the status line say why. Without a
+   the crop by more than 0.01 (on a grid of block medians, as Auto measures): the base
+   is the thinnest film there is, and denser film as the black point would render most
+   of the frame black. The panel and the status line say why. Without a
    picked base, Auto takes the frame's thinnest film as the black point (the row says
    "From Auto").
 3. Crop to the image, leaving out the film holder and the clear edge, then press
@@ -64,41 +64,51 @@ d   = mean(d) in every channel              B&W only
 R   = mean(dmax - dmin) / 0.6               decades of scene from the thin end to dmax
 s   = R / (dmax - dmin)                     each channel's contrast
 E   = 10 ^ ((d - black) · s) - 1            scene exposure above the black point
-out = max(E, 0) / (10 ^ ((dmax - black) · s) - 1)
+out = value · max(E, 0) / E(pivot)
 ```
 
-The black point is the picked film base (`black = 0`), or, with no base picked, the
-frame's thin end (`black = dmin`). It renders black, as a black point does anywhere
-else: a subtraction in linear light, so film thinner than it renders black too. A
-colour negative's channels each have their own black point, which takes the mask
-out of the shadows, and their own share of the contrast, from their range: a grey
-renders grey whatever the layers' gammas. B&W film has one density, so a toned base
-or the light's colour leaves no cast. `dmax` renders at 1.0 before white balance, and
-denser film above it. Density reads back through a film gamma of 0.6 rather than
-being stretched to fill the range, so above the shadows a thin negative keeps a short
-scene range; near the black point the subtraction steepens it (see Limits). With a
-picked base, a gain on the scan before the conversion (the light, the
-camera's exposure) cancels, since the base is picked in the same values.
+`dmin` and `dmax` are the frame's levels whether or not a base is picked: its thin
+end and the density at 1.0. With no base picked the black point is the thin end
+(`black = dmin`) and `dmax` renders at 1.0 before white balance (`pivot = dmax`,
+`value = 1`), with denser film above it. A picked film base is the black point
+instead (`black = 0`); each channel keeps its slope and is pinned at the density the
+frame's levels put at middle grey (`value` is that grey: 0.18 before the camera's
+baseline exposure, as Auto places it), so a grey there renders as it did, in every
+channel. The output is bounded at 2<sup>16</sup> times the pivot's, so a valid recipe
+stays finite against film that let no light through.
+
+The black point renders black, as a black point does anywhere else: a subtraction in
+linear light, so film thinner than it renders black too. A colour negative's channels
+each have their own black point, which takes the mask out of the shadows, and their
+own share of the contrast, from their range: a grey renders grey whatever the layers'
+gammas. B&W film has one density, so a toned base or the light's colour leaves no
+cast. Density reads back through a film gamma of 0.6 rather than being stretched to
+fill the range, so above the shadows a thin negative keeps a short scene range; near
+the black point the subtraction steepens it (see Limits). With a picked base, a gain
+on the scan before the conversion (the light, the camera's exposure) cancels, since
+the base is picked in the same values.
 
 The scene tone stage's default white follows the sensor's clip for a photo. For a
 converted negative the sensor's clip is the film base, the scene's darkest end, so
 its white is the photo's own brightest instead (the stage's 128-pixel maximum), but no
-lower than the conversion's `dmax` at 1.0: highlights Auto leaves above 1 roll off
-into the white point, as a photo's do below its sensor's clip, and Highlights works
-on them as on any photo.
+lower than 1.0: highlights Auto leaves above 1 roll off into the white point, as a
+photo's do below its sensor's clip, and Highlights works on them as on any photo. A
+scanned TIFF or JPEG is measured the same way: its converted light is the
+conversion's, not the file's, so a rendered file's own white doesn't apply to it.
 
 ## The film base and Auto
 
 **The film base sets the black point and nothing else.** Picking it moves the black
-point to the base and expresses the levels above it, keeping each channel's contrast
-and the density that rendered at middle grey (0.18): in B&W exactly, and in colour
-within a few percent per channel, since the channels share one adjustment so that
-each keeps its contrast. Picking the base before Auto or after it gives the same
-conversion. A scene's darkest shadows are usually a little denser than the base (the
-film's fog, the lens's flare), so with the base picked they render a little above
-black: a softer print than Auto's, whose black point is the frame's thinnest film.
-**Clear film base** (the × beside "Picked") puts the black point back at
-the frame's thin end the same way.
+point to the base; the levels are the frame's and only move above the new base, so
+each channel keeps its contrast, and a grey at the frame's middle grey (Auto's, after
+the camera's baseline exposure) renders as it did, in every channel. Picking the base
+before Auto or after it gives the same conversion. A scene's darkest shadows are
+usually a little denser than the base (the film's fog, the lens's flare), so with the
+base picked they render a little above black, and in colour a little differently per
+channel where the layers' fog differs: a softer print than Auto's, whose black point
+is the frame's thinnest film. **Clear film base** (the × beside "Picked") puts the
+black point back at the frame's thin end and gives back the levels the base was
+picked on.
 
 **Auto sets the brightness from the frame's range.** It samples a reduced copy of the
 scan inside the crop, leaving out 5% at each side and any clipped sample, and measures
@@ -208,10 +218,11 @@ The black point and the midtone meter came after 0.10.0, and the conversion keep
 a field it doesn't know inside the conversion, and would then not read the photo's
 edit at all. The fields keep their meaning where they can:
 
-- **0.10.0's edits in this release.** `dmax` still renders at 1.0 and `dmin` is still
-  the frame's thin end, so the frame's brightness stays close, but the thin end now
-  renders black (the picked base, if one was picked), where 0.10.0 rendered it at a
-  dark grey. Negative edits made with 0.10.0 therefore have a black point and look
+- **0.10.0's edits in this release.** `dmin` is still the frame's thin end and `dmax`
+  the density at 1.0 (with a picked base, the frame's middle grey stays where those
+  levels put it), so the frame's brightness stays close, but the thin end now renders
+  black (the picked base, if one was picked), where 0.10.0 rendered it at a dark
+  grey. Negative edits made with 0.10.0 therefore have a black point and look
   different: deeper shadows and a little more contrast, and Blacks pulled down to
   make up for the missing black point now darkens them further. Set Blacks back
   toward 0, or press Auto again.
