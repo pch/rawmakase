@@ -3806,6 +3806,30 @@ mod tests {
         Ok(())
     }
 
+    /// ImageIO rounds a scaled JPEG's sides down (a 1023 × 767 photo decodes
+    /// to 511 × 383 at 1/2), so the scale is chosen by those sides, and the
+    /// thumbnail is decoded at the size ImageIO decodes, not stretched to
+    /// another.
+    #[test]
+    #[cfg(target_vendor = "apple")]
+    fn a_jpeg_of_odd_sides_is_decoded_small_at_the_size_imageio_decodes() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("odd.jpg");
+        quadrant_jpeg(&path, (1023, 767), Some(6), Some(p3()), false);
+        let whole = decode(&path)?;
+        for (edge, stored) in [
+            (255, (255, 191)),
+            (256, (511, 383)),
+            (511, (511, 383)),
+            (512, (1023, 767)),
+        ] {
+            assert_eq!(decoded_size(&path, edge), stored, "{edge}");
+            let small = super::decode_reaching(&path, edge)?;
+            assert_whole_shrunk(&small, &whole, 1.5, 3);
+        }
+        Ok(())
+    }
+
     /// A JPEG cut short, which both decoders show with the rest grey, still gets
     /// an upright thumbnail, not an error.
     #[test]

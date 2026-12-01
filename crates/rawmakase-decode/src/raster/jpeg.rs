@@ -43,14 +43,25 @@ pub(super) fn reaching(
 }
 
 /// The larger of 4 and 2 that divides a `width` × `height` image to a long
-/// side of at least `edge` (each side rounded up, as a scaled decode rounds
-/// it), and the size it decodes to; `None` when neither does.
+/// side of at least `edge`, and the size it decodes to; `None` when neither
+/// does. Each side is rounded down, as ImageIO rounds a baseline or
+/// progressive JPEG's (1001 × 999 decodes to 500 × 499 at 1/2), so the long
+/// side reaches `edge` however the decoder rounds.
 #[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 fn factor(width: u32, height: u32, edge: u32) -> Option<(u32, (u32, u32))> {
     [4, 2]
         .into_iter()
-        .map(|f| (f, (width.div_ceil(f), height.div_ceil(f))))
+        .map(|f| (f, (width / f, height / f)))
         .find(|(_, (w, h))| *w.max(h) >= edge.max(1))
+}
+
+/// Whether `decoded` is a `width` × `height` image's size at 1/`factor`:
+/// each side rounded down or up, as decoders round it (ImageIO rounds an
+/// arithmetic-coded JPEG's sides up).
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
+fn scaled_size(width: u32, height: u32, factor: u32, decoded: (u32, u32)) -> bool {
+    let side = |s: u32, d: u32| d == s / factor || d == s.div_ceil(factor);
+    side(width, decoded.0) && side(height, decoded.1)
 }
 
 #[cfg(target_vendor = "apple")]
@@ -90,7 +101,7 @@ mod imageio {
             // Above the limit `prepare` holds images to, the whole decoder is
             // returned for it to refuse.
             let small = u64::from(width) * u64::from(height) <= 150_000_000;
-            let Some((factor, size)) = super::factor(width, height, edge).filter(|_| small) else {
+            let Some((factor, _)) = super::factor(width, height, edge).filter(|_| small) else {
                 return Ok(whole);
             };
             if whole.color_type() != ColorType::Rgb8 || !profile_read(whole.as_mut()) {
@@ -104,10 +115,10 @@ mod imageio {
             // is decoded whole, as it was before, rather than shown as an error.
             let decoded = autoreleasepool(|_| {
                 let (source, index) = source(&bytes, (width, height))?;
-                decode(&source, index, factor, size).ok()
+                decode(&source, index, factor, (width, height)).ok()
             });
             Ok(match decoded {
-                Some(rgb) => Box::new(Self { whole, rgb, size }),
+                Some((rgb, size)) => Box::new(Self { whole, rgb, size }),
                 None => whole,
             })
         }
@@ -194,15 +205,16 @@ mod imageio {
         }
     }
 
-    /// Image `index` of `source` decoded at 1/`factor`, drawn into the color
-    /// space ImageIO decoded it in at `size` (a pixel to a pixel when ImageIO
-    /// rounds as [`super::factor`] does).
+    /// Image `index` of `source`, `whole` large, decoded at 1/`factor`, and
+    /// the size it decoded to: drawn a pixel to a pixel into the color space
+    /// ImageIO decoded it in. Any size other than the whole one's at that
+    /// scale ([`super::scaled_size`]) is an error, as it would be stretched.
     fn decode(
         source: &CGImageSource,
         index: usize,
         factor: u32,
-        size: (u32, u32),
-    ) -> Result<Vec<u8>> {
+        whole: (u32, u32),
+    ) -> Result<(Vec<u8>, (u32, u32))> {
         let failed = || anyhow!("{SYSTEM} could not decode the JPEG image");
         // SAFETY: constants ImageIO and CoreFoundation define.
         let (cache, subsample, yes) = unsafe {
@@ -213,10 +225,10 @@ mod imageio {
             )
         };
         let yes: &CFBoolean = yes;
-        let factor = CFNumber::new_i32(factor as i32);
+        let scale = CFNumber::new_i32(factor as i32);
         let options = CFDictionary::<CFString, CFType>::from_slices(
             &[cache, subsample],
-            &[yes.as_ref(), factor.as_ref()],
+            &[yes.as_ref(), scale.as_ref()],
         );
         // SAFETY: the index is the source's own; the options are a
         // dictionary of ImageIO keys to the CFBoolean or CFNumber each takes.
@@ -225,7 +237,12 @@ mod imageio {
         let space: CFRetained<CGColorSpace> = CGImage::color_space(Some(&image))
             .filter(|space| CGColorSpace::model(Some(space)) == CGColorSpaceModel::RGB)
             .ok_or_else(|| anyhow!("{SYSTEM} decoded the JPEG image without RGB"))?;
-        let (width, height) = (size.0 as usize, size.1 as usize);
+        let (width, height) = (CGImage::width(Some(&image)), CGImage::height(Some(&image)));
+        let size = (u32::try_from(width)?, u32::try_from(height)?);
+        ensure!(
+            super::scaled_size(whole.0, whole.1, factor, size),
+            "{SYSTEM} decoded the JPEG image at another size"
+        );
         // Drawn onto black and onto white, an opaque JPEG comes out the same
         // on both, and one ImageIO failed to decode (it decodes lazily, and
         // draws nothing then) as the background. Checked at this size, as
@@ -234,23 +251,37 @@ mod imageio {
         let black = draw(&image, &space, (width, height), false, 0)?;
         let white = draw(&image, &space, (width, height), false, 255)?;
         ensure!(black == white, "{SYSTEM} could not decode the JPEG image");
-        Ok(black)
+        Ok((black, size))
     }
 }
 
 #[cfg(test)]
 mod tests {
     /// The scale chosen is the smallest, down to 1/4, whose long side reaches
-    /// the edge, each side rounded up; none when even 1/2 is smaller than the
-    /// edge.
+    /// the edge, each side rounded down; none when even 1/2 is smaller than
+    /// the edge.
     #[test]
     fn the_smallest_scale_reaching_the_edge_is_chosen() {
         assert_eq!(super::factor(8192, 5464, 640), Some((4, (2048, 1366))));
         assert_eq!(super::factor(4032, 3024, 640), Some((4, (1008, 756))));
         assert_eq!(super::factor(4032, 3024, 240), Some((4, (1008, 756))));
         assert_eq!(super::factor(3024, 4032, 1024), Some((2, (1512, 2016))));
-        assert_eq!(super::factor(2001, 1000, 500), Some((4, (501, 250))));
-        assert_eq!(super::factor(1001, 999, 500), Some((2, (501, 500))));
+        assert_eq!(super::factor(2003, 1000, 500), Some((4, (500, 250))));
+        assert_eq!(super::factor(2001, 1000, 501), Some((2, (1000, 500))));
+        assert_eq!(super::factor(1001, 999, 500), Some((2, (500, 499))));
+        assert_eq!(super::factor(1001, 999, 501), None);
         assert_eq!(super::factor(1000, 800, 640), None);
+    }
+
+    /// A decoded size is the whole one's at the scale, each side rounded
+    /// down or up, and nothing else.
+    #[test]
+    fn a_scaled_size_is_rounded_either_way_and_nothing_else() {
+        assert!(super::scaled_size(1001, 999, 2, (500, 499)));
+        assert!(super::scaled_size(1001, 999, 2, (501, 500)));
+        assert!(super::scaled_size(1001, 999, 2, (500, 500)));
+        assert!(!super::scaled_size(1001, 999, 2, (499, 499)));
+        assert!(!super::scaled_size(1001, 999, 2, (1001, 999)));
+        assert!(!super::scaled_size(1001, 999, 4, (500, 499)));
     }
 }
