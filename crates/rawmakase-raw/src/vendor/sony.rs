@@ -191,7 +191,7 @@ const FULL_IMAGE_SIZE: u16 = 0xb02b;
 /// balance and presets, the default crop; returns the levels.
 pub(crate) fn read(t: &TiffFile, raw: &Ifd, info: &mut RawInfo) -> Levels {
     // A style's name is short whatever length the file gives the record.
-    info.camera_look = maker_note(t).and_then(|mn| creative_style(&t.raw_upto(&mn, 0xb020, 64)?));
+    info.camera_look = camera_look(t);
     let sr2 = Sr2::read(t);
     // One value more than any record read, so that a longer one still
     // fails its length check.
@@ -368,7 +368,44 @@ impl Mrw {
     }
 }
 
-/// CreativeStyle (0xB020), by the name the camera gives it, its short names in full.
+/// Sony Creative Style / Color Mode names offered as suggestions for
+/// picture-style defaults. Emitted names are stable persisted keys.
+pub(crate) const KNOWN_LOOKS: &[&str] = &[
+    "Standard",
+    "Vivid",
+    "Vivid 2",
+    "Portrait",
+    "Landscape",
+    "Neutral",
+    "Clear",
+    "Deep",
+    "Light",
+    "Sunset",
+    "Night View/Portrait",
+    "Night View",
+    "Autumn Leaves",
+    "B&W",
+    "Sepia",
+    "FL",
+    "FL2",
+    "FL3",
+    "IN",
+    "SH",
+    "Real",
+    "Adobe RGB",
+];
+
+/// CreativeStyle (0xB020), falling back to ColorMode (0xB029) when absent or
+/// empty (ExifTool's Sony tag documentation).
+pub(crate) fn camera_look(t: &TiffFile) -> Option<String> {
+    let mn = maker_note(t)?;
+    t.raw_upto(&mn, 0xb020, 64)
+        .and_then(|raw| creative_style(&raw))
+        .or_else(|| t.int(&mn, 0xb029).and_then(color_mode).map(str::to_owned))
+}
+
+/// CreativeStyle (0xB020), by the name the camera gives it, its short names in
+/// full (ExifTool's Sony tag documentation).
 fn creative_style(bytes: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(bytes.split(|b| *b == 0).next()?);
     let name = match text.trim() {
@@ -379,9 +416,63 @@ fn creative_style(bytes: &[u8]) -> Option<String> {
         "VV" => "Vivid",
         "VV2" => "Vivid 2",
         "BW" => "B&W",
+        "Nightview" => "Night View/Portrait",
+        "Autumnleaves" => "Autumn Leaves",
+        "AdobeRGB" => "Adobe RGB",
         other => other,
     };
     Some(name.to_owned())
+}
+
+/// ColorMode (0xB029, int32u), from ExifTool's Sony tag documentation.
+fn color_mode(code: u32) -> Option<&'static str> {
+    Some(match code {
+        0 => "Standard",
+        1 => "Vivid",
+        2 => "Portrait",
+        3 => "Landscape",
+        4 => "Sunset",
+        5 => "Night View/Portrait",
+        6 => "B&W",
+        7 => "Adobe RGB",
+        12 | 100 => "Neutral",
+        13 | 101 => "Clear",
+        14 | 102 => "Deep",
+        15 | 103 => "Light",
+        16 | 105 => "Autumn Leaves",
+        17 => "Sepia",
+        18 => "FL",
+        19 => "Vivid 2",
+        20 => "IN",
+        21 => "SH",
+        22 => "FL2",
+        23 => "FL3",
+        104 => "Night View",
+        _ => return None,
+    })
+}
+
+/// Where a Sony maker note keeps its directory and the out-of-line values
+/// [`read`] dereferences (file-absolute offsets in CreativeStyle, ColorMode and
+/// FullImageSize), for partial header reads.
+pub(crate) fn header_parts(t: &TiffFile) -> Vec<(u64, u64)> {
+    let mut parts = Vec::new();
+    let Some(e) = t.exif.as_ref().and_then(|exif| exif.entries.get(&0x927c)) else {
+        return parts;
+    };
+    if let Some(range) = t.entry_range(e) {
+        parts.push(range);
+    }
+    if let Some(mn) = maker_note(t) {
+        for (tag, max) in [(0xb020, 64), (0xb029, 4), (FULL_IMAGE_SIZE, 8)] {
+            if let Some(entry) = mn.entries.get(&tag)
+                && let Some(range) = t.entry_range_upto(entry, max)
+            {
+                parts.push(range);
+            }
+        }
+    }
+    parts
 }
 
 /// The maker note's directory: Sony's notes start with "SONY DSC " or "SONY
@@ -406,9 +497,98 @@ mod tests {
 
     #[test]
     fn a_creative_style_is_named_in_full() {
-        assert_eq!(creative_style(b"Portrait\0\0").as_deref(), Some("Portrait"));
-        assert_eq!(creative_style(b"PT\0").as_deref(), Some("Portrait"));
-        assert_eq!(creative_style(b"\0\0"), None);
+        for (raw, want) in [
+            (&b"Portrait\0\0"[..], Some("Portrait")),
+            (b"ST\0", Some("Standard")),
+            (b"PT\0", Some("Portrait")),
+            (b"NT\0", Some("Neutral")),
+            (b"VV\0", Some("Vivid")),
+            (b"VV2\0", Some("Vivid 2")),
+            (b"BW\0", Some("B&W")),
+            (b"Nightview\0", Some("Night View/Portrait")),
+            (b"Autumnleaves\0", Some("Autumn Leaves")),
+            (b"AdobeRGB\0", Some("Adobe RGB")),
+            // Unverified abbreviations stay verbatim rather than guessed.
+            (b"SE\0", Some("SE")),
+            (b"None\0", None),
+            (b"n/a\0", None),
+            (b"\0\0", None),
+        ] {
+            assert_eq!(creative_style(raw).as_deref(), want, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn color_mode_maps_all_verified_codes_and_falls_back_when_0xb020_absent() {
+        let pinned: &[(u32, &str)] = &[
+            (0, "Standard"),
+            (1, "Vivid"),
+            (2, "Portrait"),
+            (3, "Landscape"),
+            (4, "Sunset"),
+            (5, "Night View/Portrait"),
+            (6, "B&W"),
+            (7, "Adobe RGB"),
+            (12, "Neutral"),
+            (13, "Clear"),
+            (14, "Deep"),
+            (15, "Light"),
+            (16, "Autumn Leaves"),
+            (17, "Sepia"),
+            (18, "FL"),
+            (19, "Vivid 2"),
+            (20, "IN"),
+            (21, "SH"),
+            (22, "FL2"),
+            (23, "FL3"),
+            (100, "Neutral"),
+            (101, "Clear"),
+            (102, "Deep"),
+            (103, "Light"),
+            (104, "Night View"),
+            (105, "Autumn Leaves"),
+        ];
+        for &(code, name) in pinned {
+            assert_eq!(color_mode(code), Some(name), "code {code}");
+            assert!(KNOWN_LOOKS.contains(&name), "missing {name} in KNOWN_LOOKS");
+        }
+        assert_eq!(color_mode(255), None);
+        assert_eq!(color_mode(u32::MAX), None);
+        // End-to-end TIFF fallback: 0xB029 used when 0xB020 is absent or "None".
+        use crate::container::test_tiff::{E, ascii, dir, long, offsets, point, tiff};
+        use crate::io::Order;
+        let make_tiff = |mn_entries: Vec<E>| {
+            let mut note = b"SONY DSC \0\0\0".to_vec();
+            let mn_at = 8u32;
+            note.extend(dir(&mn_entries, mn_at + 12, Order::Little));
+            let at = offsets(&[&note]);
+            let mut file = tiff(
+                b"II*\0",
+                Order::Little,
+                vec![ascii(271, "SONY"), ascii(272, "ILCE-7M4")],
+                vec![E(0x927c, 7, vec![0; note.len()])],
+                &[&note],
+            );
+            point(&mut file, Order::Little, 0x927c, note.len(), at[0]);
+            file
+        };
+        let f_fallback = make_tiff(vec![long(Order::Little, 0xb029, &[18])]);
+        let t = TiffFile::parse(&f_fallback, 0).unwrap();
+        assert_eq!(camera_look(&t).as_deref(), Some("FL"));
+
+        let f_empty_style = make_tiff(vec![
+            ascii(0xb020, "None"),
+            long(Order::Little, 0xb029, &[6]),
+        ]);
+        let t = TiffFile::parse(&f_empty_style, 0).unwrap();
+        assert_eq!(camera_look(&t).as_deref(), Some("B&W"));
+
+        let f_both = make_tiff(vec![
+            ascii(0xb020, "Autumnleaves"),
+            long(Order::Little, 0xb029, &[0]),
+        ]);
+        let t = TiffFile::parse(&f_both, 0).unwrap();
+        assert_eq!(camera_look(&t).as_deref(), Some("Autumn Leaves"));
     }
 
     #[test]

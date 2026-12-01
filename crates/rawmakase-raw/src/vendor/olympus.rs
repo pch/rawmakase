@@ -35,8 +35,63 @@ const RAW_INFO: u16 = 0x3000;
 const THUMBNAIL: u16 = 0x0100;
 /// Equipment's lens name.
 const LENS_MODEL: u16 = 0x0203;
-/// CameraSettings' preview start and length.
+/// CameraSettings' preview start and length, and PictureMode (0x0520,
+/// ExifTool's Olympus CameraSettings tag documentation).
 const PREVIEW: [u16; 2] = [0x0101, 0x0102];
+const PICTURE_MODE: u16 = 0x0520;
+
+/// Olympus / OM System PictureMode codes (CameraSettings 0x0520, ExifTool's
+/// Olympus CameraSettings tag documentation). Emitted names are stable
+/// persisted keys.
+const PICTURE_MODES: &[(u32, &str)] = &[
+    (1, "Vivid"),
+    (2, "Natural"),
+    (3, "Muted"),
+    (4, "Portrait"),
+    (5, "i-Enhance"),
+    (6, "e-Portrait"),
+    (7, "Color Creator"),
+    (8, "Underwater"),
+    (9, "Color Profile 1"),
+    (10, "Color Profile 2"),
+    (11, "Color Profile 3"),
+    (12, "Monochrome Profile 1"),
+    (13, "Monochrome Profile 2"),
+    (14, "Monochrome Profile 3"),
+    (18, "Monochrome Profile 4"),
+    (17, "Art Mode"),
+    (256, "Monotone"),
+    (512, "Sepia"),
+];
+
+/// Olympus / OM System Picture Mode names offered as suggestions for
+/// picture-style defaults.
+pub(crate) const KNOWN_LOOKS: &[&str] = &[
+    "Vivid",
+    "Natural",
+    "Muted",
+    "Portrait",
+    "i-Enhance",
+    "e-Portrait",
+    "Color Creator",
+    "Underwater",
+    "Color Profile 1",
+    "Color Profile 2",
+    "Color Profile 3",
+    "Monochrome Profile 1",
+    "Monochrome Profile 2",
+    "Monochrome Profile 3",
+    "Monochrome Profile 4",
+    "Art Mode",
+    "Monotone",
+    "Sepia",
+];
+
+fn picture_mode(code: u32) -> Option<&'static str> {
+    PICTURE_MODES
+        .iter()
+        .find_map(|&(id, name)| (id == code).then_some(name))
+}
 /// ImageProcessing's and RawInfo's white balance as shot, and the presets
 /// RAWmakase has always read as fine weather, D65 and shade: ImageProcessing's
 /// 5300 K, 6600 K and 7500 K levels, RawInfo's fine weather, daylight
@@ -95,6 +150,8 @@ pub(crate) struct Notes {
     /// CameraSettings' ColorSpace (0x0507): 0 sRGB, 1 Adobe RGB (2, ProPhoto, is
     /// not a JPEG's).
     pub color_space: Option<crate::info::PreviewSpace>,
+    /// CameraSettings' PictureMode (0x0520).
+    pub picture_mode: Option<String>,
 }
 
 /// The maker note's directories: the main one and ImageProcessing, and the
@@ -274,5 +331,66 @@ pub(crate) fn read(t: &TiffFile) -> Option<Notes> {
         Some(1) => Some(crate::info::PreviewSpace::AdobeRgb),
         _ => None,
     };
+    out.picture_mode = n
+        .settings
+        .as_ref()
+        .and_then(|s| v.int(s, PICTURE_MODE))
+        .and_then(picture_mode)
+        .map(str::to_owned);
     Some(out)
+}
+
+/// Where an Olympus maker note keeps its directory, CameraSettings (0x2020) and
+/// any out-of-line PictureMode (0x0520) value, for partial header reads.
+pub(crate) fn header_parts(t: &TiffFile) -> Vec<(u64, u64)> {
+    let mut parts = Vec::new();
+    let Some(e) = t.exif.as_ref().and_then(|exif| exif.entries.get(&0x927c)) else {
+        return parts;
+    };
+    if let Some(range) = t.entry_range(e) {
+        parts.push(range);
+    }
+    let Some(n) = note(t) else {
+        return parts;
+    };
+    if let Some(s) = &n.settings {
+        if let Some(entry) = s.entries.get(&PICTURE_MODE)
+            && let Some(range) = n.view.entry_range_upto(entry, 4)
+        {
+            parts.push(range);
+        }
+    } else if let Some(entry) = n.main.entries.get(&CAMERA_SETTINGS) {
+        let sub_at = match entry.kind {
+            kind::UNDEFINED => n.view.offset_of(entry),
+            _ => n
+                .view
+                .ints_upto(&n.main, CAMERA_SETTINGS, 1)
+                .and_then(|v| v.first().copied())
+                .map(u64::from),
+        };
+        if let Some(at) = sub_at {
+            parts.push((
+                n.view.base.saturating_add(at),
+                crate::container::tiff::UNREAD_DIRECTORY,
+            ));
+        }
+    }
+    parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picture_mode_names_are_pinned_and_listed() {
+        let names: Vec<&str> = PICTURE_MODES.iter().map(|&(_, name)| name).collect();
+        assert_eq!(names.as_slice(), KNOWN_LOOKS);
+        assert_eq!(picture_mode(1), Some("Vivid"));
+        assert_eq!(picture_mode(2), Some("Natural"));
+        assert_eq!(picture_mode(12), Some("Monochrome Profile 1"));
+        assert_eq!(picture_mode(256), Some("Monotone"));
+        assert_eq!(picture_mode(512), Some("Sepia"));
+        assert_eq!(picture_mode(0), None);
+    }
 }

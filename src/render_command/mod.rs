@@ -325,6 +325,10 @@ pub fn library_raw_defaults(desktop: &crate::raw_defaults::RawDefaults) -> RawDe
             id: id.clone(),
             name: name.clone(),
         },
+        Desktop::Profile { name, uuid } => DefaultChoice::Profile {
+            name: name.clone(),
+            uuid: uuid.clone(),
+        },
     };
     RawDefaults {
         master: choice(&desktop.master),
@@ -335,6 +339,15 @@ pub fn library_raw_defaults(desktop: &crate::raw_defaults::RawDefaults) -> RawDe
             .map(|c| crate::library::CameraDefault {
                 camera: c.camera.clone(),
                 choice: choice(&c.choice),
+            })
+            .collect(),
+        styles: desktop
+            .styles
+            .iter()
+            .map(|s| crate::library::StyleDefault {
+                camera: s.camera.clone(),
+                style: s.style.clone(),
+                choice: choice(&s.choice),
             })
             .collect(),
     }

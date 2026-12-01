@@ -242,6 +242,7 @@ impl Editor {
                 }
                 Event::Imported(summary) => self.imported(*summary, ctx),
                 Event::ProfilesManaged(done) => self.profiles_managed(*done),
+                Event::RawDefaultProfiles(listed) => self.raw_default_profiles_ready(*listed),
                 Event::Synced(result) => self.synced(*result),
                 Event::PresetsExported(result) => {
                     self.activity.finish_dialog();

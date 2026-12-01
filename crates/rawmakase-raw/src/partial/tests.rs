@@ -312,7 +312,7 @@ fn facts(info: &crate::RawInfo) -> impl PartialEq + std::fmt::Debug + '_ {
             info.focal_35mm,
         ],
         (info.lens_id, info.lens_info),
-        (info.cam_mul, info.image_size),
+        (info.cam_mul, info.image_size, &info.camera_look),
     )
 }
 
@@ -796,14 +796,16 @@ fn real_files_give_the_same_preview_read_in_pieces() {
                 header_total += file.len() as u64;
                 header_read += sparse.read;
                 let (pieces, whole) = (format!("{header:#?}"), format!("{info:#?}"));
-                if pieces == whole {
+                if pieces == whole && header.camera_look == info.camera_look {
                     counts[3] += 1;
                 } else {
                     counts[4] += 1;
                     eprintln!(
-                        "other header facts: {} ({:?})",
+                        "other header facts: {} ({:?}) camera_look={:?} vs {:?}",
                         path.display(),
-                        info.variant
+                        info.variant,
+                        header.camera_look,
+                        info.camera_look
                     );
                     // The first lines that differ.
                     for (a, b) in pieces
@@ -893,4 +895,510 @@ fn real_files_give_the_same_preview_read_in_pieces() {
         other_facts.is_empty(),
         "other header facts in a checked format: {other_facts:?}"
     );
+}
+
+/// Helper: writes an ASCII TIFF entry.
+fn ascii_e(tag: u16, text: &str) -> E {
+    crate::container::test_tiff::ascii(tag, text)
+}
+
+/// Deterministic partial-read invariant across every touched format:
+/// `header_from_file` reads the exact same `camera_look` as `open` even when
+/// the maker note (or DNGPrivateData / CR3 moov) sits past `HEAD` (512 KiB),
+/// is larger than `SHORT_VALUE` (64 KiB), or stores its look value out-of-line
+/// at a file-absolute offset outside `0x927c`.
+#[test]
+fn partial_header_reads_camera_look_for_every_touched_format() {
+    use crate::container::test_tiff::{offsets, point};
+
+    // --- 1. NEF: Nikon MakerNote > 64 KiB past HEAD ---
+    {
+        let mut pc = b"0310\x01\x02\x03\x04MONOCHROME".to_vec();
+        pc.resize(28, 0);
+        let mut note = b"Nikon\0\x02\x10\0\0II*\0\x08\0\0\0".to_vec();
+        note.extend(1u16.to_le_bytes());
+        note.extend(0x0023u16.to_le_bytes());
+        note.extend(7u16.to_le_bytes());
+        note.extend((pc.len() as u32).to_le_bytes());
+        note.extend(26u32.to_le_bytes());
+        note.extend(0u32.to_le_bytes());
+        note.extend(&pc);
+        note.resize(80_000, 0);
+        let pad = vec![0x55u8; 600_000];
+        let raw_data = vec![0u8; 4 * 4 * 2];
+        let tail_pad = vec![0x33u8; 100_000];
+        let at = offsets(&[&pad, &raw_data, &note, &tail_pad]);
+        let ifd0 = vec![
+            ascii_e(271, "NIKON CORPORATION"),
+            ascii_e(272, "NIKON Z f"),
+            long(LE, 254, &[0]),
+            long(LE, 256, &[4]),
+            long(LE, 257, &[4]),
+            short(LE, 258, &[14]),
+            short(LE, 259, &[1]),
+            short(LE, 262, &[32803]),
+            long(LE, 273, &[at[1]]),
+            long(LE, 279, &[raw_data.len() as u32]),
+        ];
+        let exif = vec![E(0x927c, 7, vec![0; note.len()])];
+        let mut file = tiff(
+            b"II*\0",
+            LE,
+            ifd0,
+            exif,
+            &[&pad, &raw_data, &note, &tail_pad],
+        );
+        point(&mut file, LE, 0x927c, note.len(), at[2]);
+        let whole = crate::open(&file).unwrap();
+        assert_eq!(whole.camera_look.as_deref(), Some("Monochrome"));
+        let partial = header_from_file(&mut Cursor::new(&file)).unwrap();
+        assert_eq!(partial.info.camera_look, whole.camera_look);
+    }
+
+    // --- 2. ARW: Sony MakerNote past HEAD with file-absolute 0xB020 outside 0x927c ---
+    {
+        let pad1 = vec![0x55u8; 600_000];
+        let pad2 = vec![0x44u8; 100_000];
+        let raw_data = vec![0u8; 4 * 4 * 2];
+        let style_bytes = b"Autumnleaves\0".to_vec();
+        let tail_pad = vec![0x33u8; 100_000];
+        // Placeholder note to compute offsets: 12-byte header + 1-entry IFD (18 bytes).
+        let note_len = 12 + 2 + 12 + 4;
+        let dummy_note = vec![0u8; note_len];
+        let at = offsets(&[
+            &pad1,
+            &raw_data,
+            &dummy_note,
+            &pad2,
+            &style_bytes,
+            &tail_pad,
+        ]);
+        let style_offset = at[4];
+        let mut note = b"SONY DSC \0\0\0".to_vec();
+        note.extend(1u16.to_le_bytes());
+        note.extend(0xb020u16.to_le_bytes());
+        note.extend(2u16.to_le_bytes());
+        note.extend((style_bytes.len() as u32).to_le_bytes());
+        note.extend(style_offset.to_le_bytes());
+        note.extend(0u32.to_le_bytes());
+        assert_eq!(note.len(), note_len);
+        let ifd0 = vec![
+            ascii_e(271, "SONY"),
+            ascii_e(272, "ILCE-7M4"),
+            long(LE, 254, &[0]),
+            long(LE, 256, &[4]),
+            long(LE, 257, &[4]),
+            short(LE, 258, &[14]),
+            short(LE, 259, &[1]),
+            short(LE, 262, &[32803]),
+            long(LE, 273, &[at[1]]),
+            long(LE, 279, &[raw_data.len() as u32]),
+        ];
+        let exif = vec![E(0x927c, 7, vec![0; note.len()])];
+        let mut file = tiff(
+            b"II*\0",
+            LE,
+            ifd0,
+            exif,
+            &[&pad1, &raw_data, &note, &pad2, &style_bytes, &tail_pad],
+        );
+        point(&mut file, LE, 0x927c, note.len(), at[2]);
+        let whole = crate::open(&file).unwrap();
+        assert_eq!(whole.camera_look.as_deref(), Some("Autumn Leaves"));
+        let partial = header_from_file(&mut Cursor::new(&file)).unwrap();
+        assert_eq!(partial.info.camera_look, whole.camera_look);
+    }
+
+    // --- 3. CR2: Canon MakerNote past HEAD with out-of-line 0x00A0 outside 0x927c ---
+    {
+        let image: Vec<u16> = (0..64).map(|i| i * 40).collect();
+        let strip = crate::codec::ljpeg::tests::encode(&image, 8, 12, 1);
+        let pad1 = vec![0x55u8; 600_000];
+        let pad2 = vec![0x44u8; 100_000];
+        let tail_pad = vec![0x33u8; 100_000];
+        let proc_vals = shorts(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x86]);
+        let long_bytes = |v: usize| (v as u32).to_le_bytes().to_vec();
+        let mut at = [0usize; 5]; // [strip, mn, proc, raw_ifd, exif]
+        let mut f = Vec::new();
+        for _ in 0..2 {
+            f = b"II*\0\x10\0\0\0CR\x02\0\0\0\0\0".to_vec();
+            let ifd0 = put_ifd(
+                &mut f,
+                &[
+                    (271, 2, 6, b"Canon\0".to_vec()),
+                    (272, 2, 7, b"EOS R5\0".to_vec()),
+                    (34665, 4, 1, long_bytes(at[4])),
+                ],
+                at[3] as u32,
+            );
+            f[4..8].copy_from_slice(&ifd0.to_le_bytes());
+            at[4] = f.len();
+            // EXIF directory with MakerNote (0x927c) pointing to mn past HEAD.
+            f.extend(1u16.to_le_bytes());
+            f.extend(0x927cu16.to_le_bytes());
+            f.extend(7u16.to_le_bytes());
+            f.extend((2u32 + 12 + 4).to_le_bytes());
+            f.extend((at[1] as u32).to_le_bytes());
+            f.extend(0u32.to_le_bytes());
+            f.extend(&pad1);
+            at[0] = f.len();
+            f.extend(&strip);
+            at[3] = put_ifd(
+                &mut f,
+                &[
+                    (273, 4, 1, long_bytes(at[0])),
+                    (279, 4, 1, long_bytes(strip.len())),
+                    (0xc5d8, 4, 1, long_bytes(1)),
+                ],
+                0,
+            ) as usize;
+            at[1] = f.len();
+            // MakerNote IFD whose 0x00A0 points past pad2 (outside 0x927c).
+            f.extend(1u16.to_le_bytes());
+            f.extend(0x00a0u16.to_le_bytes());
+            f.extend(3u16.to_le_bytes());
+            f.extend(11u32.to_le_bytes());
+            f.extend((at[2] as u32).to_le_bytes());
+            f.extend(0u32.to_le_bytes());
+            f.extend(&pad2);
+            at[2] = f.len();
+            f.extend(&proc_vals);
+            f.extend(&tail_pad);
+        }
+        let whole = crate::open(&f).unwrap();
+        assert_eq!(whole.camera_look.as_deref(), Some("Monochrome"));
+        let partial = header_from_file(&mut Cursor::new(&f)).unwrap();
+        assert_eq!(partial.info.camera_look, whole.camera_look);
+    }
+
+    // --- 4. CR3: moov box extending past HEAD (512 KiB) holding CMT3 Picture Style ---
+    {
+        let bx = |kind: &[u8; 4], body: &[u8]| -> Vec<u8> {
+            let mut v = ((8 + body.len()) as u32).to_be_bytes().to_vec();
+            v.extend(kind);
+            v.extend(body);
+            v
+        };
+        let proc_vals: Vec<u8> = [0u16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let cmt1 = tiff(
+            b"II*\0",
+            LE,
+            vec![ascii_e(271, "Canon"), ascii_e(272, "Canon EOS R6")],
+            vec![],
+            &[],
+        );
+        let cmt3 = tiff(b"II*\0", LE, vec![E(0x00a0, 3, proc_vals)], vec![], &[]);
+        let canon_uuid: [u8; 16] = [
+            0x85, 0xc0, 0xb6, 0x87, 0x82, 0x0f, 0x11, 0xe0, 0x81, 0x11, 0xf4, 0xce, 0x46, 0x2b,
+            0x6a, 0x48,
+        ];
+        let mut uuid_body = canon_uuid.to_vec();
+        uuid_body.extend(bx(b"CMT1", &cmt1));
+        // Push CMT3 past HEAD (512 KiB) inside moov while keeping moov < 1 MiB.
+        uuid_body.extend(bx(b"free", &vec![0u8; 600_000]));
+        uuid_body.extend(bx(b"CMT3", &cmt3));
+        // Minimal raw track (CMP1 with lossless CRX header + stco/stsz pointing to mdat).
+        let n = 4u16;
+        let mut cmp1 = vec![0u8; 60];
+        cmp1[0..2].copy_from_slice(&[0xff, 0]);
+        cmp1[4..6].copy_from_slice(&0x100u16.to_be_bytes());
+        for at in [8, 12, 16, 20] {
+            cmp1[at..at + 4].copy_from_slice(&u32::from(n).to_be_bytes());
+        }
+        cmp1[24] = 14;
+        cmp1[25] = 0x40;
+        cmp1[28..32].copy_from_slice(&108u32.to_be_bytes());
+        let mut craw_body = vec![0u8; 82];
+        craw_body[24..26].copy_from_slice(&n.to_be_bytes());
+        craw_body[26..28].copy_from_slice(&n.to_be_bytes());
+        craw_body.extend(bx(b"CMP1", &cmp1));
+        let sample = crate::codec::crx::tests::flat();
+        let mut stsd = vec![0u8; 8];
+        stsd[4..8].copy_from_slice(&1u32.to_be_bytes());
+        stsd.extend(bx(b"CRAW", &craw_body));
+        let mut stsz = vec![0u8; 12];
+        stsz[8..12].copy_from_slice(&1u32.to_be_bytes());
+        stsz.extend((sample.len() as u32).to_be_bytes());
+        let mut stco = vec![0u8; 8];
+        stco[4..8].copy_from_slice(&1u32.to_be_bytes());
+        let ftyp = bx(b"ftyp", b"crx \0\0\0\x01crx isom");
+        // Build moov twice to know mdat offset.
+        let build_moov = |mdat_off: u32| {
+            let mut co = stco.clone();
+            co.extend(mdat_off.to_be_bytes());
+            let stbl = bx(
+                b"stbl",
+                &[bx(b"stsd", &stsd), bx(b"stsz", &stsz), bx(b"stco", &co)].concat(),
+            );
+            let minf = bx(b"minf", &stbl);
+            let mdia = bx(b"mdia", &minf);
+            let trak = bx(b"trak", &mdia);
+            bx(b"moov", &[bx(b"uuid", &uuid_body), trak].concat())
+        };
+        let moov0 = build_moov(0);
+        let mdat_off = (ftyp.len() + moov0.len() + 8) as u32;
+        let moov = build_moov(mdat_off);
+        let mut mdat_body = sample;
+        mdat_body.resize(200_000, 0);
+        let mdat = bx(b"mdat", &mdat_body);
+        let file = [ftyp, moov, mdat].concat();
+        let whole = crate::open(&file).unwrap();
+        assert_eq!(whole.camera_look.as_deref(), Some("Fine Detail"));
+        let partial = header_from_file(&mut Cursor::new(&file)).unwrap();
+        assert_eq!(partial.info.camera_look, whole.camera_look);
+    }
+
+    // --- 5. RAF: Fujifilm film simulation in embedded JPEG EXIF ---
+    {
+        let mut fuji_mn = b"FUJIFILM".to_vec();
+        fuji_mn.extend(12u32.to_le_bytes());
+        fuji_mn.extend(1u16.to_le_bytes());
+        fuji_mn.extend(0x1401u16.to_le_bytes());
+        fuji_mn.extend(3u16.to_le_bytes());
+        fuji_mn.extend(1u32.to_le_bytes());
+        fuji_mn.extend(0x0600u16.to_le_bytes());
+        fuji_mn.extend([0, 0]);
+        let exif = tiff(
+            b"II*\0",
+            LE,
+            vec![short(LE, 274, &[1])],
+            vec![E(0x927c, 7, fuji_mn)],
+            &[],
+        );
+        let plain = jpeg(1920, 1280, 900_000);
+        let mut j = vec![0xff, 0xd8, 0xff, 0xe1];
+        j.extend((2 + 6 + exif.len() as u16).to_be_bytes());
+        j.extend(b"Exif\0\0");
+        j.extend(exif);
+        j.extend(&plain[2..]);
+        let e = entries(8, 6, 14);
+        let file = raf_with_jpeg(
+            "X-T5",
+            &j,
+            &records(false),
+            &block(&e, &vec![0x55; 1 << 20]),
+            0,
+        );
+        let whole = crate::open(&file).unwrap();
+        assert_eq!(whole.camera_look.as_deref(), Some("Classic Chrome"));
+        let partial = header_from_file(&mut Cursor::new(&file)).unwrap();
+        assert_eq!(partial.info.camera_look, whole.camera_look);
+    }
+
+    // --- 6. ORF: Olympus MakerNote past HEAD with CameraSettings outside 0x927c & out-of-line 0x0520 ---
+    {
+        let pad1 = vec![0x55u8; 600_000];
+        let pad2 = vec![0x44u8; 100_000];
+        let pad3 = vec![0x66u8; 100_000];
+        let tail_pad = vec![0x33u8; 100_000];
+        let strip = vec![0u8; 4 * 4 * 2];
+        // PictureMode 0x0520 with 3 shorts (> 4 bytes, so out-of-line!)
+        let pm_bytes: Vec<u8> = [256u16, 2, 0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let main_len = 8 + 2 + 12 + 4; // OLYMP\0\x01\0 + 1-entry main IFD (offsets from TIFF header!)
+        let cs_len = 2 + 12 + 4; // 1-entry CameraSettings IFD
+        let at = offsets(&[
+            &pad1,
+            &strip,
+            &vec![0u8; main_len],
+            &pad2,
+            &vec![0u8; cs_len],
+            &pad3,
+            &pm_bytes,
+            &tail_pad,
+        ]);
+        let mut mn = b"OLYMP\0\x01\0".to_vec();
+        mn.extend(1u16.to_le_bytes());
+        mn.extend(0x2020u16.to_le_bytes());
+        mn.extend(4u16.to_le_bytes());
+        mn.extend(1u32.to_le_bytes());
+        mn.extend(at[4].to_le_bytes());
+        mn.extend(0u32.to_le_bytes());
+        let mut cs = Vec::new();
+        cs.extend(1u16.to_le_bytes());
+        cs.extend(0x0520u16.to_le_bytes());
+        cs.extend(3u16.to_le_bytes());
+        cs.extend(3u32.to_le_bytes());
+        cs.extend(at[6].to_le_bytes());
+        cs.extend(0u32.to_le_bytes());
+        let ifd0 = vec![
+            ascii_e(271, "OLYMPUS CORPORATION"),
+            ascii_e(272, "E-M1MarkIII"),
+            long(LE, 256, &[4]),
+            long(LE, 257, &[4]),
+            short(LE, 258, &[16]),
+            short(LE, 259, &[1]),
+            long(LE, 273, &[at[1]]),
+            long(LE, 279, &[strip.len() as u32]),
+        ];
+        let exif = vec![E(0x927c, 7, vec![0; mn.len()])];
+        let mut file = tiff(
+            b"IIRO",
+            LE,
+            ifd0,
+            exif,
+            &[&pad1, &strip, &mn, &pad2, &cs, &pad3, &pm_bytes, &tail_pad],
+        );
+        point(&mut file, LE, 0x927c, mn.len(), at[2]);
+        let whole = crate::open(&file).unwrap();
+        assert_eq!(whole.camera_look.as_deref(), Some("Monotone"));
+        let partial = header_from_file(&mut Cursor::new(&file)).unwrap();
+        assert_eq!(partial.info.camera_look, whole.camera_look);
+    }
+
+    // --- 7. PEF: Pentax AOC\0 MakerNote past HEAD with file-absolute out-of-line 0x004F ---
+    {
+        let pad1 = vec![0x55u8; 600_000];
+        let pad2 = vec![0x44u8; 100_000];
+        let tail_pad = vec![0x33u8; 100_000];
+        let strip = vec![0u8; 4 * 4 * 2];
+        let tone_bytes: Vec<u8> = [7u16, 0, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mn_len = 6 + 2 + 12 + 4; // AOC\0II + 1-entry IFD
+        let at = offsets(&[
+            &pad1,
+            &strip,
+            &vec![0u8; mn_len],
+            &pad2,
+            &tone_bytes,
+            &tail_pad,
+        ]);
+        let mut mn = b"AOC\0II".to_vec();
+        mn.extend(1u16.to_le_bytes());
+        mn.extend(0x004fu16.to_le_bytes());
+        mn.extend(3u16.to_le_bytes());
+        mn.extend(3u32.to_le_bytes());
+        mn.extend(at[4].to_le_bytes());
+        mn.extend(0u32.to_le_bytes());
+        let ifd0 = vec![
+            ascii_e(271, "PENTAX"),
+            ascii_e(272, "PENTAX K-1"),
+            long(LE, 256, &[4]),
+            long(LE, 257, &[4]),
+            short(LE, 258, &[12]),
+            short(LE, 259, &[1]),
+            short(LE, 262, &[32803]),
+            long(LE, 273, &[at[1]]),
+            long(LE, 279, &[strip.len() as u32]),
+        ];
+        let exif = vec![E(0x927c, 7, vec![0; mn.len()])];
+        let mut file = tiff(
+            b"II*\0",
+            LE,
+            ifd0,
+            exif,
+            &[&pad1, &strip, &mn, &pad2, &tone_bytes, &tail_pad],
+        );
+        point(&mut file, LE, 0x927c, mn.len(), at[2]);
+        let whole = crate::open(&file).unwrap();
+        assert_eq!(whole.camera_look.as_deref(), Some("Reversal Film"));
+        let partial = header_from_file(&mut Cursor::new(&file)).unwrap();
+        assert_eq!(partial.info.camera_look, whole.camera_look);
+    }
+
+    // --- 8. DNG: DNGPrivateData > 64 KiB past HEAD (Fujifilm MakN) ---
+    {
+        let mut fuji_note = b"FUJIFILM".to_vec();
+        fuji_note.extend(12u32.to_le_bytes());
+        fuji_note.extend(1u16.to_le_bytes());
+        fuji_note.extend(0x1401u16.to_le_bytes());
+        fuji_note.extend(3u16.to_le_bytes());
+        fuji_note.extend(1u32.to_le_bytes());
+        fuji_note.extend(0x0800u16.to_le_bytes());
+        fuji_note.extend([0, 0]);
+        let mut priv_data = b"Adobe\0MakN".to_vec();
+        priv_data.extend((fuji_note.len() as u32 + 6).to_be_bytes());
+        priv_data.extend(b"II\0\0\0\0");
+        priv_data.extend(&fuji_note);
+        priv_data.resize(80_000, 0);
+        let pad1 = vec![0x55u8; 600_000];
+        let raw_data = vec![0u8; 4 * 2 * 2];
+        let tail_pad = vec![0x33u8; 100_000];
+        let at = offsets(&[&pad1, &raw_data, &priv_data, &tail_pad]);
+        let ifd0 = vec![
+            long(LE, 254, &[0]),
+            long(LE, 256, &[4]),
+            long(LE, 257, &[2]),
+            short(LE, 258, &[16]),
+            short(LE, 259, &[1]),
+            short(LE, 262, &[32803]),
+            ascii_e(271, "FUJIFILM"),
+            ascii_e(272, "X-T5"),
+            long(LE, 273, &[at[1]]),
+            long(LE, 279, &[raw_data.len() as u32]),
+            short(LE, 33421, &[2, 2]),
+            E(33422, 1, vec![0, 1, 1, 2]),
+            E(50706, 1, vec![1, 4, 0, 0]),
+            E(50740, 7, vec![0; priv_data.len()]),
+        ];
+        let mut file = tiff(
+            b"II*\0",
+            LE,
+            ifd0,
+            vec![],
+            &[&pad1, &raw_data, &priv_data, &tail_pad],
+        );
+        point(&mut file, LE, 50740, priv_data.len(), at[2]);
+        let whole = crate::open(&file).unwrap();
+        assert_eq!(whole.camera_look.as_deref(), Some("Classic Neg."));
+        let partial = header_from_file(&mut Cursor::new(&file)).unwrap();
+        assert_eq!(partial.info.camera_look, whole.camera_look);
+    }
+}
+
+/// When a maker note or DNGPrivateData past `HEAD` exceeds `MAX_PART` (1 MiB),
+/// `header_from_file` returns `None` so callers fall back to reading the whole
+/// file, rather than returning `Some` with `camera_look: None`.
+#[test]
+fn partial_header_over_one_mib_cap_returns_none_instead_of_dropping_camera_look() {
+    use crate::container::test_tiff::{offsets, point};
+
+    let mut fuji_note = b"FUJIFILM".to_vec();
+    fuji_note.extend(12u32.to_le_bytes());
+    fuji_note.extend(1u16.to_le_bytes());
+    fuji_note.extend(0x1401u16.to_le_bytes());
+    fuji_note.extend(3u16.to_le_bytes());
+    fuji_note.extend(1u32.to_le_bytes());
+    fuji_note.extend(0x0600u16.to_le_bytes());
+    fuji_note.extend([0, 0]);
+    let mut priv_data = b"Adobe\0MakN".to_vec();
+    priv_data.extend((fuji_note.len() as u32 + 6).to_be_bytes());
+    priv_data.extend(b"II\0\0\0\0");
+    priv_data.extend(&fuji_note);
+    priv_data.resize(MAX_PART as usize + 4096, 0);
+    let pad1 = vec![0x55u8; 600_000];
+    let raw_data = vec![0u8; 4 * 2 * 2];
+    let tail_pad = vec![0x33u8; 100_000];
+    let at = offsets(&[&pad1, &raw_data, &priv_data, &tail_pad]);
+    let ifd0 = vec![
+        long(LE, 254, &[0]),
+        long(LE, 256, &[4]),
+        long(LE, 257, &[2]),
+        short(LE, 258, &[16]),
+        short(LE, 259, &[1]),
+        short(LE, 262, &[32803]),
+        ascii_e(271, "FUJIFILM"),
+        ascii_e(272, "X-T5"),
+        long(LE, 273, &[at[1]]),
+        long(LE, 279, &[raw_data.len() as u32]),
+        short(LE, 33421, &[2, 2]),
+        E(33422, 1, vec![0, 1, 1, 2]),
+        E(50706, 1, vec![1, 4, 0, 0]),
+        E(50740, 7, vec![0; priv_data.len()]),
+    ];
+    let mut file = tiff(
+        b"II*\0",
+        LE,
+        ifd0,
+        vec![],
+        &[&pad1, &raw_data, &priv_data, &tail_pad],
+    );
+    point(&mut file, LE, 50740, priv_data.len(), at[2]);
+    let whole = crate::open(&file).unwrap();
+    assert_eq!(whole.camera_look.as_deref(), Some("Classic Chrome"));
+    assert!(header_from_file(&mut Cursor::new(&file)).is_none());
 }

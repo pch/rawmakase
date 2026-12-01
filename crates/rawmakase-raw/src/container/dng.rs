@@ -56,6 +56,27 @@ pub(crate) struct DngPlan {
     pub mask: Option<Box<DngPlan>>,
 }
 
+/// Where a DNG keeps DNGPrivateData (50740) and any out-of-line maker-note
+/// look values beyond the TIFF directories' short values, for partial header
+/// reads.
+pub(crate) fn header_parts(bytes: &[u8], t: &TiffFile) -> Vec<(u64, u64)> {
+    let mut parts = Vec::new();
+    let Some(entry) = t.ifds.first().and_then(|ifd| ifd.entries.get(&50740)) else {
+        return parts;
+    };
+    if let Some(range) = t.entry_range(entry) {
+        parts.push(range);
+    }
+    parts.extend(crate::vendor::pentax::dng_header_parts(t));
+    if let Some(at) = t.offset_of(entry) {
+        parts.extend(crate::vendor::nikon::dng_header_parts(
+            bytes,
+            t.base.saturating_add(at),
+        ));
+    }
+    parts
+}
+
 /// Reads a DNG's header facts. `t` is the parsed TIFF.
 pub(crate) fn open(bytes: &[u8], t: TiffFile) -> Result<RawInfo> {
     let ifd0 = &t.ifds[0];
@@ -287,6 +308,7 @@ pub(crate) fn open(bytes: &[u8], t: TiffFile) -> Result<RawInfo> {
     super::tiff_exif::read(&t, &mut info);
     if let Some(notes) = crate::vendor::pentax::dng_notes(&t) {
         info.lens_id = notes.lens_id;
+        info.camera_look = notes.image_tone;
         // The note's ISO code only without an EXIF ISO speed, as for PEFs.
         if let Some(iso) = notes.iso.filter(|_| info.iso <= 0.) {
             info.iso = iso;
@@ -300,15 +322,18 @@ pub(crate) fn open(bytes: &[u8], t: TiffFile) -> Result<RawInfo> {
         if let Some(notes) = crate::vendor::nikon::read_dng(bytes, at, &model) {
             info.lens_id = notes.lens_id;
             info.lens_info = notes.lens_info;
+            info.camera_look = notes.picture_control;
         }
-        // Fujifilm's: the maker note's dynamic range, and the RAF header's
-        // exposure bias Adobe DNG Converter keeps.
+        // Fujifilm's: the maker note's dynamic range and film simulation, and
+        // the RAF header's exposure bias Adobe DNG Converter keeps.
         use crate::vendor::fujifilm as fuji;
-        if let Some(dr) = adobe_record(private, *b"MakN")
-            .and_then(|n| n.get(6..))
-            .and_then(fuji::dynamic_range)
-        {
-            info.fuji_dynamic_range = dr;
+        if let Some(makn) = adobe_record(private, *b"MakN").and_then(|n| n.get(6..)) {
+            if let Some(dr) = fuji::dynamic_range(makn) {
+                info.fuji_dynamic_range = dr;
+            }
+            if info.camera_look.is_none() {
+                info.camera_look = fuji::film_simulation(makn);
+            }
         }
         if let Some(shift) = adobe_record(private, *b"RAF ")
             .and_then(fuji::dng_directory)
@@ -2413,6 +2438,64 @@ pub(crate) mod tests {
 
     /// GoPro's GPRs code their tiles in VC5 (compression 9): they open, with
     /// their header facts, and only their sensor data is unsupported.
+    #[test]
+    fn nikon_fuji_and_pentax_dngs_propagate_camera_look() {
+        // 1. Nikon DNG: Adobe\0MakN containing Nikon\0 TIFF with 0x0023 v0310.
+        let mut pc = b"0310\x00\x01\x02\x03MONOCHROME".to_vec();
+        pc.resize(28, 0);
+        let mut nikon_note = b"Nikon\0\x02\x10\0\0MM\0\x2a\0\0\0\x08".to_vec();
+        nikon_note.extend(1u16.to_be_bytes());
+        nikon_note.extend(0x0023u16.to_be_bytes());
+        nikon_note.extend(7u16.to_be_bytes());
+        nikon_note.extend((pc.len() as u32).to_be_bytes());
+        nikon_note.extend(26u32.to_be_bytes());
+        nikon_note.extend(0u32.to_be_bytes());
+        nikon_note.extend(&pc);
+        let mut nikon_priv = b"Adobe\0MakN".to_vec();
+        nikon_priv.extend((nikon_note.len() as u32 + 6).to_be_bytes());
+        nikon_priv.extend(b"MM\0\0\x01\0");
+        nikon_priv.extend(&nikon_note);
+        let nikon_dng = dng(4, 2, &[(50740, 1, nikon_priv.len() as u32, nikon_priv)]);
+        assert_eq!(
+            crate::open(&nikon_dng).unwrap().camera_look.as_deref(),
+            Some("Monochrome")
+        );
+
+        // 2. Fujifilm DNG: Adobe\0MakN containing FUJIFILM maker note with FilmMode 0x1401 = Classic Chrome.
+        let mut fuji_note = b"FUJIFILM".to_vec();
+        fuji_note.extend(12u32.to_le_bytes());
+        fuji_note.extend(1u16.to_le_bytes());
+        fuji_note.extend(0x1401u16.to_le_bytes());
+        fuji_note.extend(3u16.to_le_bytes());
+        fuji_note.extend(1u32.to_le_bytes());
+        fuji_note.extend(0x0600u16.to_le_bytes());
+        fuji_note.extend([0, 0]);
+        let mut fuji_priv = b"Adobe\0MakN".to_vec();
+        fuji_priv.extend((fuji_note.len() as u32 + 6).to_be_bytes());
+        fuji_priv.extend(b"II\0\0\0\0");
+        fuji_priv.extend(&fuji_note);
+        let fuji_dng = dng(4, 2, &[(50740, 1, fuji_priv.len() as u32, fuji_priv)]);
+        assert_eq!(
+            crate::open(&fuji_dng).unwrap().camera_look.as_deref(),
+            Some("Classic Chrome")
+        );
+
+        // 3. Pentax / Ricoh DNG: PENTAX \0II maker note in DNGPrivateData with ImageTone 0x004F = Positive Film.
+        let mut pentax_priv = b"PENTAX \0II".to_vec();
+        pentax_priv.extend(1u16.to_le_bytes());
+        pentax_priv.extend(0x004fu16.to_le_bytes());
+        pentax_priv.extend(3u16.to_le_bytes());
+        pentax_priv.extend(1u32.to_le_bytes());
+        pentax_priv.extend(262u16.to_le_bytes());
+        pentax_priv.extend([0, 0]);
+        pentax_priv.extend(0u32.to_le_bytes());
+        let pentax_dng = dng(4, 2, &[(50740, 1, pentax_priv.len() as u32, pentax_priv)]);
+        assert_eq!(
+            crate::open(&pentax_dng).unwrap().camera_look.as_deref(),
+            Some("Positive Film")
+        );
+    }
+
     #[test]
     fn vc5_dngs_open_but_do_not_decode() {
         let f = dng(4, 2, &[(259, 3, 1, 9u16.to_le_bytes().to_vec())]);

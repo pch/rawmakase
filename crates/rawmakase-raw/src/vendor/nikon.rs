@@ -81,14 +81,28 @@ pub(crate) struct Curve {
     pub split: u16,
 }
 
-/// PictureControlData's name: 20 characters after the version, which is written twice
-/// from version 0310 on. Upper case in the file, as the camera's menu doesn't show it.
+/// Nikon Picture Control names offered as suggestions for picture-style defaults.
+/// Emitted names from [`picture_control`] are stable persisted keys.
+pub(crate) const KNOWN_LOOKS: &[&str] = &[
+    "Auto",
+    "Standard",
+    "Neutral",
+    "Vivid",
+    "Monochrome",
+    "Flat Monochrome",
+    "Deep Tone Monochrome",
+    "Portrait",
+    "Rich Tone Portrait",
+    "Landscape",
+    "Flat",
+];
+
+/// PictureControlData's name: 20 characters after the 4-byte version (offset 4 for
+/// versions 01xx and 02xx; offset 8 for version 03xx, ExifTool's Nikon
+/// PictureControlData documentation). Upper case in the file, as the camera's
+/// menu doesn't show it.
 fn picture_control(data: &[u8]) -> Option<String> {
-    let at = if data.get(4..8) == data.get(..4) {
-        8
-    } else {
-        4
-    };
+    let at = if data.starts_with(b"03") { 8 } else { 4 };
     let name = data.get(at..at + 20)?;
     let text = String::from_utf8_lossy(name.split(|b| *b == 0).next()?);
     let words: Vec<String> = text
@@ -103,6 +117,68 @@ fn picture_control(data: &[u8]) -> Option<String> {
         })
         .collect();
     (!words.is_empty()).then(|| words.join(" "))
+}
+
+/// Where a Nikon maker note keeps the directory and PictureControlData values
+/// [`read`] dereferences, for partial header reads.
+pub(crate) fn header_parts(t: &TiffFile) -> Vec<(u64, u64)> {
+    let mut parts = Vec::new();
+    let Some(e) = t.exif.as_ref().and_then(|exif| exif.entries.get(&0x927c)) else {
+        return parts;
+    };
+    if let Some(range) = t.entry_range(e) {
+        parts.push(range);
+    }
+    if let Some(note) = maker_note(t) {
+        look_parts(&note, &mut parts);
+    } else if let Some(at) = t.offset_of(e)
+        && t.base == 0
+        && let Some(head) = usize::try_from(at).ok().and_then(|a| t.bytes.data.get(a..))
+        && head.starts_with(b"Nikon\0")
+        && let Some(tiff_base) = at.checked_add(10)
+    {
+        parts.extend(crate::container::tiff::parts(
+            t.bytes.data,
+            tiff_base,
+            crate::container::tiff::UNREAD_DIRECTORY,
+        ));
+    }
+    parts
+}
+
+/// Where a Nikon DNG's embedded maker note keeps any out-of-line
+/// PictureControlData values beyond DNGPrivateData.
+pub(crate) fn dng_header_parts(file: &[u8], at: u64) -> Vec<(u64, u64)> {
+    let mut parts = Vec::new();
+    let Some(head) = usize::try_from(at).ok().and_then(|a| file.get(a..)) else {
+        return parts;
+    };
+    if !head.starts_with(b"Adobe\0MakN") {
+        return parts;
+    }
+    let Some(note_at) = at.checked_add(20) else {
+        return parts;
+    };
+    if !head.get(20..).is_some_and(|b| b.starts_with(b"Nikon\0")) {
+        return parts;
+    }
+    if let Some(tiff_base) = note_at.checked_add(10)
+        && let Some(note) = TiffFile::parse(file, tiff_base)
+    {
+        look_parts(&note, &mut parts);
+    }
+    parts
+}
+
+fn look_parts(note: &TiffFile, parts: &mut Vec<(u64, u64)>) {
+    let ifd = &note.ifds[0];
+    for tag in [0x0023, 0x00bd] {
+        if let Some(e) = ifd.entries.get(&tag)
+            && let Some(range) = note.entry_range_upto(e, 28)
+        {
+            parts.push(range);
+        }
+    }
 }
 
 /// The maker note of `t`'s EXIF directory, read.
@@ -156,9 +232,15 @@ fn read_note(note: &TiffFile, headerless: bool, model: &str) -> Notes {
     {
         notes.cam_mul = Some([levels[0] as f32, 1., levels[1] as f32, 1.]);
     }
+    // PictureControlData (0x0023) or Coolpix PictureControlData (0x00bd),
+    // ExifTool's Nikon tag documentation.
     notes.picture_control = note
         .raw_upto(ifd, 0x0023, 28)
-        .and_then(|data| picture_control(&data));
+        .and_then(|data| picture_control(&data))
+        .or_else(|| {
+            note.raw_upto(ifd, 0x00bd, 28)
+                .and_then(|data| picture_control(&data))
+        });
     let keys = Keys::of(note, ifd, model);
     // The balance and its black are in the first 80 bytes (version 0100's
     // levels end there); the cipher's stream does not depend on the length.
@@ -508,16 +590,67 @@ mod tests {
 
     #[test]
     fn a_picture_control_is_read_from_either_layout() {
-        let name = |version: &[u8], text: &[u8]| {
-            let mut d = version.to_vec();
+        let name = |prefix: &[u8], text: &[u8]| {
+            let mut d = prefix.to_vec();
             d.extend(text);
-            d.resize(version.len() + 20, 0);
+            d.resize(prefix.len() + 20, 0);
             picture_control(&d)
         };
-        assert_eq!(name(b"03100310", b"NEUTRAL").as_deref(), Some("Neutral"));
         assert_eq!(name(b"0100", b"MONOCHROME").as_deref(), Some("Monochrome"));
-        assert_eq!(name(b"0100", b"FLAT LOOK").as_deref(), Some("Flat Look"));
+        assert_eq!(name(b"0200", b"FLAT LOOK").as_deref(), Some("Flat Look"));
+        // Version 03xx keeps the 20-byte name at offset 8 even when bytes 4..8
+        // differ from bytes 0..4 (e.g. Z-series PictureControlData).
+        assert_eq!(name(b"03100310", b"NEUTRAL").as_deref(), Some("Neutral"));
+        assert_eq!(
+            name(b"03000100", b"DEEP TONE MONOCHROME").as_deref(),
+            Some("Deep Tone Monochrome")
+        );
+        assert_eq!(
+            name(b"0310\x01\x02\x03\x04", b"RICH TONE PORTRAIT").as_deref(),
+            Some("Rich Tone Portrait")
+        );
         assert_eq!(name(b"0100", b""), None);
+        // Pinned suggestions list.
+        assert!(KNOWN_LOOKS.contains(&"Standard"));
+        assert!(KNOWN_LOOKS.contains(&"Monochrome"));
+        assert!(KNOWN_LOOKS.contains(&"Deep Tone Monochrome"));
+    }
+
+    #[test]
+    fn coolpix_picture_control_tag_00bd_is_fallback_when_0023_is_absent() {
+        let mut pc = b"0200".to_vec();
+        pc.extend(b"VIVID");
+        pc.resize(24, 0);
+        let build = |tag: u16| {
+            let mut note = b"Nikon\0\x02\x10\0\0MM\0\x2a\0\0\0\x08".to_vec();
+            note.extend(1u16.to_be_bytes());
+            // Entry offset: 8 (TIFF header) + 2 (count) + 12 (entry) + 4 (next) = 26.
+            note.extend(tag.to_be_bytes());
+            note.extend(7u16.to_be_bytes());
+            note.extend((pc.len() as u32).to_be_bytes());
+            note.extend(26u32.to_be_bytes());
+            note.extend(0u32.to_be_bytes());
+            note.extend(&pc);
+            let mut file = b"Adobe\0MakN".to_vec();
+            file.extend((note.len() as u32 + 6).to_be_bytes());
+            file.extend(b"MM\0\0\x01\0");
+            file.extend(&note);
+            file
+        };
+        assert_eq!(
+            read_dng(&build(0x0023), 0, "Z f")
+                .unwrap()
+                .picture_control
+                .as_deref(),
+            Some("Vivid")
+        );
+        assert_eq!(
+            read_dng(&build(0x00bd), 0, "COOLPIX A")
+                .unwrap()
+                .picture_control
+                .as_deref(),
+            Some("Vivid")
+        );
     }
 
     /// Adobe's MakN record of a Nikon note (its own TIFF, ISO 200 in

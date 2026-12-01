@@ -390,6 +390,7 @@ impl Editor {
         }
         if response.inner || response.should_close() {
             self.commit_extension_drafts();
+            self.preferences.raw_defaults.cancel_profile_loads();
             self.preferences.open = false;
         }
     }
@@ -520,6 +521,9 @@ impl Editor {
                 self.preferences.tab = tab;
                 self.preferences.shortcuts.stop_capturing();
                 self.measure_usage();
+                if tab == Tab::Profiles {
+                    self.measure_raw_defaults();
+                }
                 if tab == Tab::Extensions {
                     self.extensions_page_opened();
                 }
@@ -1394,7 +1398,7 @@ fn card_id() -> egui::Id {
 /// Lays out a page as titled cards: each [`group`] starts one, which the next
 /// group, a [`gap`] or the page's end closes. The page's rows sit inset in
 /// the cards.
-fn cards(ui: &mut egui::Ui, page: impl FnOnce(&mut egui::Ui)) {
+pub(in crate::app) fn cards(ui: &mut egui::Ui, page: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .inner_margin(egui::Margin {
             left: CARD_INSET as i8,

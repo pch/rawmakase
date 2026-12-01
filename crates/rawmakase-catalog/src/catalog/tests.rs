@@ -1645,6 +1645,62 @@ fn raw_cameras_leave_out_cameras_seen_only_in_jpegs() -> Result<()> {
 }
 
 #[test]
+fn raw_paths_for_camera_filters_jpegs_before_capping_and_includes_alias_fallback() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    // More than 32 JPEGs for the same camera before its RAW master, plus
+    // RAWs from two other bodies (one with multiple files, to verify 1-per-body fallback).
+    for i in 0..40 {
+        std::fs::write(folder.join(format!("img_{i:02}.JPG")), "jpg")?;
+    }
+    std::fs::write(folder.join("z_raw.ARW"), "raw")?;
+    std::fs::write(folder.join("other_1.CR3"), "cr3")?;
+    std::fs::write(folder.join("other_2.CR3"), "cr3")?;
+    std::fs::write(folder.join("third.NEF"), "nef")?;
+
+    let mut cat = Catalog::create(&dir.path().join("Photos.rawmakase"))?;
+    cat.add_folder(&folder)?;
+    let info = |camera: &str| {
+        Some(PhotoInfo {
+            camera: Some(camera.into()),
+            ..Default::default()
+        })
+    };
+    let mut raw_id = None;
+    let infos: Vec<_> = cat
+        .photos()?
+        .iter()
+        .map(|p| {
+            let cam = match p.filename.as_str() {
+                "z_raw.ARW" => {
+                    raw_id = Some(p.id);
+                    "Sony ILCE-7M4"
+                }
+                "other_1.CR3" | "other_2.CR3" => "Canon EOS Rebel T8i",
+                "third.NEF" => "NIKON Z f",
+                _ => "Sony ILCE-7M4",
+            };
+            (p.id, info(cam))
+        })
+        .collect();
+    cat.fill_photo_info(&infos)?;
+    // Add a virtual copy of the RAW master; copies must not be duplicated in the list.
+    cat.create_virtual_copy(raw_id.unwrap())?;
+
+    let paths = cat.raw_paths_for_camera("ILCE-7M4")?;
+    assert_eq!(paths[0], folder.join("z_raw.ARW"));
+    // Matched RAW first, then 1 per distinct remaining RAW camera (2 other bodies).
+    assert_eq!(paths.len(), 3, "got {paths:?}");
+    assert!(paths.iter().all(|p| p.extension() != Some("JPG".as_ref())));
+    assert!(paths.contains(&folder.join("other_1.CR3")));
+    assert!(!paths.contains(&folder.join("other_2.CR3")));
+    assert!(paths.contains(&folder.join("third.NEF")));
+    assert!(cat.raw_paths_for_camera("   ")?.is_empty());
+    Ok(())
+}
+
+#[test]
 fn removing_folders_leaves_their_files_and_no_rows_behind() -> Result<()> {
     use anyhow::Context;
     let dir = tempfile::tempdir()?;

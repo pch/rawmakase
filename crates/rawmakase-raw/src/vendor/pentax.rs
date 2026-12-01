@@ -26,6 +26,73 @@ const ISO_SPEEDS: [u32; 43] = [
 /// ImageAreaOffset and RawImageSize: the default crop's corner and size.
 const AREA: [u16; 2] = [0x0038, 0x0039];
 const LENS_TYPE: u16 = 0x003f;
+/// ImageTone (0x004F, int16u; ExifTool's Pentax tag documentation).
+const IMAGE_TONE: u16 = 0x004f;
+
+/// Pentax / Ricoh ImageTone codes (0x004F, ExifTool's Pentax tag documentation).
+/// Emitted names are stable persisted keys.
+const IMAGE_TONES: &[(u32, &str)] = &[
+    (0, "Natural"),
+    (1, "Bright"),
+    (2, "Portrait"),
+    (3, "Landscape"),
+    (4, "Vibrant"),
+    (5, "Monochrome"),
+    (6, "Muted"),
+    (7, "Reversal Film"),
+    (8, "Bleach Bypass"),
+    (9, "Radiant"),
+    (10, "Cross Processing"),
+    (11, "Flat"),
+    (256, "Standard"),
+    (257, "Vivid"),
+    (258, "Monotone"),
+    (259, "Soft Monotone"),
+    (260, "Hard Monotone"),
+    (261, "Hi-contrast B&W"),
+    (262, "Positive Film"),
+    (263, "Bleach Bypass 2"),
+    (264, "Retro"),
+    (265, "HDR Tone"),
+    (266, "Cross Processing 2"),
+    (267, "Negative Film"),
+];
+
+/// Pentax / Ricoh Image Tone names offered as suggestions for picture-style
+/// defaults.
+pub(crate) const KNOWN_LOOKS: &[&str] = &[
+    "Natural",
+    "Bright",
+    "Portrait",
+    "Landscape",
+    "Vibrant",
+    "Monochrome",
+    "Muted",
+    "Reversal Film",
+    "Bleach Bypass",
+    "Radiant",
+    "Cross Processing",
+    "Flat",
+    "Standard",
+    "Vivid",
+    "Monotone",
+    "Soft Monotone",
+    "Hard Monotone",
+    "Hi-contrast B&W",
+    "Positive Film",
+    "Bleach Bypass 2",
+    "Retro",
+    "HDR Tone",
+    "Cross Processing 2",
+    "Negative Film",
+];
+
+fn image_tone(code: u32) -> Option<&'static str> {
+    IMAGE_TONES
+        .iter()
+        .find_map(|&(id, name)| (id == code).then_some(name))
+}
+
 /// WhiteLevel: the sensor data's white level.
 const WHITE_LEVEL: u16 = 0x007e;
 const BLACK: u16 = 0x0200;
@@ -55,6 +122,8 @@ pub(crate) struct Notes {
     pub crop: Option<[u32; 4]>,
     /// The HuffmanTable value and the note's byte order.
     pub huffman: Option<(Vec<u8>, Order)>,
+    /// ImageTone (0x004F).
+    pub image_tone: Option<String>,
 }
 
 /// The note at `at` (from the TIFF header) in `t`.
@@ -151,5 +220,64 @@ fn notes(v: &TiffFile, ifd: &Ifd) -> Notes {
     }
     // The table's count and up to 15 codes and lengths: 59 bytes at most.
     out.huffman = v.raw_upto(ifd, HUFFMAN, 64).map(|b| (b, v.bytes.order));
+    out.image_tone = v
+        .int(ifd, IMAGE_TONE)
+        .and_then(image_tone)
+        .map(str::to_owned);
     out
+}
+
+/// Where a Pentax / Ricoh PEF maker note keeps its directory and any out-of-line
+/// ImageTone value, for partial header reads.
+pub(crate) fn header_parts(t: &TiffFile) -> Vec<(u64, u64)> {
+    let mut parts = Vec::new();
+    let Some(e) = t.exif.as_ref().and_then(|exif| exif.entries.get(&0x927c)) else {
+        return parts;
+    };
+    if let Some(range) = t.entry_range(e) {
+        parts.push(range);
+    }
+    if let Some(at) = t.offset_of(e) {
+        look_part_at(t, at, &mut parts);
+    }
+    parts
+}
+
+/// Where a Pentax / Ricoh DNG's maker note in DNGPrivateData keeps any
+/// out-of-line ImageTone value (e.g. an `AOC\0` note with file-absolute offsets).
+pub(crate) fn dng_header_parts(t: &TiffFile) -> Vec<(u64, u64)> {
+    let mut parts = Vec::new();
+    let Some(e) = t.ifds.first().and_then(|ifd| ifd.entries.get(&0xc634)) else {
+        return parts;
+    };
+    if let Some(at) = t.offset_of(e) {
+        look_part_at(t, at, &mut parts);
+    }
+    parts
+}
+
+fn look_part_at(t: &TiffFile, at: u64, parts: &mut Vec<(u64, u64)>) {
+    if let Some((view, ifd)) = directory(t, at)
+        && let Some(entry) = ifd.entries.get(&IMAGE_TONE)
+        && let Some(range) = view.entry_range_upto(entry, 4)
+    {
+        parts.push(range);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_tone_names_are_pinned_and_listed() {
+        let names: Vec<&str> = IMAGE_TONES.iter().map(|&(_, name)| name).collect();
+        assert_eq!(names.as_slice(), KNOWN_LOOKS);
+        assert_eq!(image_tone(0), Some("Natural"));
+        assert_eq!(image_tone(5), Some("Monochrome"));
+        assert_eq!(image_tone(7), Some("Reversal Film"));
+        assert_eq!(image_tone(262), Some("Positive Film"));
+        assert_eq!(image_tone(267), Some("Negative Film"));
+        assert_eq!(image_tone(32768), None);
+    }
 }

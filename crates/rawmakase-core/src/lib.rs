@@ -120,7 +120,7 @@ mod session;
 #[cfg(feature = "ai-denoise")]
 pub use ai_denoise::AiDenoise;
 pub use context::{CacheLimits, Context, ContextBuilder};
-pub use defaults::{CameraDefault, DefaultChoice, Defaults, RawDefaults};
+pub use defaults::{CameraDefault, DefaultChoice, Defaults, RawDefaults, StyleDefault};
 pub use edit::{Applied, Control, Parameter, Preset, Scale};
 #[cfg(feature = "edit")]
 pub use editor::{Closed, Current, Edited, Editor, Opened, PhotoKey, Renders, Snapshot};
