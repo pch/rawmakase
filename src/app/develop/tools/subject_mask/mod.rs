@@ -1039,7 +1039,7 @@ impl Editor {
                     self.selection.prompt = None;
                     if !guard.still_names(self.document.edit.recipe(), request.target) {
                         self.messages.warn(format!(
-                            "The masks changed while setting up; choose where to use {} again",
+                            "The masks changed while setting up. Start {} again from the mask you want.",
                             request.generator.name()
                         ));
                     } else {

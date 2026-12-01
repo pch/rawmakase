@@ -861,7 +861,7 @@ fn a_setup_finished_after_its_mask_moved_doesnt_go_on() {
     assert_eq!(e.document.edit.recipe().masks, [flat]);
     assert_eq!(
         e.messages.line(),
-        "The masks changed while setting up; choose where to use Setup again"
+        "The masks changed while setting up. Start Setup again from the mask you want."
     );
 }
 
@@ -909,7 +909,7 @@ fn a_setup_finished_after_a_spot_was_added_goes_on() {
     });
     assert_ne!(
         e.messages.line(),
-        "The masks changed while setting up; choose where to use Setup again"
+        "The masks changed while setting up. Start Setup again from the mask you want."
     );
     pump(e, "the selection", settled);
     assert_eq!(e.document.edit.recipe().masks[0].components.len(), 2);
