@@ -39,10 +39,11 @@ use rawmakase_cancel::Cancel;
 /// The smallest camera value the conversion reads, so the logarithm stays finite: a
 /// scan that recorded no light is the densest film there is.
 const EPS: f32 = 1e-6;
-/// Bounds on the base-2 exponent in [`Inversion::apply`], matching `develop.wgsl`:
-/// keeps the scene-linear output finite (at most `2^16` times `dmax`'s) even on valid
-/// recipes with a narrow channel density range against an unlit sample, without
-/// clipping normal film densities or HDR highlights.
+/// Bounds on the base-2 exponent in [`Inversion::apply`], matching `develop.wgsl`: the
+/// output, as a multiple of the pivot's, is at most `2^16`, which keeps it finite on
+/// valid recipes with a narrow channel density range against an unlit sample without
+/// clipping normal film densities or HDR highlights; the lower bound keeps `2^-x`
+/// finite.
 const MIN_EXPONENT: f32 = -30.;
 const MAX_EXPONENT: f32 = 16.;
 /// The value a conversion's `dmax` renders at, in every channel, before white balance:
@@ -71,8 +72,10 @@ pub(crate) struct Inversion {
     black: [f32; 3],
     /// The levels' slope: base-2 logs of scene exposure per base-2 unit of density.
     stretch: [f32; 3],
-    /// `value / (10^((pivot − black) · slope) − 1)`: the output at the levels' pivot is
-    /// their value.
+    /// The levels' pivot, as base-2 log of scene exposure above the black point:
+    /// `(pivot − black) · slope · log2 10`.
+    pivot: [f32; 3],
+    /// `value / (1 − 2^−pivot)`: the output at the pivot is the levels' value.
     scale: [f32; 3],
 }
 
@@ -95,24 +98,28 @@ impl Inversion {
             log_base: n.base.map(f32::log2),
             black: levels.black.map(|d| d * std::f32::consts::LOG2_10),
             stretch: levels.slope,
+            pivot: std::array::from_fn(|c| {
+                (levels.pivot[c] - levels.black[c]) * levels.slope[c] * std::f32::consts::LOG2_10
+            }),
             scale: std::array::from_fn(|c| {
-                let pivot = (levels.pivot[c] - levels.black[c]) * levels.slope[c];
-                (f64::from(levels.value) / (10f64.powf(pivot.into()) - 1.)) as f32
+                let pivot = f64::from((levels.pivot[c] - levels.black[c]) * levels.slope[c]);
+                (f64::from(levels.value) / (1. - 10f64.powf(-pivot))) as f32
             }),
         }
     }
 
     /// The positive of camera sample `v`: scene-linear values, 0 at the black point and
-    /// below it, and 1 at the film's `dmax`, with denser film above it (at most `2^16`
-    /// times it, so valid narrow-range recipes stay finite).
+    /// below it, the levels' value at their pivot, and denser film above it, at most
+    /// `2^16` times the pivot's so valid narrow-range recipes stay finite. Computed
+    /// relative to the pivot, `(2^(x − pivot) − 2^−pivot) · scale`, so the bound applies
+    /// to the output as rendered.
     #[inline]
     pub(crate) fn apply(&self, v: [f32; 3]) -> [f32; 3] {
         let d = self.density_log2(v);
         std::array::from_fn(|c| {
-            let e = ((d[c] - self.black[c]) * self.stretch[c])
-                .clamp(MIN_EXPONENT, MAX_EXPONENT)
-                .exp2();
-            (e - 1.).max(0.) * self.scale[c]
+            let x = ((d[c] - self.black[c]) * self.stretch[c])
+                .clamp(MIN_EXPONENT, self.pivot[c] + MAX_EXPONENT);
+            ((x - self.pivot[c]).exp2() - (-self.pivot[c]).exp2()).max(0.) * self.scale[c]
         })
     }
 
@@ -130,15 +137,16 @@ impl Inversion {
     }
 
     /// The constants the GPU port reads (`slot::NEGATIVE`): on, black & white, the base's
-    /// log2, the black point in base-2 units, the stretch and the scale.
-    pub(crate) fn gpu(&self) -> [f32; 14] {
-        let mut out = [0.; 14];
+    /// log2, the black point in base-2 units, the stretch, the pivot and the scale.
+    pub(crate) fn gpu(&self) -> [f32; 17] {
+        let mut out = [0.; 17];
         out[0] = 1.;
         out[1] = self.black_white as u8 as f32;
         out[2..5].copy_from_slice(&self.log_base);
         out[5..8].copy_from_slice(&self.black);
         out[8..11].copy_from_slice(&self.stretch);
-        out[11..14].copy_from_slice(&self.scale);
+        out[11..14].copy_from_slice(&self.pivot);
+        out[14..17].copy_from_slice(&self.scale);
         out
     }
 

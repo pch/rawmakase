@@ -102,6 +102,42 @@ fn the_conversion_renders_the_models_levels() {
     }
 }
 
+/// A long density range renders as the levels say all the way up: the bound that keeps
+/// the output finite applies to it as rendered, past its pivot, not to the exposure
+/// before it is scaled down. The review's case: a picked base under levels 0 to 3.6
+/// rendered densities 3.0 and 3.6 alike, `dmax` at 0.0655.
+#[test]
+fn a_long_density_range_renders_as_its_levels_say() {
+    for base in [[0.5; 3], UNPICKED_BASE] {
+        let n = NegativeConversion {
+            film: FilmType::BlackWhite,
+            base,
+            dmin: [0.; 3],
+            dmax: [3.6; 3],
+        };
+        n.validate().unwrap();
+        for grey in [MID_GREY, crate::model::negative::grey_before(1.)] {
+            let inversion = Inversion::new(&n, false, grey);
+            let levels = n.levels(grey);
+            let mut last = 0f32;
+            for i in 1..=40 {
+                let d = 0.1 * i as f32;
+                let got = inversion.apply(base.map(|b| b * 10f32.powf(-d)));
+                let want = levels.render([d; 3]);
+                assert!(
+                    (got[0] / want[0] - 1.).abs() < 1e-3,
+                    "{base:?} {grey} at {d}: {got:?} {want:?}"
+                );
+                assert!(
+                    got[0] > last,
+                    "{base:?} {grey} at {d}: {got:?} after {last}"
+                );
+                last = got[0];
+            }
+        }
+    }
+}
+
 /// With the black point at the film's fog (no light) and `dmax` at the scene's white,
 /// the conversion gives back the scene the negative was exposed to: greys stay
 /// neutral whatever the layers' gammas and the base's colour, and so do colours.

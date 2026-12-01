@@ -3597,7 +3597,7 @@ fn the_gpu_port_takes_a_raws_conversion_and_leaves_a_rendered_files_to_the_cpu()
         ..Default::default()
     };
     let params = pixel_params::pixel_params((&im).into(), &positive).unwrap();
-    assert_eq!(params.get(pixel_params::slot::NEGATIVE), [0.; 14]);
+    assert_eq!(params.get(pixel_params::slot::NEGATIVE), [0.; 17]);
     let converted = Recipe {
         negative: Some(COLOUR.conversion(FilmType::Colour)),
         ..positive
