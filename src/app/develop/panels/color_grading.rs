@@ -458,16 +458,20 @@ fn hue_saturation_fields(
     // An arrow key past a field's end reports a change the limits undo: only
     // a value that moved names a step.
     let before = *grade;
-    if hue.changed() {
-        grade[0] = values::hue_from_degrees(degrees);
-        if grade[0] != before[0] {
-            name_step(step, rules::hue_step(region, grade[0]));
+    if hue.changed()
+        && let Some(hue) = values::hue_from_degrees(degrees)
+    {
+        grade[0] = hue;
+        if hue != before[0] {
+            name_step(step, rules::hue_step(region, hue));
         }
     }
-    if saturation.changed() {
-        grade[1] = values::saturation_from_percent(percent);
-        if grade[1] != before[1] {
-            name_step(step, rules::saturation_step(region, grade[1]));
+    if saturation.changed()
+        && let Some(saturation) = values::saturation_from_percent(percent)
+    {
+        grade[1] = saturation;
+        if saturation != before[1] {
+            name_step(step, rules::saturation_step(region, saturation));
         }
     }
 }
@@ -572,8 +576,9 @@ fn luminance_rail(
         &format!("{} Luminance", region.title()),
     )
     .changed()
+        && let Some(typed) = values::luminance_from_percent(percent)
     {
-        *value = values::luminance_from_percent(percent);
+        *value = typed;
     }
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(rail.left_top(), palette.tone(Tone::BAR));
