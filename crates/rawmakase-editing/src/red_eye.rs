@@ -165,8 +165,8 @@ pub fn switch_catchlight(op: &mut RedEyeOp, on: bool) {
 ///
 /// Pulling a catchlight in is not yet idempotent: on a correction nobody
 /// touched, a catchlight already pulled in to a strongly tilted pupil can
-/// move again by the last bit, and this returns a step for it. A model fix
-/// (`t3/catchlight-settles`) makes the fit settle.
+/// move again by the last bit, and this returns a step for it, until the
+/// model's fit settles.
 pub fn finish_edit(op: &mut RedEyeOp, before: &RedEyeOp) -> Option<Step> {
     op.fit_catchlight();
     (op != before).then(|| update_step(op.kind))
@@ -231,7 +231,9 @@ enum DragKind {
 impl CorrectionDrag {
     /// The drag a press at image-space `at` on `target` starts, among the
     /// photo's corrections `ops`. A correction pressed is selected (the front
-    /// end selects it) and moves with the drag; the catchlight follows the
+    /// end selects it, only when [`placing`](Self::placing) is `None`, since a
+    /// target no longer among `ops` starts a placing drag) and moves with the
+    /// drag; the catchlight follows the
     /// pointer; a press off every correction places one where it began, on
     /// release, at the circle's size and not the drag's, as in Lightroom. A
     /// target that is no correction of `ops` (a hit test from before they
