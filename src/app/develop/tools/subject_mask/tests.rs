@@ -690,6 +690,104 @@ fn a_selected_mask_survives_saving_and_reopening_without_the_store() {
     assert_eq!(read.data, (0..12).map(|i| 90 + i).collect::<Vec<u8>>());
 }
 
+/// The text the Masking drawer paints, one entry per label.
+fn masking_panel_texts(e: &mut Editor) -> Vec<String> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+            _ => {}
+        }
+    }
+    let ctx = e.context.clone();
+    let frame = e.begin_edit_frame();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400., 1400.),
+            )),
+            ..Default::default()
+        },
+        |ui| e.mask_panel(ui),
+    );
+    output.textures_delta.clear();
+    e.finish_edit_frame(frame, &ctx);
+    let mut out = Vec::new();
+    output.shapes.iter().for_each(|s| walk(&s.shape, &mut out));
+    out
+}
+
+/// How often the drawer says `text`.
+fn said(e: &mut Editor, text: &str) -> usize {
+    masking_panel_texts(e).iter().filter(|t| *t == text).count()
+}
+
+/// What a selection is doing or why it failed is said once in the drawer,
+/// also while a generated component is selected, whose Regenerate showed it
+/// a second time, under the component, whatever the selection was for.
+#[test]
+fn a_selections_status_is_said_once_with_a_generated_component_selected() {
+    let mut f = fixture(0.41);
+    let e = &mut f.editor;
+    let g = begin(e, subject(e));
+    finish(e, g, Ok(generated(41)));
+    e.view.masking.select_after_selection(0, 0);
+    assert_eq!(said(e, "Regenerate"), 1, "the component is shown");
+
+    // A new mask's selection failed.
+    e.selection.failure = Some((subject(e), Failure::NoSubject));
+    assert_eq!(said(e, "No person or animal found"), 1);
+    assert_eq!(said(e, "Try again"), 1);
+    assert_eq!(said(e, "Dismiss"), 1);
+
+    // The component's own regeneration failed.
+    e.selection.failure = Some((tile(e, "Subject", REFINE), Failure::Failed("boom".into())));
+    assert_eq!(said(e, "Selection failed: boom"), 1);
+    assert_eq!(said(e, "Try again"), 1);
+    e.selection.failure = None;
+
+    // Running, for a new mask and for the component.
+    let g = begin(e, sky(e));
+    assert_eq!(said(e, "Finding the sky…"), 1);
+    finish(e, g, Err(Failure::Cancelled));
+    let g = begin(e, tile(e, "Subject", REFINE));
+    assert_eq!(said(e, "Finding the subject…"), 1);
+
+    // A setup waiting while the component regenerates: the top shows the
+    // progress in place of the setup card, so the card is under the component.
+    let setup = Prompt::Setup {
+        request: sky(e),
+        setup: NeedsSetup {
+            what: "the sky model".into(),
+            bytes: 243_000_000,
+        },
+        guard: Guard::of(e.document.edit.recipe(), Target::NewMask),
+        then: Resume::Select,
+    };
+    e.selection.prompt = Some(setup);
+    assert_eq!(said(e, "Before “Select Sky” can run"), 1);
+    assert_eq!(said(e, "Finding the subject…"), 1);
+    finish(e, g, Err(Failure::Cancelled));
+    // And with nothing running, in the tiles' place.
+    assert_eq!(said(e, "Before “Select Sky” can run"), 1);
+    e.selection.prompt = None;
+
+    // Refining the component with clicks, and the clicks found nothing: said
+    // in the clicking card, which can try again.
+    e.selection.prompting = Some(Prompting {
+        request: tile(e, "Subject", REFINE),
+        input: collector(vec![at(0.5, 0.5, true)], None),
+        applied: Some((0, 0)),
+    });
+    e.selection.failure = Some((tile(e, "Subject", REFINE), Failure::NothingThere));
+    assert_eq!(
+        said(e, "Nothing selected there; click on the subject itself"),
+        1
+    );
+    assert_eq!(said(e, "Try again"), 1);
+}
+
 #[test]
 fn the_drawer_draws_in_every_state_a_selection_can_be_in() {
     let mut f = fixture(0.2);
