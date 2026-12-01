@@ -750,9 +750,17 @@ pub(in crate::app) struct LookBrowser {
     /// The tile under the pointer, by its key, and since when. Its preview is
     /// the Presets tab's: one shows at a time.
     pub(in crate::app) hover: Option<(String, Instant)>,
-    /// The tile "Browse looks" asked to show: its group opens, and it is
-    /// scrolled into view once drawn.
-    pub(in crate::app) reveal: Option<String>,
+    /// The tile "Browse looks" asked to show, by its section's name and its
+    /// key: that section opens, and the tile is scrolled into view once drawn.
+    pub(in crate::app) reveal: Option<(String, String)>,
+}
+
+impl LookBrowser {
+    /// Forgets the closed photo's hover and the tile it asked to show.
+    pub(in crate::app) fn clear_document(&mut self) {
+        self.hover = None;
+        self.reveal = None;
+    }
 }
 
 impl PresetBrowser {

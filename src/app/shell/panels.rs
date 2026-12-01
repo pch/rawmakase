@@ -296,6 +296,7 @@ impl Editor {
                 }
                 (Module::Develop, WorkspacePanel::Presets) => {
                     self.end_preset_hover();
+                    self.end_look_hover();
                     self.commit_snapshot_rename();
                 }
                 _ => {}

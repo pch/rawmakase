@@ -57,6 +57,8 @@ impl Editor {
     pub(in crate::app) fn refresh_preset_support(&mut self) {
         let had_preview = self.presets.preview.take().is_some();
         self.presets.hover = None;
+        // A look's preview goes too; resting on its tile shows it again.
+        self.looks.hover = None;
         if had_preview {
             self.schedule();
         }

@@ -513,3 +513,36 @@ fn clicking_the_photos_own_look_keeps_its_amount() {
     assert_eq!(editor.document.edit.recipe().profile_amount, 0.4);
     assert!(editor.document.edit.history().steps().0.is_empty());
 }
+
+/// A tile or a hover of the photo's own look shows the edit as it is, its Amount
+/// included, as a click on it changes nothing.
+#[test]
+fn the_photos_own_look_previews_as_it_is() {
+    let (_ctx, mut editor) = editor();
+    let (_, look) = fuji(&editor).remove(4);
+    let r = editor.document.edit.setup_mut();
+    r.profile = Some(look.clone());
+    r.profile_amount = 0.4;
+    let m = editor.document.metadata.clone().unwrap();
+    let recipe = editor.document.edit.recipe();
+    assert_eq!(super::chosen(recipe, Some(&look), &m).profile_amount, 0.4);
+    assert_eq!(super::chosen(recipe, None, &m).profile_amount, 1.);
+}
+
+/// Browse looks shows a favorite in its group, Favorites left as it was, and in
+/// Favorites once its group is hidden.
+#[test]
+fn browse_looks_finds_a_favorite_in_its_group_or_in_favorites() {
+    use crate::camera_profiles::film_looks::GROUP;
+    let (_ctx, mut editor) = editor();
+    let (_, look) = fuji(&editor).remove(3);
+    let key = super::favorite_key(&look);
+    editor.document.edit.setup_mut().profile = Some(look);
+    editor.profile_menu.favorites.insert(key);
+    let section = |e: &Editor| e.looks.reveal.as_ref().map(|(s, _)| s.clone());
+    editor.browse_looks();
+    assert_eq!(section(&editor).as_deref(), Some(GROUP));
+    editor.profile_menu.hidden_groups.insert(GROUP.into());
+    editor.browse_looks();
+    assert_eq!(section(&editor).as_deref(), Some("Favorites"));
+}

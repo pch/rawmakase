@@ -35,6 +35,15 @@ fn favorite_key(p: &CameraProfile) -> String {
     crate::camera_profiles::manage::key(&p.name, p.enhanced.as_ref().map(|l| l.uuid.as_str()))
 }
 
+/// Whether two profile choices are one. The pointers first: comparing a LUT's
+/// table would read megabytes each frame.
+pub(in crate::app) fn same(a: Option<&Arc<CameraProfile>>, b: Option<&Arc<CameraProfile>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+        (a, b) => a.is_none() && b.is_none(),
+    }
+}
+
 /// `recipe` with `profile` chosen as the Profile menu chooses it, the Treatment
 /// following: what a tile renders and a hover previews.
 pub(in crate::app) fn chosen(
@@ -42,6 +51,11 @@ pub(in crate::app) fn chosen(
     profile: Option<&Arc<CameraProfile>>,
     m: &Metadata,
 ) -> Recipe {
+    // The photo's own look is the edit as it is, its Amount included, as a
+    // click on it changes nothing.
+    if same(recipe.profile.as_ref(), profile) {
+        return recipe.clone();
+    }
     let mut r = recipe.clone();
     let old = r.choose_profile(profile.cloned(), Some(m));
     // A click's first black & white conversion also mixes the gray from the
@@ -114,7 +128,7 @@ fn sections(
     for (name, group) in layout.groups {
         let tiles = tiles(group.into_iter().flat_map(|(_, items)| items).collect());
         // The group holding the photo's look starts open.
-        let open = tiles.iter().any(|t| t.profile.as_ref() == current);
+        let open = tiles.iter().any(|t| same(t.profile.as_ref(), current));
         out.push(Section { name, tiles, open });
     }
     let query = filter.trim().to_lowercase();
@@ -282,10 +296,11 @@ impl Editor {
         let reveal = self.looks.reveal.take();
         for section in sections {
             let id = group_open_id(&section.name);
-            let revealed = reveal
+            let reveal = reveal
                 .as_ref()
-                .is_some_and(|key| section.tiles.iter().any(|t| t.key == *key));
-            if revealed {
+                .filter(|(name, _)| *name == section.name)
+                .map(|(_, key)| key);
+            if reveal.is_some() {
                 ui.ctx().data_mut(|d| d.insert_temp(id, true));
             }
             let open = force_open
@@ -316,11 +331,11 @@ impl Editor {
                         None,
                         1,
                         None,
-                        tile.profile.as_ref() == current,
+                        same(tile.profile.as_ref(), current),
                         enabled,
                     );
                     let response = named(response, &tile.title);
-                    if reveal.as_ref() == Some(&tile.key) {
+                    if reveal == Some(&tile.key) {
                         response.scroll_to_me(Some(egui::Align::Center));
                     }
                     if !ui.is_rect_visible(response.rect) {
@@ -337,6 +352,7 @@ impl Editor {
                         (star, star_id),
                         tile,
                         false,
+                        None,
                         enabled,
                         &self.profile_menu,
                         asked,
@@ -360,7 +376,7 @@ impl Editor {
                     let id = ui.id().with(("look-tile", &section.name, &tile.key));
                     let response = ui.interact(rect, id, Sense::click());
                     let response = named(response, &tile.title);
-                    if reveal.as_ref() == Some(&tile.key) {
+                    if reveal == Some(&tile.key) {
                         response.scroll_to_me(Some(egui::Align::Center));
                     }
                     if !ui.is_rect_visible(rect) {
@@ -374,19 +390,13 @@ impl Editor {
                         TileLook {
                             name: &tile.title,
                             enabled,
-                            selected: tile.profile.as_ref() == current,
+                            selected: same(tile.profile.as_ref(), current),
                             hovered: enabled && response.hovered(),
                         },
                     );
-                    let failed = match shown {
-                        thumbnails::Tile::Failed(why) => Some(why.to_owned()),
+                    let failed = match &shown {
+                        thumbnails::Tile::Failed(why) => Some(why.to_string()),
                         _ => None,
-                    };
-                    let response = match failed {
-                        Some(why) => {
-                            response.on_hover_text(format!("Thumbnail not rendered: {why}"))
-                        }
-                        None => response,
                     };
                     let star = egui::Rect::from_center_size(
                         egui::pos2(rect.right() - 12., rect.top() + 12.),
@@ -399,6 +409,7 @@ impl Editor {
                         (star, star_id),
                         tile,
                         true,
+                        failed.as_deref(),
                         enabled,
                         &self.profile_menu,
                         asked,
@@ -417,10 +428,16 @@ impl Editor {
     /// Chooses `profile` for the photo as the Profile menu does, in the edit
     /// frame drawing the tab: one History step, the Treatment following.
     pub(in crate::app) fn apply_look(&mut self, profile: Option<Arc<CameraProfile>>) {
-        self.end_look_hover();
+        let previewed = self.looks.hover.take().is_some() && self.presets.preview.take().is_some();
         // The photo's own look again changes nothing, its Amount included, as
         // choosing it again in the menu does.
-        if self.document.edit.recipe().profile == profile {
+        if same(
+            self.document.edit.recipe().profile.as_ref(),
+            profile.as_ref(),
+        ) {
+            if previewed {
+                self.schedule();
+            }
             return;
         }
         let m = self.document.metadata.clone();
@@ -432,7 +449,7 @@ impl Editor {
         if m.is_some() {
             self.follow_profile_treatment(old.as_deref());
         }
-        self.schedule();
+        // The edit frame renders the edit once it ends.
     }
 
     /// The pointer rests on tile `key`: once it has for [`HOVER_PREVIEW`], the
@@ -473,9 +490,13 @@ impl Editor {
     pub(in crate::app) fn browse_looks(&mut self) {
         self.set_develop_tab(crate::app::shell::panels::DevelopTab::Looks);
         self.open_develop_tabs();
+        // The tab panel was laid out before this click; draw it now.
+        self.context.request_repaint();
         let profile = self.document.edit.recipe().profile.clone();
         let rendered = (self.document.metadata.as_ref()).is_some_and(Metadata::is_rendered);
         self.looks.filter.clear();
+        // From the last section: a favorite is in its group too, and only in
+        // Favorites when its group is hidden.
         self.looks.reveal = sections(
             &self.document.profiles,
             &self.document.profile_groups,
@@ -485,11 +506,15 @@ impl Editor {
             "",
         )
         .into_iter()
-        // Past Favorites, where a favorite is listed first too.
-        .filter(|s| s.name != "Favorites")
-        .flat_map(|s| s.tiles)
-        .find(|t| t.profile == profile)
-        .map(|t| t.key);
+        .rev()
+        .find_map(|s| {
+            let key = s
+                .tiles
+                .into_iter()
+                .find(|t| same(t.profile.as_ref(), profile.as_ref()))?
+                .key;
+            Some((s.name, key))
+        });
     }
 
     /// Ends a hover over a look, rendering the edit again if it was previewed.
@@ -532,10 +557,21 @@ fn tile_item(
     (star, star_id): (egui::Rect, egui::Id),
     tile: &Tile,
     on_photo: bool,
+    failed: Option<&str>,
     enabled: bool,
     choices: &crate::app::presets::profile_manager::MenuChoices,
     asked: &mut Asked,
 ) {
+    // The whole title, which a narrow tile may cut, the copyright, then why the
+    // thumbnail failed, as a preset tile's.
+    let mut tip = tile.title.clone();
+    if let Some(p) = tile.profile.as_ref().filter(|p| !p.copyright.is_empty()) {
+        tip = format!("{tip}\n{}", p.copyright);
+    }
+    if let Some(why) = failed {
+        tip = format!("{tip}\nThumbnail not rendered: {why}");
+    }
+    let response = response.on_hover_text(tip);
     if let Some(p) = &tile.profile {
         let key = favorite_key(p);
         let favorite = choices.favorites.contains(&key);
@@ -560,13 +596,6 @@ fn tile_item(
     if response.hovered() {
         asked.hovered = Some((tile.key.clone(), tile.profile.clone()));
     }
-    // The whole title, which a narrow tile may cut, then the copyright.
-    let copyright = tile.profile.as_ref().map_or("", |p| p.copyright.as_str());
-    response.on_hover_text(if copyright.is_empty() {
-        tile.title.clone()
-    } else {
-        format!("{}\n{copyright}", tile.title)
-    });
 }
 
 /// What the tiles are rendered from: the decoded photo and its edit, `None`

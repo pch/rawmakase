@@ -82,7 +82,8 @@ browser does, without taking over the Basic panel as Lightroom's does.
   shared with the preset grid.
 - Outlined when it is the edit's profile; a star in the corner toggles the
   favorite in `MenuChoices` and saves the session, as Manage Profiles' star
-  does. The tile's hover text is the profile's copyright, as the menu item's is.
+  does. The tile's hover text is its title, which a tile may cut, then the
+  profile's copyright, as the menu item's is.
 - List view: the same rows without pictures, for people who prefer names.
 
 ### Hover and click
@@ -170,5 +171,15 @@ browser does, without taking over the Basic panel as Lightroom's does.
   too). At the tab's default width a tile is about 100 points, small for
   telling subtle looks apart; widening the panel is the answer for now, not a
   third view the Presets tab lacks.
+- An adversarial review by another provider's model (Gemini) found: a hover
+  or tile of the photo's own look showed it at 100% where a click keeps its
+  Amount; Browse looks missed a favorite whose group is hidden, and reopened
+  Favorites for one that isn't; the tab panel waited for the next input to
+  appear when Browse looks unfolded it; a look's hover outlived the places
+  that end the Presets tab's; profiles compared by value each frame (megabytes
+  for a LUT). All fixed. Left: a user group named "Favorites" shares the
+  Favorites section's open state and widget ids; the sections are built each
+  frame rather than cached as the preset list is; a failed look tile logs and
+  names its texture as a preset's.
 - Not covered by a test: long imported look names (past two lines the strip
   ends them with an ellipsis, as the preset tiles do).
