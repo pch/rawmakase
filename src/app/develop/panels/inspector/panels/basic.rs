@@ -148,8 +148,9 @@ pub(in crate::app::develop::panels::inspector) fn show(
         let matrix = "Default (camera matrix)";
         stacked_control(ui, "Profile", |ui| {
             // Browse looks sits at the drop-down's right, as wide as it is tall.
-            let browse = size::CONTROL + space::XS;
-            let menu = crate::app::ui::widgets::named_menu(crate::app::ui::widgets::dropdown(ui, "camera-profile")
+            let side = crate::app::ui::widgets::DROPDOWN_HEIGHT;
+            let browse = side + ui.spacing().item_spacing.x;
+            crate::app::ui::widgets::named_menu(crate::app::ui::widgets::dropdown(ui, "camera-profile")
                 .width(ui.available_width() - browse)
                 // Leave room for the import actions as well as the profiles.
                 .height(size::MENU * 12.)
@@ -237,7 +238,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
                         ui.close();
                     }
                 }), "Profile");
-            if browse_looks_button(ui, menu.response.rect.height())
+            if browse_looks_button(ui, side)
                 .on_hover_text("Browse looks: every profile and look as a thumbnail of this photo")
                 .clicked()
             {
