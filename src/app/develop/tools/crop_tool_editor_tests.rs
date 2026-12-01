@@ -572,13 +572,103 @@ fn viewport_frame(ctx: &egui::Context, editor: &mut Editor, events: Vec<egui::Ev
     viewport_frame_with(ctx, editor, events, egui::Modifiers::NONE);
 }
 
-/// A frame of Develop's viewport given `events`, with `modifiers` held.
+/// The pointer shows what a press on the crop takes: a corner's or a side's arrows
+/// within reach of its handle, else a hand for the whole crop, closed while it is
+/// dragged; held on a corner, the arrows stay however far the pointer goes. With
+/// Cmd held it is the Straighten ruler's crosshair.
+#[test]
+fn the_pointer_shows_the_crops_handle_it_would_take() {
+    use egui::CursorIcon;
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_crop(&ctx, "free", [0.2, 0.2, 0.8, 0.8]);
+    let rect = editor.view.shown_rect.expect("the photo is drawn");
+    let at = |x: f32, y: f32| rect.min + egui::vec2(x, y) * rect.size();
+    let hover = |editor: &mut Editor, p: egui::Pos2, m: egui::Modifiers| {
+        viewport_frame_with(&ctx, editor, vec![egui::Event::PointerMoved(p)], m)
+    };
+    let near = egui::vec2(10., 10.);
+    let none = egui::Modifiers::NONE;
+    for (p, cursor) in [
+        (at(0.2, 0.2) + near, CursorIcon::ResizeNwSe),
+        (at(0.8, 0.8) - near, CursorIcon::ResizeNwSe),
+        (at(0.8, 0.2) + egui::vec2(-10., 10.), CursorIcon::ResizeNeSw),
+        (at(0.2, 0.8) + egui::vec2(10., -10.), CursorIcon::ResizeNeSw),
+        (
+            at(0.2, 0.5) + egui::vec2(-12., 0.),
+            CursorIcon::ResizeHorizontal,
+        ),
+        (
+            at(0.5, 0.8) + egui::vec2(0., 12.),
+            CursorIcon::ResizeVertical,
+        ),
+        (at(0.5, 0.5), CursorIcon::Grab),
+    ] {
+        assert_eq!(hover(&mut editor, p, none), cursor, "at {p:?}");
+    }
+    assert_eq!(
+        hover(&mut editor, at(0.5, 0.5), egui::Modifiers::COMMAND),
+        CursorIcon::Crosshair
+    );
+    // Held on the top-left corner and dragged to the middle of the crop.
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: none,
+    };
+    // From the press on, before the drag has started.
+    let corner = at(0.2, 0.2);
+    assert_eq!(
+        viewport_frame_with(
+            &ctx,
+            &mut editor,
+            vec![egui::Event::PointerMoved(corner), button(corner, true)],
+            none,
+        ),
+        CursorIcon::ResizeNwSe
+    );
+    assert_eq!(
+        hover(&mut editor, at(0.3, 0.3), none),
+        CursorIcon::ResizeNwSe
+    );
+    assert_eq!(
+        hover(&mut editor, at(0.45, 0.45), none),
+        CursorIcon::ResizeNwSe
+    );
+    viewport_frame_with(&ctx, &mut editor, vec![button(at(0.45, 0.45), false)], none);
+    // Held in the middle of the crop, now smaller, a closed hand.
+    let (cx, cy) = crop_centre(editor.document.edit.recipe().crop);
+    let middle = at(cx, cy);
+    viewport_frame_with(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::PointerMoved(middle), button(middle, true)],
+        none,
+    );
+    assert_eq!(
+        hover(&mut editor, middle + egui::vec2(20., 0.), none),
+        CursorIcon::Grabbing
+    );
+    // Let go, an open hand again.
+    assert_eq!(
+        viewport_frame_with(
+            &ctx,
+            &mut editor,
+            vec![button(middle + egui::vec2(20., 0.), false)],
+            none,
+        ),
+        CursorIcon::Grab
+    );
+}
+
+/// A frame of Develop's viewport given `events`, with `modifiers` held, and the
+/// pointer it shows.
 fn viewport_frame_with(
     ctx: &egui::Context,
     editor: &mut Editor,
     events: Vec<egui::Event>,
     modifiers: egui::Modifiers,
-) {
+) -> egui::CursorIcon {
     let mut events = events;
     events.insert(0, egui::Event::ModifiersChanged(modifiers));
     let frame = editor.begin_edit_frame();
@@ -597,6 +687,7 @@ fn viewport_frame_with(
     );
     output.textures_delta.clear();
     editor.finish_edit_frame(frame, ctx);
+    output.platform_output.cursor_icon
 }
 
 /// Drags the crop's `handle` (as the viewport numbers them: 5 is the right side, 7 the

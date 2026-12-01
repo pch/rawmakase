@@ -3,7 +3,7 @@ use crate::app::Module;
 use crate::app::develop::before_after;
 use crate::app::develop::sample_points::Shown;
 use crate::app::develop::state::{Orientation, TextureMode, Tool};
-use crate::app::develop::tools::crop_drag::{CropDrag, HANDLE_REACH, Handle};
+use crate::app::develop::tools::crop_drag::{CropDrag, HANDLE_REACH, Handle, handle_cursor};
 use crate::app::develop::tools::crop_tool::{Attention, Guide, MIN_RULER, Ruler};
 use crate::app::ui::design::{Tone, radius, text};
 use crate::app::ui::icons::{self, Icon};
@@ -836,6 +836,20 @@ impl Editor {
                     1.,
                     Color32::WHITE,
                 );
+            }
+            // What a press takes, or what the drag holds: before the drag starts, the
+            // handle under the press, which it will take. The ruler's crosshair, set
+            // after it, wins.
+            let held = tools.is_pointer_button_down_on();
+            if let Some(drag) = self.view.crop_drag.filter(|_| held) {
+                ui.ctx().set_cursor_icon(handle_cursor(drag.handle(), true));
+            } else if let Some(p) = if held {
+                ui.input(|i| i.pointer.press_origin())
+            } else {
+                tools.hover_pos()
+            } {
+                let handle = Handle::pressed(on_screen, p.into(), HANDLE_REACH);
+                ui.ctx().set_cursor_icon(handle_cursor(handle, held));
             }
             let ruling = self.straighten_ruler(ui, &tools, rect);
             let alt = ui.input(|i| i.modifiers.alt);
