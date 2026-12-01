@@ -123,11 +123,218 @@ fn what_can_t_become_a_root_there_stays_or_is_refused() -> Result<()> {
     assert_eq!(plan.summary().folders, ["2022"]);
     assert_eq!(plan.summary().stays[0].0, "2024");
     std::fs::remove_file(top.join("2024"))?;
-    // A folder of its name there that isn't a root of the catalog: no root
-    // to merge with, so it stays.
+    // A link to a folder of its name: no folder to merge with. Making a
+    // directory link on Windows needs a privilege tests don't have.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(fx.root.join("2022"), top.join("2024"))?;
+        let why = refused(beside(&fx, &["2024"], &top));
+        assert!(why.contains("already there"), "{why}");
+    }
+    Ok(())
+}
+
+/// What the merge of `plan`'s one folder counts.
+fn counts(plan: &Plan) -> &MergeCounts {
+    let [m] = &plan.summary().merges[..] else {
+        panic!("{:?}", plan.summary())
+    };
+    m
+}
+
+#[test]
+fn a_folder_of_its_name_the_catalog_has_no_root_for_is_merged_with_and_becomes_one() -> Result<()> {
+    let (mut fx, top) = lightroom();
+    let mine = fx.root_id();
+    let (a, b) = (fx.photo("2022/a.NEF"), fx.photo("2022/sub/b.NEF"));
+    // An empty folder `2022` there that the catalog doesn't know.
+    std::fs::create_dir(top.join("2022"))?;
+    let was = before(&fx);
+    let mut plan = fx.plan(beside(&fx, &["2022"], &top));
+    assert!(plan.is_empty(), "asked first");
+    let m = counts(&plan);
+    assert_eq!(m.with, MergeWith::NewRoot(top.join("2022")));
+    assert_eq!((m.photos, m.duplicates, m.collisions), (2, 0, 0));
+    // Asked, not yet merged: nothing has changed.
+    assert!(root_at(&fx, &top.join("2022")).is_none());
+    plan.choose(Some(MergeChoice::default()));
+    let batch = plan.batch().clone();
+    let trash = FakeTrash::new(&fx);
+    let outcome = execute::execute_with(
+        &mut fx.cat,
+        plan.confirm(),
+        &trash,
+        Cancel::NEVER,
+        &Faulty::default(),
+    )?;
+    assert!(outcome.stopped.is_none(), "{outcome:?}");
+    assert_eq!(std::fs::read(top.join("2022/a.NEF"))?, bytes("2022/a.NEF"));
+    assert!(top.join("2022/a.xmp").is_file() && top.join("2022/sub/b.NEF").is_file());
+    assert!(
+        !fx.root.join("2022").exists(),
+        "emptied, it went to the Trash"
+    );
+    let new = root_at(&fx, &top.join("2022")).expect("a root folder now");
+    assert_ne!(new, mine);
+    let photos = fx.cat.photos()?;
+    let path = |id| photos.iter().find(|p| p.id == id).unwrap().path.clone();
+    assert_eq!(path(a), top.join("2022/a.NEF"));
+    assert_eq!(path(b), top.join("2022/sub/b.NEF"));
+    assert_eq!(place(&fx, fx.folder_at(&top.join("2022/sub"))).0, new);
+    // Only kinds every release reads: the root is added by no step of its own.
+    assert!(
+        kinds(&fx, &batch).iter().all(|k| k != "new_root"),
+        "{:?}",
+        kinds(&fx, &batch)
+    );
+    check(&fx, &was, &Recovery::default(), &batch);
+    Ok(())
+}
+
+#[test]
+fn what_is_in_a_folder_the_catalog_doesn_t_know_is_compared_and_stays() -> Result<()> {
+    let mut fx = fixture(&["2022/a.NEF", "2022/c.NEF", "2022/sub/b.NEF"]);
+    let top = fx.dir.path().canonicalize()?;
+    let (a, c) = (fx.photo("2022/a.NEF"), fx.photo("2022/c.NEF"));
+    // There already: a.NEF with the same bytes, c.NEF with others, and a
+    // file of its own.
+    let there = top.join("2022");
+    std::fs::create_dir(&there)?;
+    std::fs::write(there.join("a.NEF"), bytes("2022/a.NEF"))?;
+    std::fs::write(there.join("c.NEF"), b"another photo")?;
+    std::fs::write(there.join("notes.txt"), b"notes")?;
+    let mut plan = fx.plan(beside(&fx, &["2022"], &top));
+    let m = counts(&plan);
+    assert_eq!(
+        (m.photos, m.duplicates, m.duplicates_kept, m.collisions),
+        (1, 1, 1, 1),
+        "{m:?}"
+    );
+    plan.choose(Some(MergeChoice {
+        duplicates: Duplicates::Trash,
+        collisions: Collisions::KeepBoth,
+    }));
+    let trash = FakeTrash::new(&fx);
+    let _ = execute::execute_with(
+        &mut fx.cat,
+        plan.confirm(),
+        &trash,
+        Cancel::NEVER,
+        &Faulty::default(),
+    )?;
+    let photos = fx.cat.photos()?;
+    let path = |id| photos.iter().find(|p| p.id == id).unwrap().path.clone();
+    // The duplicate stays: the copy there isn't a photo of the catalog.
+    assert_eq!(path(a), fx.root.join("2022/a.NEF"));
+    assert!(fx.root.join("2022/a.NEF").is_file());
+    // The collision moved under a free name; nothing there was replaced or
+    // added to the catalog.
+    assert_eq!(path(c), there.join("c-2.NEF"));
+    assert_eq!(std::fs::read(there.join("c.NEF"))?, b"another photo");
+    assert_eq!(std::fs::read(there.join("notes.txt"))?, b"notes");
+    assert!(there.join("sub/b.NEF").is_file());
+    let new = root_at(&fx, &there).expect("a root folder now");
+    assert_eq!(fx.root_of(fx.folder_at(&there)), new);
+    let in_there: Vec<&PathBuf> = photos
+        .iter()
+        .map(|p| &p.path)
+        .filter(|p| p.parent() == Some(there.as_path()))
+        .collect();
+    assert_eq!(in_there, [&there.join("c-2.NEF")], "c-2 alone");
+    Ok(())
+}
+
+#[test]
+fn of_several_folders_one_merges_with_a_folder_the_catalog_doesn_t_know() -> Result<()> {
+    let (mut fx, top) = lightroom();
+    let c = fx.photo("2024/c.NEF");
     std::fs::create_dir(top.join("2024"))?;
-    let why = refused(beside(&fx, &["2024"], &top));
-    assert!(why.contains("already there"), "{why}");
+    let mut plan = fx.plan(beside(&fx, &["2022", "2024"], &top));
+    assert_eq!(plan.summary().folders, ["2022"]);
+    assert_eq!(counts(&plan).folder, "2024");
+    plan.choose(Some(MergeChoice::default()));
+    let trash = FakeTrash::new(&fx);
+    let _ = execute::execute_with(
+        &mut fx.cat,
+        plan.confirm(),
+        &trash,
+        Cancel::NEVER,
+        &Faulty::default(),
+    )?;
+    assert!(root_at(&fx, &top.join("2022")).is_some());
+    let new = root_at(&fx, &top.join("2024")).expect("a root folder now");
+    let photos = fx.cat.photos()?;
+    assert_eq!(
+        photos.iter().find(|p| p.id == c).unwrap().path,
+        top.join("2024/c.NEF")
+    );
+    assert_eq!(fx.cat.roots()?.len(), 3, "{new:?}");
+    Ok(())
+}
+
+#[test]
+fn a_folder_the_catalog_doesn_t_know_on_another_drive_is_merged_with_by_copies() -> Result<()> {
+    let (mut fx, top) = lightroom();
+    let drive = top.join("drive2");
+    std::fs::create_dir_all(drive.join("2022"))?;
+    let disk = far_at(&drive, Far::Ids);
+    let trash = FakeTrash::new(&fx);
+    let a = fx.photo("2022/a.NEF");
+    let mut plan = fx.plan_on(beside(&fx, &["2022"], &drive), &disk)?;
+    assert_eq!(counts(&plan).with, MergeWith::NewRoot(drive.join("2022")));
+    plan.choose(Some(MergeChoice::default()));
+    let outcome = execute::execute_with(&mut fx.cat, plan.confirm(), &trash, Cancel::NEVER, &disk)?;
+    assert!(outcome.stopped.is_none(), "{outcome:?}");
+    assert_eq!(
+        std::fs::read(drive.join("2022/a.NEF"))?,
+        bytes("2022/a.NEF")
+    );
+    assert!(drive.join("2022/sub/b.NEF").is_file());
+    let new = root_at(&fx, &drive.join("2022")).expect("a root folder now");
+    let photos = fx.cat.photos()?;
+    assert_eq!(
+        photos.iter().find(|p| p.id == a).unwrap().path,
+        drive.join("2022/a.NEF")
+    );
+    assert_eq!(fx.root_of(fx.folder_at(&drive.join("2022/sub"))), new);
+    Ok(())
+}
+
+#[test]
+fn left_where_it_is_or_changed_after_the_question_nothing_changes() -> Result<()> {
+    let (mut fx, top) = lightroom();
+    let a = fx.photo("2022/a.NEF");
+    std::fs::create_dir(top.join("2022"))?;
+    // Left where it is: refused, as one folder that can't go is.
+    let mut plan = fx.plan(beside(&fx, &["2022"], &top));
+    plan.choose(None);
+    assert!(plan.is_empty());
+    // Changed after the question: a file arrives there with a photo's name.
+    let mut plan = fx.plan(beside(&fx, &["2022"], &top));
+    plan.choose(Some(MergeChoice::default()));
+    std::fs::write(top.join("2022/a.NEF"), b"arrived")?;
+    let trash = FakeTrash::new(&fx);
+    let refused = execute::execute_with(
+        &mut fx.cat,
+        plan.confirm(),
+        &trash,
+        Cancel::NEVER,
+        &Faulty::default(),
+    );
+    assert!(
+        matches!(&refused, Err(FileOpError::Destination(why)) if why.contains("changed")),
+        "{refused:?}"
+    );
+    assert!(root_at(&fx, &top.join("2022")).is_none(), "no root left");
+    assert_eq!(fx.cat.roots()?.len(), 1);
+    assert_eq!(
+        std::fs::read(fx.root.join("2022/a.NEF"))?,
+        bytes("2022/a.NEF")
+    );
+    assert_eq!(std::fs::read(top.join("2022/a.NEF"))?, b"arrived");
+    let photos = fx.cat.photos()?;
+    let at = &photos.iter().find(|p| p.id == a).unwrap().path;
+    assert_eq!(at, &fx.root.join("2022/a.NEF"));
     Ok(())
 }
 
@@ -259,6 +466,58 @@ fn an_older_release_reads_the_kind_as_unknown() {
     // A release before this one knew every kind but this one, and fails
     // closed on what it can't read (`journal::Kind::from_str`).
     assert_eq!(journal::Kind::NewRoot.as_str(), "new_root");
+}
+
+#[test]
+fn stop_before_a_merge_into_a_folder_the_catalog_doesn_t_know_leaves_no_root() -> Result<()> {
+    let (mut fx, top) = lightroom();
+    std::fs::create_dir(top.join("2022"))?;
+    let mut plan = fx.plan(beside(&fx, &["2022"], &top));
+    plan.choose(Some(MergeChoice::default()));
+    let trash = FakeTrash::new(&fx);
+    // Stop is pressed as the run begins: nothing is merged.
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    let outcome = execute::execute_with(
+        &mut fx.cat,
+        plan.confirm(),
+        &trash,
+        Cancel::new(&stop),
+        &Faulty::default(),
+    )?;
+    assert!(outcome.items.is_empty(), "{outcome:?}");
+    assert!(root_at(&fx, &top.join("2022")).is_none(), "no root left");
+    assert_eq!(fx.cat.roots()?.len(), 1);
+    assert!(fx.root.join("2022/a.NEF").is_file());
+    Ok(())
+}
+
+#[test]
+fn a_root_added_around_one_of_two_folders_after_the_question_adds_neither() -> Result<()> {
+    let (mut fx, top) = lightroom();
+    std::fs::create_dir(top.join("2022"))?;
+    std::fs::create_dir(top.join("2024"))?;
+    let mut plan = fx.plan(beside(&fx, &["2022", "2024"], &top));
+    assert_eq!(plan.summary().merges.len(), 2);
+    plan.choose(Some(MergeChoice::default()));
+    // The second becomes a root by Add Folder meanwhile.
+    std::fs::write(top.join("2024/z.NEF"), bytes("2024/z.NEF"))?;
+    fx.cat.add_folder(&top.join("2024"))?;
+    assert_eq!(fx.cat.roots()?.len(), 2);
+    let trash = FakeTrash::new(&fx);
+    let refused = execute::execute_with(
+        &mut fx.cat,
+        plan.confirm(),
+        &trash,
+        Cancel::NEVER,
+        &Faulty::default(),
+    );
+    assert!(
+        matches!(&refused, Err(FileOpError::Destination(why)) if why.contains("changed")),
+        "{refused:?}"
+    );
+    assert!(root_at(&fx, &top.join("2022")).is_none(), "no root left");
+    assert_eq!(fx.cat.roots()?.len(), 2, "{:?}", fx.cat.roots()?);
+    Ok(())
 }
 
 #[test]

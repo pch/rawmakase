@@ -78,7 +78,7 @@ pub fn execute(
 /// [`execute`] on `disk`.
 pub(super) fn execute_with(
     catalog: &mut Catalog,
-    Confirmed(plan): Confirmed,
+    Confirmed(mut plan): Confirmed,
     trash: &dyn Trash,
     cancel: Cancel<'_>,
     disk: &dyn Disk,
@@ -118,25 +118,68 @@ pub(super) fn execute_with(
         }
     };
     // Merges are planned again under the lock, every file compared again,
-    // and nothing runs unless that plan is the one confirmed.
-    if let (Some(choice), Some(request)) = (plan.merges.choice, &plan.merges.request) {
+    // and nothing runs unless that plan is the one confirmed. A folder
+    // merged with that the catalog has no root for becomes one first: the
+    // plan made again merges into that root, and its steps are the ones
+    // that run. When it doesn't run, the roots added are taken out again.
+    let mut adopted = Vec::new();
+    if let (Some(choice), Some(request)) = (plan.merges.choice, plan.merges.request.clone()) {
         let watch = super::merge::Watch {
             cancel,
             hashing: None,
         };
-        let mut again = super::plan::plan_as(
+        let Some(added) = super::merge::adopt(catalog, &plan.merges.moves)? else {
+            return Err(FileOpError::Destination(MERGE_CHANGED.into()));
+        };
+        let again = super::plan::plan_as(
             catalog,
-            request.clone(),
+            request,
             disk,
             Some(trash),
             plan.batch.clone(),
             watch,
-        )?;
-        again.choose(Some(choice));
-        if again.merge_key() != plan.merge_key() {
-            return Err(FileOpError::Destination(MERGE_CHANGED.into()));
+        )
+        .map(|mut again| {
+            again.choose(Some(choice));
+            super::merge::adopted(&mut again.merges.moves, &added);
+            again
+        });
+        match again {
+            Ok(again) if again.merge_key() == plan.merge_key() => {
+                if !added.is_empty() {
+                    plan.merges.moves = again.merges.moves;
+                }
+                adopted = added;
+            }
+            again => {
+                super::merge::unadopt(catalog, &added, &plan.batch)?;
+                again.map(drop)?;
+                return Err(FileOpError::Destination(MERGE_CHANGED.into()));
+            }
         }
     }
+    let batch = plan.batch.clone();
+    let run = run_confirmed(catalog, plan, &busy, trash, cancel, disk);
+    // A folder made a root that nothing was merged into (Stop, an error, a
+    // folder before it left unfinished) is taken out again.
+    let unadopted = super::merge::unadopt(catalog, &adopted, &batch);
+    let mut outcome = run?;
+    if let Err(e) = unadopted {
+        outcome.stopped.get_or_insert_with(|| format!("{e:#}"));
+    }
+    Ok(outcome)
+}
+
+/// Runs confirmed `plan`, its merges planned again already, with `busy`
+/// the photos an unfinished operation involves.
+fn run_confirmed(
+    catalog: &mut Catalog,
+    plan: super::Plan,
+    busy: &HashSet<PhotoId>,
+    trash: &dyn Trash,
+    cancel: Cancel<'_>,
+    disk: &dyn Disk,
+) -> Result<Outcome, FileOpError> {
     let computer = catalog.opener.computer.id.clone();
     let folders = Folders::index(&catalog.db.snapshot(|s| locate_folders(s, &computer))?);
     let run = Run {
@@ -165,7 +208,7 @@ pub(super) fn execute_with(
     }
     // Folders moved together go one after another; one that doesn't move
     // stays, its own work undone as its item says, and the next one goes.
-    let mut go_on = match run.trees(catalog, &plan.trees, &busy, cancel) {
+    let mut go_on = match run.trees(catalog, &plan.trees, busy, cancel) {
         Ok(go_on) => go_on,
         Err(e) => {
             stopped = Some(format!("{e:#}"));
@@ -180,7 +223,7 @@ pub(super) fn execute_with(
             if !go_on || cancel.is_cancelled() {
                 break;
             }
-            go_on = match run.merge(catalog, merge, choice, &busy, cancel) {
+            go_on = match run.merge(catalog, merge, choice, busy, cancel) {
                 Ok(go_on) => go_on,
                 Err(e) => {
                     stopped = Some(format!("{e:#}"));
@@ -201,7 +244,7 @@ pub(super) fn execute_with(
             stopped = Some(format!("{e:#}"));
         }
     }
-    if let Err(e) = run.items(catalog, items, &busy, cancel) {
+    if let Err(e) = run.items(catalog, items, busy, cancel) {
         stopped = Some(format!("{e:#}"));
     }
     let mut outcome = super::outcome(catalog, &plan.batch)?;

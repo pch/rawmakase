@@ -1150,13 +1150,25 @@ fn beside_question(
         if let Some(across) = &s.across {
             lines.push(merges_across_line(across));
         }
-        let title = match s.merges.as_slice() {
-            [one] => format!(
+        lines.extend(becoming_roots(plan));
+        // A folder there the catalog has no root for isn't a root folder yet,
+        // so the title doesn't call it one.
+        let roots = s
+            .merges
+            .iter()
+            .all(|m| matches!(m.with, file_ops::MergeWith::Folder(..)));
+        let title = match (s.merges.as_slice(), roots) {
+            ([one], true) => format!(
                 "Merge folder “{}” into the root folder of its name?",
                 one.folder
             ),
-            several => format!(
+            ([one], false) => format!("Merge folder “{}” into the folder of its name?", one.folder),
+            (several, true) => format!(
                 "Merge {} into the root folders of their names?",
+                widgets::plural(several.len(), "folder", "folders")
+            ),
+            (several, false) => format!(
+                "Merge {} into the folders of their names?",
                 widgets::plural(several.len(), "folder", "folders")
             ),
         };
@@ -1178,6 +1190,7 @@ fn beside_question(
     }
     lines.extend(stays_lines(&s.stays));
     lines.extend(merge::lines(plan, drive));
+    lines.extend(becoming_roots(plan));
     if let Some(across) = &s.across {
         lines.push(folders_across_line(
             s.folders.len() + merging(plan),
@@ -1225,6 +1238,29 @@ thread_local! {
     /// it stands for.
     pub(super) static SHOWN_AS: std::cell::RefCell<Option<(std::path::PathBuf, std::path::PathBuf)>> =
         const { std::cell::RefCell::new(None) };
+}
+
+/// What the question to move folders beside the roots says of the folders
+/// they merge with that the catalog has no root for: each becomes one, and
+/// what is in it already stays out of the catalog.
+fn becoming_roots(plan: &Plan) -> Option<String> {
+    let new: Vec<String> = plan
+        .summary()
+        .merges
+        .iter()
+        .filter(|m| matches!(m.with, file_ops::MergeWith::NewRoot(_)))
+        .map(|m| m.folder.clone())
+        .collect();
+    match new.as_slice() {
+        [] => None,
+        [one] => Some(format!(
+            "“{one}” there isn't in the catalog yet: it becomes a root folder, and the files already in it stay as they are, not added to the catalog."
+        )),
+        several => Some(format!(
+            "{} there aren't in the catalog yet: each becomes a root folder, and the files already in them stay as they are, not added to the catalog.",
+            names_line(several)
+        )),
+    }
 }
 
 /// "Move folder “trip” and its 3 folders, 120 photos and 14 other files
@@ -2427,11 +2463,26 @@ impl Editor {
         };
         if let (Some(counts), Some(library)) = (merged, &mut self.library) {
             let now = library.session.catalog().folders().unwrap_or_default();
+            let roots = library.session.catalog().roots().unwrap_or_default();
             for m in counts {
                 if in_subtree(&now, m.root, &m.from).next().is_some() {
                     continue;
                 }
-                library.folder_renamed(m.root, &m.from, m.to_root, &m.to);
+                match &m.with {
+                    file_ops::MergeWith::Folder(to_root, to) => {
+                        library.folder_renamed(m.root, &m.from, *to_root, to);
+                    }
+                    // The folder merged with became a root, added at the
+                    // path the merge named: shown as that root.
+                    file_ops::MergeWith::NewRoot(dir) => {
+                        let new = roots
+                            .iter()
+                            .find(|(_, original, _)| std::path::Path::new(original) == dir);
+                        if let Some((new, ..)) = new {
+                            library.folder_renamed(m.root, &m.from, *new, "");
+                        }
+                    }
+                }
             }
         }
         // A selection in a folder put in the Trash goes to its parent.

@@ -388,6 +388,20 @@ pub(super) fn relocate(
     plan_to(catalog, disk, root, folder, Dest::Folder(to_root, &to))
 }
 
+/// Plans moving the folder at logical path `folder` of `root` out of its
+/// root into directory `dir`, beside the catalog's roots, where it becomes
+/// a root of its own (`new_root`), on this computer.
+pub(super) fn relocate_beside(
+    catalog: &Catalog,
+    disk: &dyn Disk,
+    root: RootId,
+    folder: &str,
+    dir: &Path,
+) -> Result<TreeMove, FileOpError> {
+    known(catalog, root, folder)?;
+    plan_to(catalog, disk, root, folder, Dest::NewRoot(dir))
+}
+
 /// Why a root folder isn't moved with other folders.
 const ROOT_WITH_OTHERS: &str = "A root folder is moved on its own, with Move Folder… in its menu. Choose only folders inside root folders to move several at once.";
 
@@ -488,8 +502,7 @@ pub(super) fn relocate_several(
             Where::Beside(_) if folder.is_empty() => {
                 Err(refuse("It is a root folder already.".into()))
             }
-            Where::Beside(dir) => known(catalog, *root, folder)
-                .and_then(|()| plan_to(catalog, disk, *root, folder, Dest::NewRoot(dir))),
+            Where::Beside(dir) => relocate_beside(catalog, disk, *root, folder, dir),
         };
         match planned {
             Ok(tree) => trees.push(tree),
@@ -498,7 +511,9 @@ pub(super) fn relocate_several(
                     Where::Into(to_root, parent) => {
                         super::merge::clash_at(catalog, disk, *root, folder, to_root, parent)?
                     }
-                    Where::Beside(dir) => super::merge::root_clash_at(catalog, *root, folder, dir)?,
+                    Where::Beside(dir) => {
+                        super::merge::root_clash_at(catalog, disk, *root, folder, dir)?
+                    }
                 };
                 match clash {
                     Some(clash) => clashes.push(clash),

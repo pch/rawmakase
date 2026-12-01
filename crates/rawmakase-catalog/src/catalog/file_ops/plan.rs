@@ -1298,6 +1298,25 @@ impl<'a> Files<'a> {
         Ok(target)
     }
 
+    /// The folder at logical path `logical` below directory `dir`, beside
+    /// the catalog's roots, that the catalog has no root for, as where
+    /// files go: as [`Self::destination`] has it once `dir` is a root,
+    /// without the root to add the catalog's folder to.
+    pub(super) fn destination_in(
+        &mut self,
+        dir: &Path,
+        logical: &str,
+    ) -> Result<Target, FileOpError> {
+        let path = names(logical).fold(dir.to_path_buf(), |path, name| path.join(name));
+        let target = self.destination_at(None, &path, dir)?;
+        if !self.folders.over(&target.dir).is_empty() {
+            return Err(FileOpError::Destination(
+                "The catalog has another folder there.".into(),
+            ));
+        }
+        Ok(target)
+    }
+
     /// Folder `name` to make below logical folder `parent` of `root`,
     /// checked, and it as where files go.
     fn new_folder(
