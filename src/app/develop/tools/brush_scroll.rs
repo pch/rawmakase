@@ -3,6 +3,8 @@
 //! Shift it changes the feather; with Option/Alt it sizes the mask's Erase brush.
 use crate::app::Editor;
 use crate::app::develop::state::Tool;
+pub(in crate::app) use crate::edit_session::steps::Adjust;
+use crate::edit_session::steps::Steps;
 use eframe::egui;
 use std::time::{Duration, Instant};
 
@@ -10,19 +12,8 @@ use std::time::{Duration, Instant};
 const POINTS_PER_LINE: f32 = 40.;
 /// Lines a page of scrolling counts as.
 const LINES_PER_PAGE: f32 = 10.;
-/// How much one notch scales a size, as `[` and `]` do.
-const SIZE_STEP: f32 = 1.15;
-/// How much one notch changes a feather.
-const FEATHER_STEP: f32 = 0.1;
 /// Scrolling with pauses shorter than this is one gesture, one History step.
 const GESTURE_PAUSE: Duration = Duration::from_millis(400);
-
-/// What a scroll changes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum Adjust {
-    Size,
-    Feather,
-}
 
 /// Which mask brush a scroll changes: the one in use, or Erase while Option/Alt is
 /// held, as the cursor shows.
@@ -82,11 +73,7 @@ impl Scroll {
                 };
                 (lines != 0.).then_some(Scroll {
                     lines,
-                    adjust: if modifiers.shift {
-                        Adjust::Feather
-                    } else {
-                        Adjust::Size
-                    },
+                    adjust: Adjust::with_shift(modifiers.shift),
                     brush: if modifiers.alt {
                         MaskBrush::Erase
                     } else {
@@ -96,11 +83,9 @@ impl Scroll {
             })
             .collect()
     }
-    fn scale(self) -> f32 {
-        SIZE_STEP.powf(self.lines)
-    }
-    fn feather(self, feather: f32) -> f32 {
-        (feather + FEATHER_STEP * self.lines).clamp(0., 1.)
+    /// How far it steps a size or a feather: one notch as far as `[` or `]`.
+    fn steps(self) -> Steps {
+        Steps::Notches(self.lines)
     }
 }
 
@@ -190,21 +175,7 @@ impl Editor {
             if op.is_some() {
                 self.view.wheel.scrolled();
             }
-            match scroll.adjust {
-                Adjust::Size => {
-                    tool.size = (tool.size * scroll.scale()).clamp(0.001, 0.25);
-                    // A Generate spot keeps the size its patch was made for.
-                    if let Some(op) = op.filter(|op| !op.is_generated()) {
-                        op.set_radius((op.radius() * scroll.scale()).clamp(0.001, 0.25));
-                    }
-                }
-                Adjust::Feather => {
-                    tool.feather = scroll.feather(tool.feather);
-                    if let Some(op) = op {
-                        op.feather = scroll.feather(op.feather);
-                    }
-                }
-            }
+            tool.brush.step(scroll.adjust, scroll.steps(), op);
         } else if self.view.is(Tool::Mask) && self.mask_brush_shown() {
             let t = &mut self.view.masking;
             let brush = match scroll.brush {
@@ -212,11 +183,11 @@ impl Editor {
                 MaskBrush::Current => &mut t.brushes[t.brush],
             };
             match scroll.adjust {
-                Adjust::Size => brush.size = (brush.size * scroll.scale()).clamp(0.002, 0.5),
-                Adjust::Feather => brush.feather = scroll.feather(brush.feather),
+                Adjust::Size => brush.size = scroll.steps().scale(brush.size).clamp(0.002, 0.5),
+                Adjust::Feather => brush.feather = scroll.steps().feather(brush.feather),
             }
         } else if self.view.is(Tool::RedEye) && scroll.adjust == Adjust::Size {
-            self.view.red_eye.scale(scroll.scale());
+            self.view.red_eye.step(scroll.steps());
         }
     }
 }

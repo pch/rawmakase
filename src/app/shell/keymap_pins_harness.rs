@@ -748,8 +748,8 @@ impl Fixture {
             "remove",
             format!(
                 "size {} feather {} selected {:?} pins {} visualize {}",
-                r.size,
-                r.feather,
+                r.brush.size,
+                r.brush.feather,
                 r.selected,
                 if r.hide_pins { "hidden" } else { "shown" },
                 r.visualize
