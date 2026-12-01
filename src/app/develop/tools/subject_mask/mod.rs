@@ -328,6 +328,32 @@ pub(in crate::app) struct Prompting {
     pub(in crate::app) input: Collector,
     /// The mask and component the first result made (or the one being regenerated).
     applied: Option<(usize, usize)>,
+    /// The masks as they were when aiming began, or the latest result was
+    /// applied: the mask list and Undo stay live while aiming, and the
+    /// indices above name a mask by place.
+    guard: Guard,
+}
+impl Prompting {
+    fn new(request: Request, applied: Option<(usize, usize)>, recipe: &Recipe) -> Self {
+        Self {
+            guard: Guard::of(recipe, aimed_target(request.target, applied)),
+            request,
+            input: Collector::default(),
+            applied,
+        }
+    }
+    /// What the next click or box does.
+    fn target(&self) -> Target {
+        aimed_target(self.request.target, self.applied)
+    }
+}
+/// What a click or box does while aiming at `asked`: makes it, or, once a
+/// result was `applied`, refines that.
+fn aimed_target(asked: Target, applied: Option<(usize, usize)>) -> Target {
+    match applied {
+        Some((mask, component)) => Target::Regenerate { mask, component },
+        None => asked,
+    }
 }
 
 #[derive(Default)]
@@ -469,9 +495,12 @@ impl Editor {
                 Some(group) => group.room_for_another().map_err(|f| f.message()),
                 None => Err(changed()),
             },
+            // Only a raster is refined; another shape there is another
+            // component than the one asked for.
             Target::Regenerate { mask, component } => masks
                 .get(mask)
                 .and_then(|m| m.components.get(component))
+                .filter(|c| matches!(c.shape, MaskShape::Bitmap(_)))
                 .map(|_| ())
                 .ok_or_else(changed),
         }
@@ -521,14 +550,15 @@ impl Editor {
         }
         self.selection.failure = None;
         let hint = request.generator.aim_hint();
-        self.selection.prompting = Some(Prompting {
-            applied: match request.target {
-                Target::Regenerate { mask, component } => Some((mask, component)),
-                _ => None,
-            },
+        let applied = match request.target {
+            Target::Regenerate { mask, component } => Some((mask, component)),
+            _ => None,
+        };
+        self.selection.prompting = Some(Prompting::new(
             request,
-            input: Collector::default(),
-        });
+            applied,
+            self.document.edit.recipe(),
+        ));
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
         self.messages.note(hint);
     }
@@ -569,11 +599,11 @@ impl Editor {
             return;
         }
         self.selection.failure = None;
-        self.selection.prompting = Some(Prompting {
+        self.selection.prompting = Some(Prompting::new(
             request,
-            input: Collector::default(),
-            applied: Some((mask, component)),
-        });
+            Some((mask, component)),
+            self.document.edit.recipe(),
+        ));
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
         self.messages
             .note("Click the part of the photo to add, Alt-click to leave out");
@@ -674,11 +704,20 @@ impl Editor {
         };
         let request = Request {
             generator: p.request.generator.clone(),
-            target: match p.applied {
-                Some((mask, component)) => Target::Regenerate { mask, component },
-                None => p.request.target,
-            },
+            target: p.target(),
         };
+        // Clicks, boxes and Try again alike: a mask named by place is the
+        // same one only while the masks are as they were.
+        if request.target != Target::NewMask
+            && !p
+                .guard
+                .same_target(self.document.edit.recipe(), request.target)
+        {
+            self.selection.end_prompting();
+            self.selection.failure = None;
+            self.messages.warn(masks_changed(&request.generator));
+            return;
+        }
         let input = p.input.input();
         self.selection.failure = None;
         self.start_selection(request, Some(input));
@@ -1160,6 +1199,7 @@ impl Editor {
         if let Some((mask, component)) = selected {
             if let Some(p) = &mut self.selection.prompting {
                 p.applied = Some((mask, component));
+                p.guard = Guard::of(self.document.edit.recipe(), p.target());
             }
             self.view.masking.select_after_selection(mask, component);
             // The render the edit started was scheduled before the new mask was
