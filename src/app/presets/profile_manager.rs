@@ -318,7 +318,7 @@ impl Editor {
         }
         let _ = self.save_session();
     }
-    fn toggle_favorite(&mut self, key: String) {
+    pub(in crate::app) fn toggle_favorite(&mut self, key: String) {
         let favorites = &mut self.profile_menu.favorites;
         if !favorites.remove(&key) {
             favorites.insert(key);

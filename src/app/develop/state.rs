@@ -741,6 +741,20 @@ pub(in crate::app) struct PresetBrowser {
     pub(in crate::app) view: crate::app::presets::PresetView,
 }
 
+/// The Looks tab's state (`app::looks`).
+#[derive(Default)]
+pub(in crate::app) struct LookBrowser {
+    pub(in crate::app) filter: String,
+    /// Grid or List, as last chosen.
+    pub(in crate::app) view: crate::app::presets::PresetView,
+    /// The tile under the pointer, by its key, and since when. Its preview is
+    /// the Presets tab's: one shows at a time.
+    pub(in crate::app) hover: Option<(String, Instant)>,
+    /// The tile "Browse looks" asked to show: its group opens, and it is
+    /// scrolled into view once drawn.
+    pub(in crate::app) reveal: Option<String>,
+}
+
 impl PresetBrowser {
     /// Starts counting a new library scan.
     pub(in crate::app) fn next_scan(&mut self) -> u64 {

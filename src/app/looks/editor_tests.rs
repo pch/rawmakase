@@ -1,0 +1,221 @@
+//! Editor tests of the Looks tab: drawn through its frames inside an edit frame,
+//! as the app draws it, with the UI's clock given.
+use crate::app::*;
+use crate::camera_profiles::CameraProfile;
+use std::sync::Arc;
+
+/// An editor with a decoded photo and the built-in profiles and looks, the Looks
+/// tab chosen and its tiles never rendering: the worker is stopped.
+fn editor() -> (egui::Context, Editor) {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    let (mut editor, image) =
+        crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+    let _ = editor.look_thumbnails.stop();
+    let listed = crate::camera_profiles::listed_from(&[], &image.metadata);
+    editor.document.profiles = listed.profiles;
+    editor.document.profile_groups = listed.groups;
+    editor.panels.develop_tab = crate::app::shell::panels::DevelopTab::Looks;
+    (ctx, editor)
+}
+
+/// One frame of the tab, 245 by 600 points, at `time` seconds, inside an edit
+/// frame as the app draws it; the tiles swept after.
+fn frame(
+    ctx: &egui::Context,
+    editor: &mut Editor,
+    time: f64,
+    events: Vec<egui::Event>,
+) -> egui::accesskit::TreeUpdate {
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(245., 600.),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            let edit = editor.begin_develop_frame();
+            ui.allocate_ui(egui::vec2(245., 600.), |ui| editor.looks_ui(ui));
+            editor.finish_edit_frame(edit, ui.ctx());
+        },
+    );
+    output.textures_delta.clear();
+    editor.look_thumbnails.sweep();
+    output
+        .platform_output
+        .accesskit_update
+        .expect("accessibility is on")
+}
+
+fn node(tree: &egui::accesskit::TreeUpdate, label: &str) -> egui::accesskit::Node {
+    crate::app::testing::labelled(tree, label)
+        .unwrap_or_else(|| panic!("no {label}"))
+        .clone()
+}
+
+/// Clicks the control named `label`.
+fn click(ctx: &egui::Context, editor: &mut Editor, time: f64, label: &str) {
+    let tree = frame(ctx, editor, time, vec![]);
+    let [down, up] = crate::app::testing::press_and_release(crate::app::testing::centre(
+        &node(&tree, label),
+    ));
+    frame(ctx, editor, time, down);
+    frame(ctx, editor, time, up);
+}
+
+/// The Fuji-ish group's looks as the tab titles them, in order.
+fn fuji(editor: &Editor) -> Vec<(String, Arc<CameraProfile>)> {
+    let layout = crate::app::develop::panels::inspector::profile_menu::layout(
+        &editor.document.profiles,
+        &editor.document.profile_groups,
+        &editor.profile_menu,
+    );
+    let (_, sections) = layout
+        .groups
+        .into_iter()
+        .find(|(g, _)| g == crate::camera_profiles::film_looks::GROUP)
+        .expect("the Fuji-ish group");
+    sections
+        .into_iter()
+        .flat_map(|(_, items)| items)
+        .map(|(title, p)| (title, p.clone()))
+        .collect()
+}
+
+/// A click on a tile chooses its profile as the Profile menu does: one History
+/// step named for the profile, at 100%.
+#[test]
+fn clicking_a_look_applies_it_as_one_step() {
+    let (ctx, mut editor) = editor();
+    let (title, look) = fuji(&editor).remove(1);
+    editor.document.edit.setup_mut().profile_amount = 0.5;
+    click(&ctx, &mut editor, 0., crate::camera_profiles::film_looks::GROUP);
+    click(&ctx, &mut editor, 0.1, &title);
+    let r = editor.document.edit.recipe();
+    assert_eq!(r.profile.as_ref(), Some(&look));
+    assert_eq!(r.profile_amount, 1.);
+    let (steps, applied) = editor.document.edit.history().steps();
+    assert_eq!(applied, 1);
+    assert_eq!(steps[0].name, "Profile");
+}
+
+/// Resting on a tile shows the photo with its profile; leaving shows the edit.
+#[test]
+fn hovering_a_look_previews_it_and_leaving_ends_it() {
+    let (ctx, mut editor) = editor();
+    let (title, look) = fuji(&editor).remove(0);
+    click(&ctx, &mut editor, 0., crate::camera_profiles::film_looks::GROUP);
+    let tree = frame(&ctx, &mut editor, 0.1, vec![]);
+    let at = crate::app::testing::centre(&node(&tree, &title));
+    frame(&ctx, &mut editor, 0.2, vec![egui::Event::PointerMoved(at)]);
+    std::thread::sleep(crate::app::presets::HOVER_PREVIEW);
+    frame(&ctx, &mut editor, 0.6, vec![]);
+    assert_eq!(editor.settings_on_screen().profile.as_ref(), Some(&look));
+    assert_ne!(editor.document.edit.recipe().profile.as_ref(), Some(&look));
+    // Onto the tab's caption, away from every tile.
+    let away = egui::pos2(40., 8.);
+    frame(&ctx, &mut editor, 0.7, vec![egui::Event::PointerMoved(away)]);
+    assert_eq!(
+        editor.settings_on_screen().profile,
+        editor.document.edit.recipe().profile
+    );
+}
+
+/// A tile's star keeps its profile as a favorite, as Manage Profiles' does.
+#[test]
+fn starring_a_look_saves_it_as_a_favorite() {
+    let (ctx, mut editor) = editor();
+    let (title, look) = fuji(&editor).remove(2);
+    click(&ctx, &mut editor, 0., crate::camera_profiles::film_looks::GROUP);
+    let tree = frame(&ctx, &mut editor, 0.1, vec![]);
+    let tile = node(&tree, &title).bounds().unwrap();
+    // The star sits in the tile's top right corner.
+    let star = egui::pos2(tile.x1 as f32 - 12., tile.y0 as f32 + 12.);
+    frame(&ctx, &mut editor, 0.2, vec![egui::Event::PointerMoved(star)]);
+    let [down, up] = crate::app::testing::press_and_release(star);
+    frame(&ctx, &mut editor, 0.3, down);
+    frame(&ctx, &mut editor, 0.3, up);
+    let key = crate::camera_profiles::manage::key(
+        &look.name,
+        look.enhanced.as_ref().map(|l| l.uuid.as_str()),
+    );
+    assert_eq!(
+        editor.profile_menu.favorites.iter().collect::<Vec<_>>(),
+        [&key]
+    );
+    assert!(
+        editor.document.edit.history().steps().0.is_empty(),
+        "a star is no edit"
+    );
+}
+
+/// The camera matrix is offered where the Profile menu offers it: not for a
+/// rendered photo, which has its Embedded profile only.
+#[test]
+fn a_rendered_photo_has_no_camera_matrix_tile() {
+    let (ctx, mut editor) = editor();
+    let tree = frame(&ctx, &mut editor, 0., vec![]);
+    assert!(crate::app::testing::labelled(&tree, super::MATRIX).is_some());
+    editor.document.metadata.as_mut().unwrap().source = crate::camera_data::Source::Rendered;
+    let tree = frame(&ctx, &mut editor, 0.1, vec![]);
+    assert!(crate::app::testing::labelled(&tree, super::MATRIX).is_none());
+}
+
+/// A search keeps the looks whose title or group it finds, every group open.
+#[test]
+fn a_search_shows_only_the_matching_looks() {
+    let (ctx, mut editor) = editor();
+    editor.looks.filter = "velvia".into();
+    let tree = frame(&ctx, &mut editor, 0., vec![]);
+    assert!(crate::app::testing::labelled(&tree, "Velvia-ish").is_some());
+    assert!(crate::app::testing::labelled(&tree, "Provia-ish").is_none());
+    editor.looks.filter = "no such look".into();
+    let tree = frame(&ctx, &mut editor, 0.1, vec![]);
+    assert!(crate::app::testing::labelled(&tree, "Clear Search").is_some());
+}
+
+/// Folding the tab, or another tab, ends a look's preview.
+#[test]
+fn leaving_the_tab_ends_a_look_preview() {
+    let (ctx, mut editor) = editor();
+    editor.looks.hover = Some(("look".into(), std::time::Instant::now()));
+    editor.presets.preview = Some(editor.document.edit.recipe().clone());
+    ctx.run_ui(Default::default(), |ui| editor.develop_tab_panel(ui, false))
+        .textures_delta
+        .clear();
+    assert!(editor.presets.preview.is_none());
+    assert!(editor.looks.hover.is_none());
+}
+
+/// The tab is saved by name, and a name this version doesn't know reads as
+/// Presets.
+#[test]
+fn the_looks_tab_is_saved_by_name() {
+    use crate::app::shell::panels::DevelopTab;
+    assert_eq!(
+        serde_json::to_value(DevelopTab::Looks).unwrap(),
+        serde_json::json!("looks")
+    );
+    assert_eq!(DevelopTab::from("looks".to_string()), DevelopTab::Looks);
+    assert_eq!(DevelopTab::from("later".to_string()), DevelopTab::Presets);
+}
+
+/// Two DCPs of one name for one camera are two tiles: the listing tells them
+/// apart by their titles. The camera matrix has a tile key of its own.
+#[test]
+fn profiles_of_one_name_have_tiles_of_their_own() {
+    let m = crate::camera_data::Metadata {
+        source: crate::camera_data::Source::Rendered,
+        ..Default::default()
+    };
+    let p = Arc::new(CameraProfile::embedded(&m));
+    let a = super::tile_key(Some(&p), "Camera Standard (a.dcp)");
+    let b = super::tile_key(Some(&p), "Camera Standard (b.dcp)");
+    assert_ne!(a, b);
+    assert_ne!(super::tile_key(None, super::MATRIX), a);
+}

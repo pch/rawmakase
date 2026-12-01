@@ -619,17 +619,7 @@ impl Render for Renderer {
                 .recipe
             }
             TileChange::Profile(profile) => {
-                let mut r = job.recipe.clone();
-                let old = r.choose_profile(profile.cloned(), Some(job.metadata));
-                // A click's first black & white conversion also mixes the gray from the
-                // photo's colors; a tile skips that measure, so its gray may differ a
-                // little from the photo's once clicked.
-                crate::develop::black_white::TreatmentChoice::follow_profile_treatment(
-                    &mut r,
-                    old.as_deref(),
-                    None,
-                );
-                r
+                crate::app::looks::chosen(job.recipe, profile, job.metadata)
             }
         };
         // Auto CA is measured here, at normal priority, before the slow pool.

@@ -32,7 +32,7 @@ pub(in crate::app) fn profile_offer_available() -> &'static str {
 }
 /// Lensfun's terms, for Preferences.
 pub(in crate::app) use lensfun::terms as lensfun_terms;
-mod profile_menu;
+pub(in crate::app) mod profile_menu;
 
 /// A histogram corner's clipping triangle: its corner point, which way it
 /// points (1 right, -1 left) and the area that takes its clicks.
