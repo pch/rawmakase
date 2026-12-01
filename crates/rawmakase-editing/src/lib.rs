@@ -2,6 +2,13 @@
 //! settings, the History of how they came to be and whether they still need
 //! saving consistent through its operations. RAWmakase's Develop and the
 //! library's `EditSession` are its front ends.
+//!
+//! It also owns what the tools do with a pointer, a key or a command, whatever
+//! draws them, one module per tool ([`before_after`], [`crop_guides`]). Their
+//! positions and sizes are plain `[f32; 2]` points, `[x, y]` with y down, and
+//! `[f32; 4]` rectangles where one is needed; each function says which frame
+//! and units its own are in. A front end converts to its toolkit's types at its
+//! own edge.
 #![forbid(unsafe_code)]
 pub mod before_after;
 pub mod crop_guides;

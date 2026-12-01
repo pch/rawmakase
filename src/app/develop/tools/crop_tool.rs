@@ -1,7 +1,7 @@
 //! The Crop tool's guide overlays, Straighten ruler and aspect swap, as in Lightroom's
 //! Crop & Straighten (docs/transform.md#crop-and-straighten). The overlays' rules and
-//! lines are [`crate::edit_session::crop_guides`]'s; this saves them in the session and
-//! draws them.
+//! lines are [`crate::edit_session::crop_guides`]'s; this takes their keys and keeps
+//! them in the session file, and `viewport.rs` and `guided_tool.rs` draw them.
 use crate::model::recipe::Recipe;
 use eframe::egui::{self, Pos2, Vec2};
 

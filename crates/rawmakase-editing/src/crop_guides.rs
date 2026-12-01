@@ -3,10 +3,8 @@
 //! way round, what O and Shift+O do to that choice, when the overlay shows, and
 //! the lines it draws over a crop.
 //!
-//! Points are `[f32; 2]`, `[x, y]` with y down, in the frame of the size they
-//! are drawn over: from its top-left corner, in its units. Whatever draws them
-//! converts at its own edge. The other tools that move here follow the same
-//! convention.
+//! The lines' points are measured from the top-left corner of the size they are
+//! drawn over, in that size's units.
 //!
 //! Nothing here reads a clock: how long ago something happened is measured by
 //! the caller and passed in.
@@ -42,7 +40,8 @@ impl Guide {
             Guide::GoldenSpiral => "Golden Spiral",
         }
     }
-    /// Its name in the session file, which stays the same across versions.
+    /// Its stable name for a front end's saved preferences, such as the desktop's
+    /// session file: it stays the same across versions.
     pub fn key(self) -> &'static str {
         match self {
             Guide::Grid => "grid",
@@ -53,7 +52,7 @@ impl Guide {
             Guide::GoldenSpiral => "golden-spiral",
         }
     }
-    /// The overlay a session file names by its [`key`](Self::key).
+    /// The overlay saved preferences name by its [`key`](Self::key).
     pub fn from_key(key: &str) -> Option<Guide> {
         Guide::ALL.into_iter().find(|g| g.key() == key)
     }
@@ -164,7 +163,8 @@ impl GuideShow {
             GuideShow::Never => "Never",
         }
     }
-    /// Its name in the session file, which stays the same across versions.
+    /// Its stable name for a front end's saved preferences, such as the desktop's
+    /// session file: it stays the same across versions.
     pub fn key(self) -> &'static str {
         match self {
             GuideShow::Always => "always",
@@ -172,7 +172,7 @@ impl GuideShow {
             GuideShow::Never => "never",
         }
     }
-    /// The choice a session file names by its [`key`](Self::key).
+    /// The choice saved preferences name by its [`key`](Self::key).
     pub fn from_key(key: &str) -> Option<GuideShow> {
         GuideShow::ALL.into_iter().find(|v| v.key() == key)
     }
@@ -197,7 +197,7 @@ impl Attention {
     /// The attention on the guides when the crop or the Straighten ruler is
     /// `dragging`, the pointer is or isn't `over_photo`, and the overlay, its
     /// orientation or when it shows last changed `since_change` ago (`None` if it
-    /// hasn't this session).
+    /// hasn't since the front end started).
     pub fn of(dragging: bool, over_photo: bool, since_change: Option<Duration>) -> Attention {
         if dragging {
             Attention::Dragging
@@ -218,7 +218,8 @@ impl Attention {
     }
 }
 
-/// The crop guide overlay chosen, a view preference saved in the session.
+/// The crop guide overlay chosen: a view preference, which a front end keeps
+/// with its other saved preferences.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CropGuides {
     guide: Guide,
@@ -434,6 +435,33 @@ mod tests {
             (end[0] / 300. - pole).abs() < 0.01 && (end[1] / 200. - pole).abs() < 0.01,
             "{end:?}"
         );
+    }
+
+    /// Saved preferences hold these names, so they never change.
+    #[test]
+    fn the_saved_names_stay_as_they_are() {
+        use Guide::*;
+        let guides = [
+            (Grid, "grid"),
+            (Thirds, "thirds"),
+            (Diagonal, "diagonal"),
+            (Triangle, "triangle"),
+            (GoldenRatio, "golden-ratio"),
+            (GoldenSpiral, "golden-spiral"),
+        ];
+        assert_eq!(guides.len(), Guide::ALL.len());
+        for (guide, key) in guides {
+            assert_eq!(guide.key(), key);
+        }
+        let shows = [
+            (GuideShow::Always, "always"),
+            (GuideShow::Auto, "auto"),
+            (GuideShow::Never, "never"),
+        ];
+        assert_eq!(shows.len(), GuideShow::ALL.len());
+        for (show, key) in shows {
+            assert_eq!(show.key(), key);
+        }
     }
 
     #[test]
