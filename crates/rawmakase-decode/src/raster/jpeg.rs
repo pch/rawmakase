@@ -45,6 +45,7 @@ pub(super) fn reaching(
 /// The larger of 4 and 2 that divides a `width` × `height` image to a long
 /// side of at least `edge` (each side rounded up, as a scaled decode rounds
 /// it), and the size it decodes to; `None` when neither does.
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 fn factor(width: u32, height: u32, edge: u32) -> Option<(u32, (u32, u32))> {
     [4, 2]
         .into_iter()
