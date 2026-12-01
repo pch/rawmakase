@@ -169,8 +169,9 @@ impl CropDrag {
 }
 
 /// `crop` fitted to `ratio` (its width over its height in 0–1 coordinates) about its
-/// centre, at no less than [`Recipe::MIN_CROP_SIZE`] either way: the larger side
-/// shrinks. `None` when it is already at the ratio and valid, so it stays exactly as
+/// centre, the larger side shrinking. Each side is held to [`Recipe::MIN_CROP_SIZE`]
+/// before the crop is placed, so placing it can round a side a hair under the
+/// minimum, which [`Recipe::validate`] refuses. `None` when it is already at the ratio and valid, so it stays exactly as
 /// it is: rounding would otherwise nudge an uncropped photo's crop off the whole
 /// frame.
 pub fn fit(crop: [f32; 4], ratio: f32) -> Option<[f32; 4]> {
@@ -399,9 +400,9 @@ pub fn swap_orientation(crop: [f32; 4], photo: [f32; 2]) -> [f32; 4] {
     [cx - w / 2., cy - h / 2., cx + w / 2., cy + h / 2.]
 }
 
-/// The aspect locked to the photo's own ratio, in the menu's values: Original. Any
-/// negative aspect reads as Original; this is the one the presets and this module
-/// give.
+/// The aspect locked to the photo's own ratio, in the menu's values: Original. This is
+/// the one the presets and this module give. [`constraint`] and [`swapped_aspect`]
+/// read any negative aspect as Original; names and keys match only this one.
 pub const ORIGINAL: f32 = -1.;
 /// The aspect left unlocked, in the menu's values: Free.
 pub const FREE: f32 = 0.;
