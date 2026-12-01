@@ -191,16 +191,33 @@ pub enum FilmBaseRefusal {
     Clipped,
     /// The patch recorded no light in a channel.
     Dark,
+    /// The patch is denser than a tenth of the frame ([`BASE_SHARE`]): film the scene
+    /// exposed, not the base, which as the black point would render most of the frame
+    /// black.
+    Dense,
 }
 
 /// Half the side of the film base picker's patch, in decoded pixels: 9 × 9 of them.
 const PICK_REACH: i64 = 4;
+/// The share of the frame the film base may be denser than, at most. The base is the
+/// thinnest film there is: only dust holes, scratches and noise let more light through,
+/// a few blocks of the block-median grid at most. A shadow or a black object is often
+/// near the base, and as dense as a few percent of the frame; the wall behind a chart
+/// or a sky is denser than most of it. A tenth leaves the first alone and refuses the
+/// second.
+const BASE_SHARE: f32 = 0.1;
+/// Long edge of the grid of samples the picker checks the frame on, read from the
+/// decoded image at whole pixels as they are: 128 by about 85 samples, cheap enough
+/// for the click's own frame.
+const BASE_CHECK_EDGE: u32 = 128;
 
 /// The film base at (`u`, `v`) of the photo as rendered, mapped to the decoded image
 /// as rendering maps it, through the geometry and any lens distortion correction
 /// ([`crate::develop::ViewMapping`]): the scan's own values there, averaged over a 9 × 9 patch of whole pixels, before any
 /// conversion (a rendered file's linear values). A patch with a clipped pixel, or a
-/// channel without light, holds no film base and is refused.
+/// channel without light, holds no film base and is refused, and so is one denser
+/// than a tenth of the frame inside the crop ([`BASE_SHARE`]): the base is the thinnest
+/// film there is.
 pub fn film_base_pick(
     im: &CameraImage,
     r: &Recipe,
@@ -235,10 +252,45 @@ pub fn film_base_pick(
         }
     }
     let base = sum.map(|s| (s / taps) as f32);
-    match base.iter().all(|b| *b > EPS) {
-        true => Ok(base),
-        false => Err(FilmBaseRefusal::Dark),
+    if !base.iter().all(|b| *b > EPS) {
+        return Err(FilmBaseRefusal::Dark);
     }
+    match denser_than_the_frame(im, r, base) {
+        true => Err(FilmBaseRefusal::Dense),
+        false => Ok(base),
+    }
+}
+
+/// Whether `base` (in the values the base is measured in) is denser, as the mean of
+/// its channels' densities, than [`BASE_SHARE`] of the frame inside `r`'s crop and
+/// Auto's inset, on a grid of block medians as Auto measures, so dust and specks don't
+/// count. A frame with too little unclipped film to tell refuses nothing.
+fn denser_than_the_frame(im: &CameraImage, r: &Recipe, base: [f32; 3]) -> bool {
+    let scan = Inversion::new(
+        &NegativeConversion::new(FilmType::BlackWhite),
+        im.metadata.is_rendered(),
+    );
+    let grid = super::auto::crop_grid_at(im, r, BASE_CHECK_EDGE, AUTO_INSET);
+    let samples: Vec<Density> = grid
+        .samples
+        .into_iter()
+        .filter(|(_, p)| !clipped(*p, &im.metadata))
+        .map(|(cell, p)| Density {
+            cell,
+            d: scan.density(p),
+            light: 0.,
+        })
+        .collect();
+    let medians: Vec<[f32; 3]> = Blocks::of(&samples, [grid.columns, grid.rows])
+        .medians
+        .into_iter()
+        .flatten()
+        .collect();
+    if medians.len() < 4 {
+        return false;
+    }
+    let picked = base.iter().map(|b| -b.max(EPS).log10()).sum::<f32>() / 3.;
+    picked > percentiles(&medians, BASE_SHARE)[0]
 }
 
 /// The share of the crop's width and height Auto leaves out at each side: a scan

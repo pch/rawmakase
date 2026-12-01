@@ -746,9 +746,56 @@ fn the_film_base_picker_reads_the_rebate_as_scanned() {
         let got = film_base_pick(&im, &r, u, v).unwrap();
         assert!(relative_error(got, COLOUR.base) < 1e-5, "{got:?}");
     }
-    // Inside the frame it is the film there, averaged: thinner than nothing.
-    let inside = film_base_pick(&im, &Recipe::default(), 0.6, 0.5).unwrap();
-    assert!((0..3).all(|c| inside[c] < COLOUR.base[c]), "{inside:?}");
+    // Inside the frame the film is denser than the rebate, which is more than a
+    // tenth of the frame: no base.
+    assert_eq!(
+        film_base_pick(&im, &Recipe::default(), 0.6, 0.5),
+        Err(FilmBaseRefusal::Dense)
+    );
+}
+
+/// A scan, 120 × 80, of a colour negative of a chart on a bright wall: its left
+/// 8 columns the clear rebate (the bare base), the wall at nine tenths of the scene's
+/// white over most of the frame, a black square (2% of the white) over a tenth of it,
+/// and a smaller grey one.
+fn chart_scan() -> CameraImage {
+    image(120, 80, |x, y| {
+        if x < 8 {
+            return COLOUR.base;
+        }
+        let e = if (25..55).contains(&x) && (25..55).contains(&y) {
+            0.02
+        } else if (70..90).contains(&x) && (30..50).contains(&y) {
+            0.18
+        } else {
+            0.9
+        };
+        COLOUR.scan([e; 3])
+    })
+}
+
+/// A film base is the thinnest film there is. The picker refuses a spot denser than
+/// a tenth of the frame (the wall, a grey patch), which as the black point would
+/// render most of the frame black, and takes the rebate, or the frame's thinnest
+/// film where there is no rebate.
+#[test]
+fn the_film_base_picker_refuses_film_denser_than_the_frames_thin_end() {
+    let im = chart_scan();
+    let r = Recipe {
+        negative: Some(NegativeConversion::new(FilmType::Colour)),
+        ..Default::default()
+    };
+    let at = |x: f32, y: f32| film_base_pick(&im, &r, x / 120., y / 80.);
+    for (name, x, y) in [
+        ("wall", 100., 15.),
+        ("grey", 80., 40.),
+        ("wall's edge", 60., 70.),
+    ] {
+        assert_eq!(at(x, y), Err(FilmBaseRefusal::Dense), "{name}");
+    }
+    let rebate = at(4., 40.).unwrap();
+    assert!(relative_error(rebate, COLOUR.base) < 1e-5, "{rebate:?}");
+    assert!(at(40., 40.).is_ok(), "the black square: {:?}", at(40., 40.));
 }
 
 /// A clipped patch has no film base to read, only the light's colour; nor has a patch

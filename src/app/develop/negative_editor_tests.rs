@@ -329,6 +329,33 @@ fn the_film_base_picker_refuses_a_clipped_patch_and_goes_with_the_conversion() {
     assert!(editor.view.is(crate::app::develop::state::Tool::None));
 }
 
+/// A spot denser than a tenth of the frame (here the ramp's dense end, beside the
+/// clear rebate) is no film base: as the black point it would render most of the frame
+/// black. Nothing changes, the picker stays out, and the status line says why; the
+/// rebate is still taken.
+#[test]
+fn the_film_base_picker_refuses_dense_film() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_scan(&ctx, false, true);
+    click(&ctx, &mut editor, "Color");
+    finish_auto(&ctx, &mut editor);
+    click(&ctx, &mut editor, "Film base picker");
+    let before = editor.document.edit.recipe().clone();
+    let steps = last_step(&editor).2;
+    in_edit_frame(&ctx, &mut editor, |e| e.pick_film_base(0.95, 0.9));
+    assert_eq!(*editor.document.edit.recipe(), before);
+    assert_eq!(last_step(&editor).2, steps);
+    assert!(editor.view.is(crate::app::develop::state::Tool::FilmBase));
+    assert!(
+        editor.messages.line().contains("denser than the film"),
+        "{}",
+        editor.messages.line()
+    );
+    in_edit_frame(&ctx, &mut editor, |e| e.pick_film_base(8. / 64., 0.6));
+    let picked = editor.document.edit.recipe().negative.clone().unwrap();
+    assert!(picked.base_picked(), "{picked:?}");
+}
+
 /// Auto measures the frame off the UI thread and keeps edits made while it ran; a
 /// failure says why and leaves nothing running; a result for an edit whose
 /// conversion changed meanwhile is measured again; one for another photo is

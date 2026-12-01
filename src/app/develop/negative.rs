@@ -18,6 +18,9 @@ pub(in crate::app) fn refusal_text(refusal: FilmBaseRefusal) -> &'static str {
             "That spot is clipped: click the clear film edge, not the light around it"
         }
         FilmBaseRefusal::Dark => "That spot let no light through: click the clear film edge",
+        FilmBaseRefusal::Dense => {
+            "That spot is denser than the film in the frame: click the clear film edge"
+        }
     }
 }
 

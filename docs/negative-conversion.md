@@ -35,7 +35,10 @@ The original file is never changed: the conversion is part of the photo's edit.
    becomes the black point, and nothing else changes. The picker reads the photo as
    it is shown, so pick the base before cropping the edge away. It reads the scan's own
    values in a 9 × 9 pixel patch; a patch with a clipped pixel (the light around the
-   film) or no light is refused, and the panel and the status line say why. Without a
+   film) or no light is refused, and so is one denser than a tenth of the frame inside
+   the crop (on a grid of block medians, as Auto measures): the base is the thinnest
+   film there is, and denser film as the black point would render most of the frame
+   black. The panel and the status line say why. Without a
    picked base, Auto takes the frame's thinnest film as the black point (the row says
    "From Auto").
 3. Crop to the image, leaving out the film holder and the clear edge, then press
