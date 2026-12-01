@@ -3,13 +3,14 @@ use crate::app::Module;
 use crate::app::develop::before_after;
 use crate::app::develop::sample_points::Shown;
 use crate::app::develop::state::{Orientation, TextureMode, Tool};
-use crate::app::develop::tools::crop_drag::{self, CropDrag, Handle};
-use crate::app::develop::tools::crop_tool::{Attention, Guide, Ruler, crop_aspect_shown};
+use crate::app::develop::tools::crop_drag::{CropDrag, HANDLE_REACH, Handle};
+use crate::app::develop::tools::crop_tool::{Attention, Guide, MIN_RULER, Ruler};
 use crate::app::ui::design::{Tone, radius, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::view::navigator;
 use crate::develop::{self, Geometry};
+use crate::edit_session::{crop, straighten};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 
 /// The crop of the photo the camera's embedded JPEG of `size` shows: the whole
@@ -45,24 +46,7 @@ impl Editor {
     /// The crop [`Self::fit_aspect`] makes, when it changes it.
     fn fitted_crop(&self) -> Option<[f32; 4]> {
         let ratio = self.crop_constraint()?;
-        let c = self.document.edit.recipe().crop;
-        let cx = (c[0] + c[2]) / 2.;
-        let cy = (c[1] + c[3]) / 2.;
-        let mut w = c[2] - c[0];
-        let mut h = c[3] - c[1];
-        // A crop already at the aspect and size stays exactly as it is: rounding
-        // would otherwise nudge an uncropped photo's crop off the whole frame.
-        if (w / h / ratio - 1.).abs() < 1e-5 && w >= 0.01 && h >= 0.01 {
-            return None;
-        }
-        if w / h > ratio {
-            w = h * ratio;
-        } else {
-            h = w / ratio;
-        }
-        let w = w.max(0.01);
-        let h = h.max(0.01);
-        Some([cx - w / 2., cy - h / 2., cx + w / 2., cy + h / 2.])
+        crop::fit(self.document.edit.recipe().crop, ratio)
     }
     /// Opening the Crop tool shows the photo's own aspect, as Lightroom does,
     /// rather than the last photo's: Original at the photo's ratio, a preset it
@@ -83,9 +67,9 @@ impl Editor {
         // Free is the padlock open: reading a photo names its ratio in the menu but
         // never locks it, as Lightroom's open padlock stays open when Crop opens again
         // on its Custom crop.
-        let free = self.view.chosen_aspect == 0.;
+        let free = self.view.chosen_aspect == crop::FREE;
         if c == [0., 0., 1., 1.] && self.view.aspect_reloaded {
-            self.view.aspect = if free { 0. } else { -1. };
+            self.view.aspect = if free { crop::FREE } else { crop::ORIGINAL };
             return;
         }
         if c == [0., 0., 1., 1.] {
@@ -98,9 +82,9 @@ impl Editor {
             return;
         }
         self.view.aspect = if free {
-            0.
+            crop::FREE
         } else {
-            crop_aspect_shown(c, photo)
+            crop::aspect_shown(c, photo.into())
         };
     }
     /// What Develop's minimap shows: the photo, and the part in view, at any
@@ -845,9 +829,10 @@ impl Editor {
                 egui::StrokeKind::Inside,
             );
             self.crop_guides_ui(ui, cr, rect);
+            let on_screen = [cr.left(), cr.top(), cr.right(), cr.bottom()];
             for h in Handle::ALL {
                 ui.painter().rect_filled(
-                    Rect::from_center_size(h.on(cr), Vec2::splat(8.)),
+                    Rect::from_center_size(h.on(on_screen).into(), Vec2::splat(8.)),
                     1.,
                     Color32::WHITE,
                 );
@@ -862,39 +847,19 @@ impl Editor {
             {
                 // The handle under the press, not under the pointer once it has moved far
                 // enough to start a drag: a quick flick would otherwise miss it.
-                self.view.crop_drag = Some(CropDrag::new(c, Handle::pressed(cr, p), alt));
+                let handle = Handle::pressed(on_screen, p.into(), HANDLE_REACH);
+                self.view.crop_drag = Some(CropDrag::new(c, handle, alt));
             }
             if !ruling
                 && tools.dragged()
                 && let Some(drag) = self.view.crop_drag.as_mut()
             {
                 let moved = tools.total_drag_delta().unwrap_or_default();
-                drag.follow_alt(alt, c, moved);
+                drag.follow_alt(alt, c, moved.into());
                 let drag = *drag;
-                let d = (moved - drag.from) / rect.size();
                 let ratio = self.crop_constraint();
-                let photo_aspect = rect.width() / rect.height();
-                match (drag.handle, ratio) {
-                    (Some(handle), _) if drag.about_centre => {
-                        let crop = crop_drag::resize_about_centre(
-                            drag.start,
-                            handle,
-                            d,
-                            ratio,
-                            photo_aspect,
-                        );
-                        self.document.edit.recipe_mut().crop = crop;
-                    }
-                    (Some(handle), Some(ratio)) => {
-                        self.document.edit.recipe_mut().crop =
-                            crop_drag::resize_locked(drag.start, handle, d, ratio, photo_aspect);
-                    }
-                    _ => {
-                        self.document.edit.recipe_mut().crop =
-                            crop_drag::drag_sides(drag.start, drag.handle, d);
-                        self.fit_aspect();
-                    }
-                }
+                self.document.edit.recipe_mut().crop =
+                    drag.crop(moved.into(), rect.size().into(), ratio);
             }
             if tools.drag_stopped() {
                 self.view.crop_drag = None;
@@ -978,8 +943,7 @@ impl Editor {
         if response.drag_stopped() || !response.dragged() {
             self.view.ruler = Ruler::Off;
             let current = self.document.edit.recipe().straighten;
-            if let Some(angle) =
-                crate::app::develop::tools::crop_tool::ruler_angle(from, to, current)
+            if let Some(angle) = straighten::ruler_angle(from.into(), to.into(), current, MIN_RULER)
                 && angle != current
             {
                 crate::model::edit::change_setting(
@@ -990,10 +954,7 @@ impl Editor {
                 );
                 self.document
                     .edit
-                    .name_next_step(crate::app::history::Step::new(
-                        "Straighten",
-                        format!("{angle:+.2}"),
-                    ));
+                    .name_next_step(straighten::ruler_step(angle));
             }
         }
         true

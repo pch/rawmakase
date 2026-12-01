@@ -25,9 +25,8 @@ use crate::model::recipe::Recipe;
 /// The whole frame, as Lightroom's corners and as RAWmakase's crop.
 pub(super) const WHOLE: [f32; 4] = [0., 0., 1., 1.];
 
-/// The smallest crop side [`Recipe::validate`](crate::model::recipe::Recipe::validate)
-/// accepts, as a fraction of the photo.
-const MINIMUM: f32 = 0.01;
+/// The smallest crop side [`Recipe::validate`] accepts, as a fraction of the photo.
+const MINIMUM: f32 = Recipe::MIN_CROP_SIZE;
 
 /// Lightroom's corners and angle for RAWmakase's `crop` (in the unrotated frame) and
 /// `straighten` (degrees), on a photo of `size` (unrotated, any unit).
@@ -86,7 +85,12 @@ pub(super) fn from_lightroom(
 /// `crop` (RAWmakase's, as the recipe holds it) with a side up to 1e-4 under the
 /// smallest size widened back to it. The conversion, the six decimals Lightroom writes
 /// and the camera orientation's turn move a side by about 1e-5, so a crop written at
-/// that size would otherwise read back just under it and be refused.
+/// that size would otherwise read back just under it and be refused. Unlike the Crop
+/// tool's `at_least_minimum` (`rawmakase_editing::crop`), which widens a side short by
+/// any amount about its middle and keeps it on the photo, this leaves a side further
+/// short to be refused, and moves the high edge, keeping the low one where it is
+/// unless the high one would pass the frame's edge (or the crop range's, for a crop
+/// past the frame).
 pub(super) fn at_least_minimum(mut crop: [f32; 4]) -> [f32; 4] {
     for (lo, hi) in [(0, 2), (1, 3)] {
         if (MINIMUM - 1e-4..MINIMUM).contains(&(crop[hi] - crop[lo])) {
