@@ -419,7 +419,7 @@ impl Editor {
                 {
                     Ok(())
                 } else {
-                    Err(crate::model::masks::Full)
+                    Err(crate::model::masks::MasksFull)
                 }
             }
             Target::Regenerate { .. } => Ok(()),

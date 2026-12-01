@@ -347,27 +347,29 @@ impl MaskGroup {
 }
 /// Why a photo takes no more masks: it holds [`MAX_GROUPS`] already.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Full;
+pub struct MasksFull;
 
-impl Full {
-    /// What the status line says.
+impl MasksFull {
+    /// The sentence to show the user.
     pub fn message(self) -> String {
         format!("A photo holds up to {MAX_GROUPS} masks")
     }
 }
 
-impl std::fmt::Display for Full {
+impl std::fmt::Display for MasksFull {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message())
     }
 }
 
+impl std::error::Error for MasksFull {}
+
 /// Whether `groups` has room for another mask, made new or as a copy.
-pub fn room_for_another(groups: &[MaskGroup]) -> Result<(), Full> {
+pub fn room_for_another(groups: &[MaskGroup]) -> Result<(), MasksFull> {
     if groups.len() < MAX_GROUPS {
         Ok(())
     } else {
-        Err(Full)
+        Err(MasksFull)
     }
 }
 /// Puts a copy of mask `index` right after it and returns the copy's index,
@@ -379,8 +381,13 @@ pub fn room_for_another(groups: &[MaskGroup]) -> Result<(), Full> {
 ///
 /// # Panics
 ///
-/// When `index` is not a mask of `groups`.
-pub fn duplicate(groups: &mut Vec<MaskGroup>, index: usize) -> Result<usize, Full> {
+/// When `index` is not a mask of `groups`, whether or not it has room.
+pub fn duplicate(groups: &mut Vec<MaskGroup>, index: usize) -> Result<usize, MasksFull> {
+    assert!(
+        index < groups.len(),
+        "no mask {index} among {}",
+        groups.len()
+    );
     room_for_another(groups)?;
     let mut copy = groups[index].clone();
     if !copy.name.is_empty() {
@@ -469,11 +476,18 @@ mod tests {
         let mut groups = vec![named("A"); MAX_GROUPS - 1];
         assert_eq!(duplicate(&mut groups, 0), Ok(1));
         let full = groups.clone();
-        assert_eq!(room_for_another(&groups), Err(Full));
-        assert_eq!(duplicate(&mut groups, 0), Err(Full));
+        assert_eq!(room_for_another(&groups), Err(MasksFull));
+        assert_eq!(duplicate(&mut groups, 0), Err(MasksFull));
         assert_eq!(groups, full, "nothing changed");
-        assert_eq!(Full.to_string(), "A photo holds up to 16 masks");
+        assert_eq!(MasksFull.to_string(), "A photo holds up to 16 masks");
         validate(&groups).unwrap();
+    }
+    /// A stale index is a caller's mistake whether or not the photo is full.
+    #[test]
+    #[should_panic]
+    fn a_duplicate_of_a_mask_not_there_panics_on_a_full_photo_too() {
+        let mut groups = vec![named("A"); MAX_GROUPS];
+        let _ = duplicate(&mut groups, MAX_GROUPS);
     }
 
     /// A name at the limit, as renaming keeps 64 four-byte characters,
