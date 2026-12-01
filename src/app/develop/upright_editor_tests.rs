@@ -168,13 +168,13 @@ fn auto_straighten_sets_the_level_angle_as_one_step_and_measures_again_after_a_t
     assert!(e.document.straighten.is_running());
     // Measured before the photo was turned: it is measured again, and nothing changes yet.
     let (generation, analysed, result) = next(&mut e);
-    crate::develop::turn(
+    crate::model::orientation::turn(
         e.document.edit.setup_mut(),
-        crate::develop::QuarterTurn::Right,
+        crate::model::orientation::QuarterTurn::Right,
     );
-    crate::develop::turn(
+    crate::model::orientation::turn(
         e.document.edit.setup_mut(),
-        crate::develop::QuarterTurn::Left,
+        crate::model::orientation::QuarterTurn::Left,
     );
     e.document.edit.setup_mut().flip_x = true;
     e.auto_straighten_ready(generation, &analysed, result);
@@ -294,9 +294,9 @@ fn a_pasted_auto_straighten_flipped_before_it_is_measured_is_measured_again() {
     };
     e.paste_settings();
     assert!(e.document.straighten.is_running());
-    crate::develop::mirror(
+    crate::model::orientation::mirror(
         e.document.edit.setup_mut(),
-        crate::develop::Mirror::Horizontal,
+        crate::model::orientation::Mirror::Horizontal,
     );
     assert_eq!(
         e.document.edit.recipe().straighten_auto,

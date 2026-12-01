@@ -1208,7 +1208,7 @@ fn the_next_photo_shows_at_the_zoom_from_its_first_frame() -> anyhow::Result<()>
 #[test]
 fn turns_between_orientations_count_as_shown() {
     use crate::app::develop::state::Orientation;
-    use crate::develop::{QuarterTurn, turn};
+    use crate::model::orientation::{QuarterTurn, turn};
     for flips in [(false, false), (true, false), (false, true), (true, true)] {
         let mut r = crate::model::recipe::Recipe {
             flip_x: flips.0,

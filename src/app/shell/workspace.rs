@@ -2526,7 +2526,7 @@ impl Editor {
         }
         let keys = self.keys(ctx);
         for turn in quarter_turns(&keys, &b::ROTATE_LEFT, &b::ROTATE_RIGHT) {
-            self.change_edit(None, |r| crate::develop::turn(r, turn));
+            self.change_edit(None, |r| crate::model::orientation::turn(r, turn));
         }
     }
 }
@@ -2537,8 +2537,8 @@ fn quarter_turns(
     keys: &FrameKeys,
     left: &crate::app::shell::keymap::Binding,
     right: &crate::app::shell::keymap::Binding,
-) -> Vec<crate::develop::QuarterTurn> {
-    use crate::develop::QuarterTurn;
+) -> Vec<crate::model::orientation::QuarterTurn> {
+    use crate::model::orientation::QuarterTurn;
     let mut turns = Vec::new();
     for press in keys.presses() {
         let turn = if keys.is(&press, left) {
