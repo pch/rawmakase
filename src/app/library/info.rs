@@ -114,6 +114,7 @@ impl Library {
                         }
                     }
                     self.metadata_fields(ui);
+                    let mut edit_time = false;
                     for (key, value, hover) in [
                         (
                             "Folder",
@@ -143,12 +144,21 @@ impl Library {
                             copy.map(|copy| copy.text().to_string()),
                         ),
                     ] {
-                        let response = metadata_row(ui, key, &value);
+                        let response = if key == "Capture Time" && photo.is_some() {
+                            let (response, edit) = capture_time_row(ui, &value);
+                            edit_time |= edit;
+                            response
+                        } else {
+                            metadata_row(ui, key, &value)
+                        };
                         if let Some(hover) = hover {
                             response.on_hover_text(hover);
                         } else if !value.is_empty() {
                             response.on_hover_text(value);
                         }
+                    }
+                    if edit_time {
+                        self.edit_capture_time(self.selected_ids());
                     }
                 });
                 section(ui, "Keywording", |ui| {
@@ -213,6 +223,51 @@ fn metadata_row(ui: &mut egui::Ui, key: &str, value: &str) -> egui::Response {
         !value.is_empty(),
     );
     response
+}
+/// The Capture Time row, with Lightroom's button beside the value that opens
+/// Edit Capture Time for the selection; whether it was clicked.
+fn capture_time_row(ui: &mut egui::Ui, value: &str) -> (egui::Response, bool) {
+    const BUTTON: f32 = 16.;
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), egui::Sense::hover());
+    caption_at(ui, rect, "Capture Time");
+    let mut text = rect;
+    text.max.x -= BUTTON + space::XS;
+    value_at(
+        ui,
+        text,
+        if value.is_empty() { "—" } else { value },
+        !value.is_empty(),
+    );
+    let button = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - BUTTON / 2., rect.center().y),
+        Vec2::splat(BUTTON),
+    );
+    let click = ui
+        .interact(
+            button,
+            ui.id().with("edit-capture-time"),
+            egui::Sense::click(),
+        )
+        .on_hover_text("Edit Capture Time…")
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    click.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Edit Capture Time…")
+    });
+    let palette = theme::palette(ui.ctx());
+    let tone = if click.hovered() || click.has_focus() {
+        Tone::STRONG
+    } else {
+        Tone::MUTED
+    };
+    crate::app::ui::icons::paint_at(
+        ui.painter(),
+        crate::app::ui::icons::Icon::Edit,
+        button.center(),
+        12.,
+        palette.tone(tone),
+    );
+    (response, click.clicked())
 }
 /// One truncated line of secondary text at a fixed height.
 fn info_text(ui: &mut egui::Ui, text: &str) {
