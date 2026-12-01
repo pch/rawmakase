@@ -370,6 +370,14 @@ impl Editor {
     pub(in crate::app) fn create_mask(&mut self, kind: Kind, op: Option<MaskOp>) {
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
         let op = op.filter(|_| self.selected_mask().is_some());
+        // Refused before a gradient or range is drawn for it.
+        if op.is_some()
+            && let Some(m) = self.selected_mask()
+            && let Err(full) = self.document.edit.recipe().masks[m].room_for_another()
+        {
+            self.messages.warn(full.message());
+            return;
+        }
         match kind {
             Kind::Brush | Kind::Luminance => {
                 let shape = match kind {
@@ -392,11 +400,16 @@ impl Editor {
             Kind::Subject | Kind::Sky | Kind::Background => {}
         }
     }
-    /// Adds `component` to the selected mask with `op`, or as a new mask without one.
+    /// Adds `component` to the selected mask with `op`, or as a new mask without
+    /// one. A selected mask full of components takes none, and no new mask is
+    /// made in its place.
     fn add_component(&mut self, mut component: MaskComponent, op: Option<MaskOp>) {
         let masks = &mut self.document.edit.recipe_mut().masks;
         match (op, self.view.masking.selected.filter(|i| *i < masks.len())) {
-            (Some(op), Some(m)) if masks[m].room_for_another().is_ok() => {
+            (Some(_), Some(m)) if let Err(full) = masks[m].room_for_another() => {
+                self.messages.warn(full.message());
+            }
+            (Some(op), Some(m)) => {
                 component.op = op;
                 masks[m].components.push(component);
                 let c = masks[m].components.len() - 1;
@@ -2208,6 +2221,43 @@ mod tests {
         assert_eq!(names(&e), full);
         assert_eq!(e.document.edit.history().steps().0.len(), steps);
         assert_eq!(e.messages.line(), "A photo holds up to 16 masks");
+    }
+    /// Add, Subtract or Intersect on a mask full of components is refused for
+    /// the component limit: it makes no new mask, which for Subtract would
+    /// do the opposite of what was asked. A brush or gradient of its own
+    /// still starts a new mask.
+    #[test]
+    fn an_operation_on_a_full_mask_is_refused_not_made_a_new_mask() {
+        let mut e = editor(&["A"]);
+        e.document.edit.setup_mut().masks[0].components =
+            vec![mask("").components[0].clone(); crate::model::masks::MAX_COMPONENTS];
+        e.view.masking.select(Some(0), Some(0));
+        let before = e.document.edit.recipe().masks.clone();
+        let steps = e.document.edit.history().steps().0.len();
+        let ctx = e.context.clone();
+        for kind in [Kind::Brush, Kind::Linear] {
+            e.messages.clear_line();
+            crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
+                e.create_mask(kind, Some(MaskOp::Subtract))
+            });
+            assert_eq!(e.document.edit.recipe().masks, before, "{kind:?}");
+            assert_eq!(e.document.edit.history().steps().0.len(), steps);
+            assert_eq!(e.view.masking.pending, None, "nothing to draw");
+            assert_eq!(e.view.masking.selected, Some(0));
+            assert_eq!(e.messages.line(), "A mask holds up to 32 components");
+        }
+        // A gradient already waiting when its mask filled (Undo) is refused
+        // as it is made.
+        e.messages.clear_line();
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
+            let shape = new_shape(Kind::Linear, LongEdge::new(1.), [0.; 2], [1.; 2]);
+            e.add_component(MaskComponent::new(shape), Some(MaskOp::Subtract))
+        });
+        assert_eq!(e.document.edit.recipe().masks, before);
+        assert_eq!(e.messages.line(), "A mask holds up to 32 components");
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.create_mask(Kind::Brush, None));
+        assert_eq!(e.document.edit.recipe().masks.len(), 2);
+        assert_eq!(e.view.masking.selected, Some(1));
     }
     #[test]
     fn enter_keeps_a_typed_mask_name() {
