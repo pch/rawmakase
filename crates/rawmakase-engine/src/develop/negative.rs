@@ -249,9 +249,22 @@ const AUTO_INSET: f32 = 0.05;
 /// each block's median density, so dust, specks and isolated specular points, a cell
 /// or two across, don't count.
 const BLOCK: usize = 4;
-/// The share of blocks Auto takes as the thin end (0.5%), and for a colour negative's
-/// balance as the dense end.
+/// The share of blocks Auto takes as the thin end (0.5%), and as the dense end: the
+/// frame's white, for its brightness and a colour negative's balance.
 const AUTO_PERCENTILE: f32 = 0.005;
+/// Where middle grey sits in the frame's range of log exposure, from the black point
+/// (0) to the dense end (1). A scene from a hundredth of its white to its white, on the
+/// synthetic film with its toe and the black point at that hundredth, puts middle grey
+/// (0.18) at 0.574 of the way; a ColorChecker's 19% patch, from its 3% black to its
+/// 90% white, at 0.54.
+const MID_ANCHOR: f32 = 0.57;
+/// The share of the way from [`MID_ANCHOR`] to where the frame's texture is metered
+/// that the meter moves middle grey…
+const METER_PULL: f32 = 0.2;
+/// …and the furthest it moves it, as a share of the frame's range: a tenth, under a
+/// stop on a normal frame. Texture is often mostly dark edges (a chart's frame, a
+/// carousel's shadows), which pulled all the way would overexpose the rest.
+const METER_REACH: f32 = 0.1;
 /// The fewest samples Auto measures a frame from.
 const MIN_SAMPLES: usize = 64;
 /// How far a block's density differs from at least half of the eight around it, at
@@ -281,8 +294,9 @@ const HOLDER_RUN: f32 = 0.4;
 /// share of the sensor's white: 2^-8, eight stops below white. Camera scans of film in
 /// a holder were measured to record 0.0005 to 0.002 of the white there (the lens's
 /// flare and the black level's noise); film lets more through, unless it is very dense
-/// over a dark base. It only decides whether Auto says the crop may hold part of the
-/// holder: a needless note at worst, never other levels.
+/// over a dark base. It decides whether Auto says the crop may hold part of the holder
+/// (a needless note at worst), and which blocks Auto's ends leave out: film that dense
+/// then renders above 1, for the white point to take.
 const NO_LIGHT_FLOOR: f32 = 1. / 256.;
 /// For a colour negative, the share of the frame, by mean density, in which Auto looks
 /// for the dense end's near-neutral tones…
@@ -305,9 +319,9 @@ struct Density {
 
 /// What the Negative panel's Auto measured: the conversion with its levels, and
 /// whether the crop seems to hold part of the film holder, which recorded no light and
-/// reads as the densest film there is. Auto measures it as part of the frame all the
-/// same (the meter passes over it, being flat, but it can still sway a colour
-/// negative's balance and the white the highlights roll off to): it only says so.
+/// reads as the densest film there is. Auto's ends leave it out and its meter passes
+/// over it, being flat, but it still raises the white the highlights roll off to and
+/// sits in the crop: Auto says so.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AutoLevels {
     pub conversion: NegativeConversion,
@@ -327,12 +341,22 @@ pub struct AutoLevels {
 ///   tones, where it has them (else the dense percentile), so a grey renders grey and a
 ///   coloured highlight (denser in one layer than any white) doesn't count as a cast.
 ///   Black & white film has one density, and the film's gamma alone.
-/// - The midtones set the brightness: the frame's texture ([`TEXTURE`]), metered as
-///   the scene it renders ([`METER_TRIM`]), renders at middle grey. Flat sky, the
-///   rebate and a holder don't count; nor do dense highlights, which may land above 1,
-///   where the scene tone stage's white point and Highlights take them.
-/// - An unlit strip along the crop's edge ([`holder_in_crop`]) is reported, not left
-///   out: a scene's own dense areas can't be told from it reliably.
+/// - The dense end is the 99.5th percentile of the blocks' densities (a colour
+///   negative's, through its near-neutral tones), so specks and small speculars don't
+///   set it. Both ends leave out blocks that let no light through
+///   ([`NO_LIGHT_FLOOR`]), so a holder's sliver doesn't become the white.
+/// - Middle grey sits at a fixed place, [`MID_ANCHOR`], in the frame's range of log
+///   exposure from the black point to the dense end. The frame's texture
+///   ([`TEXTURE`]), metered as the scene it renders ([`METER_TRIM`]), moves it only a
+///   little ([`METER_PULL`], at most [`METER_REACH`]): flat sky, the rebate and a
+///   holder don't count, and texture that is mostly dark edges can't overexpose the
+///   rest. Middle grey renders at middle grey once the camera's baseline exposure
+///   (`Recipe::camera_exposure`, which applies after the conversion) is applied.
+///   Highlights may land above 1, where the scene tone stage's white point and
+///   Highlights take them.
+/// - An unlit strip along the crop's edge ([`holder_in_crop`]) is reported. Only the
+///   ends leave unlit blocks out; nothing else does, as a scene's own dense areas
+///   can't be told from a holder reliably.
 ///
 /// The levels are measured in the scan's own densities, then moved onto the picked
 /// base, if any, by [`NegativeConversion::with_base`], as the picker moves them: so
@@ -373,20 +397,33 @@ pub fn auto_negative(im: &CameraImage, base: &Recipe, cancel: Cancel<'_>) -> Res
         samples.len() >= MIN_SAMPLES && !medians.is_empty(),
         "Too little of the frame inside the crop is unclipped film to measure"
     );
+    // The ends are measured on the blocks that let light through, so a holder's sliver
+    // inside the crop (no light, the densest film there is) doesn't become the frame's
+    // white. A scene's own unlit film (a sky on a dark base) is left out of them too:
+    // it then renders above 1, for the white point to take.
+    let lit: Vec<[f32; 3]> = (blocks.medians.iter().zip(&blocks.lit))
+        .filter_map(|(m, lit)| m.filter(|_| *lit))
+        .collect();
+    let ends = if lit.is_empty() { &medians } else { &lit };
     let (thin, dense) = match n.film {
         // Every channel holds the same density already.
         FilmType::BlackWhite => (
-            percentiles(&medians, AUTO_PERCENTILE),
-            percentiles(&medians, 1. - AUTO_PERCENTILE),
+            percentiles(ends, AUTO_PERCENTILE),
+            percentiles(ends, 1. - AUTO_PERCENTILE),
         ),
-        FilmType::Colour => colour_ends(&medians),
+        FilmType::Colour => colour_ends(ends),
     };
     ensure!(
         (0..3).all(|c| dense[c] - thin[c] >= MIN_DENSITY_RANGE),
         "The frame is too flat to level: crop to the photo"
     );
-    let mid = blocks.meter((thin[0] + thin[1] + thin[2]) / 3.);
-    let conversion = levels(n.film, thin, dense, mid).with_base(n.base);
+    let metered = blocks.meter((thin[0] + thin[1] + thin[2]) / 3.);
+    // The camera's baseline exposure applies after the conversion, as to any photo
+    // from it, but it is the sensor's, for a positive's metered grey, and means nothing
+    // to film on a light: middle grey is placed so that it renders at middle grey once
+    // the baseline is applied, as a positive's does.
+    let grey = MID_GREY * (-base.camera_exposure).exp2();
+    let conversion = levels(n.film, thin, dense, metered, grey).with_base(n.base);
     conversion.validate()?;
     Ok(AutoLevels {
         conversion,
@@ -396,17 +433,27 @@ pub fn auto_negative(im: &CameraImage, base: &Recipe, cancel: Cancel<'_>) -> Res
 
 /// The conversion of `film`, in the scan's own densities (no base picked), with its
 /// black point at `thin`, each channel's contrast from its range to `dense` (the
-/// film's gamma on average), and the grey of mean density `mid` at [`MID_GREY`].
-fn levels(film: FilmType, thin: [f32; 3], dense: [f32; 3], mid: f32) -> NegativeConversion {
+/// film's gamma on average), and the density [`MID_ANCHOR`] of the way from the black
+/// point to `dense`, moved a little ([`METER_PULL`], [`METER_REACH`]) toward `metered`,
+/// the mean density of the frame's texture, rendering at `grey`.
+fn levels(
+    film: FilmType,
+    thin: [f32; 3],
+    dense: [f32; 3],
+    metered: f32,
+    grey: f32,
+) -> NegativeConversion {
     let mean = |v: [f32; 3]| (v[0] + v[1] + v[2]) / 3.;
     let range: [f32; 3] = std::array::from_fn(|c| dense[c] - thin[c]);
     // Decades of scene exposure from the thin end to the dense one.
     let decades = mean(range) / FILM_GAMMA;
-    // The mid's place on the greys' line from the thin end to the dense one, at least
-    // a few hundredths of the way, so it renders above the black point.
-    let along = ((mid - mean(thin)) / mean(range)).max(0.02);
+    // Middle grey's place on the greys' line from the thin end to the dense one, a
+    // share of their range of log exposure (which density is linear in).
+    let texture = (metered - mean(thin)) / mean(range);
+    let pull = (METER_PULL * (texture - MID_ANCHOR)).clamp(-METER_REACH, METER_REACH);
+    let along = MID_ANCHOR + pull;
     let above = f64::from(along * decades);
-    let white = (1. + (10f64.powf(above) - 1.) / f64::from(MID_GREY)).log10() as f32;
+    let white = (1. + (10f64.powf(above) - 1.) / f64::from(grey)).log10() as f32;
     let narrowest = range.iter().copied().fold(f32::INFINITY, f32::min);
     let scale = (white / decades).max(MIN_DENSITY_RANGE / narrowest);
     NegativeConversion {
@@ -423,6 +470,9 @@ struct Blocks {
     /// Each block's median density per channel; `None` where less than half the block
     /// is unclipped film.
     medians: Vec<Option<[f32; 3]>>,
+    /// Whether each block let light through: every sample's brightest channel above
+    /// [`NO_LIGHT_FLOOR`].
+    lit: Vec<bool>,
     /// Blocks across and down.
     size: [usize; 2],
 }
@@ -431,15 +481,23 @@ impl Blocks {
     fn of(samples: &[Density], grid: [u32; 2]) -> Self {
         let size = grid.map(|v| (v as usize).div_ceil(BLOCK));
         let mut cells: Vec<Vec<[f32; 3]>> = vec![Vec::new(); size[0] * size[1]];
+        let mut light: Vec<Vec<[f32; 3]>> = vec![Vec::new(); size[0] * size[1]];
         for s in samples {
             let [x, y] = s.cell.map(|v| v as usize / BLOCK);
             cells[y * size[0] + x].push(s.d);
+            light[y * size[0] + x].push([s.light; 3]);
         }
         let medians = cells
             .iter()
             .map(|block| (block.len() * 2 >= BLOCK * BLOCK).then(|| median(block)))
             .collect();
-        Self { medians, size }
+        // Every sample, not the median: a block along a holder's blurred edge holds a
+        // few unlit samples and film behind more of them, denser than any.
+        let lit = light
+            .iter()
+            .map(|block| !block.is_empty() && block.iter().all(|l| l[0] > NO_LIGHT_FLOOR))
+            .collect();
+        Self { medians, lit, size }
     }
 
     /// The mean density of the frame's texture, as the scene it renders: the blocks
@@ -551,13 +609,10 @@ fn colour_ends(densities: &[[f32; 3]]) -> ([f32; 3], [f32; 3]) {
     if at < 0.5 {
         return (lo, hi);
     }
-    // From the thin end through the neutral's colour to the percentiles' mean level:
-    // a grey's densities lie on a straight line from the thin end, so greys render
-    // grey.
-    (
-        lo,
-        std::array::from_fn(|c| lo[c] + (neutral[c] - lo[c]) / at),
-    )
+    // The neutral itself is the dense end: a grey's densities lie on a straight line
+    // from the thin end through it, so greys render grey, and it is the frame's white,
+    // where the percentiles would be as dense as its most saturated colour.
+    (lo, neutral)
 }
 
 /// Each channel's median of `samples`: with an even count, the mean of the two middle

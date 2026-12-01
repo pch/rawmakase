@@ -235,28 +235,31 @@ fn a_rendered_scan_converts_its_own_linear_values() {
     }
 }
 
-/// Scene exposures for Auto, 300 × 200: a deep shadow down the left tenth (the frame's
-/// thinnest film), a grey ramp along the bottom fifth from a hundredth of the scene's
-/// white to above it, as far above middle grey as below, and above the ramp texture
-/// around middle grey: squares a stop and a third either side of it, mixed with
-/// colour patches for a colour frame. Its midtones average middle grey.
+/// Scene exposures for Auto, 300 × 200, a normal frame: a deep shadow down the left
+/// tenth at a hundredth of the scene's white (the frame's thinnest film), its white
+/// down the right tenth, a grey ramp between them along the bottom fifth, and above
+/// the ramp texture around middle grey: squares a stop and a third either side of it,
+/// mixed with colour patches for a colour frame.
 fn auto_scene(colour: bool) -> impl Fn(u32, u32) -> [f32; 3] {
     move |x, y| {
         if x < 30 {
-            return [0.004; 3];
+            return [10f32.powf(-SCENE_DECADES); 3];
+        }
+        if x >= 270 {
+            return [1.; 3];
         }
         if y >= 160 {
-            let t = (x - 30) as f32 / 269.;
-            let below = MID_GREY.log10() + SCENE_DECADES;
-            return [MID_GREY * 10f32.powf(below * (2. * t - 1.)); 3];
+            let t = (x - 30) as f32 / 239.;
+            return [10f32.powf(-SCENE_DECADES * (1. - t)); 3];
         }
         let (cx, cy) = (x / 6, y / 6);
         let grey = MID_GREY * 10f32.powf(if (cx + cy) % 2 == 0 { 0.4 } else { -0.4 });
         if colour && (cx + 2 * cy) % 7 == 3 {
-            // A saturated colour as bright, in the mean of its logs, as the grey.
+            // A colour as bright, in the mean of its logs, as the grey, and half as
+            // saturated as the patch, so no channel is darker than the shadow.
             let p = PATCHES[((cx + cy) % 5) as usize];
             let mean = (p[0] * p[1] * p[2]).cbrt();
-            return p.map(|v| v * grey / mean);
+            return p.map(|v| grey * (v / mean).sqrt());
         }
         [grey; 3]
     }
@@ -300,11 +303,11 @@ fn rendered(film: &Film, n: &NegativeConversion, e: [f32; 3]) -> [f32; 3] {
     Inversion::new(n, false).apply(film.scan(e))
 }
 
-/// Auto meters the frame's texture and places it at middle grey: a grey at middle
-/// grey renders there, within a few percent, for either film, picked or not. Only the
-/// levels are Auto's: the film and the base stay.
+/// On a normal frame Auto places middle grey at middle grey, within a few percent,
+/// for either film, picked or not: its anchor in the frame's range, which the texture
+/// agrees with. Only the levels are Auto's: the film and the base stay.
 #[test]
-fn auto_places_the_textured_midtones_at_middle_grey() {
+fn auto_places_a_normal_frames_middle_grey_at_middle_grey() {
     for (film, kind) in [
         (&BLACK_WHITE, FilmType::BlackWhite),
         (&COLOUR, FilmType::Colour),
@@ -327,6 +330,30 @@ fn auto_places_the_textured_midtones_at_middle_grey() {
     }
 }
 
+/// The camera's baseline exposure applies after the conversion, as to any photo from
+/// it, but is the sensor's: Auto leaves it out, so a frame converted with a baseline of
+/// a stop renders its middle grey at half of middle grey before it, at middle grey
+/// after it.
+#[test]
+fn auto_leaves_out_the_cameras_baseline_exposure() {
+    let im = scanned(&BLACK_WHITE, auto_scene(false));
+    let r = unlevelled(&BLACK_WHITE, FilmType::BlackWhite, false);
+    let plain = auto(&im, &r).conversion;
+    let lifted = auto(
+        &im,
+        &Recipe {
+            camera_exposure: 1.,
+            ..r
+        },
+    )
+    .conversion;
+    let (a, b) = (
+        rendered(&BLACK_WHITE, &plain, [MID_GREY; 3]),
+        rendered(&BLACK_WHITE, &lifted, [MID_GREY; 3]),
+    );
+    assert!((b[0] / a[0] - 0.5).abs() < 0.03, "{a:?} {b:?}");
+}
+
 /// Without a picked base, Auto puts the black point at the frame's thinnest film; with
 /// one, the base renders black. Either way the thinnest film renders at or near black.
 #[test]
@@ -338,12 +365,12 @@ fn auto_puts_the_black_point_at_the_thin_end_or_the_base() {
         let im = scanned(film, auto_scene(kind == FilmType::Colour));
         let unpicked = auto(&im, &unlevelled(film, kind, false)).conversion;
         assert!(!unpicked.base_picked());
-        let shadow = rendered(film, &unpicked, [0.004; 3]);
+        let shadow = rendered(film, &unpicked, [10f32.powf(-SCENE_DECADES); 3]);
         assert!(shadow.iter().all(|v| *v < 1e-3), "{kind:?}: {shadow:?}");
         let picked = auto(&im, &unlevelled(film, kind, true)).conversion;
         assert_eq!(Inversion::new(&picked, false).apply(film.base), [0.; 3]);
-        let shadow = rendered(film, &picked, [0.004; 3]);
-        assert!(shadow.iter().all(|v| *v < 0.01), "{kind:?}: {shadow:?}");
+        let shadow = rendered(film, &picked, [10f32.powf(-SCENE_DECADES); 3]);
+        assert!(shadow.iter().all(|v| *v < 0.03), "{kind:?}: {shadow:?}");
     }
 }
 
@@ -372,8 +399,11 @@ fn picking_the_base_before_or_after_auto_gives_the_same_conversion() {
 }
 
 /// A bright, flat sky across a third of the frame, or a small specular highlight far
-/// brighter than anything else, doesn't move the midtones: Auto meters texture. The
-/// sky renders above 1, for the white point and Highlights to take.
+/// brighter than anything else, doesn't move the midtones: the sky is no texture and
+/// no denser than the frame's white, the highlight too small to be the dense end. A
+/// sky denser than the white is the frame's white: the midtones then darken, by about
+/// a stop for a sky two stops over the white, and the sky renders above 1, for the
+/// white point and Highlights to take.
 #[test]
 fn a_flat_sky_or_a_specular_highlight_leaves_the_midtones() {
     for (film, kind) in [
@@ -384,7 +414,8 @@ fn a_flat_sky_or_a_specular_highlight_leaves_the_midtones() {
         let scene = auto_scene(kind == FilmType::Colour);
         let alone = auto(&scanned(film, &scene), &r).conversion;
         let want = rendered(film, &alone, [MID_GREY; 3]);
-        let sky = auto(&scanned(film, with_sky(&scene, 70, 4.)), &r).conversion;
+        let sky = auto(&scanned(film, with_sky(&scene, 70, 0.9)), &r).conversion;
+        let over = auto(&scanned(film, with_sky(&scene, 70, 4.)), &r).conversion;
         let specular = auto(
             &scanned(film, |x, y| {
                 match (100..112).contains(&x) && (60..72).contains(&y) {
@@ -402,8 +433,54 @@ fn a_flat_sky_or_a_specular_highlight_leaves_the_midtones() {
                 "{kind:?}: {got:?} against {want:?}"
             );
         }
-        let bright = rendered(film, &sky, [4.; 3]);
-        assert!(bright.iter().all(|v| *v > 1.), "{kind:?}: {bright:?}");
+        let darker = rendered(film, &over, [MID_GREY; 3]);
+        let stops = (want[1] / darker[1]).log2();
+        assert!(
+            (0.5..1.5).contains(&stops),
+            "{kind:?}: {darker:?} against {want:?}"
+        );
+        let sky = rendered(film, &over, [4.; 3]);
+        assert!(sky.iter().all(|v| *v > 1.), "{kind:?}: {sky:?}");
+    }
+}
+
+/// A ColorChecker on a white wall above a dark table: a bright, flat field, and the
+/// chart's black frame around grey patches of 90% to 3%. Its texture is mostly the
+/// frame's dark edges, which metered alone would put the chart a stop or two over.
+/// The texture only nudges middle grey from its place in the frame's range, so the
+/// 19% patch renders near middle grey and the 90% one below 1.
+#[test]
+fn a_frame_whose_texture_is_dark_edges_stays_near_the_anchor() {
+    const GREYS: [f32; 6] = [0.9, 0.59, 0.36, 0.19, 0.09, 0.031];
+    let chart = |x: u32, y: u32| -> [f32; 3] {
+        if y >= 180 {
+            return [0.05; 3];
+        }
+        if !(36..264).contains(&x) || !(20..172).contains(&y) {
+            return [0.9; 3];
+        }
+        let (px, py) = ((x - 36) % 38, (y - 20) % 38);
+        if px < 6 || py < 6 {
+            return [0.031; 3];
+        }
+        let (col, row) = ((x - 36) / 38, (y - 20) / 38);
+        [GREYS[((col + row) % 6) as usize]; 3]
+    };
+    for (film, kind) in [
+        (&BLACK_WHITE, FilmType::BlackWhite),
+        (&COLOUR, FilmType::Colour),
+    ] {
+        let n = auto(&scanned(film, chart), &unlevelled(film, kind, false)).conversion;
+        let grey = rendered(film, &n, [0.19; 3]);
+        let white = rendered(film, &n, [0.9; 3]);
+        assert!(
+            grey.iter().all(|v| (0.11..0.25).contains(v)),
+            "{kind:?}: the 19% patch at {grey:?}"
+        );
+        assert!(
+            white.iter().all(|v| *v < 1.05),
+            "{kind:?}: the 90% patch at {white:?}"
+        );
     }
 }
 
@@ -441,15 +518,16 @@ fn dust_and_specks_leave_autos_levels() {
     }
 }
 
-/// Auto keeps a colour negative's greys grey, from black through the highlights,
-/// whatever its layers' gammas and the mask; a picked base keeps them grey but for the
-/// darkest, which carry the fog's tint.
+/// Auto keeps a colour negative's greys grey, from just above black through the
+/// highlights, whatever its layers' gammas and the mask; a picked base keeps them grey
+/// but for the darkest, which carry the fog's tint.
 #[test]
 fn auto_keeps_a_colour_negatives_greys_neutral() {
     let im = scanned(&COLOUR, auto_scene(true));
     for picked in [false, true] {
         let n = auto(&im, &unlevelled(&COLOUR, FilmType::Colour, picked)).conversion;
-        for e in greys() {
+        // The frame's darkest grey is its black point, black in every channel.
+        for e in greys().skip(1) {
             let out = rendered(&COLOUR, &n, e);
             let mean = (out[0] + out[1] + out[2]) / 3.;
             let tolerance = if picked && e[0] < 0.04 { 0.25 } else { 0.03 };
@@ -473,15 +551,15 @@ fn auto_levels_black_and_white_film_alike_in_every_channel() {
     }
 }
 
-/// A coloured highlight denser in one layer than the frame's white doesn't set that
-/// layer's balance: it is read from the near-neutral tones, so greys still render
-/// grey.
+/// A coloured highlight denser in one layer than the frame's white (a red a stop over
+/// it, across a tenth of the frame) doesn't set that layer's balance: it is read from
+/// the near-neutral tones, so greys still render grey.
 #[test]
 fn a_coloured_highlight_does_not_cast_the_greys() {
     let scene = auto_scene(true);
     let im = scanned(&COLOUR, |x, y| {
         match (200..260).contains(&x) && (20..140).contains(&y) {
-            true => [3., 0.4, 0.15],
+            true => [2.2, 0.4, 0.15],
             false => scene(x, y),
         }
     });
