@@ -794,6 +794,29 @@ fn settings_applied_to_a_rendered_file_say_they_left_its_kelvin_out() {
     assert!(raw.skipped.is_empty(), "{:?}", raw.skipped);
 }
 
+/// A photo's own settings naming an Adobe profile this camera lacks render
+/// with RAWmakase's stand-in, which `apply_settings` names as `apply_preset`
+/// does.
+#[test]
+fn settings_name_the_profile_they_stand_in_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
+    let sidecar = dir.path().join("chart.xmp");
+    std::fs::write(
+        &sidecar,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:SidecarForExtension="DNG" crs:Version="15.0" crs:ProcessVersion="15.4" crs:CameraProfile="Adobe Color" crs:Exposure2012="+0.50" crs:HasSettings="True"/></rdf:RDF></x:xmpmeta>"#,
+    )
+    .unwrap();
+    let settings = ctx.load_preset(&sidecar).unwrap();
+    let applied = photo.apply_settings(&recipe, &settings, None).unwrap();
+    let preset = photo.apply_preset(&recipe, &settings, None).unwrap();
+    assert!(preset.substitute.is_some());
+    assert_eq!(applied.substitute, preset.substitute);
+    assert_eq!(applied.recipe.profile(), preset.recipe.profile());
+}
+
 /// A change to a switched-off panel turns it back on, as Lightroom does, so
 /// that it shows; a change elsewhere leaves it off.
 #[test]

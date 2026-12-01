@@ -112,8 +112,9 @@ pub struct Applied {
     /// it.
     pub skipped: Vec<String>,
     /// The profile used in place of one the preset names that this camera
-    /// lacks, by name. [`Photo::apply_settings`] refuses such a profile, so
-    /// it names none.
+    /// lacks, by name. [`Photo::apply_settings`] stands one in as a photo's
+    /// own settings or a built-in preset do (RAWmakase's own for a missing
+    /// Adobe profile), and refuses other settings that name such a profile.
     pub substitute: Option<String>,
     /// Why the edit's Guided Upright, measured on the full decode the call
     /// was given, corrects less than its guides might. `None` when its
@@ -382,11 +383,13 @@ impl Photo {
     /// photo's own corrections too, so pass the full decode whenever the app
     /// holds one. A Kelvin white balance on a rendered file is left out, as
     /// Lightroom leaves it, and listed in [`Applied::skipped`]; nothing else
-    /// is skipped, and no profile is substituted.
+    /// is skipped. A profile stood in for one this camera lacks is named in
+    /// [`Applied::substitute`], as `apply_preset` names it.
     ///
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
     /// not this photo's decode; settings that can't be applied whole (a
-    /// profile this camera lacks, a setting RAWmakase doesn't render) are
+    /// profile this camera lacks with no stand-in, a setting RAWmakase
+    /// doesn't render) are
     /// refused saying why, as `Missing(Profile)` for a profile and otherwise
     /// `Other`.
     pub fn apply_settings(
@@ -417,7 +420,10 @@ impl Photo {
                         .ignored_white_balance(self.facts())
                         .into_iter()
                         .collect(),
-                    substitute: None,
+                    substitute: settings
+                        .0
+                        .profile_substitute(self.facts(), self.camera_profiles())
+                        .map(|(_, used)| used),
                     upright,
                 }
             })
