@@ -865,6 +865,56 @@ fn a_setup_finished_after_its_mask_moved_doesnt_go_on() {
     );
 }
 
+/// A spot added while a model is set up leaves the masks as they were: the
+/// selection asked for goes on once it is set up, and selects from the photo
+/// as it is then.
+#[test]
+fn a_setup_finished_after_a_spot_was_added_goes_on() {
+    let mut f = fixture(0.44);
+    let folder = f.folder.clone();
+    let e = &mut f.editor;
+    e.request_selection(tile(e, "Blob"));
+    pump(e, "Blob", settled);
+    let mut setup = tile(e, "Setup");
+    setup.target = Target::Component {
+        mask: 0,
+        op: MaskOp::Add,
+    };
+    e.request_selection(setup);
+    pump(e, "Setup", settled);
+    assert!(matches!(e.selection.prompt, Some(Prompt::Setup { .. })));
+    e.setup_generator(&offer(e, "Setup"));
+    pump(e, "the setup to start", |e| {
+        matches!(
+            e.extensions.mask_setup(ID, "setup"),
+            Some(mask_generator::Setup::Running { done: Some(_), .. })
+        )
+    });
+    e.change_edit(None, |r| {
+        r.retouch.push(crate::model::retouch::RetouchOp {
+            mode: Default::default(),
+            shape: crate::model::retouch::RetouchShape::Spot {
+                center: [0.5, 0.5],
+                radius: 0.05,
+            },
+            feather: 0.5,
+            opacity: 1.,
+            offset: [0.1, 0.],
+            patch: None,
+        });
+    });
+    std::fs::write(folder.join("finish-setup"), b"").unwrap();
+    pump(e, "the setup to finish", |e| {
+        e.extensions.mask_setup(ID, "setup").is_none() && e.selection.prompt.is_none()
+    });
+    assert_ne!(
+        e.messages.line(),
+        "The masks changed while setting up; choose where to use Setup again"
+    );
+    pump(e, "the selection", settled);
+    assert_eq!(e.document.edit.recipe().masks[0].components.len(), 2);
+}
+
 #[test]
 fn rasters_set_aside_are_let_go_of_when_a_selection_ends_without_a_result() {
     let mut f = fixture(0.52);

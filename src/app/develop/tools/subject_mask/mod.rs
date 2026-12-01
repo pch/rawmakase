@@ -1012,9 +1012,11 @@ impl Editor {
                     self.selection.prompt = None;
                     // Indices name the mask it was asked for only while the
                     // masks are as they were; a new mask needs no such thing.
+                    // Spots changed meanwhile don't count: it starts afresh,
+                    // from the photo as it is now.
                     let target = request.target;
                     if target != Target::NewMask
-                        && !guard.holds(self.document.edit.recipe(), target)
+                        && !guard.same_target(self.document.edit.recipe(), target)
                     {
                         self.messages.warn(format!(
                             "The masks changed while setting up; choose where to use {} again",
