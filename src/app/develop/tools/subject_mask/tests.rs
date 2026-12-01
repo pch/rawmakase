@@ -496,7 +496,7 @@ fn a_retry_for_a_mask_that_is_gone_says_the_masks_changed() {
     );
     let g = begin(e, request);
     finish(e, g, Err(Failure::NoSubject));
-    let (request, _) = e.selection.failure.clone().expect("a card");
+    let request = e.selection.failure.clone().expect("a card").request;
     e.change_edit(None, |r| r.masks.clear());
     e.request_selection(request);
     assert!(e.selection.pending.is_none());
@@ -515,6 +515,79 @@ fn a_retry_for_a_mask_that_is_gone_says_the_masks_changed() {
     );
 }
 
+/// With the masks as they were, Try again asks for the same selection.
+#[test]
+fn a_retry_with_the_masks_unchanged_runs_again() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    let g = begin(e, subject(e));
+    finish(e, g, Ok(generated(33)));
+    let request = tile(
+        e,
+        "Subject",
+        Target::Component {
+            mask: 0,
+            op: MaskOp::Subtract,
+        },
+    );
+    let g = begin(e, request.clone());
+    finish(e, g, Err(Failure::NoSubject));
+    e.retry_failed_selection();
+    assert!(e.selection.failure.is_none());
+    assert_eq!(e.selection.running(), Some(&request));
+}
+
+/// A failed selection's card keeps its request, which names its mask by
+/// place. Tried again once a mask before it is deleted, that place holds
+/// another mask: the retry is refused rather than added to it.
+#[test]
+fn a_retry_after_the_masks_moved_does_not_join_another_mask() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    let gradient = MaskComponent::new(MaskShape::Linear {
+        from: [0.; 2],
+        to: [1.; 2],
+    });
+    e.change_edit(None, |r| {
+        for name in ["A", "B", "C"] {
+            r.masks.push(MaskGroup {
+                name: name.into(),
+                components: vec![gradient.clone()],
+                ..Default::default()
+            })
+        }
+    });
+    let request = tile(
+        e,
+        "Subject",
+        Target::Component {
+            mask: 1,
+            op: MaskOp::Subtract,
+        },
+    );
+    let g = begin(e, request);
+    finish(e, g, Err(Failure::NoSubject));
+    // Deleting A puts C where B was.
+    e.change_edit(None, |r| {
+        r.masks.remove(0);
+    });
+    let before = e.document.edit.recipe().masks.clone();
+    e.retry_failed_selection();
+    if let Some(g) = e.selection.pending.as_ref().map(|p| p.call.generation) {
+        finish(e, g, Ok(generated(32)));
+    }
+    assert_eq!(
+        e.document.edit.recipe().masks,
+        before,
+        "C is left as it was"
+    );
+    assert!(e.selection.failure.is_none(), "the card is gone");
+    assert_eq!(
+        e.messages.line(),
+        "The masks changed; choose where to use Subject again"
+    );
+}
+
 #[test]
 fn failures_and_cancellation_record_no_edit() {
     let mut f = fixture(0.2);
@@ -525,7 +598,7 @@ fn failures_and_cancellation_record_no_edit() {
     assert_eq!(e.document.edit.history().steps().1, 0);
     assert!(!e.document.edit.save_state().needs_save());
     assert_eq!(
-        e.selection.failure.as_ref().map(|f| &f.1),
+        e.selection.failure.as_ref().map(|f| &f.failure),
         Some(&Failure::NoSubject)
     );
     assert_eq!(e.messages.line(), "No person or animal found");
@@ -812,13 +885,21 @@ fn a_selections_status_is_said_once_with_a_generated_component_selected() {
     assert_eq!(said(e, "Regenerate"), 1, "the component is shown");
 
     // A new mask's selection failed.
-    e.selection.failure = Some((subject(e), Failure::NoSubject));
+    e.selection.failure = Some(Failed {
+        request: subject(e),
+        failure: Failure::NoSubject,
+        guard: Guard::of(e.document.edit.recipe(), Target::NewMask),
+    });
     assert_eq!(said(e, "No person or animal found"), 1);
     assert_eq!(said(e, "Try again"), 1);
     assert_eq!(said(e, "Dismiss"), 1);
 
     // The component's own regeneration failed.
-    e.selection.failure = Some((tile(e, "Subject", REFINE), Failure::Failed("boom".into())));
+    e.selection.failure = Some(Failed {
+        request: tile(e, "Subject", REFINE),
+        failure: Failure::Failed("boom".into()),
+        guard: Guard::of(e.document.edit.recipe(), REFINE),
+    });
     assert_eq!(said(e, "Selection failed: boom"), 1);
     assert_eq!(said(e, "Try again"), 1);
     e.selection.failure = None;
@@ -856,7 +937,11 @@ fn a_selections_status_is_said_once_with_a_generated_component_selected() {
         input: collector(vec![at(0.5, 0.5, true)], None),
         applied: Some((0, 0)),
     });
-    e.selection.failure = Some((tile(e, "Subject", REFINE), Failure::NothingThere));
+    e.selection.failure = Some(Failed {
+        request: tile(e, "Subject", REFINE),
+        failure: Failure::NothingThere,
+        guard: Guard::of(e.document.edit.recipe(), REFINE),
+    });
     assert_eq!(
         said(e, "Nothing selected there; click on the subject itself"),
         1
@@ -873,7 +958,12 @@ fn the_drawer_draws_in_every_state_a_selection_can_be_in() {
     draw_masking_panel(e); // running
     finish(e, g, Ok(generated(100)));
     draw_masking_panel(e); // with a generated component selected
-    e.selection.failure = Some((subject(e), Failure::NoSubject));
+    let guard = Guard::of(e.document.edit.recipe(), Target::NewMask);
+    e.selection.failure = Some(Failed {
+        request: subject(e),
+        failure: Failure::NoSubject,
+        guard,
+    });
     draw_masking_panel(e);
     e.selection.failure = None;
     e.selection.prompting = Some(Prompting {
@@ -1319,7 +1409,7 @@ fn aiming_from_a_failed_selections_card_never_passes_the_mask_limit() {
     });
     let g = begin(e, subject(e));
     finish(e, g, Err(Failure::NoSubject));
-    let (request, _) = e.selection.failure.clone().expect("a card");
+    let request = e.selection.failure.clone().expect("a card").request;
     e.change_edit(None, |r| r.masks.push(one));
     let before = e.document.edit.recipe().masks.clone();
     // The card's "Click the subject…", then a click on the photo.
@@ -1496,7 +1586,7 @@ fn background_aimed_or_refined_by_hand_asks_for_the_subject_and_stays_inverted()
     e.request_selection(background(e));
     answered(e);
     assert_eq!(
-        e.selection.failure.as_ref().map(|f| &f.1),
+        e.selection.failure.as_ref().map(|f| &f.failure),
         Some(&Failure::NoSubject)
     );
     assert_eq!(e.messages.line(), "No person or animal found");
@@ -1694,7 +1784,7 @@ fn a_selection_runs_through_the_remote_worker_into_one_mask() {
     let e = &mut f.editor;
     e.request_selection(subject(e));
     answered(e);
-    let (_, failure) = e.selection.failure.clone().unwrap();
+    let failure = e.selection.failure.clone().unwrap().failure;
     assert!(
         matches!(failure, Failure::RuntimeUnavailable(_)),
         "{failure:?}"
@@ -1811,7 +1901,7 @@ fn the_built_program_answers_a_request() {
     aim(e, aimed);
     e.prompt_click([0.5, 0.5], true);
     answered(e);
-    let (_, failure) = e.selection.failure.clone().expect("an answer");
+    let failure = e.selection.failure.clone().expect("an answer").failure;
     assert_eq!(failure, Failure::Failed("sky takes no such input".into()));
     pump(e, "the request's buffers to be let go of", |e| {
         e.extensions.mask_ledger(ID).unwrap().in_use() == 0

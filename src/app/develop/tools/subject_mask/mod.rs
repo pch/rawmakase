@@ -124,6 +124,16 @@ pub(crate) struct Done {
     pub(crate) result: Result<Generated, Failure>,
 }
 
+/// A selection that failed, for the drawer's card to show and try again.
+#[derive(Clone, Debug)]
+pub(in crate::app) struct Failed {
+    pub(in crate::app) request: Request,
+    pub(in crate::app) failure: Failure,
+    /// The masks as they were when it started, which the request's indices
+    /// name.
+    guard: Guard,
+}
+
 /// What must still hold when a result arrives for it to be applied.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) struct Guard {
@@ -153,6 +163,12 @@ impl Guard {
         }
     }
     fn holds(&self, recipe: &Recipe, target: Target) -> bool {
+        self.same_target(recipe, target) && self.content == content(recipe)
+    }
+    /// Whether `target`'s indices still name the mask and component they
+    /// named: the masks' structure is as it was, and a regenerated
+    /// component's shape too. The spots may have changed.
+    fn same_target(&self, recipe: &Recipe, target: Target) -> bool {
         let same_shape = match target {
             Target::Regenerate { mask, component } => {
                 recipe
@@ -165,7 +181,7 @@ impl Guard {
             }
             _ => true,
         };
-        same_shape && self.structure == structure(&recipe.masks) && self.content == content(recipe)
+        same_shape && self.structure == structure(&recipe.masks)
     }
 }
 /// The masks' structure, not their values.
@@ -322,7 +338,7 @@ pub(in crate::app) struct Selection {
     task: Task,
     pending: Option<Pending>,
     /// What the last attempt ended in, for the drawer, until the next.
-    failure: Option<(Request, Failure)>,
+    failure: Option<Failed>,
     prompt: Option<Prompt>,
     worker: worker::Worker,
     /// Rasters of results not taken while another selection was running, to let go of
@@ -458,6 +474,36 @@ impl Editor {
                 .and_then(|m| m.components.get(component))
                 .map(|_| ())
                 .ok_or_else(changed),
+        }
+    }
+    /// The failed request on the drawer's card, to try again. Its indices
+    /// name a mask by its place, so when the masks changed since (a mask
+    /// deleted, Undo) the card goes and the user is asked to choose again,
+    /// rather than the selection joining whatever mask is there now.
+    pub(in crate::app) fn take_failed_request(&mut self) -> Option<Request> {
+        let failed = self.selection.failure.as_ref()?;
+        let request = &failed.request;
+        if request.target != Target::NewMask
+            && !failed
+                .guard
+                .same_target(self.document.edit.recipe(), request.target)
+        {
+            let why = masks_changed(&request.generator);
+            self.selection.failure = None;
+            self.messages.warn(why);
+            return None;
+        }
+        Some(request.clone())
+    }
+    /// The card's Try again. A failed click is retried with its clicks, not
+    /// as an automatic selection.
+    pub(in crate::app) fn retry_failed_selection(&mut self) {
+        if self.selection.prompting.is_some() {
+            self.selection.failure = None;
+            self.run_prompt();
+        } else if let Some(request) = self.take_failed_request() {
+            self.selection.failure = None;
+            self.request_selection(request);
         }
     }
     /// Whether `generator` can be aimed with now: it takes clicks, and its
@@ -1019,7 +1065,11 @@ impl Editor {
             }
             Err(failure) => {
                 self.messages.fail(failure.message());
-                self.selection.failure = Some((request, failure));
+                self.selection.failure = Some(Failed {
+                    request,
+                    failure,
+                    guard: pending.guard,
+                });
                 return;
             }
         };

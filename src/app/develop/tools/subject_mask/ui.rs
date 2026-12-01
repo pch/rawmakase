@@ -3,7 +3,7 @@
 //! what went wrong. Everything stays in the drawer; a selection that fails or
 //! is cancelled leaves the photo as it was. The bundled AI masks' tiles keep
 //! the icons, order and wording Select Subject always had.
-use super::{Failure, Feature, Prompt, Request, Target};
+use super::{Failed, Failure, Feature, Prompt, Request, Target};
 use crate::app::Editor;
 use crate::app::develop::tools::retouch_tool::{control_label, hint, indented};
 use crate::app::extensions::mask_generator::{Offer, Setup};
@@ -79,7 +79,10 @@ impl Editor {
             hint(ui, why);
         }
         let failure = self.selection.failure.clone();
-        if let Some((request, failure)) = &failure {
+        if let Some(Failed {
+            request, failure, ..
+        }) = &failure
+        {
             self.selection_failure(ui, request.clone(), failure);
         }
         Said {
@@ -170,7 +173,7 @@ impl Editor {
             )
         };
         let accent = egui::Color32::from_rgb(96, 150, 230);
-        let failure = self.selection.failure.as_ref().map(|f| f.1.message());
+        let failure = self.selection.failure.as_ref().map(|f| f.failure.message());
         egui::Frame::new()
             .fill(egui::Color32::from_rgb(34, 44, 62))
             .stroke(egui::Stroke::new(1.5, accent))
@@ -434,17 +437,12 @@ impl Editor {
                             .fill(egui::Color32::from_rgb(52, 98, 170)),
                     )
                     .clicked()
+                && let Some(request) = self.take_failed_request()
             {
-                self.begin_aiming(request.clone());
+                self.begin_aiming(request);
             }
             if ui.button("Try again").clicked() {
-                self.selection.failure = None;
-                // A failed click is retried with its clicks, not as an automatic selection.
-                if self.selection.prompting.is_some() {
-                    self.run_prompt();
-                } else {
-                    self.request_selection(request.clone());
-                }
+                self.retry_failed_selection();
             }
             if ui.button("Dismiss").clicked() {
                 self.selection.failure = None;
@@ -549,7 +547,9 @@ impl Editor {
             self.selection_progress(ui, &request);
         }
         if !said.failure
-            && let Some((request, failure)) = self.selection.failure.clone()
+            && let Some(Failed {
+                request, failure, ..
+            }) = self.selection.failure.clone()
         {
             self.selection_failure(ui, request, &failure);
         }

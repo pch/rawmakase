@@ -442,7 +442,7 @@ fn an_input_a_mask_generator_doesnt_take_is_refused_before_it_is_sent() {
     );
     pump(e, "the refusal", settled);
     assert!(
-        matches!(&e.selection.failure, Some((_, Failure::Failed(why))) if why.contains("box")),
+        matches!(&e.selection.failure, Some(Failed { failure: Failure::Failed(why), .. }) if why.contains("box")),
         "{:?}",
         e.selection.failure
     );
@@ -466,13 +466,16 @@ fn an_extensions_failures_and_stale_answers_record_nothing() {
     ] {
         e.request_selection(tile(e, name));
         pump(e, name, settled);
-        assert_eq!(e.selection.failure.as_ref().map(|(_, f)| f), Some(&failure));
+        assert_eq!(
+            e.selection.failure.as_ref().map(|f| &f.failure),
+            Some(&failure)
+        );
         assert!(e.document.edit.recipe().masks.is_empty() && !busy_row(e));
     }
     e.request_selection(tile(e, "Unnamed"));
     pump(e, "Unnamed", settled);
     assert!(
-        matches!(&e.selection.failure, Some((_, Failure::Failed(why))) if why.contains("model")),
+        matches!(&e.selection.failure, Some(Failed { failure: Failure::Failed(why), .. }) if why.contains("model")),
         "{:?}",
         e.selection.failure
     );
@@ -545,7 +548,13 @@ fn an_extensions_failures_and_stale_answers_record_nothing() {
     e.request_selection(tile(e, "Crash"));
     pump(e, "the crash", settled);
     assert!(!busy_row(e));
-    assert!(matches!(e.selection.failure, Some((_, Failure::Failed(_)))));
+    assert!(matches!(
+        e.selection.failure,
+        Some(Failed {
+            failure: Failure::Failed(_),
+            ..
+        })
+    ));
     assert_eq!(e.document.edit.history().steps().1, steps);
     pump(e, "the crash's buffers", |e| leased(e) == 0);
     e.request_selection(tile(e, "Blob"));
