@@ -687,6 +687,10 @@ pub(super) struct Faulty {
     /// placeholder and moves this folder (the first path) away (to the
     /// second), as a drive pulled out then; settling finds nothing there.
     pub gone_on_fail: Option<(PathBuf, PathBuf)>,
+    /// The first folder is the second one's file object under another
+    /// path, as a firmlink or a bind mount is: asked what it is, it says
+    /// what the second is.
+    pub alias: Option<(PathBuf, PathBuf)>,
 }
 
 impl Faulty {
@@ -891,6 +895,10 @@ impl Faulty {
 impl Disk for Faulty {
     fn entry(&self, path: &Path) -> Result<Entry, FsError> {
         self.record(Call::Entry(path.into()));
+        let path = match &self.alias {
+            Some((alias, real)) if path == alias => real,
+            _ => path,
+        };
         let mut found = Real.entry(&self.found(path))?;
         if self.far(path) {
             found.id = self.number(found.id);

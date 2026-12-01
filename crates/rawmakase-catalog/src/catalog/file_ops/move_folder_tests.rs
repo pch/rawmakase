@@ -108,12 +108,11 @@ fn a_folder_is_never_moved_into_itself_across_roots_or_onto_a_name_taken() -> Re
     assert!(into(&fx, "day/sub").contains("into itself"));
     assert!(into(&fx, "DAY/sub").contains("into itself"));
     assert_eq!(into(&fx, ""), "It is in that folder already.");
-    // A folder of that name there, on disk and in the catalog.
-    assert!(
-        into(&fx, "trips").contains("already there"),
-        "{}",
-        into(&fx, "trips")
-    );
+    // A folder of that name there, on disk and in the catalog: it is
+    // merged with it, if the user chooses to (`merge_tests`).
+    let merging = fx.plan(move_folder(&fx, "day", "trips"));
+    assert!(merging.is_empty());
+    assert_eq!(merging.summary().merges.len(), 1);
     // A missing catalog folder of that name, or below it.
     let root_path = fx.root.clone();
     std::fs::create_dir(fx.root.join("gone"))?;

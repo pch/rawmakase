@@ -52,6 +52,7 @@ mod folder;
 mod import;
 mod journal;
 mod lock;
+mod merge;
 mod names;
 mod plan;
 mod preconditions;
@@ -72,6 +73,7 @@ pub use import::{
 };
 pub use journal::OperationId;
 pub(in crate::catalog) use lock::opening;
+pub use merge::{Collisions, Duplicates, Hashing, MergeChoice, MergeCounts};
 pub use names::{NameProblem, photo_name_problem};
 pub use plan::plan;
 pub use recover::{
@@ -365,6 +367,9 @@ pub struct Summary {
     /// Of several folders moved together, those that stay where they are,
     /// by name, with why: the others move without them.
     pub stays: Vec<(String, String)>,
+    /// The folders whose name a folder there has, which are merged with it
+    /// when the user chooses to ([`Plan::choose`]), with what each holds.
+    pub merges: Vec<MergeCounts>,
     /// The photos' file names and the names they are given, in order.
     pub renames: Vec<(String, String)>,
     /// What it copies to another drive, when the destination is on one.
@@ -432,6 +437,8 @@ pub struct Plan {
     trees: Vec<tree::TreeMove>,
     /// The folder it puts in the Trash, if it trashes one.
     trash_tree: Option<tree_trash::TrashTree>,
+    /// The folders it may merge with folders of their names.
+    merges: merge::Merges,
     items: Vec<plan::Item>,
     skipped: Vec<Skipped>,
     summary: Summary,
@@ -450,7 +457,8 @@ impl Plan {
     }
     /// Every catalog photo the plan would change.
     pub fn photos(&self) -> Vec<PhotoId> {
-        self.items
+        let mut photos: Vec<PhotoId> = self
+            .items
             .iter()
             .flat_map(|i| i.preconditions.rows.iter().copied())
             .chain(
@@ -463,15 +471,42 @@ impl Plan {
                     .iter()
                     .flat_map(|t| t.state.photos.iter().copied()),
             )
-            .collect()
+            .collect();
+        if let Some(choice) = self.merges.choice {
+            for m in &self.merges.moves {
+                let (moves, trash) = m.chosen(choice);
+                photos.extend(m.trees.iter().flat_map(|t| t.state.photos.iter().copied()));
+                photos.extend(
+                    moves
+                        .into_iter()
+                        .chain(trash.into_iter().map(|(item, _)| item))
+                        .flat_map(|i| i.preconditions.rows.iter().copied()),
+                );
+            }
+        }
+        photos
     }
     /// How many items it runs: each family, the folder it makes or puts
-    /// in the Trash, and each it renames or moves.
+    /// in the Trash, each it renames or moves, and of each merge its
+    /// folders, photos and the folder it empties.
     pub fn steps(&self) -> usize {
+        let merges: usize = match self.merges.choice {
+            Some(choice) => self
+                .merges
+                .moves
+                .iter()
+                .map(|m| {
+                    let (moves, trash) = m.chosen(choice);
+                    m.trees.len() + moves.len() + trash.len() + 1
+                })
+                .sum(),
+            None => 0,
+        };
         self.items.len()
             + usize::from(self.create.is_some())
             + self.trees.len()
             + usize::from(self.trash_tree.is_some())
+            + merges
     }
     /// Whether there is anything to do.
     pub fn is_empty(&self) -> bool {
@@ -479,6 +514,7 @@ impl Plan {
             && self.create.is_none()
             && self.trees.is_empty()
             && self.trash_tree.is_none()
+            && (self.merges.choice.is_none() || self.merges.moves.is_empty())
     }
     /// The user's confirmation, which only the confirming dialog's action
     /// gives: it enforces the order of plan, confirm, execute, not that a
@@ -614,6 +650,34 @@ fn size(bytes: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
+/// Plans `op` in `catalog` on this computer, as [`plan_with_trash`] does,
+/// stopping once `cancel` is set. A move of folders where folders of their
+/// names are compares the files they hold with those there, counting the
+/// bytes read in `hashing`.
+pub fn plan_watched(
+    catalog: &super::Catalog,
+    op: FileOp,
+    trash: &dyn Trash,
+    cancel: rawmakase_cancel::Cancel<'_>,
+    hashing: &Hashing,
+) -> Result<Plan, FileOpError> {
+    let watch = merge::Watch {
+        cancel,
+        hashing: Some(hashing),
+    };
+    match op {
+        op @ (FileOp::MoveFolder { .. } | FileOp::MoveFolders { .. }) => plan::plan_as(
+            catalog,
+            op,
+            &disk::Real,
+            Some(trash),
+            plan::new_batch()?,
+            watch,
+        ),
+        op => plan_with_trash(catalog, op, trash),
+    }
+}
+
 /// Plans `op` in `catalog` on this computer, as [`plan`](fn@plan) does, with the
 /// `trash` it would run with: the only way to plan [`FileOp::TrashFolder`],
 /// which refuses a drive `trash` says has none, and
@@ -726,6 +790,8 @@ mod import_tests;
 mod journal_tests;
 #[cfg(test)]
 mod lock_tests;
+#[cfg(test)]
+mod merge_tests;
 #[cfg(test)]
 mod move_folder_tests;
 #[cfg(test)]

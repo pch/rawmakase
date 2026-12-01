@@ -1232,8 +1232,15 @@ fn names_only_case_tells_apart_are_refused_when_planning() -> Result<()> {
     // names exactly lets it have.
     let fx = files();
     std::fs::create_dir(fx.root.join("far/DAY"))?;
-    let why = refusal(&fx, &far(&fx));
-    assert!(why.contains("already there"), "{why}");
+    // Where the drive takes it for the same name, it is merged with it if
+    // the user chooses to; where it doesn't, it is refused.
+    if fx.root.join("far/day").is_dir() {
+        let merging = fx.plan_on(to_far(&fx), &far(&fx))?;
+        assert!(merging.is_empty() && merging.summary().merges.len() == 1);
+    } else {
+        let why = refusal(&fx, &far(&fx));
+        assert!(why.contains("already there"), "{why}");
+    }
     std::fs::remove_dir(fx.root.join("far/DAY"))?;
     // Two such names in the folder, where its volume can have both.
     std::fs::write(fx.root.join("day/notes.txt"), b"lower")?;
