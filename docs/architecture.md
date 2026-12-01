@@ -826,8 +826,10 @@ each camera profile and Lensfun calibration once and its recipes name them by
 content id; that stored form never leaves the catalog, so presets, sidecars and the
 session keep holding them inline. A film negative conversion (`Recipe::negative`) is
 written only when on and needs no new version: releases that predate it keep it as an
-unknown setting and render the scan unconverted ([negative
-conversion](negative-conversion.md#older-releases)). Copy Settings groups added since
+unknown setting and render the scan unconverted; its black point, added after 0.10.0,
+lives in the fields 0.10.0 reads, which refuses a field it doesn't know inside the
+conversion ([negative conversion](negative-conversion.md#older-releases)). Copy
+Settings groups added since
 v0.4.10, which reads `session.json`'s `copy_groups` strictly, are saved apart from it
 (`copy_ai_denoise`, `copy_hdr`, `copy_negative`). An AI Denoise
 result is never part of the saved data: the recipe names no model, and results are

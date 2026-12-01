@@ -31,13 +31,16 @@ The original file is never changed: the conversion is part of the photo's edit.
 1. Open a frame, expand the **Negative** panel at the bottom of Develop (below
    **Calibration**, collapsed by default) and set **Film** to **Color** or **B&W**.
 2. Click the **film base picker** (the eyedropper on the Film base row), then click
-   the clear film edge beside the frame: the unexposed film, orange mask and all. The
-   picker reads the photo as it is shown, so pick the base before cropping the edge
-   away. It reads the scan's own values in a 9 × 9 pixel patch; a patch with a
-   clipped pixel (the light around the film) or no light is refused, and the panel and
-   the status line say why.
+   the clear film edge beside the frame: the unexposed film, orange mask and all. It
+   becomes the black point, and nothing else changes. The picker reads the photo as
+   it is shown, so pick the base before cropping the edge away. It reads the scan's own
+   values in a 9 × 9 pixel patch; a patch with a clipped pixel (the light around the
+   film) or no light is refused, and the panel and the status line say why. Without a
+   picked base, Auto takes the frame's thinnest film as the black point (the row says
+   "From Auto").
 3. Crop to the image, leaving out the film holder and the clear edge, then press
-   **Auto** on the Levels row: it levels the frame inside the crop.
+   **Auto** on the Levels row: it sets the brightness from the frame's midtones inside
+   the crop. The base can be picked before Auto or after it: the result is the same.
 4. Finish with Basic (Exposure, Contrast, Whites, Blacks) and white balance, as for
    any photo.
 5. Sync the conversion to the rest of the roll: Copy Settings, Paste and Sync carry
@@ -45,50 +48,91 @@ The original file is never changed: the conversion is part of the photo's edit.
    is measured on each selected frame, through that frame's own conversion: a roll's
    frames share their film and base, not their levels.
 
-Each action (the film type, a picked base, Auto, Reset) is one History step, named
-"Negative".
+Each action (the film type, a picked or cleared base, Auto, Reset) is one History
+step, named "Negative".
 
 ## How it renders
 
 On each decoded camera value `v` (for a TIFF or JPEG, the file's own linear value):
 
 ```text
-d   = log10(base / v)                    density above the film base
-d   = mean(d) in every channel           B&W only
-R   = mean(dmax - dmin) / 0.6            the scene's range, in decades
-out = 10 ^ ((d - dmax) / (dmax - dmin) · R)
+d   = log10(base / v)                       density above the film base
+d   = mean(d) in every channel              B&W only
+R   = mean(dmax - dmin) / 0.6               decades of scene from the thin end to dmax
+s   = R / (dmax - dmin)                     each channel's contrast
+E   = 10 ^ ((d - black) · s) - 1            scene exposure above the black point
+out = max(E, 0) / (10 ^ ((dmax - black) · s) - 1)
 ```
 
-The frame's densest content (`dmax`) renders at 1.0 before white balance and its
-thinnest (`dmin`) at 10<sup>−R</sup>. Reading the range back through a film gamma of
-0.6 means a thin, underexposed negative gives a short scene range instead of being
-stretched to a fixed one. A colour negative's channels each have their own bounds,
-which removes the mask; B&W film has one density, so a toned base or the light's
-colour leaves no cast. A gain on the scan before the conversion (the light, the
+The black point is the picked film base (`black = 0`), or, with no base picked, the
+frame's thin end (`black = dmin`). It renders black, as a black point does anywhere
+else: a subtraction in linear light, so film thinner than it renders black too. A
+colour negative's channels each have their own black point, which takes the mask
+out of the shadows, and their own share of the contrast, from their range: a grey
+renders grey whatever the layers' gammas. B&W film has one density, so a toned base
+or the light's colour leaves no cast. `dmax` renders at 1.0 before white balance, and
+denser film above it. Density reads back through a film gamma of 0.6 rather than
+being stretched to fill the range, so above the shadows a thin negative keeps a short
+scene range; near the black point the subtraction steepens it (see Limits). With a
+picked base, a gain on the scan before the conversion (the light, the
 camera's exposure) cancels, since the base is picked in the same values.
 
-The scene tone stage's default white follows the sensor's clip for a photo; for a
-converted negative it follows the conversion's white (1.0), since the sensor's clip
-is the film base, the scene's darkest end.
+The scene tone stage's default white follows the sensor's clip for a photo. For a
+converted negative the sensor's clip is the film base, the scene's darkest end, so
+its white is the photo's own brightest instead (the stage's 128-pixel maximum), but no
+lower than the conversion's `dmax` at 1.0: highlights Auto leaves above 1 roll off
+into the white point, as a photo's do below its sensor's clip, and Highlights works
+on them as on any photo.
 
-**Auto** samples a reduced copy of the scan inside the crop, leaving out 3% at each
-side, and any clipped sample. It sets `dmin` and `dmax` from the 0.5th and 99.5th
-percentiles of the densities. A colour negative's white is taken from its densest
-near-neutral tones where it has them, so a coloured highlight doesn't read as a cast.
-Apart from the 3% inset, Auto measures everything inside the crop: a sliver of the
-film holder left in it recorded no light, reads as the densest film there is, and
-makes the levels too dark. Auto can't tell it reliably from a scene's own dense areas
-(a sky along an edge, or dense film over a dark base), so it never leaves anything
-out. When it sees an unlit strip along the crop's edge (samples at most 2<sup>−8</sup>
-of the sensor's white, where camera scans record 0.0005 to 0.002 of it inside a
-holder, running along at least 40% of an edge), the panel says so under Levels: crop
-the holder out and press Auto again. The note goes when the crop, the geometry or
-lens framing (Straighten, Rotation, Flip, Transform, Upright, lens corrections, or
-switching the Lens Corrections or Transform panel) or the conversion changes
-(another film base, a paste, Off, or undoing that Auto, which redo doesn't
-bring back), when Auto runs again without finding one, and with the photo; it is not
-part of the edit. On a dark scan it can show for dense film where there is no holder; the
-levels are the same either way. Auto refuses a blank or flat frame.
+## The film base and Auto
+
+**The film base sets the black point and nothing else.** Picking it moves the black
+point to the base and expresses the levels above it, keeping each channel's contrast
+and the density that rendered at middle grey (0.18): in B&W exactly, and in colour
+within a few percent per channel, since the channels share one adjustment so that
+each keeps its contrast. Picking the base before Auto or after it gives the same
+conversion. A scene's darkest shadows are usually a little denser than the base (the
+film's fog, the lens's flare), so with the base picked they render a little above
+black: a softer print than Auto's, whose black point is the frame's thinnest film.
+**Clear film base** (the × beside "Picked") puts the black point back at
+the frame's thin end the same way.
+
+**Auto sets the brightness from the midtones.** It samples a reduced copy of the scan
+inside the crop, leaving out 5% at each side and any clipped sample, and measures on
+blocks of 4 × 4 samples, each the median density of its samples, so dust, specks and
+isolated speculars don't count:
+
+- The thin end is the 0.5th percentile of the blocks, in each channel: the black
+  point, unless a base is picked.
+- The midtones are metered on the frame's texture: blocks that differ from at least
+  half their neighbours by more than 0.05 in density (a third of a stop of the scene).
+  Flat sky, the rebate, a holder and plain backgrounds don't count, nor does a single
+  edge between them and the rest. If fewer than a tenth of the blocks qualify, every
+  block is metered. The meter is the mean of the 5th to 95th percentiles, as the
+  logarithm of each block's scene exposure, and it renders at middle grey.
+- Dense highlights land where they fall, above 1.0 if they are brighter than about
+  2.5 stops above the midtones; the white point and Highlights handle them.
+- A colour negative's balance runs from the thin end to its densest near-neutral
+  tones where it has them (else the dense percentile), so greys render grey and a
+  coloured highlight, denser in one layer than any white, isn't taken for a cast.
+- Contrast follows the film: density is turned into scene exposure through the film
+  gamma, with no stretching to fill the range.
+
+Apart from the inset, Auto measures everything inside the crop: a sliver of the film
+holder left in it recorded no light, and Auto can't tell it reliably from a scene's
+own dense areas (a sky along an edge, or dense film over a dark base), so it never
+leaves anything out. Being flat, a holder doesn't move the midtones, but it can sway a
+colour negative's balance and raise the white the highlights roll off to. When Auto
+sees an unlit strip along the crop's edge (samples at most 2<sup>−8</sup> of the
+sensor's white, where camera scans record 0.0005 to 0.002 of it inside a holder,
+running along at least 40% of an edge), the panel says so under Levels: crop the holder
+out and press Auto again. The note goes when the crop, the geometry or lens framing
+(Straighten, Rotation, Flip, Transform, Upright, lens corrections, or switching the
+Lens Corrections or Transform panel) or the conversion changes (another film base, a
+paste, Off, or undoing that Auto, which redo doesn't bring back), when Auto runs again
+without finding one, and with the photo; it is not part of the edit. On a dark scan it
+can show for dense film where there is no holder; the levels are the same either way.
+Auto refuses a blank or flat frame.
 
 ## Where it applies
 
@@ -110,6 +154,14 @@ levels are the same either way. Auto refuses a blank or flat frame.
   measured per stock, and roll analysis, are later steps.
 - **The film gamma (0.6) is provisional**, chosen to look natural on real camera
   scans, not fitted per stock.
+- **A very thin, flat negative comes out contrasty.** Its black point (the thin end)
+  sits close below its midtones, and a black point is a subtraction: the few tenths of
+  a stop between them become the whole range from black to middle grey. Picking the
+  base, which lies further below, softens it, as do Contrast and Blacks.
+- **Auto meters texture.** A frame whose subject is a dark, textured area against a
+  bright, flat one (a lava field under a white sky) is metered on the subject, as a
+  camera's meter would be, and the flat area may render brighter than wanted; finish
+  with Exposure.
 - **What runs before the conversion sees the negative:** highlight recovery, noise
   reduction and AI Denoise, Texture, spot removal, lens corrections. They work on the
   scan as it is, which suits them.
@@ -131,3 +183,23 @@ format version. A release that predates it keeps it as a setting it doesn't know
 writes it back unchanged, but renders the scan as the negative it is. Its Copy
 Settings choice is saved apart in `session.json` (`copy_negative`), so an older
 release reading the session loses at most that checkbox.
+
+The black point and the midtone meter came after 0.10.0, and the conversion keeps
+0.10.0's saved fields (`film`, `base`, `dmin`, `dmax`) and adds none: 0.10.0 refuses
+a field it doesn't know inside the conversion, and would then not read the photo's
+edit at all. The fields keep their meaning where they can:
+
+- **0.10.0's edits in this release.** `dmax` still renders at 1.0 and `dmin` is still
+  the frame's thin end, so the frame's brightness stays close, but the thin end now
+  renders black (the picked base, if one was picked), where 0.10.0 rendered it at a
+  dark grey. Negative edits made with 0.10.0 therefore have a black point and look
+  different: deeper shadows and a little more contrast, and Blacks pulled down to
+  make up for the missing black point now darkens them further. Set Blacks back
+  toward 0, or press Auto again.
+- **This release's edits in 0.10.0.** 0.10.0 reads, renders and saves the same fields:
+  the same edit without its black point (the thin end at a dark grey, as 0.10.0 renders
+  its own), and the photo's highlights pinned at 1.0. Nothing is refused or lost.
+
+Picking the base after Auto in 0.10.0 moved every density but not the levels, so an
+edit saved that way rendered stops too dark in 0.10.0, and renders so here too; press
+Auto again.
