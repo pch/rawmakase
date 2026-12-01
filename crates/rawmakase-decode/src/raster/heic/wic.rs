@@ -10,6 +10,7 @@
 //! and read as it is: in the color space of the file, which the profile the
 //! header gives describes. As for ImageIO, RAWmakase turns the picture by the
 //! header, and crops what WIC did not.
+use super::super::wic::Com;
 use super::{HeicFile, Pixels};
 use anyhow::{Result, anyhow, ensure};
 use std::os::windows::io::AsRawHandle;
@@ -17,29 +18,7 @@ use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat24bppRGB, GUID_WICPixelFormat48bppRGB,
     IWICImagingFactory, WICConvertBitmapSource, WICDecodeMetadataCacheOnDemand,
 };
-use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
-};
-
-/// COM on this thread for as long as it lives: initialized here unless the
-/// thread already was, in another mode, which serves as well.
-struct Com(bool);
-
-impl Com {
-    fn init() -> Self {
-        // SAFETY: no reserved pointer; balanced by `drop` when it succeeds.
-        Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
-    }
-}
-
-impl Drop for Com {
-    fn drop(&mut self) {
-        if self.0 {
-            // SAFETY: balances the successful CoInitializeEx in `init`.
-            unsafe { CoUninitialize() }
-        }
-    }
-}
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 
 pub(super) fn pixels(mut file: HeicFile) -> Result<Pixels> {
     // Declared first, so dropped after every COM object below.

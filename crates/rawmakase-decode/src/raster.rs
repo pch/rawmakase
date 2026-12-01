@@ -20,6 +20,8 @@ mod hevc;
 mod imageio;
 mod jpeg;
 mod jxl;
+#[cfg(windows)]
+mod wic;
 
 /// What a file's first bytes say it is.
 #[derive(Clone, Copy, Debug, PartialEq)]
