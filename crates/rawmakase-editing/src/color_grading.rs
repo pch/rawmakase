@@ -16,6 +16,7 @@ use crate::history::Step;
 use std::f32::consts::TAU;
 
 pub use rawmakase_model::model::color_grading::Region;
+use rawmakase_model::model::color_grading::{hue_degrees, whole_percent};
 
 /// The word Lightroom's History starts `region`'s steps with: "Shadow Hue".
 pub fn step(region: Region) -> &'static str {
@@ -251,10 +252,12 @@ impl WheelDrag {
 }
 
 /// History's step for a wheel edit from `start` to `end`: "Shadow Hue", "Shadow
-/// Saturation", or both when the puck moved both ways.
+/// Saturation", or both when the puck moved both ways. Every step shows its
+/// numbers as the fields beside the wheel do
+/// ([`hue_degrees`], [`whole_percent`]).
 pub fn wheel_step(region: Region, start: HueSat, end: HueSat) -> Step {
-    let hue = format!("{:.0}", end.hue * 360.);
-    let saturation = format!("{:.0}", end.saturation * 100.);
+    let hue = format!("{:.0}", hue_degrees(end.hue));
+    let saturation = format!("{:.0}", whole_percent(end.saturation));
     let word = step(region);
     match (start.hue != end.hue, start.saturation != end.saturation) {
         (true, false) => Step::new(format!("{word} Hue"), hue),
@@ -271,7 +274,7 @@ pub fn wheel_step(region: Region, start: HueSat, end: HueSat) -> Step {
 pub fn hue_step(region: Region, hue: f32) -> Step {
     Step::new(
         format!("{} Hue", step(region)),
-        format!("{:.0}", hue * 360.),
+        format!("{:.0}", hue_degrees(hue)),
     )
 }
 
@@ -280,7 +283,7 @@ pub fn hue_step(region: Region, hue: f32) -> Step {
 pub fn saturation_step(region: Region, saturation: f32) -> Step {
     Step::new(
         format!("{} Saturation", step(region)),
-        format!("{:.0}", saturation * 100.),
+        format!("{:.0}", whole_percent(saturation)),
     )
 }
 
@@ -288,7 +291,7 @@ pub fn saturation_step(region: Region, saturation: f32) -> Step {
 pub fn luminance_step(region: Region, value: f32) -> Step {
     Step::new(
         format!("{} Luminance", step(region)),
-        format!("{:.0}", value * 100.),
+        format!("{:.0}", whole_percent(value)),
     )
 }
 
@@ -498,5 +501,57 @@ mod tests {
         assert_eq!(luminance_at(1.5), 1.);
         assert_eq!(luminance_fraction(-1.), 0.);
         assert_eq!(luminance_fraction(1.), 1.);
+    }
+
+    #[test]
+    fn steps_show_the_numbers_the_fields_show() {
+        use rawmakase_model::model::color_grading::{
+            hue_from_degrees, luminance_from_percent, saturation_from_percent,
+        };
+        let value = |s: Step| s.value;
+        // Whole numbers read as they did when steps formatted the value itself.
+        for d in 0..=360 {
+            let hue = hue_from_degrees(d as f32).unwrap();
+            let before = format!("{:.0}", hue * 360.);
+            assert_eq!(value(hue_step(Region::Shadows, hue)), before);
+            let end = HueSat {
+                hue,
+                saturation: 0.,
+            };
+            assert_eq!(
+                value(wheel_step(Region::Shadows, HueSat { hue: 2., ..end }, end)),
+                before
+            );
+        }
+        for p in 0..=100 {
+            let saturation = saturation_from_percent(p as f32).unwrap();
+            let before = format!("{:.0}", saturation * 100.);
+            assert_eq!(value(saturation_step(Region::Shadows, saturation)), before);
+            let end = HueSat {
+                hue: 0.,
+                saturation,
+            };
+            assert_eq!(
+                value(wheel_step(
+                    Region::Shadows,
+                    HueSat {
+                        saturation: 2.,
+                        ..end
+                    },
+                    end
+                )),
+                before
+            );
+        }
+        for p in -100..=100 {
+            let luminance = luminance_from_percent(p as f32).unwrap();
+            let before = format!("{:.0}", luminance * 100.);
+            assert_eq!(value(luminance_step(Region::Shadows, luminance)), before);
+        }
+        // A typed half shows the field's number, rounded away from zero.
+        assert_eq!(value(hue_step(Region::Shadows, 12.5 / 360.)), "13");
+        assert_eq!(hue_degrees(12.5 / 360.), 13.);
+        assert_eq!(value(saturation_step(Region::Shadows, 0.125)), "13");
+        assert_eq!(value(luminance_step(Region::Shadows, -0.125)), "-13");
     }
 }
