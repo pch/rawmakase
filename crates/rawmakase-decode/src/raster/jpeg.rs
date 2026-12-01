@@ -34,7 +34,7 @@ pub(super) fn reaching(
     edge: u32,
 ) -> Result<Box<dyn ImageDecoder>> {
     #[cfg(target_vendor = "apple")]
-    return imageio::Scaled::reaching(path, whole, edge);
+    return scaled::Scaled::reaching(path, whole, edge);
     #[cfg(not(target_vendor = "apple"))]
     {
         let _ = (path, edge);
@@ -64,22 +64,12 @@ fn scaled_size(width: u32, height: u32, factor: u32, decoded: (u32, u32)) -> boo
     side(width, decoded.0) && side(height, decoded.1)
 }
 
+/// The decoder of a JPEG whose pixels the system decoded small.
 #[cfg(target_vendor = "apple")]
-mod imageio {
-    use super::super::imageio::{SYSTEM, draw};
-    use anyhow::{Result, anyhow, ensure};
+mod scaled {
+    use anyhow::Result;
     use image::metadata::Orientation;
     use image::{ColorType, ImageDecoder, ImageResult};
-    use objc2::rc::autoreleasepool;
-    use objc2_core_foundation::{
-        CFBoolean, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType, kCFBooleanTrue,
-    };
-    use objc2_core_graphics::{CGColorSpace, CGColorSpaceModel, CGImage};
-    use objc2_image_io::{
-        CGImageSource, CGImageSourceStatus, kCGImagePropertyColorModel,
-        kCGImagePropertyColorModelRGB, kCGImagePropertyPixelHeight, kCGImagePropertyPixelWidth,
-        kCGImageSourceShouldCacheImmediately, kCGImageSourceSubsampleFactor,
-    };
     use std::path::Path;
 
     /// A JPEG's decoder whose pixels ImageIO decoded at a scaled size.
@@ -113,10 +103,7 @@ mod imageio {
             // Decoded here, while the whole decoder can still be returned: a JPEG
             // ImageIO fails to decode (one zune-jpeg reads, damaged a little, say)
             // is decoded whole, as it was before, rather than shown as an error.
-            let decoded = autoreleasepool(|_| {
-                let (source, index) = source(&bytes, (width, height))?;
-                decode(&source, index, factor, (width, height)).ok()
-            });
+            let decoded = super::imageio::decoded(&bytes, (width, height), factor);
             Ok(match decoded {
                 Some((rgb, size)) => Box::new(Self { whole, rgb, size }),
                 None => whole,
@@ -133,6 +120,69 @@ mod imageio {
                 .is_ok_and(|p| p.color_space == moxcms::DataColorSpace::Rgb),
             Err(_) => false,
         }
+    }
+
+    impl ImageDecoder for Scaled {
+        fn dimensions(&self) -> (u32, u32) {
+            self.size
+        }
+        fn color_type(&self) -> ColorType {
+            ColorType::Rgb8
+        }
+        fn icc_profile(&mut self) -> ImageResult<Option<Vec<u8>>> {
+            self.whole.icc_profile()
+        }
+        fn exif_metadata(&mut self) -> ImageResult<Option<Vec<u8>>> {
+            self.whole.exif_metadata()
+        }
+        fn orientation(&mut self) -> ImageResult<Orientation> {
+            self.whole.orientation()
+        }
+        fn read_image(self, buf: &mut [u8]) -> ImageResult<()> {
+            if self.rgb.len() != buf.len() {
+                return Err(image::ImageError::Decoding(
+                    image::error::DecodingError::new(
+                        image::error::ImageFormatHint::Exact(image::ImageFormat::Jpeg),
+                        "The JPEG image is not the size it says",
+                    ),
+                ));
+            }
+            buf.copy_from_slice(&self.rgb);
+            Ok(())
+        }
+        fn read_image_boxed(self: Box<Self>, buf: &mut [u8]) -> ImageResult<()> {
+            (*self).read_image(buf)
+        }
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+mod imageio {
+    use super::super::imageio::{SYSTEM, draw};
+    use anyhow::{Result, anyhow, ensure};
+    use objc2::rc::autoreleasepool;
+    use objc2_core_foundation::{
+        CFBoolean, CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType, kCFBooleanTrue,
+    };
+    use objc2_core_graphics::{CGColorSpace, CGColorSpaceModel, CGImage};
+    use objc2_image_io::{
+        CGImageSource, CGImageSourceStatus, kCGImagePropertyColorModel,
+        kCGImagePropertyColorModelRGB, kCGImagePropertyPixelHeight, kCGImagePropertyPixelWidth,
+        kCGImageSourceShouldCacheImmediately, kCGImageSourceSubsampleFactor,
+    };
+
+    /// The JPEG `bytes`, `whole` large, decoded by ImageIO at 1/`factor`, and
+    /// the size it decoded to; `None` when ImageIO reads it as another size or
+    /// color model, or fails to decode it.
+    pub(super) fn decoded(
+        bytes: &[u8],
+        whole: (u32, u32),
+        factor: u32,
+    ) -> Option<(Vec<u8>, (u32, u32))> {
+        autoreleasepool(|_| {
+            let (source, index) = source(bytes, whole)?;
+            decode(&source, index, factor, whole).ok()
+        })
     }
 
     /// ImageIO's source of the JPEG `bytes` and its photo's index, when ImageIO
@@ -170,39 +220,6 @@ mod imageio {
         let sized =
             (number(width), number(height)) == (Some(i64::from(size.0)), Some(i64::from(size.1)));
         (is_rgb && sized).then_some((source, index))
-    }
-
-    impl ImageDecoder for Scaled {
-        fn dimensions(&self) -> (u32, u32) {
-            self.size
-        }
-        fn color_type(&self) -> ColorType {
-            ColorType::Rgb8
-        }
-        fn icc_profile(&mut self) -> ImageResult<Option<Vec<u8>>> {
-            self.whole.icc_profile()
-        }
-        fn exif_metadata(&mut self) -> ImageResult<Option<Vec<u8>>> {
-            self.whole.exif_metadata()
-        }
-        fn orientation(&mut self) -> ImageResult<Orientation> {
-            self.whole.orientation()
-        }
-        fn read_image(self, buf: &mut [u8]) -> ImageResult<()> {
-            if self.rgb.len() != buf.len() {
-                return Err(image::ImageError::Decoding(
-                    image::error::DecodingError::new(
-                        image::error::ImageFormatHint::Exact(image::ImageFormat::Jpeg),
-                        "The JPEG image is not the size it says",
-                    ),
-                ));
-            }
-            buf.copy_from_slice(&self.rgb);
-            Ok(())
-        }
-        fn read_image_boxed(self: Box<Self>, buf: &mut [u8]) -> ImageResult<()> {
-            (*self).read_image(buf)
-        }
     }
 
     /// Image `index` of `source`, `whole` large, decoded at 1/`factor`, and
