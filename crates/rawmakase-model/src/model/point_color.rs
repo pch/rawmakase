@@ -60,14 +60,20 @@ where
     Ok(<[Option<f32>; N]>::deserialize(d)?.map(|v| v.unwrap_or(f32::NAN)))
 }
 
-/// Reads a recipe's stored swatches (`Recipe::point_colors`), dropping each one
-/// Camera Raw would drop ([`PointColor::is_valid`]), as XMP's [`parse_list`] does.
-/// Earlier releases could save such swatches, which render as nothing, so dropping
-/// them leaves the picture as it was and lets the edit save again.
+/// Reads a recipe's stored swatches (`Recipe::point_colors`) as the renderer used
+/// them: the first [`MAX_SWATCHES`], then only those among them Camera Raw accepts
+/// ([`PointColor::is_valid`]). The validity rule is XMP's [`parse_list`]'s, but
+/// not the order: it keeps the first eight valid swatches, as each keeps what its
+/// own past render used. Earlier releases could save invalid swatches, which
+/// rendered as nothing, so leaving them out keeps the picture as it was and lets
+/// the edit save again.
 pub(crate) fn read_list<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Vec<PointColor>, D::Error> {
     let mut list = Vec::<PointColor>::deserialize(d)?;
+    // In the renderer's order: dropping an invalid swatch first would bring a
+    // ninth into the picture.
+    list.truncate(MAX_SWATCHES);
     list.retain(PointColor::is_valid);
     Ok(list)
 }

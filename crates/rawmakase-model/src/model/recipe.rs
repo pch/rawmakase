@@ -118,9 +118,9 @@ pub struct Recipe {
     /// `crs:ColorVariance`). Omitted when empty, so releases that predate it read the
     /// recipe (and keep the swatches when they are set).
     ///
-    /// Swatches Camera Raw would drop are dropped as the recipe is read
-    /// ([`crate::model::point_color::read_list`]) and refused on save
-    /// ([`Self::validate`]).
+    /// Swatches Camera Raw would drop, and any past the eighth, are left out as the
+    /// recipe is read ([`crate::model::point_color::read_list`]) and refused on
+    /// save ([`Self::validate`]).
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -628,6 +628,10 @@ impl Recipe {
         ensure!(
             (0. ..=2.).contains(&self.profile_amount),
             "Invalid Profile Amount"
+        );
+        ensure!(
+            self.point_colors.len() <= crate::model::point_color::MAX_SWATCHES,
+            "More than 8 Point Color swatches"
         );
         ensure!(
             self.point_colors
@@ -1487,6 +1491,78 @@ mod tests {
                 ..edit
             }
         );
+    }
+
+    /// Distinct valid swatches, as stored.
+    fn stored_swatches(n: usize) -> Vec<serde_json::Value> {
+        (0..n)
+            .map(|i| {
+                let p = crate::model::point_color::PointColor {
+                    shift: [0.25, 0., 0.],
+                    ..crate::model::point_color::PointColor::sampled([i as f32 * 0.45, 0.5, 0.5])
+                };
+                serde_json::to_value(p).unwrap()
+            })
+            .collect()
+    }
+
+    /// Reading keeps the swatches the renderer used before: the first eight, then
+    /// the valid ones among them. Dropping an invalid one must not bring a ninth
+    /// into the picture.
+    #[test]
+    fn a_stored_edit_keeps_the_swatches_the_renderer_used() {
+        use crate::model::point_color::{MAX_SWATCHES, PointColor};
+        let mut stored = stored_swatches(9);
+        stored[3]["hue_range"] = serde_json::json!([0.75, 0.25, 0.5, 1.0]);
+        let read: Recipe =
+            serde_json::from_value(serde_json::json!({"point_colors": stored})).unwrap();
+        let as_stored: Vec<PointColor> = stored
+            .iter()
+            .map(|p| serde_json::from_value(p.clone()).unwrap())
+            .collect();
+        let rendered: Vec<PointColor> = as_stored
+            .iter()
+            .take(MAX_SWATCHES)
+            .filter(|p| p.is_valid())
+            .copied()
+            .collect();
+        assert_eq!(rendered.len(), 7);
+        assert_eq!(read.point_colors, rendered);
+        read.validate().unwrap();
+
+        let twelve = stored_swatches(12);
+        let read: Recipe =
+            serde_json::from_value(serde_json::json!({"point_colors": twelve})).unwrap();
+        let first_eight: Vec<PointColor> = twelve[..MAX_SWATCHES]
+            .iter()
+            .map(|p| serde_json::from_value(p.clone()).unwrap())
+            .collect();
+        assert_eq!(read.point_colors, first_eight);
+        read.validate().unwrap();
+    }
+
+    /// A save refuses more swatches than Camera Raw keeps.
+    #[test]
+    fn validate_refuses_more_than_eight_swatches() {
+        use crate::model::point_color::{MAX_SWATCHES, PointColor};
+        let list: Vec<PointColor> = stored_swatches(MAX_SWATCHES + 1)
+            .into_iter()
+            .map(|p| serde_json::from_value(p).unwrap())
+            .collect();
+        assert!(list.iter().all(PointColor::is_valid));
+        let eight = Recipe {
+            point_colors: list[..MAX_SWATCHES].to_vec(),
+            ..Default::default()
+        };
+        eight.validate().unwrap();
+        let error = Recipe {
+            point_colors: list,
+            ..Default::default()
+        }
+        .validate()
+        .unwrap_err();
+        assert!(error.is::<crate::error::Invalid>(), "{error:#}");
+        assert!(format!("{error:#}").contains("Point Color"), "{error:#}");
     }
 
     /// Valid swatches read back exactly as they were saved, in their order.
