@@ -931,8 +931,8 @@ impl Editor {
             return;
         }
         let painter = ui.painter().with_clip_rect(crop);
-        for line in guides.lines(crop.size()) {
-            let points: Vec<Pos2> = line.iter().map(|p| crop.min + p.to_vec2()).collect();
+        for line in guides.lines(crop.size().into()) {
+            let points: Vec<Pos2> = line.iter().map(|&p| crop.min + Vec2::from(p)).collect();
             painter.add(egui::Shape::line(
                 points,
                 Stroke::new(1., Color32::from_white_alpha(110)),

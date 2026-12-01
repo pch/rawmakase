@@ -4,6 +4,7 @@
 //! library's `EditSession` are its front ends.
 #![forbid(unsafe_code)]
 pub mod before_after;
+pub mod crop_guides;
 pub mod history;
 pub mod save_state;
 

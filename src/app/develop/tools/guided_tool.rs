@@ -341,8 +341,8 @@ fn grid_lines(painter: &egui::Painter, rect: Rect) {
         guide: crate::app::develop::tools::crop_tool::Guide::Grid,
         ..Default::default()
     };
-    for line in guides.lines(rect.size()) {
-        let points: Vec<Pos2> = line.iter().map(|p| rect.min + p.to_vec2()).collect();
+    for line in guides.lines(rect.size().into()) {
+        let points: Vec<Pos2> = line.iter().map(|&p| rect.min + Vec2::from(p)).collect();
         painter.add(egui::Shape::line(
             points,
             Stroke::new(1., Color32::from_white_alpha(90)),
