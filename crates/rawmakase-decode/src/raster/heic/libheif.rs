@@ -17,8 +17,10 @@
 //! fixtures, every sample is ImageIO's own.
 //!
 //! For a thumbnail ([`thumbnail`]), the image's own `thmb` is decoded by its
-//! item the same way, at its own size. libheif makes no thumbnail from the
-//! image, so a file without such a thumbnail is decoded whole.
+//! item the same way, at its own size, by libheif 1.17 or later, the first to
+//! open an item that isn't a top-level image. libheif makes no thumbnail from
+//! the image, so a file without such a thumbnail, or an older libheif, decodes
+//! it whole.
 //!
 //! The process exiting runs libheif's static destructors, which crash its
 //! threads still decoding (a worker's, quitting mid-decode). So, once libheif

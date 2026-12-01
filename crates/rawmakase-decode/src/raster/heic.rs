@@ -65,7 +65,8 @@ fn pixels(_: HeicFile) -> Result<Pixels> {
     anyhow::bail!("RAWmakase can't show HEIF images on this system")
 }
 /// Whether the system decoder decodes a file's own thumbnail: ImageIO does,
-/// and libheif from 1.17 ([`libheif::reads_thumbnails`]).
+/// and libheif from 1.17 (`libheif::reads_thumbnails`, where libheif is the
+/// decoder); WIC is asked for none ([`HeicFile::thumbnail_size`]).
 pub(super) fn own_thumbnails_decode() -> bool {
     #[cfg(all(unix, not(target_vendor = "apple")))]
     return libheif::reads_thumbnails();
