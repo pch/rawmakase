@@ -10,12 +10,12 @@ use crate::app::ui::theme;
 use crate::app::ui::widgets::{segmented, slider_with};
 use crate::develop::red_eye::PupilGlow;
 use crate::develop::{ViewMapping, red_eye};
-use crate::model::red_eye::{EyeKind, RedEyeOp};
+use crate::model::red_eye::{self as red_eye_model, EyeKind, EyeType, RedEyeOp};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 
 pub(in crate::app) struct RedEyeTool {
     /// The Type menu: what a new correction corrects.
-    pub(in crate::app) pet: PupilType,
+    pub(in crate::app) pet: EyeType,
     /// Index into the recipe's red eye corrections.
     pub(in crate::app) selected: Option<usize>,
     /// The last circle's radius, as a fraction of the long edge, for clicks.
@@ -25,33 +25,10 @@ pub(in crate::app) struct RedEyeTool {
 impl Default for RedEyeTool {
     fn default() -> Self {
         Self {
-            pet: PupilType::Red,
+            pet: EyeType::Red,
             selected: None,
             size: 0.02,
             drag: Drag::None,
-        }
-    }
-}
-/// Lightroom's Type menu.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum PupilType {
-    Red,
-    Pet,
-}
-impl PupilType {
-    fn of(kind: EyeKind) -> Self {
-        match kind {
-            EyeKind::Red => PupilType::Red,
-            EyeKind::Pet { .. } => PupilType::Pet,
-        }
-    }
-    /// A new correction's kind: a pet eye has Lightroom's catchlight.
-    fn kind(self) -> EyeKind {
-        match self {
-            PupilType::Red => EyeKind::Red,
-            PupilType::Pet => EyeKind::Pet {
-                catchlight: Some(crate::model::red_eye::DEFAULT_CATCHLIGHT),
-            },
         }
     }
 }
@@ -83,7 +60,7 @@ impl RedEyeTool {
     }
     /// The click circle scaled by `k`, within sizes a pupil can have.
     pub(in crate::app) fn scale(&mut self, k: f32) {
-        self.size = (self.size * k).clamp(0.002, 0.25);
+        self.size = (self.size * k).clamp(0.002, red_eye_model::MAX_RADIUS);
     }
     pub(in crate::app) fn clear_document(&mut self) {
         self.selected = None;
@@ -230,9 +207,8 @@ impl Editor {
     /// Corrects the pupil (red, or glowing for Pet Eye) found within `size` (long-edge
     /// fraction) of image position `center`, or says none was found.
     pub(in crate::app) fn add_red_eye(&mut self, center: [f32; 2], size: f32) {
-        if self.document.edit.recipe().red_eye.len() >= crate::model::red_eye::MAX_OPS {
-            self.messages
-                .warn("Too many red eye corrections on this photo");
+        if let Err(full) = red_eye_model::room_for_another(&self.document.edit.recipe().red_eye) {
+            self.messages.warn(full.message());
             return;
         }
         let Some(im) = self.document.full() else {
@@ -244,36 +220,22 @@ impl Editor {
             .red_eye
             .selected
             .and_then(|i| self.document.edit.recipe().red_eye.get(i))
-            .map_or(self.view.red_eye.pet, |op| PupilType::of(op.kind));
-        let kind = pet.kind();
-        match red_eye::find_pupil(
-            im,
-            center,
-            size.min(crate::model::red_eye::MAX_RADIUS),
-            kind.glow(),
-        ) {
+            .map_or(self.view.red_eye.pet, |op| EyeType::of(op.kind));
+        let kind = pet.new_kind();
+        match red_eye::find_pupil(im, center, size.min(red_eye_model::MAX_RADIUS), kind.glow()) {
             Ok(pupil) => {
-                let (pupil_size, darken) = self
+                let selected = self
                     .view
                     .red_eye
                     .selected
-                    .and_then(|i| self.document.edit.recipe().red_eye.get(i))
-                    .map_or(
-                        (
-                            crate::model::red_eye::DEFAULT_PUPIL_SIZE,
-                            crate::model::red_eye::DEFAULT_DARKEN,
-                        ),
-                        |op| (op.pupil_size, op.darken),
-                    );
-                let mut op = RedEyeOp {
+                    .and_then(|i| self.document.edit.recipe().red_eye.get(i));
+                let op = RedEyeOp::new(
                     kind,
-                    center: pupil.center,
-                    radius: pupil.radius,
-                    correlation: pupil.correlation,
-                    pupil_size,
-                    darken,
-                };
-                op.fit_catchlight();
+                    pupil.center,
+                    pupil.radius,
+                    pupil.correlation,
+                    selected,
+                );
                 if let Err(e) = op.validate() {
                     self.messages.fail(e.to_string());
                     return;
@@ -294,7 +256,7 @@ impl Editor {
     pub(in crate::app) fn select_red_eye(&mut self, i: Option<usize>) {
         self.view.red_eye.selected = i;
         if let Some(op) = i.and_then(|i| self.document.edit.recipe().red_eye.get(i)) {
-            self.view.red_eye.pet = PupilType::of(op.kind);
+            self.view.red_eye.pet = EyeType::of(op.kind);
         }
     }
     /// Turns the Red Eye switch on, so a correction just made or changed shows, as
@@ -341,19 +303,19 @@ impl Editor {
             .filter(|i| *i < self.document.edit.recipe().red_eye.len());
         crate::app::develop::tools::retouch_tool::control_label(ui, "Type", |ui| {
             let mut pet = selected.map_or(self.view.red_eye.pet, |i| {
-                PupilType::of(self.document.edit.recipe().red_eye[i].kind)
+                EyeType::of(self.document.edit.recipe().red_eye[i].kind)
             });
             let w = ui.available_width();
             if segmented(
                 ui,
                 &mut pet,
-                &[(PupilType::Red, "Red Eye"), (PupilType::Pet, "Pet Eye")],
+                &[(EyeType::Red, "Red Eye"), (EyeType::Pet, "Pet Eye")],
                 w,
             ) {
                 self.view.red_eye.pet = pet;
                 if let Some(i) = selected {
                     let op = &mut self.document.edit.recipe_mut().red_eye[i];
-                    op.kind = pet.kind();
+                    op.kind = pet.new_kind();
                     op.fit_catchlight();
                     self.show_red_eye();
                 }
@@ -369,7 +331,7 @@ impl Editor {
                     "Pupil Size",
                     &mut op.pupil_size,
                     0. ..=1.,
-                    crate::model::red_eye::DEFAULT_PUPIL_SIZE,
+                    red_eye_model::DEFAULT_PUPIL_SIZE,
                     Some((100., 0)),
                     None,
                 );
@@ -382,7 +344,7 @@ impl Editor {
                             "Darken",
                             &mut op.darken,
                             0. ..=1.,
-                            crate::model::red_eye::DEFAULT_DARKEN,
+                            red_eye_model::DEFAULT_DARKEN,
                             Some((100., 0)),
                             None,
                         );
@@ -394,7 +356,7 @@ impl Editor {
                             .on_hover_text("Drag the catchlight to place it")
                             .changed()
                         {
-                            *catchlight = on.then_some(crate::model::red_eye::DEFAULT_CATCHLIGHT);
+                            *catchlight = on.then_some(red_eye_model::DEFAULT_CATCHLIGHT);
                         }
                     }),
                 }

@@ -35,6 +35,31 @@ fn within(c: [f32; 2], correlation: f32) -> [f32; 2] {
 /// Lightroom's default catchlight (`highlightX = 0.591, highlightY = 0.424`), as an
 /// offset in units of the semi-axes.
 pub const DEFAULT_CATCHLIGHT: [f32; 2] = [0.182, -0.152];
+/// Lightroom's Type menu: what a correction corrects, without where a pet eye's
+/// catchlight is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EyeType {
+    Red,
+    Pet,
+}
+impl EyeType {
+    pub fn of(kind: EyeKind) -> Self {
+        match kind {
+            EyeKind::Red => EyeType::Red,
+            EyeKind::Pet { .. } => EyeType::Pet,
+        }
+    }
+    /// A new correction's kind: a pet eye has Lightroom's catchlight
+    /// ([`DEFAULT_CATCHLIGHT`]).
+    pub fn new_kind(self) -> EyeKind {
+        match self {
+            EyeType::Red => EyeKind::Red,
+            EyeType::Pet => EyeKind::Pet {
+                catchlight: Some(DEFAULT_CATCHLIGHT),
+            },
+        }
+    }
+}
 impl EyeKind {
     /// Lightroom's name for it, as in "Add Red Eye Correction".
     pub fn name(self) -> &'static str {
@@ -73,7 +98,62 @@ pub const MAX_RADIUS: f32 = 0.25;
 /// The largest correlation kept; Camera Raw refuses ±1.
 pub const MAX_CORRELATION: f32 = 0.95;
 
+/// Why a photo takes no more corrections: it holds [`MAX_OPS`] already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CorrectionsFull;
+
+impl CorrectionsFull {
+    /// The sentence to show the user.
+    pub fn message(self) -> String {
+        "Too many red eye corrections on this photo".to_string()
+    }
+}
+
+impl std::fmt::Display for CorrectionsFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message())
+    }
+}
+
+impl std::error::Error for CorrectionsFull {}
+
+/// Whether `ops` has room for another correction.
+pub fn room_for_another(ops: &[RedEyeOp]) -> Result<(), CorrectionsFull> {
+    if ops.len() < MAX_OPS {
+        Ok(())
+    } else {
+        Err(CorrectionsFull)
+    }
+}
+
 impl RedEyeOp {
+    /// A new correction of `kind` over a pupil centred at `center`, with
+    /// semi-axes `radius` and `correlation` as [`RedEyeOp`] keeps them. It
+    /// takes Pupil Size and Darken from `selected`, the correction selected
+    /// when it is made, as Lightroom carries them to the next, or else the
+    /// defaults; a catchlight past the pupil's edge is pulled in to it
+    /// ([`Self::fit_catchlight`]).
+    pub fn new(
+        kind: EyeKind,
+        center: [f32; 2],
+        radius: [f32; 2],
+        correlation: f32,
+        selected: Option<&RedEyeOp>,
+    ) -> Self {
+        let (pupil_size, darken) = selected.map_or((DEFAULT_PUPIL_SIZE, DEFAULT_DARKEN), |op| {
+            (op.pupil_size, op.darken)
+        });
+        let mut op = RedEyeOp {
+            kind,
+            center,
+            radius,
+            correlation,
+            pupil_size,
+            darken,
+        };
+        op.fit_catchlight();
+        op
+    }
     pub fn validate(&self) -> Result<()> {
         let unit = |v: f32| v.is_finite() && (0. ..=1.).contains(&v);
         let position = |v: f32| v.is_finite() && v.abs() <= 2.;
@@ -305,6 +385,55 @@ mod tests {
         .unwrap();
         assert_eq!((old.kind, old.correlation), (EyeKind::Red, 0.));
         assert!(validate(&[pet, old]).is_ok());
+    }
+
+    #[test]
+    fn a_new_correction_takes_the_selected_one_s_settings() {
+        let pet = EyeType::Pet.new_kind();
+        assert_eq!(
+            pet,
+            EyeKind::Pet {
+                catchlight: Some(DEFAULT_CATCHLIGHT)
+            }
+        );
+        assert_eq!(EyeType::of(pet), EyeType::Pet);
+        assert_eq!(EyeType::Red.new_kind(), EyeKind::Red);
+        let first = RedEyeOp::new(EyeKind::Red, [0.5, 0.5], [0.01, 0.02], 0., None);
+        assert_eq!(
+            (first.pupil_size, first.darken),
+            (DEFAULT_PUPIL_SIZE, DEFAULT_DARKEN)
+        );
+        let selected = RedEyeOp {
+            pupil_size: 0.8,
+            darken: 0.1,
+            ..first
+        };
+        let next = RedEyeOp::new(EyeKind::Red, [0.2, 0.2], [0.01, 0.01], 0., Some(&selected));
+        assert_eq!((next.pupil_size, next.darken), (0.8, 0.1));
+        // Lightroom's catchlight lies past a strongly tilted pupil's edge.
+        let tilted = RedEyeOp::new(pet, [0.5, 0.5], [0.02, 0.02], 0.95, None);
+        let EyeKind::Pet {
+            catchlight: Some(c),
+        } = tilted.kind
+        else {
+            panic!("{tilted:?}");
+        };
+        assert!(!catchlight_inside(DEFAULT_CATCHLIGHT, 0.95));
+        assert!(catchlight_inside(c, 0.95));
+        tilted.validate().unwrap();
+    }
+
+    #[test]
+    fn a_new_correction_keeps_to_the_limit() {
+        let op = RedEyeOp::new(EyeKind::Red, [0.5, 0.5], [0.01, 0.01], 0., None);
+        let mut ops = vec![op.clone(); MAX_OPS - 1];
+        assert_eq!(room_for_another(&ops), Ok(()));
+        ops.push(op);
+        assert_eq!(room_for_another(&ops), Err(CorrectionsFull));
+        assert_eq!(
+            CorrectionsFull.to_string(),
+            "Too many red eye corrections on this photo"
+        );
     }
 
     #[test]
