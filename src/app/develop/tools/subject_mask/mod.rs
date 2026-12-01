@@ -23,8 +23,8 @@ use crate::app::extensions::mask_generator::{self, Offer};
 use crate::app::extensions::viewer_input::Collector;
 use crate::app::task::{Stopping, Task};
 use crate::model::masks::{
-    BITMAP_SAMPLING, BitmapMask, BitmapSource, FEATURE_SKY, FEATURE_SUBJECT, MAX_GROUPS,
-    MaskComponent, MaskGroup, MaskOp, MaskShape,
+    BITMAP_SAMPLING, BitmapMask, BitmapSource, FEATURE_SKY, FEATURE_SUBJECT, MaskComponent,
+    MaskGroup, MaskOp, MaskShape,
 };
 use crate::model::recipe::Recipe;
 use rawmakase_extensions::protocol::RemoteError;
@@ -1183,40 +1183,57 @@ impl Editor {
             Target::Regenerate { .. } => format!("Refine {name}"),
             _ => format!("Select {name}"),
         };
-        let selected =
+        // `start_selection` asked for room, and the guard held the masks as
+        // they were then, so the masks take it; the model refuses past the
+        // limits all the same. `Err(None)`: the mask it was for is gone.
+        let added =
             self.change_edit(
                 Some(crate::app::history::Step::new(step, "")),
                 |r| match request.target {
                     Target::NewMask => {
                         let mut component = MaskComponent::new(shape);
                         component.invert = invert;
-                        r.masks.push(MaskGroup {
+                        let group = MaskGroup {
                             name: name.clone(),
                             components: vec![component],
                             ..Default::default()
-                        });
-                        Some((r.masks.len() - 1, 0))
+                        };
+                        crate::model::masks::add_mask(&mut r.masks, group)
+                            .map(|m| (m, 0))
+                            .map_err(|full| Some(full.message()))
                     }
                     Target::Component { mask, op } => {
-                        let group = r.masks.get_mut(mask)?;
+                        let group = r.masks.get_mut(mask).ok_or(None)?;
                         let mut component = MaskComponent::new(shape);
                         component.op = op;
                         component.invert = invert;
-                        group.components.push(component);
-                        Some((mask, group.components.len() - 1))
+                        group
+                            .add_component(component)
+                            .map(|c| (mask, c))
+                            .map_err(|full| Some(full.message()))
                     }
                     Target::Regenerate { mask, component } => {
-                        let c = r.masks.get_mut(mask)?.components.get_mut(component)?;
+                        let c = r
+                            .masks
+                            .get_mut(mask)
+                            .and_then(|m| m.components.get_mut(component))
+                            .ok_or(None)?;
                         c.shape = shape;
-                        Some((mask, component))
+                        Ok((mask, component))
                     }
                 },
             );
-        // `start_selection` asked for room, and the guard held the masks as
-        // they were then.
-        debug_assert!(self.document.edit.recipe().masks.len() <= MAX_GROUPS);
+        let selected = match added {
+            Ok(at) => Some(at),
+            Err(why) => {
+                if let Some(why) = why {
+                    self.messages.warn(why);
+                }
+                None
+            }
+        };
         if selected.is_none() {
-            // The mask it was for is gone: nothing refers to the raster.
+            // Not added: nothing refers to the raster.
             self.discard_raster(&id);
         }
         if let Some((mask, component)) = selected {

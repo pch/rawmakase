@@ -364,13 +364,23 @@ impl std::fmt::Display for MasksFull {
 
 impl std::error::Error for MasksFull {}
 
-/// Whether `groups` has room for another mask, made new or as a copy.
+/// Whether `groups` has room for another mask, made new or as a copy. It
+/// answers ahead, for a control's state or an early refusal: what adds a
+/// mask is [`add_mask`] or [`duplicate`], which refuse by it themselves.
 pub fn room_for_another(groups: &[MaskGroup]) -> Result<(), MasksFull> {
     if groups.len() < MAX_GROUPS {
         Ok(())
     } else {
         Err(MasksFull)
     }
+}
+/// Puts `group` after the masks of `groups` and returns its index, or
+/// refuses, changing nothing, when `groups` has no room for another mask
+/// ([`room_for_another`]).
+pub fn add_mask(groups: &mut Vec<MaskGroup>, group: MaskGroup) -> Result<usize, MasksFull> {
+    room_for_another(groups)?;
+    groups.push(group);
+    Ok(groups.len() - 1)
 }
 /// Why a mask takes no more components: it holds [`MAX_COMPONENTS`] already.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -392,13 +402,23 @@ impl std::fmt::Display for ComponentsFull {
 impl std::error::Error for ComponentsFull {}
 
 impl MaskGroup {
-    /// Whether the mask has room for another component.
+    /// Whether the mask has room for another component. It answers ahead,
+    /// for a control's state or an early refusal: what adds a component is
+    /// [`MaskGroup::add_component`], which refuses by it itself.
     pub fn room_for_another(&self) -> Result<(), ComponentsFull> {
         if self.components.len() < MAX_COMPONENTS {
             Ok(())
         } else {
             Err(ComponentsFull)
         }
+    }
+    /// Puts `component` after the mask's components and returns its index,
+    /// or refuses, changing nothing, when the mask has no room for another
+    /// ([`MaskGroup::room_for_another`]).
+    pub fn add_component(&mut self, component: MaskComponent) -> Result<usize, ComponentsFull> {
+        self.room_for_another()?;
+        self.components.push(component);
+        Ok(self.components.len() - 1)
     }
 }
 /// Puts a copy of mask `index` right after it and returns the copy's index,
@@ -510,6 +530,37 @@ mod tests {
         assert_eq!(groups, full, "nothing changed");
         assert_eq!(MasksFull.to_string(), "A photo holds up to 16 masks");
         validate(&groups).unwrap();
+    }
+    #[test]
+    fn a_mask_is_added_last_up_to_the_limit() {
+        let mut groups = vec![named("A"); MAX_GROUPS - 2];
+        assert_eq!(add_mask(&mut groups, named("B")), Ok(MAX_GROUPS - 2));
+        assert_eq!(add_mask(&mut groups, named("C")), Ok(MAX_GROUPS - 1));
+        assert_eq!(names(&groups)[MAX_GROUPS - 2..], ["B", "C"]);
+        let full = groups.clone();
+        assert_eq!(add_mask(&mut groups, named("D")), Err(MasksFull));
+        assert_eq!(groups, full, "nothing changed");
+        validate(&groups).unwrap();
+    }
+    #[test]
+    fn a_component_is_added_last_up_to_the_limit() {
+        let radial = |angle| {
+            MaskComponent::new(MaskShape::Radial {
+                center: [0.5; 2],
+                radii: [0.2; 2],
+                angle,
+                feather: 0.5,
+            })
+        };
+        let mut group = named("A");
+        for k in 0..MAX_COMPONENTS {
+            assert_eq!(group.add_component(radial(k as f32)), Ok(k));
+        }
+        assert_eq!(group.components[1], radial(1.));
+        let full = group.clone();
+        assert_eq!(group.add_component(radial(0.)), Err(ComponentsFull));
+        assert_eq!(group, full, "nothing changed");
+        group.validate().unwrap();
     }
     #[test]
     fn a_mask_has_room_for_components_up_to_the_limit() {

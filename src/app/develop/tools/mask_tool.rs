@@ -520,30 +520,30 @@ impl Editor {
     fn add_component(&mut self, mut component: MaskComponent, op: Option<MaskOp>) {
         let selected = self.selected_mask();
         let masks = &mut self.document.edit.recipe_mut().masks;
-        match (op, selected) {
-            (Some(_), Some(m)) if let Err(full) = masks[m].room_for_another() => {
-                self.messages.warn(full.message());
-            }
+        let added = match (op, selected) {
             // Choosing another mask or none, deleting it, and History
             // bringing other masks each drop the waiting shape first.
-            (Some(_), None) => {}
+            (Some(_), None) => return,
             (Some(op), Some(m)) => {
                 component.op = op;
-                masks[m].components.push(component);
-                let c = masks[m].components.len() - 1;
-                self.select_mask(Some(m), Some(c));
+                masks[m]
+                    .add_component(component)
+                    .map(|c| (m, c))
+                    .map_err(|full| full.message())
             }
-            _ => match crate::model::masks::room_for_another(masks) {
-                Ok(()) => {
-                    masks.push(MaskGroup {
-                        components: vec![component],
-                        ..Default::default()
-                    });
-                    let m = masks.len() - 1;
-                    self.select_mask(Some(m), Some(0));
-                }
-                Err(full) => self.messages.warn(full.message()),
-            },
+            (None, _) => {
+                let group = MaskGroup {
+                    components: vec![component],
+                    ..Default::default()
+                };
+                crate::model::masks::add_mask(masks, group)
+                    .map(|m| (m, 0))
+                    .map_err(|full| full.message())
+            }
+        };
+        match added {
+            Ok((m, c)) => self.select_mask(Some(m), Some(c)),
+            Err(why) => self.messages.warn(why),
         }
     }
     /// The Masking tool's keys: `[` `]` brush size (Shift: feather), O overlay, Delete
