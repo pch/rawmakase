@@ -135,6 +135,12 @@ pub(in crate::app) struct Failed {
 }
 
 /// What must still hold when a result arrives for it to be applied.
+///
+/// Masks have no persistent identity, so the structure hash stands in for
+/// it, and errs both ways. It refuses after any shape edit, a gradient's
+/// handle moved or a brush stroke on another mask among them. And it can
+/// accept masks that only hash the same: a Duplicate, then the original
+/// deleted, leaves the copy at the same place with the same structure.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) struct Guard {
     /// The masks' structure: how many, with which components. Any addition, removal,
