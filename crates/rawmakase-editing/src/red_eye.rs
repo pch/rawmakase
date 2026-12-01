@@ -68,6 +68,10 @@ mod tests {
         assert_eq!(clamp_circle(0.001), MIN_CIRCLE);
         assert_eq!(clamp_circle(0.3), MAX_RADIUS);
         assert_eq!(clamp_circle(DEFAULT_CIRCLE), DEFAULT_CIRCLE);
+        assert_eq!(
+            step_circle(DEFAULT_CIRCLE, Steps::Notches(f32::NAN)),
+            DEFAULT_CIRCLE
+        );
         assert_eq!(search_radius(0.4), MAX_RADIUS);
         assert_eq!(search_radius(0.06), 0.06);
     }

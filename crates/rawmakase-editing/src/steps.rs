@@ -35,6 +35,9 @@ impl Adjust {
 /// A key press scales by [`SIZE_STEP`] or its reciprocal, and a wheel scroll
 /// by [`SIZE_STEP`] raised to its notches. A notch down can differ from `[`
 /// in the last bit; each keeps the arithmetic it always had.
+///
+/// NaN notches step nothing, since NaN would otherwise reach a recipe, which
+/// can't hold it; infinite notches step to the setting's limit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Steps {
     Larger,
@@ -47,6 +50,7 @@ impl Steps {
         let factor = match self {
             Steps::Larger => SIZE_STEP,
             Steps::Smaller => 1. / SIZE_STEP,
+            Steps::Notches(notches) if notches.is_nan() => return size,
             Steps::Notches(notches) => SIZE_STEP.powf(notches),
         };
         size * factor
@@ -56,6 +60,7 @@ impl Steps {
         let steps = match self {
             Steps::Larger => 1.,
             Steps::Smaller => -1.,
+            Steps::Notches(notches) if notches.is_nan() => return feather,
             Steps::Notches(notches) => notches,
         };
         (feather + FEATHER_STEP * steps).clamp(0., 1.)
@@ -101,5 +106,18 @@ mod tests {
         }
         assert_eq!(Adjust::with_shift(true), Adjust::Feather);
         assert_eq!(Adjust::with_shift(false), Adjust::Size);
+    }
+
+    /// NaN notches step nothing, since NaN would reach the recipe, which
+    /// can't hold it; infinite ones go as far as they can, as before.
+    #[test]
+    fn nan_notches_step_nothing_and_infinite_ones_all_the_way() {
+        let nan = Steps::Notches(f32::NAN);
+        assert_eq!(nan.scale(0.012), 0.012);
+        assert_eq!(nan.feather(0.5), 0.5);
+        let up = Steps::Notches(f32::INFINITY);
+        assert_eq!((up.scale(0.012), up.feather(0.5)), (f32::INFINITY, 1.));
+        let down = Steps::Notches(f32::NEG_INFINITY);
+        assert_eq!((down.scale(0.012), down.feather(0.5)), (0., 0.));
     }
 }

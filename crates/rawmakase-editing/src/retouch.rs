@@ -132,6 +132,7 @@ impl Stroke {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rawmakase_model::model::retouch::{MAX_SIZE, MIN_SIZE};
 
     fn spot(mode: RetouchMode, radius: f32) -> RetouchOp {
         RetouchOp {
@@ -206,6 +207,27 @@ mod tests {
         assert_eq!(generated.radius(), 0.02);
         brush.step(Adjust::Feather, Steps::Smaller, Some(&mut generated));
         assert_eq!(generated.feather, 0.5 - 0.1);
+    }
+
+    #[test]
+    fn notches_that_are_not_a_number_leave_the_brush_and_spot_valid() {
+        let mut brush = Brush::default();
+        let mut op = spot(RetouchMode::Heal, 0.02);
+        for adjust in [Adjust::Size, Adjust::Feather] {
+            brush.step(adjust, Steps::Notches(f32::NAN), Some(&mut op));
+        }
+        assert_eq!(brush, Brush::default());
+        assert_eq!((op.radius(), op.feather), (0.02, 0.5));
+        op.validate().unwrap();
+        // Infinite notches step to the limits, as they always have.
+        brush.step(Adjust::Size, Steps::Notches(f32::INFINITY), Some(&mut op));
+        assert_eq!((brush.size, op.radius()), (MAX_SIZE, MAX_SIZE));
+        brush.step(
+            Adjust::Size,
+            Steps::Notches(f32::NEG_INFINITY),
+            Some(&mut op),
+        );
+        assert_eq!((brush.size, op.radius()), (MIN_SIZE, MIN_SIZE));
     }
 
     #[test]
