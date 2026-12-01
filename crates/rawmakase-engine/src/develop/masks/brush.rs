@@ -1,6 +1,7 @@
 //! Brush components rasterised once into an image-space coverage bitmap, then sampled
 //! at every render. The raster covers the strokes' bounds with at least four pixels
 //! per brush radius, up to 2048 on the long side, and is cached by the strokes' hash.
+use crate::model::image_frame::LongEdge;
 use crate::model::masks::BrushStroke;
 use crate::{camera_data::CameraImage, develop::retouch::profile};
 use std::hash::{Hash, Hasher};
@@ -8,7 +9,7 @@ use std::sync::Arc;
 
 const MAX_SIDE: f32 = 2048.;
 
-/// Coverage over an image-space rectangle, in long-edge units (see `Space`).
+/// Coverage over an image-space rectangle, in long-edge units (see [`LongEdge`]).
 pub(crate) struct Raster {
     origin: [f32; 2],
     /// Long-edge units per raster pixel.
@@ -39,28 +40,6 @@ impl Raster {
         };
         (at(ix, iy) * (1. - tx) + at(ix + 1, iy) * tx) * (1. - ty)
             + (at(ix, iy + 1) * (1. - tx) + at(ix + 1, iy + 1) * tx) * ty
-    }
-}
-/// Image-space positions scaled to long-edge units, so distances are round.
-#[derive(Clone, Copy, Debug)]
-pub struct Space {
-    pub(crate) scale: [f32; 2],
-}
-impl Space {
-    pub fn new(aspect: f32) -> Self {
-        Self {
-            scale: if aspect >= 1. {
-                [1., 1. / aspect]
-            } else {
-                [aspect, 1.]
-            },
-        }
-    }
-    pub fn to(&self, p: [f32; 2]) -> [f32; 2] {
-        [p[0] * self.scale[0], p[1] * self.scale[1]]
-    }
-    pub fn from(&self, p: [f32; 2]) -> [f32; 2] {
-        [p[0] / self.scale[0], p[1] / self.scale[1]]
     }
 }
 /// A hash of everything a raster depends on.
@@ -113,13 +92,13 @@ fn laid(v: f32, c: f32, s: &BrushStroke) -> f32 {
 pub struct LiveStroke {
     /// The brush; its points are not kept here.
     stroke: BrushStroke,
-    space: Space,
+    space: LongEdge,
     /// The path in long-edge units.
     path: Vec<[f32; 2]>,
 }
 impl LiveStroke {
     /// `stroke` as painted so far; its points are image-space positions.
-    pub fn new(stroke: &BrushStroke, space: Space) -> Self {
+    pub fn new(stroke: &BrushStroke, space: LongEdge) -> Self {
         Self {
             path: stroke.points.iter().map(|p| space.to(*p)).collect(),
             stroke: BrushStroke {
@@ -208,7 +187,7 @@ impl Guide<'_> {
 }
 pub(crate) fn rasterize(
     strokes: &[BrushStroke],
-    space: Space,
+    space: LongEdge,
     guide: Option<&Guide>,
 ) -> Arc<Raster> {
     let mut bounds = [
@@ -361,7 +340,7 @@ mod tests {
     /// coverage, what an erasing stroke leaves.
     #[test]
     fn a_live_stroke_matches_its_raster() {
-        let space = Space::new(1.5);
+        let space = LongEdge::new(1.5);
         let paths: [&[[f32; 2]]; 3] = [
             &[[0.4, 0.5]],
             &[[0.2, 0.3], [0.5, 0.35], [0.6, 0.7]],

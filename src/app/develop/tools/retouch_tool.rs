@@ -425,7 +425,7 @@ impl Editor {
             patch: None,
         };
         let frame = crate::model::image_frame::ImageFrame::new(im);
-        let (rx, ry) = crate::model::retouch::radii(t.size, frame.aspect());
+        let (rx, ry) = frame.long_edges().radii(t.size);
         let (dabs, _) = op.shape.dabs();
         let mut b = [
             f32::INFINITY,
