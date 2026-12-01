@@ -2,11 +2,13 @@
 //! new spots are made with, what `[`, `]` and the mouse wheel do to it and to
 //! the selected spot ([`crate::steps`]), what a press on the photo starts
 //! ([`press`]) and what its drag does to a spot or its source ([`SpotDrag`]),
-//! and the dabs a drag paints ([`Stroke`]). The spots' limits and defaults,
-//! and where a spot copies from when no source is found, are the model's
-//! ([`model::retouch`](rawmakase_model::model::retouch)). What a press is on
-//! is the front end's to find, in its own units; finding a source in the
-//! photo's pixels is the engine's.
+//! the dabs a drag paints ([`Stroke`]), the spot a click or a stroke adds
+//! ([`spot_to_add`]) and the sources `/` looks past ([`TriedSources`]). The
+//! spots' limits and defaults, and where a spot copies from when no source is
+//! found, are the model's
+//! ([`model::retouch`](rawmakase_model::model::retouch)). What a press is on is
+//! the front end's to find, in its own units; finding a source in the photo's
+//! pixels is the engine's.
 //!
 //! Positions are image-space `[f32; 2]` points, `[x, y]` with y down, 0–1
 //! across the oriented photo; sizes are fractions of its long edge.
@@ -237,6 +239,47 @@ impl SpotDrag {
     }
 }
 
+/// The spot to add to `ops`, the photo's spots, for `op`, or the refusal when
+/// the photo holds no more. An offset of NaN asks for a source: `find_source`
+/// is asked for one (the engine's search, given `op`), and where it finds none
+/// the spot copies from its [`fallback`](RetouchOp::fallback_offset). The
+/// front end adds the spot and selects it.
+pub fn spot_to_add(
+    ops: &[RetouchOp],
+    mut op: RetouchOp,
+    find_source: impl FnOnce(&RetouchOp) -> Option<[f32; 2]>,
+) -> Result<RetouchOp, retouch::SpotsFull> {
+    retouch::room_for_another(ops)?;
+    if op.offset[0].is_nan() {
+        op.offset = find_source(&op).unwrap_or_else(|| op.fallback_offset());
+    }
+    Ok(op)
+}
+
+/// The sources `/` has already offered for the selected spot, so it moves on
+/// to new ones. A front end clears them when the selection changes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TriedSources {
+    offsets: Vec<[f32; 2]>,
+}
+impl TriedSources {
+    /// What `/` looks past for `op`, the selected spot: every source offered
+    /// for it so far, its own now among them. None for a Generate spot, whose
+    /// source is its patch.
+    pub fn next(&mut self, op: &RetouchOp) -> Option<&[[f32; 2]]> {
+        if op.is_generated() {
+            return None;
+        }
+        if !self.offsets.contains(&op.offset) {
+            self.offsets.push(op.offset);
+        }
+        Some(&self.offsets)
+    }
+    pub fn clear(&mut self) {
+        self.offsets.clear();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,5 +463,41 @@ mod tests {
             [0.7 - 0.5, 0.4 - 0.5]
         );
         assert!(matches!(press(&ops, None, at, false), Press::Paint(_)));
+    }
+
+    #[test]
+    fn a_new_spot_finds_a_source_or_falls_back_within_the_limit() {
+        let brush = Brush::default();
+        let asked = brush.spot([0.5, 0.5], [f32::NAN; 2]);
+        let found = spot_to_add(&[], asked.clone(), |op| {
+            assert_eq!(op.pin(), [0.5, 0.5]);
+            Some([0.1, 0.2])
+        });
+        assert_eq!(found.unwrap().offset, [0.1, 0.2]);
+        let fallen = spot_to_add(&[], asked.clone(), |_| None).unwrap();
+        assert_eq!(fallen.offset, asked.fallback_offset());
+        // A source given is kept, and none is looked for.
+        let placed = brush.spot([0.5, 0.5], [0., 0.]);
+        let kept = spot_to_add(&[], placed, |_| panic!("no search")).unwrap();
+        assert_eq!(kept.offset, [0., 0.]);
+        let full = vec![kept; retouch::MAX_OPS];
+        assert_eq!(
+            spot_to_add(&full, asked, |_| panic!("no search")),
+            Err(retouch::SpotsFull)
+        );
+    }
+
+    #[test]
+    fn slash_looks_past_every_source_offered() {
+        let mut tried = TriedSources::default();
+        let mut op = spot(RetouchMode::Heal, 0.02);
+        assert_eq!(tried.next(&op), Some(&[[0.1, 0.]][..]));
+        op.offset = [0., 0.1];
+        assert_eq!(tried.next(&op), Some(&[[0.1, 0.], [0., 0.1]][..]));
+        op.offset = [0.1, 0.];
+        assert_eq!(tried.next(&op).map(<[_]>::len), Some(2));
+        assert_eq!(tried.next(&spot(RetouchMode::Generate, 0.02)), None);
+        tried.clear();
+        assert_eq!(tried, TriedSources::default());
     }
 }

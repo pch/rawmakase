@@ -19,7 +19,9 @@ use crate::app::ui::design::{Tone, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{segmented, slider_with};
 use crate::develop::{ViewMapping, retouch};
-use crate::edit_session::retouch::{self as edit_retouch, Brush, Press, SpotDrag, Stroke, Target};
+use crate::edit_session::retouch::{
+    self as edit_retouch, Brush, Press, SpotDrag, Stroke, Target, TriedSources,
+};
 use crate::edit_session::steps::{Adjust, Steps};
 use crate::model::retouch::{self as retouch_model, RetouchMode, RetouchOp, RetouchShape};
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
@@ -36,7 +38,7 @@ pub(in crate::app) struct RetouchTool {
     pub(in crate::app) threshold: f32,
     drag: Drag,
     /// Sources already offered for the selected spot, so `/` moves on to new ones.
-    tried: Vec<[f32; 2]>,
+    tried: TriedSources,
     /// The retouch generator new AI spots go to, by provenance
     /// (`<extension>/<generator>`); the first one offered when none or gone.
     pub(in crate::app) generator: Option<String>,
@@ -50,7 +52,7 @@ impl Default for RetouchTool {
             visualize: false,
             threshold: 0.5,
             drag: Drag::None,
-            tried: Vec::new(),
+            tried: TriedSources::default(),
             generator: None,
         }
     }
@@ -469,16 +471,15 @@ impl Editor {
     fn add_brush(&mut self, stroke: Stroke) {
         self.push_op(self.view.retouch.brush.brushed(stroke, [f32::NAN; 2]));
     }
-    fn push_op(&mut self, mut op: RetouchOp) {
-        if let Err(full) = retouch_model::room_for_another(&self.document.edit.recipe().retouch) {
-            self.messages.warn(full.message());
-            return;
-        }
-        if op.offset[0].is_nan() {
-            op.offset = self
-                .automatic_source(&op, &[])
-                .unwrap_or_else(|| op.fallback_offset());
-        }
+    fn push_op(&mut self, op: RetouchOp) {
+        let ops = &self.document.edit.recipe().retouch;
+        let op = match edit_retouch::spot_to_add(ops, op, |op| self.automatic_source(op, &[])) {
+            Ok(op) => op,
+            Err(full) => {
+                self.messages.warn(full.message());
+                return;
+            }
+        };
         self.document.edit.recipe_mut().add_retouch(op);
         let i = self.document.edit.recipe().retouch.len() - 1;
         self.view.retouch.select(Some(i));
@@ -604,15 +605,10 @@ impl Editor {
         let Some(op) = self.document.edit.recipe().retouch.get(i).cloned() else {
             return;
         };
-        // A Generate spot's source is its patch.
-        if op.is_generated() {
+        let Some(avoid) = self.view.retouch.tried.next(&op) else {
             return;
-        }
-        let tool = &mut self.view.retouch;
-        if !tool.tried.contains(&op.offset) {
-            tool.tried.push(op.offset);
-        }
-        let avoid = self.view.retouch.tried.clone();
+        };
+        let avoid = avoid.to_vec();
         if let Some(offset) = self.automatic_source(&op, &avoid) {
             self.document.edit.recipe_mut().retouch[i].offset = offset;
         }
