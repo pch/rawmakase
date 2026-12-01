@@ -740,6 +740,8 @@ change to the listing comes with a line here.
   can't be solved as drawn when `apply_preset` or `apply_settings` measures
   them on a full decode; guides corrected as nearly as they allow were
   measured without saying why. `apply_settings` returns `Applied` where it
-  returned the `Recipe`, with nothing skipped or substituted, and
+  returned the `Recipe`, with no profile substituted; its `skipped` lists
+  a Kelvin white balance it left out of a rendered file, which it used to
+  leave out without saying so, and
   `Notice::GuidedUpright` holds the `UprightIssue` where it held its
   message, which `{}` still prints.

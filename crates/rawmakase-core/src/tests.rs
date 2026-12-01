@@ -541,7 +541,10 @@ fn a_presets_upright_is_measured_on_a_full_decode() {
         let exported = photo
             .export(&applied, &ExportRequest::new(&out), Cancel::NEVER, |_| {})
             .unwrap();
-        assert_eq!(exported.notices.len(), 1, "{:?}", exported.notices);
+        assert_eq!(
+            exported.notices,
+            [Notice::GuidedUpright(UprightIssue::TooShort)]
+        );
     }
 }
 
@@ -611,6 +614,11 @@ fn a_guided_uprights_reason_comes_with_the_preset_applied() {
         UprightIssue::TooSteep,
     );
     partial([converging(), vec![short]].concat(), UprightIssue::TooShort);
+    let leaning = guide([0.2, 0.1], [0.25, 0.9]);
+    partial(
+        vec![leaning, leaning, guide([0.1, 0.5], [0.9, 0.55])],
+        UprightIssue::SameLine,
+    );
     partial(
         [
             converging(),
@@ -743,6 +751,47 @@ fn a_rendered_file_has_its_embedded_profile() {
     let start = rendered.starting_recipe(&adobe()).unwrap().recipe;
     assert_eq!(start.profile(), Some("Embedded"));
     assert!(rendered.profiles().iter().any(|p| p.name() == "Embedded"));
+}
+
+/// Settings applied whole to a rendered file still leave out the Kelvin white
+/// balance they carry, which applies to RAW files only, and say so as
+/// `apply_preset` does.
+#[cfg(feature = "export")]
+#[test]
+fn settings_applied_to_a_rendered_file_say_they_left_its_kelvin_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
+    let jpeg = dir.path().join("photo.jpg");
+    photo
+        .export(
+            &recipe,
+            &request(&jpeg, &ExportSettings::default(), false),
+            Cancel::NEVER,
+            |_| {},
+        )
+        .unwrap();
+    let rendered = ctx.open(&jpeg, Cancel::NEVER).unwrap();
+    let start = rendered.starting_recipe(&adobe()).unwrap().recipe;
+    let warm = dir.path().join("warm.xmp");
+    std::fs::write(
+        &warm,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:PresetType="Normal" crs:Version="15.0" crs:WhiteBalance="Custom" crs:Temperature="5000" crs:Tint="10" crs:Exposure2012="+0.50"><crs:Name><rdf:Alt><rdf:li xml:lang="x-default">Warm</rdf:li></rdf:Alt></crs:Name></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+    )
+    .unwrap();
+    let warm = ctx.load_preset(&warm).unwrap();
+    let settings = rendered.apply_settings(&start, &warm, None).unwrap();
+    assert_eq!(
+        settings.skipped,
+        ["Temperature in Kelvin applies to RAW files only"]
+    );
+    assert_eq!(rendered.value(&settings.recipe, Parameter::Exposure), 0.5);
+    let preset = rendered.apply_preset(&start, &warm, None).unwrap();
+    assert_eq!(settings.skipped, preset.skipped);
+    // A RAW takes it, and skips nothing.
+    let raw = photo.apply_settings(&recipe, &warm, None).unwrap();
+    assert!(raw.skipped.is_empty(), "{:?}", raw.skipped);
 }
 
 /// A change to a switched-off panel turns it back on, as Lightroom does, so
