@@ -95,7 +95,9 @@ fn the_crop_drawer_keeps_its_layout_whatever_its_buttons_show() {
     e.view.ruler = crate::app::develop::tools::crop_tool::Ruler::Armed;
     let _ = e.document.straighten.start();
     e.view.aspect = 0.8;
-    e.view.crop_guides.guide = crate::app::develop::tools::crop_tool::Guide::GoldenSpiral;
+    e.view
+        .crop_guides
+        .pick(crate::app::develop::tools::crop_tool::Guide::GoldenSpiral);
     let busy = size(&mut e, 320.);
     assert_eq!(plain.size(), busy.size());
 }
@@ -420,23 +422,19 @@ fn picking_an_overlay_from_the_crop_panel_starts_it_upright() {
             .unwrap_or_else(|| panic!("no {name} in the menu"));
         press(e, centre(item));
     };
-    let turned = |guide| CropGuides {
-        guide,
-        orientation: 1,
-        ..Default::default()
-    };
+    let turned = |guide| CropGuides::new(guide, 1, Default::default());
     // Another overlay starts upright.
     e.set_crop_guides(turned(Guide::GoldenSpiral));
     pick(&mut e, "Triangle");
     assert_eq!(
-        (e.view.crop_guides.guide, e.view.crop_guides.orientation),
+        (e.view.crop_guides.guide(), e.view.crop_guides.orientation()),
         (Guide::Triangle, 0)
     );
     // So does the one already shown, turned.
     e.set_crop_guides(turned(Guide::Triangle));
     pick(&mut e, "Triangle");
     assert_eq!(
-        (e.view.crop_guides.guide, e.view.crop_guides.orientation),
+        (e.view.crop_guides.guide(), e.view.crop_guides.orientation()),
         (Guide::Triangle, 0)
     );
 }

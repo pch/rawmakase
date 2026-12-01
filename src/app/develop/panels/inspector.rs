@@ -550,11 +550,11 @@ impl Editor {
                 crate::app::ui::widgets::named_menu(
                     crate::app::ui::widgets::dropdown_of_height(ui, "crop-guide", CROP_CONTROL)
                         .width(ui.available_width() - show - 4.)
-                        .selected_text(guides.guide.name())
+                        .selected_text(guides.guide().name())
                         .show_ui(ui, |ui| {
                             for guide in Guide::ALL {
                                 if ui
-                                    .selectable_label(guides.guide == guide, guide.name())
+                                    .selectable_label(guides.guide() == guide, guide.name())
                                     .clicked()
                                 {
                                     guides.pick(guide);
@@ -572,10 +572,15 @@ impl Editor {
                         CROP_CONTROL,
                     )
                     .width(show)
-                    .selected_text(guides.show.name())
+                    .selected_text(guides.show().name())
                     .show_ui(ui, |ui| {
                         for when in GuideShow::ALL {
-                            ui.selectable_value(&mut guides.show, when, when.name());
+                            if ui
+                                .selectable_label(guides.show() == when, when.name())
+                                .clicked()
+                            {
+                                guides.set_show(when);
+                            }
                         }
                     }),
                     "Show overlay",

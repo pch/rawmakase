@@ -337,11 +337,8 @@ fn guide_line(painter: &egui::Painter, a: Pos2, b: Pos2, selected: bool) {
 
 /// A square grid over `rect`, squares a twelfth of its long edge, as the Crop tool's.
 fn grid_lines(painter: &egui::Painter, rect: Rect) {
-    let guides = crate::app::develop::tools::crop_tool::CropGuides {
-        guide: crate::app::develop::tools::crop_tool::Guide::Grid,
-        ..Default::default()
-    };
-    for line in guides.lines(rect.size().into()) {
+    let grid = crate::app::develop::tools::crop_tool::Guide::Grid.lines(0, rect.size().into());
+    for line in grid {
         let points: Vec<Pos2> = line.iter().map(|&p| rect.min + Vec2::from(p)).collect();
         painter.add(egui::Shape::line(
             points,

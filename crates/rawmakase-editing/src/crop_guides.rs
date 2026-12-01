@@ -66,6 +66,82 @@ impl Guide {
             _ => 1,
         }
     }
+    /// Its lines over a crop `size` across, from its top-left corner, turned
+    /// `orientation` ways round: each a polyline. An orientation it doesn't have
+    /// is its last.
+    pub fn lines(self, orientation: u8, size: [f32; 2]) -> Vec<Vec<[f32; 2]>> {
+        let orientation = orientation.min(self.orientations() - 1);
+        let [w, h] = size;
+        let p = |x: f32, y: f32| [x, y];
+        let across = |t: f32| vec![p(w * t, 0.), p(w * t, h)];
+        let down = |t: f32| vec![p(0., h * t), p(w, h * t)];
+        let mut lines = match self {
+            Guide::Grid => {
+                // Squares about a twelfth of the long edge.
+                let step = w.max(h) / 12.;
+                let mut lines = Vec::new();
+                let mut x = step;
+                while x < w - 0.5 {
+                    lines.push(vec![p(x, 0.), p(x, h)]);
+                    x += step;
+                }
+                let mut y = step;
+                while y < h - 0.5 {
+                    lines.push(vec![p(0., y), p(w, y)]);
+                    y += step;
+                }
+                lines
+            }
+            Guide::Thirds => vec![
+                across(1. / 3.),
+                across(2. / 3.),
+                down(1. / 3.),
+                down(2. / 3.),
+            ],
+            Guide::GoldenRatio => {
+                let t = 1. / std::f32::consts::GOLDEN_RATIO;
+                vec![across(1. - t), across(t), down(1. - t), down(t)]
+            }
+            Guide::Diagonal => {
+                // At 45° from each corner, as far as the opposite long edge.
+                let d = w.min(h);
+                vec![
+                    vec![p(0., 0.), p(d, d)],
+                    vec![p(w, 0.), p(w - d, d)],
+                    vec![p(0., h), p(d, h - d)],
+                    vec![p(w, h), p(w - d, h - d)],
+                ]
+            }
+            Guide::Triangle => {
+                // The diagonal, and from the other two corners the lines that meet it
+                // at right angles.
+                let foot = |c: [f32; 2]| {
+                    let t = (c[0] * w + c[1] * h) / (w * w + h * h);
+                    p(t * w, t * h)
+                };
+                vec![
+                    vec![p(0., 0.), p(w, h)],
+                    vec![p(w, 0.), foot(p(w, 0.))],
+                    vec![p(0., h), foot(p(0., h))],
+                ]
+            }
+            Guide::GoldenSpiral => golden_spiral(size),
+        };
+        // Odd orientations mirror across; the spiral's 2 and 3 also mirror down.
+        let mirror_x = orientation % 2 == 1;
+        let mirror_y = orientation >= 2;
+        for line in &mut lines {
+            for q in line.iter_mut() {
+                if mirror_x {
+                    q[0] = w - q[0];
+                }
+                if mirror_y {
+                    q[1] = h - q[1];
+                }
+            }
+        }
+        lines
+    }
 }
 
 /// When the guides show on the crop: Lightroom's Tools > Crop Guide Overlay.
@@ -134,10 +210,10 @@ impl Attention {
 /// The crop guide overlay chosen, a view preference saved in the session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CropGuides {
-    pub guide: Guide,
+    guide: Guide,
     /// Which way round it is, below `guide.orientations()`.
-    pub orientation: u8,
-    pub show: GuideShow,
+    orientation: u8,
+    show: GuideShow,
 }
 impl CropGuides {
     /// `guide` turned `orientation` ways round, shown as `show` says. An
@@ -148,6 +224,19 @@ impl CropGuides {
             orientation: orientation.min(u32::from(guide.orientations() - 1)) as u8,
             show,
         }
+    }
+    pub fn guide(&self) -> Guide {
+        self.guide
+    }
+    /// Which way round the overlay is, below [`Guide::orientations`].
+    pub fn orientation(&self) -> u8 {
+        self.orientation
+    }
+    pub fn show(&self) -> GuideShow {
+        self.show
+    }
+    pub fn set_show(&mut self, show: GuideShow) {
+        self.show = show;
     }
     /// `guide`, picked from a menu, the right way round, even when it is the one
     /// already shown.
@@ -177,76 +266,7 @@ impl CropGuides {
     /// The overlay's lines over a crop `size` across, from its top-left corner:
     /// each a polyline.
     pub fn lines(&self, size: [f32; 2]) -> Vec<Vec<[f32; 2]>> {
-        let [w, h] = size;
-        let p = |x: f32, y: f32| [x, y];
-        let across = |t: f32| vec![p(w * t, 0.), p(w * t, h)];
-        let down = |t: f32| vec![p(0., h * t), p(w, h * t)];
-        let mut lines = match self.guide {
-            Guide::Grid => {
-                // Squares about a twelfth of the long edge.
-                let step = w.max(h) / 12.;
-                let mut lines = Vec::new();
-                let mut x = step;
-                while x < w - 0.5 {
-                    lines.push(vec![p(x, 0.), p(x, h)]);
-                    x += step;
-                }
-                let mut y = step;
-                while y < h - 0.5 {
-                    lines.push(vec![p(0., y), p(w, y)]);
-                    y += step;
-                }
-                lines
-            }
-            Guide::Thirds => vec![
-                across(1. / 3.),
-                across(2. / 3.),
-                down(1. / 3.),
-                down(2. / 3.),
-            ],
-            Guide::GoldenRatio => {
-                let t = 1. / std::f32::consts::GOLDEN_RATIO;
-                vec![across(1. - t), across(t), down(1. - t), down(t)]
-            }
-            Guide::Diagonal => {
-                // At 45° from each corner, as far as the opposite long edge.
-                let d = w.min(h);
-                vec![
-                    vec![p(0., 0.), p(d, d)],
-                    vec![p(w, 0.), p(w - d, d)],
-                    vec![p(0., h), p(d, h - d)],
-                    vec![p(w, h), p(w - d, h - d)],
-                ]
-            }
-            Guide::Triangle => {
-                // The diagonal, and from the other two corners the lines that meet it
-                // at right angles.
-                let foot = |c: [f32; 2]| {
-                    let t = (c[0] * w + c[1] * h) / (w * w + h * h);
-                    p(t * w, t * h)
-                };
-                vec![
-                    vec![p(0., 0.), p(w, h)],
-                    vec![p(w, 0.), foot(p(w, 0.))],
-                    vec![p(0., h), foot(p(0., h))],
-                ]
-            }
-            Guide::GoldenSpiral => golden_spiral(size),
-        };
-        // Odd orientations mirror across; the spiral's 2 and 3 also mirror down.
-        let mirror_x = self.orientation % 2 == 1;
-        let mirror_y = self.orientation >= 2;
-        for line in &mut lines {
-            for q in line.iter_mut() {
-                if mirror_x {
-                    q[0] = w - q[0];
-                }
-                if mirror_y {
-                    q[1] = h - q[1];
-                }
-            }
-        }
-        lines
+        self.guide.lines(self.orientation, size)
     }
 }
 
@@ -385,6 +405,9 @@ mod tests {
             }
             shapes.dedup();
             assert_eq!(shapes.len(), guide.orientations() as usize, "{guide:?}");
+            // An orientation it doesn't have draws its last.
+            let last = guide.orientations() - 1;
+            assert_eq!(guide.lines(u8::MAX, size), guide.lines(last, size));
         }
         // The spiral closes on its pole, where the crop's diagonal meets the line at
         // right angles to it from the first square's corner: (5 + √5) / 10 across and

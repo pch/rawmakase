@@ -1725,3 +1725,34 @@ fn in_reference_view_a_click_zooms_the_reference() {
         assert_eq!(e.view.tool(), tool);
     }
 }
+
+/// The Straighten ruler's grid is upright whichever way round the overlay chosen
+/// was turned: a grid has one orientation.
+#[test]
+fn the_straighten_rulers_grid_stays_upright_after_a_turned_spiral() {
+    use crate::app::develop::tools::crop_tool::{CropGuides, Guide, GuideShow, Ruler};
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.view.crop_guides = CropGuides::new(Guide::GoldenSpiral, 3, GuideShow::Auto);
+    e.view.ruler = Ruler::Drawing {
+        from: Pos2::new(10., 10.),
+        to: Pos2::new(200., 30.),
+    };
+    // Squares a twelfth of the long edge, 25 points, from the top-left corner.
+    let lines = e.crop_guide_lines([300., 170.]);
+    assert_eq!(lines[0], [[25., 0.], [25., 170.]]);
+    let across: Vec<_> = lines.iter().filter(|l| l[0][1] == l[1][1]).collect();
+    assert_eq!(across[0], &[[0., 25.], [300., 25.]]);
+    assert_eq!(across.len(), 6);
+    // With the ruler put away, the spiral is drawn as it was turned.
+    e.view.ruler = Ruler::Off;
+    assert_eq!(
+        e.crop_guide_lines([300., 170.]),
+        e.view.crop_guides.lines([300., 170.])
+    );
+}

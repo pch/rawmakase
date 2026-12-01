@@ -24,9 +24,9 @@ pub(in crate::app) fn guides_to_session(
     g: CropGuides,
 ) -> crate::app::preferences::session::CropGuideLayout {
     crate::app::preferences::session::CropGuideLayout {
-        guide: g.guide.key().into(),
-        orientation: g.orientation.into(),
-        show: g.show.key().into(),
+        guide: g.guide().key().into(),
+        orientation: g.orientation().into(),
+        show: g.show().key().into(),
     }
 }
 
@@ -447,11 +447,7 @@ mod tests {
 
     #[test]
     fn guides_round_trip_through_the_session() {
-        let g = CropGuides {
-            guide: Guide::GoldenSpiral,
-            orientation: 3,
-            show: GuideShow::Always,
-        };
+        let g = CropGuides::new(Guide::GoldenSpiral, 3, GuideShow::Always);
         assert_eq!(guides_from_session(&guides_to_session(g)), g);
         // Names it does not know read as the defaults.
         let unknown = crate::app::preferences::session::CropGuideLayout {

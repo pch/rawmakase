@@ -920,24 +920,25 @@ impl Editor {
             ui.ctx()
                 .request_repaint_after(Attention::SHOWN_AFTER_CHANGE - since);
         }
-        let guides = if drawing {
-            crate::app::develop::tools::crop_tool::CropGuides {
-                guide: Guide::Grid,
-                ..self.view.crop_guides
-            }
-        } else {
-            self.view.crop_guides
-        };
-        if !guides.visible(attention) {
+        if !self.view.crop_guides.visible(attention) {
             return;
         }
         let painter = ui.painter().with_clip_rect(crop);
-        for line in guides.lines(crop.size().into()) {
+        for line in self.crop_guide_lines(crop.size().into()) {
             let points: Vec<Pos2> = line.iter().map(|&p| crop.min + Vec2::from(p)).collect();
             painter.add(egui::Shape::line(
                 points,
                 Stroke::new(1., Color32::from_white_alpha(110)),
             ));
+        }
+    }
+    /// The lines the crop guides draw over a crop `size` across, from its top-left corner:
+    /// a grid while the Straighten ruler is drawn, else the overlay chosen.
+    fn crop_guide_lines(&self, size: [f32; 2]) -> Vec<Vec<[f32; 2]>> {
+        if matches!(self.view.ruler, Ruler::Drawing { .. }) {
+            Guide::Grid.lines(0, size)
+        } else {
+            self.view.crop_guides.lines(size)
         }
     }
     /// The Straighten ruler on the Crop tool: picked in the panel, or a Cmd-drag as in
