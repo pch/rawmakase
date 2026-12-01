@@ -16,6 +16,10 @@
 //! 8-bit grey or RGB, in the image's stored frame, turned as the image is. On the
 //! fixtures, every sample is ImageIO's own.
 //!
+//! For a thumbnail ([`thumbnail`]), the image's own `thmb` is decoded by its
+//! item the same way, at its own size. libheif makes no thumbnail from the
+//! image, so a file without such a thumbnail is decoded whole.
+//!
 //! The process exiting runs libheif's static destructors, which crash its
 //! threads still decoding (a worker's, quitting mid-decode). So, once libheif
 //! is opened, exiting first waits for the decodes running, and its
@@ -352,6 +356,37 @@ pub(super) fn pixels(mut file: HeicFile) -> Result<Pixels> {
             file.orientation,
         ));
     }
+    Ok(pixels)
+}
+
+/// The image's own thumbnail ([`HeicFile::reaching`]), decoded by its item at
+/// its own size, unturned and uncropped as a whole decode is: an 8-bit picture
+/// in the image's colors, which [`HeicFile::thumbnail_size`] checked it is.
+/// libheif makes no thumbnail of its own from the image, so without one this
+/// fails and the image is decoded whole.
+pub(super) fn thumbnail(file: &mut HeicFile, _: (u32, u32)) -> Result<Pixels> {
+    let (id, _) = file
+        .own_thumbnail
+        .clone()
+        .ok_or_else(|| anyhow!("The HEIF image has no thumbnail of its own"))?;
+    let (_, size) = super::picture(&file.heif, id, false)?;
+    let lib = library().map_err(|e| anyhow!(e))?;
+    // As in `pixels`: first, so it ends after every libheif object below.
+    let _running = RUNNING
+        .start()
+        .ok_or_else(|| anyhow!("RAWmakase is quitting"))?;
+    let bytes = file.bytes()?;
+    let context = context(lib, &bytes)?;
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: a live context; `handle` is written on success.
+    check(unsafe { (lib.image_handle)(context.pointer, id, &mut handle) })?;
+    let handle = Owned {
+        pointer: handle,
+        release: lib.handle_release,
+    };
+    let pixels = decoded(lib, &handle, &options(lib)?, false, |w, h| (w, h) == size)?;
+    #[cfg(test)]
+    super::OWN_THUMBNAILS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Ok(pixels)
 }
 

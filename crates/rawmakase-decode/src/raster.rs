@@ -3733,16 +3733,23 @@ mod tests {
     /// as the whole image shrunk: turned by the header and converted from Display
     /// P3. Where it is smaller, the thumbnail is made from the image.
     #[test]
-    #[cfg(target_vendor = "apple")]
+    #[cfg(unix)]
     fn a_heic_s_own_thumbnail_is_used_where_it_reaches_the_size() -> anyhow::Result<()> {
         use std::sync::atomic::Ordering::Relaxed;
+        if !heic_decodes() {
+            return Ok(());
+        }
         let path = fixture("thumbnailed.heic");
         let whole = decode(&path)?;
         assert_eq!(whole.dimensions(), (768, 1024));
+        // ImageIO shrinks the file's own to the size asked for, or makes one
+        // from the image; libheif decodes the file's own at its size or the
+        // whole image.
+        let apple = cfg!(target_vendor = "apple");
         for (edge, stored, own) in [
-            (240, (240, 180), 1),
+            (240, if apple { (240, 180) } else { (320, 240) }, 1),
             (320, (320, 240), 1),
-            (640, (640, 480), 0),
+            (640, if apple { (640, 480) } else { (1024, 768) }, 0),
         ] {
             assert_eq!(decoded_size(&path, edge), stored, "{edge}");
             let before = super::heic::OWN_THUMBNAILS.load(Relaxed);

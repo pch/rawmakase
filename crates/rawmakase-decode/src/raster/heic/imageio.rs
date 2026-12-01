@@ -171,11 +171,6 @@ fn decode(file: &HeicFile, bytes: &[u8]) -> Result<Pixels> {
     })
 }
 
-/// How many thumbnails were made from the file's own, for tests.
-#[cfg(test)]
-pub(in crate::raster) static OWN_THUMBNAILS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
 fn decode_thumbnail(file: &HeicFile, bytes: &[u8], size: (u32, u32)) -> Result<Pixels> {
     let failed = || anyhow!("{SYSTEM} could not decode the HEIF image");
     // SAFETY: no options are passed.
@@ -234,7 +229,7 @@ fn decode_thumbnail(file: &HeicFile, bytes: &[u8], size: (u32, u32)) -> Result<P
     };
     #[cfg(test)]
     if own.is_some() {
-        OWN_THUMBNAILS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        super::OWN_THUMBNAILS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     let image = match own {
         Some(image) => image,
