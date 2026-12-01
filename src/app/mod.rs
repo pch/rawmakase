@@ -497,7 +497,8 @@ impl Editor {
                 vectorscope: crate::app::develop::vectorscope::VectorscopeView::from_session(
                     &session.vectorscope,
                 ),
-                chosen_aspect: crate::edit_session::crop::aspect_from_key(&session.crop_aspect),
+                chosen_aspect: crate::edit_session::crop::aspect_from_key(&session.crop_aspect)
+                    .unwrap_or(crate::edit_session::crop::ORIGINAL),
                 ..Default::default()
             },
             step_name: Default::default(),
@@ -701,7 +702,10 @@ impl Editor {
                 ),
                 histogram_hidden: !self.view.histogram_shown,
                 vectorscope: self.view.vectorscope.to_session(),
-                crop_aspect: crate::edit_session::crop::aspect_key(self.view.chosen_aspect).into(),
+                // A value no preset has is saved as Original's key.
+                crop_aspect: crate::edit_session::crop::aspect_key(self.view.chosen_aspect)
+                    .unwrap_or("original")
+                    .into(),
                 raw_defaults: self.raw_defaults.settings().clone(),
                 standard_preview_size: Some(self.preview_builds.standard_size),
                 decoded_cache_size_gib: Some((self.libraries.decoded.limit() >> 30) as u32),

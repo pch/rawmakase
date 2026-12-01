@@ -67,9 +67,9 @@ impl Editor {
         // Free is the padlock open: reading a photo names its ratio in the menu but
         // never locks it, as Lightroom's open padlock stays open when Crop opens again
         // on its Custom crop.
-        let free = self.view.chosen_aspect == 0.;
+        let free = self.view.chosen_aspect == crop::FREE;
         if c == [0., 0., 1., 1.] && self.view.aspect_reloaded {
-            self.view.aspect = if free { 0. } else { -1. };
+            self.view.aspect = if free { crop::FREE } else { crop::ORIGINAL };
             return;
         }
         if c == [0., 0., 1., 1.] {
@@ -82,7 +82,7 @@ impl Editor {
             return;
         }
         self.view.aspect = if free {
-            0.
+            crop::FREE
         } else {
             crop::aspect_shown(c, photo.into())
         };

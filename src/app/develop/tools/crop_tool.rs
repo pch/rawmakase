@@ -74,7 +74,7 @@ impl crate::app::Editor {
     ///
     /// [`ViewState::aspect`]: crate::app::develop::state::ViewState::aspect
     pub(in crate::app) fn crop_constraint(&self) -> Option<f32> {
-        if self.view.aspect == 0. {
+        if self.view.aspect == crop::FREE {
             return None;
         }
         crop::constraint(self.view.aspect, self.crop_frame()?.into())
@@ -135,8 +135,8 @@ impl crate::app::Editor {
     /// for it, and an uncropped photo opening locked is then left uncropped rather than
     /// cropped to a ratio from another photo.
     pub(in crate::app) fn toggle_aspect_lock(&mut self) {
-        if self.view.chosen_aspect != 0. {
-            self.choose_aspect(0.);
+        if self.view.chosen_aspect != crop::FREE {
+            self.choose_aspect(crop::FREE);
             return;
         }
         let Some(photo) = self.crop_frame() else {

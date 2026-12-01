@@ -425,18 +425,19 @@ impl Editor {
         let palette = theme::palette(ui.ctx());
         // The chosen aspect is the lock; `view.aspect` is read from the photo only
         // once it is decoded.
-        let locked = self.view.chosen_aspect != 0.;
+        let locked = self.view.chosen_aspect != crate::edit_session::crop::FREE;
         // Unlocked, the menu still names the crop's own ratio, as Lightroom shows
         // Custom beside its open padlock.
         let shown = if locked {
             self.view.aspect
         } else {
-            self.crop_frame().map_or(0., |photo| {
-                crate::edit_session::crop::aspect_shown(
-                    self.document.edit.recipe().crop,
-                    photo.into(),
-                )
-            })
+            self.crop_frame()
+                .map_or(crate::edit_session::crop::FREE, |photo| {
+                    crate::edit_session::crop::aspect_shown(
+                        self.document.edit.recipe().crop,
+                        photo.into(),
+                    )
+                })
         };
         let mut action = None;
         let mut chosen = None;

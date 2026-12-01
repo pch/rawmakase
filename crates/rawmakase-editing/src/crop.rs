@@ -17,11 +17,11 @@
 //! - A crop on screen is `[left, top, right, bottom]` in the front end's own
 //!   units, y down, as are the pointer's positions and movements.
 //!
-//! An aspect in the menu's values is the photo's own ratio (negative, Original),
-//! unlocked (0, Free) or a ratio, long side over short in the photo's own
-//! orientation (positive; its reciprocal stands for the other orientation, after
-//! X). The ratio a gesture keeps is another number: the crop's width over its
-//! height in 0–1 coordinates, from [`constraint`].
+//! An aspect in the menu's values is the photo's own ratio (negative,
+//! [`ORIGINAL`]), unlocked ([`FREE`]) or a ratio, long side over short in the
+//! photo's own orientation (positive; its reciprocal stands for the other
+//! orientation, after X). The ratio a gesture keeps is another number: the
+//! crop's width over its height in 0–1 coordinates, from [`constraint`].
 //!
 //! [`Recipe::crop`]: rawmakase_model::model::recipe::Recipe::crop
 //! [`Recipe::MIN_CROP_SIZE`]: rawmakase_model::model::recipe::Recipe::MIN_CROP_SIZE
@@ -399,13 +399,20 @@ pub fn swap_orientation(crop: [f32; 4], photo: [f32; 2]) -> [f32; 4] {
     [cx - w / 2., cy - h / 2., cx + w / 2., cy + h / 2.]
 }
 
+/// The aspect locked to the photo's own ratio, in the menu's values: Original. Any
+/// negative aspect reads as Original; this is the one the presets and this module
+/// give.
+pub const ORIGINAL: f32 = -1.;
+/// The aspect left unlocked, in the menu's values: Free.
+pub const FREE: f32 = 0.;
+
 /// The crop's aspect presets in the menu's order, as `(aspect, name, key)`: the
 /// aspect in the menu's values, long side over short; the menu's name; and its
 /// stable name for a front end's saved preferences, which stays the same across
 /// versions.
 pub const ASPECTS: [(f32, &str, &str); 9] = [
-    (-1., "Original", "original"),
-    (0., "Free", "free"),
+    (ORIGINAL, "Original", "original"),
+    (FREE, "Free", "free"),
     (1., "1 x 1", "1x1"),
     (1.25, "4 x 5", "4x5"),
     (1.4, "5 x 7", "5x7"),
@@ -424,20 +431,19 @@ pub fn aspect_name(aspect: f32) -> &'static str {
         .find(|(a, ..)| near(*a, aspect) || (*a > 0. && near(1. / *a, aspect)))
         .map_or("Custom", |(_, name, _)| *name)
 }
-/// The saved preferences' name for a preset `aspect` from the menu.
-pub fn aspect_key(aspect: f32) -> &'static str {
+/// The saved preferences' name for `aspect`, when it is one of the presets exactly as
+/// [`ASPECTS`] gives it. `None` for any other value, a preset the other way round (after
+/// X) or a Custom ratio among them: the front end chooses what to save for those.
+pub fn aspect_key(aspect: f32) -> Option<&'static str> {
     ASPECTS
         .iter()
         .find(|(a, ..)| *a == aspect)
-        .map_or("original", |(.., key)| *key)
+        .map(|(.., key)| *key)
 }
-/// The preset saved preferences name `key`; Original for a name this version does
-/// not know.
-pub fn aspect_from_key(key: &str) -> f32 {
-    ASPECTS
-        .iter()
-        .find(|(.., k)| *k == key)
-        .map_or(-1., |(a, ..)| *a)
+/// The preset saved preferences name `key`, as [`aspect_key`] names it; `None` for a
+/// name this version does not know.
+pub fn aspect_from_key(key: &str) -> Option<f32> {
+    ASPECTS.iter().find(|(.., k)| *k == key).map(|(a, ..)| *a)
 }
 
 /// The aspect preset value after X: presets are long side over short in the photo's
@@ -472,7 +478,7 @@ pub fn aspect_shown(crop: [f32; 4], photo: [f32; 2]) -> f32 {
     let aspect = if photo < 1. { 1. / ratio } else { ratio };
     let near = |a: f32, b: f32| (a / b - 1.).abs() < 0.005;
     if near(ratio, photo) {
-        return -1.;
+        return ORIGINAL;
     }
     ASPECTS
         .iter()
@@ -485,10 +491,10 @@ pub fn aspect_shown(crop: [f32; 4], photo: [f32; 2]) -> f32 {
 
 /// The ratio a crop locked to `aspect`, in the menu's values, keeps: its width over
 /// its height in 0–1 coordinates on the straightened photo, `photo` across. `None`
-/// for Free (0). Presets are long side over short for a landscape photo and short
+/// for [`FREE`]. Presets are long side over short for a landscape photo and short
 /// over long for a portrait one; Original is the photo's own ratio.
 pub fn constraint(aspect: f32, photo: [f32; 2]) -> Option<f32> {
-    if aspect == 0. {
+    if aspect == FREE {
         return None;
     }
     let aspect = if aspect < 0. {
@@ -509,7 +515,7 @@ pub fn chosen_aspect(shown: f32) -> f32 {
         .iter()
         .map(|(a, ..)| *a)
         .find(|a| *a == shown || (*a > 0. && 1. / *a == shown))
-        .unwrap_or(-1.)
+        .unwrap_or(ORIGINAL)
 }
 
 #[cfg(test)]
@@ -883,15 +889,23 @@ mod tests {
     #[test]
     fn presets_read_back_from_their_keys_and_names() {
         for (aspect, name, key) in ASPECTS {
-            assert_eq!(aspect_from_key(key), aspect, "{key}");
-            assert_eq!(aspect_key(aspect), key, "{name}");
+            assert_eq!(aspect_from_key(key), Some(aspect), "{key}");
+            assert_eq!(aspect_key(aspect), Some(key), "{name}");
             assert_eq!(aspect_name(aspect), name, "{key}");
+        }
+        assert_eq!(aspect_key(ORIGINAL), Some("original"));
+        assert_eq!(aspect_key(FREE), Some("free"));
+        // A preset the other way round, a computed ratio or a Custom one has no key:
+        // the front end decides what to save.
+        for aspect in [0.8, 1. / 1.5, 1.25 + 1e-6, 1.1, -0.5] {
+            assert_eq!(aspect_key(aspect), None, "{aspect}");
         }
         // Either way round, and Custom for a ratio the menu doesn't have.
         assert_eq!(aspect_name(0.8), "4 x 5");
         assert_eq!(aspect_name(1.1), "Custom");
-        // A key this version does not know is Original.
-        assert_eq!(aspect_from_key("21x9"), -1.);
+        // A key this version does not know is none of them.
+        assert_eq!(aspect_from_key("21x9"), None);
+        assert_eq!(aspect_from_key(""), None);
     }
 
     #[test]
