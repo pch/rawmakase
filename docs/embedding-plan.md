@@ -1837,7 +1837,24 @@ follows each item.
     since they differ in the last bit and what is cached and stored through
     them stays as it was; the Retouch tool's spacing check and a retouch
     texture's cell size (`retouch/texture.rs`) write the conversion again,
-    left as they are.
+    left as they are
+    ([#1427](https://github.com/pch/rawmakase/pull/1427)). Point Color's
+    range handles are the swatch's: which handle a press takes, how far a
+    drag moves it and what a reset restores, with the ranges' labels and
+    History step in the editing crate
+    ([#1429](https://github.com/pch/rawmakase/pull/1429)). A mask's
+    Duplicate is the model's, with one owner for the mask limit and its
+    sentence ([#1430](https://github.com/pch/rawmakase/pull/1430)). The crop
+    guides are the editing crate's `crop_guides`: the overlay chosen and
+    turned, when it shows and the lines it draws, read back from a front
+    end's saved names ([#1433](https://github.com/pch/rawmakase/pull/1433));
+    that move set the convention the others follow, positions as plain
+    `[f32; 2]` points, each function naming its own frame. Unlike the order
+    above, the crop guides' and the Color Grading wheels' inline rules were
+    named as they moved, each checked bit for bit against the old code. The
+    Color Grading wheels ([#1434](https://github.com/pch/rawmakase/pull/1434))
+    are in review; orientation, crop geometry with the Straighten ruler,
+    and Retouch spacing with Red Eye are next.
 24. The engine's CPU path apart from its GPU port: the types the CPU path
     shares with the port are separated (`render_preview` builds
     `develop::gpu::Finish`; `quality::Output` carries GPU frames) and the
@@ -2104,6 +2121,28 @@ Additions are left out unless they replace something.
   `masks::selection_input_identity` takes a `SelectionAsked` where it took
   the input's text; `masks::selection_input` no longer takes the edge
   (`SELECTION_INPUT_EDGE`).
+
+**Tool rules** (plan step 23), for a program that copied the desktop's:
+- [#1427](https://github.com/pch/rawmakase/pull/1427):
+  `rawmakase_engine::develop::masks::Space` is
+  `rawmakase_model::image_frame::LongEdge`; `model::retouch::radii(r,
+  aspect)` is `LongEdge::new(aspect).radii(r)`, or
+  `frame.long_edges().radii(r)` from an `ImageFrame`.
+- [#1429](https://github.com/pch/rawmakase/pull/1429): Point Color's range
+  handles are `point_color::Range` (`ALL`, `label`), `point_color::Handle`
+  (`ALL`, `index`) and `PointColor::{range_points, nearest_handle,
+  move_handle, reset_points}`; the History step is
+  `rawmakase_editing::history::point_color_range_step`.
+- [#1430](https://github.com/pch/rawmakase/pull/1430): a mask's Duplicate is
+  `masks::duplicate(&mut groups, index) -> Result<usize, MasksFull>`, its
+  shown name `MaskGroup::display_name(index)`; the limit is
+  `masks::room_for_another` with `MasksFull` (a `std::error::Error`) and
+  `masks::MAX_NAME_BYTES` bounds a name.
+- [#1433](https://github.com/pch/rawmakase/pull/1433): the crop guides are
+  `rawmakase_editing::crop_guides` (`Guide`, `GuideShow`, `Attention`,
+  `CropGuides`), with `[f32; 2]` points; a saved choice reads back through
+  `CropGuides::new(Guide::from_key(..).unwrap_or_default(), orientation,
+  GuideShow::from_key(..).unwrap_or_default())`.
 
 **Outside the library's stages**, from the desktop's own work in the same
 weeks: `gpu::Display::scope` and `Frame::scope` (the vectorscope,
