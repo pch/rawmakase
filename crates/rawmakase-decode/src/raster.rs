@@ -16,6 +16,8 @@ mod gain_map;
 mod heic;
 mod heif;
 mod hevc;
+#[cfg(target_vendor = "apple")]
+mod imageio;
 mod jxl;
 
 /// What a file's first bytes say it is.
