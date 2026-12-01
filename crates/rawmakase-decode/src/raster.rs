@@ -693,7 +693,7 @@ pub fn decode(path: &Path) -> Result<RgbImage> {
 /// The image at `path` as [`decode`] gives it, turned, converted and tone
 /// mapped the same way, but decoded at the smallest size whose long side
 /// reaches `edge` pixels that its file decodes to without being decoded
-/// whole ([`open_decoder_reaching`]): a JPEG at 1/2, 1/4 or 1/8 of its size,
+/// whole ([`open_decoder_reaching`]): a JPEG at 1/2 or 1/4 of its size,
 /// a HEIC on Apple's systems at `edge` itself. Smaller than `edge` only where
 /// the image is; a file that can't be decoded small is decoded whole, as
 /// [`decode`] decodes it. A thumbnail's decode: it is not for editing.
@@ -3803,6 +3803,24 @@ mod tests {
                 "{name}"
             );
         }
+        Ok(())
+    }
+
+    /// A JPEG cut short, which both decoders show with the rest grey, still gets
+    /// an upright thumbnail, not an error.
+    #[test]
+    fn a_jpeg_cut_short_still_gets_a_thumbnail() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("cut.jpg");
+        quadrant_jpeg(&path, (1024, 768), Some(6), Some(p3()), false);
+        let bytes = std::fs::read(&path)?;
+        std::fs::write(&path, &bytes[..bytes.len() * 3 / 5])?;
+        let small = super::decode_reaching(&path, 256)?;
+        let upright = match cfg!(target_vendor = "apple") {
+            true => (192, 256),
+            false => (768, 1024),
+        };
+        assert_eq!(small.dimensions(), upright);
         Ok(())
     }
 

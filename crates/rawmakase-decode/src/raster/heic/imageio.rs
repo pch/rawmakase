@@ -217,10 +217,16 @@ fn decode_thumbnail(file: &HeicFile, bytes: &[u8], size: (u32, u32)) -> Result<P
         ensure!(drawn(&image)?, "{SYSTEM} could not decode the HEIF image");
         Ok(image)
     };
-    let reaches = |image: &CGImage| {
+    // Of the image's shape to within a pixel of the thumbnail, so it is drawn
+    // at `size` neither stretched nor turned.
+    let shaped = |image: &CGImage| {
         let (w, h) = (CGImage::width(Some(image)), CGImage::height(Some(image)));
         let (sw, sh) = (size.0 as usize, size.1 as usize);
-        w.max(h) >= sw.max(sh) && (w >= h) == (sw >= sh)
+        (w * sh).abs_diff(h * sw) <= w.max(h).max(sw.max(sh))
+    };
+    let reaches = |image: &CGImage| {
+        let (w, h) = (CGImage::width(Some(image)), CGImage::height(Some(image)));
+        w.max(h) >= (size.0.max(size.1) as usize) && shaped(image)
     };
     let own = match file.own_thumbnail {
         Some(_) => make(if_absent).ok().filter(|image| reaches(image)),
@@ -234,6 +240,10 @@ fn decode_thumbnail(file: &HeicFile, bytes: &[u8], size: (u32, u32)) -> Result<P
         Some(image) => image,
         None => make(always)?,
     };
+    ensure!(
+        shaped(&image),
+        "{SYSTEM} made a HEIF thumbnail of another shape"
+    );
     let space = space(file).ok_or_else(|| anyhow!("{SYSTEM} can't make an sRGB color space"))?;
     let (width, height) = (size.0 as usize, size.1 as usize);
     Ok(Pixels {

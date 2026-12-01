@@ -1171,7 +1171,7 @@ mod tests {
             ),
             (
                 vec![
-                    image.clone(),
+                    image,
                     picture(2, (32, 24), Some(THUMBNAIL)),
                     picture(3, (16, 12), Some(THUMBNAIL)),
                 ],

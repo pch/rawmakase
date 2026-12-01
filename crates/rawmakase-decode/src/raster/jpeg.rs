@@ -16,9 +16,10 @@
 //! CoreGraphics converts nothing: they are converted from the file's profile
 //! afterwards exactly as a whole decode's are. A file whose pixels the two
 //! might read differently is decoded whole: one that isn't 8-bit RGB to
-//! `image` (grey, or CMYK, which `image` converts to RGB itself), that ImageIO
-//! doesn't read as an RGB JPEG of the same size, or whose profile the rest of
-//! RAWmakase can't read as RGB, which it then ignores.
+//! `image` (grey), that ImageIO doesn't read as an RGB JPEG of the same size
+//! (CMYK, which `image` converts to RGB itself), whose profile the rest of
+//! RAWmakase can't read as RGB, which it then ignores, or that ImageIO fails
+//! to decode.
 use anyhow::Result;
 use image::ImageDecoder;
 use std::path::Path;
@@ -69,14 +70,12 @@ mod imageio {
     };
     use std::path::Path;
 
-    /// A JPEG's decoder, decoding at a scaled size by ImageIO.
+    /// A JPEG's decoder whose pixels ImageIO decoded at a scaled size.
     pub(super) struct Scaled {
         /// The `image` crate's decoder of the same file, for all but its pixels.
         whole: Box<dyn ImageDecoder>,
-        /// The file as ImageIO reads it, and which of its images is the photo.
-        source: CFRetained<CGImageSource>,
-        index: usize,
-        factor: u32,
+        /// The pixels, `size` large, 8-bit RGB.
+        rgb: Vec<u8>,
         size: (u32, u32),
     }
 
@@ -97,17 +96,17 @@ mod imageio {
                 return Ok(whole);
             }
             let bytes = std::fs::read(path)?;
-            let source = autoreleasepool(|_| source(&bytes, (width, height)));
-            let Some((source, index)) = source else {
-                return Ok(whole);
-            };
-            Ok(Box::new(Self {
-                whole,
-                source,
-                index,
-                factor,
-                size,
-            }))
+            // Decoded here, while the whole decoder can still be returned: a JPEG
+            // ImageIO fails to decode (one zune-jpeg reads, damaged a little, say)
+            // is decoded whole, as it was before, rather than shown as an error.
+            let decoded = autoreleasepool(|_| {
+                let (source, index) = source(&bytes, (width, height))?;
+                decode(&source, index, factor, size).ok()
+            });
+            Ok(match decoded {
+                Some(rgb) => Box::new(Self { whole, rgb, size }),
+                None => whole,
+            })
         }
     }
 
@@ -176,13 +175,7 @@ mod imageio {
             self.whole.orientation()
         }
         fn read_image(self, buf: &mut [u8]) -> ImageResult<()> {
-            let rgb = autoreleasepool(|_| self.decode()).map_err(|e| {
-                image::ImageError::Decoding(image::error::DecodingError::new(
-                    image::error::ImageFormatHint::Exact(image::ImageFormat::Jpeg),
-                    e.to_string(),
-                ))
-            })?;
-            if rgb.len() != buf.len() {
+            if self.rgb.len() != buf.len() {
                 return Err(image::ImageError::Decoding(
                     image::error::DecodingError::new(
                         image::error::ImageFormatHint::Exact(image::ImageFormat::Jpeg),
@@ -190,7 +183,7 @@ mod imageio {
                     ),
                 ));
             }
-            buf.copy_from_slice(&rgb);
+            buf.copy_from_slice(&self.rgb);
             Ok(())
         }
         fn read_image_boxed(self: Box<Self>, buf: &mut [u8]) -> ImageResult<()> {
@@ -198,47 +191,47 @@ mod imageio {
         }
     }
 
-    impl Scaled {
-        /// The photo decoded at [`Scaled::factor`], drawn into the color space
-        /// ImageIO decoded it in at [`Scaled::size`] (a pixel to a pixel when
-        /// ImageIO rounds as [`super::factor`] does).
-        fn decode(&self) -> Result<Vec<u8>> {
-            let failed = || anyhow!("{SYSTEM} could not decode the JPEG image");
-            // SAFETY: constants ImageIO and CoreFoundation define.
-            let (cache, subsample, yes) = unsafe {
-                (
-                    kCGImageSourceShouldCacheImmediately,
-                    kCGImageSourceSubsampleFactor,
-                    kCFBooleanTrue.ok_or_else(failed)?,
-                )
-            };
-            let yes: &CFBoolean = yes;
-            let factor = CFNumber::new_i32(self.factor as i32);
-            let options = CFDictionary::<CFString, CFType>::from_slices(
-                &[cache, subsample],
-                &[yes.as_ref(), factor.as_ref()],
-            );
-            // SAFETY: the index is the source's own; the options are a
-            // dictionary of ImageIO keys to the CFBoolean or CFNumber each takes.
-            let image = unsafe {
-                self.source
-                    .image_at_index(self.index, Some(options.as_ref()))
-            }
-            .ok_or_else(failed)?;
-            let space: CFRetained<CGColorSpace> = CGImage::color_space(Some(&image))
-                .filter(|space| CGColorSpace::model(Some(space)) == CGColorSpaceModel::RGB)
-                .ok_or_else(|| anyhow!("{SYSTEM} decoded the JPEG image without RGB"))?;
-            let (width, height) = (self.size.0 as usize, self.size.1 as usize);
-            // Drawn onto black and onto white, an opaque JPEG comes out the same
-            // on both, and one ImageIO failed to decode (it decodes lazily, and
-            // draws nothing then) as the background. Checked at this size, as
-            // [`super::super::imageio::drawn`]'s 16 × 16 draw made ImageIO decode
-            // the file again, as long as the decode itself took.
-            let black = draw(&image, &space, (width, height), false, 0)?;
-            let white = draw(&image, &space, (width, height), false, 255)?;
-            ensure!(black == white, "{SYSTEM} could not decode the JPEG image");
-            Ok(black)
-        }
+    /// Image `index` of `source` decoded at 1/`factor`, drawn into the color
+    /// space ImageIO decoded it in at `size` (a pixel to a pixel when ImageIO
+    /// rounds as [`super::factor`] does).
+    fn decode(
+        source: &CGImageSource,
+        index: usize,
+        factor: u32,
+        size: (u32, u32),
+    ) -> Result<Vec<u8>> {
+        let failed = || anyhow!("{SYSTEM} could not decode the JPEG image");
+        // SAFETY: constants ImageIO and CoreFoundation define.
+        let (cache, subsample, yes) = unsafe {
+            (
+                kCGImageSourceShouldCacheImmediately,
+                kCGImageSourceSubsampleFactor,
+                kCFBooleanTrue.ok_or_else(failed)?,
+            )
+        };
+        let yes: &CFBoolean = yes;
+        let factor = CFNumber::new_i32(factor as i32);
+        let options = CFDictionary::<CFString, CFType>::from_slices(
+            &[cache, subsample],
+            &[yes.as_ref(), factor.as_ref()],
+        );
+        // SAFETY: the index is the source's own; the options are a
+        // dictionary of ImageIO keys to the CFBoolean or CFNumber each takes.
+        let image =
+            unsafe { source.image_at_index(index, Some(options.as_ref())) }.ok_or_else(failed)?;
+        let space: CFRetained<CGColorSpace> = CGImage::color_space(Some(&image))
+            .filter(|space| CGColorSpace::model(Some(space)) == CGColorSpaceModel::RGB)
+            .ok_or_else(|| anyhow!("{SYSTEM} decoded the JPEG image without RGB"))?;
+        let (width, height) = (size.0 as usize, size.1 as usize);
+        // Drawn onto black and onto white, an opaque JPEG comes out the same
+        // on both, and one ImageIO failed to decode (it decodes lazily, and
+        // draws nothing then) as the background. Checked at this size, as
+        // [`super::super::imageio::drawn`]'s 16 × 16 draw made ImageIO decode
+        // the file again, as long as the decode itself took.
+        let black = draw(&image, &space, (width, height), false, 0)?;
+        let white = draw(&image, &space, (width, height), false, 255)?;
+        ensure!(black == white, "{SYSTEM} could not decode the JPEG image");
+        Ok(black)
     }
 }
 
