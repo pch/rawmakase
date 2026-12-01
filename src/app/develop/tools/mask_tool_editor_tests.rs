@@ -1629,6 +1629,30 @@ fn the_release_of_a_press_held_through_escape_paints_nothing() {
     );
 }
 
+/// The release of a press held through the Undo that drops its gradient,
+/// without moving, zooms nothing: the photo keeps the pointer for it.
+#[test]
+fn the_release_of_a_press_held_through_the_undo_does_not_zoom() {
+    let ctx = egui::Context::default();
+    let mut editor = subtract_waiting_after_delete(&ctx);
+    let away = Pos2::new(40., 160.);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(away), primary(away, true)],
+    );
+    shortcut_frame(&mut editor, undo_keys());
+    let restored = editor.document.edit.recipe().masks.clone();
+    assert_eq!(
+        restored,
+        [gradient_a(), brush_mask("B"), brush_mask("C")],
+        "undone"
+    );
+    photo_frame(&mut editor, vec![primary(away, false)]);
+    photo_frame(&mut editor, vec![]);
+    assert!(!editor.view.zoom.on, "not zoomed");
+    assert_eq!(editor.document.edit.recipe().masks, restored);
+}
+
 /// A spent press ends when it is let go, even when the next press comes in
 /// the same frame.
 #[test]

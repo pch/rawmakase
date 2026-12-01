@@ -124,10 +124,12 @@ pub(in crate::app) struct MaskTool {
     press: Option<f64>,
     /// A press made to draw a waiting shape that was then dropped (an Undo
     /// or another History move, Delete, Escape, another mask chosen): it
-    /// starts no drag on the photo, of any kind, and its release is no click
-    /// on the photo. It is known by when it began, so it is over once let
-    /// go, wherever and whenever that is, and the next press drags as usual
-    /// ([`MaskTool::drop_waiting`]).
+    /// starts no drag on the photo, of any kind, and its release is neither
+    /// a click on the photo nor the photo's zoom. It is known by when it
+    /// began, so it is over once let go, wherever and whenever that is,
+    /// and the next press drags as usual ([`MaskTool::drop_waiting`]).
+    /// A second button pressed while it is held starts a new press, which
+    /// is not spent.
     spent_press: Option<f64>,
     drag: Drag,
     renaming: Option<Renaming>,
@@ -783,8 +785,9 @@ impl Editor {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
             }
         }
-        // Without a shape to edit or create, clicks and drags pan and zoom as usual.
-        pending.is_some() || shape.is_some() || on_handle
+        // Without a shape to edit or create, clicks and drags pan and zoom as
+        // usual; a spent press keeps the pointer, so its release zooms nothing.
+        spent || pending.is_some() || shape.is_some() || on_handle
     }
     /// A click on the photo: select a mask by its pin, sample a color or tone for a
     /// range, or paint a single brush dab.
