@@ -117,7 +117,15 @@ pub struct Recipe {
     /// Lightroom's Point Color swatches, at most eight (`crs:PointColors` and
     /// `crs:ColorVariance`). Omitted when empty, so releases that predate it read the
     /// recipe (and keep the swatches when they are set).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ///
+    /// Swatches Camera Raw would drop, and any past the eighth, are left out as the
+    /// recipe is read ([`crate::model::point_color::read_list`]) and refused on
+    /// save ([`Self::validate`]).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::model::point_color::read_list"
+    )]
     pub point_colors: Vec<crate::model::point_color::PointColor>,
     pub grading: [[f32; 3]; 3],
     pub noise_luma: f32,
@@ -620,6 +628,16 @@ impl Recipe {
         ensure!(
             (0. ..=2.).contains(&self.profile_amount),
             "Invalid Profile Amount"
+        );
+        ensure!(
+            self.point_colors.len() <= crate::model::point_color::MAX_SWATCHES,
+            "More than 8 Point Color swatches"
+        );
+        ensure!(
+            self.point_colors
+                .iter()
+                .all(crate::model::point_color::PointColor::is_valid),
+            "Invalid Point Color swatch"
         );
         // Every other number is range-checked above, which also rejects NaN.
         crate::model::retouch::validate(&self.retouch)?;
@@ -1372,6 +1390,199 @@ mod tests {
             Recipe::default()
         );
         assert_eq!(serde_json::to_string(&LocalEdits::default()).unwrap(), "{}");
+    }
+
+    /// A stored Point Color swatch Camera Raw accepts.
+    fn stored_swatch() -> serde_json::Value {
+        serde_json::json!({
+            "source": [1.0, 0.5, 0.5], "shift": [0.25, 0.0, -0.5], "range": 0.5,
+            "hue_range": [0.0, 0.25, 0.75, 1.0], "saturation_range": [0.0, 0.25, 0.75, 1.0],
+            "luminance_range": [0.0, 0.25, 0.75, 1.0], "variance": 0.125,
+        })
+    }
+
+    /// Issue #1426: a swatch Camera Raw would drop (ranges out of order, or a
+    /// value that is not a finite number) is refused on save, like any other
+    /// setting out of its range.
+    #[test]
+    fn validate_refuses_a_point_color_swatch_camera_raw_would_drop() {
+        use crate::model::point_color::PointColor;
+        let good: PointColor = serde_json::from_value(stored_swatch()).unwrap();
+        let with = |bad: PointColor| Recipe {
+            point_colors: vec![good, bad],
+            ..Default::default()
+        };
+        assert!(with(good).validate().is_ok());
+        let mut out_of_order = good;
+        out_of_order.hue_range = [0.75, 0.25, 0.5, 1.0];
+        let mut not_a_number = good;
+        not_a_number.shift[1] = f32::NAN;
+        let mut infinite = good;
+        infinite.saturation_range[3] = f32::INFINITY;
+        let mut infinite_source = good;
+        infinite_source.source[0] = f32::NEG_INFINITY;
+        for bad in [out_of_order, not_a_number, infinite, infinite_source] {
+            let error = with(bad).validate().unwrap_err();
+            assert!(error.is::<crate::error::Invalid>(), "{error:#}");
+            assert!(format!("{error:#}").contains("Point Color"), "{error:#}");
+        }
+    }
+
+    /// Issue #1426: a stored edit holding swatches Camera Raw would drop still
+    /// opens, without them: one with its ranges out of order, and one with a value
+    /// that was not a number, which JSON stores as `null`. The valid swatch and
+    /// every other setting are kept, and the edit saves again.
+    #[test]
+    fn a_stored_edit_opens_without_the_swatches_camera_raw_would_drop() {
+        let valid = stored_swatch();
+        let mut out_of_order = valid.clone();
+        out_of_order["hue_range"] = serde_json::json!([0.75, 0.25, 0.5, 1.0]);
+        let mut not_a_number = valid.clone();
+        not_a_number["shift"] = serde_json::json!([0.25, null, 0.0]);
+        let stored = serde_json::json!({
+            "exposure": 0.5,
+            "point_colors": [out_of_order, valid, not_a_number],
+            "from_a_later_release": [1, 2],
+        });
+        let r: Recipe = serde_json::from_value(stored).unwrap();
+        assert_eq!(
+            r,
+            Recipe {
+                exposure: 0.5,
+                point_colors: vec![serde_json::from_value(valid.clone()).unwrap()],
+                // Missing in older recipes, which render without it.
+                lens_builtin: false,
+                unknown: [("from_a_later_release".into(), serde_json::json!([1, 2]))].into(),
+                ..Default::default()
+            }
+        );
+        r.validate().unwrap();
+        let saved = serde_json::to_value(&r).unwrap();
+        assert_eq!(saved["point_colors"], serde_json::json!([valid]));
+        assert_eq!(serde_json::from_value::<Recipe>(saved).unwrap(), r);
+    }
+
+    /// Issue #1426: before saves refused them, a swatch holding NaN or infinity
+    /// was written with the value as `null`, which then failed to read back, and
+    /// the whole edit with it. Such an edit now opens without that swatch.
+    #[test]
+    fn an_edit_saved_with_a_swatch_that_is_not_a_number_reads_back_without_it() {
+        use crate::model::point_color::PointColor;
+        let good: PointColor = serde_json::from_value(stored_swatch()).unwrap();
+        let mut not_a_number = good;
+        not_a_number.variance = f32::NAN;
+        let mut infinite = good;
+        infinite.range = f32::INFINITY;
+        let edit = Recipe {
+            contrast: 0.25,
+            point_colors: vec![not_a_number, good, infinite],
+            ..Default::default()
+        };
+        let text = crate::model::saved_format::to_text(&edit);
+        assert!(
+            text.contains(r#""variance":null"#) && text.contains(r#""range":null"#),
+            "{text}"
+        );
+        let back = crate::model::saved_format::from_text(&text).unwrap();
+        assert_eq!(
+            back,
+            Recipe {
+                point_colors: vec![good],
+                ..edit
+            }
+        );
+    }
+
+    /// Distinct valid swatches, as stored.
+    fn stored_swatches(n: usize) -> Vec<serde_json::Value> {
+        (0..n)
+            .map(|i| {
+                let p = crate::model::point_color::PointColor {
+                    shift: [0.25, 0., 0.],
+                    ..crate::model::point_color::PointColor::sampled([i as f32 * 0.45, 0.5, 0.5])
+                };
+                serde_json::to_value(p).unwrap()
+            })
+            .collect()
+    }
+
+    /// Reading keeps the swatches the renderer used before: the first eight, then
+    /// the valid ones among them. Dropping an invalid one must not bring a ninth
+    /// into the picture.
+    #[test]
+    fn a_stored_edit_keeps_the_swatches_the_renderer_used() {
+        use crate::model::point_color::{MAX_SWATCHES, PointColor};
+        let mut stored = stored_swatches(9);
+        stored[3]["hue_range"] = serde_json::json!([0.75, 0.25, 0.5, 1.0]);
+        let read: Recipe =
+            serde_json::from_value(serde_json::json!({"point_colors": stored})).unwrap();
+        let as_stored: Vec<PointColor> = stored
+            .iter()
+            .map(|p| serde_json::from_value(p.clone()).unwrap())
+            .collect();
+        let rendered: Vec<PointColor> = as_stored
+            .iter()
+            .take(MAX_SWATCHES)
+            .filter(|p| p.is_valid())
+            .copied()
+            .collect();
+        assert_eq!(rendered.len(), 7);
+        assert_eq!(read.point_colors, rendered);
+        read.validate().unwrap();
+
+        let twelve = stored_swatches(12);
+        let read: Recipe =
+            serde_json::from_value(serde_json::json!({"point_colors": twelve})).unwrap();
+        let first_eight: Vec<PointColor> = twelve[..MAX_SWATCHES]
+            .iter()
+            .map(|p| serde_json::from_value(p.clone()).unwrap())
+            .collect();
+        assert_eq!(read.point_colors, first_eight);
+        read.validate().unwrap();
+    }
+
+    /// A save refuses more swatches than Camera Raw keeps.
+    #[test]
+    fn validate_refuses_more_than_eight_swatches() {
+        use crate::model::point_color::{MAX_SWATCHES, PointColor};
+        let list: Vec<PointColor> = stored_swatches(MAX_SWATCHES + 1)
+            .into_iter()
+            .map(|p| serde_json::from_value(p).unwrap())
+            .collect();
+        assert!(list.iter().all(PointColor::is_valid));
+        let eight = Recipe {
+            point_colors: list[..MAX_SWATCHES].to_vec(),
+            ..Default::default()
+        };
+        eight.validate().unwrap();
+        let error = Recipe {
+            point_colors: list,
+            ..Default::default()
+        }
+        .validate()
+        .unwrap_err();
+        assert!(error.is::<crate::error::Invalid>(), "{error:#}");
+        assert!(format!("{error:#}").contains("Point Color"), "{error:#}");
+    }
+
+    /// Valid swatches read back exactly as they were saved, in their order.
+    #[test]
+    fn valid_point_color_swatches_round_trip_unchanged() {
+        use crate::model::point_color::PointColor;
+        let edit = Recipe {
+            point_colors: vec![
+                serde_json::from_value(stored_swatch()).unwrap(),
+                PointColor::sampled([4.5, 0.25, 0.75]),
+                PointColor::sampled([0.0, 1.0, 0.01]),
+            ],
+            ..Default::default()
+        };
+        assert!(edit.point_colors.iter().all(PointColor::is_valid));
+        edit.validate().unwrap();
+        let text = serde_json::to_string(&edit).unwrap();
+        assert_eq!(serde_json::from_str::<Recipe>(&text).unwrap(), edit);
+        let saved = crate::model::saved_format::to_text(&edit);
+        assert_eq!(crate::model::saved_format::from_text(&saved).unwrap(), edit);
     }
 
     /// Settings a recipe was saved without take their defaults, and ones this build
