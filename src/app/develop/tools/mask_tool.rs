@@ -419,15 +419,18 @@ impl Editor {
             .filter(|p| p.op.is_none() || p.settings == settings)
     }
     /// Drops a shape that no longer waits ([`Editor::waiting_shape`]), and
-    /// the selection with it, before the photo takes a drag or click. The
+    /// the selection with it, before the photo takes a drag or click, and
+    /// says whether it did. The
     /// selection names its mask by place too: left on, a drag would go to
     /// the component now there, painting a stroke on a brush, moving a
     /// gradient or sampling a range again.
-    fn drop_stale_shape(&mut self) {
-        if self.view.masking.pending.is_some() && self.waiting_shape().is_none() {
+    fn drop_stale_shape(&mut self) -> bool {
+        let stale = self.view.masking.pending.is_some() && self.waiting_shape().is_none();
+        if stale {
             self.view.masking.pending = None;
             self.view.masking.select(None, None);
         }
+        stale
     }
     /// Adds `component` to the selected mask with `op`, or as a new mask without
     /// one. A selected mask full of components takes none, and no new mask is
@@ -546,13 +549,15 @@ impl Editor {
             let [rx, ry] = map.view_radius(p, r);
             (rx * rect.width()).max(ry * rect.height())
         };
+        // Before the selection is read: it goes with a shape that no longer
+        // waits.
+        let dropped = self.drop_stale_shape();
         let selected = self.selected_component();
         let shape = selected.map(|(m, c)| {
             self.document.edit.recipe().masks[m].components[c]
                 .shape
                 .clone()
         });
-        self.drop_stale_shape();
         let pending = self.waiting_shape();
         let brushing = self.mask_brush_shown();
         let handles: Vec<(Handle, Pos2)> = match &shape {
@@ -588,7 +593,10 @@ impl Editor {
         if !self.drag_kept() {
             self.view.masking.end_drag();
         }
-        if response.drag_started()
+        // A drag starting as a waiting shape is dropped was pressed to draw
+        // that shape: it moves no handle or pin of what is there now.
+        if !dropped
+            && response.drag_started()
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
             && view_clip.contains(origin)
         {

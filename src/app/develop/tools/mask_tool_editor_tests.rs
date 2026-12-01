@@ -1207,3 +1207,162 @@ fn a_waiting_gradient_with_an_operation_does_not_outlive_undo() {
         "no new mask is made of it"
     );
 }
+
+/// An editor in Masking on a 400×400 photo shown at 200×200, with `masks`.
+fn masking_on_photo(ctx: &egui::Context, masks: Vec<crate::model::masks::MaskGroup>) -> Editor {
+    let mut editor = Editor::with_context(
+        ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    editor.document.set_image(Arc::new(CameraImage {
+        recovered: Default::default(),
+        width: 400,
+        height: 400,
+        pixels: vec![[0.2; 3]; 160000].into(),
+        metadata: Metadata {
+            width: 400,
+            height: 400,
+            wb: [1.; 3],
+            ..Default::default()
+        },
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    }));
+    editor.preview.texture = Some(
+        ctx.load_texture(
+            "photo",
+            egui::ColorImage::filled([200, 200], egui::Color32::GRAY),
+            egui::TextureOptions::LINEAR,
+        )
+        .into(),
+    );
+    in_edit_frame(ctx, &mut editor, |e| {
+        e.document.edit.recipe_mut().masks = masks
+    });
+    editor.view.set_tool(crate::app::develop::state::Tool::Mask);
+    photo_frame(&mut editor, vec![]);
+    editor
+}
+/// One frame of the photo in Masking, with its keys.
+fn photo_frame(editor: &mut Editor, events: Vec<egui::Event>) {
+    let ctx = editor.context.clone();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.))),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            let frame = editor.begin_edit_frame();
+            if editor.view.is(crate::app::develop::state::Tool::Mask) {
+                editor.mask_keys(ui.ctx())
+            }
+            editor.viewport_ui(ui);
+            editor.finish_edit_frame(frame, &ctx);
+        },
+    );
+    output.textures_delta.clear();
+}
+fn primary(pos: Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+/// A drag from `a` 40 points down, already pressed.
+fn drag_on_from(editor: &mut Editor, a: Pos2) {
+    for k in 1..=4 {
+        photo_frame(
+            editor,
+            vec![egui::Event::PointerMoved(a + Vec2::new(0., 10. * k as f32))],
+        );
+    }
+    photo_frame(editor, vec![primary(a + Vec2::new(0., 40.), false)]);
+}
+fn brush_mask(name: &str) -> crate::model::masks::MaskGroup {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    MaskGroup {
+        name: name.into(),
+        components: vec![MaskComponent::new(MaskShape::Brush { strokes: vec![] })],
+        ..Default::default()
+    }
+}
+fn delete_key() -> egui::Event {
+    egui::Event::Key {
+        key: egui::Key::Delete,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// The press that starts a gradient waiting for B's Subtract, followed by
+/// Undo and the pointer's first move in one frame: the drag that starts in
+/// the frame the gradient is dropped moves nothing, neither the handle of the
+/// mask Undo put where B was nor that mask's pin.
+#[test]
+fn no_drag_starts_in_the_frame_a_waiting_gradient_is_dropped() {
+    use crate::app::develop::tools::mask_tool::Kind;
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskOp, MaskShape};
+    // A is a gradient: its start handle is at (60, 100) on screen, its pin
+    // and middle handle at the photo's centre.
+    let a = MaskGroup {
+        name: "A".into(),
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.3, 0.5],
+            to: [0.7, 0.5],
+        })],
+        ..Default::default()
+    };
+    for (what, press) in [
+        ("handle", Pos2::new(60., 100.)),
+        ("pin", Pos2::new(100., 100.)),
+    ] {
+        let ctx = egui::Context::default();
+        let mut editor = masking_on_photo(&ctx, vec![a.clone(), brush_mask("B"), brush_mask("C")]);
+        // Control: with A selected, or with none, a drag from there moves A.
+        if what == "handle" {
+            editor.view.masking.select(Some(0), Some(0));
+        }
+        photo_frame(
+            &mut editor,
+            vec![egui::Event::PointerMoved(press), primary(press, true)],
+        );
+        drag_on_from(&mut editor, press);
+        assert_ne!(editor.document.edit.recipe().masks[0], a, "control: {what}");
+        editor.undo();
+        assert_eq!(editor.document.edit.recipe().masks[0], a);
+
+        // Delete A; B's row; Subtract ▸ Linear.
+        editor.view.masking.select(Some(0), Some(0));
+        photo_frame(&mut editor, vec![delete_key()]);
+        assert_eq!(editor.document.edit.recipe().masks.len(), 2);
+        editor.view.masking.select(Some(0), Some(0));
+        in_edit_frame(&ctx, &mut editor, |e| {
+            e.create_mask(Kind::Linear, Some(MaskOp::Subtract))
+        });
+        // The button goes down to draw the gradient; Undo comes before the
+        // pointer's first move.
+        photo_frame(
+            &mut editor,
+            vec![egui::Event::PointerMoved(press), primary(press, true)],
+        );
+        editor.undo();
+        let restored = editor.document.edit.recipe().masks.clone();
+        assert_eq!(restored, [a.clone(), brush_mask("B"), brush_mask("C")]);
+        drag_on_from(&mut editor, press);
+        assert_eq!(editor.view.masking.selected, None, "{what}: deselected");
+        assert_eq!(
+            editor.document.edit.recipe().masks,
+            restored,
+            "{what}: A is left as it was"
+        );
+    }
+}
