@@ -809,7 +809,9 @@ impl Library {
         // A custom order is read again each time: a drag or Undo changes it.
         if sort == sort::Sort::Custom || self.sort_keys.as_ref().is_none_or(|(of, _)| *of != sort) {
             let collection = self.filters.collection;
-            self.sort_keys = Some((sort, sort.keys(self.session.catalog(), collection)));
+            // Keys that can't be read leave the photos alike, in capture order.
+            let keys = sort.keys(self.session.catalog(), collection);
+            self.sort_keys = Some((sort, keys.unwrap_or_default()));
         }
 
         if self.filters.needs_facets() {
