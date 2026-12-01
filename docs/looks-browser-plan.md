@@ -165,5 +165,10 @@ browser does, without taking over the Basic panel as Lightroom's does.
   section, so the two never share one.
 - The hover preview shares the Presets tab's slot (`settings_on_screen`); only
   the tab drawn can hover, and leaving either tab ends its preview.
-- Not covered by a test: long imported look names (the strip truncates them as
-  the preset tiles do).
+- Tried on a real photo (a grey beach): names such as Monochrome +R-ish and
+  +Ye-ish were cut alike, so tile names take up to two lines (the preset tiles
+  too). At the tab's default width a tile is about 100 points, small for
+  telling subtle looks apart; widening the panel is the answer for now, not a
+  third view the Presets tab lacks.
+- Not covered by a test: long imported look names (past two lines the strip
+  ends them with an ellipsis, as the preset tiles do).
