@@ -64,6 +64,15 @@ use libheif::{pixels, thumbnail};
 fn pixels(_: HeicFile) -> Result<Pixels> {
     anyhow::bail!("RAWmakase can't show HEIF images on this system")
 }
+/// Whether the system decoder decodes a file's own thumbnail: ImageIO does,
+/// and libheif from 1.17 ([`libheif::reads_thumbnails`]).
+pub(super) fn own_thumbnails_decode() -> bool {
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    return libheif::reads_thumbnails();
+    #[cfg(not(all(unix, not(target_vendor = "apple"))))]
+    true
+}
+
 /// No thumbnail decoded small: [`HeicFile::reaching`] asks for none here.
 #[cfg(not(unix))]
 fn thumbnail(_: &mut HeicFile, _: (u32, u32)) -> Result<Pixels> {
@@ -430,7 +439,8 @@ impl HeicFile {
 
     /// Decode it within `edge` pixels on its long side, as the system decoder
     /// makes a thumbnail, where that decoder makes one ImageIO's way (on Apple's
-    /// systems) and the image is larger: an 8-bit SDR image, its whole picture
+    /// systems; with libheif, below, only from the file's own) and the image is
+    /// larger: an 8-bit SDR image, its whole picture
     /// shown (no clean aperture cropping it) and without alpha, as phones take
     /// them. Its size is then the thumbnail's ([`ImageDecoder::dimensions`]),
     /// and its gain map isn't decoded. An HDR image is decoded whole, as its
@@ -444,8 +454,9 @@ impl HeicFile {
     /// uncropped and turned as the image is, of its shape to within a pixel,
     /// and the image's only one. With libheif (as on Linux), which makes no
     /// thumbnail of its own, only such a thumbnail is decoded small, at its own
-    /// size, and only when it has the image's colors, as libheif doesn't
-    /// convert it to them.
+    /// size, and only when it has the image's `colr`, as libheif doesn't
+    /// convert it to the image's colors, and libheif is 1.17 or later, which
+    /// opens it by its item.
     ///
     /// The thumbnail is made here, while the image can still be decoded whole
     /// instead: one the system decoder fails to make leaves it to be, as before.
@@ -522,8 +533,10 @@ impl HeicFile {
             (config.depth == 8 && !cropped && turned && colored && reached)
                 .then(|| (id, Arc::new(config)))
         });
-        // Elsewhere only a file's own thumbnail is decoded small.
-        (cfg!(target_vendor = "apple") || self.own_thumbnail.is_some()).then_some(size)
+        // Elsewhere only a file's own thumbnail is decoded small, where libheif
+        // can open it.
+        let own = self.own_thumbnail.is_some() && own_thumbnails_decode();
+        (cfg!(target_vendor = "apple") || own).then_some(size)
     }
 
     pub(super) fn refusal(&self) -> Option<Unsupported> {
@@ -1224,7 +1237,8 @@ mod tests {
             std::fs::write(&path, heic(&pictures, &hvcc, &data)).unwrap();
             let mut file = HeicFile::open(&path).unwrap();
             let small = file.thumbnail_size(edge).is_some();
-            assert_eq!(small, own || cfg!(target_vendor = "apple"), "{i}");
+            let decodes = own && own_thumbnails_decode();
+            assert_eq!(small, decodes || cfg!(target_vendor = "apple"), "{i}");
             assert_eq!(file.own_thumbnail.is_some(), own, "{i}");
         }
     }
@@ -1234,8 +1248,11 @@ mod tests {
     #[test]
     #[cfg(all(unix, not(target_vendor = "apple")))]
     fn with_libheif_a_thumbnail_in_other_colors_is_not_its_own() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/data/formats/thumbnailed.heic");
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/formats/thumbnailed.heic");
+        if !own_thumbnails_decode() {
+            return;
+        }
         let mut file = HeicFile::open(&path).unwrap();
         assert_eq!(file.thumbnail_size(240), Some((240, 180)));
         assert!(file.own_thumbnail.is_some());

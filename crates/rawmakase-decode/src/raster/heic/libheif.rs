@@ -203,6 +203,10 @@ struct Library {
     height: unsafe extern "C" fn(*const Image, c_int) -> c_int,
     bits: unsafe extern "C" fn(*const Image, c_int) -> c_int,
     plane: unsafe extern "C" fn(*const Image, c_int, *mut c_int) -> *const u8,
+    /// Whether `image_handle` opens any image item, a thumbnail among them:
+    /// libheif 1.17 and later. Earlier ones (1.15, Debian 12's) open only the
+    /// top-level images.
+    reads_items: bool,
 }
 
 // SAFETY: plain function pointers into a library never closed; libheif's
@@ -220,6 +224,12 @@ fn library() -> Result<&'static Library, &'static str> {
 /// Whether libheif and its HEVC decoder are there, or what to install.
 pub(super) fn available() -> std::result::Result<(), String> {
     library().map(|_| ()).map_err(String::from)
+}
+
+/// Whether libheif is there and decodes a file's own thumbnail by its item
+/// ([`thumbnail`]).
+pub(super) fn reads_thumbnails() -> bool {
+    library().is_ok_and(|lib| lib.reads_items)
 }
 
 /// A symbol's address as the function pointer `F`.
@@ -276,7 +286,23 @@ fn open() -> Result<Library, &'static str> {
         Ok(())
     });
     initialized.ok_or("RAWmakase is quitting")??;
+    let version = |name: &CStr| {
+        symbol(name).map(|address| {
+            // SAFETY: libheif's version functions take nothing and return an int.
+            let version: unsafe extern "C" fn() -> c_int = unsafe { cast(address) };
+            // SAFETY: a query of the library's own version.
+            unsafe { version() }
+        })
+    };
+    let reads_items = match (
+        version(c"heif_get_version_number_major"),
+        version(c"heif_get_version_number_minor"),
+    ) {
+        (Some(major), Some(minor)) => (major, minor) >= (1, 17),
+        _ => false,
+    };
     Ok(Library {
+        reads_items,
         context_alloc: function!(c"heif_context_alloc"),
         context_free: function!(c"heif_context_free"),
         read_from_memory: function!(c"heif_context_read_from_memory_without_copy"),
