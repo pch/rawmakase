@@ -18,7 +18,9 @@ use crate::edit_session::color_grading::{
     self as rules, Constraint, HueSat, Pickup, Precision, Region, WheelDrag,
 };
 use crate::edit_session::history::Step;
-use crate::model::color_grading::{HUE_DEGREES, LUMINANCE_PERCENT, SATURATION_PERCENT};
+use crate::model::color_grading::{
+    self as values, HUE_DEGREES, LUMINANCE_PERCENT, SATURATION_PERCENT,
+};
 use crate::model::params::ParameterId;
 use crate::model::recipe::Recipe;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
@@ -213,7 +215,7 @@ fn single(ui: &mut egui::Ui, step: &mut StepName, r: &mut Recipe, region: Region
             hue_rail: true,
             ..SliderStyle::default()
         };
-        slider_styled(ui, step, "Hue", &mut degrees, 0. ..=360., 0., wheel);
+        slider_styled(ui, step, "Hue", &mut degrees, HUE_DEGREES, 0., wheel);
         if degrees != grade[0] * 360. {
             grade[0] = degrees / 360.;
         }
@@ -425,8 +427,8 @@ fn hue_saturation_fields(
         size,
     );
     let right = left.translate(Vec2::new(size.x + gap, 0.));
-    let mut degrees = rules::hue_degrees(grade[0]);
-    let mut percent = rules::whole_percent(grade[1]);
+    let mut degrees = values::hue_degrees(grade[0]);
+    let mut percent = values::whole_percent(grade[1]);
     let caption = rules::step(region);
     let (hue_name, saturation_name) = (format!("{caption} Hue"), format!("{caption} Saturation"));
     let hue = crate::app::ui::widgets::named(
@@ -454,11 +456,11 @@ fn hue_saturation_fields(
     )
     .on_hover_text(saturation_name);
     if hue.changed() {
-        grade[0] = rules::hue_from_degrees(degrees);
+        grade[0] = values::hue_from_degrees(degrees);
         name_step(step, rules::hue_step(region, degrees));
     }
     if saturation.changed() {
-        grade[1] = rules::saturation_from_percent(percent);
+        grade[1] = values::saturation_from_percent(percent);
         name_step(step, rules::saturation_step(region, percent));
     }
 }
@@ -551,7 +553,7 @@ fn luminance_rail(
             ui.data_mut(|d| d.insert_temp(memory, pending));
         }
     }
-    let mut percent = rules::whole_percent(*value);
+    let mut percent = values::whole_percent(*value);
     if crate::app::ui::widgets::named(
         ui.put(
             field,
@@ -564,7 +566,7 @@ fn luminance_rail(
     )
     .changed()
     {
-        *value = rules::luminance_from_percent(percent);
+        *value = values::luminance_from_percent(percent);
     }
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(rail.left_top(), palette.tone(Tone::BAR));

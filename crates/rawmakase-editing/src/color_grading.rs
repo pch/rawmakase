@@ -1,8 +1,10 @@
 //! Color Grading's wheels, apart from whatever draws them: which settings each
 //! wheel edits, where a hue and saturation sit on a wheel, what a click, a press
 //! and a drag do to them (Shift keeps a drag to hue or to saturation, Cmd moves
-//! it finely), the numbers beside a wheel and its Luminance rail, and the names
-//! History gives their steps.
+//! it finely), what a point on a wheel's Luminance rail sets, and the names
+//! History gives their steps. The numbers beside a wheel, in degrees and
+//! percent, and their limits are the model's
+//! ([`model::color_grading`](rawmakase_model::model::color_grading)).
 //!
 //! A position on a wheel is a `[f32; 2]`, `[x, y]` with y down as on screen, in
 //! wheel radii from its centre. Whatever draws the wheel converts at its own
@@ -14,8 +16,6 @@ use crate::history::Step;
 use std::f32::consts::TAU;
 
 pub use rawmakase_model::model::color_grading::Region;
-use rawmakase_model::model::color_grading::{HUE_DEGREES, LUMINANCE_PERCENT, SATURATION_PERCENT};
-use std::ops::RangeInclusive;
 
 /// The word Lightroom's History starts `region`'s steps with: "Shadow Hue".
 pub fn step(region: Region) -> &'static str {
@@ -287,33 +287,6 @@ pub fn luminance_step(region: Region, value: f32) -> Step {
     )
 }
 
-/// A hue as the field beside a wheel shows it: whole degrees.
-pub fn hue_degrees(hue: f32) -> f32 {
-    (hue * 360.).round()
-}
-/// The hue a number of degrees typed in the field beside a wheel sets, held to
-/// [`HUE_DEGREES`].
-pub fn hue_from_degrees(degrees: f32) -> f32 {
-    within(degrees, &HUE_DEGREES) / 360.
-}
-/// A saturation or Luminance as the fields beside a wheel show it: whole percent.
-pub fn whole_percent(value: f32) -> f32 {
-    (value * 100.).round()
-}
-/// The saturation a percentage typed beside a wheel sets, held to
-/// [`SATURATION_PERCENT`].
-pub fn saturation_from_percent(percent: f32) -> f32 {
-    within(percent, &SATURATION_PERCENT) / 100.
-}
-/// The Luminance a percentage typed beside a wheel sets, held to
-/// [`LUMINANCE_PERCENT`].
-pub fn luminance_from_percent(percent: f32) -> f32 {
-    within(percent, &LUMINANCE_PERCENT) / 100.
-}
-fn within(value: f32, range: &RangeInclusive<f32>) -> f32 {
-    value.clamp(*range.start(), *range.end())
-}
-
 /// The Luminance a click or drag `fraction` of the way along a wheel's rail
 /// (0 at its dark end, 1 at its light end, clamped to them) sets: −1 to 1 in
 /// whole percent.
@@ -518,30 +491,5 @@ mod tests {
         assert_eq!(luminance_at(1.5), 1.);
         assert_eq!(luminance_fraction(-1.), 0.);
         assert_eq!(luminance_fraction(1.), 1.);
-        assert_eq!(whole_percent(0.426), 43.);
-        assert_eq!(hue_degrees(0.5), 180.);
-    }
-
-    #[test]
-    fn typed_numbers_are_held_to_the_settings_limits() {
-        assert_eq!(hue_from_degrees(210.), 210. / 360.);
-        assert_eq!(hue_from_degrees(400.), 1.);
-        assert_eq!(hue_from_degrees(-5.), 0.);
-        assert_eq!(saturation_from_percent(40.), 0.4);
-        assert_eq!(saturation_from_percent(150.), 1.);
-        assert_eq!(saturation_from_percent(-1.), 0.);
-        assert_eq!(luminance_from_percent(-42.), -0.42);
-        assert_eq!(luminance_from_percent(-150.), -1.);
-        assert_eq!(luminance_from_percent(101.), 1.);
-        // Whatever is typed, the recipe stays one that loads.
-        let mut r = rawmakase_model::model::recipe::Recipe::default();
-        for region in Region::ALL {
-            *region.grade_mut(&mut r) = [
-                hue_from_degrees(1e6),
-                saturation_from_percent(1e6),
-                luminance_from_percent(-1e6),
-            ];
-        }
-        r.validate().unwrap();
     }
 }
