@@ -95,7 +95,9 @@ mod imageio {
             if whole.color_type() != ColorType::Rgb8 || !profile_read(whole.as_mut()) {
                 return Ok(whole);
             }
-            let bytes = std::fs::read(path)?;
+            let Ok(bytes) = std::fs::read(path) else {
+                return Ok(whole);
+            };
             // Decoded here, while the whole decoder can still be returned: a JPEG
             // ImageIO fails to decode (one zune-jpeg reads, damaged a little, say)
             // is decoded whole, as it was before, rather than shown as an error.

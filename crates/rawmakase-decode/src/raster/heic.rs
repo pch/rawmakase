@@ -68,7 +68,7 @@ fn pixels(_: HeicFile) -> Result<Pixels> {
 }
 /// No thumbnail decoded small: [`HeicFile::reaching`] asks for none here.
 #[cfg(not(target_vendor = "apple"))]
-fn thumbnail(_: HeicFile, _: (u32, u32)) -> Result<Pixels> {
+fn thumbnail(_: &mut HeicFile, _: (u32, u32)) -> Result<Pixels> {
     anyhow::bail!("This system makes no HEIF thumbnails")
 }
 
@@ -328,9 +328,10 @@ pub(super) struct HeicFile {
     /// The map's pictures, which the system decoder decodes with the image's when
     /// asked for the map.
     map_pictures: Vec<(u32, Arc<hevc::Config>)>,
-    /// The size it decodes at, smaller than its own, when
-    /// [`HeicFile::reaching`] decodes it so.
+    /// The size it decodes at, smaller than its own, and its pixels decoded
+    /// at that size, when [`HeicFile::reaching`] decoded it so.
     reduced: Option<(u32, u32)>,
+    small: Option<Vec<u8>>,
     /// The file's own thumbnail of the image (a `thmb` item), when it reaches
     /// that size and is the image in small ([`HeicFile::reaching`]).
     own_thumbnail: Option<(u32, Arc<hevc::Config>)>,
@@ -419,6 +420,7 @@ impl HeicFile {
             map,
             map_pictures,
             reduced: None,
+            small: None,
             own_thumbnail: None,
         })
     }
@@ -438,7 +440,39 @@ impl HeicFile {
     /// ImageIO took 121 to make one from the image, on an M4 Pro): an 8-bit HEVC picture,
     /// uncropped and turned as the image is, of its shape to within a pixel,
     /// and the image's only one.
+    ///
+    /// The thumbnail is made here, while the image can still be decoded whole
+    /// instead: one ImageIO fails to make leaves it to be, as before.
     pub(super) fn reaching(&mut self, edge: u32) {
+        let Some(size) = self.thumbnail_size(edge) else {
+            return;
+        };
+        // The image's pictures, and its own thumbnail's, pass the checks a
+        // whole decode makes before ImageIO may read them; failing those, the
+        // whole decode fails as it did.
+        if self.stored().is_err() || self.coded_within().is_err() {
+            return;
+        }
+        if let Some(own) = self.own_thumbnail.clone() {
+            let own = [own];
+            if self.stored_in(&own).is_err() || self.coded_in(&own).is_err() {
+                self.own_thumbnail = None;
+            }
+        }
+        match thumbnail(self, size) {
+            Ok(Pixels { width, height, rgb }) if (width, height) == size => {
+                self.reduced = Some(size);
+                self.small = Some(rgb);
+                self.map = Ok(None);
+                self.map_pictures.clear();
+            }
+            _ => self.own_thumbnail = None,
+        }
+    }
+
+    /// The size [`HeicFile::reaching`] makes its thumbnail at, when it makes
+    /// one, and the file's own thumbnail it may be made from.
+    fn thumbnail_size(&mut self, edge: u32) -> Option<(u32, u32)> {
         let (width, height) = (self.layout.width, self.layout.height);
         let whole = Crop {
             left: 0,
@@ -454,16 +488,13 @@ impl HeicFile {
             || alpha
             || width.max(height) <= edge
         {
-            return;
+            return None;
         }
         // The size the thumbnail module fits an image to, so its own shrink
         // leaves this one as it is.
         let scale = edge as f32 / width.max(height) as f32;
         let side = |s: u32| ((s as f32 * scale).round() as u32).max(1);
         let size = (side(width), side(height));
-        self.reduced = Some(size);
-        self.map = Ok(None);
-        self.map_pictures.clear();
         let reaches = |(w, h): (u32, u32)| {
             let shape =
                 (u64::from(w) * u64::from(height)).abs_diff(u64::from(h) * u64::from(width));
@@ -484,6 +515,7 @@ impl HeicFile {
             (config.depth == 8 && !cropped && turned && reaches(thumbnail))
                 .then(|| (id, Arc::new(config)))
         });
+        Some(size)
     }
 
     pub(super) fn refusal(&self) -> Option<Unsupported> {
@@ -816,21 +848,9 @@ impl ImageDecoder for HeicFile {
                 e.to_string(),
             ))
         };
-        let (crop, deep) = (self.crop, self.deep);
-        let full = (self.layout.width, self.layout.height);
-        self.stored().map_err(failed)?;
-        self.coded_within().map_err(failed)?;
-        if let Some(size) = self.reduced {
-            // The file's own thumbnail passes the image's checks before ImageIO
-            // may read it; one that doesn't is left, and the image's made.
-            if let Some(own) = self.own_thumbnail.clone() {
-                let own = [own];
-                if self.stored_in(&own).is_err() || self.coded_in(&own).is_err() {
-                    self.own_thumbnail = None;
-                }
-            }
-            let Pixels { width, height, rgb } = thumbnail(self, size).map_err(failed)?;
-            if (width, height) != size || rgb.len() != buf.len() {
+        // A thumbnail made small by [`HeicFile::reaching`], its checks passed.
+        if let Some(rgb) = self.small.take() {
+            if rgb.len() != buf.len() {
                 return Err(failed(anyhow!(
                     "The HEIF thumbnail is not the size asked for"
                 )));
@@ -838,6 +858,10 @@ impl ImageDecoder for HeicFile {
             buf.copy_from_slice(&rgb);
             return Ok(());
         }
+        let (crop, deep) = (self.crop, self.deep);
+        let full = (self.layout.width, self.layout.height);
+        self.stored().map_err(failed)?;
+        self.coded_within().map_err(failed)?;
         // The map's pictures pass the same checks, with the image's, before the decoder
         // is asked for them; a map that doesn't is damaged, and the image still
         // decodes without it.
@@ -1184,8 +1208,7 @@ mod tests {
             let path = dir.path().join(format!("{i}.heic"));
             std::fs::write(&path, heic(&pictures, &hvcc, &data)).unwrap();
             let mut file = HeicFile::open(&path).unwrap();
-            file.reaching(edge);
-            assert!(file.reduced.is_some(), "{i}");
+            assert!(file.thumbnail_size(edge).is_some(), "{i}");
             assert_eq!(file.own_thumbnail.is_some(), own, "{i}");
         }
     }

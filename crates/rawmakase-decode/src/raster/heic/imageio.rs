@@ -76,9 +76,9 @@ pub(super) fn pixels(mut file: HeicFile) -> Result<Pixels> {
 /// it ([`HeicFile::reaching`]) and ImageIO's does too, else from the image
 /// itself; not turned, as [`pixels`]' image isn't. Drawn as [`pixels`] draws,
 /// into the color space and depth the header says. Only for an SDR image.
-pub(super) fn thumbnail(mut file: HeicFile, size: (u32, u32)) -> Result<Pixels> {
+pub(super) fn thumbnail(file: &mut HeicFile, size: (u32, u32)) -> Result<Pixels> {
     let bytes = file.bytes()?;
-    autoreleasepool(|_| decode_thumbnail(&file, &bytes, size))
+    autoreleasepool(|_| decode_thumbnail(file, &bytes, size))
 }
 
 /// The color space the header says: CoreGraphics' own for an HDR CICP in
