@@ -996,7 +996,7 @@ mod tests {
     }
 
     #[test]
-    fn an_arrow_key_past_a_fields_limit_names_no_step() {
+    fn a_field_edit_that_changes_nothing_names_no_step() {
         let key = |key| egui::Event::Key {
             key,
             physical_key: Some(key),
@@ -1004,15 +1004,18 @@ mod tests {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         };
-        // Tab focuses the hue field, Tab again the saturation field; an arrow
-        // past the field's end changes nothing, so no step may be named.
-        let (up, down) = (egui::Key::ArrowUp, egui::Key::ArrowDown);
-        for (start, tabs, arrow, named) in [
-            ([0.5, 0.3, 0.], 1, up, Some(("Shadow Hue", "181"))),
+        let (up, down) = (key(egui::Key::ArrowUp), key(egui::Key::ArrowDown));
+        let typed = || egui::Event::Text("x".into());
+        // Tab focuses the hue field, Tab again the saturation field. An arrow
+        // within the limits names its step; one past the hue field's end, or
+        // text that isn't a number, changes nothing, so no step may be named.
+        for (start, tabs, input, named) in [
+            ([0.5, 0.3, 0.], 1, up.clone(), Some(("Shadow Hue", "181"))),
             ([0., 0.3, 0.], 1, down, None),
-            ([1., 0.3, 0.], 1, up, None),
-            ([0.5, 0., 0.], 2, down, None),
-            ([0.5, 1., 0.], 2, up, None),
+            ([1., 0.3, 0.], 1, up.clone(), None),
+            ([0.5, 0.31, 0.], 2, up, Some(("Shadow Saturation", "32"))),
+            ([0.5, 0.3, 0.], 1, typed(), None),
+            ([0.5, 0.3, 0.], 2, typed(), None),
         ] {
             let mut h = Harness::new();
             h.fields = true;
@@ -1021,15 +1024,16 @@ mod tests {
             for _ in 0..tabs {
                 h.frame(&mut grade, vec![key(egui::Key::Tab)], egui::Modifiers::NONE);
             }
-            h.frame(&mut grade, vec![key(arrow)], egui::Modifiers::NONE);
+            let what = format!("{start:?} {input:?}");
+            h.frame(&mut grade, vec![input], egui::Modifiers::NONE);
             let given = h.step.given();
             assert_eq!(
                 given.as_ref().map(|(n, v)| (n.as_str(), v.as_str())),
                 named,
-                "{start:?} {arrow:?}"
+                "{what}"
             );
             if named.is_none() {
-                assert_eq!(grade, start);
+                assert_eq!(grade, start, "{what}");
             }
         }
     }
