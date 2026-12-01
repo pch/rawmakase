@@ -1367,6 +1367,110 @@ fn no_drag_starts_in_the_frame_a_waiting_gradient_is_dropped() {
     }
 }
 
+/// One frame of Develop's shortcuts, then the photo in Masking, as the
+/// workspace runs them: a key there (Undo) is handled before the photo.
+fn shortcut_frame(editor: &mut Editor, events: Vec<egui::Event>) {
+    let ctx = editor.context.clone();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.))),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            let frame = editor.begin_develop_frame();
+            editor.develop_shortcuts(ui.ctx());
+            editor.viewport_ui(ui);
+            editor.finish_edit_frame(frame, &ctx);
+        },
+    );
+    output.textures_delta.clear();
+}
+
+/// The press that starts a gradient waiting for B's Subtract, held through
+/// Cmd+Z in a frame of its own, then moved in a later one: the press was
+/// made to draw the dropped gradient, so the drag it starts moves no pin of
+/// the mask Undo put where B was, however many frames later it starts.
+#[test]
+fn a_press_held_through_the_undo_that_drops_its_gradient_drags_nothing() {
+    use crate::app::develop::tools::mask_tool::Kind;
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskOp, MaskShape};
+    let a = MaskGroup {
+        name: "A".into(),
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.3, 0.5],
+            to: [0.7, 0.5],
+        })],
+        ..Default::default()
+    };
+    let ctx = egui::Context::default();
+    let mut editor = masking_on_photo(&ctx, vec![a.clone(), brush_mask("B"), brush_mask("C")]);
+    editor.view.masking.select(Some(0), Some(0));
+    photo_frame(&mut editor, vec![delete_key()]);
+    editor.view.masking.select(Some(0), Some(0));
+    in_edit_frame(&ctx, &mut editor, |e| {
+        e.create_mask(Kind::Linear, Some(MaskOp::Subtract))
+    });
+    // Pressed where A's pin was, held.
+    let pin = Pos2::new(100., 100.);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(pin), primary(pin, true)],
+    );
+    let cmd = egui::Modifiers {
+        command: true,
+        mac_cmd: cfg!(target_os = "macos"),
+        ctrl: !cfg!(target_os = "macos"),
+        ..Default::default()
+    };
+    shortcut_frame(
+        &mut editor,
+        vec![
+            egui::Event::ModifiersChanged(cmd),
+            egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: Some(egui::Key::Z),
+                pressed: true,
+                repeat: false,
+                modifiers: cmd,
+            },
+            egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: Some(egui::Key::Z),
+                pressed: false,
+                repeat: false,
+                modifiers: cmd,
+            },
+            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+        ],
+    );
+    let restored = editor.document.edit.recipe().masks.clone();
+    assert_eq!(
+        restored,
+        [a.clone(), brush_mask("B"), brush_mask("C")],
+        "undone"
+    );
+    let steps = editor.document.edit.history().steps().0.len();
+    drag_on_from(&mut editor, pin);
+    assert_eq!(
+        editor.document.edit.recipe().masks,
+        restored,
+        "A is left as it was"
+    );
+    assert_eq!(editor.document.edit.history().steps().0.len(), steps);
+    // The next press is the user's own: a drag from the pin moves A.
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(pin), primary(pin, true)],
+    );
+    drag_on_from(&mut editor, pin);
+    assert_ne!(
+        editor.document.edit.recipe().masks[0],
+        a,
+        "a new press drags"
+    );
+}
+
 /// A gradient waiting to be drawn as a new mask asks nothing of the masks
 /// there: it outlives an Undo, which also leaves the selected mask selected.
 #[test]

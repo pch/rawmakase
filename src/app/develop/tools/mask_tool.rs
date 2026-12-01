@@ -119,6 +119,10 @@ pub(in crate::app) struct MaskTool {
     /// A, B, or 2 for the erase brush.
     pub(in crate::app) brush: usize,
     pending: Option<Pending>,
+    /// The primary button went down to draw a waiting shape that was then
+    /// dropped ([`Editor::waiting_shape`]): until it is let go, that press
+    /// starts no drag on the photo.
+    spent_press: bool,
     drag: Drag,
     renaming: Option<Renaming>,
     /// The mask whose pin, or row in the mask list, the pointer is over, as found
@@ -169,6 +173,7 @@ impl Default for MaskTool {
             brushes: [Brush::default(); 3],
             brush: 0,
             pending: None,
+            spent_press: false,
             drag: Drag::None,
             renaming: None,
             hovered_pin: None,
@@ -199,6 +204,7 @@ impl MaskTool {
         self.selected = None;
         self.component = None;
         self.pending = None;
+        self.spent_press = false;
         self.drag = Drag::None;
         self.renaming = None;
         self.scope_pin = None;
@@ -420,10 +426,9 @@ impl Editor {
     }
     /// Drops a shape that no longer waits ([`Editor::waiting_shape`]), and
     /// the selection with it, before the photo takes a drag or click, and
-    /// says whether it did. The
-    /// selection names its mask by place too: left on, a drag would go to
-    /// the component now there, painting a stroke on a brush, moving a
-    /// gradient or sampling a range again.
+    /// says whether it did. The selection names its mask by place too: left
+    /// on, a drag would go to the component now there, painting a stroke on
+    /// a brush, moving a gradient or sampling a range again.
     fn drop_stale_shape(&mut self) -> bool {
         let stale = self.view.masking.pending.is_some() && self.waiting_shape().is_none();
         if stale {
@@ -552,6 +557,13 @@ impl Editor {
         // Before the selection is read: it goes with a shape that no longer
         // waits.
         let dropped = self.drop_stale_shape();
+        // A press held as its shape is dropped was made to draw that shape:
+        // it stays spent until it is let go, however many frames later its
+        // drag starts (past the drag threshold, or after a hold).
+        let down = ui.input(|i| i.pointer.primary_down());
+        let t = &mut self.view.masking;
+        t.spent_press = down && (t.spent_press || dropped);
+        let spent = dropped || t.spent_press;
         let selected = self.selected_component();
         let shape = selected.map(|(m, c)| {
             self.document.edit.recipe().masks[m].components[c]
@@ -593,9 +605,8 @@ impl Editor {
         if !self.drag_kept() {
             self.view.masking.end_drag();
         }
-        // A drag starting as a waiting shape is dropped was pressed to draw
-        // that shape: it moves no handle or pin of what is there now.
-        if !dropped
+        // It draws, moves or paints nothing of what is there now.
+        if !spent
             && response.drag_started()
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
             && view_clip.contains(origin)
