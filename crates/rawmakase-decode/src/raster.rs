@@ -3768,9 +3768,10 @@ mod tests {
             .dimensions()
     }
 
-    /// A JPEG's thumbnail is decoded small on Apple's systems, at the smallest
-    /// scale reaching the edge, and comes out as its whole decode shrunk: upright
-    /// by its EXIF and converted from its profile. Elsewhere it is decoded whole.
+    /// A JPEG's thumbnail is decoded small on Apple's systems and Windows, at
+    /// the smallest scale reaching the edge, and comes out as its whole decode
+    /// shrunk: upright by its EXIF and converted from its profile. Elsewhere it
+    /// is decoded whole.
     #[test]
     fn a_jpeg_thumbnail_is_decoded_small_and_as_the_whole_photo() -> anyhow::Result<()> {
         use image::ImageDecoder;
@@ -3787,7 +3788,7 @@ mod tests {
             let whole = decode(&path)?;
             for (edge, stored) in [(256, (256, 192)), (300, (512, 384)), (500, (512, 384))] {
                 let small = super::decode_reaching(&path, edge)?;
-                match cfg!(target_vendor = "apple") {
+                match cfg!(any(target_vendor = "apple", windows)) {
                     true => {
                         assert_eq!(decoded_size(&path, edge), stored, "{name} at {edge}");
                         assert_whole_shrunk(&small, &whole, 1.5, 3);
@@ -3846,7 +3847,13 @@ mod tests {
             true => (192, 256),
             false => (768, 1024),
         };
-        assert_eq!(small.dimensions(), upright);
+        // WIC may decode it small or refuse it, which decodes it whole.
+        let either = cfg!(windows) && small.dimensions() == (192, 256);
+        assert!(
+            either || small.dimensions() == upright,
+            "{:?}",
+            small.dimensions()
+        );
         Ok(())
     }
 

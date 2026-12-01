@@ -6,11 +6,15 @@
 //! it measured slower than 1/4 (a 45-megapixel JPEG, 75 ms against 42, on an
 //! M4 Pro), and the whole thumbnail with it 82 ms against 64.
 //!
-//! Elsewhere it is decoded whole. The `image` crate's decoder (zune-jpeg)
-//! decodes only at full size, and `jpeg-decoder`'s scaled decode measured
-//! slower even at 1/8 than zune-jpeg's whole one.
+//! On Windows, WIC's JPEG decoder is asked for the same scales, which it
+//! decodes at rather than shrinking the whole image
+//! (`IWICBitmapSourceTransform`). Elsewhere it is
+//! decoded whole. The `image` crate's decoder (zune-jpeg) decodes only at full
+//! size, and `jpeg-decoder`'s scaled decode measured slower even at 1/8 than
+//! zune-jpeg's whole one.
 //!
-//! Only the pixels come from ImageIO. The orientation, the ICC profile and the
+//! Only the pixels come from the system's decoder (ImageIO's described here;
+//! WIC's likewise converts no colors). The orientation, the ICC profile and the
 //! color type stay the `image` decoder's, read as for the whole image, and the
 //! pixels are drawn into the color space ImageIO decoded them in, so
 //! CoreGraphics converts nothing: they are converted from the file's profile
@@ -33,9 +37,9 @@ pub(super) fn reaching(
     whole: Box<dyn ImageDecoder>,
     edge: u32,
 ) -> Result<Box<dyn ImageDecoder>> {
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_vendor = "apple", windows))]
     return scaled::Scaled::reaching(path, whole, edge);
-    #[cfg(not(target_vendor = "apple"))]
+    #[cfg(not(any(target_vendor = "apple", windows)))]
     {
         let _ = (path, edge);
         Ok(whole)
@@ -47,7 +51,7 @@ pub(super) fn reaching(
 /// does. Each side is rounded down, as ImageIO rounds a baseline or
 /// progressive JPEG's (1001 × 999 decodes to 500 × 499 at 1/2), so the long
 /// side reaches `edge` however the decoder rounds.
-#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
+#[cfg_attr(not(any(target_vendor = "apple", windows)), allow(dead_code))]
 fn factor(width: u32, height: u32, edge: u32) -> Option<(u32, (u32, u32))> {
     [4, 2]
         .into_iter()
@@ -58,21 +62,21 @@ fn factor(width: u32, height: u32, edge: u32) -> Option<(u32, (u32, u32))> {
 /// Whether `decoded` is a `width` × `height` image's size at 1/`factor`:
 /// each side rounded down or up, as decoders round it (ImageIO rounds an
 /// arithmetic-coded JPEG's sides up).
-#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
+#[cfg_attr(not(any(target_vendor = "apple", windows)), allow(dead_code))]
 fn scaled_size(width: u32, height: u32, factor: u32, decoded: (u32, u32)) -> bool {
     let side = |s: u32, d: u32| d == s / factor || d == s.div_ceil(factor);
     side(width, decoded.0) && side(height, decoded.1)
 }
 
 /// The decoder of a JPEG whose pixels the system decoded small.
-#[cfg(target_vendor = "apple")]
+#[cfg(any(target_vendor = "apple", windows))]
 mod scaled {
     use anyhow::Result;
     use image::metadata::Orientation;
     use image::{ColorType, ImageDecoder, ImageResult};
     use std::path::Path;
 
-    /// A JPEG's decoder whose pixels ImageIO decoded at a scaled size.
+    /// A JPEG's decoder whose pixels the system decoded at a scaled size.
     pub(super) struct Scaled {
         /// The `image` crate's decoder of the same file, for all but its pixels.
         whole: Box<dyn ImageDecoder>,
@@ -101,9 +105,10 @@ mod scaled {
                 return Ok(whole);
             };
             // Decoded here, while the whole decoder can still be returned: a JPEG
-            // ImageIO fails to decode (one zune-jpeg reads, damaged a little, say)
-            // is decoded whole, as it was before, rather than shown as an error.
-            let decoded = super::imageio::decoded(&bytes, (width, height), factor);
+            // the system fails to decode (one zune-jpeg reads, damaged a little,
+            // say) is decoded whole, as it was before, rather than shown as an
+            // error.
+            let decoded = super::system::decoded(&bytes, (width, height), factor);
             Ok(match decoded {
                 Some((rgb, size)) => Box::new(Self { whole, rgb, size }),
                 None => whole,
@@ -155,6 +160,11 @@ mod scaled {
         }
     }
 }
+
+#[cfg(target_vendor = "apple")]
+use imageio as system;
+#[cfg(windows)]
+use wic as system;
 
 #[cfg(target_vendor = "apple")]
 mod imageio {
@@ -269,6 +279,101 @@ mod imageio {
         let white = draw(&image, &space, (width, height), false, 255)?;
         ensure!(black == white, "{SYSTEM} could not decode the JPEG image");
         Ok((black, size))
+    }
+}
+
+#[cfg(windows)]
+mod wic {
+    use super::super::wic::Com;
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR,
+        IWICBitmapSourceTransform, IWICImagingFactory, WICBitmapTransformRotate0,
+        WICDecodeMetadataCacheOnDemand,
+    };
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::core::Interface;
+
+    /// The JPEG `bytes`, `whole` large, decoded by WIC's JPEG decoder at
+    /// 1/`factor` (its scaled inverse DCT, through `IWICBitmapSourceTransform`)
+    /// and the size it decoded to; `None` when WIC reads it as another size or
+    /// as other than 8-bit color (grey, CMYK), can't scale it so, or fails to
+    /// decode it. The pixels are as decoded, in the file's color space: WIC
+    /// converts no colors here.
+    pub(super) fn decoded(
+        bytes: &[u8],
+        whole: (u32, u32),
+        factor: u32,
+    ) -> Option<(Vec<u8>, (u32, u32))> {
+        // Declared first, so dropped after every COM object below.
+        let _com = Com::init();
+        // SAFETY: COM is initialized on this thread; the factory is an
+        // in-process server.
+        let factory: IWICImagingFactory =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+                .ok()?;
+        // SAFETY: a live factory.
+        let stream = unsafe { factory.CreateStream() }.ok()?;
+        // SAFETY: `bytes` outlive the stream and every object made from it,
+        // all dropped when this returns.
+        unsafe { stream.InitializeFromMemory(bytes) }.ok()?;
+        // SAFETY: a live stream; no vendor is preferred.
+        let decoder = unsafe {
+            factory.CreateDecoderFromStream(
+                &stream,
+                std::ptr::null(),
+                WICDecodeMetadataCacheOnDemand,
+            )
+        }
+        .ok()?;
+        // SAFETY: a live decoder.
+        if unsafe { decoder.GetContainerFormat() }.ok()? != GUID_ContainerFormatJpeg {
+            return None;
+        }
+        // SAFETY: frame 0 is a JPEG's one image.
+        let frame = unsafe { decoder.GetFrame(0) }.ok()?;
+        let (mut width, mut height) = (0, 0);
+        // SAFETY: both pointers are to live locals.
+        unsafe { frame.GetSize(&mut width, &mut height) }.ok()?;
+        // SAFETY: a live frame.
+        let format = unsafe { frame.GetPixelFormat() }.ok()?;
+        if (width, height) != whole || format != GUID_WICPixelFormat24bppBGR {
+            return None;
+        }
+        let transform: IWICBitmapSourceTransform = frame.cast().ok()?;
+        // The size asked for, which WIC moves to the nearest it decodes to.
+        let (mut width, mut height) = (whole.0 / factor, whole.1 / factor);
+        // SAFETY: both pointers are to live locals.
+        unsafe { transform.GetClosestSize(&mut width, &mut height) }.ok()?;
+        if !super::scaled_size(whole.0, whole.1, factor, (width, height)) {
+            return None;
+        }
+        let mut format = GUID_WICPixelFormat24bppBGR;
+        // SAFETY: the pointer is to a live local.
+        unsafe { transform.GetClosestPixelFormat(&mut format) }.ok()?;
+        if format != GUID_WICPixelFormat24bppBGR {
+            return None;
+        }
+        let stride = width.checked_mul(3)?;
+        let mut rgb = vec![0; stride as usize * height as usize];
+        // SAFETY: a null rectangle copies the whole image at `width` ×
+        // `height`, `height` rows of `stride` bytes, which `rgb` holds; the
+        // format outlives the call.
+        unsafe {
+            transform.CopyPixels(
+                std::ptr::null(),
+                width,
+                height,
+                &format,
+                WICBitmapTransformRotate0,
+                stride,
+                &mut rgb,
+            )
+        }
+        .ok()?;
+        for pixel in rgb.as_chunks_mut::<3>().0 {
+            pixel.swap(0, 2);
+        }
+        Some((rgb, (width, height)))
     }
 }
 
