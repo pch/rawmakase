@@ -1045,8 +1045,27 @@ pub(in crate::app) struct TileLook<'a> {
     pub(in crate::app) hovered: bool,
 }
 
-/// Height of the strip a tile's name sits on.
+/// Height of the strip a tile's name sits on, for a name on one line.
 const NAME_STRIP: f32 = 20.;
+
+/// A tile's name laid out `width` points wide: on a second line rather than cut,
+/// so names that differ at the end (Monochrome +R-ish, +Ye-ish) read apart, and
+/// cut with an ellipsis past that.
+fn tile_name(ui: &egui::Ui, name: &str, width: f32) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(
+        name.to_owned(),
+        egui::FontId::proportional(text::SMALL),
+        egui::Color32::PLACEHOLDER,
+        width,
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: width,
+        max_rows: 2,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
+    ui.painter().layout_job(job)
+}
 
 /// A preset's tile: the photo with it applied, cut square from the middle, or a
 /// placeholder until it lands (with a warning mark when it failed), the name on a
@@ -1072,8 +1091,12 @@ pub(in crate::app) fn paint_tile(
             painter.rect_filled(rect, corners, palette.tone(Tone::CARD));
         }
     }
+    let galley = tile_name(ui, look.name, (rect.width() - 2. * space::S).max(1.));
+    // A second line grows the strip by its height; one line keeps it as it was.
+    let row = galley.rows.first().map_or(0., |r| r.height());
+    let strip_height = NAME_STRIP + (galley.size().y - row).max(0.);
     let strip = egui::Rect::from_min_max(
-        egui::pos2(rect.left(), rect.bottom() - NAME_STRIP),
+        egui::pos2(rect.left(), rect.bottom() - strip_height),
         rect.max,
     );
     if let thumbnails::Tile::Failed(_) = shown {
@@ -1096,12 +1119,6 @@ pub(in crate::app) fn paint_tile(
             ..Default::default()
         },
         Color32::from_black_alpha(150),
-    );
-    let galley = egui::WidgetText::from(look.name).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Truncate),
-        (strip.width() - 2. * space::S).max(1.),
-        egui::FontId::proportional(text::SMALL),
     );
     painter.galley(
         egui::pos2(
@@ -1333,6 +1350,34 @@ mod tests {
              Uses its own curve\n\
              Made for Velvia; renders with Camera Look because Velvia isn't imported for this camera"
         );
+    }
+
+    /// A tile's name takes a second line before it is cut: Monochrome +Ye-ish
+    /// and +R-ish read apart on a narrow tile. Past two lines it ends in an
+    /// ellipsis.
+    #[test]
+    fn a_tile_name_wraps_to_two_lines_before_it_is_cut() {
+        let ctx = egui::Context::default();
+        ctx.run_ui(Default::default(), |ui| {
+            let name = |text: &str| {
+                let g = tile_name(ui, text, 90.);
+                let shown: String = g
+                    .rows
+                    .iter()
+                    .flat_map(|r| r.glyphs.iter().map(|g| g.chr))
+                    .collect();
+                (g.rows.len(), shown)
+            };
+            assert_eq!(name("Velvia-ish"), (1, "Velvia-ish".to_string()));
+            let (rows, shown) = name("Monochrome +Ye-ish");
+            assert_eq!(rows, 2);
+            assert_eq!(shown.replace(' ', ""), "Monochrome+Ye-ish");
+            let (rows, shown) = name("Kodachrome 64 Daylight, Pushed One Stop, Faded Shadows");
+            assert_eq!(rows, 2);
+            assert!(shown.ends_with('…'), "{shown}");
+        })
+        .textures_delta
+        .clear();
     }
 
     #[test]

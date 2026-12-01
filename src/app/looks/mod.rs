@@ -560,11 +560,13 @@ fn tile_item(
     if response.hovered() {
         asked.hovered = Some((tile.key.clone(), tile.profile.clone()));
     }
-    if let Some(p) = &tile.profile
-        && !p.copyright.is_empty()
-    {
-        response.on_hover_text(&p.copyright);
-    }
+    // The whole title, which a narrow tile may cut, then the copyright.
+    let copyright = tile.profile.as_ref().map_or("", |p| p.copyright.as_str());
+    response.on_hover_text(if copyright.is_empty() {
+        tile.title.clone()
+    } else {
+        format!("{}\n{copyright}", tile.title)
+    });
 }
 
 /// What the tiles are rendered from: the decoded photo and its edit, `None`
