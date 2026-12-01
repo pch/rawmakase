@@ -1366,3 +1366,57 @@ fn no_drag_starts_in_the_frame_a_waiting_gradient_is_dropped() {
         );
     }
 }
+
+/// A gradient waiting to be drawn as a new mask asks nothing of the masks
+/// there: it outlives an Undo, which also leaves the selected mask selected.
+#[test]
+fn a_waiting_gradient_without_an_operation_outlives_undo() {
+    use crate::app::develop::tools::mask_tool::Kind;
+    let ctx = egui::Context::default();
+    let mut editor = masking_on_photo(&ctx, vec![brush_mask("A"), brush_mask("B")]);
+    editor.view.masking.select(Some(1), Some(0));
+    // An edit of B's own to undo, which brings back other values for it.
+    in_edit_frame(&ctx, &mut editor, |e| {
+        e.document.edit.recipe_mut().masks[1].adjust.exposure = 1.
+    });
+    in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Linear, None));
+    editor.undo();
+    photo_frame(&mut editor, vec![]);
+    assert_eq!(editor.view.masking.selected, Some(1), "B stays selected");
+    let at = Pos2::new(100., 40.);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(at), primary(at, true)],
+    );
+    drag_on_from(&mut editor, at);
+    let masks = &editor.document.edit.recipe().masks;
+    assert_eq!(masks.len(), 3, "the gradient is drawn as a new mask");
+    assert!(matches!(
+        masks[2].components[0].shape,
+        crate::model::masks::MaskShape::Linear { .. }
+    ));
+}
+
+/// Undoing a brush stroke, with no shape waiting, leaves its mask selected.
+#[test]
+fn undoing_a_stroke_keeps_its_mask_selected() {
+    let ctx = egui::Context::default();
+    let mut editor = masking_on_photo(&ctx, vec![brush_mask("A"), brush_mask("B")]);
+    editor.view.masking.select(Some(1), Some(0));
+    let at = Pos2::new(100., 40.);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(at), primary(at, true)],
+    );
+    drag_on_from(&mut editor, at);
+    assert_ne!(
+        editor.document.edit.recipe().masks[1],
+        brush_mask("B"),
+        "painted"
+    );
+    editor.undo();
+    photo_frame(&mut editor, vec![]);
+    assert_eq!(editor.document.edit.recipe().masks[1], brush_mask("B"));
+    assert_eq!(editor.view.masking.selected, Some(1));
+    assert_eq!(editor.view.masking.component, Some(0));
+}
