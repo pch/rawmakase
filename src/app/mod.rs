@@ -490,7 +490,7 @@ impl Editor {
                 minimap: crate::app::view::minimap::Minimap::in_corner(
                     crate::app::view::minimap::Corner::from_key(session.minimap_corner.as_deref()),
                 ),
-                crop_guides: crate::app::develop::tools::crop_tool::CropGuides::from_session(
+                crop_guides: crate::app::develop::tools::crop_tool::guides_from_session(
                     &session.crop_guides,
                 ),
                 histogram_shown: !session.histogram_hidden,
@@ -698,7 +698,9 @@ impl Editor {
                 preset_list: self.presets.view == crate::app::presets::PresetView::List,
                 backdrop: self.view.backdrop.key().map(str::to_owned),
                 minimap_corner: Some(self.view.minimap.corner.key().into()),
-                crop_guides: self.view.crop_guides.to_session(),
+                crop_guides: crate::app::develop::tools::crop_tool::guides_to_session(
+                    self.view.crop_guides,
+                ),
                 histogram_hidden: !self.view.histogram_shown,
                 vectorscope: self.view.vectorscope.to_session(),
                 crop_aspect: crate::app::develop::panels::inspector::aspect_key(

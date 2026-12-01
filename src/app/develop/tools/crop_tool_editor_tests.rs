@@ -484,11 +484,11 @@ fn crop_keys_swap_and_cycle_the_overlay_but_not_while_typing() -> anyhow::Result
     // O cycles the overlay and Shift+O turns it; both are kept in the session.
     use crate::app::develop::tools::crop_tool::Guide;
     press(&mut e, egui::Key::O, false, false);
-    assert_eq!(e.view.crop_guides.guide, Guide::Diagonal);
+    assert_eq!(e.view.crop_guides.guide(), Guide::Diagonal);
     press(&mut e, egui::Key::O, false, false);
     press(&mut e, egui::Key::O, true, false);
     assert_eq!(
-        (e.view.crop_guides.guide, e.view.crop_guides.orientation),
+        (e.view.crop_guides.guide(), e.view.crop_guides.orientation()),
         (Guide::Triangle, 1)
     );
     // Shift released before the frame is drawn: the press still had it.
@@ -515,7 +515,7 @@ fn crop_keys_swap_and_cycle_the_overlay_but_not_while_typing() -> anyhow::Result
     );
     output.textures_delta.clear();
     assert_eq!(
-        (e.view.crop_guides.guide, e.view.crop_guides.orientation),
+        (e.view.crop_guides.guide(), e.view.crop_guides.orientation()),
         (Guide::Triangle, 0)
     );
     press(&mut e, egui::Key::O, true, false);

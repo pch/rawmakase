@@ -12,8 +12,8 @@ use crate::app::ui::widgets::{local_setting_slider, segmented, set_edit_context,
 use crate::develop::{ViewMapping, masks};
 use crate::model::image_frame::LongEdge;
 use crate::model::masks::{
-    BrushStroke, LocalAdjust, MAX_COMPONENTS, MAX_GROUPS, MAX_POINTS, MAX_STROKES, MaskComponent,
-    MaskGroup, MaskOp, MaskShape,
+    BrushStroke, LocalAdjust, MAX_COMPONENTS, MAX_POINTS, MAX_STROKES, MaskComponent, MaskGroup,
+    MaskOp, MaskShape,
 };
 use crate::model::params::LocalParameterId;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
@@ -322,14 +322,18 @@ impl Editor {
         }
     }
     /// Puts a copy of mask `i` after it and selects the copy, keeping the
-    /// vectorscope's pin on its own mask.
+    /// vectorscope's pin on its own mask; says why when the photo holds as
+    /// many masks as it can.
     fn duplicate_mask(&mut self, i: usize) {
-        let mut copy = self.document.edit.recipe().masks[i].clone();
-        if !copy.name.is_empty() {
-            copy.name.push_str(" copy");
-        }
-        self.document.edit.recipe_mut().masks.insert(i + 1, copy);
-        self.view.masking.select(Some(i + 1), Some(0));
+        let masks = &mut self.document.edit.recipe_mut().masks;
+        let copy = match crate::model::masks::duplicate(masks, i) {
+            Ok(copy) => copy,
+            Err(full) => {
+                self.messages.warn(full.message());
+                return;
+            }
+        };
+        self.view.masking.select(Some(copy), Some(0));
         if let Some(pin) = &mut self.view.masking.scope_pin
             && pin.mask > i
         {
@@ -399,17 +403,17 @@ impl Editor {
                 let c = masks[m].components.len() - 1;
                 self.view.masking.select(Some(m), Some(c));
             }
-            _ if masks.len() < MAX_GROUPS => {
-                masks.push(MaskGroup {
-                    components: vec![component],
-                    ..Default::default()
-                });
-                let m = masks.len() - 1;
-                self.view.masking.select(Some(m), Some(0));
-            }
-            _ => self
-                .messages
-                .warn(format!("A photo holds up to {} masks", MAX_GROUPS)),
+            _ => match crate::model::masks::room_for_another(masks) {
+                Ok(()) => {
+                    masks.push(MaskGroup {
+                        components: vec![component],
+                        ..Default::default()
+                    });
+                    let m = masks.len() - 1;
+                    self.view.masking.select(Some(m), Some(0));
+                }
+                Err(full) => self.messages.warn(full.message()),
+            },
         }
     }
     /// The Masking tool's keys: `[` `]` brush size (Shift: feather), O overlay, Delete
@@ -1089,7 +1093,7 @@ impl Editor {
                         egui::WidgetType::SelectableLabel,
                         true,
                         active,
-                        mask_name(mask, i),
+                        mask.display_name(i),
                     )
                 });
                 ui.painter().rect_filled(
@@ -1131,7 +1135,7 @@ impl Editor {
                     ui.painter().text(
                         rect.left_center() + Vec2::new(26., 0.),
                         egui::Align2::LEFT_CENTER,
-                        mask_name(mask, i),
+                        mask.display_name(i),
                         egui::FontId::proportional(text::LABEL),
                         palette.tone(if mask.hidden { Tone::FAINT } else { Tone::TEXT }),
                     );
@@ -1269,11 +1273,13 @@ impl Editor {
                 "Invert",
             )
             .on_hover_text("Apply the adjustment outside the mask");
-            let full = self.document.edit.recipe().masks.len() >= MAX_GROUPS;
-            if ui
-                .add_enabled(!full, egui::Button::new("Duplicate"))
-                .clicked()
-            {
+            let room = crate::model::masks::room_for_another(&self.document.edit.recipe().masks);
+            let duplicate = ui.add_enabled(room.is_ok(), egui::Button::new("Duplicate"));
+            let duplicate = match room {
+                Ok(()) => duplicate,
+                Err(full) => duplicate.on_disabled_hover_text(full.message()),
+            };
+            if duplicate.clicked() {
                 self.duplicate_mask(i);
             }
             if ui
@@ -1295,7 +1301,7 @@ impl Editor {
         let Some((_, c)) = self.selected_component() else {
             return;
         };
-        let context = format!("{}:", mask_name(&self.document.edit.recipe().masks[m], m));
+        let context = format!("{}:", self.document.edit.recipe().masks[m].display_name(m));
         set_edit_context(ui, &context);
         let is_brush = matches!(
             self.document.edit.recipe().masks[m].components[c].shape,
@@ -1493,7 +1499,7 @@ impl Editor {
             return;
         };
         let before = (mask.amount, mask.adjust);
-        set_edit_context(ui, &format!("{}:", mask_name(mask, m)));
+        set_edit_context(ui, &format!("{}:", mask.display_name(m)));
         slider_with(
             ui,
             &mut self.step_name,
@@ -1564,14 +1570,6 @@ fn drawn_live(recipe: &crate::model::recipe::Recipe, (m, ..): StrokeAt, s: &Brus
             .components
             .iter()
             .all(|c| c.op == MaskOp::Add && !c.invert)
-}
-/// "Mask 2", or the name the user gave it.
-pub(in crate::app) fn mask_name(m: &MaskGroup, i: usize) -> String {
-    if m.name.is_empty() {
-        format!("Mask {}", i + 1)
-    } else {
-        m.name.clone()
-    }
 }
 fn kind_of(component: &MaskComponent) -> Kind {
     match &component.shape {
@@ -1917,6 +1915,7 @@ fn settings_identity(edit: &crate::edit_session::EditSession) -> (u64, u64) {
 mod tests {
     use super::*;
     use crate::app::develop::state::Tool;
+    use crate::model::masks::MAX_GROUPS;
 
     /// One frame of Develop with Masking open: its shortcuts, then its panel, in
     /// the order the workspace runs them.
@@ -2182,6 +2181,34 @@ mod tests {
         e.set_scope_pin(Some(0));
         e.view.masking.clear_document();
         assert_eq!(e.scope_pin(), None, "another photo");
+    }
+    /// A Duplicate's History step is named for the mask it copied, wherever
+    /// that mask is in the list.
+    #[test]
+    fn a_duplicates_step_names_the_mask_it_copied() {
+        let mut e = editor(&["A", "B"]);
+        e.document.edit.setup_mut().masks[1].components =
+            vec![MaskComponent::new(MaskShape::Linear {
+                from: [0.5, 0.],
+                to: [0.5, 0.5],
+            })];
+        let ctx = e.context.clone();
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.duplicate_mask(0));
+        assert_eq!(names(&e), ["A", "A copy", "B"]);
+        let (steps, applied) = e.document.edit.history().steps();
+        assert_eq!(steps[applied - 1].name, "Brush Mask");
+    }
+    /// Duplicate refuses a mask past the limit, however it is asked for.
+    #[test]
+    fn duplicate_stops_at_the_mask_limit() {
+        let full = vec!["A"; MAX_GROUPS];
+        let mut e = editor(&full);
+        let steps = e.document.edit.history().steps().0.len();
+        let ctx = e.context.clone();
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.duplicate_mask(0));
+        assert_eq!(names(&e), full);
+        assert_eq!(e.document.edit.history().steps().0.len(), steps);
+        assert_eq!(e.messages.line(), "A photo holds up to 16 masks");
     }
     #[test]
     fn enter_keeps_a_typed_mask_name() {
