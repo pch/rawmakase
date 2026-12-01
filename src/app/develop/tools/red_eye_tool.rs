@@ -12,6 +12,7 @@ use crate::develop::red_eye::PupilGlow;
 use crate::develop::{ViewMapping, red_eye};
 use crate::edit_session::red_eye as edit_red_eye;
 use crate::edit_session::steps::Steps;
+use crate::model::image_frame::LongEdge;
 use crate::model::red_eye::{self as red_eye_model, EyeKind, EyeType, RedEyeOp};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 
@@ -71,7 +72,7 @@ impl Editor {
         };
         let recipe = self.effective_recipe();
         let map = ViewMapping::new(&im, &recipe);
-        let aspect = map.frame().aspect();
+        let units = map.frame().long_edges();
         let to_screen = |p: [f32; 2]| {
             let [u, v] = map.to_view(p);
             Pos2::new(
@@ -88,7 +89,7 @@ impl Editor {
         let ops = self.document.edit.recipe().red_eye.clone();
         let hit = |pos: Pos2| {
             let at = to_image(pos);
-            (0..ops.len()).rev().find(|i| ops[*i].contains(at, aspect))
+            (0..ops.len()).rev().find(|i| ops[*i].contains(at, units))
         };
         let pointer = response.hover_pos();
         let hovered = pointer.and_then(hit);
@@ -98,7 +99,7 @@ impl Editor {
         let on_catchlight = |pos: Pos2| {
             selected
                 .and_then(|i| ops.get(i))
-                .and_then(|op| op.catchlight_at(aspect))
+                .and_then(|op| op.catchlight_at(units))
                 .is_some_and(|c| to_screen(c).distance(pos) < 7.)
         };
         if response.drag_started()
@@ -132,7 +133,7 @@ impl Editor {
             && let Some(i) = self.view.red_eye.selected
             && i < self.document.edit.recipe().red_eye.len()
         {
-            self.document.edit.recipe_mut().red_eye[i].set_catchlight(to_image(pos), aspect);
+            self.document.edit.recipe_mut().red_eye[i].set_catchlight(to_image(pos), units);
             self.show_red_eye();
         }
         // As in Lightroom, the size comes from the wheel or `[` `]`, not the drag: a
@@ -161,7 +162,7 @@ impl Editor {
         let tool = &self.view.red_eye;
         for (i, op) in self.document.edit.recipe().red_eye.iter().enumerate() {
             let selected = tool.selected == Some(i);
-            let points: Vec<Pos2> = op.outline(aspect, 72).into_iter().map(to_screen).collect();
+            let points: Vec<Pos2> = op.outline(units, 72).into_iter().map(to_screen).collect();
             let width = if selected || hovered == Some(i) {
                 1.5
             } else {
@@ -170,7 +171,7 @@ impl Editor {
             outline(&painter, points, width);
             if selected {
                 crosshair(&painter, to_screen(op.center));
-                if let Some(c) = op.catchlight_at(aspect) {
+                if let Some(c) = op.catchlight_at(units) {
                     let c = to_screen(c);
                     painter.circle_stroke(c, 4., Stroke::new(2.5, Color32::from_black_alpha(110)));
                     painter.circle_stroke(c, 4., Stroke::new(1., Color32::WHITE));
@@ -180,14 +181,14 @@ impl Editor {
         if let Drag::Place(center) = &tool.drag
             && pointer.is_some()
         {
-            let circle = circle_points(*center, tool.size, aspect);
+            let circle = circle_points(*center, tool.size, units);
             outline(&painter, circle.into_iter().map(to_screen).collect(), 1.);
             crosshair(&painter, to_screen(*center));
         } else if let Some(pos) = pointer
             && hovered.is_none()
             && rect.contains(pos)
         {
-            let circle = circle_points(to_image(pos), tool.size, aspect);
+            let circle = circle_points(to_image(pos), tool.size, units);
             outline(&painter, circle.into_iter().map(to_screen).collect(), 1.);
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         } else if hovered.is_some() {
@@ -386,7 +387,7 @@ impl Editor {
     }
 }
 /// A circle of `radius` (long-edge fraction) around image position `center`.
-fn circle_points(center: [f32; 2], radius: f32, aspect: f32) -> Vec<[f32; 2]> {
+fn circle_points(center: [f32; 2], radius: f32, units: LongEdge) -> Vec<[f32; 2]> {
     RedEyeOp {
         kind: EyeKind::Red,
         center,
@@ -395,7 +396,7 @@ fn circle_points(center: [f32; 2], radius: f32, aspect: f32) -> Vec<[f32; 2]> {
         pupil_size: 0.,
         darken: 0.,
     }
-    .outline(aspect, 72)
+    .outline(units, 72)
 }
 fn outline(painter: &egui::Painter, points: Vec<Pos2>, width: f32) {
     painter.add(egui::Shape::closed_line(

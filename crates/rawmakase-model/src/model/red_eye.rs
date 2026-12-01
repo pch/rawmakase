@@ -4,6 +4,7 @@
 //! photo's long edge. The ellipse is Lightroom's: semi-axes along the image's x and
 //! y and their correlation (`crs:RedEyeInfo`'s `width`, `height` and `alpha`), not a
 //! rotation angle. Rendering and pupil detection are `develop::red_eye`'s.
+use super::image_frame::LongEdge;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -177,10 +178,10 @@ impl RedEyeOp {
         );
         Ok(())
     }
-    /// Points on the ellipse's outline in image space, for a photo whose width is
-    /// `aspect` times its height.
-    pub fn outline(&self, aspect: f32, points: usize) -> Vec<[f32; 2]> {
-        let (sx, sy) = super::image_frame::LongEdge::new(aspect).radii(1.);
+    /// Points on the ellipse's outline in image space, on a photo of long-edge
+    /// units `units` ([`ImageFrame::long_edges`](super::image_frame::ImageFrame::long_edges)).
+    pub fn outline(&self, units: LongEdge, points: usize) -> Vec<[f32; 2]> {
+        let (sx, sy) = units.radii(1.);
         let [a, b] = self.radius;
         let c = self.correlation;
         (0..points)
@@ -196,31 +197,33 @@ impl RedEyeOp {
             })
             .collect()
     }
-    /// Whether image-space position `p` lies inside the ellipse.
-    pub fn contains(&self, p: [f32; 2], aspect: f32) -> bool {
-        let (sx, sy) = super::image_frame::LongEdge::new(aspect).radii(1.);
+    /// Whether image-space position `p` lies inside the ellipse, on a photo of
+    /// long-edge units `units`.
+    pub fn contains(&self, p: [f32; 2], units: LongEdge) -> bool {
+        let (sx, sy) = units.radii(1.);
         let d = [(p[0] - self.center[0]) / sx, (p[1] - self.center[1]) / sy];
         mahalanobis2(self.radius, self.correlation, d) <= 1.
     }
-    /// The catchlight's image-space position, for a photo whose width is `aspect` times
-    /// its height.
-    pub fn catchlight_at(&self, aspect: f32) -> Option<[f32; 2]> {
+    /// The catchlight's image-space position, on a photo of long-edge units
+    /// `units`.
+    pub fn catchlight_at(&self, units: LongEdge) -> Option<[f32; 2]> {
         let EyeKind::Pet {
             catchlight: Some(c),
         } = self.kind
         else {
             return None;
         };
-        let (sx, sy) = super::image_frame::LongEdge::new(aspect).radii(1.);
+        let (sx, sy) = units.radii(1.);
         let half = half(self);
         Some([
             self.center[0] + c[0] * self.radius[0] * half * sx,
             self.center[1] + c[1] * self.radius[1] * half * sy,
         ])
     }
-    /// Places the catchlight at image-space position `p`, kept within the pupil.
-    pub fn set_catchlight(&mut self, p: [f32; 2], aspect: f32) {
-        let (sx, sy) = super::image_frame::LongEdge::new(aspect).radii(1.);
+    /// Places the catchlight at image-space position `p`, kept within the pupil,
+    /// on a photo of long-edge units `units`.
+    pub fn set_catchlight(&mut self, p: [f32; 2], units: LongEdge) {
+        let (sx, sy) = units.radii(1.);
         let half = half(self);
         let mut c = [
             (p[0] - self.center[0]) / (self.radius[0] * half * sx),

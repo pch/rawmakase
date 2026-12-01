@@ -268,7 +268,7 @@ fn pet_eye_type_finds_a_glowing_pupil_and_adds_a_catchlight() {
         .view
         .set_tool(crate::app::develop::state::Tool::RedEye);
     let handle = editor.document.edit.recipe().red_eye[0]
-        .catchlight_at(1.)
+        .catchlight_at(crate::model::image_frame::LongEdge::new(1.))
         .unwrap();
     let mut frame = |events: Vec<egui::Event>| {
         let mut output = ctx.run_ui(
