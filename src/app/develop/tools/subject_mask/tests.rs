@@ -511,7 +511,7 @@ fn a_retry_for_a_mask_that_is_gone_says_the_masks_changed() {
     assert!(e.document.edit.recipe().masks.is_empty());
     assert_eq!(
         e.messages.line(),
-        "The masks changed; choose where to use Subject again"
+        "The masks changed. Start Subject again from the mask you want."
     );
     // Refining a component that is gone is refused before it runs too.
     e.messages.clear_line();
@@ -519,7 +519,7 @@ fn a_retry_for_a_mask_that_is_gone_says_the_masks_changed() {
     assert!(e.selection.pending.is_none());
     assert_eq!(
         e.messages.line(),
-        "The masks changed; choose where to use Subject again"
+        "The masks changed. Start Subject again from the mask you want."
     );
 }
 
@@ -592,7 +592,7 @@ fn a_retry_after_the_masks_moved_does_not_join_another_mask() {
     assert!(e.selection.failure.is_none(), "the card is gone");
     assert_eq!(
         e.messages.line(),
-        "The masks changed; choose where to use Subject again"
+        "The masks changed. Start Subject again from the mask you want."
     );
 }
 
@@ -1474,7 +1474,7 @@ fn an_aimed_selection_never_passes_the_limits() {
     // at, which is refused before the limit is asked.
     assert_eq!(
         e.messages.line(),
-        "The masks changed; choose where to use Subject again"
+        "The masks changed. Start Subject again from the mask you want."
     );
     // Aiming that begins on a full mask, as a failed selection's card or a
     // finished setup begins it, is refused for the limit.
@@ -1694,7 +1694,7 @@ fn aiming_at_a_mask_that_moved_joins_no_other_mask() {
     assert!(e.selection.prompting.is_none(), "aiming ended");
     assert_eq!(
         e.messages.line(),
-        "The masks changed; choose where to use Subject again"
+        "The masks changed. Start Subject again from the mask you want."
     );
 }
 
@@ -1721,7 +1721,7 @@ fn refining_a_mask_that_moved_replaces_no_other_raster() {
     assert!(e.selection.prompting.is_none());
     assert_eq!(
         e.messages.line(),
-        "The masks changed; choose where to use Subject again"
+        "The masks changed. Start Subject again from the mask you want."
     );
 }
 
@@ -1754,7 +1754,7 @@ fn trying_a_refine_again_after_the_masks_moved_changes_nothing() {
     assert!(e.selection.prompting.is_none());
     assert_eq!(
         e.messages.line(),
-        "The masks changed; choose where to use Subject again"
+        "The masks changed. Start Subject again from the mask you want."
     );
 }
 
@@ -1791,7 +1791,7 @@ fn aiming_does_not_take_up_a_result_from_a_masks_menu() {
     assert!(e.selection.prompting.is_none());
     assert_eq!(
         e.messages.line(),
-        "The masks changed; choose where to use Subject again"
+        "The masks changed. Start Subject again from the mask you want."
     );
 }
 
@@ -1808,7 +1808,7 @@ fn a_refine_of_a_gradient_is_refused() {
     assert_eq!(e.document.edit.recipe().masks, before);
     assert_eq!(
         e.messages.line(),
-        "The masks changed; choose where to use Subject again"
+        "The masks changed. Start Subject again from the mask you want."
     );
 }
 

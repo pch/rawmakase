@@ -221,7 +221,7 @@ fn structure(masks: &[MaskGroup]) -> u64 {
 /// masks changed since it was made: that place may name another one now.
 fn masks_changed(generator: &Offer) -> String {
     format!(
-        "The masks changed; choose where to use {} again",
+        "The masks changed. Start {} again from the mask you want.",
         generator.name()
     )
 }
