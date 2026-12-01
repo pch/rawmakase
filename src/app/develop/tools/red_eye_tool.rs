@@ -10,12 +10,15 @@ use crate::app::ui::theme;
 use crate::app::ui::widgets::{segmented, slider_with};
 use crate::develop::red_eye::PupilGlow;
 use crate::develop::{ViewMapping, red_eye};
-use crate::model::red_eye::{EyeKind, RedEyeOp};
+use crate::edit_session::red_eye as edit_red_eye;
+use crate::edit_session::steps::Steps;
+use crate::model::image_frame::LongEdge;
+use crate::model::red_eye::{self as red_eye_model, EyeKind, EyeType, RedEyeOp};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 
 pub(in crate::app) struct RedEyeTool {
     /// The Type menu: what a new correction corrects.
-    pub(in crate::app) pet: PupilType,
+    pub(in crate::app) pet: EyeType,
     /// Index into the recipe's red eye corrections.
     pub(in crate::app) selected: Option<usize>,
     /// The last circle's radius, as a fraction of the long edge, for clicks.
@@ -25,33 +28,10 @@ pub(in crate::app) struct RedEyeTool {
 impl Default for RedEyeTool {
     fn default() -> Self {
         Self {
-            pet: PupilType::Red,
+            pet: EyeType::Red,
             selected: None,
-            size: 0.02,
+            size: edit_red_eye::DEFAULT_CIRCLE,
             drag: Drag::None,
-        }
-    }
-}
-/// Lightroom's Type menu.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum PupilType {
-    Red,
-    Pet,
-}
-impl PupilType {
-    fn of(kind: EyeKind) -> Self {
-        match kind {
-            EyeKind::Red => PupilType::Red,
-            EyeKind::Pet { .. } => PupilType::Pet,
-        }
-    }
-    /// A new correction's kind: a pet eye has Lightroom's catchlight.
-    fn kind(self) -> EyeKind {
-        match self {
-            PupilType::Red => EyeKind::Red,
-            PupilType::Pet => EyeKind::Pet {
-                catchlight: Some(crate::model::red_eye::DEFAULT_CATCHLIGHT),
-            },
         }
     }
 }
@@ -67,23 +47,11 @@ enum Drag {
     /// Placing the selected pet eye's catchlight.
     Catchlight,
 }
-/// A step of `[` or `]`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SizeStep {
-    Smaller,
-    Larger,
-}
 impl RedEyeTool {
-    /// The click circle one step smaller or larger, within sizes a pupil can have.
-    fn resize(&mut self, step: SizeStep) {
-        self.scale(match step {
-            SizeStep::Smaller => 1. / 1.15,
-            SizeStep::Larger => 1.15,
-        });
-    }
-    /// The click circle scaled by `k`, within sizes a pupil can have.
-    pub(in crate::app) fn scale(&mut self, k: f32) {
-        self.size = (self.size * k).clamp(0.002, 0.25);
+    /// The click circle stepped by `[`, `]` or the wheel, within the sizes a
+    /// pupil can have.
+    pub(in crate::app) fn step(&mut self, steps: Steps) {
+        self.size = edit_red_eye::step_circle(self.size, steps);
     }
     pub(in crate::app) fn clear_document(&mut self) {
         self.selected = None;
@@ -104,7 +72,7 @@ impl Editor {
         };
         let recipe = self.effective_recipe();
         let map = ViewMapping::new(&im, &recipe);
-        let aspect = map.frame().aspect();
+        let units = map.frame().long_edges();
         let to_screen = |p: [f32; 2]| {
             let [u, v] = map.to_view(p);
             Pos2::new(
@@ -121,7 +89,7 @@ impl Editor {
         let ops = self.document.edit.recipe().red_eye.clone();
         let hit = |pos: Pos2| {
             let at = to_image(pos);
-            (0..ops.len()).rev().find(|i| ops[*i].contains(at, aspect))
+            (0..ops.len()).rev().find(|i| ops[*i].contains(at, units))
         };
         let pointer = response.hover_pos();
         let hovered = pointer.and_then(hit);
@@ -131,7 +99,7 @@ impl Editor {
         let on_catchlight = |pos: Pos2| {
             selected
                 .and_then(|i| ops.get(i))
-                .and_then(|op| op.catchlight_at(aspect))
+                .and_then(|op| op.catchlight_at(units))
                 .is_some_and(|c| to_screen(c).distance(pos) < 7.)
         };
         if response.drag_started()
@@ -165,7 +133,7 @@ impl Editor {
             && let Some(i) = self.view.red_eye.selected
             && i < self.document.edit.recipe().red_eye.len()
         {
-            self.document.edit.recipe_mut().red_eye[i].set_catchlight(to_image(pos), aspect);
+            self.document.edit.recipe_mut().red_eye[i].set_catchlight(to_image(pos), units);
             self.show_red_eye();
         }
         // As in Lightroom, the size comes from the wheel or `[` `]`, not the drag: a
@@ -194,7 +162,7 @@ impl Editor {
         let tool = &self.view.red_eye;
         for (i, op) in self.document.edit.recipe().red_eye.iter().enumerate() {
             let selected = tool.selected == Some(i);
-            let points: Vec<Pos2> = op.outline(aspect, 72).into_iter().map(to_screen).collect();
+            let points: Vec<Pos2> = op.outline(units, 72).into_iter().map(to_screen).collect();
             let width = if selected || hovered == Some(i) {
                 1.5
             } else {
@@ -203,7 +171,7 @@ impl Editor {
             outline(&painter, points, width);
             if selected {
                 crosshair(&painter, to_screen(op.center));
-                if let Some(c) = op.catchlight_at(aspect) {
+                if let Some(c) = op.catchlight_at(units) {
                     let c = to_screen(c);
                     painter.circle_stroke(c, 4., Stroke::new(2.5, Color32::from_black_alpha(110)));
                     painter.circle_stroke(c, 4., Stroke::new(1., Color32::WHITE));
@@ -213,14 +181,14 @@ impl Editor {
         if let Drag::Place(center) = &tool.drag
             && pointer.is_some()
         {
-            let circle = circle_points(*center, tool.size, aspect);
+            let circle = circle_points(*center, tool.size, units);
             outline(&painter, circle.into_iter().map(to_screen).collect(), 1.);
             crosshair(&painter, to_screen(*center));
         } else if let Some(pos) = pointer
             && hovered.is_none()
             && rect.contains(pos)
         {
-            let circle = circle_points(to_image(pos), tool.size, aspect);
+            let circle = circle_points(to_image(pos), tool.size, units);
             outline(&painter, circle.into_iter().map(to_screen).collect(), 1.);
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         } else if hovered.is_some() {
@@ -230,50 +198,28 @@ impl Editor {
     /// Corrects the pupil (red, or glowing for Pet Eye) found within `size` (long-edge
     /// fraction) of image position `center`, or says none was found.
     pub(in crate::app) fn add_red_eye(&mut self, center: [f32; 2], size: f32) {
-        if self.document.edit.recipe().red_eye.len() >= crate::model::red_eye::MAX_OPS {
-            self.messages
-                .warn("Too many red eye corrections on this photo");
+        if let Err(full) = red_eye_model::room_for_another(&self.document.edit.recipe().red_eye) {
+            self.messages.warn(full.message());
             return;
         }
         let Some(im) = self.document.full() else {
             return;
         };
-        // The selected correction's type, as the Type menu shows it.
-        let pet = self
+        let selected = self
             .view
             .red_eye
             .selected
-            .and_then(|i| self.document.edit.recipe().red_eye.get(i))
-            .map_or(self.view.red_eye.pet, |op| PupilType::of(op.kind));
-        let kind = pet.kind();
-        match red_eye::find_pupil(
-            im,
-            center,
-            size.min(crate::model::red_eye::MAX_RADIUS),
-            kind.glow(),
-        ) {
+            .and_then(|i| self.document.edit.recipe().red_eye.get(i));
+        let kind = edit_red_eye::shown_type(self.view.red_eye.pet, selected).new_kind();
+        match red_eye::find_pupil(im, center, edit_red_eye::search_radius(size), kind.glow()) {
             Ok(pupil) => {
-                let (pupil_size, darken) = self
-                    .view
-                    .red_eye
-                    .selected
-                    .and_then(|i| self.document.edit.recipe().red_eye.get(i))
-                    .map_or(
-                        (
-                            crate::model::red_eye::DEFAULT_PUPIL_SIZE,
-                            crate::model::red_eye::DEFAULT_DARKEN,
-                        ),
-                        |op| (op.pupil_size, op.darken),
-                    );
-                let mut op = RedEyeOp {
+                let op = RedEyeOp::new(
                     kind,
-                    center: pupil.center,
-                    radius: pupil.radius,
-                    correlation: pupil.correlation,
-                    pupil_size,
-                    darken,
-                };
-                op.fit_catchlight();
+                    pupil.center,
+                    pupil.radius,
+                    pupil.correlation,
+                    selected,
+                );
                 if let Err(e) = op.validate() {
                     self.messages.fail(e.to_string());
                     return;
@@ -294,7 +240,7 @@ impl Editor {
     pub(in crate::app) fn select_red_eye(&mut self, i: Option<usize>) {
         self.view.red_eye.selected = i;
         if let Some(op) = i.and_then(|i| self.document.edit.recipe().red_eye.get(i)) {
-            self.view.red_eye.pet = PupilType::of(op.kind);
+            self.view.red_eye.pet = EyeType::of(op.kind);
         }
     }
     /// Turns the Red Eye switch on, so a correction just made or changed shows, as
@@ -317,10 +263,10 @@ impl Editor {
             self.delete_red_eye();
         }
         if keys.take(&b::RED_EYE_SMALLER).is_some() {
-            self.view.red_eye.resize(SizeStep::Smaller);
+            self.view.red_eye.step(Steps::Smaller);
         }
         if keys.take(&b::RED_EYE_LARGER).is_some() {
-            self.view.red_eye.resize(SizeStep::Larger);
+            self.view.red_eye.step(Steps::Larger);
         }
     }
     pub(in crate::app) fn delete_red_eye(&mut self) {
@@ -340,20 +286,21 @@ impl Editor {
             .selected
             .filter(|i| *i < self.document.edit.recipe().red_eye.len());
         crate::app::develop::tools::retouch_tool::control_label(ui, "Type", |ui| {
-            let mut pet = selected.map_or(self.view.red_eye.pet, |i| {
-                PupilType::of(self.document.edit.recipe().red_eye[i].kind)
-            });
+            let mut pet = edit_red_eye::shown_type(
+                self.view.red_eye.pet,
+                selected.map(|i| &self.document.edit.recipe().red_eye[i]),
+            );
             let w = ui.available_width();
             if segmented(
                 ui,
                 &mut pet,
-                &[(PupilType::Red, "Red Eye"), (PupilType::Pet, "Pet Eye")],
+                &[(EyeType::Red, "Red Eye"), (EyeType::Pet, "Pet Eye")],
                 w,
             ) {
                 self.view.red_eye.pet = pet;
                 if let Some(i) = selected {
                     let op = &mut self.document.edit.recipe_mut().red_eye[i];
-                    op.kind = pet.kind();
+                    op.kind = pet.new_kind();
                     op.fit_catchlight();
                     self.show_red_eye();
                 }
@@ -369,7 +316,7 @@ impl Editor {
                     "Pupil Size",
                     &mut op.pupil_size,
                     0. ..=1.,
-                    crate::model::red_eye::DEFAULT_PUPIL_SIZE,
+                    red_eye_model::DEFAULT_PUPIL_SIZE,
                     Some((100., 0)),
                     None,
                 );
@@ -382,7 +329,7 @@ impl Editor {
                             "Darken",
                             &mut op.darken,
                             0. ..=1.,
-                            crate::model::red_eye::DEFAULT_DARKEN,
+                            red_eye_model::DEFAULT_DARKEN,
                             Some((100., 0)),
                             None,
                         );
@@ -394,7 +341,7 @@ impl Editor {
                             .on_hover_text("Drag the catchlight to place it")
                             .changed()
                         {
-                            *catchlight = on.then_some(crate::model::red_eye::DEFAULT_CATCHLIGHT);
+                            *catchlight = on.then_some(red_eye_model::DEFAULT_CATCHLIGHT);
                         }
                     }),
                 }
@@ -440,7 +387,7 @@ impl Editor {
     }
 }
 /// A circle of `radius` (long-edge fraction) around image position `center`.
-fn circle_points(center: [f32; 2], radius: f32, aspect: f32) -> Vec<[f32; 2]> {
+fn circle_points(center: [f32; 2], radius: f32, units: LongEdge) -> Vec<[f32; 2]> {
     RedEyeOp {
         kind: EyeKind::Red,
         center,
@@ -449,7 +396,7 @@ fn circle_points(center: [f32; 2], radius: f32, aspect: f32) -> Vec<[f32; 2]> {
         pupil_size: 0.,
         darken: 0.,
     }
-    .outline(aspect, 72)
+    .outline(units, 72)
 }
 fn outline(painter: &egui::Painter, points: Vec<Pos2>, width: f32) {
     painter.add(egui::Shape::closed_line(

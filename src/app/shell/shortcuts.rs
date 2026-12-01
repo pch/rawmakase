@@ -363,6 +363,7 @@ static DEVELOP: &[Row] = &[
         &[Keys(&b::ROTATE_LEFT), Keys(&b::ROTATE_RIGHT)],
         "Rotate left / right",
     ),
+    row(&[Keys(&b::RESET_CROP)], "Reset the crop"),
     row(&[Keys(&b::GUIDED_UPRIGHT)], "Guided Upright: draw guides"),
     row(
         &[Keys(&b::REMOVE_DELETE)],

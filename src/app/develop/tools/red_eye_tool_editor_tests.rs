@@ -229,7 +229,7 @@ fn pet_eye_type_finds_a_glowing_pupil_and_adds_a_catchlight() {
     in_edit_frame(&ctx, &mut editor, |e| e.add_red_eye([0.5, 0.5], 0.15));
     assert!(editor.document.edit.recipe().red_eye.is_empty());
     assert!(editor.messages.line().contains("Unable to find red eye"));
-    editor.view.red_eye.pet = crate::app::develop::tools::red_eye_tool::PupilType::Pet;
+    editor.view.red_eye.pet = crate::model::red_eye::EyeType::Pet;
     in_edit_frame(&ctx, &mut editor, |e| e.add_red_eye([0.5, 0.5], 0.15));
     let eyes = &editor.document.edit.recipe().red_eye;
     assert_eq!(eyes.len(), 1);
@@ -241,15 +241,12 @@ fn pet_eye_type_finds_a_glowing_pupil_and_adds_a_catchlight() {
     );
     assert!((eyes[0].radius[0] * 200. - 10.).abs() < 1.5);
     // Selecting a correction makes its type the one new corrections get.
-    editor.view.red_eye.pet = crate::app::develop::tools::red_eye_tool::PupilType::Red;
+    editor.view.red_eye.pet = crate::model::red_eye::EyeType::Red;
     editor.select_red_eye(Some(0));
-    assert_eq!(
-        editor.view.red_eye.pet,
-        crate::app::develop::tools::red_eye_tool::PupilType::Pet
-    );
+    assert_eq!(editor.view.red_eye.pet, crate::model::red_eye::EyeType::Pet);
     // Even when the remembered type is stale (after an undo, say), a new correction
     // takes the selected one's type, as the Type menu shows.
-    editor.view.red_eye.pet = crate::app::develop::tools::red_eye_tool::PupilType::Red;
+    editor.view.red_eye.pet = crate::model::red_eye::EyeType::Red;
     in_edit_frame(&ctx, &mut editor, |e| e.add_red_eye([0.5, 0.5], 0.15));
     assert_eq!(editor.document.edit.recipe().red_eye.len(), 2);
     editor.document.edit.setup_mut().red_eye.pop();
@@ -271,7 +268,7 @@ fn pet_eye_type_finds_a_glowing_pupil_and_adds_a_catchlight() {
         .view
         .set_tool(crate::app::develop::state::Tool::RedEye);
     let handle = editor.document.edit.recipe().red_eye[0]
-        .catchlight_at(1.)
+        .catchlight_at(crate::model::image_frame::LongEdge::new(1.))
         .unwrap();
     let mut frame = |events: Vec<egui::Event>| {
         let mut output = ctx.run_ui(

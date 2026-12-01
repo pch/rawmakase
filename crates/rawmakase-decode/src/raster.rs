@@ -20,6 +20,8 @@ mod hevc;
 mod imageio;
 mod jpeg;
 mod jxl;
+#[cfg(windows)]
+mod wic;
 
 /// What a file's first bytes say it is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -396,9 +398,9 @@ fn open_decoder(path: &Path) -> Result<Decoder> {
 /// The [`Decoder`] for the file at `path`, which, given `reaching`, decodes
 /// it at the smallest size whose long side reaches that many pixels where the
 /// file can be decoded small without being decoded whole: a JPEG by its
-/// scaled inverse DCT ([`jpeg::reaching`]) on Apple's systems, a HEIC by
-/// ImageIO's thumbnail there, or by its own thumbnail with libheif
-/// ([`heic::HeicFile::reaching`]). Any other file, or one these can't decode
+/// scaled inverse DCT ([`jpeg::reaching`]) on Apple's systems and Windows, a
+/// HEIC by ImageIO's thumbnail on Apple's systems, or by its own thumbnail
+/// with libheif ([`heic::HeicFile::reaching`]). Any other file, or one these can't decode
 /// so, it decodes whole. Its orientation and profile are the whole image's,
 /// read as without `reaching`.
 fn open_decoder_reaching(path: &Path, reaching: Option<u32>) -> Result<Decoder> {
@@ -3789,9 +3791,10 @@ mod tests {
             .dimensions()
     }
 
-    /// A JPEG's thumbnail is decoded small on Apple's systems, at the smallest
-    /// scale reaching the edge, and comes out as its whole decode shrunk: upright
-    /// by its EXIF and converted from its profile. Elsewhere it is decoded whole.
+    /// A JPEG's thumbnail is decoded small on Apple's systems and Windows, at
+    /// the smallest scale reaching the edge, and comes out as its whole decode
+    /// shrunk: upright by its EXIF and converted from its profile. Elsewhere it
+    /// is decoded whole.
     #[test]
     fn a_jpeg_thumbnail_is_decoded_small_and_as_the_whole_photo() -> anyhow::Result<()> {
         use image::ImageDecoder;
@@ -3808,7 +3811,7 @@ mod tests {
             let whole = decode(&path)?;
             for (edge, stored) in [(256, (256, 192)), (300, (512, 384)), (500, (512, 384))] {
                 let small = super::decode_reaching(&path, edge)?;
-                match cfg!(target_vendor = "apple") {
+                match cfg!(any(target_vendor = "apple", windows)) {
                     true => {
                         assert_eq!(decoded_size(&path, edge), stored, "{name} at {edge}");
                         assert_whole_shrunk(&small, &whole, 1.5, 3);
@@ -3867,7 +3870,13 @@ mod tests {
             true => (192, 256),
             false => (768, 1024),
         };
-        assert_eq!(small.dimensions(), upright);
+        // WIC may decode it small or refuse it, which decodes it whole.
+        let either = cfg!(windows) && small.dimensions() == (192, 256);
+        assert!(
+            either || small.dimensions() == upright,
+            "{:?}",
+            small.dimensions()
+        );
         Ok(())
     }
 

@@ -634,7 +634,7 @@ fn painting_gathers_an_area_that_goes_only_when_sent() {
         panic!("one spot of two strokes: {:?}", ops[0].shape);
     };
     assert_eq!(strokes.len(), 2);
-    assert_eq!(*radius, e.view.retouch.size);
+    assert_eq!(*radius, e.view.retouch.brush.size);
     assert!(e.ai_remove.draft.is_empty(), "made: not painted again");
     // Clear forgets what was painted, and so does another photo.
     e.add_ai_stroke(vec![[0.5, 0.5]]);
@@ -1096,7 +1096,7 @@ fn a_generated_spot_stays_where_its_patch_was_made() {
         e.document.edit.recipe().retouch[heal].mode,
         RetouchMode::Heal
     );
-    assert_eq!(e.view.retouch.mode, RetouchMode::Clone);
+    assert_eq!(e.view.retouch.brush.mode, RetouchMode::Clone);
     in_frame(e, &|e| e.choose_retouch_mode(RetouchMode::Clone));
     assert_eq!(
         e.document.edit.recipe().retouch[heal].mode,
