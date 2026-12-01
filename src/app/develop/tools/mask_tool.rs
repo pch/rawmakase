@@ -2279,8 +2279,8 @@ mod tests {
             assert_eq!(e.view.masking.selected, Some(0));
             assert_eq!(e.messages.line(), "A mask holds up to 32 components");
         }
-        // A gradient already waiting when its mask filled (Undo) is refused
-        // as it is made.
+        // A shape for a full mask that reaches `add_component` all the same
+        // is refused there too.
         e.messages.clear_line();
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
             let shape = new_shape(Kind::Linear, LongEdge::new(1.), [0.; 2], [1.; 2]);
@@ -2291,6 +2291,22 @@ mod tests {
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.create_mask(Kind::Brush, None));
         assert_eq!(e.document.edit.recipe().masks.len(), 2);
         assert_eq!(e.view.masking.selected, Some(1));
+    }
+    /// A shape made for an operation whose mask is gone, none selected or
+    /// its index past the list, makes no new mask of it.
+    #[test]
+    fn an_operation_without_its_mask_makes_no_new_mask() {
+        let mut e = editor(&["A"]);
+        let before = e.document.edit.recipe().masks.clone();
+        let ctx = e.context.clone();
+        for selected in [None, Some(1)] {
+            e.view.masking.selected = selected;
+            crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
+                let shape = new_shape(Kind::Linear, LongEdge::new(1.), [0.; 2], [1.; 2]);
+                e.add_component(MaskComponent::new(shape), Some(MaskOp::Subtract))
+            });
+            assert_eq!(e.document.edit.recipe().masks, before, "{selected:?}");
+        }
     }
     #[test]
     fn enter_keeps_a_typed_mask_name() {
