@@ -149,7 +149,8 @@ impl Guide {
 pub enum GuideShow {
     Always,
     /// With the pointer over the photo, while the crop or the Straighten ruler is
-    /// dragged, and for a moment after an overlay is picked.
+    /// dragged, and for a moment after the overlay, its orientation or when it
+    /// shows changes.
     #[default]
     Auto,
     Never,
@@ -183,27 +184,37 @@ pub enum Attention {
     Away,
     /// The pointer is over the photo, as Lightroom's Auto Show needs.
     Hovered,
-    /// The overlay was just picked, so the choice is seen even from the panel.
+    /// The overlay, its orientation or when it shows just changed, so the change
+    /// is seen even from the panel.
     JustChanged,
     /// The crop or the Straighten ruler is being dragged.
     Dragging,
 }
 impl Attention {
-    /// How long a newly picked overlay shows while nothing else draws attention.
+    /// How long the guides show after the overlay, its orientation or when it
+    /// shows changes, while nothing else draws attention to them.
     pub const SHOWN_AFTER_CHANGE: Duration = Duration::from_millis(1500);
     /// The attention on the guides when the crop or the Straighten ruler is
-    /// `dragging`, the pointer is or isn't `over_photo`, and the overlay was last
-    /// picked `since_change` ago (`None` if it hasn't been this session).
+    /// `dragging`, the pointer is or isn't `over_photo`, and the overlay, its
+    /// orientation or when it shows last changed `since_change` ago (`None` if it
+    /// hasn't this session).
     pub fn of(dragging: bool, over_photo: bool, since_change: Option<Duration>) -> Attention {
         if dragging {
             Attention::Dragging
         } else if over_photo {
             Attention::Hovered
-        } else if since_change.is_some_and(|s| s < Self::SHOWN_AFTER_CHANGE) {
+        } else if since_change.and_then(Self::hides_in).is_some() {
             Attention::JustChanged
         } else {
             Attention::Away
         }
+    }
+    /// How long until a change made `since_change` ago stops drawing attention to
+    /// the guides, while it still does: when to draw them again to hide them.
+    pub fn hides_in(since_change: Duration) -> Option<Duration> {
+        Self::SHOWN_AFTER_CHANGE
+            .checked_sub(since_change)
+            .filter(|left| !left.is_zero())
     }
 }
 
@@ -484,6 +495,14 @@ mod tests {
         assert_eq!(Attention::of(false, false, Some(shown)), Attention::Away);
         assert_eq!(Attention::of(false, false, None), Attention::Away);
         assert_eq!(shown, Duration::from_millis(1500));
+        // A change hides the guides again as the window ends.
+        assert_eq!(Attention::hides_in(Duration::ZERO), Some(shown));
+        assert_eq!(
+            Attention::hides_in(Duration::from_millis(1000)),
+            Some(Duration::from_millis(500))
+        );
+        assert_eq!(Attention::hides_in(shown), None);
+        assert_eq!(Attention::hides_in(Duration::from_secs(60)), None);
     }
 
     #[test]

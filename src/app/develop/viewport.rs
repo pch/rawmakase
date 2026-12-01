@@ -903,8 +903,8 @@ impl Editor {
         response
     }
     /// The crop guide overlay over the crop at `crop` on screen, when it shows: always;
-    /// with the pointer over the photo (`photo`), while something is dragged or just after a new
-    /// overlay is picked; or never. The Straighten ruler shows a grid.
+    /// with the pointer over the photo (`photo`), while something is dragged or just after the
+    /// overlay, its orientation or when it shows changes; or never. The Straighten ruler shows a grid.
     fn crop_guides_ui(&self, ui: &egui::Ui, crop: Rect, photo: Rect) {
         let drawing = matches!(self.view.ruler, Ruler::Drawing { .. });
         let since_change = self.view.crop_guides_changed.map(|at| at.elapsed());
@@ -914,11 +914,10 @@ impl Editor {
             since_change,
         );
         if attention == Attention::JustChanged
-            && let Some(since) = since_change
+            && let Some(left) = since_change.and_then(Attention::hides_in)
         {
             // Drawn again as the overlay stops showing.
-            ui.ctx()
-                .request_repaint_after(Attention::SHOWN_AFTER_CHANGE - since);
+            ui.ctx().request_repaint_after(left);
         }
         if !self.view.crop_guides.visible(attention) {
             return;
