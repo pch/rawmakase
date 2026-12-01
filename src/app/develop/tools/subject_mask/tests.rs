@@ -1231,6 +1231,30 @@ fn each_tile_asks_its_generator_and_records_what_made_the_mask() {
     assert!(row[0] > 0 && row[row.len() - 1] == 0, "{row:?}");
 }
 
+/// A tile for a generator that only aims asks the limit before aiming
+/// begins, not first at the click: on a full photo no aiming starts.
+#[test]
+fn a_full_photo_is_not_aimed_at() {
+    let mut f = fixture(0.22);
+    let e = &mut f.editor;
+    let one = MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.; 2],
+            to: [1.; 2],
+        })],
+        ..Default::default()
+    };
+    e.change_edit(None, |r| {
+        r.masks = vec![one; crate::model::masks::MAX_GROUPS]
+    });
+    let mut request = subject(e);
+    request.generator.auto = false;
+    e.request_selection(request);
+    assert!(e.selection.prompting.is_none(), "no aiming");
+    assert!(e.selection.pending.is_none());
+    assert_eq!(e.messages.line(), "A photo holds up to 16 masks");
+}
+
 /// A failed selection's card offers to aim instead. A mask made since can
 /// fill the photo, and the click is refused for the mask limit.
 #[test]
