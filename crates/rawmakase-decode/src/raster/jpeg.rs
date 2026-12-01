@@ -20,17 +20,17 @@
 //! CoreGraphics converts nothing: they are converted from the file's profile
 //! afterwards exactly as a whole decode's are. A file whose pixels the two
 //! might read differently is decoded whole: one that isn't 8-bit RGB to
-//! `image` (grey), that ImageIO doesn't read as an RGB JPEG of the same size
-//! (CMYK, which `image` converts to RGB itself), whose profile the rest of
-//! RAWmakase can't read as RGB, which it then ignores, or that ImageIO fails
-//! to decode.
+//! `image` (grey), that the system's decoder doesn't read as an RGB JPEG of
+//! the same size (CMYK, which `image` converts to RGB itself), whose profile
+//! the rest of RAWmakase can't read as RGB, which it then ignores, or that the
+//! system's decoder fails to decode.
 use anyhow::Result;
 use image::ImageDecoder;
 use std::path::Path;
 
 /// `whole`, the `image` crate's decoder of the JPEG at `path`, or one that
 /// decodes it at the smallest scale ([`factor`]) whose long side
-/// reaches `edge` where ImageIO decodes it so: `whole` itself when no scale
+/// reaches `edge` where the system decodes it so: `whole` itself when no scale
 /// is smaller than the image or the file isn't one decoded small (above).
 pub(super) fn reaching(
     path: &Path,
@@ -313,6 +313,9 @@ mod wic {
                 .ok()?;
         // SAFETY: a live factory.
         let stream = unsafe { factory.CreateStream() }.ok()?;
+        // The `windows` crate unwraps the length as a `u32`; a larger file is
+        // decoded whole rather than panic.
+        u32::try_from(bytes.len()).ok()?;
         // SAFETY: `bytes` outlive the stream and every object made from it,
         // all dropped when this returns.
         unsafe { stream.InitializeFromMemory(bytes) }.ok()?;
