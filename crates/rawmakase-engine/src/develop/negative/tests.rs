@@ -44,35 +44,67 @@ fn relative_error(out: [f32; 3], want: [f32; 3]) -> f32 {
         .fold(0., f32::max)
 }
 
+/// A picked film base is the black point: it renders black in every channel, which
+/// takes a colour film's mask out of the shadows, and so does film thinner than it.
+/// Without a picked base the frame's thin end (`dmin`) renders black. Film denser than
+/// `dmax` renders above 1, unclamped.
 #[test]
-fn the_film_base_converts_to_the_thin_end_in_every_channel() {
-    for film in [FilmType::Colour, FilmType::BlackWhite] {
-        let n = NegativeConversion {
-            dmin: [0.; 3],
-            dmax: [1.1, 1.4, 0.9],
-            ..COLOUR.conversion(film)
-        };
-        let n = n.with_film(film);
-        let out = Inversion::new(&n, false).apply(COLOUR.base);
-        let thin = 10f32.powf(-decades(&n));
-        for v in out {
-            assert!((v / thin - 1.).abs() < 1e-4, "{film:?} {out:?}");
-        }
+fn a_picked_film_base_renders_black_in_every_channel() {
+    for (film, kind) in [
+        (&COLOUR, FilmType::Colour),
+        (&COLOUR, FilmType::BlackWhite),
+        (&BLACK_WHITE, FilmType::BlackWhite),
+    ] {
+        let picked = Inversion::new(&film.picked(kind), false);
+        assert_eq!(picked.apply(film.base), [0.; 3], "{kind:?}");
+        let thinner = film.base.map(|b| b * 1.05);
+        assert_eq!(picked.apply(thinner), [0.; 3], "{kind:?}");
+        // Just above the base, a little light in every channel.
+        let above = picked.apply(film.base.map(|b| b * 0.9));
+        assert!(
+            above.iter().all(|v| *v > 0. && *v < 0.05),
+            "{kind:?} {above:?}"
+        );
+
+        let n = film.conversion(kind);
+        let unpicked = Inversion::new(&n, false);
+        let thin_end: [f32; 3] = std::array::from_fn(|c| 10f32.powf(-n.dmin[c]));
+        let black = unpicked.apply(thin_end);
+        assert!(black.iter().all(|v| *v < 1e-6), "{kind:?} {black:?}");
+        let dense: [f32; 3] = std::array::from_fn(|c| 10f32.powf(-n.dmax[c] - 0.2));
+        assert!(unpicked.apply(dense).iter().all(|v| *v > WHITE), "{kind:?}");
     }
-    // Film denser than `dmax` renders above white, unclamped.
-    let n = COLOUR.conversion(FilmType::Colour);
-    let dense = std::array::from_fn(|c| COLOUR.base[c] * 10f32.powf(-n.dmax[c] - 0.2));
-    assert!(
-        Inversion::new(&n, false)
-            .apply(dense)
-            .iter()
-            .all(|v| *v > WHITE)
-    );
 }
 
-/// With the base measured and the bounds at the scene's extremes, the conversion gives
-/// back the scene the negative was exposed to: greys stay neutral whatever the layers'
-/// gammas and the base's colour, and so do colours.
+/// The per-pixel conversion is the model's levels ([`NegativeConversion::levels`]),
+/// picked or not, colour or black & white.
+#[test]
+fn the_conversion_renders_the_models_levels() {
+    for n in [
+        COLOUR.conversion(FilmType::Colour),
+        COLOUR.picked(FilmType::Colour),
+        BLACK_WHITE.picked(FilmType::BlackWhite),
+        NegativeConversion::new(FilmType::Colour),
+    ] {
+        let inversion = Inversion::new(&n, false);
+        let levels = n.levels();
+        for e in greys().chain(PATCHES).chain([[3., 0.4, 0.05]]) {
+            let v = COLOUR.scan(e);
+            let got = inversion.apply(v);
+            let want = levels.render(inversion.density(v));
+            for c in 0..3 {
+                assert!(
+                    (got[c] - want[c]).abs() <= 1e-5 + 1e-4 * want[c],
+                    "{n:?} {e:?}: {got:?} {want:?}"
+                );
+            }
+        }
+    }
+}
+
+/// With the black point at the film's fog (no light) and `dmax` at the scene's white,
+/// the conversion gives back the scene the negative was exposed to: greys stay
+/// neutral whatever the layers' gammas and the base's colour, and so do colours.
 #[test]
 fn a_grey_ramp_converts_to_a_neutral_ramp() {
     let inversion = Inversion::new(&COLOUR.conversion(FilmType::Colour), false);
@@ -80,18 +112,38 @@ fn a_grey_ramp_converts_to_a_neutral_ramp() {
         let out = inversion.apply(COLOUR.scan(e));
         assert!(relative_error(out, e) < 1e-3, "{e:?} -> {out:?}");
     }
-    // The conversion's white is the scene's.
     let white = inversion.apply(COLOUR.scan([1.; 3]));
     assert!(relative_error(white, [WHITE; 3]) < 1e-4, "{white:?}");
 }
 
-/// A gain on the camera values before the conversion (another light, the scan's
-/// exposure, a camera's channel sensitivities) cancels: the base is in the same values
-/// and scales with them.
+/// With the base picked as the black point, a grey ramp stays neutral through the
+/// midtones and highlights, and rises steadily from black. Only the darkest greys,
+/// a hundredth of the scene's white, carry the fog's tint: the layers' fog differs, and
+/// the base, not the fog, renders black.
+#[test]
+fn a_grey_ramp_stays_neutral_with_the_base_picked() {
+    let inversion = Inversion::new(&COLOUR.picked(FilmType::Colour), false);
+    let mut last = 0f32;
+    for e in greys() {
+        let out = inversion.apply(COLOUR.scan(e));
+        let tolerance = if e[0] >= 0.04 { 0.02 } else { 0.2 };
+        let mean = (out[0] + out[1] + out[2]) / 3.;
+        assert!(
+            out.iter().all(|v| (v / mean - 1.).abs() < tolerance),
+            "{e:?} -> {out:?}"
+        );
+        assert!(mean > last, "{e:?} -> {out:?}");
+        last = mean;
+    }
+}
+
+/// With a picked base, a gain on the camera values before the conversion (another
+/// light, the scan's exposure, a camera's channel sensitivities) cancels: the base is
+/// in the same values and scales with them.
 #[test]
 fn a_gain_before_the_conversion_cancels() {
     let gain = [1.8, 1., 0.6];
-    let n = COLOUR.conversion(FilmType::Colour);
+    let n = COLOUR.picked(FilmType::Colour);
     let plain = Inversion::new(&n, false);
     let lit = Inversion::new(
         &NegativeConversion {
@@ -112,11 +164,15 @@ fn a_gain_before_the_conversion_cancels() {
 /// or the light, whatever the scan's colour.
 #[test]
 fn black_and_white_film_converts_to_equal_channels() {
-    let n = COLOUR.conversion(FilmType::BlackWhite);
-    let inversion = Inversion::new(&n, false);
-    for e in greys().chain(PATCHES) {
-        let out = inversion.apply(COLOUR.scan(e));
-        assert!(out[0] == out[1] && out[1] == out[2], "{out:?}");
+    for n in [
+        COLOUR.conversion(FilmType::BlackWhite),
+        COLOUR.picked(FilmType::BlackWhite),
+    ] {
+        let inversion = Inversion::new(&n, false);
+        for e in greys().chain(PATCHES) {
+            let out = inversion.apply(COLOUR.scan(e));
+            assert!(out[0] == out[1] && out[1] == out[2], "{out:?}");
+        }
     }
     let film = BLACK_WHITE.conversion(FilmType::BlackWhite);
     let inversion = Inversion::new(&film, false);
@@ -124,6 +180,25 @@ fn black_and_white_film_converts_to_equal_channels() {
         let out = inversion.apply(BLACK_WHITE.scan(e));
         assert!(relative_error(out, e) < 1e-3, "{e:?} -> {out:?}");
     }
+}
+
+/// A 0.10.0 conversion renders with the black point it never had: its thin end
+/// (`dmin`), which rendered at a dark grey, renders black, and `dmax` at 1.0 as
+/// before. The issue's frame: B&W, no base picked, Auto's levels.
+#[test]
+fn a_0_10_conversion_renders_its_thin_end_black_and_dmax_white() {
+    let saved = NegativeConversion {
+        base: [1.; 3],
+        dmin: [1.2539886; 3],
+        dmax: [1.8913952; 3],
+        ..NegativeConversion::new(FilmType::BlackWhite)
+    };
+    let inversion = Inversion::new(&saved, false);
+    let at = |d: f32| inversion.apply([10f32.powf(-d); 3]);
+    assert_eq!(at(1.2539886), [0.; 3]);
+    assert!(at(1.8913952).iter().all(|v| (v - 1.).abs() < 1e-4));
+    // In 0.10.0 the thin end rendered at 10^-R, R = (dmax − dmin) / 0.6: 0.087.
+    assert!(at(1.3)[0] < 0.02, "{:?}", at(1.3));
 }
 
 /// Camera values of 0, below it after black subtraction, or not numbers are the
@@ -183,11 +258,20 @@ fn auto_scan(film: &Film, highlight: Option<[f32; 3]>) -> CameraImage {
 fn unlevelled(film: &Film, kind: FilmType) -> Recipe {
     Recipe {
         negative: Some(NegativeConversion {
-            dmin: [0.; 3],
-            dmax: [1.5; 3],
-            ..film.conversion(kind)
+            base: film.base,
+            ..NegativeConversion::new(kind)
         }),
         ..Default::default()
+    }
+}
+
+/// The densities above `film`'s base of the scene's darkest and brightest greys.
+fn ends(film: &Film, kind: FilmType) -> NegativeConversion {
+    NegativeConversion {
+        film: kind,
+        base: film.base,
+        dmin: film.density([10f32.powf(-SCENE_DECADES); 3]),
+        dmax: film.density([1.; 3]),
     }
 }
 
@@ -208,7 +292,7 @@ fn assert_bounds(got: &NegativeConversion, want: &NegativeConversion, tolerance:
 fn auto_levels_the_frame_to_its_darkest_and_brightest_greys() {
     let r = unlevelled(&COLOUR, FilmType::Colour);
     let got = auto(&auto_scan(&COLOUR, None), &r).conversion;
-    assert_bounds(&got, &COLOUR.conversion(FilmType::Colour), 1e-3);
+    assert_bounds(&got, &ends(&COLOUR, FilmType::Colour), 1e-3);
     assert_eq!(
         NegativeConversion {
             dmin: [0.; 3],
@@ -226,7 +310,7 @@ fn auto_levels_black_and_white_film_alike_in_every_channel() {
     let got = auto(&auto_scan(&BLACK_WHITE, None), &r).conversion;
     assert!(got.dmin.iter().all(|d| *d == got.dmin[0]), "{got:?}");
     assert!(got.dmax.iter().all(|d| *d == got.dmax[0]), "{got:?}");
-    assert_bounds(&got, &BLACK_WHITE.conversion(FilmType::BlackWhite), 1e-3);
+    assert_bounds(&got, &ends(&BLACK_WHITE, FilmType::BlackWhite), 1e-3);
     assert_eq!(got.film, FilmType::BlackWhite);
 }
 
@@ -236,10 +320,11 @@ fn auto_levels_black_and_white_film_alike_in_every_channel() {
 #[test]
 fn a_coloured_highlight_does_not_cast_the_greys() {
     let r = unlevelled(&COLOUR, FilmType::Colour);
-    let im = auto_scan(&COLOUR, Some([3., 0.4, 0.15]));
+    let im = auto_scan(&COLOUR, Some([2.2, 0.4, 0.15]));
     let levelled = auto(&im, &r).conversion;
     let inversion = Inversion::new(&levelled, false);
-    for e in greys() {
+    // The picked base renders black, which leaves the fog's tint in the darkest greys.
+    for e in greys().filter(|e| e[0] >= 0.25) {
         let out = inversion.apply(COLOUR.scan(e));
         let spread = out.iter().copied().fold(0., f32::max)
             / out.iter().copied().fold(f32::INFINITY, f32::min);

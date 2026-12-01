@@ -3398,6 +3398,39 @@ fn a_converted_negative_renders_as_its_positive() {
     assert_ne!(shown(&negative, &plain).pixels, a.pixels);
 }
 
+/// A converted negative's white is its own brightest, but no lower than the
+/// conversion's `dmax` at 1: highlights the film holds above `dmax` (Auto places the
+/// midtones, not the densest film) roll off into the white point as a photo's do
+/// below its sensor's clip, rather than clipping at 1.
+#[test]
+fn a_converted_negatives_white_follows_its_highlights_above_dmax() {
+    use crate::develop::negative::synthetic::COLOUR;
+    use crate::model::negative::FilmType;
+    let measures = |gain: f32| {
+        let mut positive = film_scene();
+        for p in positive.pixels.iter_mut() {
+            *p = p.map(|v| v * gain);
+        }
+        let negative = COLOUR.scanned(&positive);
+        let r = Recipe {
+            negative: Some(COLOUR.conversion(FilmType::Colour)),
+            ..Default::default()
+        };
+        let camera = camera_stage(&negative.metadata, &r);
+        CurveSet::with_photo_measures((&negative).into(), &r, camera).measures
+    };
+    // Within `dmax`: the white is 1, as before.
+    let within = measures(1.);
+    assert!(within.sensor_white.abs() < 0.01, "{within:?}");
+    // Two stops above it: the white is the brightest, two stops up.
+    let above = measures(4.);
+    assert!((above.sensor_white - above.max).abs() < 1e-3, "{above:?}");
+    assert!(
+        (above.sensor_white - (within.max + 2.)).abs() < 0.05,
+        "{above:?} {within:?}"
+    );
+}
+
 /// Black & white film converts to equal channels before white balance: a scan of a
 /// toned base renders as greys at neutral white balance.
 #[test]
@@ -3564,7 +3597,7 @@ fn the_gpu_port_takes_a_raws_conversion_and_leaves_a_rendered_files_to_the_cpu()
         ..Default::default()
     };
     let params = pixel_params::pixel_params((&im).into(), &positive).unwrap();
-    assert_eq!(params.get(pixel_params::slot::NEGATIVE), [0.; 11]);
+    assert_eq!(params.get(pixel_params::slot::NEGATIVE), [0.; 14]);
     let converted = Recipe {
         negative: Some(COLOUR.conversion(FilmType::Colour)),
         ..positive

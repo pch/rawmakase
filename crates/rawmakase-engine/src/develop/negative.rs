@@ -10,16 +10,17 @@
 //! ```text
 //! d   = log10(base / max(v, EPS))            density above the film base
 //! d   = mean(d) in every channel             black & white film only
-//! R   = mean(dmax - dmin) / FILM_GAMMA       the scene's range, in decades
-//! out = 10 ^ ((d - dmax) / (dmax - dmin) · R)
+//! E   = 10 ^ ((d - black) · slope) - 1       scene exposure above the black point
+//! out = max(E, 0) / (10 ^ white - 1)
 //! ```
 //!
-//! so the frame's densest content (`dmax`, the scene's white) renders at 1.0 and its
-//! thinnest (`dmin`) at 10^-R, unclamped. The range read back through the film's
-//! contrast means a thin (underexposed or flat) negative gives a short scene range
-//! rather than being stretched to a fixed one. A gain on `v` before the conversion
-//! (the light, the scan's exposure) cancels, as `base` is measured in the same values
-//! and scales alike.
+//! with each channel's black point, slope and white from the recipe's levels
+//! ([`NegativeConversion::levels`]): the black point (the picked base, or the frame's
+//! thin end) renders black, `dmax` at 1.0, and denser film above it, unclamped. The
+//! slope reads density back through the film's contrast, so a thin (underexposed or
+//! flat) negative gives a short scene range rather than being stretched to a fixed one.
+//! With a picked base, a gain on `v` before the conversion (the light, the scan's
+//! exposure) cancels, as `base` is measured in the same values and scales alike.
 //!
 //! Wherever the camera image is reduced before the per-pixel stage (the measurement
 //! copy, pyramid levels, resampling) it is averaged before the conversion: that
@@ -30,27 +31,18 @@ use crate::model::recipe::Recipe;
 use anyhow::{Result, bail, ensure};
 use rawmakase_cancel::Cancel;
 
-/// The film's contrast (gamma): density per decade of scene exposure along the
-/// characteristic curve's straight line. A frame's scene range is its mean density
-/// range divided by it.
-///
-/// Provisional: about 0.6 is typical of colour negative film, and close for black &
-/// white film developed normally. A fixed scene range of two decades was tried first
-/// and crushed thin camera-scanned black & white negatives. To be fitted per stock once
-/// datasheet curves or a chart shot on film are available.
-pub(crate) const FILM_GAMMA: f32 = 0.6;
 /// The smallest camera value the conversion reads, so the logarithm stays finite: a
 /// scan that recorded no light is the densest film there is.
 const EPS: f32 = 1e-6;
 /// Bounds on the base-2 exponent in [`Inversion::apply`], matching `develop.wgsl`:
-/// keeps the scene-linear output finite (`[2^-30, 2^16]`) even on valid recipes with
-/// a narrow channel density range against an unlit sample, without clipping normal
-/// film densities or HDR highlights.
+/// keeps the scene-linear output finite (at most `2^16` times `dmax`'s) even on valid
+/// recipes with a narrow channel density range against an unlit sample, without
+/// clipping normal film densities or HDR highlights.
 const MIN_EXPONENT: f32 = -30.;
 const MAX_EXPONENT: f32 = 16.;
-/// The value the conversion's white (`dmax`) renders at, in every channel, before
-/// white balance: the white point the scene tone stage follows for a converted
-/// negative, in place of the sensor's clip (which is the film base's end).
+/// The value a conversion's `dmax` renders at, in every channel, before white balance:
+/// the least white point the scene tone stage takes for a converted negative, in
+/// place of the sensor's clip (which is the film base's end).
 pub(crate) const WHITE: f32 = 1.;
 /// The share of the sensor's white (a camera value over the as-shot white balance,
 /// `Metadata::wb`; a rendered file's linear value) from which a channel counts as
@@ -58,9 +50,9 @@ pub(crate) const WHITE: f32 = 1.;
 const CLIPPED: f32 = 0.98;
 
 /// A conversion prepared for rendering: the per-render constants of a
-/// [`NegativeConversion`], so each pixel costs a logarithm, a few multiplies and an
-/// exponential per channel. Base-2 logarithms throughout, with the decimal constants
-/// folded in.
+/// [`NegativeConversion`]'s [`Levels`](crate::model::negative::Levels), so each pixel
+/// costs a logarithm, a few multiplies and an exponential per channel. Base-2
+/// logarithms throughout, with the decimal constants folded in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Inversion {
     /// Black & white film: one density, the channels' mean.
@@ -70,10 +62,12 @@ pub(crate) struct Inversion {
     rendered: bool,
     /// log2 of the film base.
     log_base: [f32; 3],
-    /// `dmax` in base-2 units (`dmax · log2 10`).
-    dmax: [f32; 3],
-    /// R / (dmax − dmin): from density above `dmax` to the log of the output.
+    /// The black point's density above the base, in base-2 units (`black · log2 10`).
+    black: [f32; 3],
+    /// The levels' slope: base-2 logs of scene exposure per base-2 unit of density.
     stretch: [f32; 3],
+    /// `1 / (10^white − 1)`: the output at `dmax` is 1.
+    scale: [f32; 3],
 }
 
 impl Inversion {
@@ -86,37 +80,33 @@ impl Inversion {
     }
 
     pub(crate) fn new(n: &NegativeConversion, rendered: bool) -> Self {
-        // Black & white film has one density, and so one pair of bounds: their mean,
-        // should a recipe hold one per channel.
-        let n = &match n.film {
-            FilmType::BlackWhite => n.with_film(FilmType::BlackWhite),
-            FilmType::Colour => n.clone(),
-        };
-        let log2_10 = std::f32::consts::LOG2_10;
-        let decades = decades(n);
+        let levels = n.levels();
         Self {
             black_white: n.film == FilmType::BlackWhite,
             rendered,
             log_base: n.base.map(f32::log2),
-            dmax: n.dmax.map(|d| d * log2_10),
-            stretch: std::array::from_fn(|c| decades / (n.dmax[c] - n.dmin[c])),
+            black: levels.black.map(|d| d * std::f32::consts::LOG2_10),
+            stretch: levels.slope,
+            scale: levels.white.map(|w| 1. / (10f32.powf(w) - 1.)),
         }
     }
 
-    /// The positive of camera sample `v`: scene-linear values with the film's `dmax`
-    /// at [`WHITE`], bounded to `[2^-30, 2^16]` so valid narrow-range recipes stay finite.
+    /// The positive of camera sample `v`: scene-linear values, 0 at the black point and
+    /// below it, and 1 at the film's `dmax`, with denser film above it (at most `2^16`
+    /// times it, so valid narrow-range recipes stay finite).
     #[inline]
     pub(crate) fn apply(&self, v: [f32; 3]) -> [f32; 3] {
         let d = self.density_log2(v);
         std::array::from_fn(|c| {
-            ((d[c] - self.dmax[c]) * self.stretch[c])
+            let e = ((d[c] - self.black[c]) * self.stretch[c])
                 .clamp(MIN_EXPONENT, MAX_EXPONENT)
-                .exp2()
+                .exp2();
+            (e - 1.).max(0.) * self.scale[c]
         })
     }
 
     /// Density above the film base of camera sample `v`, in the recipe's decimal
-    /// units: what `dmin` and `dmax` bound (black & white film: the mean, in every
+    /// units: what `dmin` and `dmax` are in (black & white film: the mean, in every
     /// channel).
     pub(crate) fn density(&self, v: [f32; 3]) -> [f32; 3] {
         self.density_log2(v).map(|d| d / std::f32::consts::LOG2_10)
@@ -129,14 +119,15 @@ impl Inversion {
     }
 
     /// The constants the GPU port reads (`slot::NEGATIVE`): on, black & white, the base's
-    /// log2, `dmax` in base-2 units and the stretch.
-    pub(crate) fn gpu(&self) -> [f32; 11] {
-        let mut out = [0.; 11];
+    /// log2, the black point in base-2 units, the stretch and the scale.
+    pub(crate) fn gpu(&self) -> [f32; 14] {
+        let mut out = [0.; 14];
         out[0] = 1.;
         out[1] = self.black_white as u8 as f32;
         out[2..5].copy_from_slice(&self.log_base);
-        out[5..8].copy_from_slice(&self.dmax);
+        out[5..8].copy_from_slice(&self.black);
         out[8..11].copy_from_slice(&self.stretch);
+        out[11..14].copy_from_slice(&self.scale);
         out
     }
 
@@ -157,12 +148,6 @@ impl Inversion {
             d
         }
     }
-}
-
-/// The scene's range in decades that conversion `n` renders between its thin end
-/// (10^-decades) and white: its mean density range through [`FILM_GAMMA`].
-pub(crate) fn decades(n: &NegativeConversion) -> f32 {
-    (0..3).map(|c| n.dmax[c] - n.dmin[c]).sum::<f32>() / 3. / FILM_GAMMA
 }
 
 /// The light the film let through at camera sample `v`: a RAW's camera values as they
@@ -450,6 +435,8 @@ fn percentiles(samples: &[[f32; 3]], p: f32) -> [f32; 3] {
 pub(crate) mod synthetic {
     use super::*;
 
+    use crate::model::negative::{FILM_GAMMA, UNPICKED_BASE};
+
     /// Decades of the synthetic scene: from 10^-SCENE_DECADES to 1.
     pub(crate) const SCENE_DECADES: f32 = 2.;
     /// A film: its base (an orange mask for colour film), each dye layer's gamma and
@@ -474,28 +461,35 @@ pub(crate) mod synthetic {
         fog: [0.1; 3],
     };
     impl Film {
-        /// The layers' densities above the base for scene exposure `e`: the
-        /// characteristic curve's straight line, the scene's darkest tone at the fog.
+        /// The layers' densities above the base for scene exposure `e`: base and fog
+        /// where no light fell, rising through a toe at the scene's darkest tone
+        /// (10^-SCENE_DECADES) into the characteristic curve's straight line.
         pub(crate) fn density(&self, e: [f32; 3]) -> [f32; 3] {
-            std::array::from_fn(|c| {
-                self.gamma[c] * (e[c].max(1e-9).log10() + SCENE_DECADES) + self.fog[c]
-            })
+            let toe = 10f32.powf(-SCENE_DECADES);
+            std::array::from_fn(|c| self.fog[c] + self.gamma[c] * (1. + e[c].max(0.) / toe).log10())
         }
         /// The scan of the negative exposed to `e`, in camera values.
         pub(crate) fn scan(&self, e: [f32; 3]) -> [f32; 3] {
             let d = self.density(e);
             std::array::from_fn(|c| self.base[c] * 10f32.powf(-d[c]))
         }
-        /// The conversion of `film` with this film's base and the densities of the
-        /// scene's darkest and brightest greys as its bounds: what the picker and Auto
-        /// would measure.
+        /// The conversion of `film` that gives back the scene: no base picked, the
+        /// black point at the fog (no light) and `dmax` at the scene's 1.0, densities
+        /// of the scan itself.
         pub(crate) fn conversion(&self, film: FilmType) -> NegativeConversion {
+            let scan = |d: [f32; 3]| std::array::from_fn(|c| d[c] - self.base[c].log10());
             NegativeConversion {
                 film,
-                base: self.base,
-                dmin: self.density([10f32.powf(-SCENE_DECADES); 3]),
-                dmax: self.density([1.; 3]),
+                base: UNPICKED_BASE,
+                dmin: scan(self.fog),
+                dmax: scan(self.density([1.; 3])),
             }
+            .with_film(film)
+        }
+        /// [`Self::conversion`] with this film's base picked: the black point at the
+        /// base, midtones where they were.
+        pub(crate) fn picked(&self, film: FilmType) -> NegativeConversion {
+            self.conversion(film).with_base(self.base)
         }
         /// The scan of this film's negative of `positive`, whose values are scene
         /// exposures within the film's range.
