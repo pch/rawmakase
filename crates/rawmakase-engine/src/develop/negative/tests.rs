@@ -235,124 +235,272 @@ fn a_rendered_scan_converts_its_own_linear_values() {
     }
 }
 
-/// A scan for Auto, 300 × 200, of `film`'s negative of a grey ramp across the scene's
-/// range, with flat ends, above colour patches. `highlight` replaces the last patch.
-fn auto_scan(film: &Film, highlight: Option<[f32; 3]>) -> CameraImage {
-    image(300, 200, |x, y| {
-        let (u, v) = (x as f32 / 300., y as f32 / 200.);
-        let e = if v < 0.6 {
-            let t = ((u - 0.1) / 0.8).clamp(0., 1.);
-            [10f32.powf(-SCENE_DECADES * (1. - t)); 3]
-        } else {
-            let patch = ((u * 5.) as usize).min(4);
-            match highlight {
-                Some(h) if patch == 4 => h,
-                _ => PATCHES[patch],
-            }
-        };
-        film.scan(e)
-    })
+/// Scene exposures for Auto, 300 × 200: a deep shadow down the left tenth (the frame's
+/// thinnest film), a grey ramp along the bottom fifth from a hundredth of the scene's
+/// white to above it, as far above middle grey as below, and above the ramp texture
+/// around middle grey: squares a stop and a third either side of it, mixed with
+/// colour patches for a colour frame. Its midtones average middle grey.
+fn auto_scene(colour: bool) -> impl Fn(u32, u32) -> [f32; 3] {
+    move |x, y| {
+        if x < 30 {
+            return [0.004; 3];
+        }
+        if y >= 160 {
+            let t = (x - 30) as f32 / 269.;
+            let below = MID_GREY.log10() + SCENE_DECADES;
+            return [MID_GREY * 10f32.powf(below * (2. * t - 1.)); 3];
+        }
+        let (cx, cy) = (x / 6, y / 6);
+        let grey = MID_GREY * 10f32.powf(if (cx + cy) % 2 == 0 { 0.4 } else { -0.4 });
+        if colour && (cx + 2 * cy) % 7 == 3 {
+            // A saturated colour as bright, in the mean of its logs, as the grey.
+            let p = PATCHES[((cx + cy) % 5) as usize];
+            let mean = (p[0] * p[1] * p[2]).cbrt();
+            return p.map(|v| v * grey / mean);
+        }
+        [grey; 3]
+    }
 }
 
-/// The recipe Auto starts from: the film's base, not yet levelled.
-fn unlevelled(film: &Film, kind: FilmType) -> Recipe {
+/// `film`'s scan of `scene`, 300 × 200.
+fn scanned(film: &Film, scene: impl Fn(u32, u32) -> [f32; 3]) -> CameraImage {
+    image(300, 200, |x, y| film.scan(scene(x, y)))
+}
+
+/// `scene` with a bright sky, flat, across its top `rows`.
+fn with_sky(
+    scene: impl Fn(u32, u32) -> [f32; 3],
+    rows: u32,
+    sky: f32,
+) -> impl Fn(u32, u32) -> [f32; 3] {
+    move |x, y| if y < rows { [sky; 3] } else { scene(x, y) }
+}
+
+/// The recipe Auto starts from: `kind`'s conversion, nothing measured, with `film`'s
+/// base picked or not.
+fn unlevelled(film: &Film, kind: FilmType, picked: bool) -> Recipe {
+    let n = NegativeConversion::new(kind);
     Recipe {
-        negative: Some(NegativeConversion {
-            base: film.base,
-            ..NegativeConversion::new(kind)
+        negative: Some(match picked {
+            true => n.with_base(film.base),
+            false => n,
         }),
         ..Default::default()
     }
 }
 
-/// The densities above `film`'s base of the scene's darkest and brightest greys.
-fn ends(film: &Film, kind: FilmType) -> NegativeConversion {
-    NegativeConversion {
-        film: kind,
-        base: film.base,
-        dmin: film.density([10f32.powf(-SCENE_DECADES); 3]),
-        dmax: film.density([1.; 3]),
+/// Auto's result on `im`, which must measure.
+fn auto(im: &CameraImage, r: &Recipe) -> AutoLevels {
+    auto_negative(im, r, Cancel::NEVER).unwrap()
+}
+
+/// What scene exposure `e` renders at, before white balance, through `n`, scanned
+/// on `film`.
+fn rendered(film: &Film, n: &NegativeConversion, e: [f32; 3]) -> [f32; 3] {
+    Inversion::new(n, false).apply(film.scan(e))
+}
+
+/// Auto meters the frame's texture and places it at middle grey: a grey at middle
+/// grey renders there, within a few percent, for either film, picked or not. Only the
+/// levels are Auto's: the film and the base stay.
+#[test]
+fn auto_places_the_textured_midtones_at_middle_grey() {
+    for (film, kind) in [
+        (&BLACK_WHITE, FilmType::BlackWhite),
+        (&COLOUR, FilmType::Colour),
+    ] {
+        let im = scanned(film, auto_scene(kind == FilmType::Colour));
+        for picked in [false, true] {
+            let r = unlevelled(film, kind, picked);
+            let got = auto(&im, &r).conversion;
+            assert_eq!(
+                (got.film, got.base),
+                (kind, r.negative.as_ref().unwrap().base)
+            );
+            assert!(got.levels_measured());
+            let mid = rendered(film, &got, [MID_GREY; 3]);
+            assert!(
+                mid.iter().all(|v| (v / MID_GREY - 1.).abs() < 0.06),
+                "{kind:?} picked {picked}: {mid:?}"
+            );
+        }
     }
 }
 
-fn assert_bounds(got: &NegativeConversion, want: &NegativeConversion, tolerance: f32) {
-    for c in 0..3 {
+/// Without a picked base, Auto puts the black point at the frame's thinnest film; with
+/// one, the base renders black. Either way the thinnest film renders at or near black.
+#[test]
+fn auto_puts_the_black_point_at_the_thin_end_or_the_base() {
+    for (film, kind) in [
+        (&BLACK_WHITE, FilmType::BlackWhite),
+        (&COLOUR, FilmType::Colour),
+    ] {
+        let im = scanned(film, auto_scene(kind == FilmType::Colour));
+        let unpicked = auto(&im, &unlevelled(film, kind, false)).conversion;
+        assert!(!unpicked.base_picked());
+        let shadow = rendered(film, &unpicked, [0.004; 3]);
+        assert!(shadow.iter().all(|v| *v < 1e-3), "{kind:?}: {shadow:?}");
+        let picked = auto(&im, &unlevelled(film, kind, true)).conversion;
+        assert_eq!(Inversion::new(&picked, false).apply(film.base), [0.; 3]);
+        let shadow = rendered(film, &picked, [0.004; 3]);
+        assert!(shadow.iter().all(|v| *v < 0.01), "{kind:?}: {shadow:?}");
+    }
+}
+
+/// Picking the base before Auto or after it gives the same conversion, exactly, and
+/// picking it after Auto leaves the midtones where Auto put them.
+#[test]
+fn picking_the_base_before_or_after_auto_gives_the_same_conversion() {
+    for (film, kind) in [
+        (&BLACK_WHITE, FilmType::BlackWhite),
+        (&COLOUR, FilmType::Colour),
+    ] {
+        let im = scanned(film, auto_scene(kind == FilmType::Colour));
+        let base_then_auto = auto(&im, &unlevelled(film, kind, true)).conversion;
+        let auto_alone = auto(&im, &unlevelled(film, kind, false)).conversion;
+        let auto_then_base = auto_alone.with_base(film.base);
+        assert_eq!(base_then_auto, auto_then_base, "{kind:?}");
+        let before = rendered(film, &auto_alone, [MID_GREY; 3]);
+        let after = rendered(film, &auto_then_base, [MID_GREY; 3]);
+        for c in 0..3 {
+            assert!(
+                (after[c] / before[c] - 1.).abs() < 0.05,
+                "{kind:?}: {before:?} {after:?}"
+            );
+        }
+    }
+}
+
+/// A bright, flat sky across a third of the frame, or a small specular highlight far
+/// brighter than anything else, doesn't move the midtones: Auto meters texture. The
+/// sky renders above 1, for the white point and Highlights to take.
+#[test]
+fn a_flat_sky_or_a_specular_highlight_leaves_the_midtones() {
+    for (film, kind) in [
+        (&BLACK_WHITE, FilmType::BlackWhite),
+        (&COLOUR, FilmType::Colour),
+    ] {
+        let r = unlevelled(film, kind, false);
+        let scene = auto_scene(kind == FilmType::Colour);
+        let alone = auto(&scanned(film, &scene), &r).conversion;
+        let want = rendered(film, &alone, [MID_GREY; 3]);
+        let sky = auto(&scanned(film, with_sky(&scene, 70, 4.)), &r).conversion;
+        let specular = auto(
+            &scanned(film, |x, y| {
+                match (100..112).contains(&x) && (60..72).contains(&y) {
+                    true => [60.; 3],
+                    false => scene(x, y),
+                }
+            }),
+            &r,
+        )
+        .conversion;
+        for n in [&sky, &specular] {
+            let got = rendered(film, n, [MID_GREY; 3]);
+            assert!(
+                (0..3).all(|c| (got[c] / want[c] - 1.).abs() < 0.04),
+                "{kind:?}: {got:?} against {want:?}"
+            );
+        }
+        let bright = rendered(film, &sky, [4.; 3]);
+        assert!(bright.iter().all(|v| *v > 1.), "{kind:?}: {bright:?}");
+    }
+}
+
+/// Dust and specks on the scan, single pixels far denser or thinner than the film
+/// around them, don't change Auto's levels.
+#[test]
+fn dust_and_specks_leave_autos_levels() {
+    for (film, kind) in [
+        (&BLACK_WHITE, FilmType::BlackWhite),
+        (&COLOUR, FilmType::Colour),
+    ] {
+        let r = unlevelled(film, kind, false);
+        let clean = scanned(film, auto_scene(kind == FilmType::Colour));
+        let mut dusty = clean.clone();
+        // One pixel in about 150, alternately dark (dust) and clear (a scratch).
+        let mut state = 0x2545_f491_u32;
+        for (i, p) in dusty.pixels.iter_mut().enumerate() {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            if state.is_multiple_of(150) {
+                *p = match i % 2 {
+                    0 => p.map(|v| v * 0.01),
+                    _ => film.base,
+                };
+            }
+        }
+        let (a, b) = (auto(&clean, &r).conversion, auto(&dusty, &r).conversion);
+        for c in 0..3 {
+            assert!(
+                (a.dmin[c] - b.dmin[c]).abs() < 0.01 && (a.dmax[c] - b.dmax[c]).abs() < 0.01,
+                "{kind:?}: {a:?} {b:?}"
+            );
+        }
+    }
+}
+
+/// Auto keeps a colour negative's greys grey, from black through the highlights,
+/// whatever its layers' gammas and the mask; a picked base keeps them grey but for the
+/// darkest, which carry the fog's tint.
+#[test]
+fn auto_keeps_a_colour_negatives_greys_neutral() {
+    let im = scanned(&COLOUR, auto_scene(true));
+    for picked in [false, true] {
+        let n = auto(&im, &unlevelled(&COLOUR, FilmType::Colour, picked)).conversion;
+        for e in greys() {
+            let out = rendered(&COLOUR, &n, e);
+            let mean = (out[0] + out[1] + out[2]) / 3.;
+            let tolerance = if picked && e[0] < 0.04 { 0.25 } else { 0.03 };
+            assert!(
+                out.iter().all(|v| (v / mean - 1.).abs() < tolerance),
+                "picked {picked}: {e:?} -> {out:?}"
+            );
+        }
+    }
+}
+
+/// Black & white film has one density, so one level for every channel.
+#[test]
+fn auto_levels_black_and_white_film_alike_in_every_channel() {
+    let im = scanned(&COLOUR, auto_scene(true));
+    for picked in [false, true] {
+        let got = auto(&im, &unlevelled(&COLOUR, FilmType::BlackWhite, picked)).conversion;
+        assert!(got.dmin.iter().all(|d| *d == got.dmin[0]), "{got:?}");
+        assert!(got.dmax.iter().all(|d| *d == got.dmax[0]), "{got:?}");
+        assert_eq!(got.film, FilmType::BlackWhite);
+    }
+}
+
+/// A coloured highlight denser in one layer than the frame's white doesn't set that
+/// layer's balance: it is read from the near-neutral tones, so greys still render
+/// grey.
+#[test]
+fn a_coloured_highlight_does_not_cast_the_greys() {
+    let scene = auto_scene(true);
+    let im = scanned(&COLOUR, |x, y| {
+        match (200..260).contains(&x) && (20..140).contains(&y) {
+            true => [3., 0.4, 0.15],
+            false => scene(x, y),
+        }
+    });
+    let n = auto(&im, &unlevelled(&COLOUR, FilmType::Colour, false)).conversion;
+    for e in greys().filter(|e| e[0] >= 0.02) {
+        let out = rendered(&COLOUR, &n, e);
+        let mean = (out[0] + out[1] + out[2]) / 3.;
         assert!(
-            (got.dmin[c] - want.dmin[c]).abs() < tolerance
-                && (got.dmax[c] - want.dmax[c]).abs() < tolerance,
-            "{got:?} against {want:?}"
+            out.iter().all(|v| (v / mean - 1.).abs() < 0.03),
+            "{e:?} -> {out:?}"
         );
     }
 }
 
-/// Auto measures the frame's thin and dense ends: on a frame whose darkest and
-/// brightest tones are greys, the densities of those greys. Only the bounds are
-/// Auto's.
-#[test]
-fn auto_levels_the_frame_to_its_darkest_and_brightest_greys() {
-    let r = unlevelled(&COLOUR, FilmType::Colour);
-    let got = auto(&auto_scan(&COLOUR, None), &r).conversion;
-    assert_bounds(&got, &ends(&COLOUR, FilmType::Colour), 1e-3);
-    assert_eq!(
-        NegativeConversion {
-            dmin: [0.; 3],
-            dmax: [1.5; 3],
-            ..got
-        },
-        *r.negative.as_ref().unwrap()
-    );
-}
-
-/// Black & white film has one density, so one pair of ends for every channel.
-#[test]
-fn auto_levels_black_and_white_film_alike_in_every_channel() {
-    let r = unlevelled(&BLACK_WHITE, FilmType::BlackWhite);
-    let got = auto(&auto_scan(&BLACK_WHITE, None), &r).conversion;
-    assert!(got.dmin.iter().all(|d| *d == got.dmin[0]), "{got:?}");
-    assert!(got.dmax.iter().all(|d| *d == got.dmax[0]), "{got:?}");
-    assert_bounds(&got, &ends(&BLACK_WHITE, FilmType::BlackWhite), 1e-3);
-    assert_eq!(got.film, FilmType::BlackWhite);
-}
-
-/// A coloured highlight denser in one layer than the frame's white does not set that
-/// layer's dense end: it is read from the densest near-neutral tones, so greys still
-/// render grey. Per-channel ends alone would have tinted them.
-#[test]
-fn a_coloured_highlight_does_not_cast_the_greys() {
-    let r = unlevelled(&COLOUR, FilmType::Colour);
-    let im = auto_scan(&COLOUR, Some([2.2, 0.4, 0.15]));
-    let levelled = auto(&im, &r).conversion;
-    let inversion = Inversion::new(&levelled, false);
-    // The picked base renders black, which leaves the fog's tint in the darkest greys.
-    for e in greys().filter(|e| e[0] >= 0.25) {
-        let out = inversion.apply(COLOUR.scan(e));
-        let spread = out.iter().copied().fold(0., f32::max)
-            / out.iter().copied().fold(f32::INFINITY, f32::min);
-        assert!(spread < 1.01, "{e:?} -> {out:?}");
-    }
-    let n = r.negative.as_ref().unwrap();
-    let densities: Vec<[f32; 3]> = im
-        .pixels
-        .iter()
-        .map(|p| Inversion::new(n, false).density(*p))
-        .collect();
-    let per_channel = Inversion::new(
-        &NegativeConversion {
-            dmin: percentiles(&densities, AUTO_PERCENTILE),
-            dmax: percentiles(&densities, 1. - AUTO_PERCENTILE),
-            ..n.clone()
-        },
-        false,
-    );
-    let out = per_channel.apply(COLOUR.scan([0.5; 3]));
-    assert!(out[0] < out[1] * 0.95, "{out:?}");
-}
-
 /// A sliver of the film holder inside the crop, which recorded no light (a thousandth
 /// of the sensor's white, as camera scans of film in a holder record it: flare and the
-/// black level's noise), along one edge with a blurred border, covering up to about 5%
+/// black level's noise), along one edge with a blurred border, covering up to about 7%
 /// of the crop.
-fn with_holder(im: &CameraImage, _film: &Film, side: usize, share: f32) -> CameraImage {
+fn with_holder(im: &CameraImage, side: usize, share: f32) -> CameraImage {
     let (w, h) = (im.width as f32, im.height as f32);
     let holder = [0.001; 3];
     let mut out = im.clone();
@@ -373,64 +521,31 @@ fn with_holder(im: &CameraImage, _film: &Film, side: usize, share: f32) -> Camer
     out
 }
 
-/// Auto's result on `im`, which must measure.
-fn auto(im: &CameraImage, r: &Recipe) -> AutoLevels {
-    auto_negative(im, r, Cancel::NEVER).unwrap()
-}
-
-/// The levels of `im` as every sample inside the crop, less the 3% inset and clipped
-/// samples, gives them, nothing else left out: what Auto must give whatever the crop
-/// holds.
-fn levels_as_measured(im: &CameraImage, r: &Recipe) -> NegativeConversion {
-    use crate::develop::auto::{WHITE_BALANCE_EDGE, analysis_edge, crop_grid};
-    let n = r.negative.as_ref().unwrap();
-    let small = crate::develop::preview(im, analysis_edge(im, r, WHITE_BALANCE_EDGE));
-    let inversion = Inversion::new(n, small.metadata.is_rendered());
-    let densities: Vec<[f32; 3]> = crop_grid(&small, r, AUTO_INSET)
-        .samples
-        .into_iter()
-        .filter(|(_, p)| !clipped(*p, &small.metadata))
-        .map(|(_, p)| inversion.density(p))
-        .collect();
-    let (dmin, dmax) = match n.film {
-        FilmType::BlackWhite => (
-            percentiles(&densities, AUTO_PERCENTILE),
-            percentiles(&densities, 1. - AUTO_PERCENTILE),
-        ),
-        FilmType::Colour => colour_ends(&densities),
-    };
-    NegativeConversion {
-        dmin,
-        dmax,
-        ..n.clone()
-    }
-}
-
-/// A holder's sliver inside the crop, along any edge, for either film: Auto measures
-/// it as part of the frame (it can't be told reliably from the scene's own dense
-/// areas), so the levels are the crop's as it is, darker than the frame alone gives
-/// them, and Auto says the crop holds part of the holder. The frame alone gets no such
-/// note.
+/// A holder's sliver inside the crop, along any edge, for either film: Auto says the
+/// crop holds part of the holder, and measures it as part of the frame all the same.
+/// Being flat, it doesn't move the midtones' brightness, though it can sway a colour
+/// negative's balance (it reads as the densest grey there is). The frame alone gets no
+/// such note.
 #[test]
-fn auto_says_the_crop_holds_a_holder_sliver_and_measures_it() {
+fn auto_says_the_crop_holds_a_holder_sliver() {
     for (film, kind) in [
         (&BLACK_WHITE, FilmType::BlackWhite),
         (&COLOUR, FilmType::Colour),
     ] {
-        let r = unlevelled(film, kind);
-        let frame = auto_scan(film, None);
+        let r = unlevelled(film, kind, true);
+        let frame = scanned(film, auto_scene(kind == FilmType::Colour));
         let alone = auto(&frame, &r);
         assert!(!alone.holder_in_crop, "{kind:?}");
+        let want = rendered(film, &alone.conversion, [MID_GREY; 3]);
         for side in 0..4 {
-            for share in [0.045, 0.05] {
-                let im = with_holder(&frame, film, side, share);
-                let got = auto(&im, &r);
+            for share in [0.065, 0.07] {
+                let got = auto(&with_holder(&frame, side, share), &r);
                 assert!(got.holder_in_crop, "{kind:?} side {side} {share}");
-                assert_eq!(got.conversion, levels_as_measured(&im, &r), "{kind:?}");
+                let mid = rendered(film, &got.conversion, [MID_GREY; 3]);
+                let mean = |v: [f32; 3]| (v[0] + v[1] + v[2]) / 3.;
                 assert!(
-                    got.conversion.dmax[1] > alone.conversion.dmax[1] + 0.5,
-                    "{kind:?} side {side} {share}: {:?}",
-                    got.conversion
+                    (mean(mid) / mean(want) - 1.).abs() < 0.1,
+                    "{kind:?} side {side} {share}: {mid:?} against {want:?}"
                 );
             }
         }
@@ -455,116 +570,26 @@ fn sky_frame(base: f32, sky: u32, holder: u32) -> CameraImage {
 }
 fn on_base(base: f32, kind: FilmType) -> Recipe {
     Recipe {
-        negative: Some(NegativeConversion {
-            base: [base; 3],
-            ..NegativeConversion::new(kind)
-        }),
+        negative: Some(NegativeConversion::new(kind).with_base([base; 3])),
         ..Default::default()
     }
 }
 
-/// A sky along a whole edge is measured as the photo's own, for either film: its
-/// density is the white, and it renders as white. On a bright base (0.8) Auto says
-/// nothing of a holder. On a dark one (0.1) the sky lets through less than a holder's
-/// light floor, so Auto may say the crop holds part of the holder: a needless note,
-/// with the levels as they are. The review's cases: the sky was cut as holder, and
-/// rendered at 23 times white.
+/// The holder note is detection only. A sky along a whole edge, on a bright base, gets
+/// none; on a dark one (0.1) the sky lets through less than a holder's light floor, so
+/// Auto may say the crop holds part of the holder: a needless note, with the levels as
+/// they are. A holder above a sky along the same edge gets one.
 #[test]
-fn auto_measures_a_sky_along_an_edge_whatever_the_base() {
+fn the_holder_note_is_only_a_note() {
     for kind in [FilmType::BlackWhite, FilmType::Colour] {
         for (base, note) in [(0.8, false), (0.1, true)] {
-            let r = on_base(base, kind);
-            let im = sky_frame(base, 16, 0);
-            let got = auto(&im, &r);
-            assert_eq!(got.conversion, levels_as_measured(&im, &r), "{kind:?}");
-            assert!(
-                got.conversion.dmax.iter().all(|d| (d - 1.5).abs() < 0.02),
-                "{kind:?} on {base}: {:?}",
-                got.conversion
-            );
-            let sky = Inversion::new(&got.conversion, false).apply([base * 10f32.powf(-1.5); 3]);
-            assert!(
-                sky.iter().all(|v| (v - 1.).abs() < 0.05),
-                "{kind:?} on {base}: the sky renders at {sky:?}"
-            );
+            let got = auto(&sky_frame(base, 16, 0), &on_base(base, kind));
             assert_eq!(got.holder_in_crop, note, "{kind:?} on {base}");
+            got.conversion.validate().unwrap();
         }
-    }
-}
-
-/// A holder above a sky along the same edge: both are measured, nothing cut, and Auto
-/// says the crop holds part of the holder. The review's case: the holder and the sky
-/// formed one region, which was cut whole, and the sky rendered at 23 times white.
-#[test]
-fn auto_measures_a_holder_beside_a_sky_and_says_so() {
-    for kind in [FilmType::BlackWhite, FilmType::Colour] {
-        let r = on_base(0.8, kind);
-        for holder in [8, 10, 12] {
-            let im = sky_frame(0.8, 16, holder);
-            let got = auto(&im, &r);
-            assert_eq!(got.conversion, levels_as_measured(&im, &r), "{kind:?}");
+        for holder in [12, 14, 16] {
+            let got = auto(&sky_frame(0.8, 24, holder), &on_base(0.8, kind));
             assert!(got.holder_in_crop, "{kind:?} {holder}");
-            // The sky is measured: the white is no thinner than its density.
-            assert!(
-                got.conversion.dmax.iter().all(|d| *d >= 1.48),
-                "{kind:?} {holder}: {:?}",
-                got.conversion
-            );
-        }
-    }
-}
-
-/// A dense area of the frame's own away from its edges, apart from the rest (a bright
-/// window, the sun), is part of the photo, not no light: Auto keeps it.
-#[test]
-fn auto_keeps_a_separate_dense_area_inside_the_frame() {
-    let r = unlevelled(&BLACK_WHITE, FilmType::BlackWhite);
-    let window = BLACK_WHITE.scan([20.; 3]);
-    let mut im = auto_scan(&BLACK_WHITE, None);
-    for (i, p) in im.pixels.iter_mut().enumerate() {
-        let (x, y) = (i as u32 % 300, i as u32 / 300);
-        if (120..180).contains(&x) && (70..130).contains(&y) {
-            *p = window;
-        }
-    }
-    let got = auto(&im, &r).conversion;
-    let window_density = BLACK_WHITE.density([20.; 3])[0];
-    assert!(
-        (got.dmax[0] - window_density).abs() < 0.02,
-        "{got:?} {window_density}"
-    );
-}
-
-/// A highlight near the crop's edge, apart from the rest of the frame by a gap in
-/// density, is measured as the photo's own: one 20 pixels in from the left edge
-/// of a 256 × 192 frame, and one touching that edge along a short stretch of it, are
-/// kept as the one in the middle is, for either film (the review's case: the one
-/// near the edge was cut as no light, and rendered at 23 times white).
-#[test]
-fn auto_keeps_a_highlight_near_or_briefly_touching_the_edge() {
-    for (film, kind) in [
-        (&BLACK_WHITE, FilmType::BlackWhite),
-        (&COLOUR, FilmType::Colour),
-    ] {
-        let r = unlevelled(film, kind);
-        let highlight = film.density([1.; 3]);
-        for (x0, y0) in [(90, 70), (20, 70), (0, 70)] {
-            let im = image(256, 192, |x, y| {
-                let e = if (x0..x0 + 20).contains(&x) && (y0..y0 + 50).contains(&y) {
-                    1.
-                } else {
-                    // A frame up to 0.3, its own white well below the highlight.
-                    10f32.powf(-2. + 1.48 * x as f32 / 255.)
-                };
-                film.scan([e; 3])
-            });
-            let got = auto(&im, &r).conversion;
-            for c in 0..3 {
-                assert!(
-                    (got.dmax[c] - highlight[c]).abs() < 0.02,
-                    "{kind:?} at x {x0}: {got:?}, highlight {highlight:?}"
-                );
-            }
         }
     }
 }
@@ -574,8 +599,8 @@ fn auto_keeps_a_highlight_near_or_briefly_touching_the_edge() {
 /// noise. A cancelled Auto stops with an error.
 #[test]
 fn auto_refuses_what_it_cannot_level() {
-    let r = unlevelled(&COLOUR, FilmType::Colour);
-    let frame = auto_scan(&COLOUR, None);
+    let r = unlevelled(&COLOUR, FilmType::Colour, true);
+    let frame = scanned(&COLOUR, auto_scene(true));
     let error = auto_negative(&frame, &Recipe::default(), Cancel::NEVER).unwrap_err();
     assert!(error.to_string().contains("film type"), "{error}");
     let blank = image(300, 200, |_, _| [0.4, 0.2, 0.1]);
