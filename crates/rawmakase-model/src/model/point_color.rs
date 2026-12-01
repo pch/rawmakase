@@ -267,8 +267,9 @@ impl PointColor {
     /// The rest of the swatch may be invalid: a drag can put right a range that
     /// misses the sampled value, and moves one range while another is broken.
     pub fn move_handle(&mut self, range: Range, handle: Handle, t: f32) {
-        // A catalog's JSON, which nothing checks, can hold any points; the
-        // neighbours' limits below need them in order and finite.
+        // Stored edits are read without such swatches, but this takes any swatch a
+        // caller builds, and the neighbours' limits below need the points in order
+        // and finite.
         if !t.is_finite() || !movable(&self.range_points(range)) {
             return;
         }

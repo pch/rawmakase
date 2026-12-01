@@ -84,7 +84,10 @@ impl Recipe {
     }
 
     /// A recipe saved by [`Recipe::to_json`], by this release or an earlier
-    /// one, brought up to date as a saved edit is.
+    /// one, brought up to date as a saved edit is. Point Color swatches past
+    /// the eighth are left out as it is read, and so are those among the first
+    /// eight that Camera Raw would drop, by XMP's validity rule: the swatches
+    /// earlier releases rendered.
     ///
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for text that isn't
     /// a saved recipe, or one of a later release than this.
