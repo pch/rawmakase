@@ -25,9 +25,8 @@ use crate::model::recipe::Recipe;
 /// The whole frame, as Lightroom's corners and as RAWmakase's crop.
 pub(super) const WHOLE: [f32; 4] = [0., 0., 1., 1.];
 
-/// The smallest crop side [`Recipe::validate`](crate::model::recipe::Recipe::validate)
-/// accepts, as a fraction of the photo.
-const MINIMUM: f32 = 0.01;
+/// The smallest crop side [`Recipe::validate`] accepts, as a fraction of the photo.
+const MINIMUM: f32 = Recipe::MIN_CROP_SIZE;
 
 /// Lightroom's corners and angle for RAWmakase's `crop` (in the unrotated frame) and
 /// `straighten` (degrees), on a photo of `size` (unrotated, any unit).
