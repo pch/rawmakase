@@ -110,6 +110,171 @@ impl PointColor {
     }
 }
 
+/// One of a swatch's three selection ranges, each four points from 0 to 1: the outer
+/// points where the selection starts and the inner points where it is full. The
+/// Range slider that scales them all is [`PointColor::range`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Range {
+    Hue,
+    Saturation,
+    Luminance,
+}
+
+impl Range {
+    /// The ranges in the order Lightroom shows them.
+    pub const ALL: [Self; 3] = [Self::Hue, Self::Saturation, Self::Luminance];
+    /// The range's name as the panel labels it, and as History names a change
+    /// to it (see `rawmakase_editing::history::point_color_range_step`).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hue => "Hue Range",
+            Self::Saturation => "Sat Range",
+            Self::Luminance => "Lum Range",
+        }
+    }
+}
+
+/// One of a range's four points, as a front end takes it to drag: the outer points
+/// where the selection starts, and the inner points where it is full.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Handle {
+    OuterLow,
+    InnerLow,
+    InnerHigh,
+    OuterHigh,
+}
+
+impl Handle {
+    /// The handles in the order of a range's points, from 0 to 1, so the handle of
+    /// point `i` is `Handle::ALL.get(i)` and [`Handle::index`] goes back.
+    pub const ALL: [Self; 4] = [
+        Self::OuterLow,
+        Self::InnerLow,
+        Self::InnerHigh,
+        Self::OuterHigh,
+    ];
+    /// The index of this handle's point among the range's points.
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// What a range's inner points must keep, so Camera Raw accepts the swatch (see
+/// [`PointColor::is_valid`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hold {
+    /// Some span between the inner points (the hue range).
+    InnerSpan,
+    /// The sampled value between the inner points, in the range's units (HSV
+    /// saturation, or sRGB-encoded HSV value).
+    Value(f32),
+}
+
+impl PointColor {
+    /// The points of one range.
+    pub fn range_points(&self, range: Range) -> [f32; 4] {
+        match range {
+            Range::Hue => self.hue_range,
+            Range::Saturation => self.saturation_range,
+            Range::Luminance => self.luminance_range,
+        }
+    }
+    fn range_points_mut(&mut self, range: Range) -> &mut [f32; 4] {
+        match range {
+            Range::Hue => &mut self.hue_range,
+            Range::Saturation => &mut self.saturation_range,
+            Range::Luminance => &mut self.luminance_range,
+        }
+    }
+    /// What the range's inner points keep: some span for the hue range, the sampled
+    /// saturation or encoded value for the others.
+    fn hold(&self, range: Range) -> Hold {
+        let [_, s, v] = self.source;
+        match range {
+            Range::Hue => Hold::InnerSpan,
+            Range::Saturation => Hold::Value(s),
+            Range::Luminance => Hold::Value(srgb_encode(v)),
+        }
+    }
+    /// The range's points as a new sample of this color has them.
+    fn default_points(&self, range: Range) -> [f32; 4] {
+        Self::sampled(self.source).range_points(range)
+    }
+    /// Puts the range's points back as a new sample of this color has them
+    /// (Lightroom's double-click reset).
+    pub fn reset_points(&mut self, range: Range) {
+        *self.range_points_mut(range) = self.default_points(range);
+    }
+    /// The handle a press at `t` on the range takes. None when `t` isn't finite, or
+    /// the range's points can't move (see [`PointColor::move_handle`]).
+    pub fn nearest_handle(&self, range: Range, t: f32) -> Option<Handle> {
+        let points = self.range_points(range);
+        if !t.is_finite() || !movable(&points) {
+            return None;
+        }
+        Some(Handle::ALL[nearest(&points, t)])
+    }
+    /// Moves the range's `handle` towards `t`, as far as its neighbours let it go
+    /// and keeping what Camera Raw asks of the inner points: some span between
+    /// the hue range's, and the sampled value between the others'.
+    ///
+    /// A `t` that isn't finite moves nothing, and neither does any `t` on a range
+    /// whose points aren't in order within 0–1.
+    ///
+    /// The rest of the swatch may be invalid: a drag can put right a range that
+    /// misses the sampled value, and moves one range while another is broken.
+    pub fn move_handle(&mut self, range: Range, handle: Handle, t: f32) {
+        // A catalog's JSON, which nothing checks, can hold any points; the
+        // neighbours' limits below need them in order and finite.
+        if !t.is_finite() || !movable(&self.range_points(range)) {
+            return;
+        }
+        let hold = self.hold(range);
+        move_point(self.range_points_mut(range), handle.index(), t, hold);
+    }
+}
+
+/// Whether a range's points are within 0–1 (so finite) and in order, as moving a
+/// handle between its neighbours needs.
+fn movable(points: &[f32; 4]) -> bool {
+    points.iter().all(|p| (0. ..=1.).contains(p)) && points.is_sorted()
+}
+
+/// The handle a press at `t` takes: the nearest one; among handles on one spot, the
+/// last when the press is right of them, else the first. `t` and the points must
+/// be finite, so that some handle is nearest.
+fn nearest(points: &[f32; 4], t: f32) -> usize {
+    let distance = |k: usize| (points[k] - t).abs();
+    let best = (0..4).map(distance).fold(f32::INFINITY, f32::min);
+    let tied: Vec<usize> = (0..4).filter(|k| distance(*k) - best < 1e-4).collect();
+    if t > points[tied[0]] {
+        tied[tied.len() - 1]
+    } else {
+        tied[0]
+    }
+}
+
+/// Moves point `k` to `t`, between its neighbours, keeping what `hold` asks of the
+/// inner points as far as the neighbours allow.
+///
+/// The neighbours win: Camera Raw accepts an inner hue span under the 0.01 a drag
+/// keeps, and a sampled value up to 1e-4 outside the inner points, so on such a
+/// swatch the hold alone would put the points out of order.
+fn move_point(points: &mut [f32; 4], k: usize, t: f32, hold: Hold) {
+    let lo = if k == 0 { 0. } else { points[k - 1] };
+    let hi = if k == 3 { 1. } else { points[k + 1] };
+    let mut t = t.clamp(lo, hi);
+    match (hold, k) {
+        (Hold::InnerSpan, 1) => t = t.min(points[2] - 0.01),
+        (Hold::InnerSpan, 2) => t = t.max(points[1] + 0.01),
+        (Hold::Value(v), 1) => t = t.min(v),
+        (Hold::Value(v), 2) => t = t.max(v),
+        _ => {}
+    }
+    // Adding 0 turns a press at −0 into 0 and leaves every other value as it is.
+    points[k] = t.clamp(lo, hi) + 0.;
+}
+
 /// Separates swatches (and variances) in the text form of `crs:PointColors` and
 /// `crs:ColorVariance` that XMP and catalog imports pass on as one setting each.
 pub const LIST_SEPARATOR: &str = "; ";
@@ -237,6 +402,205 @@ mod tests {
         assert_eq!(back.variance, 0.);
         assert_eq!(back.shift, p.shift);
         assert!(back.is_valid() && back.is_active());
+    }
+
+    #[test]
+    fn range_handles_keep_their_order_and_the_sampled_value() {
+        let mut p = [0., 0.4, 0.7, 1.];
+        move_point(&mut p, 1, 0.9, Hold::Value(0.55));
+        assert_eq!(p, [0., 0.55, 0.7, 1.]);
+        move_point(&mut p, 2, 0.1, Hold::Value(0.55));
+        assert_eq!(p, [0., 0.55, 0.55, 1.]);
+        move_point(&mut p, 0, 0.8, Hold::Value(0.55));
+        assert_eq!(p, [0.55, 0.55, 0.55, 1.]);
+        let mut hue = [0., 1. / 3., 2. / 3., 1.];
+        move_point(&mut hue, 1, 0.9, Hold::InnerSpan);
+        assert!(hue[1] < hue[2]);
+        // Stacked handles: a press right of them takes the last, left the first.
+        let stacked = [0., 0., 0.5, 1.];
+        assert_eq!(nearest(&stacked, 0.02), 1);
+        assert_eq!(nearest(&stacked, 0.), 0);
+        assert_eq!(nearest(&stacked, 0.7), 2);
+    }
+
+    #[test]
+    fn each_range_holds_what_camera_raw_asks_of_it() {
+        let p = PointColor::sampled([2., 0.6, 0.2]);
+        assert_eq!(p.hold(Range::Hue), Hold::InnerSpan);
+        assert_eq!(p.hold(Range::Saturation), Hold::Value(0.6));
+        assert_eq!(p.hold(Range::Luminance), Hold::Value(srgb_encode(0.2)));
+        for range in Range::ALL {
+            assert_eq!(p.default_points(range), p.range_points(range));
+        }
+    }
+
+    #[test]
+    fn dragged_handles_keep_the_swatch_valid_and_reset_to_the_sample() {
+        let source = [1., 0.5, 0.3];
+        let mut p = PointColor::sampled(source);
+        // Every inner handle dragged to either end stops at its limit.
+        for range in Range::ALL {
+            for (handle, t) in [
+                (Handle::InnerLow, 1.),
+                (Handle::InnerHigh, 0.),
+                (Handle::OuterLow, 1.),
+                (Handle::OuterHigh, 0.),
+            ] {
+                p.move_handle(range, handle, t);
+                assert!(
+                    p.is_valid(),
+                    "{range:?} {handle:?} {:?}",
+                    p.range_points(range)
+                );
+            }
+        }
+        assert_eq!(p.saturation_range[1], 0.5);
+        assert_eq!(p.luminance_range[2], srgb_encode(0.3));
+        assert!(p.hue_range[2] - p.hue_range[1] >= 0.0099);
+        // A press takes the nearest handle, and a reset puts the sample's ranges back.
+        let q = PointColor::sampled(source);
+        assert_eq!(
+            q.nearest_handle(Range::Saturation, 0.),
+            Some(Handle::OuterLow)
+        );
+        assert_eq!(
+            q.nearest_handle(Range::Saturation, 0.6),
+            Some(Handle::InnerHigh)
+        );
+        for range in Range::ALL {
+            p.reset_points(range);
+        }
+        assert_eq!(p, q);
+    }
+
+    /// A range out of order (read from a catalog's JSON, which nothing checks
+    /// it against) makes the swatch render as nothing; a drag of one of its
+    /// handles changes nothing, rather than panicking.
+    #[test]
+    fn a_handle_of_a_range_out_of_order_does_not_move() {
+        let mut swatch = PointColor::sampled([0.5, 0.5, 0.5]);
+        swatch.hue_range = [0.6, 0.4, 0.5, 0.7];
+        let before = swatch;
+        for handle in Handle::ALL {
+            swatch.move_handle(Range::Hue, handle, 0.55);
+        }
+        assert_eq!(swatch, before);
+        assert_eq!(swatch.nearest_handle(Range::Hue, 0.55), None);
+        swatch.hue_range = [0.4, f32::NAN, 0.5, 0.7];
+        swatch.move_handle(Range::Hue, Handle::InnerLow, 0.45);
+        assert!(swatch.hue_range[1].is_nan());
+        assert_eq!(swatch.nearest_handle(Range::Hue, 0.45), None);
+    }
+
+    /// A swatch Camera Raw drops because one range misses its sampled value is
+    /// put right by dragging that range's handle, and its other ranges still move.
+    #[test]
+    fn a_drag_repairs_a_range_that_misses_the_sample() {
+        let mut p = PointColor::sampled([1., 0.5, 0.5]);
+        p.saturation_range = [0., 0.6, 0.7, 1.];
+        assert!(!p.is_valid());
+        let hue = p.hue_range;
+        p.move_handle(Range::Hue, Handle::InnerLow, hue[1] - 0.05);
+        assert_ne!(p.hue_range, hue);
+        p.move_handle(Range::Saturation, Handle::InnerLow, 0.4);
+        assert_eq!(p.saturation_range, [0., 0.4, 0.7, 1.]);
+        assert!(p.is_valid());
+        // A range out of order elsewhere doesn't freeze this one.
+        let mut q = PointColor::sampled([1., 0.5, 0.5]);
+        q.hue_range = [0.6, 0.4, 0.5, 0.7];
+        q.move_handle(Range::Saturation, Handle::OuterLow, 0.1);
+        assert_eq!(q.saturation_range[0], 0.1);
+        // A range outside 0–1 doesn't move.
+        q.luminance_range = [-0.5, 0.2, 0.8, 1.];
+        let before = q.luminance_range;
+        q.move_handle(Range::Luminance, Handle::OuterHigh, 0.9);
+        assert_eq!(q.luminance_range, before);
+    }
+
+    /// A front end maps a point's index with `Handle::ALL.get(i)`, so an index past
+    /// the four points has no handle rather than panicking.
+    #[test]
+    fn handles_follow_the_order_of_the_points() {
+        for (i, handle) in Handle::ALL.into_iter().enumerate() {
+            assert_eq!(handle.index(), i);
+        }
+        assert_eq!(Handle::ALL.get(4), None);
+    }
+
+    /// A press or drag at a position that isn't a number (a front end's
+    /// arithmetic gone wrong) takes no handle and moves none: a NaN point would
+    /// save as `null` and fail to read back.
+    #[test]
+    fn a_press_or_drag_off_the_rail_changes_nothing() {
+        let p = PointColor::sampled([1., 0.5, 0.5]);
+        for t in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for range in Range::ALL {
+                assert_eq!(p.nearest_handle(range, t), None, "{range:?} {t}");
+                for handle in Handle::ALL {
+                    let mut q = p;
+                    q.move_handle(range, handle, t);
+                    assert_eq!(q, p, "{range:?} {handle:?} {t}");
+                }
+            }
+        }
+    }
+
+    /// A press at −0 moves a handle to 0, not −0, which History and the text form
+    /// would show as "-0".
+    #[test]
+    fn a_drag_to_negative_zero_stores_zero() {
+        let mut p = PointColor::sampled([1., 0.5, 0.5]);
+        p.move_handle(Range::Hue, Handle::OuterLow, -0.0);
+        assert!(p.hue_range[0].is_sign_positive(), "{:?}", p.hue_range);
+    }
+
+    #[test]
+    fn a_handle_gives_back_its_index() {
+        for (i, handle) in Handle::ALL.into_iter().enumerate() {
+            assert_eq!(handle.index(), i);
+        }
+    }
+
+    /// A range read from a catalog's JSON as `[1e300, …]` holds infinities as
+    /// f32; a press on it takes no handle.
+    #[test]
+    fn a_press_on_a_range_of_infinities_takes_no_handle() {
+        let mut p: PointColor = serde_json::from_value({
+            let mut v = serde_json::to_value(PointColor::sampled([1., 0.5, 0.5])).unwrap();
+            v["hue_range"] = serde_json::json!([1e300, 1e300, 1e300, 1e300]);
+            v
+        })
+        .unwrap();
+        assert!(p.hue_range[0].is_infinite());
+        assert_eq!(p.nearest_handle(Range::Hue, 0.5), None);
+        p.move_handle(Range::Hue, Handle::OuterLow, 0.5);
+        assert!(p.hue_range[0].is_infinite());
+    }
+
+    #[test]
+    fn a_handle_on_a_narrow_range_keeps_the_swatch_valid() {
+        // Camera Raw accepts an inner hue span under the 0.01 a drag keeps, and a
+        // sampled value up to 1e-4 outside the inner points; moving a handle of
+        // such a swatch must not put its points out of order.
+        let mut p = PointColor::sampled([1., 0.5, 0.3]);
+        p.hue_range = [0.3, 0.3, 0.305, 1.];
+        p.saturation_range = [0., 0.4, 0.49995, 0.49995];
+        p.luminance_range = [0.6, 0.6, 0.8, 1.];
+        p.source[2] = crate::color::srgb_decode(0.59995);
+        assert!(p.is_valid());
+        for (range, handle, t) in [
+            (Range::Hue, Handle::InnerLow, 0.4),
+            (Range::Saturation, Handle::InnerHigh, 0.45),
+            (Range::Luminance, Handle::InnerLow, 0.7),
+        ] {
+            let mut q = p;
+            q.move_handle(range, handle, t);
+            assert!(q.is_valid(), "{range:?} {:?}", q.range_points(range));
+        }
+        let mut q = p;
+        q.hue_range = [0., 0.695, 0.7, 0.7];
+        q.move_handle(Range::Hue, Handle::InnerHigh, 0.);
+        assert!(q.is_valid(), "{:?}", q.hue_range);
     }
 
     #[test]
