@@ -7,6 +7,10 @@
 //! are drawn over: from its top-left corner, in its units. Whatever draws them
 //! converts at its own edge. The other tools that move here follow the same
 //! convention.
+//!
+//! Nothing here reads a clock: how long ago something happened is measured by
+//! the caller and passed in.
+use std::time::Duration;
 
 /// Lightroom's crop guide overlays, in the order O cycles them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,6 +53,10 @@ impl Guide {
             Guide::GoldenSpiral => "golden-spiral",
         }
     }
+    /// The overlay a session file names by its [`key`](Self::key).
+    pub fn from_key(key: &str) -> Option<Guide> {
+        Guide::ALL.into_iter().find(|g| g.key() == key)
+    }
     /// How many ways round Shift+O can turn it: the triangle's diagonal runs either way,
     /// and the spiral can close on any corner.
     pub fn orientations(self) -> u8 {
@@ -87,6 +95,10 @@ impl GuideShow {
             GuideShow::Never => "never",
         }
     }
+    /// The choice a session file names by its [`key`](Self::key).
+    pub fn from_key(key: &str) -> Option<GuideShow> {
+        GuideShow::ALL.into_iter().find(|v| v.key() == key)
+    }
 }
 
 /// What draws attention to the crop's guides.
@@ -100,6 +112,24 @@ pub enum Attention {
     /// The crop or the Straighten ruler is being dragged.
     Dragging,
 }
+impl Attention {
+    /// How long a newly picked overlay shows while nothing else draws attention.
+    pub const SHOWN_AFTER_CHANGE: Duration = Duration::from_millis(1500);
+    /// The attention on the guides when the crop or the Straighten ruler is
+    /// `dragging`, the pointer is or isn't `over_photo`, and the overlay was last
+    /// picked `since_change` ago (`None` if it hasn't been this session).
+    pub fn of(dragging: bool, over_photo: bool, since_change: Option<Duration>) -> Attention {
+        if dragging {
+            Attention::Dragging
+        } else if over_photo {
+            Attention::Hovered
+        } else if since_change.is_some_and(|s| s < Self::SHOWN_AFTER_CHANGE) {
+            Attention::JustChanged
+        } else {
+            Attention::Away
+        }
+    }
+}
 
 /// The crop guide overlay chosen, a view preference saved in the session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -110,6 +140,17 @@ pub struct CropGuides {
     pub show: GuideShow,
 }
 impl CropGuides {
+    /// The overlay a session file saved by [`Guide::key`], `orientation` and
+    /// [`GuideShow::key`]: names it doesn't know read as the defaults, and an
+    /// orientation the overlay doesn't have as its last.
+    pub fn from_keys(guide: &str, orientation: u32, show: &str) -> Self {
+        let guide = Guide::from_key(guide).unwrap_or_default();
+        Self {
+            guide,
+            orientation: orientation.min(u32::from(guide.orientations() - 1)) as u8,
+            show: GuideShow::from_key(show).unwrap_or_default(),
+        }
+    }
     /// `guide`, picked from a menu, the right way round, even when it is the one
     /// already shown.
     pub fn pick(&mut self, guide: Guide) {
@@ -361,6 +402,55 @@ mod tests {
             (end[0] / 300. - pole).abs() < 0.01 && (end[1] / 200. - pole).abs() < 0.01,
             "{end:?}"
         );
+    }
+
+    #[test]
+    fn saved_names_read_back_and_unknown_ones_read_as_the_defaults() {
+        for guide in Guide::ALL {
+            assert_eq!(Guide::from_key(guide.key()), Some(guide));
+        }
+        for show in GuideShow::ALL {
+            assert_eq!(GuideShow::from_key(show.key()), Some(show));
+        }
+        assert_eq!(Guide::from_key("aspect-ratios"), None);
+        assert_eq!(GuideShow::from_key("Always"), None);
+        assert_eq!(
+            CropGuides::from_keys("golden-spiral", 3, "never"),
+            CropGuides {
+                guide: Guide::GoldenSpiral,
+                orientation: 3,
+                show: GuideShow::Never,
+            }
+        );
+        // Unknown names are the defaults; an orientation past the overlay's is its last.
+        assert_eq!(
+            CropGuides::from_keys("aspect-ratios", 0, "sometimes"),
+            CropGuides::default()
+        );
+        assert_eq!(CropGuides::from_keys("triangle", 7, "auto").orientation, 1);
+        assert_eq!(
+            CropGuides::from_keys("golden-spiral", u32::MAX, "auto").orientation,
+            3
+        );
+        assert_eq!(CropGuides::from_keys("grid", 2, "auto").orientation, 0);
+        // An unknown overlay is clamped to the default's one orientation.
+        assert_eq!(CropGuides::from_keys("spiral", 3, "auto").orientation, 0);
+    }
+
+    #[test]
+    fn dragging_then_the_pointer_then_a_recent_pick_draw_attention() {
+        let shown = Attention::SHOWN_AFTER_CHANGE;
+        let just = Some(Duration::ZERO);
+        assert_eq!(Attention::of(true, true, just), Attention::Dragging);
+        assert_eq!(Attention::of(false, true, just), Attention::Hovered);
+        assert_eq!(Attention::of(false, false, just), Attention::JustChanged);
+        assert_eq!(
+            Attention::of(false, false, Some(shown - Duration::from_millis(1))),
+            Attention::JustChanged
+        );
+        assert_eq!(Attention::of(false, false, Some(shown)), Attention::Away);
+        assert_eq!(Attention::of(false, false, None), Attention::Away);
+        assert_eq!(shown, Duration::from_millis(1500));
     }
 
     #[test]

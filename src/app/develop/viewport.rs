@@ -907,18 +907,19 @@ impl Editor {
     /// overlay is picked; or never. The Straighten ruler shows a grid.
     fn crop_guides_ui(&self, ui: &egui::Ui, crop: Rect, photo: Rect) {
         let drawing = matches!(self.view.ruler, Ruler::Drawing { .. });
-        const SHOWN_AFTER_CHANGE: std::time::Duration = std::time::Duration::from_millis(1500);
         let since_change = self.view.crop_guides_changed.map(|at| at.elapsed());
-        let attention = if drawing || self.view.crop_drag.is_some() {
-            Attention::Dragging
-        } else if ui.rect_contains_pointer(photo) {
-            Attention::Hovered
-        } else if let Some(since) = since_change.filter(|s| *s < SHOWN_AFTER_CHANGE) {
-            ui.ctx().request_repaint_after(SHOWN_AFTER_CHANGE - since);
-            Attention::JustChanged
-        } else {
-            Attention::Away
-        };
+        let attention = Attention::of(
+            drawing || self.view.crop_drag.is_some(),
+            ui.rect_contains_pointer(photo),
+            since_change,
+        );
+        if attention == Attention::JustChanged
+            && let Some(since) = since_change
+        {
+            // Drawn again as the overlay stops showing.
+            ui.ctx()
+                .request_repaint_after(Attention::SHOWN_AFTER_CHANGE - since);
+        }
         let guides = if drawing {
             crate::app::develop::tools::crop_tool::CropGuides {
                 guide: Guide::Grid,
