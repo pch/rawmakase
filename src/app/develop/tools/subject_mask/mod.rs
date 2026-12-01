@@ -134,7 +134,10 @@ pub(in crate::app) struct Failed {
     guard: Guard,
 }
 
-/// What must still hold when a result arrives for it to be applied.
+/// The masks as a selection, aiming, a failed selection's card or a setup
+/// found them: what must still hold for a result to be applied
+/// ([`Guard::holds`]), or for a request kept for later to name the same mask
+/// ([`Guard::still_names`]).
 ///
 /// Masks have no persistent identity, so the structure hash stands in for
 /// it, and errs both ways. It refuses after any shape edit, a gradient's
@@ -170,6 +173,13 @@ impl Guard {
     }
     fn holds(&self, recipe: &Recipe, target: Target) -> bool {
         self.same_target(recipe, target) && self.content == content(recipe)
+    }
+    /// Whether a request kept for later (on a card, while aiming, during a
+    /// setup) still names what it named: a new mask always does; a mask or
+    /// component, by place, only while [`Guard::same_target`] holds. It runs
+    /// afresh, so the spots may have changed.
+    fn still_names(&self, recipe: &Recipe, target: Target) -> bool {
+        target == Target::NewMask || self.same_target(recipe, target)
     }
     /// Whether `target`'s indices still name the mask and component they
     /// named: the masks' structure is as it was, and a regenerated
@@ -521,10 +531,9 @@ impl Editor {
     pub(in crate::app) fn take_failed_request(&mut self) -> Option<Request> {
         let failed = self.selection.failure.as_ref()?;
         let request = &failed.request;
-        if request.target != Target::NewMask
-            && !failed
-                .guard
-                .same_target(self.document.edit.recipe(), request.target)
+        if !failed
+            .guard
+            .still_names(self.document.edit.recipe(), request.target)
         {
             let why = masks_changed(&request.generator);
             self.selection.failure = None;
@@ -717,10 +726,9 @@ impl Editor {
         };
         // Clicks, boxes and Try again alike: a mask named by place is the
         // same one only while the masks are as they were.
-        if request.target != Target::NewMask
-            && !p
-                .guard
-                .same_target(self.document.edit.recipe(), request.target)
+        if !p
+            .guard
+            .still_names(self.document.edit.recipe(), request.target)
         {
             self.selection.end_prompting();
             self.selection.failure = None;
@@ -1020,14 +1028,7 @@ impl Editor {
                 self.messages.done(format!("{what} installed"));
                 if let Some((request, _, guard, then)) = waiting {
                     self.selection.prompt = None;
-                    // Indices name the mask it was asked for only while the
-                    // masks are as they were; a new mask needs no such thing.
-                    // Spots changed meanwhile don't count: it starts afresh,
-                    // from the photo as it is now.
-                    let target = request.target;
-                    if target != Target::NewMask
-                        && !guard.same_target(self.document.edit.recipe(), target)
-                    {
+                    if !guard.still_names(self.document.edit.recipe(), request.target) {
                         self.messages.warn(format!(
                             "The masks changed while setting up; choose where to use {} again",
                             request.generator.name()
