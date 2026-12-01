@@ -11,45 +11,17 @@
 //! The wheels edit the values the sliders before them did (hue 0–1, saturation
 //! 0–1, luminance −1 to 1), so a grade renders the same however it was set.
 use crate::history::Step;
-use rawmakase_model::model::recipe::Recipe;
 use std::f32::consts::TAU;
 
-/// The tonal range a wheel grades.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Region {
-    Shadows,
-    Midtones,
-    Highlights,
-    Global,
-}
+pub use rawmakase_model::model::color_grading::Region;
 
-impl Region {
-    /// The wheel's name: "Shadows".
-    pub fn title(self) -> &'static str {
-        match self {
-            Region::Shadows => "Shadows",
-            Region::Midtones => "Midtones",
-            Region::Highlights => "Highlights",
-            Region::Global => "Global",
-        }
-    }
-    /// The word Lightroom's History starts this wheel's steps with: "Shadow Hue".
-    pub fn step(self) -> &'static str {
-        match self {
-            Region::Shadows => "Shadow",
-            Region::Midtones => "Midtone",
-            Region::Highlights => "Highlight",
-            Region::Global => "Global",
-        }
-    }
-    /// The wheel's [hue, saturation, luminance].
-    pub fn grade(self, r: &mut Recipe) -> &mut [f32; 3] {
-        match self {
-            Region::Shadows => &mut r.grading[0],
-            Region::Midtones => &mut r.grading[1],
-            Region::Highlights => &mut r.grading[2],
-            Region::Global => &mut r.effects.global_grade,
-        }
+/// The word Lightroom's History starts `region`'s steps with: "Shadow Hue".
+pub fn step(region: Region) -> &'static str {
+    match region {
+        Region::Shadows => "Shadow",
+        Region::Midtones => "Midtone",
+        Region::Highlights => "Highlight",
+        Region::Global => "Global",
     }
 }
 
@@ -260,12 +232,12 @@ impl WheelDrag {
 pub fn wheel_step(region: Region, start: HueSat, end: HueSat) -> Step {
     let hue = format!("{:.0}", end.hue * 360.);
     let saturation = format!("{:.0}", end.saturation * 100.);
-    let step = region.step();
+    let word = step(region);
     match (start.hue != end.hue, start.saturation != end.saturation) {
-        (true, false) => Step::new(format!("{step} Hue"), hue),
-        (false, true) => Step::new(format!("{step} Saturation"), saturation),
+        (true, false) => Step::new(format!("{word} Hue"), hue),
+        (false, true) => Step::new(format!("{word} Saturation"), saturation),
         _ => Step::new(
-            format!("{step} Hue & Saturation"),
+            format!("{word} Hue & Saturation"),
             format!("{hue} / {saturation}"),
         ),
     }
@@ -274,14 +246,14 @@ pub fn wheel_step(region: Region, start: HueSat, end: HueSat) -> Step {
 /// History's step for a hue typed or dragged in the field beside a wheel, in
 /// degrees.
 pub fn hue_step(region: Region, degrees: f32) -> Step {
-    Step::new(format!("{} Hue", region.step()), format!("{degrees:.0}"))
+    Step::new(format!("{} Hue", step(region)), format!("{degrees:.0}"))
 }
 
 /// History's step for a saturation typed or dragged in the field beside a
 /// wheel, in percent.
 pub fn saturation_step(region: Region, percent: f32) -> Step {
     Step::new(
-        format!("{} Saturation", region.step()),
+        format!("{} Saturation", step(region)),
         format!("{percent:.0}"),
     )
 }
@@ -289,7 +261,7 @@ pub fn saturation_step(region: Region, percent: f32) -> Step {
 /// History's step for a wheel's Luminance set to `value` (−1 to 1).
 pub fn luminance_step(region: Region, value: f32) -> Step {
     Step::new(
-        format!("{} Luminance", region.step()),
+        format!("{} Luminance", step(region)),
         format!("{:.0}", value * 100.),
     )
 }
@@ -519,18 +491,5 @@ mod tests {
         assert_eq!(luminance_fraction(1.), 1.);
         assert_eq!(whole_percent(0.426), 43.);
         assert_eq!(hue_degrees(0.5), 180.);
-    }
-
-    #[test]
-    fn regions_edit_their_own_grade() {
-        let mut r = Recipe::default();
-        *Region::Shadows.grade(&mut r) = [0.1, 0.2, 0.3];
-        *Region::Global.grade(&mut r) = [0.4, 0.5, 0.6];
-        assert_eq!(r.grading[0], [0.1, 0.2, 0.3]);
-        assert_eq!(r.effects.global_grade, [0.4, 0.5, 0.6]);
-        assert_eq!(
-            Region::Midtones.grade(&mut r),
-            &mut Recipe::default().grading[1]
-        );
     }
 }

@@ -165,7 +165,7 @@ fn region_column(
     region: Region,
     diameter: f32,
 ) {
-    let grade = region.grade(r);
+    let grade = region.grade_mut(r);
     ui.painter().text(
         Pos2::new(rect.center().x, rect.top() + CAPTION / 2.),
         egui::Align2::CENTER_CENTER,
@@ -193,7 +193,7 @@ fn region_column(
 /// One large wheel with Hue, Saturation and Luminance sliders.
 fn single(ui: &mut egui::Ui, step: &mut StepName, r: &mut Recipe, region: Region) {
     let palette = theme::palette(ui.ctx());
-    let grade = region.grade(r);
+    let grade = region.grade_mut(r);
     let diameter = ui.available_width().min(LARGE_WHEEL);
     let (row, _) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), diameter), Sense::hover());
@@ -205,7 +205,7 @@ fn single(ui: &mut egui::Ui, step: &mut StepName, r: &mut Recipe, region: Region
         region,
     );
     ui.add_space(space::XS);
-    set_edit_context(ui, region.step());
+    set_edit_context(ui, rules::step(region));
     ui.push_id(("grade", region), |ui| {
         let mut degrees = grade[0] * 360.;
         let wheel = SliderStyle {
@@ -430,7 +430,7 @@ fn hue_saturation_fields(
     let right = left.translate(Vec2::new(size.x + gap, 0.));
     let mut degrees = rules::hue_degrees(grade[0]);
     let mut percent = rules::whole_percent(grade[1]);
-    let caption = region.step();
+    let caption = rules::step(region);
     let (hue_name, saturation_name) = (format!("{caption} Hue"), format!("{caption} Saturation"));
     let hue = crate::app::ui::widgets::named(
         ui.put(
@@ -973,7 +973,7 @@ mod tests {
             egui::Modifiers::NONE,
         );
         let mut dragged = Recipe::default();
-        *Region::Shadows.grade(&mut dragged) = grade;
+        *Region::Shadows.grade_mut(&mut dragged) = grade;
         let mut typed = Recipe::default();
         typed.grading[0] = [40. / 360., 0.25, 0.];
         assert_eq!(dragged, typed);
