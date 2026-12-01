@@ -262,7 +262,12 @@ fn picking_the_base_after_auto_keeps_the_frame_and_the_order_doesnt_matter() {
         "{before_pick} -> {after_pick}"
     );
     assert_eq!(picked, auto.with_base(picked.base));
-    assert_eq!(picked.levels().render([0.; 3]), [0.; 3]);
+    assert_eq!(
+        picked
+            .levels(crate::model::negative::MID_GREY)
+            .render([0.; 3]),
+        [0.; 3]
+    );
     // The base, then Auto.
     let mut first = editor_with_scan(&ctx, false, true);
     click(&ctx, &mut first, "Color");

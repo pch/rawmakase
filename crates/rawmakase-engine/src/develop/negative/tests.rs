@@ -55,7 +55,7 @@ fn a_picked_film_base_renders_black_in_every_channel() {
         (&COLOUR, FilmType::BlackWhite),
         (&BLACK_WHITE, FilmType::BlackWhite),
     ] {
-        let picked = Inversion::new(&film.picked(kind), false);
+        let picked = Inversion::new(&film.picked(kind), false, MID_GREY);
         assert_eq!(picked.apply(film.base), [0.; 3], "{kind:?}");
         let thinner = film.base.map(|b| b * 1.05);
         assert_eq!(picked.apply(thinner), [0.; 3], "{kind:?}");
@@ -67,7 +67,7 @@ fn a_picked_film_base_renders_black_in_every_channel() {
         );
 
         let n = film.conversion(kind);
-        let unpicked = Inversion::new(&n, false);
+        let unpicked = Inversion::new(&n, false, MID_GREY);
         let thin_end: [f32; 3] = std::array::from_fn(|c| 10f32.powf(-n.dmin[c]));
         let black = unpicked.apply(thin_end);
         assert!(black.iter().all(|v| *v < 1e-6), "{kind:?} {black:?}");
@@ -86,8 +86,8 @@ fn the_conversion_renders_the_models_levels() {
         BLACK_WHITE.picked(FilmType::BlackWhite),
         NegativeConversion::new(FilmType::Colour),
     ] {
-        let inversion = Inversion::new(&n, false);
-        let levels = n.levels();
+        let inversion = Inversion::new(&n, false, MID_GREY);
+        let levels = n.levels(MID_GREY);
         for e in greys().chain(PATCHES).chain([[3., 0.4, 0.05]]) {
             let v = COLOUR.scan(e);
             let got = inversion.apply(v);
@@ -107,7 +107,7 @@ fn the_conversion_renders_the_models_levels() {
 /// neutral whatever the layers' gammas and the base's colour, and so do colours.
 #[test]
 fn a_grey_ramp_converts_to_a_neutral_ramp() {
-    let inversion = Inversion::new(&COLOUR.conversion(FilmType::Colour), false);
+    let inversion = Inversion::new(&COLOUR.conversion(FilmType::Colour), false, MID_GREY);
     for e in greys().chain(PATCHES) {
         let out = inversion.apply(COLOUR.scan(e));
         assert!(relative_error(out, e) < 1e-3, "{e:?} -> {out:?}");
@@ -122,7 +122,7 @@ fn a_grey_ramp_converts_to_a_neutral_ramp() {
 /// the base, not the fog, renders black.
 #[test]
 fn a_grey_ramp_stays_neutral_with_the_base_picked() {
-    let inversion = Inversion::new(&COLOUR.picked(FilmType::Colour), false);
+    let inversion = Inversion::new(&COLOUR.picked(FilmType::Colour), false, MID_GREY);
     let mut last = 0f32;
     for e in greys() {
         let out = inversion.apply(COLOUR.scan(e));
@@ -144,13 +144,14 @@ fn a_grey_ramp_stays_neutral_with_the_base_picked() {
 fn a_gain_before_the_conversion_cancels() {
     let gain = [1.8, 1., 0.6];
     let n = COLOUR.picked(FilmType::Colour);
-    let plain = Inversion::new(&n, false);
+    let plain = Inversion::new(&n, false, MID_GREY);
     let lit = Inversion::new(
         &NegativeConversion {
             base: std::array::from_fn(|c| n.base[c] * gain[c]),
             ..n
         },
         false,
+        MID_GREY,
     );
     for e in greys().chain(PATCHES) {
         let v = COLOUR.scan(e);
@@ -168,14 +169,14 @@ fn black_and_white_film_converts_to_equal_channels() {
         COLOUR.conversion(FilmType::BlackWhite),
         COLOUR.picked(FilmType::BlackWhite),
     ] {
-        let inversion = Inversion::new(&n, false);
+        let inversion = Inversion::new(&n, false, MID_GREY);
         for e in greys().chain(PATCHES) {
             let out = inversion.apply(COLOUR.scan(e));
             assert!(out[0] == out[1] && out[1] == out[2], "{out:?}");
         }
     }
     let film = BLACK_WHITE.conversion(FilmType::BlackWhite);
-    let inversion = Inversion::new(&film, false);
+    let inversion = Inversion::new(&film, false, MID_GREY);
     for e in greys() {
         let out = inversion.apply(BLACK_WHITE.scan(e));
         assert!(relative_error(out, e) < 1e-3, "{e:?} -> {out:?}");
@@ -193,7 +194,7 @@ fn a_0_10_conversion_renders_its_thin_end_black_and_dmax_white() {
         dmax: [1.8913952; 3],
         ..NegativeConversion::new(FilmType::BlackWhite)
     };
-    let inversion = Inversion::new(&saved, false);
+    let inversion = Inversion::new(&saved, false, MID_GREY);
     let at = |d: f32| inversion.apply([10f32.powf(-d); 3]);
     assert_eq!(at(1.2539886), [0.; 3]);
     assert!(at(1.8913952).iter().all(|v| (v - 1.).abs() < 1e-4));
@@ -205,7 +206,7 @@ fn a_0_10_conversion_renders_its_thin_end_black_and_dmax_white() {
 /// densest film, never NaN.
 #[test]
 fn empty_samples_stay_finite() {
-    let inversion = Inversion::new(&NegativeConversion::new(FilmType::Colour), false);
+    let inversion = Inversion::new(&NegativeConversion::new(FilmType::Colour), false, MID_GREY);
     for v in [
         [0.; 3],
         [-0.01, 0., 0.2],
@@ -222,8 +223,8 @@ fn empty_samples_stay_finite() {
 #[test]
 fn a_rendered_scan_converts_its_own_linear_values() {
     let n = COLOUR.conversion(FilmType::Colour);
-    let raw = Inversion::new(&n, false);
-    let rendered = Inversion::new(&n, true);
+    let raw = Inversion::new(&n, false, MID_GREY);
+    let rendered = Inversion::new(&n, true, MID_GREY);
     for e in greys().chain(PATCHES) {
         let linear = COLOUR.scan(e);
         let decoded = crate::develop::rendered::scene_from_rendered(linear);
@@ -300,7 +301,7 @@ fn auto(im: &CameraImage, r: &Recipe) -> AutoLevels {
 /// What scene exposure `e` renders at, before white balance, through `n`, scanned
 /// on `film`.
 fn rendered(film: &Film, n: &NegativeConversion, e: [f32; 3]) -> [f32; 3] {
-    Inversion::new(n, false).apply(film.scan(e))
+    Inversion::new(n, false, MID_GREY).apply(film.scan(e))
 }
 
 /// On a normal frame Auto places middle grey at middle grey, within a few percent,
@@ -368,7 +369,10 @@ fn auto_puts_the_black_point_at_the_thin_end_or_the_base() {
         let shadow = rendered(film, &unpicked, [10f32.powf(-SCENE_DECADES); 3]);
         assert!(shadow.iter().all(|v| *v < 1e-3), "{kind:?}: {shadow:?}");
         let picked = auto(&im, &unlevelled(film, kind, true)).conversion;
-        assert_eq!(Inversion::new(&picked, false).apply(film.base), [0.; 3]);
+        assert_eq!(
+            Inversion::new(&picked, false, MID_GREY).apply(film.base),
+            [0.; 3]
+        );
         let shadow = rendered(film, &picked, [10f32.powf(-SCENE_DECADES); 3]);
         assert!(shadow.iter().all(|v| *v < 0.03), "{kind:?}: {shadow:?}");
     }
@@ -382,18 +386,34 @@ fn picking_the_base_before_or_after_auto_gives_the_same_conversion() {
         (&BLACK_WHITE, FilmType::BlackWhite),
         (&COLOUR, FilmType::Colour),
     ] {
-        let im = scanned(film, auto_scene(kind == FilmType::Colour));
-        let base_then_auto = auto(&im, &unlevelled(film, kind, true)).conversion;
-        let auto_alone = auto(&im, &unlevelled(film, kind, false)).conversion;
-        let auto_then_base = auto_alone.with_base(film.base);
-        assert_eq!(base_then_auto, auto_then_base, "{kind:?}");
-        let before = rendered(film, &auto_alone, [MID_GREY; 3]);
-        let after = rendered(film, &auto_then_base, [MID_GREY; 3]);
-        for c in 0..3 {
-            assert!(
-                (after[c] / before[c] - 1.).abs() < 0.05,
-                "{kind:?}: {before:?} {after:?}"
-            );
+        // With the camera's baseline exposure or without: Auto places middle grey
+        // lower by it, and a picked base keeps it there (the review's case: a pick
+        // after Auto undid part of a +1 EV baseline's compensation).
+        for baseline in [0., 1.] {
+            let im = scanned(film, auto_scene(kind == FilmType::Colour));
+            let with = |r: Recipe| Recipe {
+                camera_exposure: baseline,
+                ..r
+            };
+            let base_then_auto = auto(&im, &with(unlevelled(film, kind, true))).conversion;
+            let auto_alone = auto(&im, &with(unlevelled(film, kind, false))).conversion;
+            let auto_then_base = auto_alone.with_base(film.base);
+            assert_eq!(base_then_auto, auto_then_base, "{kind:?} {baseline}");
+            let grey = crate::model::negative::grey_before(baseline);
+            let at = |n: &NegativeConversion| {
+                Inversion::new(n, false, grey).apply(film.scan([MID_GREY; 3]))
+            };
+            let (before, after) = (at(&auto_alone), at(&auto_then_base));
+            for c in 0..3 {
+                assert!(
+                    (after[c] / before[c] - 1.).abs() < 0.02,
+                    "{kind:?} {baseline}: {before:?} {after:?}"
+                );
+                assert!(
+                    (before[c] / grey - 1.).abs() < 0.06,
+                    "{kind:?} {baseline}: {before:?}"
+                );
+            }
         }
     }
 }
@@ -853,7 +873,7 @@ fn narrow_range_conversion_stays_finite_on_unlit_samples() {
         dmax: [0.05, 5., 5.],
     };
     n.validate().expect("valid conversion");
-    let inv = Inversion::new(&n, false);
+    let inv = Inversion::new(&n, false, MID_GREY);
     for sample in [[0.; 3], [1e-6; 3], [-0.1, 0., 0.5], [f32::NAN; 3]] {
         let out = inv.apply(sample);
         assert!(
