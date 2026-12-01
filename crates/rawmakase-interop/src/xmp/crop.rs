@@ -85,7 +85,12 @@ pub(super) fn from_lightroom(
 /// `crop` (RAWmakase's, as the recipe holds it) with a side up to 1e-4 under the
 /// smallest size widened back to it. The conversion, the six decimals Lightroom writes
 /// and the camera orientation's turn move a side by about 1e-5, so a crop written at
-/// that size would otherwise read back just under it and be refused.
+/// that size would otherwise read back just under it and be refused. Unlike the Crop
+/// tool's `at_least_minimum` (`rawmakase_editing::crop`), which widens a side short by
+/// any amount about its middle and keeps it on the photo, this leaves a side further
+/// short to be refused, and moves the high edge, keeping the low one where it is
+/// unless the high one would pass the frame's edge (or the crop range's, for a crop
+/// past the frame).
 pub(super) fn at_least_minimum(mut crop: [f32; 4]) -> [f32; 4] {
     for (lo, hi) in [(0, 2), (1, 3)] {
         if (MINIMUM - 1e-4..MINIMUM).contains(&(crop[hi] - crop[lo])) {

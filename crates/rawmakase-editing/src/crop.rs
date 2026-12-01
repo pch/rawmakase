@@ -143,7 +143,8 @@ impl CropDrag {
     /// drawn `size` across, in the pointer's units, with the aspect locked to `ratio`
     /// ([`constraint`]) or free (`None`). With Alt held a handle resizes the crop
     /// about its centre; locked, it resizes from the opposite corner or side; else its
-    /// sides move, or the whole crop does, and the result is fitted to the ratio.
+    /// sides move, or the whole crop does, and the result is fitted to the ratio. Each
+    /// side is at least [`Recipe::MIN_CROP_SIZE`], so [`Recipe::validate`] takes it.
     ///
     /// `size` must be above zero both ways: a photo drawn with no size gives a crop
     /// that is not numbers.
@@ -153,7 +154,7 @@ impl CropDrag {
             (moved[1] - self.from[1]) / size[1],
         ];
         let photo_aspect = size[0] / size[1];
-        match (self.handle, ratio) {
+        let crop = match (self.handle, ratio) {
             (Some(handle), _) if self.about_centre => {
                 resize_about_centre(self.start, handle, d, ratio, photo_aspect)
             }
@@ -164,16 +165,16 @@ impl CropDrag {
                 let crop = drag_sides(self.start, self.handle, d);
                 ratio.and_then(|r| fit(crop, r)).unwrap_or(crop)
             }
-        }
+        };
+        at_least_minimum(crop)
     }
 }
 
 /// `crop` fitted to `ratio` (its width over its height in 0–1 coordinates) about its
-/// centre, the larger side shrinking. Each side is held to [`Recipe::MIN_CROP_SIZE`]
-/// before the crop is placed, so placing it can round a side a hair under the
-/// minimum, which [`Recipe::validate`] refuses. `None` when it is already at the ratio and valid, so it stays exactly as
-/// it is: rounding would otherwise nudge an uncropped photo's crop off the whole
-/// frame.
+/// centre, the larger side shrinking, at no less than [`Recipe::MIN_CROP_SIZE`]
+/// either way, so [`Recipe::validate`] takes it. `None` when it is already at the
+/// ratio and valid, so it stays exactly as it is: rounding would otherwise nudge an
+/// uncropped photo's crop off the whole frame.
 pub fn fit(crop: [f32; 4], ratio: f32) -> Option<[f32; 4]> {
     let c = crop;
     let cx = (c[0] + c[2]) / 2.;
@@ -190,7 +191,44 @@ pub fn fit(crop: [f32; 4], ratio: f32) -> Option<[f32; 4]> {
     }
     let w = w.max(MIN_SIZE);
     let h = h.max(MIN_SIZE);
-    Some([cx - w / 2., cy - h / 2., cx + w / 2., cy + h / 2.])
+    Some(at_least_minimum([
+        cx - w / 2.,
+        cy - h / 2.,
+        cx + w / 2.,
+        cy + h / 2.,
+    ]))
+}
+
+/// `crop` with each side at least [`Recipe::MIN_CROP_SIZE`], as [`Recipe::validate`]
+/// requires. A side the rules held to the minimum and then placed can round a hair
+/// under it, and one they shrank can fall below; such a side becomes the minimum
+/// about its middle, on the photo. A side already as long is left exactly as it is.
+/// Unlike the XMP reader's `at_least_minimum`, which widens only a side up to 1e-4
+/// short and keeps its low edge where it is, this takes a side short by any amount.
+fn at_least_minimum(crop: [f32; 4]) -> [f32; 4] {
+    let [left, top, right, bottom] = crop;
+    let (left, right) = side_at_least_minimum(left, right);
+    let (top, bottom) = side_at_least_minimum(top, bottom);
+    [left, top, right, bottom]
+}
+
+/// One side of [`at_least_minimum`], from `lo` to `hi`.
+fn side_at_least_minimum(lo: f32, hi: f32) -> (f32, f32) {
+    // NaN is left as it is, for the caller to refuse.
+    if hi - lo >= MIN_SIZE || (hi - lo).is_nan() {
+        return (lo, hi);
+    }
+    let mid = ((lo + hi) / 2.).clamp(MIN_SIZE / 2., 1. - MIN_SIZE / 2.);
+    let (mut lo, mut hi) = ((mid - MIN_SIZE / 2.).max(0.), (mid + MIN_SIZE / 2.).min(1.));
+    // Placing it can still round it a few units in the last place short.
+    while hi - lo < MIN_SIZE {
+        if hi < 1. {
+            hi = hi.next_up();
+        } else {
+            lo = lo.next_down();
+        }
+    }
+    (lo, hi)
 }
 
 /// The crop `start` with `handle`'s sides moved by `d`, or the whole crop moved by `d`
@@ -383,7 +421,8 @@ fn resize_about_centre(
 
 /// The crop with its width and height swapped (X), as large as fits on the photo and
 /// centred where it was. `photo` is the straightened photo's width and height, which
-/// the crop's 0–1 coordinates span.
+/// the crop's 0–1 coordinates span. Each side is at least [`Recipe::MIN_CROP_SIZE`]:
+/// a sliver too long to turn whole keeps the minimum rather than its ratio.
 pub fn swap_orientation(crop: [f32; 4], photo: [f32; 2]) -> [f32; 4] {
     let (cx, cy) = ((crop[0] + crop[2]) / 2., (crop[1] + crop[3]) / 2.);
     // Width and height in pixels, swapped, then shrunk to fit the photo.
@@ -397,7 +436,7 @@ pub fn swap_orientation(crop: [f32; 4], photo: [f32; 2]) -> [f32; 4] {
     let (w, h) = ((w * k / photo[0]).min(1.), (h * k / photo[1]).min(1.));
     let cx = cx.clamp(w / 2., 1. - w / 2.);
     let cy = cy.clamp(h / 2., 1. - h / 2.);
-    [cx - w / 2., cy - h / 2., cx + w / 2., cy + h / 2.]
+    at_least_minimum([cx - w / 2., cy - h / 2., cx + w / 2., cy + h / 2.])
 }
 
 /// The aspect locked to the photo's own ratio, in the menu's values: Original. This is
@@ -786,6 +825,142 @@ mod tests {
         assert_eq!(Handle::new(1, -1), Some(Handle { x: 1, y: -1 }));
         for (x, y) in [(0, 0), (2, 0), (-1, -2), (i8::MIN, 1)] {
             assert_eq!(Handle::new(x, y), None, "{x} {y}");
+        }
+    }
+
+    /// Whether `Recipe::validate` takes `crop`.
+    fn valid(crop: [f32; 4]) -> bool {
+        Recipe {
+            crop,
+            ..Default::default()
+        }
+        .validate()
+        .is_ok()
+    }
+
+    /// Each rule holds a side to the minimum and then places it, where rounding can
+    /// leave it a hair under, or shrinks it below; the edit would then fail to save.
+    #[test]
+    fn crops_the_rules_make_pass_validation() {
+        // The bottom dragged past the top.
+        let drag = CropDrag::new([0.25, 0.4, 0.75, 0.6], Handle::new(0, 1), false);
+        let c = drag.crop([0., -400.], [400., 400.], None);
+        assert!(valid(c), "drag: {c:?}");
+        // A sliver fitted to a square.
+        let c = fit([0.1, 0.1, 0.105, 0.3], 1.).expect("changed");
+        assert!(valid(c), "fit: {c:?}");
+        // Swapped slivers: shrunk to fit, or as narrow as the minimum.
+        for (crop, photo) in [
+            ([0.25, 0.5, 0.75, 0.515], [6048., 4024.]),
+            ([0., 0.495, 1., 0.506], [6000., 4000.]),
+        ] {
+            assert!(valid(crop), "{crop:?}");
+            let c = swap_orientation(crop, photo);
+            assert!(valid(c), "swap {crop:?} on {photo:?}: {c:?}");
+            assert!(c.iter().all(|v| (0. ..=1.).contains(v)), "{c:?}");
+        }
+    }
+
+    /// Over many valid crops, photos, drags and ratios, every crop the rules make is
+    /// one the edit can save, and those the photo held stay on it.
+    #[test]
+    fn every_crop_the_rules_make_passes_validation() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut u = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let on_photo = |c: [f32; 4]| c.iter().all(|v| (0. ..=1.).contains(v));
+        let mut tried = 0;
+        while tried < 200_000 {
+            // Crops from slivers at the minimum to the whole photo.
+            let size = |u: f32| if u < 0.3 { 0.01 + u * 0.01 } else { u };
+            let (w, h) = (size(u()), size(u()));
+            let (l, t) = ((1. - w) * u(), (1. - h) * u());
+            let start = [l, t, l + w, t + h];
+            if !valid(start) || !on_photo(start) {
+                continue;
+            }
+            tried += 1;
+            let photo = [100. + 9000. * u(), 100. + 9000. * u()];
+            let ratio = match (u() * 3.) as u32 {
+                0 => None,
+                1 => Some(ASPECTS[2 + (u() * 7.) as usize % 7].0),
+                _ => Some(0.1 + 9.9 * u()),
+            };
+            let handle = Handle::ALL.get((u() * 9.) as usize).copied();
+            let drag = CropDrag::new(start, handle, u() < 0.5);
+            let moved = [(u() - 0.5) * 3. * photo[0], (u() - 0.5) * 3. * photo[1]];
+            let c = drag.crop(moved, photo, ratio);
+            assert!(
+                valid(c),
+                "drag {start:?} {handle:?} {moved:?} {photo:?} {ratio:?}: {c:?}"
+            );
+            assert!(on_photo(c), "drag {start:?}: {c:?}");
+            if let Some(ratio) = ratio
+                && let Some(c) = fit(start, ratio)
+            {
+                assert!(valid(c), "fit {start:?} {ratio}: {c:?}");
+                assert!(on_photo(c), "fit {start:?} {ratio}: {c:?}");
+            }
+            let c = swap_orientation(start, photo);
+            assert!(valid(c), "swap {start:?} {photo:?}: {c:?}");
+            assert!(on_photo(c), "swap {start:?} {photo:?}: {c:?}");
+        }
+    }
+
+    /// A crop read from a turned Lightroom crop can lie past 0–1, anywhere in
+    /// `Recipe::CROP_RANGE`: whatever the rules make of one, the edit can save.
+    #[test]
+    fn crops_the_rules_make_from_past_the_photo_pass_validation() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut u = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let (min, max) = (*Recipe::CROP_RANGE.start(), *Recipe::CROP_RANGE.end());
+        let mut tried = 0;
+        while tried < 100_000 {
+            let mut side = || {
+                let size = if u() < 0.3 {
+                    0.01 + u() * 0.01
+                } else {
+                    u() * (max - min)
+                };
+                let lo = min + (max - min - size) * u();
+                (lo, lo + size)
+            };
+            let ((l, r), (t, b)) = (side(), side());
+            let start = [l, t, r, b];
+            if !valid(start) || start.iter().all(|v| (0. ..=1.).contains(v)) {
+                continue;
+            }
+            tried += 1;
+            let photo = [100. + 9000. * u(), 100. + 9000. * u()];
+            let ratio = match (u() * 3.) as u32 {
+                0 => None,
+                1 => Some(ASPECTS[2 + (u() * 7.) as usize % 7].0),
+                _ => Some(0.1 + 9.9 * u()),
+            };
+            let handle = Handle::ALL.get((u() * 9.) as usize).copied();
+            let drag = CropDrag::new(start, handle, u() < 0.5);
+            let moved = [(u() - 0.5) * 3. * photo[0], (u() - 0.5) * 3. * photo[1]];
+            let c = drag.crop(moved, photo, ratio);
+            assert!(
+                valid(c),
+                "drag {start:?} {handle:?} {moved:?} {photo:?} {ratio:?}: {c:?}"
+            );
+            if let Some(ratio) = ratio
+                && let Some(c) = fit(start, ratio)
+            {
+                assert!(valid(c), "fit {start:?} {ratio}: {c:?}");
+            }
+            let c = swap_orientation(start, photo);
+            assert!(valid(c), "swap {start:?} {photo:?}: {c:?}");
         }
     }
 
