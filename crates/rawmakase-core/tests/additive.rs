@@ -3,9 +3,13 @@
 //! turns more features on.
 //!
 //! This file is that app's code. It is a crate of its own, so the library's
-//! `#[non_exhaustive]` binds it as it binds an app, and it is compiled with
-//! each of the library's feature sets: with none, each alone and all of them,
-//! as `make check` and CI build the library's tests. Each part uses only what
+//! `#[non_exhaustive]` binds it as it binds an app. `make check` and CI's
+//! "Lint and test" job run it with no features, the default ones, `ai-denoise`
+//! and the three `gpu-*` together, and check it with `edit`, `export` and
+//! `ai-denoise` each alone and each `gpu-*` beside the default ones; every
+//! feature at once is reached where the desktop app joins the build (it turns
+//! them all on), by `cargo clippy --workspace` and CI's workspace test jobs.
+//! A `gpu-*` feature without the default ones is not built. Each part uses only what
 //! its features give, and in the most exhaustive form an app may write, an
 //! exhaustive `match` or a struct pattern without `..`; a variant or field
 //! that a feature added would make these fail to compile in that build. Such
@@ -15,13 +19,16 @@
 //! The forms that `#[non_exhaustive]` refuses (a request written as a literal,
 //! an exhaustive match on a GPU backend) are refused in every build, so an
 //! app can't come to depend on them; their doctests (`compile_fail`) hold
-//! that.
+//! that, `GpuBackend`'s only in a build with a `gpu-*` feature (CI's workspace
+//! test jobs), as its item exists only there.
 use rawmakase_core::{
     CacheLimits, CameraDefault, Context, Decode, DecodeStats, DefaultChoice, Error, Image, Photo,
     Rendered, View,
 };
+use std::panic::{RefUnwindSafe, UnwindSafe};
 
-fn shared<T: Send + Sync>() {}
+/// A handle an app shares between threads, and holds across `catch_unwind`.
+fn shared<T: Send + Sync + UnwindSafe + RefUnwindSafe>() {}
 
 /// What every build has.
 #[test]
@@ -83,6 +90,23 @@ fn the_base_is_the_same_with_every_feature() {
     shared::<Photo>();
     shared::<Image>();
     shared::<Error>();
+    assert_eq!(
+        std::panic::catch_unwind(|| ctx.data_dirs().len()).unwrap(),
+        0
+    );
+}
+
+/// What the `edit` feature gives holds the context, and is as safe to share.
+#[cfg(feature = "edit")]
+#[test]
+fn the_editor_is_shared_the_same_with_every_feature() {
+    use rawmakase_core::{Closed, Current, Editor, Opened, Renders, Snapshot};
+    shared::<Editor>();
+    shared::<Snapshot>();
+    shared::<Opened>();
+    shared::<Closed>();
+    shared::<Current<'static>>();
+    shared::<Renders>();
 }
 
 /// What the `export` feature gives, as `ai-denoise` and the GPU leave it.

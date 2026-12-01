@@ -143,6 +143,15 @@ pub(crate) struct GpuState {
     opened: OnceLock<std::result::Result<Device, String>>,
 }
 
+// The device is opened once, behind a `OnceLock`, and wgpu keeps its own
+// state behind locks, so a panic caught while the context is in use leaves
+// nothing half-changed for the next call. Without these, wgpu's device would
+// take `UnwindSafe` away from a context, and every handle holding one, when a
+// `gpu-*` feature is on, and break an app's `catch_unwind` that compiles
+// without it.
+impl std::panic::UnwindSafe for GpuState {}
+impl std::panic::RefUnwindSafe for GpuState {}
+
 impl GpuState {
     pub(crate) fn new(config: Gpu) -> Self {
         Self {
