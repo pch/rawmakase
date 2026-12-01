@@ -239,28 +239,29 @@ pub enum Press {
 /// What a press at image-space `at` on `target` starts, among the photo's
 /// spots `ops`. With `place_source`, the command key held where the tool
 /// allows it (Spot Removal, not AI Retouch), a press places a spot and drags
-/// its source by hand, whatever it is on.
-///
-/// # Panics
-///
-/// When `target` is not a spot of `ops`.
+/// its source by hand, whatever it is on. A target that is no spot of `ops`
+/// (a hit test from before they changed) counts as none.
 pub fn press(ops: &[RetouchOp], target: Option<Target>, at: [f32; 2], place_source: bool) -> Press {
     let drag = |kind| SpotDrag { kind };
+    let target = target.and_then(|target| {
+        let (Target::Spot(i) | Target::Source(i)) = target;
+        ops.get(i).map(|op| (target, op))
+    });
     match target {
         _ if place_source => Press::Place(drag(SpotDragKind::Manual)),
-        Some(Target::Spot(i) | Target::Source(i)) if ops[i].is_generated() => {
+        Some((Target::Spot(i) | Target::Source(i), op)) if op.is_generated() => {
             Press::Select(i, None)
         }
-        Some(Target::Spot(i)) => Press::Select(
+        Some((Target::Spot(i), op)) => Press::Select(
             i,
             Some(drag(SpotDragKind::Move {
                 start: at,
-                original: ops[i].clone(),
+                original: op.clone(),
             })),
         ),
-        Some(Target::Source(i)) => Press::Source(drag(SpotDragKind::Source {
+        Some((Target::Source(_), op)) => Press::Source(drag(SpotDragKind::Source {
             start: at,
-            original: ops[i].clone(),
+            original: op.clone(),
         })),
         None => Press::Paint(Stroke::new(at)),
     }
@@ -641,5 +642,18 @@ mod tests {
             press(&ops, Some(Target::Source(0)), [0.5, 0.5], false),
             Press::Select(0, None)
         ));
+    }
+
+    /// A target past the spots (a hit test from before they changed) is no
+    /// target: the press paints, and nothing panics.
+    #[test]
+    fn a_press_on_a_spot_no_longer_there_paints() {
+        let ops = [spot(RetouchMode::Heal, 0.02)];
+        for target in [Target::Spot(1), Target::Source(1)] {
+            assert!(matches!(
+                press(&ops, Some(target), [0.5, 0.5], false),
+                Press::Paint(_)
+            ));
+        }
     }
 }

@@ -233,17 +233,18 @@ impl CorrectionDrag {
     /// photo's corrections `ops`. A correction pressed is selected (the front
     /// end selects it) and moves with the drag; the catchlight follows the
     /// pointer; a press off every correction places one where it began, on
-    /// release, at the circle's size and not the drag's, as in Lightroom.
-    ///
-    /// # Panics
-    ///
-    /// When `target` is not a correction of `ops`.
+    /// release, at the circle's size and not the drag's, as in Lightroom. A
+    /// target that is no correction of `ops` (a hit test from before they
+    /// changed) counts as none.
     pub fn pressed(ops: &[RedEyeOp], target: Option<Target>, at: [f32; 2]) -> Self {
         let kind = match target {
             Some(Target::Catchlight) => DragKind::Catchlight,
-            Some(Target::Correction(i)) => DragKind::Move {
-                start: at,
-                original: ops[i].clone(),
+            Some(Target::Correction(i)) => match ops.get(i) {
+                Some(op) => DragKind::Move {
+                    start: at,
+                    original: op.clone(),
+                },
+                None => DragKind::Place(at),
             },
             None => DragKind::Place(at),
         };
@@ -401,5 +402,13 @@ mod tests {
         switch_catchlight(&mut red, true);
         assert_eq!(red.kind, EyeKind::Red);
         assert_eq!(update_step(EyeKind::Red).name, "Update Red Eye Correction");
+    }
+
+    /// A correction past the photo's (a hit test from before they changed)
+    /// is no target: the press places one, and nothing panics.
+    #[test]
+    fn a_press_on_a_correction_no_longer_there_places_one() {
+        let drag = CorrectionDrag::pressed(&[], Some(Target::Correction(0)), [0.5, 0.5]);
+        assert_eq!(drag.placing(), Some([0.5, 0.5]));
     }
 }
