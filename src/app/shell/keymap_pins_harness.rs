@@ -857,6 +857,9 @@ impl Fixture {
         if e.auto_stack_open() {
             open.push("Auto-Stack".into());
         }
+        if e.capture_time_open() {
+            open.push("Edit Capture Time".into());
+        }
         if e.collection_dialog_open() {
             open.push("Collection".into());
         }

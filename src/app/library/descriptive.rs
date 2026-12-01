@@ -148,12 +148,17 @@ impl Library {
             DescriptiveEdit::AddKeywords(_) => "Keywords added",
             DescriptiveEdit::AddKeyword(_) => "Keyword added",
             DescriptiveEdit::RemoveKeyword(_) => "Keyword removed",
+            DescriptiveEdit::ShiftCapture(_) => "Capture time",
         };
+        let resort = matches!(edit, DescriptiveEdit::ShiftCapture(_));
         let crate::catalog_session::DescriptiveChange {
             before,
             after,
             listed,
         } = self.session.edit_descriptive(&ids, edit)?;
+        if resort {
+            self.resort_by_capture_time();
+        }
         self.filter();
         if before == after {
             return listed;
