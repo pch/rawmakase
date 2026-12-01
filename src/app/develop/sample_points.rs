@@ -442,7 +442,8 @@ impl Editor {
 
     /// The sample points on the photos, while [`Self::places_sample_points`]:
     /// a press on the photo being edited (`edit`) or on the reference
-    /// (`reference`) places, adds, drags or removes that photo's points (see
+    /// (`reference`), each with the response of the view it is drawn in,
+    /// places, adds, drags or removes that photo's points (see
     /// the module's notes), and each point is drawn as a ring, faded back
     /// while another's cross is hovered in the scope
     /// ([`SamplePoints::faded`]). Returns whether the points own the
@@ -451,12 +452,11 @@ impl Editor {
     pub(in crate::app) fn sample_points_ui(
         &mut self,
         ui: &egui::Ui,
-        response: &egui::Response,
-        edit: Option<Shown>,
-        reference: Option<Shown>,
+        edit: Option<(&egui::Response, Shown)>,
+        reference: Option<(&egui::Response, Shown)>,
     ) -> bool {
         let was = self.view.sample_points.on_photo;
-        let owned = self.sample_points_on_photos(ui, response, edit, reference);
+        let owned = self.sample_points_on_photos(ui, edit, reference);
         refocused(ui, was, self.view.sample_points.on_photo);
         owned
     }
@@ -475,9 +475,8 @@ impl Editor {
     fn sample_points_on_photos(
         &mut self,
         ui: &egui::Ui,
-        response: &egui::Response,
-        edit: Option<Shown>,
-        reference: Option<Shown>,
+        edit: Option<(&egui::Response, Shown)>,
+        reference: Option<(&egui::Response, Shown)>,
     ) -> bool {
         if !self.places_sample_points() || ui.input(|i| i.key_down(egui::Key::Space)) {
             self.view.sample_points.let_go();
@@ -490,14 +489,14 @@ impl Editor {
         self.view.sample_points.on_photo = None;
         let photo = self.reference.photo;
         let photos = [
-            edit.map(|shown| (Photo::Edit, shown)),
+            edit.map(|(response, shown)| (Photo::Edit, response, shown)),
             reference
                 .filter(|_| photo.is_some())
-                .map(|shown| (Photo::Reference, shown)),
+                .map(|(response, shown)| (Photo::Reference, response, shown)),
         ];
         let press = Press::of(ui.input(|i| i.modifiers));
         let points = &mut self.view.sample_points;
-        for (which, shown) in photos.into_iter().flatten() {
+        for (which, response, shown) in photos.into_iter().flatten() {
             if let Some(pos) = pressed_on(ui, response, shown) {
                 let on = hit(points.of(which, photo), shown.photo, pos);
                 points.press(which, photo, on_photo(pos, shown.photo), on, press);
@@ -508,11 +507,10 @@ impl Editor {
                 points.drag(which, photo, on_photo(pos, shown.photo));
             }
         }
-        let hover = response.hover_pos();
         let points = &mut self.view.sample_points;
         let mut over_a_point = false;
-        for (which, shown) in photos.into_iter().flatten() {
-            let under = hover
+        for (which, response, shown) in photos.into_iter().flatten() {
+            let under = (response.hover_pos())
                 .filter(|&pos| shown.clip.contains(pos))
                 .and_then(|pos| hit(points.of(which, photo), shown.photo, pos));
             if let Some(index) = under {
@@ -524,7 +522,7 @@ impl Editor {
             points.on_photo = Some((held.photo, held.index));
         }
         let points = &self.view.sample_points;
-        for (which, shown) in photos.into_iter().flatten() {
+        for (which, _, shown) in photos.into_iter().flatten() {
             let reference = which == Photo::Reference;
             let mut rings: Vec<_> = (points.of(which, photo).iter().enumerate())
                 .map(|(index, &at)| {
@@ -538,11 +536,8 @@ impl Editor {
                 ring(ui, shown, at, if faded { FADED } else { 1. });
             }
         }
-        let over_a_photo = hover.is_some_and(|pos| {
-            photos
-                .into_iter()
-                .flatten()
-                .any(|(_, s)| s.photo.intersect(s.clip).contains(pos))
+        let over_a_photo = photos.into_iter().flatten().any(|(_, response, s)| {
+            (response.hover_pos()).is_some_and(|pos| s.photo.intersect(s.clip).contains(pos))
         });
         let cursor = if points.held.is_some() {
             Some(egui::CursorIcon::Grabbing)
@@ -574,7 +569,9 @@ fn refocused(ui: &egui::Ui, was: Option<(Photo, usize)>, now: Option<(Photo, usi
 fn ring(ui: &egui::Ui, shown: Shown, at: [f32; 2], strength: f32) {
     let radius = ring_radius(shown.photo);
     let at = on_screen(at, shown.photo);
-    let painter = ui.painter().with_clip_rect(shown.clip);
+    // Clipped to the photo's own pane: the reference's sits in its panel,
+    // outside the viewport's clip.
+    let painter = egui::Painter::new(ui.ctx().clone(), ui.layer_id(), shown.clip);
     let dark = Color32::from_black_alpha(140).gamma_multiply(strength);
     let light = Color32::from_white_alpha(235).gamma_multiply(strength);
     let tick = radius * 0.6 + 2.;

@@ -341,10 +341,9 @@ fn removing_a_folder_closes_its_photo_and_leaves_the_files() -> anyhow::Result<(
     assert_eq!(trip.len(), 1);
     editor.document.catalog_photo = Some(away);
     editor.module = Module::Develop;
-    // Still loading, and the locked reference too.
+    // Still loading, and the reference too.
     let (loading, _) = editor.document.start_load();
     editor.reference.photo = Some(away);
-    editor.reference.locked = true;
 
     // Chosen in another catalog, confirmed after this one opened: refused.
     let removal = |catalog| library::FolderRemoval {

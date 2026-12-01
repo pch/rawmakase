@@ -37,6 +37,29 @@ pub(in crate::app) fn toolbar_action_sized(
     enabled: bool,
     icon: u8,
 ) -> egui::Response {
+    toolbar_segment(ui, label, size, selected, enabled, icon, Joined::Alone)
+}
+/// Which of a toolbar button's sides joins another button, as one control's
+/// segments: square there, rounded on its outer side.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum Joined {
+    Alone,
+    /// Its right side joins the next segment.
+    Left,
+    /// Its left side joins the segment before it.
+    Right,
+}
+/// As [`toolbar_action_sized`], as a segment of one control `joined` to
+/// its neighbour.
+pub(in crate::app) fn toolbar_segment(
+    ui: &mut egui::Ui,
+    label: &str,
+    size: Vec2,
+    selected: bool,
+    enabled: bool,
+    icon: u8,
+    joined: Joined,
+) -> egui::Response {
     let palette = theme::palette(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(
         size,
@@ -54,7 +77,23 @@ pub(in crate::app) fn toolbar_action_sized(
     } else {
         Tone::CARD
     });
-    ui.painter().rect_filled(rect, radius::CONTROL, fill);
+    let r = radius::CONTROL as u8;
+    let corners = match joined {
+        Joined::Alone => egui::CornerRadius::same(r),
+        Joined::Left => egui::CornerRadius {
+            nw: r,
+            sw: r,
+            ne: 0,
+            se: 0,
+        },
+        Joined::Right => egui::CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: r,
+            se: r,
+        },
+    };
+    ui.painter().rect_filled(rect, corners, fill);
     let color = palette.tone(if !enabled {
         Tone::OUTLINE_STRONG
     } else if selected || hover {
@@ -84,6 +123,7 @@ pub(in crate::app) fn toolbar_action_sized(
         5 => Some(Icon::Copy),
         6 => Some(Icon::Paste),
         7 => Some(Icon::Sync),
+        8 => Some(Icon::Before),
         _ => None,
     };
     if let Some(glyph) = glyph {
@@ -2489,6 +2529,55 @@ pub(in crate::app) fn menu_item(
     enabled: bool,
     checked: bool,
 ) -> bool {
+    menu_row(ui, None, label, label, shortcut, enabled, checked)
+}
+/// A [`menu_item`] with `icon` between its check mark and its label, for
+/// choices told apart at a glance by their shape, such as layouts. `name` is
+/// what screen readers call it: the label in full where a
+/// [`menu_heading`] above it shortens it ("Left and right" under "Split").
+pub(in crate::app) fn menu_item_with_icon(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    name: &str,
+    shortcut: &str,
+    enabled: bool,
+    checked: bool,
+) -> bool {
+    menu_row(ui, Some(icon), label, name, shortcut, enabled, checked)
+}
+/// A heading over the menu items after it, which it groups: in small
+/// secondary text, lined up with their icons.
+pub(in crate::app) fn menu_heading(ui: &mut egui::Ui, heading: &str) {
+    let palette = theme::palette(ui.ctx());
+    let galley = ui.painter().layout_no_wrap(
+        heading.to_owned(),
+        egui::FontId::proportional(text::SMALL),
+        palette.tone(Tone::SECONDARY),
+    );
+    let needed = (MENU_LABEL_INSET + galley.size().x + MENU_SHORTCUT_INSET).ceil();
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.), Sense::hover());
+    fit_menu_row(ui, rect, needed);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, heading));
+    // Nearer the items it heads than the row above it.
+    let y = rect.bottom() - 2. - galley.size().y;
+    ui.painter().galley(
+        Pos2::new(rect.left() + MENU_LABEL_INSET, y),
+        galley,
+        Color32::PLACEHOLDER,
+    );
+}
+fn menu_row(
+    ui: &mut egui::Ui,
+    icon: Option<Icon>,
+    label: &str,
+    name: &str,
+    shortcut: &str,
+    enabled: bool,
+    checked: bool,
+) -> bool {
+    let inset = MENU_LABEL_INSET + if icon.is_some() { MENU_ICON_ROOM } else { 0. };
     let palette = theme::palette(ui.ctx());
     let label_galley = ui.painter().layout_no_wrap(
         label.to_owned(),
@@ -2506,7 +2595,7 @@ pub(in crate::app) fn menu_item(
             }),
         )
     });
-    let needed = (MENU_LABEL_INSET
+    let needed = (inset
         + label_galley.size().x
         + shortcut_galley
             .as_ref()
@@ -2522,7 +2611,7 @@ pub(in crate::app) fn menu_item(
         },
     );
     fit_menu_row(ui, rect, needed);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
     if enabled && response.hovered() {
         ui.painter()
             .rect_filled(rect, radius::CONTROL, palette.accent());
@@ -2536,9 +2625,13 @@ pub(in crate::app) fn menu_item(
         let c = rect.left_center() + Vec2::new(11., 0.);
         icons::paint_at(ui.painter(), Icon::Check, c, 13., color);
     }
+    if let Some(icon) = icon {
+        let c = rect.left_center() + Vec2::new(MENU_LABEL_INSET + MENU_ICON_ROOM / 2. - 4., 0.);
+        icons::paint_at(ui.painter(), icon, c, 15., color);
+    }
     let y = rect.center().y - label_galley.size().y / 2.;
     ui.painter().galley_with_override_text_color(
-        Pos2::new(rect.left() + MENU_LABEL_INSET, y),
+        Pos2::new(rect.left() + inset, y),
         label_galley,
         color,
     );
@@ -2553,6 +2646,8 @@ pub(in crate::app) fn menu_item(
 }
 /// A menu row's label from the row's left edge, past the check mark.
 const MENU_LABEL_INSET: f32 = 22.;
+/// The room an icon takes before a [`menu_item_with_icon`]'s label.
+const MENU_ICON_ROOM: f32 = 26.;
 /// A menu row's shortcut from the row's right edge.
 const MENU_SHORTCUT_INSET: f32 = 10.;
 pub(in crate::app) fn menu_separator(ui: &mut egui::Ui) {

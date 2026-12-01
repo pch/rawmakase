@@ -201,7 +201,7 @@ impl Editor {
             return Vec::new();
         };
         let g = crate::develop::Geometry::new(image, &self.effective_recipe(), 0);
-        let (slot, other) = due.slots(false);
+        let (slot, other) = due.slots(None);
         let mut reads = vec![(
             slot,
             due.key.clone(),

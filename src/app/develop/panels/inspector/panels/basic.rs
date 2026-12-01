@@ -50,8 +50,8 @@ pub(in crate::app::develop::panels::inspector) struct View<'a> {
     pub fit_camera_look_unavailable: Option<&'static str>,
     /// What the viewport shows of an HDR edit.
     pub hdr: &'a crate::app::develop::hdr_preview::Presentation,
-    /// What it shows of the side beside the edit, named: Before or the reference.
-    pub hdr_second: Option<&'a (&'static str, crate::app::develop::hdr_preview::Presentation)>,
+    /// What it shows of each side beside the edit, named: Before or the reference.
+    pub hdr_second: &'a [(&'static str, crate::app::develop::hdr_preview::Presentation)],
 }
 
 /// Draws the panel.
@@ -545,7 +545,7 @@ fn hdr_options(
     visualize_hdr: &mut bool,
     metadata: &crate::camera_data::Metadata,
     shown: &crate::app::develop::hdr_preview::Presentation,
-    second: Option<&(&'static str, crate::app::develop::hdr_preview::Presentation)>,
+    second: &[(&'static str, crate::app::develop::hdr_preview::Presentation)],
 ) {
     if r.hdr.is_active() {
         ui.add_space(space::XS);
@@ -627,18 +627,18 @@ fn labelled_switch(
     response.clicked() || switch.clicked()
 }
 
-/// What the side beside the edit shows (`second`), named, unless neither side is in
-/// HDR: the edit (`edit_hdr`) or that side.
+/// What each side beside the edit shows (`second`), named, unless neither it nor
+/// the edit (`edit_hdr`) is in HDR.
 fn second_side_note(
     ui: &mut egui::Ui,
     edit_hdr: bool,
-    second: Option<&(&'static str, crate::app::develop::hdr_preview::Presentation)>,
+    second: &[(&'static str, crate::app::develop::hdr_preview::Presentation)],
 ) {
     use crate::app::develop::hdr_preview::Presentation;
-    if let Some((side, shown)) = second
-        && (edit_hdr || *shown != Presentation::Sdr(crate::app::develop::viewport::HDR_OFF))
-    {
-        hdr_note(ui, format!("{side}: {}", presentation_note(shown)));
+    for (side, shown) in second {
+        if edit_hdr || *shown != Presentation::Sdr(crate::app::develop::viewport::HDR_OFF) {
+            hdr_note(ui, format!("{side}: {}", presentation_note(shown)));
+        }
     }
 }
 
@@ -699,9 +699,9 @@ mod tests {
     /// beside a side showing `shown`.
     fn drawn(edit_hdr: bool, shown: Presentation) -> Vec<String> {
         let ctx = egui::Context::default();
-        let side = ("Reference", shown);
+        let side = [("Reference", shown)];
         let mut output = ctx.run_ui(Default::default(), |ui| {
-            second_side_note(ui, edit_hdr, Some(&side));
+            second_side_note(ui, edit_hdr, &side);
         });
         output.textures_delta.clear();
         fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
