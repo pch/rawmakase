@@ -1471,20 +1471,38 @@ fn refine_saturation_hdr(input: vec3<f32>, curved: vec3<f32>, per_channel: vec3<
     let kept = goal + offset * max(scale, 0.0);
     return kept + (curved - kept) * amount;
 }
-// curve::apply_master's C1-smooth hue-preserving master point curve in SDR.
-fn smooth_master_sdr(q: vec3<f32>) -> vec3<f32> {
+// curve::apply_master's C1-smooth hue-preserving curve operator in SDR, used for both
+// global Contrast (`P_BASIC`, 1024 samples) and the master tone curve (`P_MASTER`, 4096).
+fn smooth_curve_sdr(q: vec3<f32>, table_base: i32, size: u32) -> vec3<f32> {
     let lo = min(min(q.x, q.y), q.z);
     let hi = max(max(q.x, q.y), q.z);
     let diff = hi - lo;
-    let master = offset(P_MASTER);
     if diff <= 1e-8 {
-        return vec3(clamp(lut(master, 4096u, lo), 0.0, 1.0));
+        return vec3(clamp(lut(table_base, size, lo), 0.0, 1.0));
     }
     let mid = clamp(q.x + q.y + q.z - lo - hi, lo, hi);
     let h = (mid - lo) / diff;
     let u = 0.5 * h * (1.0 - h);
-    let fa = lut(master, 4096u, lo + u * (hi - mid));
-    let fb = lut(master, 4096u, hi - u * (mid - lo));
+    let fa = lut(table_base, size, lo + u * (hi - mid));
+    let fb = lut(table_base, size, hi - u * (mid - lo));
+    let span = (fb - fa) / (1.0 - u);
+    let a = clamp(fa - span * u * (1.0 - h), 0.0, 1.0);
+    let b = clamp(fb + span * u * h, 0.0, 1.0);
+    return a + (b - a) * ((q - lo) / diff);
+}
+// curve::apply_master's C1-smooth hue-preserving curve operator for local mask Contrast.
+fn smooth_local_contrast_sdr(q: vec3<f32>) -> vec3<f32> {
+    let lo = min(min(q.x, q.y), q.z);
+    let hi = max(max(q.x, q.y), q.z);
+    let diff = hi - lo;
+    if diff <= 1e-8 {
+        return vec3(clamp(local_tone_curve(lo), 0.0, 1.0));
+    }
+    let mid = clamp(q.x + q.y + q.z - lo - hi, lo, hi);
+    let h = (mid - lo) / diff;
+    let u = 0.5 * h * (1.0 - h);
+    let fa = local_tone_curve(lo + u * (hi - mid));
+    let fb = local_tone_curve(hi - u * (mid - lo));
     let span = (fb - fa) / (1.0 - u);
     let a = clamp(fa - span * u * (1.0 - h), 0.0, 1.0);
     let b = clamp(fb + span * u * h, 0.0, 1.0);
@@ -1499,16 +1517,10 @@ fn reference_curves(rgb: vec3<f32>) -> vec3<f32> {
     );
     let basic = offset(P_BASIC);
     if basic >= 0 {
-        q = clamp(q, vec3(0.0), vec3(1.0));
-        let lo = min(min(q.x, q.y), q.z);
-        let hi = max(max(max(q.x, q.y), q.z), 0.0);
-        q = rgb_tone_values(q, lut(basic, 1024u, lo), lut(basic, 1024u, hi), lo, hi);
+        q = smooth_curve_sdr(clamp(q, vec3(0.0), vec3(1.0)), basic, 1024u);
     }
     if (V_MASKS && masked) && delta[L_CONTRAST] != 0.0 {
-        q = clamp(q, vec3(0.0), vec3(1.0));
-        let lo = min(min(q.x, q.y), q.z);
-        let hi = max(max(max(q.x, q.y), q.z), 0.0);
-        q = rgb_tone_values(q, local_tone_curve(lo), local_tone_curve(hi), lo, hi);
+        q = smooth_local_contrast_sdr(clamp(q, vec3(0.0), vec3(1.0)));
     }
     q = vec3(level(q.x), level(q.y), level(q.z));
     let parametric = offset(P_PARAMETRIC_LUT);
@@ -1519,7 +1531,7 @@ fn reference_curves(rgb: vec3<f32>) -> vec3<f32> {
     }
     var m = q;
     if offset(P_MASTER) >= 0 {
-        m = smooth_master_sdr(q);
+        m = smooth_curve_sdr(q, offset(P_MASTER), 4096u);
         if p(P_REFINE_SATURATION) < 1.0 {
             let master = offset(P_MASTER);
             let per = vec3(

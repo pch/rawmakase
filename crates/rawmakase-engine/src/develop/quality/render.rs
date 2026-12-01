@@ -70,14 +70,14 @@ fn render_resident(
     } else {
         source.clone()
     };
-    let (measured, unretouched) =
-        measurement_copies(full, &base, Some(&mut *stages.cache), cancel)?;
+    let copies = measurement_copies(full, &base, Some(&mut *stages.cache), cancel)?;
     let toned = Toned {
         image: source.clone(),
         scale,
         untextured,
-        measured: Some(measured),
-        unretouched: Some(unretouched),
+        measured: Some(copies.measured),
+        unretouched: Some(copies.unretouched),
+        signed_measured: copies.signed_measured,
         measures: Some(stages.cache.measures.clone()),
         measure_crop: stages.measure_crop,
     };

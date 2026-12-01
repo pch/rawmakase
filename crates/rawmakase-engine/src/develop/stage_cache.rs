@@ -27,6 +27,9 @@ pub(crate) struct StageCache {
     pub(crate) samples: Lru<SampleKey, Samples>,
     /// A photo's measurement copy (`Toned::measured`), per full-resolution image.
     pub(crate) measured: Lru<MeasuredKey, CameraImage>,
+    /// A photo's signed `MAX_EDGE` measurement copy (`Toned::signed_measured`), per
+    /// highlight-recovered image before noise reduction and retouching.
+    pub(crate) signed_measured: Lru<MeasuredKey, CameraImage>,
     /// The measured Texture's detail of a camera image, and the image with an amount.
     pub(crate) texture_detail: Lru<TextureKey, super::texture::TextureDetail>,
     pub(crate) textured: Lru<TextureKey, CameraImage>,
@@ -51,6 +54,7 @@ impl StageCache {
     pub(crate) fn forget_gone(&mut self) {
         loop {
             let mut gone = self.measured.forget_gone()
+                + self.signed_measured.forget_gone()
                 + self.texture_detail.forget_gone()
                 + self.textured.forget_gone()
                 + self.samples.forget_gone()
@@ -406,6 +410,8 @@ pub(crate) struct MeasuresKey {
     copy: Same<CameraImage>,
     /// The copy without retouching, which the darkest level is measured on.
     unretouched: Option<Same<CameraImage>>,
+    /// The signed `MAX_EDGE` copy, which a raw photo's Contrast pivot is measured on.
+    signed: Option<Same<CameraImage>>,
     matrix: [[u32; 3]; 3],
     clip: [u32; 3],
     recipe: Recipe,
@@ -419,12 +425,14 @@ impl MeasuresKey {
     pub(crate) fn new(
         copy: &Arc<CameraImage>,
         unretouched: Option<&Arc<CameraImage>>,
+        signed: Option<&Arc<CameraImage>>,
         r: &Recipe,
         camera: crate::develop::Camera,
     ) -> Self {
         Self {
             copy: Same::of(copy),
             unretouched: unretouched.map(Same::of),
+            signed: signed.map(Same::of),
             matrix: camera.matrix.map(|row| row.map(f32::to_bits)),
             clip: camera.clip.map(f32::to_bits),
             recipe: stage_recipes(r).measures,
@@ -727,6 +735,7 @@ mod tests {
             untextured: None,
             measured: None,
             unretouched: None,
+            signed_measured: None,
             measures: None,
             measure_crop,
         };

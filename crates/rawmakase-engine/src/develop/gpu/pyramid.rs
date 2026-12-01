@@ -1296,8 +1296,9 @@ impl GpuPyramid {
         Ok(texture::TextureDetail::from_channels(channels))
     }
 
-    /// Runs crop-clamped box reduction on `photo` (`width` × `height`) to `(out_w, out_h)`
-    /// and reads back the small RGB buffer (matching `pipeline::sampling::crop_clamped_preview`).
+    /// Box-reduces `photo` (`width` × `height` camera RGB) with active-crop clamping to
+    /// `out_w` × `out_h` and reads back the small RGB buffer (matching
+    /// `pipeline::sampling::crop_clamped_preview`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn box_reduce<H: PyramidHost>(
         &self,
@@ -1308,6 +1309,41 @@ impl GpuPyramid {
         crop: [u32; 4],
         out_w: u32,
         out_h: u32,
+        cancel: Cancel<'_>,
+    ) -> std::result::Result<Vec<[f32; 3]>, H::Error> {
+        self.box_reduce_mode(
+            host, photo, width, height, crop, out_w, out_h, false, cancel,
+        )
+    }
+
+    /// As [`Self::box_reduce`], but keeps signed below-black demosaiced samples unclipped
+    /// during box integration (matching `pipeline::sampling::signed_measurement_source`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn box_reduce_signed<H: PyramidHost>(
+        &self,
+        host: &H,
+        photo: &wgpu::Buffer,
+        width: u32,
+        height: u32,
+        crop: [u32; 4],
+        out_w: u32,
+        out_h: u32,
+        cancel: Cancel<'_>,
+    ) -> std::result::Result<Vec<[f32; 3]>, H::Error> {
+        self.box_reduce_mode(host, photo, width, height, crop, out_w, out_h, true, cancel)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn box_reduce_mode<H: PyramidHost>(
+        &self,
+        host: &H,
+        photo: &wgpu::Buffer,
+        width: u32,
+        height: u32,
+        crop: [u32; 4],
+        out_w: u32,
+        out_h: u32,
+        signed: bool,
         cancel: Cancel<'_>,
     ) -> std::result::Result<Vec<[f32; 3]>, H::Error> {
         if cancel.is_cancelled() {
@@ -1341,6 +1377,7 @@ impl GpuPyramid {
                 aux1: cy0,
                 aux2: cx1,
                 aux3: cy1,
+                f0: if signed { 1.0 } else { 0.0 },
                 ..Default::default()
             },
         );
