@@ -351,7 +351,7 @@ impl Editor {
     /// Whether the brush is in use: a brush component is selected and no new shape is
     /// waiting to be drawn. Only then does the cursor show it, and the wheel size it.
     pub(in crate::app) fn mask_brush_shown(&self) -> bool {
-        self.view.masking.pending.is_none()
+        self.waiting_shape().is_none()
             && self.selected_component().is_some_and(|(m, c)| {
                 matches!(
                     self.document.edit.recipe().masks[m].components[c].shape,
@@ -408,18 +408,26 @@ impl Editor {
         }
     }
     /// The shape waiting to be drawn on the photo. One for the selected mask,
-    /// with an operation, is dropped once the settings as a whole brought
+    /// with an operation, waits only until the settings as a whole bring
     /// other masks (Undo, Redo, a History click, a preset): the selected
     /// place may name another mask by then, or none.
-    fn waiting_shape(&mut self) -> Option<Pending> {
+    fn waiting_shape(&self) -> Option<Pending> {
         let settings = settings_identity(&self.document.edit);
-        let t = &mut self.view.masking;
-        if t.pending
-            .is_some_and(|p| p.op.is_some() && p.settings != settings)
-        {
-            t.pending = None;
+        self.view
+            .masking
+            .pending
+            .filter(|p| p.op.is_none() || p.settings == settings)
+    }
+    /// Drops a shape that no longer waits ([`Editor::waiting_shape`]), and
+    /// the selection with it, before the photo takes a drag or click. The
+    /// selection names its mask by place too: left on, a drag would go to
+    /// the component now there, painting a stroke on a brush, moving a
+    /// gradient or sampling a range again.
+    fn drop_stale_shape(&mut self) {
+        if self.view.masking.pending.is_some() && self.waiting_shape().is_none() {
+            self.view.masking.pending = None;
+            self.view.masking.select(None, None);
         }
-        t.pending
     }
     /// Adds `component` to the selected mask with `op`, or as a new mask without
     /// one. A selected mask full of components takes none, and no new mask is
@@ -481,7 +489,7 @@ impl Editor {
             // First Escape stops aiming; the next closes Masking.
             if self.selection.prompting.is_some() {
                 self.selection.end_prompting();
-            } else if self.view.masking.pending.is_some() {
+            } else if self.waiting_shape().is_some() {
                 self.view.masking.pending = None;
             } else {
                 self.close_masking();
@@ -544,6 +552,7 @@ impl Editor {
                 .shape
                 .clone()
         });
+        self.drop_stale_shape();
         let pending = self.waiting_shape();
         let brushing = self.mask_brush_shown();
         let handles: Vec<(Handle, Pos2)> = match &shape {
@@ -1049,7 +1058,7 @@ impl Editor {
         self.view.set_tool(crate::app::develop::state::Tool::None);
     }
     fn create_row(&mut self, ui: &mut egui::Ui) {
-        let pending = self.view.masking.pending;
+        let pending = self.waiting_shape();
         let palette = theme::palette(ui.ctx());
         control_label(ui, "Create", |ui| {
             let w = (ui.available_width() - 4. * 4.) / 5.;

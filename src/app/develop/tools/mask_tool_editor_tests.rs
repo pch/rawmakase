@@ -1177,17 +1177,21 @@ fn a_waiting_gradient_with_an_operation_does_not_outlive_undo() {
         }],
     );
     assert_eq!(editor.document.edit.recipe().masks.len(), 2);
-    editor.view.masking.selected = Some(0);
+    // B's row, clicked, selects it with its first component, a brush.
+    editor.view.masking.select(Some(0), Some(0));
     subtract_linear(&mut editor);
     editor.undo();
     let restored = editor.document.edit.recipe().masks.clone();
     assert_eq!(restored, [mask("A"), mask("B"), mask("C")]);
+    // With the gradient dropped, the drag paints no stroke on A's brush
+    // either: the selection, which named B by place, goes with it.
     drag(&mut editor, Pos2::new(100., 40.), Pos2::new(100., 160.));
     assert_eq!(
         editor.document.edit.recipe().masks,
         restored,
         "A is left as it was"
     );
+    assert_eq!(editor.view.masking.selected, None, "B's row is deselected");
 
     // Make a mask, Subtract a gradient from it, then undo its making.
     in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Brush, None));
