@@ -409,7 +409,8 @@ pub(super) fn share_at(axis: Axis, room: Rect, at: Pos2) -> Option<f32> {
         Axis::LeftRight => at.x - room.left(),
         Axis::TopBottom => at.y - room.top(),
     } - header;
-    (length > 0.).then(|| crate::app::develop::view_controls::pane_share(offset / length, length))
+    (length > 0.)
+        .then(|| crate::app::develop::view_controls::pane_share(axis, offset / length, length))
 }
 
 impl Editor {
@@ -459,14 +460,15 @@ impl Editor {
     /// once for each reference and room, with the photo open then, and not
     /// again for each photo opened after it: matching a series of landscape
     /// and portrait photos to one reference leaves the reference in place.
-    /// While the photo is decoded, a layout fitted for the reference and the
-    /// room stays as it was; fitted against the photo's 3:2 stand-in (first,
-    /// for another reference or for a resized window), it is fitted again once
-    /// the photo is decoded, keeping a flip chosen meanwhile.
+    /// While either photo is decoded, a layout fitted for the reference and the
+    /// room stays as it was; fitted against a stand-in (first, for another
+    /// reference or for a resized window), it is fitted again once both are
+    /// decoded, keeping a flip chosen meanwhile.
     fn fit_reference_layout(&mut self, room: Rect) {
         let (edit, edit_pixels) = self.edit_size();
         let decoded = edit_pixels != [0, 0];
         let (reference, reference_pixels) = self.reference_size();
+        let reference_waiting = self.reference.photo.is_some() && reference_pixels == [0, 0];
         let key = FitKey {
             keeps: self.reference.photo,
             beside: None,
@@ -474,7 +476,7 @@ impl Editor {
             sizes: [reference_pixels, [u32::from(decoded); 2]],
             viewport: [room.width() as u32, room.height() as u32],
         };
-        if !decoded && self.reference.layout.fitted_for_view(&key) {
+        if (!decoded || reference_waiting) && self.reference.layout.fitted_for_view(&key) {
             return;
         }
         let share = self.reference.share;
@@ -491,7 +493,8 @@ impl Editor {
     /// are the same size.
     fn reference_panel_size(&self, axis: Axis, room: Rect) -> f32 {
         let (header, length) = split(axis, room);
-        let share = crate::app::develop::view_controls::pane_share(self.reference.share, length);
+        let share =
+            crate::app::develop::view_controls::pane_share(axis, self.reference.share, length);
         (header + length * share).round()
     }
     /// The panel's contents: a header along its top, with the reference's
@@ -1324,7 +1327,7 @@ mod tests {
     }
 
     /// The panel, sized small in a large window, keeps the room its header
-    /// needs when the window shrinks.
+    /// needs when the window shrinks side by side.
     #[test]
     fn a_small_panel_keeps_its_least_size_in_a_smaller_window() {
         let ctx = egui::Context::default();
@@ -1332,15 +1335,12 @@ mod tests {
         let mut e = Editor::with_context(&ctx, None, Default::default(), None);
         tool_shot_setup(&mut e, &ctx);
         e.reference.share = 0.2;
-        viewport_frame_sized(&ctx, &mut e, Vec2::new(560., 560.), 0.1, vec![]);
+        viewport_frame_sized(&ctx, &mut e, Vec2::new(560., 360.), 0.1, vec![]);
+        assert_eq!(e.reference.layout.axis(), Axis::LeftRight);
         // The photo's well, under the header; the panel runs from the
         // window's edge to its far edge, less the divider's line.
         let well = e.reference.drawn.as_ref().expect("the panel").response.rect;
-        let across = match e.reference.layout.axis() {
-            Axis::LeftRight => well.right(),
-            Axis::TopBottom => well.bottom(),
-        };
-        assert!(across >= 239., "{well:?}");
+        assert!(well.right() >= 239., "{well:?}");
     }
 
     /// Reference View's way out is in its own panel's header: Close goes
@@ -1609,6 +1609,62 @@ mod tests {
         assert_eq!(e.reference.layout.axis(), Axis::LeftRight, "still flipped");
     }
 
+    /// Closing and reopening Reference View (or leaving Develop and coming
+    /// back) frees the reference's decode; while it reloads, the fitted layout
+    /// waits instead of refitting against the stand-in and erasing a manual flip.
+    #[test]
+    fn a_flip_lasts_when_the_reference_is_reloaded() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        let portrait = Arc::new(CameraImage {
+            recovered: Default::default(),
+            width: 400,
+            height: 600,
+            pixels: vec![[0.3, 0.25, 0.2]; 400 * 600].into(),
+            metadata: crate::camera_data::Metadata {
+                width: 400,
+                height: 600,
+                wb: [1.; 3],
+                ..Default::default()
+            },
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+        });
+        // Landscape edit (600x400) and portrait reference (400x600) in 800x750:
+        // LeftRight fits best, whereas a 3:2 stand-in would pick TopBottom.
+        let id = catalog_with(&mut e, &ctx, "ref.dng");
+        let size = Vec2::new(800., 750.);
+        e.show_reference(id, portrait.clone(), Recipe::default());
+        viewport_frame_sized(&ctx, &mut e, size, 0.1, vec![]);
+        assert_eq!(e.reference.layout.axis(), Axis::LeftRight);
+        e.flip_reference_layout();
+        assert_eq!(e.reference.layout.axis(), Axis::TopBottom, "flipped");
+        // Closing and reopening releases the reference's decode while keeping
+        // the reference photo.
+        e.close_reference_view();
+        e.open_reference_view();
+        assert_eq!(e.reference.photo, Some(id));
+        assert!(e.reference_side().is_none(), "released while reloading");
+        viewport_frame_sized(&ctx, &mut e, size, 0.2, vec![]);
+        assert_eq!(
+            e.reference.layout.axis(),
+            Axis::TopBottom,
+            "stays put while reloading"
+        );
+        // Once the reference finishes decoding again, the flip is still kept.
+        e.show_reference(id, portrait, Recipe::default());
+        viewport_frame_sized(&ctx, &mut e, size, 0.3, vec![]);
+        assert_eq!(
+            e.reference.layout.axis(),
+            Axis::TopBottom,
+            "flip survived reload"
+        );
+    }
+
     /// Stacked, the reference's header comes out of the room the two share
     /// before it is split, so at an even share the two photos' views are
     /// the same height, as they are the same width side by side.
@@ -1735,6 +1791,57 @@ mod tests {
             frame(&mut e, vec![button(at, false)]);
         }
         assert_eq!(e.reference.share, 0.5);
+    }
+
+    /// Stacked top and bottom, the header runs across the full window width,
+    /// so the vertical split can shrink to a fifth even when half the room is
+    /// shorter than the horizontal header floor.
+    #[test]
+    fn stacked_the_reference_panel_shrinks_below_the_horizontal_header_width() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        // Height 520 less HEADER (48) leaves 472 pt to split (< 2 * 240 pt).
+        let size = Vec2::new(900., 520.);
+        viewport_frame_sized(&ctx, &mut e, size, 0.05, vec![]);
+        assert_eq!(e.reference.layout.axis(), Axis::LeftRight);
+        e.flip_reference_layout();
+        assert_eq!(e.reference.layout.axis(), Axis::TopBottom);
+        viewport_frame_sized(&ctx, &mut e, size, 0.1, vec![]);
+        let tree = viewport_frame_sized(&ctx, &mut e, size, 0.15, vec![]);
+        let divider = tree
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.label() == Some("Reference size"))
+            .expect("the divider")
+            .clone();
+        let from = crate::app::testing::centre(&divider);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut time = 0.2;
+        let mut frame = |e: &mut Editor, events| {
+            time += 0.1;
+            viewport_frame_sized(&ctx, e, size, time, events);
+        };
+        frame(
+            &mut e,
+            vec![egui::Event::PointerMoved(from), button(from, true)],
+        );
+        let high = Pos2::new(from.x, HEADER + 10.);
+        frame(&mut e, vec![egui::Event::PointerMoved(high)]);
+        frame(&mut e, vec![egui::Event::PointerMoved(high)]);
+        frame(&mut e, vec![button(high, false)]);
+        assert!(
+            (e.reference.share - 0.2).abs() < 1e-4,
+            "stacked panel shrinks to 0.2, got {}",
+            e.reference.share
+        );
     }
 
     /// Reference View with a tool open, for `RAWMAKASE_UI_SHOTS`

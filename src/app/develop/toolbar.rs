@@ -755,6 +755,68 @@ mod view_tests {
         );
     }
 
+    /// Ending a Before peek when the toolbar is not drawn (chrome hidden or
+    /// Develop left) renders the edit again instead of leaving the Before
+    /// texture on screen.
+    #[test]
+    fn ending_a_peek_without_the_toolbar_renders_the_edit_again() {
+        let mut t = Toolbar::new(1400., Compare::Off);
+        let photo = std::sync::Arc::new(crate::camera_data::CameraImage {
+            recovered: Default::default(),
+            width: 64,
+            height: 48,
+            pixels: vec![[0.25; 3]; 64 * 48].into(),
+            metadata: crate::camera_data::Metadata {
+                width: 64,
+                height: 48,
+                wb: [1.; 3],
+                ..Default::default()
+            },
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+        });
+        t.editor.document.set_image(photo);
+        t.editor.view.viewport = egui::vec2(640., 480.);
+        t.editor.document.edit.setup_mut().exposure = 1.;
+        let at = centre(&t.button("Before").expect("Before"));
+        let [down, _] = press_and_release(at);
+        t.frame(down);
+        assert_eq!(t.editor.view.compare, Compare::BeforeOnly);
+        // Simulate the edit frame rendering Before while the peek is held.
+        t.editor.schedule();
+        let before_render = t.editor.preview.task.id();
+        t.editor.preview.task.finish(before_render);
+        assert_eq!(
+            t.editor.preview.pending.recipe.as_ref().map(|r| r.exposure),
+            Some(0.),
+            "the Before render was scheduled"
+        );
+        // A frame without the toolbar (Tab / Library) ends the peek after
+        // finish_edit_frame would have run.
+        t.time += 0.1;
+        let mut output = t.ctx.run_ui(
+            egui::RawInput {
+                time: Some(t.time),
+                ..Default::default()
+            },
+            |_| {},
+        );
+        output.textures_delta.clear();
+        t.editor.end_before_peek_not_drawn();
+        assert_eq!(t.editor.view.compare, Compare::Off);
+        assert!(
+            t.editor.preview.task.id() > before_render,
+            "ending the peek scheduled a fresh render of the edit"
+        );
+        assert_eq!(
+            t.editor.preview.pending.recipe.as_ref().map(|r| r.exposure),
+            Some(1.),
+            "the scheduled render is the edit, not Before"
+        );
+    }
+
     /// Held as the window loses focus, where its release may never arrive,
     /// the peek ends as on a release.
     #[test]

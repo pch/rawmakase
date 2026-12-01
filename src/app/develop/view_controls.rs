@@ -69,14 +69,19 @@ const DIVIDER_GRAB: f32 = 12.;
 const SHARE: (f32, f32) = (0.2, 0.8);
 const MIN_PANE: f32 = 240.;
 
-/// The share of `length` points the reference's panel takes for `share`: at
-/// least [`MIN_PANE`] across, for its header's title and buttons, unless that
-/// is more than half; `share` itself while there is no room.
-pub(super) fn pane_share(share: f32, length: f32) -> f32 {
+/// The share of `length` points the reference's panel takes for `share` along
+/// `axis`: side by side, at least [`MIN_PANE`] across for its header's title
+/// and buttons unless that is more than half; stacked, the header spans the
+/// full width so [`SHARE`] alone bounds the vertical split. `share` itself
+/// while there is no room.
+pub(super) fn pane_share(axis: Axis, share: f32, length: f32) -> f32 {
     if length <= 0. {
         return share;
     }
-    let least = SHARE.0.max(MIN_PANE / length).min(0.5);
+    let least = match axis {
+        Axis::LeftRight => SHARE.0.max(MIN_PANE / length).min(0.5),
+        Axis::TopBottom => SHARE.0,
+    };
     share.clamp(least, SHARE.1)
 }
 /// The size of the Reference panel's flip and Close: the toolbar's.
@@ -182,6 +187,8 @@ impl Editor {
             && self.view.compare.shows_before()
         {
             self.set_compare(previous);
+            self.schedule();
+            self.context.request_repaint();
         }
     }
     /// Beside the Before button: a drop-down showing the icon of the
