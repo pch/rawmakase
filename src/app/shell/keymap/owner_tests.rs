@@ -19,6 +19,8 @@ const FIXED: &[(&str, &str, usize)] = &[
     ("export/dialog.rs", "consume_key(", 1),
     ("export/naming/editor.rs", "consume_key(", 1),
     ("export/naming/presets.rs", "consume_key(", 1),
+    ("export/presets.rs", "consume_key(", 1),
+    ("export/presets.rs", "key_pressed(", 1),
     ("file_ops/rename.rs", "consume_key(", 1),
     ("file_ops/rename.rs", "key_pressed(", 2),
     ("file_ops/dialogs.rs", "key_pressed(", 1),

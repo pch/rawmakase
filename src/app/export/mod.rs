@@ -7,6 +7,7 @@
 //! says how that went after what was exported.
 mod delivery;
 mod dialog;
+mod presets;
 mod watermark_editor;
 
 use crate::app::export::naming::editor::{self, NameEditor};
@@ -168,6 +169,11 @@ pub(in crate::app) struct Exports {
     name_editor: Option<NameEditor>,
     /// The saved file-name templates, read when the dialog opens.
     saved: crate::app::export::naming::presets::Library,
+    /// Export presets, listed on the dialog's left.
+    presets: presets::ExportPresets,
+    /// What the next export saves as the last export's instead of its own
+    /// settings: a ticked preset's, without the folder named after it.
+    save_as: Option<ExportSettings>,
     /// Tests: an export doesn't save its settings as the last export's.
     unsaved_settings: bool,
     /// The temporary files of the exports this editor started that are being
@@ -243,6 +249,7 @@ impl Editor {
         self.exports.draft = ExportSettings::load_from(&settings_file()).unwrap_or_default();
         self.exports.watermarks = self.watermarks().presets();
         self.exports.saved = crate::app::export::naming::presets::Library::load();
+        self.exports.presets.open(presets::folder());
         self.exports.dialog = true;
     }
     /// Opens the Watermark Editor over the Export dialog, as its button does.
@@ -515,6 +522,10 @@ impl Editor {
                 ));
                 self.exports.draft = settings;
                 self.exports.watermarks = self.watermarks().presets();
+                // Its Export exports this one; ticked presets still to come
+                // follow once it is closed.
+                self.exports.presets.ticked.clear();
+                self.exports.save_as = None;
                 self.exports.dialog = true;
             }
         }
@@ -692,8 +703,12 @@ impl Editor {
     /// Exports the scope chosen with `settings`: each photo as the catalog has it
     /// now, the open one as shown. Asks once about files that already exist.
     fn export(&mut self, settings: ExportSettings) {
+        let saved = self.exports.save_as.take();
         if !self.exports.unsaved_settings
-            && let Err(e) = settings.save_to(&settings_file())
+            && let Err(e) = saved
+                .as_ref()
+                .unwrap_or(&settings)
+                .save_to(&settings_file())
         {
             self.messages
                 .fail(format!("Export settings not saved: {e:#}"));

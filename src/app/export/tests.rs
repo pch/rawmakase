@@ -2125,3 +2125,99 @@ fn the_export_queue_renders_through_the_editors_backend() -> anyhow::Result<()> 
     assert!(Arc::strong_count(&e.export_backend) > before);
     Ok(())
 }
+
+/// Presets are files of the dialog's settings: saved, listed by name,
+/// read back, and removed; a name a file can't have is refused.
+#[test]
+fn export_presets_save_list_and_remove_the_settings_shown() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut presets = presets::ExportPresets::default();
+    presets.open(dir.path().join("Export Presets"));
+    assert!(presets.names.is_empty());
+    let web = settings(&dir.path().join("web"));
+    presets.save("Web", &web)?;
+    presets.save("archive", &settings(&dir.path().join("full")))?;
+    assert_eq!(presets.names, ["archive", "Web"]);
+    assert_eq!(presets.chosen.as_deref(), Some("archive"));
+    assert_eq!(presets.load("Web").and_then(|s| s.folder), web.folder);
+    presets.ticked.insert("archive".into());
+    presets.remove("archive")?;
+    assert_eq!(presets.names, ["Web"]);
+    assert!(presets.ticked.is_empty() && presets.chosen.is_none());
+    // Listed whatever its extension's case; a file Add couldn't have named
+    // (`..` would export to the folder's parent) is not.
+    let folder = dir.path().join("Export Presets");
+    std::fs::rename(folder.join("Web.json"), folder.join("Web.JSON"))?;
+    std::fs::copy(folder.join("Web.JSON"), folder.join("...json"))?;
+    presets.open(folder);
+    assert_eq!(presets.names, ["Web"]);
+    assert_eq!(presets::valid_name("  Web 2048 "), Ok("Web 2048"));
+    for bad in ["", "  ", ".hidden", "a/b", "a\\b", "a:b"] {
+        assert!(presets::valid_name(bad).is_err(), "{bad:?}");
+    }
+    Ok(())
+}
+
+/// Ticked presets each export the photos into a folder named after them,
+/// inside their own folder and subfolder, so presets sharing one keep apart;
+/// one that asks about existing files holds the rest until it is answered.
+#[test]
+fn ticked_presets_export_the_photos_once_with_each() -> anyhow::Result<()> {
+    let (dir, mut e, ids, ctx) = editor()?;
+    e.exports.unsaved_settings = true;
+    e.library.as_mut().unwrap().select(Some(ids[0]));
+    let out = dir.path().join("out");
+    let (full, web) = (out.join("Full"), out.join("Exported/Web"));
+    e.exports.presets.open(dir.path().join("Export Presets"));
+    e.exports.presets.save("Full", &settings(&out))?;
+    e.exports.presets.save(
+        "Web",
+        &ExportSettings {
+            format: Format::Jpeg,
+            subfolder: true,
+            ..settings(&out)
+        },
+    )?;
+    let tick_both = |e: &mut Editor| {
+        e.exports.scope = e.export_scope().expect("a photo to export");
+        e.exports.presets.ticked = ["Full".to_string(), "Web".to_string()].into();
+    };
+    tick_both(&mut e);
+    e.export_ticked().map_err(anyhow::Error::msg)?;
+    wait(&mut e, &ctx);
+    assert_eq!(listing(&out), ["Exported", "Full"]);
+    assert_eq!(listing(&full), ["a.tif"]);
+    assert_eq!(listing(&web), ["a.jpg"]);
+
+    // Again: Full asks about a.tif, and Web waits for the answer.
+    std::fs::remove_file(web.join("a.jpg"))?;
+    tick_both(&mut e);
+    e.export_ticked().map_err(anyhow::Error::msg)?;
+    assert!(e.exports.pending.is_some());
+    e.export_later();
+    assert_eq!(e.exports.presets.later.len(), 1);
+    let pending = e.exports.pending.take().expect("Full's question");
+    e.plan_export(pending, Some(Existing::Skip));
+    e.export_later();
+    wait(&mut e, &ctx);
+    assert_eq!(listing(&web), ["a.jpg"]);
+
+    // A preset without a folder: nothing is exported.
+    e.exports.presets.save(
+        "Nowhere",
+        &ExportSettings {
+            destination: Destination::Folder,
+            folder: None,
+            ..settings(&out)
+        },
+    )?;
+    std::fs::remove_file(web.join("a.jpg"))?;
+    tick_both(&mut e);
+    e.exports.presets.ticked.insert("Nowhere".into());
+    assert_eq!(
+        e.export_ticked(),
+        Err("Export preset “Nowhere” has no folder to export to".to_string())
+    );
+    assert!(listing(&web).is_empty() && e.exports.queued.is_empty());
+    Ok(())
+}
