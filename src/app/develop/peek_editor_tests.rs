@@ -259,15 +259,15 @@ fn a_peek_at_a_masks_slider_leaves_its_overlay_on_but_out_of_the_way() {
 fn a_tools_own_settings_do_not_peek() {
     let mut w = Window::new(|e| {
         e.view.set_tool(crate::app::develop::state::Tool::Remove);
-        e.view.retouch.feather = 0.9;
+        e.view.retouch.brush.feather = 0.9;
         e.view.retouch.visualize = true;
         e.view.retouch.threshold = 0.9;
     });
     w.at_label("Feather");
     w.hold();
-    assert_eq!(w.e.view.retouch.feather, 0.9);
+    assert_eq!(w.e.view.retouch.brush.feather, 0.9);
     w.button(false);
-    assert_eq!(w.e.view.retouch.feather, 0.9);
+    assert_eq!(w.e.view.retouch.brush.feather, 0.9);
     w.at_label("Threshold");
     w.hold();
     assert_eq!(w.e.view.retouch.threshold, 0.9);

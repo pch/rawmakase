@@ -527,7 +527,7 @@ impl Editor {
             self.messages.warn(why);
             return;
         }
-        let t = &self.view.retouch;
+        let t = &self.view.retouch.brush;
         let op = RetouchOp {
             mode: RetouchMode::Generate,
             shape: crate::model::retouch::RetouchShape::Strokes {

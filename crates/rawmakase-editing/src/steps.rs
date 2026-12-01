@@ -1,7 +1,8 @@
 //! How `[` and `]` and the mouse wheel step a tool's size and feather, as in
-//! Lightroom: the Remove brush with the selected spot and the Red Eye circle,
-//! by key and by wheel, and the mask brush by wheel alone (its keys step it
-//! in the app). One wheel notch steps as far as one key press.
+//! Lightroom: the Remove brush with the selected spot ([`crate::retouch`]) and
+//! the Red Eye circle, by key and by wheel, and the mask brush by wheel alone
+//! (its keys step it in the app). One wheel notch steps as far as one key
+//! press.
 //!
 //! These are steps of a gesture, the same for every tool that has one, so
 //! they live here rather than beside a setting, as a slider's key steps do

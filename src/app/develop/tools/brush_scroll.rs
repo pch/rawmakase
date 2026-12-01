@@ -175,22 +175,7 @@ impl Editor {
             if op.is_some() {
                 self.view.wheel.scrolled();
             }
-            let steps = scroll.steps();
-            match scroll.adjust {
-                Adjust::Size => {
-                    tool.size = crate::model::retouch::clamp_size(steps.scale(tool.size));
-                    // A Generate spot keeps the size its patch was made for.
-                    if let Some(op) = op.filter(|op| !op.is_generated()) {
-                        op.set_radius(crate::model::retouch::clamp_size(steps.scale(op.radius())));
-                    }
-                }
-                Adjust::Feather => {
-                    tool.feather = steps.feather(tool.feather);
-                    if let Some(op) = op {
-                        op.feather = steps.feather(op.feather);
-                    }
-                }
-            }
+            tool.brush.step(scroll.adjust, scroll.steps(), op);
         } else if self.view.is(Tool::Mask) && self.mask_brush_shown() {
             let t = &mut self.view.masking;
             let brush = match scroll.brush {
