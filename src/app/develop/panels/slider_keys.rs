@@ -421,7 +421,7 @@ impl Editor {
             let mut adjust = mask.adjust;
             // A mask has no Vibrance.
             let text = Param::Setting(id).local_set(&mut adjust, None, 0).ok()?;
-            let name = crate::app::develop::tools::mask_tool::mask_name(mask, index);
+            let name = mask.display_name(index);
             return Some((format!("{name} {}", id.descriptor().label), text));
         }
         let id = id.for_photo(photo);
@@ -496,11 +496,7 @@ impl Editor {
             let Some(mask) = self.document.edit.recipe().masks.get(index) else {
                 return;
             };
-            let label = format!(
-                "{} {}",
-                crate::app::develop::tools::mask_tool::mask_name(mask, index),
-                id.descriptor().label
-            );
+            let label = format!("{} {}", mask.display_name(index), id.descriptor().label);
             // A mask has no Vibrance.
             let Some(local) = local(id) else {
                 return;

@@ -1384,7 +1384,7 @@ impl Editor {
         let Some(group) = self.document.edit.recipe().masks.get(mask) else {
             return;
         };
-        let name = crate::app::develop::tools::mask_tool::mask_name(group, mask);
+        let name = group.display_name(mask);
         let pinned = self.scope_pin() == Some(mask);
         let palette = theme::palette(ui.ctx());
         let pad = Vec2::new(2. * space::XS, space::XXS);

@@ -9,6 +9,8 @@ use std::sync::Arc;
 /// Most masks per photo; the GPU carries one weight byte per mask and pixel.
 pub const MAX_GROUPS: usize = 16;
 pub const MAX_COMPONENTS: usize = 32;
+/// The longest mask name a recipe holds, in bytes of UTF-8.
+pub const MAX_NAME_BYTES: usize = 256;
 pub const MAX_STROKES: usize = 2000;
 pub const MAX_POINTS: usize = 4096;
 
@@ -321,7 +323,7 @@ impl MaskGroup {
             self.amount.is_finite() && (0. ..=2.).contains(&self.amount),
             "Invalid mask amount"
         );
-        ensure!(self.name.len() <= 256, "Mask name too long");
+        ensure!(self.name.len() <= MAX_NAME_BYTES, "Mask name too long");
         for c in &self.components {
             ensure!(unit(c.opacity), "Invalid mask opacity");
             c.shape.validate()?;
@@ -332,6 +334,73 @@ impl MaskGroup {
     pub fn is_active(&self) -> bool {
         !self.hidden && !self.components.is_empty() && self.amount > 0. && !self.adjust.is_neutral()
     }
+    /// The name the mask list and History show for the mask at `index`
+    /// (counting from 0): the name the user gave it, or "Mask 2" for the
+    /// second mask when it has none.
+    pub fn display_name(&self, index: usize) -> String {
+        if self.name.is_empty() {
+            format!("Mask {}", index + 1)
+        } else {
+            self.name.clone()
+        }
+    }
+}
+/// Why a photo takes no more masks: it holds [`MAX_GROUPS`] already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MasksFull;
+
+impl MasksFull {
+    /// The sentence to show the user.
+    pub fn message(self) -> String {
+        format!("A photo holds up to {MAX_GROUPS} masks")
+    }
+}
+
+impl std::fmt::Display for MasksFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message())
+    }
+}
+
+impl std::error::Error for MasksFull {}
+
+/// Whether `groups` has room for another mask, made new or as a copy.
+pub fn room_for_another(groups: &[MaskGroup]) -> Result<(), MasksFull> {
+    if groups.len() < MAX_GROUPS {
+        Ok(())
+    } else {
+        Err(MasksFull)
+    }
+}
+/// Puts a copy of mask `index` right after it and returns the copy's index,
+/// or refuses, changing nothing, when `groups` has no room for another mask
+/// ([`room_for_another`]). A named mask's copy is named with " copy"
+/// appended, the name cut short first where the two would pass
+/// [`MAX_NAME_BYTES`]; an unnamed mask's copy stays unnamed, so it shows by
+/// its place ([`MaskGroup::display_name`]).
+///
+/// # Panics
+///
+/// When `index` is not a mask of `groups`, whether or not it has room.
+pub fn duplicate(groups: &mut Vec<MaskGroup>, index: usize) -> Result<usize, MasksFull> {
+    assert!(
+        index < groups.len(),
+        "no mask {index} among {}",
+        groups.len()
+    );
+    room_for_another(groups)?;
+    let mut copy = groups[index].clone();
+    if !copy.name.is_empty() {
+        const SUFFIX: &str = " copy";
+        let mut end = copy.name.len().min(MAX_NAME_BYTES - SUFFIX.len());
+        while !copy.name.is_char_boundary(end) {
+            end -= 1;
+        }
+        copy.name.truncate(end);
+        copy.name.push_str(SUFFIX);
+    }
+    groups.insert(index + 1, copy);
+    Ok(index + 1)
 }
 /// The content IDs of the rasters `groups` refer to, in order, with repeats.
 pub fn bitmap_ids(groups: &[MaskGroup]) -> impl Iterator<Item = &str> {
@@ -370,6 +439,68 @@ pub fn validate(groups: &[MaskGroup]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn named(name: &str) -> MaskGroup {
+        MaskGroup {
+            name: name.into(),
+            ..Default::default()
+        }
+    }
+    fn names(groups: &[MaskGroup]) -> Vec<String> {
+        groups
+            .iter()
+            .enumerate()
+            .map(|(i, g)| g.display_name(i))
+            .collect()
+    }
+
+    #[test]
+    fn an_unnamed_mask_shows_by_its_place() {
+        assert_eq!(named("").display_name(1), "Mask 2");
+        assert_eq!(named("Sky").display_name(1), "Sky");
+    }
+    #[test]
+    fn a_duplicate_goes_after_its_mask_named_as_a_copy() {
+        let mut groups = vec![named("A"), named(""), named("C")];
+        groups[0].adjust.exposure = 0.5;
+        assert_eq!(duplicate(&mut groups, 0), Ok(1));
+        assert_eq!(groups[1].adjust.exposure, 0.5);
+        assert_eq!(names(&groups), ["A", "A copy", "Mask 3", "C"]);
+        // An unnamed copy keeps no name, and shows by its own place.
+        assert_eq!(duplicate(&mut groups, 2), Ok(3));
+        assert_eq!(names(&groups), ["A", "A copy", "Mask 3", "Mask 4", "C"]);
+        assert_eq!(groups[3].name, "");
+    }
+    #[test]
+    fn a_duplicate_never_passes_the_mask_limit() {
+        let mut groups = vec![named("A"); MAX_GROUPS - 1];
+        assert_eq!(duplicate(&mut groups, 0), Ok(1));
+        let full = groups.clone();
+        assert_eq!(room_for_another(&groups), Err(MasksFull));
+        assert_eq!(duplicate(&mut groups, 0), Err(MasksFull));
+        assert_eq!(groups, full, "nothing changed");
+        assert_eq!(MasksFull.to_string(), "A photo holds up to 16 masks");
+        validate(&groups).unwrap();
+    }
+    /// A stale index is a caller's mistake whether or not the photo is full.
+    #[test]
+    #[should_panic]
+    fn a_duplicate_of_a_mask_not_there_panics_on_a_full_photo_too() {
+        let mut groups = vec![named("A"); MAX_GROUPS];
+        let _ = duplicate(&mut groups, MAX_GROUPS);
+    }
+
+    /// A name at the limit, as renaming keeps 64 four-byte characters,
+    /// still leaves a valid copy.
+    #[test]
+    fn a_duplicate_of_a_name_at_the_limit_stays_valid() {
+        let mut groups = vec![named(&"😀".repeat(64))];
+        assert_eq!(groups[0].name.len(), 256);
+        validate(&groups).unwrap();
+        duplicate(&mut groups, 0).unwrap();
+        validate(&groups).unwrap();
+        assert_eq!(groups[1].name, format!("{} copy", "😀".repeat(62)));
+    }
 
     #[test]
     fn masks_keep_their_stored_form() {

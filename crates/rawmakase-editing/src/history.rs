@@ -676,9 +676,13 @@ fn retouch_step(before: &Recipe, after: &Recipe) -> &'static str {
 fn mask_step(before: &Recipe, after: &Recipe) -> Step {
     let (b, a) = (&before.masks, &after.masks);
     if a.len() > b.len() {
+        // The added mask is the first that differs, at the end for a new mask
+        // and after its original for a Duplicate.
         let kind = a
-            .last()
-            .and_then(|m| m.components.first())
+            .iter()
+            .zip(b.iter().map(Some).chain(std::iter::repeat(None)))
+            .find(|(m, old)| Some(*m) != *old)
+            .and_then(|(m, _)| m.components.first())
             .map_or("New", |c| c.shape.kind());
         return Step::new(format!("{kind} Mask"), "");
     }
@@ -689,11 +693,7 @@ fn mask_step(before: &Recipe, after: &Recipe) -> Step {
         return Step::new("Masking", "");
     };
     let (m, old) = (&a[i], &b[i]);
-    let name = if m.name.is_empty() {
-        format!("Mask {}", i + 1)
-    } else {
-        m.name.clone()
-    };
+    let name = m.display_name(i);
     if m.components.len() != old.components.len() {
         let what = if m.components.len() > old.components.len() {
             m.components.last().map_or("Add", |c| c.shape.kind())
@@ -867,6 +867,17 @@ mod tests {
         exposed.masks[1].adjust.exposure = 1.;
         assert_eq!(describe(&before, &masked).name, "Brush Mask");
         assert_eq!(describe(&masked, &exposed).name, "Mask 2");
+        // A copy put before the last mask is named for what it copies.
+        let mut gradient = masked.clone();
+        gradient.masks[1].components = vec![model::masks::MaskComponent::new(
+            model::masks::MaskShape::Linear {
+                from: [0., 0.],
+                to: [0., 0.5],
+            },
+        )];
+        let mut duplicated = gradient.clone();
+        model::masks::duplicate(&mut duplicated.masks, 0).unwrap();
+        assert_eq!(describe(&gradient, &duplicated).name, "Brush Mask");
     }
     #[test]
     fn saved_history_restores_steps_position_and_redo() {
