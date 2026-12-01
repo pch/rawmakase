@@ -1038,6 +1038,28 @@ pub(super) mod tests {
         let cameras = Cameras::default();
         let m = camera("ILCE-7M2");
         assert!(names(&installed_in(&dirs, &m, &cameras).0).is_empty());
+        // The status change time moves in clock ticks: a kernel tick on Linux before
+        // 6.13, a second on some file systems. A change within the tick of the last
+        // scanned write that keeps the size and modification time leaves the file's
+        // metadata exactly as it was, so no scan can notice it without reading every
+        // file. Before each change, wait until a fresh write lands on a later tick.
+        let tick = dir.path().join("tick");
+        let next_tick = || -> Result<()> {
+            let last = Stamp::read(&other).map(|s| s.changed);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            loop {
+                std::fs::write(&tick, [])?;
+                if Stamp::read(&tick).map(|s| s.changed) != last {
+                    return Ok(());
+                }
+                ensure!(
+                    std::time::Instant::now() < deadline,
+                    "The status change time did not move"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        next_tick()?;
         // Rewritten for this camera, same size, its modification time put back.
         let modified = std::fs::metadata(&other)?.modified()?;
         std::fs::write(&other, dcp("Sony ILCE-7M2", "Other"))?;
@@ -1047,6 +1069,7 @@ pub(super) mod tests {
             .set_modified(modified)?;
         assert_eq!(names(&installed_in(&dirs, &m, &cameras).0), ["Other"]);
         // Made unreadable, it is reported as the first scan would, for any camera.
+        next_tick()?;
         std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o000))?;
         let unreadable = std::fs::read(&other).is_err();
         let (_, errors) = installed_in(&dirs, &camera("ILCE-7M4"), &cameras);
