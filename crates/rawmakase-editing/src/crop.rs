@@ -56,6 +56,13 @@ impl Handle {
         Handle { x: 0, y: 1 },
     ];
 
+    /// The handle that moves the side `x` across (−1 the left, 1 the right, 0 neither)
+    /// and `y` up or down (−1 the top, 1 the bottom, 0 neither): one of the eight, or
+    /// `None` for any other pair, the middle of the crop among them.
+    pub fn new(x: i8, y: i8) -> Option<Handle> {
+        Self::ALL.into_iter().find(|h| h.x == x && h.y == y)
+    }
+
     /// The side it moves across: −1 the left, 1 the right, 0 neither.
     pub fn x(self) -> i8 {
         self.x
@@ -762,6 +769,17 @@ mod tests {
             drag.crop(moved, size, Some(0.5)),
             fit(moved_crop, 0.5).expect("changed")
         );
+    }
+
+    #[test]
+    fn a_handle_is_named_by_its_sides() {
+        for h in Handle::ALL {
+            assert_eq!(Handle::new(h.x(), h.y()), Some(h));
+        }
+        assert_eq!(Handle::new(1, -1), Some(Handle { x: 1, y: -1 }));
+        for (x, y) in [(0, 0), (2, 0), (-1, -2), (i8::MIN, 1)] {
+            assert_eq!(Handle::new(x, y), None, "{x} {y}");
+        }
     }
 
     #[test]
