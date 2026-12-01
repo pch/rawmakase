@@ -1852,9 +1852,13 @@ follows each item.
     `[f32; 2]` points, each function naming its own frame. Unlike the order
     above, the crop guides' and the Color Grading wheels' inline rules were
     named as they moved, each checked bit for bit against the old code. The
-    Color Grading wheels ([#1434](https://github.com/pch/rawmakase/pull/1434))
-    are in review; orientation, crop geometry with the Straighten ruler,
-    and Retouch spacing with Red Eye are next.
+    Color Grading wheels are split by the same table: which recipe values a
+    wheel holds, their units and limits are the model's
+    (`model::color_grading`), and where a press lands, how a drag moves and
+    what History calls each change the editing crate's
+    ([#1434](https://github.com/pch/rawmakase/pull/1434)). Orientation,
+    crop geometry with the Straighten ruler, and Retouch spacing with Red
+    Eye are next.
 24. The engine's CPU path apart from its GPU port: the types the CPU path
     shares with the port are separated (`render_preview` builds
     `develop::gpu::Finish`; `quality::Output` carries GPU frames) and the
@@ -2143,6 +2147,13 @@ Additions are left out unless they replace something.
   `CropGuides`), with `[f32; 2]` points; a saved choice reads back through
   `CropGuides::new(Guide::from_key(..).unwrap_or_default(), orientation,
   GuideShow::from_key(..).unwrap_or_default())`.
+- [#1434](https://github.com/pch/rawmakase/pull/1434): a wheel's region,
+  title and slots are `model::color_grading::Region` (`ALL`, `title`,
+  `grade(&Recipe)`, `grade_mut`), its units and limits the same module's
+  (`hue_from_degrees`, `saturation_from_percent`, `luminance_from_percent`
+  clamp and give `None` for NaN); the wheel itself is
+  `rawmakase_editing::color_grading` (`HueSat`, `Pickup`, `WheelDrag`,
+  `click`, and `wheel_step`, which takes a `Region` and returns a `Step`).
 
 **Outside the library's stages**, from the desktop's own work in the same
 weeks: `gpu::Display::scope` and `Frame::scope` (the vectorscope,
