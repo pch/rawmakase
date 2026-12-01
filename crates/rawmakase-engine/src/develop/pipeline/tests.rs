@@ -3431,6 +3431,46 @@ fn a_converted_negatives_white_follows_its_highlights_above_dmax() {
     );
 }
 
+/// A converted scan's white follows its highlights whether the scan is a RAW or a
+/// rendered file (a TIFF from a scanner): its light is the conversion's, not the
+/// file's, so a rendered file's own white (its pseudo-scene's) doesn't apply. The
+/// review's case: as a TIFF, a highlight 1.8 stops over `dmax` clipped with it at 1.
+#[test]
+fn a_converted_rendered_scans_white_follows_its_highlights() {
+    use crate::develop::quality::{Stage, render_stage};
+    use crate::model::negative::{FilmType, NegativeConversion};
+    let n = NegativeConversion {
+        film: FilmType::BlackWhite,
+        base: [0.5; 3],
+        dmin: [0.; 3],
+        dmax: [0.6; 3],
+    };
+    let out = |rendered: bool| {
+        let mut im = crate::develop::negative::tests::image(64, 64, |x, _| {
+            [0.5 * 10f32.powf(-if x < 32 { 0.6 } else { 0.9 }); 3]
+        });
+        if rendered {
+            im.metadata.source = crate::camera_data::Source::Rendered;
+            im = crate::develop::rendered::to_scene(im);
+        }
+        let mut r = if rendered {
+            Recipe::for_rendered(&im.metadata)
+        } else {
+            Recipe::default()
+        };
+        r.negative = Some(n.clone());
+        let shown = render_stage(&im, &r, Stage::SceneOutput, Cancel::NEVER).unwrap();
+        let at = |x: usize| shown.pixels[32 * 64 + x][1];
+        (at(16), at(48))
+    };
+    let (raw, tiff) = (out(false), out(true));
+    assert!(raw.1 > raw.0 * 1.2 && raw.1 < 1., "{raw:?}");
+    assert!(
+        (tiff.0 - raw.0).abs() < 0.02 && (tiff.1 - raw.1).abs() < 0.02,
+        "{tiff:?} against {raw:?}"
+    );
+}
+
 /// Black & white film converts to equal channels before white balance: a scan of a
 /// toned base renders as greys at neutral white balance.
 #[test]
