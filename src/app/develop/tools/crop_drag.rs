@@ -5,13 +5,17 @@
 //!
 //! Crops are `[left, top, right, bottom]` in 0–1 coordinates of the straightened photo
 //! ([`crate::app::Editor::crop_frame`]); offsets are fractions of its width and height.
+use crate::model::recipe::Recipe;
 use eframe::egui::{Pos2, Rect, Vec2};
+
+/// The smallest width and height a crop may have.
+const MIN_SIZE: f32 = Recipe::MIN_CROP_SIZE;
 
 /// Farthest from a handle, in points, that a press still takes it rather than the crop.
 pub(in crate::app) const HANDLE_REACH: f32 = 25.;
 
 /// The smallest half width or height a crop resized about its centre is given: just over
-/// half of the 0.01 that `Recipe::validate` requires, so rounding the centre's two sides
+/// half of [`Recipe::MIN_CROP_SIZE`], so rounding the centre's two sides
 /// apart never leaves less.
 const MIN_HALF: f32 = 0.00501;
 
@@ -104,7 +108,7 @@ impl CropDrag {
 }
 
 /// The crop `start` with `handle`'s sides moved by `d`, or the whole crop moved by `d`
-/// within the photo when no handle is held. Each side stops 0.01 short of the one
+/// within the photo when no handle is held. Each side stops [`MIN_SIZE`] short of the one
 /// opposite. The caller then fits the result to the aspect when it is locked.
 pub(in crate::app) fn drag_sides(start: [f32; 4], handle: Option<Handle>, d: Vec2) -> [f32; 4] {
     let mut c = start;
@@ -134,10 +138,10 @@ pub(in crate::app) fn drag_sides(start: [f32; 4], handle: Option<Handle>, d: Vec
             return c;
         }
     }
-    c[0] = c[0].clamp(0., start[2].clamp(0.01, 1.) - 0.01);
-    c[1] = c[1].clamp(0., start[3].clamp(0.01, 1.) - 0.01);
-    c[2] = c[2].clamp(c[0] + 0.01, 1.);
-    c[3] = c[3].clamp(c[1] + 0.01, 1.);
+    c[0] = c[0].clamp(0., start[2].clamp(MIN_SIZE, 1.) - MIN_SIZE);
+    c[1] = c[1].clamp(0., start[3].clamp(MIN_SIZE, 1.) - MIN_SIZE);
+    c[2] = c[2].clamp(c[0] + MIN_SIZE, 1.);
+    c[3] = c[3].clamp(c[1] + MIN_SIZE, 1.);
     c
 }
 
@@ -182,7 +186,7 @@ pub(in crate::app) fn resize_locked(
             (want_w * photo_aspect * dx + want_h * dy) / (dx * dx + dy * dy)
         }
     };
-    let smallest = 0.01_f32.max(0.01 / ratio) + 1e-5;
+    let smallest = MIN_SIZE.max(MIN_SIZE / ratio) + 1e-5;
     let largest = room_h.min(room_w / ratio);
     // NaN (a degenerate photo or ratio) counts as no room too.
     if smallest
