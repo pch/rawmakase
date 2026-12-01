@@ -331,6 +331,56 @@ mod tests {
         Ok(())
     }
 
+    /// Issue #1426: an edit row whose Point Color swatches include ones Camera Raw
+    /// would drop (ranges out of order, or a value that was not a number, stored as
+    /// `null`) opens without them, keeps everything else, and saves again.
+    #[test]
+    fn an_edit_row_with_swatches_camera_raw_would_drop_opens_without_them() -> Result<()> {
+        use crate::model::point_color::PointColor;
+        let (_d, mut c, photos) = catalog()?;
+        let (id, path) = &photos[0];
+        let identity = crate::storage::Identity::read(path)?;
+        let valid = PointColor {
+            shift: [0.25, 0., -0.5],
+            ..PointColor::sampled([1., 0.5, 0.5])
+        };
+        let edit = Recipe {
+            exposure: 0.5,
+            point_colors: vec![valid],
+            ..Default::default()
+        };
+        let save = |c: &mut Catalog, edit: &Recipe| {
+            c.save_edit(
+                *id,
+                path,
+                &identity,
+                edit,
+                &ExportOptions::default(),
+                super::super::HistoryUpdate::Keep,
+            )
+        };
+        save(&mut c, &edit)?;
+
+        let text = c.edit_record(*id)?.recipe.expect("saved");
+        let mut stored: serde_json::Value = serde_json::from_str(&text)?;
+        let swatch = stored["point_colors"][0].clone();
+        let mut out_of_order = swatch.clone();
+        out_of_order["luminance_range"] = serde_json::json!([0.9, 0.1, 0.2, 0.3]);
+        let mut not_a_number = swatch.clone();
+        not_a_number["source"][1] = serde_json::Value::Null;
+        stored["point_colors"] = serde_json::json!([not_a_number, swatch, out_of_order]);
+        c.db_for_tests().execute(
+            "UPDATE photos SET recipe=? WHERE id=?",
+            rusqlite::params![stored.to_string(), id.0],
+        )?;
+
+        let read = c.load_edit(*id, path)?.expect("saved").recipe;
+        assert_eq!(read, edit);
+        save(&mut c, &read)?;
+        assert_eq!(c.load_edit(*id, path)?.expect("saved").recipe, edit);
+        Ok(())
+    }
+
     #[test]
     fn an_edit_that_cant_be_used_is_an_error_never_the_defaults() -> Result<()> {
         let (_d, mut c, photos) = catalog()?;
