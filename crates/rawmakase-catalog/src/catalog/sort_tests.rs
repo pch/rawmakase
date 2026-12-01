@@ -27,6 +27,7 @@ fn orders_read_and_write_lightroom_sort_types() {
 }
 
 use super::*;
+use crate::catalog::{FolderId, StackPlace};
 
 #[test]
 fn file_names_sort_as_people_read_them() {
@@ -259,4 +260,59 @@ fn keys_and_capture_order_are_the_catalogs() -> Result<()> {
     // Nothing edited yet: no edit times.
     assert!(matches!(Sort::EditTime.keys(&cat, None)?, Keys::EditTimes(t) if t.is_empty()));
     Ok(())
+}
+
+/// One folder of A, B and C, captured in that order, where A and B are a
+/// stack with A on top and B has five stars: the ids shown by `sort`, either
+/// way, with the stack expanded or collapsed, as All Photographs and folders
+/// show them.
+fn stacked_order(sort: Sort, reverse: bool, collapsed: bool, shown: &[usize]) -> Vec<i64> {
+    let place = |index| {
+        Some(StackPlace {
+            id: crate::ids::StackId(7),
+            index,
+            count: 2,
+            collapsed,
+        })
+    };
+    let mut photos = [
+        photo(1, "c.ARW", "2024-01-01"),
+        photo(2, "a.ARW", "2024-01-02"),
+        photo(3, "b.ARW", "2024-01-03"),
+    ];
+    for p in &mut photos {
+        p.folder = FolderId(1);
+    }
+    photos[0].stack = place(0);
+    photos[1].stack = place(1);
+    photos[1].rating = 5;
+    let mut indices = shown.to_vec();
+    sort.sort(&photos, &mut indices, &Keys::None, reverse);
+    stacked(&photos, indices)
+        .into_iter()
+        .map(|i| photos[i].id.0)
+        .collect()
+}
+
+#[test]
+fn a_stack_shows_together_where_its_top_sorts() {
+    let all = [0, 1, 2];
+    // Sorted alone, B would come first; its stack shows where A sorts.
+    assert_eq!(stacked_order(Sort::Rating, true, false, &all), [1, 2, 3]);
+    assert_eq!(stacked_order(Sort::Rating, true, true, &all), [1, 3]);
+    assert_eq!(stacked_order(Sort::Rating, false, false, &all), [1, 2, 3]);
+    assert_eq!(stacked_order(Sort::Rating, false, true, &all), [1, 3]);
+    // By file name: B (a.ARW), C (b.ARW), A (c.ARW), and reversed.
+    assert_eq!(stacked_order(Sort::FileName, false, false, &all), [3, 1, 2]);
+    assert_eq!(stacked_order(Sort::FileName, false, true, &all), [3, 1]);
+    assert_eq!(stacked_order(Sort::FileName, true, false, &all), [1, 2, 3]);
+    assert_eq!(stacked_order(Sort::FileName, true, true, &all), [1, 3]);
+    assert_eq!(
+        stacked_order(Sort::CaptureTime, true, false, &all),
+        [3, 1, 2]
+    );
+    // A filter hiding the top: the stack sorts, and shows collapsed, as B.
+    assert_eq!(stacked_order(Sort::Rating, true, true, &[1, 2]), [2, 3]);
+    assert_eq!(stacked_order(Sort::FileName, false, true, &[1, 2]), [2, 3]);
+    assert_eq!(stacked_order(Sort::FileName, true, false, &[1, 2]), [3, 2]);
 }

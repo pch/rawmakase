@@ -2,11 +2,17 @@
 //! order the desktop's Library grid and filmstrip show, so that another app
 //! shows the same.
 //!
-//! [`Catalog::photos`] lists photos in capture order ([`capture_order`]).
-//! [`Sort::sort`] sorts indices into that list by another order, stably, so
-//! photos alike in it stay in capture order, either way. Edit time, aspect
-//! ratio and a collection's custom order are not on [`Photo`]; [`Sort::keys`]
-//! reads them from the catalog.
+//! The desktop's order, which another app gets the same way:
+//!
+//! 1. [`Catalog::photos`] lists photos in capture order ([`capture_order`]);
+//!    the photos shown are indices into that list, ascending.
+//! 2. [`Sort::keys`] reads what the order needs that is not on [`Photo`]:
+//!    edit times, aspect ratios or a collection's custom order.
+//! 3. [`Sort::sort`] sorts the indices by the order, stably, so photos alike
+//!    in it stay in capture order, either way.
+//! 4. In All Photographs and folders, [`stacked`] puts each folder stack's
+//!    photos together where its top sorts. A collection and Previous Import
+//!    list their photos one by one, without it.
 use super::{Catalog, CollectionId, Photo, PhotoId};
 use anyhow::Result;
 use rawmakase_model::collection_rules::LABELS;
@@ -95,7 +101,8 @@ impl Sort {
     /// Sorts `indices` into `photos`, which are in capture order (as
     /// [`Catalog::photos`] lists them), by this order, either way; photos
     /// alike in it stay in capture order. `keys` are this order's
-    /// ([`Sort::keys`]).
+    /// ([`Sort::keys`]). `indices` must be ascending, as the photo list
+    /// gives them, because photos alike keep the order they are passed in.
     pub fn sort(self, photos: &[Photo], indices: &mut [usize], keys: &Keys, reverse: bool) {
         if self == Self::CaptureTime {
             if reverse {
@@ -246,6 +253,8 @@ fn digits(s: &[u8], from: usize) -> (&[u8], usize) {
 /// stack order, where the first of them shown (its top, unless the filters
 /// hide it) sorts; a collapsed stack shows that photo alone. A photo the
 /// filters hide stays hidden, stacked or not: a filter shows each match.
+/// The Library regroups All Photographs and folders so, after
+/// [`Sort::sort`]; a collection and Previous Import aren't regrouped.
 pub fn stacked(photos: &[Photo], visible: Vec<usize>) -> Vec<usize> {
     let key = |i: usize| photos[i].stack.map(|s| (s.id, photos[i].folder));
     let mut members: HashMap<_, Vec<usize>> = HashMap::new();

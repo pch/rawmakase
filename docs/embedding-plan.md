@@ -1691,9 +1691,11 @@ follows each item.
     file changed), which are still text. Deferred until an embedder asks:
     the library's catalog handle (which would register the mask reader for
     the catalog an app shows) and its `catalog` feature. The Library's sort
-    moved to `rawmakase-catalog` (`catalog::sort`, 2026-12-01): an app
-    linking the catalog crate sorts as the desktop does; the library shows
-    it once it has that feature.
+    moved to `rawmakase-catalog` (`catalog::sort`, 2026-12-01), with the
+    folder stacks' regrouping: an app linking the catalog crate gets the
+    desktop's order from `Catalog::photos`, `Sort::keys`, `Sort::sort` and,
+    in All Photographs and folders, `stacked`; the library shows it once it
+    has that feature.
     *Built, corrected* (2026-11-29): the computer, the folders file
     operations protect, the legacy sidecar's folder and the file readers are
     not passed to each operation that reads them but given once, as one
