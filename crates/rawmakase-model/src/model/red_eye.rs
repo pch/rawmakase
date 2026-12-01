@@ -23,13 +23,18 @@ pub enum EyeKind {
 pub fn catchlight_inside(c: [f32; 2], correlation: f32) -> bool {
     mahalanobis2([1., 1.], correlation, c) <= 1. + 1e-4
 }
-/// `c` (in units of the semi-axes), pulled in to an ellipse with `correlation`.
+/// `c` (in units of the semi-axes), pulled in to an ellipse with `correlation` if
+/// [`catchlight_inside`] calls it outside.
+///
+/// Pulling in only what lies beyond that tolerance makes a second fit leave the first
+/// one's result alone: rounding can leave the scaled offset a hair outside the exact
+/// edge, and the desktop's drawer fits the selected catchlight every frame.
 fn within(c: [f32; 2], correlation: f32) -> [f32; 2] {
-    let length = mahalanobis2([1., 1.], correlation, c).sqrt();
-    if length > 1. {
-        c.map(|v| v / length)
-    } else {
+    if catchlight_inside(c, correlation) {
         c
+    } else {
+        let length = mahalanobis2([1., 1.], correlation, c).sqrt();
+        c.map(|v| v / length)
     }
 }
 /// Lightroom's default catchlight (`highlightX = 0.591, highlightY = 0.424`), as an
