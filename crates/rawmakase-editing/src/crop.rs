@@ -379,7 +379,9 @@ pub fn swap_orientation(crop: [f32; 4], photo: [f32; 2]) -> [f32; 4] {
         (crop[2] - crop[0]) * photo[0],
     );
     let k = (photo[0] / w).min(photo[1] / h).min(1.);
-    let (w, h) = (w * k / photo[0], h * k / photo[1]);
+    // Shrunk to the photo, a side can round a hair past it, where centring it would
+    // have no room: it is the photo's.
+    let (w, h) = ((w * k / photo[0]).min(1.), (h * k / photo[1]).min(1.));
     let cx = cx.clamp(w / 2., 1. - w / 2.);
     let cy = cy.clamp(h / 2., 1. - h / 2.);
     [cx - w / 2., cy - h / 2., cx + w / 2., cy + h / 2.]
@@ -803,6 +805,19 @@ mod tests {
         let c = [(small[0] + small[2]) / 2., (small[1] + small[3]) / 2.];
         assert!((c[0] - 0.45).abs() < 1e-6 && (c[1] - 0.45).abs() < 1e-6);
         assert!(((small[2] - small[0]) * photo[0] - 0.1 * photo[1]).abs() < 1e-2);
+    }
+
+    /// A 6048 × 4024 photo, uncropped: the swapped crop is as tall as the photo, which
+    /// rounding made a hair more than 1, and centring it panicked.
+    #[test]
+    fn swapping_a_crop_as_tall_as_the_photo_stays_on_it() {
+        for photo in [[6048., 4024.], [4024., 6048.], [1000., 1231.]] {
+            let swapped = swap_orientation([0., 0., 1., 1.], photo);
+            assert!(
+                swapped.iter().all(|v| (0. ..=1.).contains(v)),
+                "{photo:?}: {swapped:?}"
+            );
+        }
     }
 
     #[test]
