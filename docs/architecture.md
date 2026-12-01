@@ -780,7 +780,15 @@ Some features span several owners; each module's docs describe its part:
   another root moves as a folder does, and leaves the catalog's roots, with
   its locations on every computer, in the transaction that re-keys its
   folders; it is journalled as its own kind (`move_root`), which earlier
-  releases fail closed on. Import Photos copies photos into the library as
+  releases fail closed on. A folder merged with the folder of its name
+  (`file_ops::merge`) is made only of those steps (folders moved whole,
+  photos moved, duplicates and emptied folders put in the Trash), each
+  journalled and recovered as it is on its own; its plan is made again under
+  the lock, every file compared again, and nothing runs unless that plan is
+  the one confirmed. A duplicate goes to the Trash only when its bytes are
+  proven the file's there by SHA-256, while that file is still the one
+  compared, and never when it has work in the catalog the Trash would lose.
+  Import Photos copies photos into the library as
   `import_copy` items, each file copied as a move to another drive copies it
   and named by an exclusive rename; a copy written whole is never removed, the
   source is never written, and the catalog adds a photo only once every file of

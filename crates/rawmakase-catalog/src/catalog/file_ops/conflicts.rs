@@ -5,10 +5,11 @@
 //! the same operation. Nothing is ever replaced, so a name taken is a
 //! refusal, decided before anything moves and checked again before each
 //! step.
+use super::super::PhotoId;
 use super::super::sidecar::caseless;
 use super::disk::Disk;
 use crate::fsops::{Folding, FsError, NameRules};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
@@ -40,8 +41,9 @@ pub(super) struct Destination<'a> {
     /// Its exact listing.
     pub names: &'a [OsString],
     pub rules: Names,
-    /// The filenames of the catalog's photos there, by `sidecar::caseless`.
-    pub catalog: &'a HashSet<String>,
+    /// The catalog's photos there, by their filenames as `sidecar::caseless`
+    /// gives them.
+    pub catalog: &'a HashMap<String, PhotoId>,
 }
 
 /// Why a name can't be used there.
@@ -70,7 +72,7 @@ impl Destination<'_> {
             Err(FsError::NotFound) => {}
             _ => return Some(Taken::OnDisk),
         }
-        if self.catalog.contains(&caseless(name)) {
+        if self.catalog.contains_key(&caseless(name)) {
             return Some(Taken::InCatalog);
         }
         None

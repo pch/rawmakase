@@ -144,9 +144,11 @@ fn a_folder_moves_into_another_roots_root_folder() -> Result<()> {
 #[test]
 fn a_move_into_another_root_is_refused_where_a_move_within_one_would_be() -> Result<()> {
     let (mut fx, other, there) = two_roots(&["trips/day/", "busy/x.NEF"]);
-    // A folder of that name there, on disk and in the catalog.
-    let why = refusal(&fx, across(&fx, "day", other, "trips"));
-    assert!(why.contains("already there"), "{why}");
+    // A folder of that name there, on disk and in the catalog: it is
+    // merged with it, if the user chooses to.
+    let merging = fx.plan(across(&fx, "day", other, "trips"));
+    assert!(merging.is_empty());
+    assert_eq!(merging.summary().merges.len(), 1);
     // A missing catalog folder of that name there, or below it.
     std::fs::create_dir(there.join("gone"))?;
     fx.add_row(&there, "gone/day/below", "y.NEF");

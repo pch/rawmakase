@@ -18,9 +18,10 @@
 //! above it (a root's own), so no other `folder_locations` row (on any
 //! computer) nor legacy `folder_mappings` row needs to change; a subtree
 //! with a location of its own is refused, and a root is only ever moved
-//! whole into another. Folders are never merged: a
+//! whole into another. A folder is never merged here: a
 //! destination the disk or the catalog has (a missing catalog folder too)
-//! is refused. Nothing else of the catalog may resolve into the subtree,
+//! is refused, and a folder of that name on disk is merged with, if the user
+//! chooses, by [`super::merge`] of the steps this and the photo moves are. Nothing else of the catalog may resolve into the subtree,
 //! such as another root over a folder in it, nor may the catalog itself or
 //! RAWmakase's own folders be in it.
 use super::super::db::{Reads, Write, sql};
@@ -336,6 +337,10 @@ pub(super) struct Stay {
     pub why: String,
 }
 
+/// Several folders planned to move together: those that move whole, those
+/// that stay, and those to merge with folders of their names.
+pub(super) type Several = (Vec<TreeMove>, Vec<Stay>, Vec<super::merge::Clash>);
+
 /// Plans moving several folders, each of its root at its logical path,
 /// into logical folder `parent` of `to_root`, on this computer: each as
 /// [`relocate`] plans one, in the order given (a folder given twice once).
@@ -345,14 +350,15 @@ pub(super) struct Stay {
 /// concerns the whole set refuses them all: a folder inside another of
 /// them, a root folder, a destination that is gone, too little room on its
 /// drive for them together, or no folder that can go (said with the first
-/// one's name and why).
+/// one's name and why). A folder whose name a folder there has is returned
+/// apart, to be merged with it if the user chooses ([`super::merge`]).
 pub(super) fn relocate_several(
     catalog: &Catalog,
     disk: &dyn Disk,
     folders: &[(RootId, String)],
     to_root: RootId,
     parent: &str,
-) -> Result<(Vec<TreeMove>, Vec<Stay>), FileOpError> {
+) -> Result<Several, FileOpError> {
     let refuse = |why: String| FileOpError::Destination(why);
     let name_of = |logical: &str| names(logical).last().unwrap_or_default().to_string();
     let mut chosen: Vec<&(RootId, String)> = Vec::new();
@@ -384,35 +390,38 @@ pub(super) fn relocate_several(
     destination_folder(catalog, disk, to_root, parent)?;
     let mut trees: Vec<TreeMove> = Vec::new();
     let mut stays: Vec<Stay> = Vec::new();
+    let mut clashes: Vec<super::merge::Clash> = Vec::new();
+    // The names they take there, by `sidecar::caseless`.
+    let mut taken: Vec<String> = Vec::new();
     for (root, folder) in chosen {
         let stay = |why: String| Stay {
             folder: folder.clone(),
             why,
         };
-        let tree = match relocate(catalog, disk, *root, folder, to_root, parent) {
-            Ok(tree) => tree,
-            Err(FileOpError::Destination(why)) => {
-                stays.push(stay(why));
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-        let name = tree.destination.file_name().unwrap_or_default();
-        if let Some(twin) = trees.iter().find(|t| {
-            t.rules.key(t.destination.file_name().unwrap_or_default()) == t.rules.key(name)
-        }) {
+        let name = name_of(folder);
+        if taken.contains(&caseless(OsStr::new(&name))) {
             stays.push(stay(format!(
-                "Another of the folders is named {} too, and only one of them can go there.",
-                twin.destination
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
+                "Another of the folders is named {name} too, and only one of them can go there."
             )));
             continue;
         }
-        trees.push(tree);
+        match relocate(catalog, disk, *root, folder, to_root, parent) {
+            Ok(tree) => trees.push(tree),
+            Err(FileOpError::Destination(why)) => {
+                match super::merge::clash_at(catalog, disk, *root, folder, to_root, parent)? {
+                    Some(clash) => clashes.push(clash),
+                    None => {
+                        stays.push(stay(why));
+                        continue;
+                    }
+                }
+            }
+            Err(e) => return Err(e),
+        }
+        taken.push(caseless(OsStr::new(&name)));
     }
     if trees.is_empty()
+        && clashes.is_empty()
         && let Some(first) = stays.first()
     {
         return Err(refuse(format!(
@@ -432,7 +441,7 @@ pub(super) fn relocate_several(
             return Err(FileOpError::NoSpace { needed, available });
         }
     }
-    Ok((trees, stays))
+    Ok((trees, stays, clashes))
 }
 
 /// Refuses logical folder `logical` of `root` as where folders go unless

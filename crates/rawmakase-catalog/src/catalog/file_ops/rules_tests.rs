@@ -1,9 +1,10 @@
 //! The companion and name rules on their own.
+use super::super::PhotoId;
 use super::companions::{self, Companions, readers};
 use super::conflicts::{Destination, Names, Taken};
 use super::disk::Real;
 use crate::fsops::{Folding, NameRules};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::ffi::OsString;
 
 fn names(list: &[&str]) -> Vec<OsString> {
@@ -147,7 +148,7 @@ fn a_name_is_taken_on_disk_or_in_the_catalog() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("A.NEF"), b"").unwrap();
     let listing = names(&["A.NEF"]);
-    let catalog: HashSet<String> = ["b.nef".to_string()].into();
+    let catalog: HashMap<String, PhotoId> = [("b.nef".to_string(), PhotoId(1))].into();
     let exact = Names(NameRules {
         case: Folding::Exact,
         normalization: Folding::Exact,

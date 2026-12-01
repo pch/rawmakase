@@ -30,7 +30,7 @@ use crate::catalog::file_ops::Summary;
 #[cfg(test)]
 use crate::catalog::file_ops::TrashReceipt;
 use crate::catalog::file_ops::{
-    self, BatchId, FileOp, ItemResult, Outcome, Plan, Trash, TrashError, Unfinished,
+    self, BatchId, FileOp, ItemResult, MergeCounts, Outcome, Plan, Trash, TrashError, Unfinished,
 };
 use crate::catalog::{CatalogLocation, PhotoId};
 use eframe::egui;
@@ -48,6 +48,8 @@ pub(crate) use rename::RenamePlanned;
 use rename::{Renaming, RenamingFolder};
 mod folders;
 use folders::ChoosingParent;
+mod merge;
+use merge::Merged;
 mod import;
 pub(crate) use import::{
     Drive, FoundSome as ImportFound, ImportPlanned, Scanned as ImportScanned,
@@ -105,6 +107,8 @@ pub(in crate::app) enum Verb {
         name: String,
         into: String,
         joins: Option<String>,
+        /// What it merged with the folder of its name there, once confirmed.
+        merged: Merged,
     },
     /// Moves several folders, each by its root and logical path, into
     /// logical folder `to` of `to_root`, the folder named `into`; those
@@ -115,6 +119,9 @@ pub(in crate::app) enum Verb {
         to: String,
         into: String,
         stays: Vec<(String, String)>,
+        /// What they merged with folders of their names there, once
+        /// confirmed.
+        merged: Merged,
     },
     /// Puts folder `name` of `root`, at logical path `logical`, in the
     /// Trash.
@@ -217,6 +224,9 @@ pub(in crate::app) struct FileOps {
     /// Tests stop a run before its worker looks, to see it obeys Stop.
     #[cfg(test)]
     stop_first: bool,
+    /// Tests stop a plan before its worker looks, to see it obeys Stop.
+    #[cfg(test)]
+    stop_planning: bool,
     /// Tests answer the rename dialog's plans themselves, to choose the
     /// frame an answer lands in.
     #[cfg(test)]
@@ -259,10 +269,13 @@ enum State {
     RenamingFolder(Box<RenamingFolder>),
     /// Move Folder…, while where it goes is chosen. Holds nothing.
     ChoosingParent(Box<ChoosingParent>),
-    /// Planned on a worker, for this catalog.
+    /// Planned on a worker, for this catalog; `cancel` stops a plan that
+    /// compares files (folders merged), and `hashing` says how far it is.
     Planning {
         catalog: CatalogLocation,
         verb: Verb,
+        cancel: Arc<AtomicBool>,
+        hashing: Arc<file_ops::Hashing>,
     },
     /// Waiting for the user. `generation` is the session's when it was
     /// planned: a catalog read again since may have given its photos' ids
@@ -327,6 +340,8 @@ impl Default for FileOps {
             #[cfg(test)]
             stop_first: false,
             #[cfg(test)]
+            stop_planning: false,
+            #[cfg(test)]
             hold_plans: false,
             #[cfg(test)]
             rename_settings: Default::default(),
@@ -347,7 +362,9 @@ impl FileOps {
     /// top bar's Stop, closing the window). What it did by then stands.
     pub(in crate::app) fn stop(&self) {
         match &self.state {
-            State::Running { cancel, .. } => cancel.store(true, Ordering::Relaxed),
+            State::Running { cancel, .. } | State::Planning { cancel, .. } => {
+                cancel.store(true, Ordering::Relaxed);
+            }
             State::ImportRunning(running) => running.stop(),
             _ => {}
         }
@@ -423,6 +440,23 @@ impl FileOps {
                 Some((q.title, q.lines, q.actions.iter().map(|a| a.0).collect()))
             }
             _ => None,
+        }
+    }
+    /// Chooses what merging folders does, as the open question's choices
+    /// do.
+    #[cfg(test)]
+    pub(in crate::app) fn choose_merge(&mut self, choice: Option<file_ops::MergeChoice>) {
+        if let State::Confirming { plan, .. } = &mut self.state {
+            plan.choose(choice);
+        }
+    }
+    /// The open question's choices for merging folders, each marked when
+    /// chosen.
+    #[cfg(test)]
+    pub(in crate::app) fn merge_choices(&self) -> Vec<String> {
+        match &self.state {
+            State::Confirming { plan, .. } => merge::choices_offered(plan),
+            _ => Vec::new(),
         }
     }
     /// The open confirmation's warning, shown in the danger color.
@@ -768,6 +802,39 @@ fn folders_across_line(total: usize, copied: usize, across: &file_ops::Across) -
     )
 }
 
+/// How many folders `plan` merges as chosen: none when they are left where
+/// they are.
+fn merging(plan: &Plan) -> usize {
+    match plan.merging() {
+        Some(_) => plan.summary().merges.len(),
+        None => 0,
+    }
+}
+
+/// What a question that only merges folders says of what merging copies to
+/// another drive: its files and the room they take there, and what then
+/// becomes of the originals (a merged folder itself goes to the Trash only
+/// when nothing is left in it, which the choices say); those on a network
+/// share stay there, as it has no Trash.
+fn merges_across_line(across: &file_ops::Across) -> String {
+    let drive = crate::platform::volume::name_of_mount(&across.volume);
+    let then = match across.originals_stay {
+        0 => ", and then puts the originals in the Trash.",
+        _ => {
+            ", and then puts the originals in the Trash, but for those on a network share, which has no Trash: they stay there."
+        }
+    };
+    if across.files == 0 {
+        return format!("Merging makes the folders it moves on “{drive}”{then}");
+    }
+    format!(
+        "Merging copies {} to “{drive}” ({} of {} free), checks them{then}",
+        widgets::plural(across.files, "file", "files"),
+        size(across.bytes),
+        size(across.available),
+    )
+}
+
 /// `bytes` as a drive's size or free space is shown: gigabytes, or under
 /// one, megabytes.
 fn size(bytes: u64) -> String {
@@ -906,6 +973,16 @@ fn question_of(plan: &Plan, verb: &Verb) -> (String, Vec<String>, &'static str) 
             lines.extend(trash_folder_lines(s, &tree));
             (trash_folder_title(name, &tree), "Move to Trash")
         }
+        Verb::MoveFolder { name, into, .. } if merge::only_merges(plan) => {
+            lines.extend(merge::lines(plan, into));
+            if let Some(across) = &s.across {
+                lines.push(merges_across_line(across));
+            }
+            (
+                format!("Merge folder “{name}” into the one in “{into}”?"),
+                "Merge",
+            )
+        }
         Verb::MoveFolder {
             name, into, joins, ..
         } => {
@@ -929,6 +1006,21 @@ fn question_of(plan: &Plan, verb: &Verb) -> (String, Vec<String>, &'static str) 
             }
             (format!("Move folder “{name}” into “{into}”?"), "Move")
         }
+        Verb::MoveFolders { into, .. } if merge::only_merges(plan) => {
+            lines.extend(stays_lines(&s.stays));
+            lines.extend(merge::lines(plan, into));
+            if let Some(across) = &s.across {
+                lines.push(merges_across_line(across));
+            }
+            let title = match s.merges.as_slice() {
+                [one] => format!("Merge folder “{}” into the one in “{into}”?", one.folder),
+                several => format!(
+                    "Merge {} into the ones in “{into}”?",
+                    widgets::plural(several.len(), "folder", "folders")
+                ),
+            };
+            (title, "Merge")
+        }
         Verb::MoveFolders { into, .. } => {
             lines.push(format!(
                 "The folders move on disk with the {} and the folders in them.",
@@ -936,9 +1028,10 @@ fn question_of(plan: &Plan, verb: &Verb) -> (String, Vec<String>, &'static str) 
             ));
             lines.push(names_line(&s.folders));
             lines.extend(stays_lines(&s.stays));
+            lines.extend(merge::lines(plan, into));
             if let Some(across) = &s.across {
                 lines.push(folders_across_line(
-                    s.folders.len(),
+                    s.folders.len() + merging(plan),
                     s.folders_across,
                     across,
                 ));
@@ -952,7 +1045,7 @@ fn question_of(plan: &Plan, verb: &Verb) -> (String, Vec<String>, &'static str) 
             (
                 format!(
                     "Move {} into “{into}”?",
-                    widgets::plural(s.folders.len(), "folder", "folders")
+                    widgets::plural(s.folders.len() + merging(plan), "folder", "folders")
                 ),
                 "Move",
             )
@@ -1228,14 +1321,38 @@ fn summary_of(outcome: &Outcome, verb: &Verb) -> String {
                 ),
             }
         }
+        Verb::MoveFolder { into, merged, .. } if merged.choice.is_some() => {
+            merge::outcome_text(outcome, verb, merged, into)
+        }
         Verb::MoveFolder { name, .. } if !folder_moved => format!("Folder {name} not moved"),
         Verb::MoveFolder { name, into, .. } => format!("Moved folder {name} into {into}"),
         Verb::MoveFolders {
             folders,
             into,
             stays,
+            merged,
             ..
-        } => folders_moved(outcome, folders, into, stays),
+        } => {
+            let merging = merge::outcome_text(outcome, verb, merged, into);
+            let moving = match merged.choice {
+                Some(_) => folders.len() - merged.counts.len(),
+                None => folders.len(),
+            };
+            match (moving, merging.is_empty()) {
+                (0, false) => {
+                    let mut text = merging;
+                    for (folder, why) in stays {
+                        text.push_str(&format!(" · {folder} stayed: {why}"));
+                    }
+                    text
+                }
+                (_, true) => folders_moved(outcome, folders, into, stays, merged),
+                (_, false) => format!(
+                    "{} · {merging}",
+                    folders_moved(outcome, folders, into, stays, merged)
+                ),
+            }
+        }
         Verb::Trash => format!(
             "Moved {} to the Trash",
             widgets::plural(trashed, "photo", "photos")
@@ -1280,8 +1397,14 @@ fn summary_of(outcome: &Outcome, verb: &Verb) -> String {
             ItemResult::Interrupted => Some("interrupted".into()),
         })
         .collect();
-    // Several folders' summary names what was left of them itself.
-    if !left.is_empty() && !matches!(verb, Verb::MoveFolders { .. }) {
+    // Several folders' summary and a merge's name what was left of them
+    // themselves.
+    let said = match verb {
+        Verb::MoveFolders { .. } => true,
+        Verb::MoveFolder { merged, .. } => merged.choice.is_some(),
+        _ => false,
+    };
+    if !left.is_empty() && !said {
         let what = match verb {
             Verb::Create { .. } if !created => String::new(),
             Verb::RenameFolder { .. } | Verb::MoveFolder { .. } | Verb::TrashFolder { .. } => {
@@ -1317,6 +1440,73 @@ fn summary_of(outcome: &Outcome, verb: &Verb) -> String {
     text
 }
 
+/// The catalog folders of `folders` at or below logical path `from` of
+/// `root`.
+fn in_subtree<'f>(
+    folders: &'f [crate::catalog::Folder],
+    root: crate::catalog::RootId,
+    from: &'f str,
+) -> impl Iterator<Item = &'f crate::catalog::Folder> {
+    folders.iter().filter(move |f| {
+        f.root == root
+            && f.relative
+                .strip_prefix(from)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    })
+}
+
+/// What the top bar says while `verb` runs: `done` of its `steps` done,
+/// of `photos` photos.
+fn running_line(verb: &Verb, done: usize, steps: usize, photos: usize) -> String {
+    match verb {
+        Verb::Remove | Verb::Delete { .. } => format!(
+            "Removing {} from the catalog",
+            widgets::plural(photos, "photo", "photos")
+        ),
+        Verb::Trash => {
+            let at = (done + 1).min(steps);
+            format!("Moving {at} of {} to the Trash…", steps)
+        }
+        Verb::DeletePermanently => {
+            let at = (done + 1).min(steps);
+            format!("Deleting {at} of {}…", steps)
+        }
+        Verb::Rename { .. } => {
+            let at = (done + 1).min(steps);
+            format!("Renaming {at} of {}…", steps)
+        }
+        Verb::RenameFolder { .. } => "Renaming the folder…".to_string(),
+        Verb::MoveFolder { name, .. } => format!("Moving folder {name}…"),
+        // A merge's steps are its folders, photos and
+        // duplicates, not folders alone.
+        Verb::MoveFolders { merged, .. }
+            if merged.choice.is_some() && !merged.counts.is_empty() =>
+        {
+            let at = (done + 1).min(steps);
+            format!("Moving and merging folders: step {at} of {}…", steps)
+        }
+        Verb::MoveFolders { .. } => {
+            let at = (done + 1).min(steps);
+            format!("Moving folder {at} of {}…", steps)
+        }
+        Verb::TrashFolder { name, .. } => {
+            format!("Moving folder {name} to the Trash…")
+        }
+        Verb::Move { to } => {
+            let at = (done + 1).min(steps);
+            format!("Moving {at} of {} to {to}…", steps)
+        }
+        Verb::Create { name, .. } if done == 0 => {
+            format!("Making folder {name}…")
+        }
+        Verb::Create { name, .. } => format!(
+            "Moving {} of {} into {name}…",
+            done,
+            steps.saturating_sub(1)
+        ),
+    }
+}
+
 /// What several folders' question says of those that stay where they are:
 /// each by name, with why, the first 8 and how many more.
 fn stays_lines(stays: &[(String, String)]) -> Vec<String> {
@@ -1340,21 +1530,31 @@ fn folders_moved(
     folders: &[(crate::catalog::RootId, String)],
     into: &str,
     stays: &[(String, String)],
+    merged: &Merged,
 ) -> String {
     let name = |from: &str| from.rsplit('/').next().unwrap_or_default().to_string();
+    // Of the chosen folders: what merged is said on its own.
+    let chosen =
+        |i: &&file_ops::ItemOutcome| i.folder.as_ref().is_some_and(|f| folders.contains(f));
+    let merging: Vec<&MergeCounts> = match merged.choice {
+        Some(_) => merged.counts.iter().collect(),
+        None => Vec::new(),
+    };
+    let moving = folders.len() - merging.len();
     let moved = outcome
         .items
         .iter()
+        .filter(chosen)
         .filter(|i| i.result == ItemResult::FolderMoved)
         .count();
-    let mut text = match moved == folders.len() {
+    let mut text = match moved == moving {
         true => format!(
             "Moved {} into {into}",
             widgets::plural(moved, "folder", "folders")
         ),
-        false => format!("Moved {moved} of {} folders into {into}", folders.len()),
+        false => format!("Moved {moved} of {moving} folders into {into}"),
     };
-    for item in &outcome.items {
+    for item in outcome.items.iter().filter(chosen) {
         let why = match &item.result {
             ItemResult::FolderMoved => continue,
             ItemResult::Unchanged(why) => why.clone().unwrap_or_else(|| "unchanged".into()),
@@ -1375,6 +1575,7 @@ fn folders_moved(
     let untouched: Vec<String> = folders
         .iter()
         .filter(|f| !outcome.items.iter().any(|i| i.folder.as_ref() == Some(*f)))
+        .filter(|(root, from)| !merging.iter().any(|m| m.root == *root && m.from == *from))
         .map(|(_, f)| name(f))
         .filter(|f| !stays.iter().any(|(stayed, _)| stayed == f))
         .collect();
@@ -1557,9 +1758,16 @@ impl Editor {
         if let Some(library) = &mut self.library {
             library.suspend_background_reads();
         }
+        #[cfg(test)]
+        let cancel = Arc::new(AtomicBool::new(self.file_ops.stop_planning));
+        #[cfg(not(test))]
+        let cancel: Arc<AtomicBool> = Default::default();
+        let hashing: Arc<file_ops::Hashing> = Default::default();
         self.file_ops.state = State::Planning {
             catalog: location.clone(),
             verb,
+            cancel: cancel.clone(),
+            hashing: hashing.clone(),
         };
         let ctx = self.context.clone();
         let system_trash = self.file_ops.trash.clone();
@@ -1577,7 +1785,16 @@ impl Editor {
                             file_ops::plan_with_trash(&catalog, op, &*system_trash)
                                 .map_err(|e| e.to_string())
                         };
-                        let plan = planned(op)?;
+                        // Moving folders where folders of their names are
+                        // compares the files they hold, which Stop stops.
+                        let plan = file_ops::plan_watched(
+                            &catalog,
+                            op,
+                            &*system_trash,
+                            Cancel::new(&cancel),
+                            &hashing,
+                        )
+                        .map_err(|e| e.to_string())?;
                         let trash = trash.map(planned).transpose()?;
                         let permanent = permanent.map(planned).transpose()?;
                         Ok(Planned {
@@ -1644,16 +1861,23 @@ impl Editor {
     /// folder made with nothing moving into it was asked for already, by
     /// New Folder Inside…'s Create.
     pub(in crate::app) fn file_op_planned(&mut self, planned: Result<Planned, String>) {
-        let State::Planning { catalog, verb } = std::mem::take(&mut self.file_ops.state) else {
+        let State::Planning { catalog, verb, .. } = std::mem::take(&mut self.file_ops.state) else {
             return;
         };
         if !self.showing_catalog(&catalog) {
             self.release_files();
             return;
         }
-        let planned = planned.map(|p| Planned {
-            permanent: p.permanent.filter(|p| !p.is_empty()),
-            ..p
+        let planned = planned.map(|mut p| {
+            // Folders of the names of those moved are there: asked with
+            // merging them chosen.
+            if !p.plan.summary().merges.is_empty() {
+                p.plan.choose(Some(merge::FIRST_CHOICE));
+            }
+            Planned {
+                permanent: p.permanent.filter(|p| !p.is_empty()),
+                ..p
+            }
         });
         // Nothing can go to the Trash, and some can only be deleted
         // permanently: that question is asked instead.
@@ -1689,10 +1913,6 @@ impl Editor {
                 trash,
                 permanent,
             }) => {
-                let mut verb = verb;
-                if let Verb::MoveFolders { stays, .. } = &mut verb {
-                    stays.clone_from(&plan.summary().stays);
-                }
                 let generation = self.library.as_ref().map_or(0, |l| l.session.generation());
                 // Asked already: by Create, or by Rename Folder…'s Rename.
                 let asked = matches!(
@@ -1754,9 +1974,25 @@ impl Editor {
             Verb::TrashFolder { .. } => "trash-folder",
         };
         let labels: Vec<&str> = q.actions.iter().map(|a| a.0).collect();
-        let chosen = widgets::destructive_choice_warned(
-            ctx, id, &q.title, q.warning, &q.lines, "Cancel", &labels,
-        );
+        // Folders of the names of those moved are there: how to merge them
+        // is chosen below the question.
+        let chosen = match &mut self.file_ops.state {
+            State::Confirming { plan, .. } if !plan.summary().merges.is_empty() => {
+                widgets::destructive_choice_with(
+                    ctx,
+                    id,
+                    &q.title,
+                    q.warning,
+                    &q.lines,
+                    &mut |ui| merge::choices(ui, plan),
+                    "Cancel",
+                    &labels,
+                )
+            }
+            _ => widgets::destructive_choice_warned(
+                ctx, id, &q.title, q.warning, &q.lines, "Cancel", &labels,
+            ),
+        };
         match chosen {
             None => {}
             Some(Some(i)) => match q.actions.get(i).map(|a| a.1) {
@@ -1813,11 +2049,20 @@ impl Editor {
         else {
             return;
         };
-        let (plan, verb) = match (verb, trashing) {
+        let (plan, mut verb) = match (verb, trashing) {
             (Verb::Delete { .. }, Some(plan)) if trash => (plan, Verb::Trash),
             (Verb::Delete { .. }, _) => (plan, Verb::Remove),
             (verb, _) => (plan, verb),
         };
+        // What stays and what merges, as last chosen in the question.
+        match &mut verb {
+            Verb::MoveFolders { stays, merged, .. } => {
+                stays.clone_from(&plan.summary().stays);
+                *merged = Merged::of(&plan);
+            }
+            Verb::MoveFolder { merged, .. } => *merged = Merged::of(&plan),
+            _ => {}
+        }
         // Still the catalog it was planned for, not read again since.
         let current = self.library.as_ref().map(|l| l.session.generation());
         if !self.showing_catalog(&catalog) || current != Some(generation) {
@@ -1937,7 +2182,7 @@ impl Editor {
             _ => self.messages.done(summary),
         }
         // The tree's selection and unfolded folders follow a folder renamed
-        // or moved.
+        // or moved (a merged one's folders moving whole don't move it).
         let followed = match &verb {
             Verb::RenameFolder { root, from, to } => Some((*root, from, *root, to)),
             Verb::MoveFolder {
@@ -1945,8 +2190,9 @@ impl Editor {
                 from,
                 to_root,
                 to,
+                merged,
                 ..
-            } => Some((*root, from, *to_root, to)),
+            } if merged.choice.is_none() => Some((*root, from, *to_root, to)),
             _ => None,
         };
         if let Some((root, from, to_root, to)) = followed
@@ -1961,13 +2207,44 @@ impl Editor {
             library.folder_renamed(root, from, to_root, to);
         }
         // Each of several folders moved, as one moved is.
-        if let (Verb::MoveFolders { to_root, to, .. }, Some(library)) = (&verb, &mut self.library) {
+        if let (
+            Verb::MoveFolders {
+                to_root,
+                to,
+                folders,
+                ..
+            },
+            Some(library),
+        ) = (&verb, &mut self.library)
+        {
             for item in &outcome.items {
                 if let (ItemResult::FolderMoved, Some((root, from))) = (&item.result, &item.folder)
+                    && folders.contains(&(*root, from.clone()))
                 {
                     let name = from.rsplit('/').next().unwrap_or_default();
                     library.folder_renamed(*root, from, *to_root, &folders::join(to, name));
                 }
+            }
+        }
+        // A folder merged is shown where its photos went, the folder of its
+        // name, once nothing of it is left in the catalog; a merge that left
+        // anything in it, or didn't run, leaves it shown where it is.
+        let merged = match &verb {
+            Verb::MoveFolder {
+                to_root, merged, ..
+            }
+            | Verb::MoveFolders {
+                to_root, merged, ..
+            } if merged.choice.is_some() => Some((*to_root, merged.counts.clone())),
+            _ => None,
+        };
+        if let (Some((to_root, counts)), Some(library)) = (merged, &mut self.library) {
+            let now = library.session.catalog().folders().unwrap_or_default();
+            for m in counts {
+                if in_subtree(&now, m.root, &m.from).next().is_some() {
+                    continue;
+                }
+                library.folder_renamed(m.root, &m.from, to_root, &m.to);
             }
         }
         // A selection in a folder put in the Trash goes to its parent.
@@ -2134,6 +2411,17 @@ impl Editor {
             State::Recovering { .. } | State::Resolving { .. } => {
                 "Checking unfinished file operations…".to_string()
             }
+            // Folders merged: their files compared with those there.
+            State::Planning {
+                hashing, cancel, ..
+            } => match hashing.progress() {
+                _ if cancel.load(Ordering::Relaxed) => "Stopping…".to_string(),
+                Some((done, total)) => format!(
+                    "Comparing files with those already there… {}%",
+                    done.saturating_mul(100) / total.max(1)
+                ),
+                None => return,
+            },
             State::Running {
                 batch,
                 photos,
@@ -2159,45 +2447,7 @@ impl Editor {
                                 .count();
                         }
                     }
-                    match verb {
-                        Verb::Remove | Verb::Delete { .. } => format!(
-                            "Removing {} from the catalog",
-                            widgets::plural(photos.len(), "photo", "photos")
-                        ),
-                        Verb::Trash => {
-                            let at = (progress.done + 1).min(progress.steps);
-                            format!("Moving {at} of {} to the Trash…", progress.steps)
-                        }
-                        Verb::DeletePermanently => {
-                            let at = (progress.done + 1).min(progress.steps);
-                            format!("Deleting {at} of {}…", progress.steps)
-                        }
-                        Verb::Rename { .. } => {
-                            let at = (progress.done + 1).min(progress.steps);
-                            format!("Renaming {at} of {}…", progress.steps)
-                        }
-                        Verb::RenameFolder { .. } => "Renaming the folder…".to_string(),
-                        Verb::MoveFolder { name, .. } => format!("Moving folder {name}…"),
-                        Verb::MoveFolders { .. } => {
-                            let at = (progress.done + 1).min(progress.steps);
-                            format!("Moving folder {at} of {}…", progress.steps)
-                        }
-                        Verb::TrashFolder { name, .. } => {
-                            format!("Moving folder {name} to the Trash…")
-                        }
-                        Verb::Move { to } => {
-                            let at = (progress.done + 1).min(progress.steps);
-                            format!("Moving {at} of {} to {to}…", progress.steps)
-                        }
-                        Verb::Create { name, .. } if progress.done == 0 => {
-                            format!("Making folder {name}…")
-                        }
-                        Verb::Create { name, .. } => format!(
-                            "Moving {} of {} into {name}…",
-                            progress.done,
-                            progress.steps.saturating_sub(1)
-                        ),
-                    }
+                    running_line(verb, progress.done, progress.steps, photos.len())
                 }
             }
             _ => return,
@@ -2205,7 +2455,8 @@ impl Editor {
         let palette = crate::app::ui::theme::palette(ui.ctx());
         let stoppable = matches!(
             &self.file_ops.state,
-            State::Running { cancel, .. } if !cancel.load(Ordering::Relaxed)
+            State::Running { cancel, .. } | State::Planning { cancel, .. }
+                if !cancel.load(Ordering::Relaxed)
         );
         ui.label(
             egui::RichText::new(text)
@@ -2251,6 +2502,8 @@ impl Editor {
 
 #[cfg(test)]
 mod import_tests;
+#[cfg(test)]
+mod merge_folders_tests;
 #[cfg(test)]
 mod move_folder_tests;
 #[cfg(test)]

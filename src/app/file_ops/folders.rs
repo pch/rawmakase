@@ -202,6 +202,7 @@ impl Editor {
             to,
             into,
             stays: Vec::new(),
+            merged: Default::default(),
         };
         self.request_file_op(op, None, verb);
     }
@@ -254,6 +255,7 @@ impl Editor {
             name,
             into,
             joins,
+            merged: Default::default(),
         };
         self.request_file_op(op, None, verb);
     }
