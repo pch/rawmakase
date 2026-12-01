@@ -18,6 +18,7 @@ use crate::edit_session::color_grading::{
     self as rules, Constraint, HueSat, Precision, Region, WheelDrag,
 };
 use crate::edit_session::history::Step;
+use crate::model::color_grading::{HUE_DEGREES, LUMINANCE_PERCENT, SATURATION_PERCENT};
 use crate::model::params::ParameterId;
 use crate::model::recipe::Recipe;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
@@ -436,7 +437,7 @@ fn hue_saturation_fields(
         ui.put(
             left,
             egui::DragValue::new(&mut degrees)
-                .range(0. ..=360.)
+                .range(HUE_DEGREES)
                 .speed(1.)
                 .max_decimals(0)
                 .prefix("H "),
@@ -448,7 +449,7 @@ fn hue_saturation_fields(
         ui.put(
             right,
             egui::DragValue::new(&mut percent)
-                .range(0. ..=100.)
+                .range(SATURATION_PERCENT)
                 .speed(0.5)
                 .max_decimals(0)
                 .prefix("S "),
@@ -461,7 +462,7 @@ fn hue_saturation_fields(
         name_step(step, rules::hue_step(region, degrees));
     }
     if saturation.changed() {
-        grade[1] = rules::from_percent(percent);
+        grade[1] = rules::saturation_from_percent(percent);
         name_step(step, rules::saturation_step(region, percent));
     }
 }
@@ -559,7 +560,7 @@ fn luminance_rail(
         ui.put(
             field,
             egui::DragValue::new(&mut percent)
-                .range(-100. ..=100.)
+                .range(LUMINANCE_PERCENT)
                 .speed(0.5)
                 .max_decimals(0),
         ),
@@ -567,7 +568,7 @@ fn luminance_rail(
     )
     .changed()
     {
-        *value = rules::from_percent(percent);
+        *value = rules::luminance_from_percent(percent);
     }
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(rail.left_top(), palette.tone(Tone::BAR));

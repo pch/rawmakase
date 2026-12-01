@@ -14,6 +14,8 @@ use crate::history::Step;
 use std::f32::consts::TAU;
 
 pub use rawmakase_model::model::color_grading::Region;
+use rawmakase_model::model::color_grading::{HUE_DEGREES, LUMINANCE_PERCENT, SATURATION_PERCENT};
+use std::ops::RangeInclusive;
 
 /// The word Lightroom's History starts `region`'s steps with: "Shadow Hue".
 pub fn step(region: Region) -> &'static str {
@@ -270,17 +272,27 @@ pub fn luminance_step(region: Region, value: f32) -> Step {
 pub fn hue_degrees(hue: f32) -> f32 {
     (hue * 360.).round()
 }
-/// The hue a number of degrees typed in the field beside a wheel sets.
+/// The hue a number of degrees typed in the field beside a wheel sets, held to
+/// [`HUE_DEGREES`].
 pub fn hue_from_degrees(degrees: f32) -> f32 {
-    degrees / 360.
+    within(degrees, &HUE_DEGREES) / 360.
 }
 /// A saturation or Luminance as the fields beside a wheel show it: whole percent.
 pub fn whole_percent(value: f32) -> f32 {
     (value * 100.).round()
 }
-/// The saturation or Luminance a percentage typed beside a wheel sets.
-pub fn from_percent(percent: f32) -> f32 {
-    percent / 100.
+/// The saturation a percentage typed beside a wheel sets, held to
+/// [`SATURATION_PERCENT`].
+pub fn saturation_from_percent(percent: f32) -> f32 {
+    within(percent, &SATURATION_PERCENT) / 100.
+}
+/// The Luminance a percentage typed beside a wheel sets, held to
+/// [`LUMINANCE_PERCENT`].
+pub fn luminance_from_percent(percent: f32) -> f32 {
+    within(percent, &LUMINANCE_PERCENT) / 100.
+}
+fn within(value: f32, range: &RangeInclusive<f32>) -> f32 {
+    value.clamp(*range.start(), *range.end())
 }
 
 /// The Luminance a click or drag `fraction` of the way along a wheel's rail
@@ -491,5 +503,28 @@ mod tests {
         assert_eq!(luminance_fraction(1.), 1.);
         assert_eq!(whole_percent(0.426), 43.);
         assert_eq!(hue_degrees(0.5), 180.);
+    }
+
+    #[test]
+    fn typed_numbers_are_held_to_the_settings_limits() {
+        assert_eq!(hue_from_degrees(210.), 210. / 360.);
+        assert_eq!(hue_from_degrees(400.), 1.);
+        assert_eq!(hue_from_degrees(-5.), 0.);
+        assert_eq!(saturation_from_percent(40.), 0.4);
+        assert_eq!(saturation_from_percent(150.), 1.);
+        assert_eq!(saturation_from_percent(-1.), 0.);
+        assert_eq!(luminance_from_percent(-42.), -0.42);
+        assert_eq!(luminance_from_percent(-150.), -1.);
+        assert_eq!(luminance_from_percent(101.), 1.);
+        // Whatever is typed, the recipe stays one that loads.
+        let mut r = rawmakase_model::model::recipe::Recipe::default();
+        for region in Region::ALL {
+            *region.grade_mut(&mut r) = [
+                hue_from_degrees(1e6),
+                saturation_from_percent(1e6),
+                luminance_from_percent(-1e6),
+            ];
+        }
+        r.validate().unwrap();
     }
 }

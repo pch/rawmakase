@@ -1,6 +1,15 @@
 //! Color Grading's wheels as settings: the tonal range each wheel grades, its
-//! name, and which of a recipe's values it holds.
+//! name, which of a recipe's values it holds, and the limits of those values.
 use crate::model::recipe::Recipe;
+use std::ops::RangeInclusive;
+
+/// A wheel's hue in degrees, as Lightroom shows it. The recipe keeps it as a
+/// fraction of a turn, 0 to 1; 360° is red, as 0° is.
+pub const HUE_DEGREES: RangeInclusive<f32> = 0. ..=360.;
+/// A wheel's saturation in percent. The recipe keeps it 0 to 1.
+pub const SATURATION_PERCENT: RangeInclusive<f32> = 0. ..=100.;
+/// A wheel's luminance in percent. The recipe keeps it −1 to 1.
+pub const LUMINANCE_PERCENT: RangeInclusive<f32> = -100. ..=100.;
 
 /// The tonal range a Color Grading wheel grades. Its [hue, saturation,
 /// luminance] are a row of [`Recipe::grading`] for Shadows, Midtones and
