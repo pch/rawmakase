@@ -1231,6 +1231,92 @@ fn each_tile_asks_its_generator_and_records_what_made_the_mask() {
     assert!(row[0] > 0 && row[row.len() - 1] == 0, "{row:?}");
 }
 
+/// A failed selection's card offers to aim instead. A mask made since can
+/// fill the photo, and the click is refused for the mask limit.
+#[test]
+fn aiming_from_a_failed_selections_card_never_passes_the_mask_limit() {
+    let mut f = fixture(0.22);
+    let e = &mut f.editor;
+    let gradient = MaskComponent::new(MaskShape::Linear {
+        from: [0.; 2],
+        to: [1.; 2],
+    });
+    let one = MaskGroup {
+        components: vec![gradient],
+        ..Default::default()
+    };
+    e.change_edit(None, |r| {
+        r.masks = vec![one.clone(); crate::model::masks::MAX_GROUPS - 1]
+    });
+    let g = begin(e, subject(e));
+    finish(e, g, Err(Failure::NoSubject));
+    let (request, _) = e.selection.failure.clone().expect("a card");
+    e.change_edit(None, |r| r.masks.push(one));
+    let before = e.document.edit.recipe().masks.clone();
+    // The card's "Click the subject…", then a click on the photo.
+    aim(e, request);
+    e.prompt_click([0.5, 0.5], true);
+    if e.selection.pending.is_some() {
+        answered(e);
+    }
+    assert_eq!(e.document.edit.recipe().masks, before);
+    assert_eq!(e.messages.line(), "A photo holds up to 16 masks");
+}
+
+/// Aiming is checked against the limits at every click, not only when it
+/// began: a mask duplicated meanwhile can fill the photo, and components
+/// added meanwhile can fill the mask aimed at.
+#[test]
+fn an_aimed_selection_never_passes_the_limits() {
+    let mut f = fixture(0.22);
+    let e = &mut f.editor;
+    let gradient = MaskComponent::new(MaskShape::Linear {
+        from: [0.; 2],
+        to: [1.; 2],
+    });
+    e.change_edit(None, |r| {
+        r.masks = vec![
+            MaskGroup {
+                components: vec![gradient.clone()],
+                ..Default::default()
+            };
+            crate::model::masks::MAX_GROUPS - 1
+        ]
+    });
+    aim(e, subject(e));
+    e.change_edit(None, |r| {
+        crate::model::masks::duplicate(&mut r.masks, 0).unwrap();
+    });
+    let before = e.document.edit.recipe().masks.clone();
+    e.prompt_click([0.5, 0.5], true);
+    if e.selection.pending.is_some() {
+        answered(e);
+    }
+    assert_eq!(e.document.edit.recipe().masks, before);
+    assert_eq!(e.messages.line(), "A photo holds up to 16 masks");
+
+    e.selection.end_prompting();
+    let request = tile(
+        e,
+        "Subject",
+        Target::Component {
+            mask: 0,
+            op: MaskOp::Add,
+        },
+    );
+    aim(e, request);
+    e.change_edit(None, |r| {
+        r.masks[0].components = vec![gradient; crate::model::masks::MAX_COMPONENTS]
+    });
+    let before = e.document.edit.recipe().masks.clone();
+    e.prompt_click([0.5, 0.5], true);
+    if e.selection.pending.is_some() {
+        answered(e);
+    }
+    assert_eq!(e.document.edit.recipe().masks, before);
+    assert_eq!(e.messages.line(), "A mask holds up to 32 components");
+}
+
 /// Pins of what each gesture asks the generator (#965): a box, then clicks
 /// that each ask for the box with every click so far; every result after the
 /// first refines the mask the first made; a new box starts over.
