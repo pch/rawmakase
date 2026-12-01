@@ -11,6 +11,16 @@
 //! imported. Its companions are read as they are. Then the photos are
 //! matched against the catalog's for suspected duplicates.
 //!
+//! The photos are read side by side ([`readers`]), as Add Folder reads new
+//! photos, and sent to the dialog in their paths' order as soon as each is
+//! read and every one before it ([`FoundSome`]), so the dialog shows them
+//! while the rest of the card is read. Their thumbnails are read from the
+//! moment the files are listed, on a worker of their own, and matched to
+//! the photos by path. Suspected duplicates follow once every photo is
+//! read ([`Scanned`]): a photo is a duplicate of an earlier one of the same
+//! import by the order the import names them in, which only the whole card
+//! gives.
+//!
 //! Each scan has a generation, and every result carries it: one of an
 //! older scan (the source changed, or the dialog closed) is dropped.
 //! Thumbnails are the photos' embedded previews, as the Library makes them,
@@ -45,19 +55,26 @@ pub(super) enum Found {
     },
 }
 
-/// A scan's answer.
-pub(crate) struct Scanned {
+/// What a scan found next, in path order after what it sent before: the
+/// folders it couldn't read first, then its photos as they are read.
+pub(crate) struct FoundSome {
     pub(super) generation: u64,
-    /// What it found, in path order, and each photo's suspected duplicate;
-    /// why it couldn't when the source can't be read.
-    pub(super) result: Result<(Vec<Found>, Vec<Option<Duplicate>>), String>,
+    pub(super) found: Vec<Found>,
 }
 
-/// One photo's thumbnail, by its place among the scan's photos; `None`
-/// when it has none that can be read.
+/// A scan's answer, once every [`FoundSome`] of it was sent.
+pub(crate) struct Scanned {
+    pub(super) generation: u64,
+    /// The suspected duplicate of each photo it sent, in their order; why
+    /// it couldn't scan when the source can't be read.
+    pub(super) result: Result<Vec<Option<Duplicate>>, String>,
+}
+
+/// The thumbnail of the photo file at `path`; `None` when it has none that
+/// can be read.
 pub(crate) struct Thumbnail {
     pub(super) generation: u64,
-    pub(super) index: usize,
+    pub(super) path: PathBuf,
     pub(super) image: Option<egui::ColorImage>,
 }
 
@@ -110,10 +127,14 @@ pub(super) struct Source {
     pub(super) catalog: CatalogLocation,
     pub(super) reader: FileReader,
     pub(super) cancel: Arc<AtomicBool>,
+    /// Stops its thumbnails being read.
+    pub(super) thumbnails: Arc<AtomicBool>,
     pub(super) progress: Progress,
 }
 
-/// Scans `source` on a worker, which sends [`Event::ImportScanned`].
+/// Scans `source` on a worker, which sends [`Event::ImportFound`] as it
+/// reads the photos, starts reading their thumbnails once it has listed
+/// them, and ends with [`Event::ImportScanned`].
 pub(super) fn start(source: Source, events: Sender<Event>, ctx: egui::Context) {
     let generation = source.generation;
     let repaint = ctx.clone();
@@ -121,7 +142,17 @@ pub(super) fn start(source: Source, events: Sender<Event>, ctx: egui::Context) {
         events,
         ctx,
         move |events| {
-            let Some(result) = scan(&source, &repaint) else {
+            let listed = |files: &[PathBuf]| {
+                let photos = files.to_vec();
+                let cancel = source.thumbnails.clone();
+                thumbnails(generation, photos, cancel, events.clone(), repaint.clone());
+            };
+            let sent = |found: Vec<Found>| {
+                let found = FoundSome { generation, found };
+                let _ = events.send(Event::ImportFound(Box::new(found)));
+                repaint.request_repaint();
+            };
+            let Some(result) = scan(&source, listed, sent) else {
                 // Nobody waits for it any more.
                 return;
             };
@@ -140,13 +171,17 @@ pub(super) fn start(source: Source, events: Sender<Event>, ctx: egui::Context) {
     );
 }
 
-type ScanResult = Result<(Vec<Found>, Vec<Option<Duplicate>>), String>;
-
-/// The scan itself; `None` once cancelled.
-pub(super) fn scan(source: &Source, repaint: &egui::Context) -> Option<ScanResult> {
+/// The scan itself: `listed` is given the photo files found, in path
+/// order, before any is read; `sent` is given what was found, in that
+/// order, as it is read. `None` once cancelled.
+pub(super) fn scan(
+    source: &Source,
+    listed: impl FnOnce(&[PathBuf]),
+    mut sent: impl FnMut(Vec<Found>),
+) -> Option<Result<Vec<Option<Duplicate>>, String>> {
     let cancelled = || source.cancel.load(Ordering::Relaxed);
     let mut files = Vec::new();
-    let mut found = Vec::new();
+    let mut folders = Vec::new();
     if let Err(e) = std::fs::read_dir(&source.folder) {
         return Some(Err(format!(
             "{} can't be read: {e}",
@@ -158,34 +193,155 @@ pub(super) fn scan(source: &Source, repaint: &egui::Context) -> Option<ScanResul
         source.subfolders,
         &cancelled,
         &mut files,
-        &mut found,
+        &mut folders,
     );
     if cancelled() {
         return None;
     }
     files.sort();
+    folders.sort_by(|a, b| path_of(a).cmp(path_of(b)));
     source.progress.found.store(files.len(), Ordering::Relaxed);
-    for path in files {
-        if cancelled() {
-            return None;
-        }
-        found.push(read_photo(&path, &source.reader));
-        source.progress.read.fetch_add(1, Ordering::Relaxed);
-        repaint.request_repaint();
+    listed(&files);
+    if !folders.is_empty() {
+        sent(folders);
     }
-    found.sort_by(|a, b| path_of(a).cmp(path_of(b)));
-    let sources: Vec<ImportSource> = found
-        .iter()
-        .filter_map(|f| match f {
+    let mut sources: Vec<ImportSource> = Vec::new();
+    let mut give = |found: Vec<Found>| {
+        source
+            .progress
+            .read
+            .fetch_add(found.len(), Ordering::Relaxed);
+        sources.extend(found.iter().filter_map(|f| match f {
             Found::Photo(s) => Some((**s).clone()),
             Found::Unreadable { .. } => None,
-        })
-        .collect();
+        }));
+        sent(found);
+    };
+    let read = |path: &PathBuf| read_photo(path, &source.reader);
+    // The first photo alone: its read loads what every read then shares
+    // (the imported lens profiles, read once and kept), which readers
+    // starting together would each load at once. With 1,610 profiles
+    // that put the first photo on screen after 2.6 s instead of 0.6 s.
+    let Some((first, rest)) = files.split_first() else {
+        return Some(Ok(Vec::new()));
+    };
+    if cancelled() {
+        return None;
+    }
+    give(vec![read(first)]);
+    let readers = readers(&source.folder);
+    let all_read = in_order(rest, readers, &cancelled, read, give);
+    if !all_read || cancelled() {
+        return None;
+    }
     let duplicates = crate::environment::catalogs()
         .open(&source.catalog)
         .and_then(|catalog| file_ops::suspected_duplicates(&catalog, &sources))
         .map_err(|e| format!("The catalog could not be checked for duplicates: {e:#}"));
-    Some(duplicates.map(|duplicates| (found, duplicates)))
+    Some(duplicates)
+}
+
+/// Threads that read the card's photos side by side. Most of a photo's
+/// read is work on the processor (its header parsed, its lens looked up
+/// among the imported profiles), which a card's reader doesn't hold up:
+/// four at once read a Leica Q2's DNGs from an SD card about three times as
+/// fast as one (98–124 photos a second, against 33–35).
+const READERS: usize = 4;
+/// Threads that read side by side from a network volume, where each read
+/// mostly waits on round trips to the server, as Add Folder reads there.
+const NETWORK_READERS: usize = 16;
+
+/// How many threads read the photos below `folder`: [`NETWORK_READERS`] on
+/// a network volume, else one a core up to [`READERS`]. Asks the volume,
+/// which can wait on a stalled mount, so it runs on the scan's worker.
+fn readers(folder: &Path) -> usize {
+    match rawmakase_fs::volume_facts(folder).map_or(true, |facts| facts.local) {
+        true => std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, READERS)),
+        false => NETWORK_READERS,
+    }
+}
+
+/// `read` of each of `items` on up to `readers` threads side by side, given
+/// to `done` in the items' order as soon as each one and every one before
+/// it is read: a slow item holds back only those after it. Each thread
+/// takes the next item until `cancelled`; whether every item was read. A
+/// panic in one stops the others before their next item and is the
+/// caller's, as it would be read in turn.
+fn in_order<T: Sync, R: Send>(
+    items: &[T],
+    readers: usize,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    read: impl Fn(&T) -> R + Sync,
+    mut done: impl FnMut(Vec<R>),
+) -> bool {
+    let threads = readers.clamp(1, items.len().max(1));
+    let next = AtomicUsize::new(0);
+    let stopped = AtomicBool::new(false);
+    /// Stops the other readers as one unwinds.
+    struct Stop<'a>(&'a AtomicBool);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+    let take = || {
+        if cancelled() || stopped.load(Ordering::Relaxed) {
+            return None;
+        }
+        let index = next.fetch_add(1, Ordering::Relaxed);
+        (index < items.len()).then_some(index)
+    };
+    let mut given = 0;
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, R)>();
+        let mut readers = Vec::new();
+        for _ in 0..threads {
+            let tx = tx.clone();
+            let (take, read, stopped) = (&take, &read, &stopped);
+            let reader = move || {
+                let _stop = Stop(stopped);
+                while let Some(index) = take() {
+                    if tx.send((index, read(&items[index]))).is_err() {
+                        return;
+                    }
+                }
+            };
+            match std::thread::Builder::new().spawn_scoped(scope, reader) {
+                Ok(reader) => readers.push(reader),
+                Err(_) => break,
+            }
+        }
+        // Read here when no reader could be started.
+        if readers.is_empty() {
+            let _stop = Stop(&stopped);
+            while let Some(index) = take() {
+                let _ = tx.send((index, read(&items[index])));
+            }
+        }
+        drop(tx);
+        let mut waiting: std::collections::BTreeMap<usize, R> = Default::default();
+        for (index, result) in rx {
+            waiting.insert(index, result);
+            let mut run = Vec::new();
+            while let Some(result) = waiting.remove(&given) {
+                run.push(result);
+                given += 1;
+            }
+            if !run.is_empty() {
+                done(run);
+            }
+        }
+        // A reader's panic as it was, not the scope's own "a scoped thread
+        // panicked": the dialog says why the scan stopped.
+        for reader in readers {
+            if let Err(panic) = reader.join() {
+                std::panic::resume_unwind(panic);
+            }
+        }
+    });
+    given == items.len()
 }
 
 pub(super) fn path_of(found: &Found) -> &Path {
@@ -297,12 +453,11 @@ fn modified_time(path: &Path) -> Option<String> {
     Some(format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}.000"))
 }
 
-/// Reads the thumbnails of `photos` (by their place among the scan's
-/// photos) on a worker, one [`Event::ImportThumbnail`] each, until
-/// `cancel` is set.
+/// Reads the thumbnails of the photo files `photos` on a worker, one
+/// [`Event::ImportThumbnail`] each, until `cancel` is set.
 pub(super) fn thumbnails(
     generation: u64,
-    photos: Vec<(usize, PathBuf)>,
+    photos: Vec<PathBuf>,
     cancel: Arc<AtomicBool>,
     events: Sender<Event>,
     ctx: egui::Context,
@@ -311,7 +466,7 @@ pub(super) fn thumbnails(
         events,
         ctx,
         move |events| {
-            for (index, path) in photos {
+            for path in photos {
                 if cancel.load(Ordering::Relaxed) {
                     return;
                 }
@@ -322,7 +477,7 @@ pub(super) fn thumbnails(
                 });
                 let thumbnail = Thumbnail {
                     generation,
-                    index,
+                    path,
                     image,
                 };
                 if events
@@ -369,5 +524,71 @@ mod tests {
         assert_eq!(reads.load(Ordering::SeqCst), 2);
         assert_eq!(source.companions[0], file_ops::scan_file(&sidecar)?);
         Ok(())
+    }
+
+    /// Whatever order the readers finish in, each item is given once, in
+    /// order, in runs that start where the last one ended.
+    #[test]
+    fn items_read_side_by_side_are_given_in_order() {
+        let items: Vec<u64> = (0..200).collect();
+        let mut given = Vec::new();
+        let mut runs = 0;
+        let all = in_order(
+            &items,
+            READERS,
+            &|| false,
+            |n| {
+                // Later items tend to finish first.
+                std::thread::sleep(std::time::Duration::from_micros((200 - n) * 20));
+                *n
+            },
+            |run| {
+                runs += 1;
+                given.extend(run);
+            },
+        );
+        assert!(all);
+        assert_eq!(given, items);
+        assert!(runs > 1, "given all at once, not as read");
+    }
+
+    /// A stop is noticed before the next item, and says not all were read.
+    #[test]
+    fn a_stop_ends_the_reads_before_the_next_item() {
+        let items: Vec<u32> = (0..100).collect();
+        let stop = AtomicBool::new(false);
+        let read = AtomicUsize::new(0);
+        let all = in_order(
+            &items,
+            READERS,
+            &|| stop.load(Ordering::SeqCst),
+            |_| {
+                if read.fetch_add(1, Ordering::SeqCst) == 9 {
+                    stop.store(true, Ordering::SeqCst);
+                }
+            },
+            |_| {},
+        );
+        assert!(!all);
+        assert!(read.load(Ordering::SeqCst) < 10 + READERS);
+    }
+
+    /// A read that panics is the caller's panic, with its own message, as
+    /// one read in turn would be: the scan's worker then says why the scan
+    /// stopped.
+    #[test]
+    fn a_read_that_panics_is_the_callers_panic() {
+        let items: Vec<u32> = (0..20).collect();
+        let panicked = std::panic::catch_unwind(|| {
+            in_order(
+                &items,
+                READERS,
+                &|| false,
+                |n| assert!(*n != 5, "photo 5 broke"),
+                |_| {},
+            )
+        });
+        let panic = panicked.expect_err("not the caller's");
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"photo 5 broke"));
     }
 }

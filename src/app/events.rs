@@ -66,6 +66,7 @@ impl Editor {
                 Event::RenamePlanned(planned) => self.rename_planned(*planned),
                 Event::FileOpDone(batch, done) => self.file_op_done(batch, *done),
                 Event::ImportVolumes(dialog, drives) => self.import_drives(dialog, drives),
+                Event::ImportFound(found) => self.import_found(*found),
                 Event::ImportScanned(scanned) => self.import_scanned(*scanned),
                 Event::ImportThumbnail(thumbnail) => self.import_thumbnail(*thumbnail),
                 Event::ImportPlanned(planned) => self.import_planned(*planned),

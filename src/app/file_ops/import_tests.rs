@@ -417,6 +417,9 @@ fn a_file_that_cant_be_read_is_listed_with_why_and_not_imported() -> anyhow::Res
     let (_d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
     let root = _d.path().canonicalize()?;
     let source = card(&root, &["IMG_1.RAF", "BAD.RAF"])?;
+    // The catalog's photo, after the unreadable file in the card's order:
+    // its mark stays on its own row.
+    std::fs::write(source.join("100FUJI/a.RAF"), b"fixture")?;
     e.file_ops.import_reader = Some(Arc::new(|path: &Path| {
         match path.file_name().unwrap() == "BAD.RAF" {
             true => Err("BAD.RAF can't be read".into()),
@@ -428,8 +431,8 @@ fn a_file_that_cant_be_read_is_listed_with_why_and_not_imported() -> anyhow::Res
     frame(&mut e, Vec::new());
     settle(&mut e);
     let rows = e.file_ops.import_rows();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].0, "IMG_1.RAF");
+    let marked: Vec<(&str, bool)> = rows.iter().map(|r| (r.0.as_str(), r.2)).collect();
+    assert_eq!(marked, [("IMG_1.RAF", false), ("a.RAF", true)]);
     let unreadable = e.file_ops.import_unreadable();
     assert_eq!(unreadable.len(), 1);
     assert!(unreadable[0].0.ends_with("BAD.RAF"));
@@ -650,5 +653,172 @@ fn the_dialog_plans_again_after_a_run_found_the_names_changed() -> anyhow::Resul
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(planned, "the dialog never plans again");
+    Ok(())
+}
+
+/// A card of small JPEGs named `names` in `d`, so each has a thumbnail.
+fn jpeg_card(d: &Path, names: &[&str]) -> anyhow::Result<PathBuf> {
+    let folder = d.join("jpegs");
+    std::fs::create_dir_all(&folder)?;
+    for name in names {
+        image::RgbImage::from_pixel(32, 24, image::Rgb([200, 120, 40]))
+            .save_with_format(folder.join(name), image::ImageFormat::Jpeg)?;
+    }
+    Ok(folder.canonicalize()?)
+}
+
+/// Frames until `done` holds; `false` if it never does.
+fn frames_until(e: &mut Editor, done: impl Fn(&mut Editor) -> bool) -> bool {
+    let until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < until {
+        let ctx = e.context.clone();
+        e.events(&ctx);
+        frame(e, Vec::new());
+        if done(e) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+/// A photo is shown, with its thumbnail, as soon as it is read: the well
+/// doesn't wait for the rest of the card.
+#[test]
+fn photos_and_thumbnails_are_shown_while_the_card_is_still_read() -> anyhow::Result<()> {
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let source = jpeg_card(&d.path().canonicalize()?, &["A.JPG", "B.JPG", "C.JPG"])?;
+    // C's read waits until the test lets it go.
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Arc::new(Mutex::new(wait));
+    e.file_ops.import_reader = Some(Arc::new(move |path: &Path| {
+        if path.ends_with("C.JPG") {
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(10));
+        }
+        Ok(NameFields::default())
+    }));
+    e.request_import();
+    e.file_ops.import_source(&source);
+    let shown = |e: &mut Editor| {
+        let rows = e.file_ops.import_rows();
+        let names: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+        names == ["A.JPG", "B.JPG"] && e.file_ops.import_thumbnails() == ["A.JPG", "B.JPG"]
+    };
+    let early = frames_until(&mut e, shown);
+    assert!(e.file_ops.import_scanning(), "C is still being read");
+    release.send(())?;
+    assert!(early, "A and B weren't shown while C was read");
+    settle(&mut e);
+    let rows = e.file_ops.import_rows();
+    let names: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(names, ["A.JPG", "B.JPG", "C.JPG"]);
+    assert!(frames_until(&mut e, |e| e
+        .file_ops
+        .import_thumbnails()
+        .len()
+        == 3));
+    Ok(())
+}
+
+/// The card's photos are read side by side, as Add Folder reads new
+/// photos, and still listed in their names' order: IMG_2, read last here,
+/// comes second. The first is read alone, before the others: its read loads
+/// what all of them share (the imported lens profiles), once.
+#[test]
+fn photos_are_read_side_by_side_and_listed_in_order() -> anyhow::Result<()> {
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let root = d.path().canonicalize()?;
+    let names = ["IMG_1.RAF", "IMG_2.RAF", "IMG_3.RAF", "IMG_4.RAF"];
+    let source = card(&root, &names)?;
+    // One core reads one photo at a time.
+    let side_by_side = std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
+    /// Reads under way, the most at once after the first, whether the
+    /// first ended, whether another was under way with it, and whether
+    /// IMG_3's ended.
+    #[derive(Default)]
+    struct Reads {
+        now: usize,
+        most: usize,
+        first_done: bool,
+        first_shared: bool,
+        third_done: bool,
+    }
+    let state = Arc::new((Mutex::new(Reads::default()), std::sync::Condvar::new()));
+    let reads = state.clone();
+    e.file_ops.import_reader = Some(Arc::new(move |path: &Path| {
+        let (lock, changed) = &*reads;
+        let first = path.ends_with("IMG_1.RAF");
+        let mut s = lock.lock().unwrap();
+        s.now += 1;
+        if !first {
+            s.most = s.most.max(s.now);
+        }
+        changed.notify_all();
+        // Each read after the first waits, up to a while, for another to be
+        // under way with it; IMG_2's also for IMG_3's to end.
+        let second = path.ends_with("IMG_2.RAF");
+        let (mut s, _) = changed
+            .wait_timeout_while(s, Duration::from_secs(5), |s| {
+                side_by_side && !first && (s.most < 2 || (second && !s.third_done))
+            })
+            .unwrap();
+        if first {
+            s.first_shared = s.now > 1;
+            s.first_done = true;
+        }
+        if path.ends_with("IMG_3.RAF") {
+            s.third_done = true;
+        }
+        s.now -= 1;
+        changed.notify_all();
+        Ok(NameFields::default())
+    }));
+    e.request_import();
+    e.file_ops.import_source(&source);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    let s = state.0.lock().unwrap();
+    assert!(
+        s.first_done && !s.first_shared,
+        "the first was read with others"
+    );
+    assert!(
+        !side_by_side || s.most >= 2,
+        "no two photos were read at once"
+    );
+    drop(s);
+    let rows = e.file_ops.import_rows();
+    let listed: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(listed, names);
+    Ok(())
+}
+
+/// A scan that stops unexpectedly after some photos were shown lists none:
+/// what it showed was never matched for duplicates, so it isn't imported.
+#[test]
+fn a_scan_that_fails_partway_withdraws_the_photos_it_showed() -> anyhow::Result<()> {
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let source = card(
+        &d.path().canonicalize()?,
+        &["IMG_1.RAF", "IMG_2.RAF", "IMG_3.RAF"],
+    )?;
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Arc::new(Mutex::new(wait));
+    e.file_ops.import_reader = Some(Arc::new(move |path: &Path| {
+        if path.ends_with("IMG_3.RAF") {
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(10));
+            panic!("the reader broke");
+        }
+        Ok(NameFields::default())
+    }));
+    e.request_import();
+    e.file_ops.import_source(&source);
+    let shown = frames_until(&mut e, |e| e.file_ops.import_rows().len() == 2);
+    release.send(())?;
+    assert!(shown);
+    settle(&mut e);
+    assert!(e.file_ops.import_rows().is_empty());
+    assert!(e.file_ops.import_thumbnails().is_empty());
+    assert!(e.file_ops.import_request().is_none());
     Ok(())
 }
