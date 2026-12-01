@@ -522,7 +522,7 @@ impl Editor {
                 }
             });
             control_row(ui, "Orientation", |ui| {
-                use crate::develop::{Mirror, QuarterTurn, mirror, turn};
+                use crate::model::orientation::{Mirror, QuarterTurn, mirror, turn};
                 let w = (ui.available_width() - 3. * 4.) / 4.;
                 for (icon, tip, apply) in [
                     (

@@ -951,9 +951,9 @@ fn a_turned_photo_shows_its_last_render_turned_until_the_new_one_lands() {
     let texture = e.preview.texture.as_ref().expect("rendered").id();
     // The render for the turn is held: the landscape render is all there is.
     in_edit_frame(&ctx, &mut e, |e| {
-        crate::develop::turn(
+        crate::model::orientation::turn(
             e.document.edit.recipe_mut(),
-            crate::develop::QuarterTurn::Right,
+            crate::model::orientation::QuarterTurn::Right,
         )
     });
     let mut output = ctx.run_ui(
@@ -1046,9 +1046,9 @@ fn a_region_rendered_after_a_turn_shows_at_once() {
     e.set_zoom(1.);
     frame(&mut e);
     in_edit_frame(&ctx, &mut e, |e| {
-        crate::develop::turn(
+        crate::model::orientation::turn(
             e.document.edit.recipe_mut(),
-            crate::develop::QuarterTurn::Right,
+            crate::model::orientation::QuarterTurn::Right,
         )
     });
     assert!(
@@ -1130,9 +1130,9 @@ fn a_region_alone_is_drawn_turned_until_the_one_for_the_turn_lands() {
     let region = e.preview.region.as_ref().expect("the region landed").id();
     assert!(e.preview.texture.is_none(), "no whole render");
     in_edit_frame(&ctx, &mut e, |e| {
-        crate::develop::turn(
+        crate::model::orientation::turn(
             e.document.edit.recipe_mut(),
-            crate::develop::QuarterTurn::Right,
+            crate::model::orientation::QuarterTurn::Right,
         )
     });
     // The pixels kept for the readout were sampled before the turn.
@@ -1195,9 +1195,9 @@ fn the_minimap_turns_its_picture_from_before_a_turn() {
     e.events(&ctx);
     e.set_zoom(2.);
     in_edit_frame(&ctx, &mut e, |e| {
-        crate::develop::turn(
+        crate::model::orientation::turn(
             e.document.edit.recipe_mut(),
-            crate::develop::QuarterTurn::Right,
+            crate::model::orientation::QuarterTurn::Right,
         )
     });
     let crate::app::view::navigator::Photo { size, turns, .. } =
@@ -1264,9 +1264,9 @@ fn a_flip_leaves_the_region_drawn() {
     e.events(&ctx);
     let region = e.preview.region.as_ref().expect("the region landed").id();
     in_edit_frame(&ctx, &mut e, |e| {
-        crate::develop::mirror(
+        crate::model::orientation::mirror(
             e.document.edit.recipe_mut(),
-            crate::develop::Mirror::Horizontal,
+            crate::model::orientation::Mirror::Horizontal,
         )
     });
     let output = frame(&mut e);
@@ -1278,9 +1278,9 @@ fn a_flip_leaves_the_region_drawn() {
         "the region from before the flip is still drawn"
     );
     in_edit_frame(&ctx, &mut e, |e| {
-        crate::develop::turn(
+        crate::model::orientation::turn(
             e.document.edit.recipe_mut(),
-            crate::develop::QuarterTurn::Right,
+            crate::model::orientation::QuarterTurn::Right,
         )
     });
     let output = frame(&mut e);
@@ -1326,9 +1326,9 @@ fn the_minimap_thumbnail_counts_turns_from_the_edit_opened() {
     .unwrap();
     e.events(&ctx);
     in_edit_frame(&ctx, &mut e, |e| {
-        crate::develop::turn(
+        crate::model::orientation::turn(
             e.document.edit.recipe_mut(),
-            crate::develop::QuarterTurn::Right,
+            crate::model::orientation::QuarterTurn::Right,
         )
     });
     e.view.viewport = Vec2::new(400., 400.);
@@ -1420,9 +1420,9 @@ fn a_turn_with_the_crop_tool_open_renders_the_library_thumbnail() -> anyhow::Res
     render(&mut e);
     assert!(sent.render_tags().is_empty(), "the edit opened is shown");
     in_edit_frame(&ctx, &mut e, |e| {
-        crate::develop::turn(
+        crate::model::orientation::turn(
             e.document.edit.recipe_mut(),
-            crate::develop::QuarterTurn::Right,
+            crate::model::orientation::QuarterTurn::Right,
         )
     });
     render(&mut e);

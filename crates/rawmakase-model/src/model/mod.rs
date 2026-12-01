@@ -10,6 +10,7 @@ pub mod masks;
 pub mod measures;
 pub mod negative;
 pub mod operators;
+pub mod orientation;
 pub mod panels;
 pub mod params;
 pub mod point_color;
