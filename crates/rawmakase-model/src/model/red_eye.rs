@@ -24,13 +24,18 @@ pub enum EyeKind {
 pub fn catchlight_inside(c: [f32; 2], correlation: f32) -> bool {
     mahalanobis2([1., 1.], correlation, c) <= 1. + 1e-4
 }
-/// `c` (in units of the semi-axes), pulled in to an ellipse with `correlation`.
+/// `c` (in units of the semi-axes), pulled in to an ellipse with `correlation` if
+/// [`catchlight_inside`] calls it outside.
+///
+/// Pulling in only what lies beyond that tolerance makes a second fit leave the first
+/// one's result alone: rounding can leave the scaled offset a hair outside the exact
+/// edge, and the desktop's drawer fits the selected catchlight every frame.
 fn within(c: [f32; 2], correlation: f32) -> [f32; 2] {
-    let length = mahalanobis2([1., 1.], correlation, c).sqrt();
-    if length > 1. {
-        c.map(|v| v / length)
-    } else {
+    if catchlight_inside(c, correlation) {
         c
+    } else {
+        let length = mahalanobis2([1., 1.], correlation, c).sqrt();
+        c.map(|v| v / length)
     }
 }
 /// Lightroom's default catchlight (`highlightX = 0.591, highlightY = 0.424`), as an
@@ -458,5 +463,74 @@ mod tests {
         op.radius[0] = 0.1;
         assert!(validate(&vec![op.clone(); 200]).is_ok());
         assert!(validate(&vec![op; 201]).is_err());
+    }
+
+    /// A pet eye with catchlight `c` on a pupil with `correlation`.
+    fn pet(c: [f32; 2], correlation: f32) -> RedEyeOp {
+        RedEyeOp {
+            kind: EyeKind::Pet {
+                catchlight: Some(c),
+            },
+            center: [0.5, 0.5],
+            radius: [0.02, 0.03],
+            correlation,
+            pupil_size: DEFAULT_PUPIL_SIZE,
+            darken: DEFAULT_DARKEN,
+        }
+    }
+
+    /// The catchlight after one fit, and whether a second fit leaves it there.
+    fn fit_twice(c: [f32; 2], correlation: f32) -> ([f32; 2], RedEyeOp, RedEyeOp) {
+        let mut once = pet(c, correlation);
+        once.fit_catchlight();
+        let mut twice = once.clone();
+        twice.fit_catchlight();
+        let EyeKind::Pet {
+            catchlight: Some(fitted),
+        } = once.kind
+        else {
+            unreachable!()
+        };
+        (fitted, once, twice)
+    }
+
+    #[test]
+    fn a_fitted_catchlight_stays_where_the_first_fit_put_it() {
+        // The desktop's drawer fits the selected catchlight every frame, so a fit that
+        // moves its own result records a History step on a frame with no input.
+        // Lightroom's default catchlight on a tilted pupil a search found, and
+        // catchlights dragged past the rim of an upright and a tilted pupil.
+        for (c, correlation) in [
+            (DEFAULT_CATCHLIGHT, 0.944_209_3),
+            ([-2.99, -2.98], 0.),
+            ([-3., -2.34], 0.9),
+        ] {
+            let (fitted, once, twice) = fit_twice(c, correlation);
+            assert_eq!(once, twice, "{c:?} at {correlation} fitted to {fitted:?}");
+            once.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_second_fit_never_moves_a_catchlight() {
+        // A fixed xorshift sequence: positions up to three semi-axes out, over the
+        // correlations a correction can have.
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut unit = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as f32 / (1u64 << 24) as f32
+        };
+        for _ in 0..200_000 {
+            let correlation = (unit() * 2. - 1.) * MAX_CORRELATION;
+            let c = [unit() * 6. - 3., unit() * 6. - 3.];
+            let (fitted, once, twice) = fit_twice(c, correlation);
+            assert_eq!(once, twice, "{c:?} at {correlation} fitted to {fitted:?}");
+            assert!(
+                once.validate().is_ok(),
+                "{c:?} at {correlation} fitted to {fitted:?}"
+            );
+        }
     }
 }
