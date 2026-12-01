@@ -62,6 +62,11 @@ pub(in crate::app) fn ruler_angle(from: Pos2, to: Pos2, current: f32) -> Option<
     Some((current - off).clamp(-45., 45.))
 }
 
+/// History's step for the angle a Straighten ruler sets: "Straighten +1.25".
+pub(in crate::app) fn ruler_step(angle: f32) -> crate::app::history::Step {
+    crate::app::history::Step::new("Straighten", format!("{angle:+.2}"))
+}
+
 /// The crop with its width and height swapped (X), as large as fits on the photo and
 /// centred where it was. `photo` is the straightened photo's width and height, which
 /// the crop's 0–1 coordinates span.
@@ -114,6 +119,35 @@ pub(in crate::app) fn crop_aspect_shown(crop: [f32; 4], photo: Vec2) -> f32 {
         .unwrap_or(aspect)
 }
 
+/// The ratio a crop locked to `aspect`, in the menu's values, keeps: its width over
+/// its height in 0–1 coordinates on the straightened photo, `photo` across. `None`
+/// for Free (0). Presets are long side over short for a landscape photo and short
+/// over long for a portrait one; Original is the photo's own ratio.
+pub(in crate::app) fn constraint(aspect: f32, photo: Vec2) -> Option<f32> {
+    if aspect == 0. {
+        return None;
+    }
+    let aspect = if aspect < 0. {
+        photo.x / photo.y
+    } else if photo.y > photo.x {
+        1. / aspect
+    } else {
+        aspect
+    };
+    Some(aspect * photo.y / photo.x)
+}
+
+/// The aspect the padlock chooses for a crop the menu names `shown`
+/// ([`crop_aspect_shown`]): that preset, either way round, or Original for a
+/// Custom ratio, which the session has no name for.
+pub(in crate::app) fn chosen_aspect(shown: f32) -> f32 {
+    crate::app::develop::panels::inspector::ASPECTS
+        .iter()
+        .map(|(a, ..)| *a)
+        .find(|a| *a == shown || (*a > 0. && 1. / *a == shown))
+        .unwrap_or(-1.)
+}
+
 impl crate::app::Editor {
     /// The straightened photo's width and height, which the crop's 0–1 coordinates span.
     pub(in crate::app) fn crop_frame(&self) -> Option<Vec2> {
@@ -140,15 +174,7 @@ impl crate::app::Editor {
         if self.view.aspect == 0. {
             return None;
         }
-        let photo = self.crop_frame()?;
-        let aspect = if self.view.aspect < 0. {
-            photo.x / photo.y
-        } else if photo.y > photo.x {
-            1. / self.view.aspect
-        } else {
-            self.view.aspect
-        };
-        Some(aspect * photo.y / photo.x)
+        constraint(self.view.aspect, self.crop_frame()?)
     }
     /// X: swaps the crop between portrait and landscape, keeping its aspect.
     pub(in crate::app) fn swap_crop_orientation(&mut self) {
@@ -214,13 +240,8 @@ impl crate::app::Editor {
             return;
         };
         let shown = crop_aspect_shown(self.document.edit.recipe().crop, photo);
-        let chosen = crate::app::develop::panels::inspector::ASPECTS
-            .iter()
-            .map(|(a, ..)| *a)
-            .find(|a| *a == shown || (*a > 0. && 1. / *a == shown))
-            .unwrap_or(-1.);
         self.view.aspect = shown;
-        self.view.chosen_aspect = chosen;
+        self.view.chosen_aspect = chosen_aspect(shown);
         let _ = self.save_session();
     }
     /// Changes the guide overlay, saved in the session as a view preference.
@@ -443,6 +464,40 @@ mod tests {
         // Original on a 3:2 photo: 2:3, read as a preset is for each orientation.
         assert!((swapped_aspect(-1., landscape) - 2. / 3.).abs() < 1e-6);
         assert!((swapped_aspect(-1., portrait) - 2. / 3.).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_ruler_names_its_step_by_the_angle() {
+        assert_eq!(
+            ruler_step(1.254),
+            crate::app::history::Step::new("Straighten", "+1.25")
+        );
+        assert_eq!(ruler_step(-0.5).value, "-0.50");
+    }
+
+    #[test]
+    fn a_locked_aspect_keeps_its_ratio_in_crop_coordinates() {
+        let landscape = Vec2::new(6000., 4000.);
+        let portrait = Vec2::new(4000., 6000.);
+        assert_eq!(constraint(0., landscape), None);
+        // Original: the whole photo, 1 in 0–1 terms.
+        assert_eq!(constraint(-1., landscape), Some(1.));
+        // 4 x 5 is 5 wide to 4 high on a landscape photo, 4 wide to 5 high on a
+        // portrait one.
+        let r = constraint(1.25, landscape).expect("locked");
+        assert!((r * landscape.x / landscape.y - 1.25).abs() < 1e-6, "{r}");
+        let r = constraint(1.25, portrait).expect("locked");
+        assert!((r * portrait.x / portrait.y - 0.8).abs() < 1e-6, "{r}");
+    }
+
+    #[test]
+    fn the_padlock_chooses_the_preset_shown_or_original() {
+        assert_eq!(chosen_aspect(1.25), 1.25);
+        // Either way round.
+        assert_eq!(chosen_aspect(0.8), 1.25);
+        assert_eq!(chosen_aspect(-1.), -1.);
+        // Custom.
+        assert_eq!(chosen_aspect(1.1), -1.);
     }
 
     #[test]

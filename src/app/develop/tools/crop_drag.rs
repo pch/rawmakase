@@ -105,6 +105,52 @@ impl CropDrag {
             };
         }
     }
+
+    /// The crop this drag makes with the pointer `moved` points from the press, on a
+    /// photo drawn `size` points across, with the aspect locked to `ratio`
+    /// ([`crate::app::Editor::crop_constraint`]) or free (`None`). With Alt held a
+    /// handle resizes the crop about its centre; locked, it resizes from the opposite
+    /// corner or side; else its sides move, or the whole crop does, and the result is
+    /// fitted to the ratio.
+    pub(in crate::app) fn crop(&self, moved: Vec2, size: Vec2, ratio: Option<f32>) -> [f32; 4] {
+        let d = (moved - self.from) / size;
+        let photo_aspect = size.x / size.y;
+        match (self.handle, ratio) {
+            (Some(handle), _) if self.about_centre => {
+                resize_about_centre(self.start, handle, d, ratio, photo_aspect)
+            }
+            (Some(handle), Some(ratio)) => {
+                resize_locked(self.start, handle, d, ratio, photo_aspect)
+            }
+            _ => {
+                let crop = drag_sides(self.start, self.handle, d);
+                ratio.and_then(|r| fit(crop, r)).unwrap_or(crop)
+            }
+        }
+    }
+}
+
+/// `crop` fitted to `ratio` (its width over its height in 0–1 coordinates) about its
+/// centre, at no less than [`MIN_SIZE`] either way: the larger side shrinks. `None`
+/// when it is already at the ratio and valid, so it stays exactly as it is: rounding
+/// would otherwise nudge an uncropped photo's crop off the whole frame.
+pub(in crate::app) fn fit(crop: [f32; 4], ratio: f32) -> Option<[f32; 4]> {
+    let c = crop;
+    let cx = (c[0] + c[2]) / 2.;
+    let cy = (c[1] + c[3]) / 2.;
+    let mut w = c[2] - c[0];
+    let mut h = c[3] - c[1];
+    if (w / h / ratio - 1.).abs() < 1e-5 && w >= MIN_SIZE && h >= MIN_SIZE {
+        return None;
+    }
+    if w / h > ratio {
+        w = h * ratio;
+    } else {
+        h = w / ratio;
+    }
+    let w = w.max(MIN_SIZE);
+    let h = h.max(MIN_SIZE);
+    Some([cx - w / 2., cy - h / 2., cx + w / 2., cy + h / 2.])
 }
 
 /// The crop `start` with `handle`'s sides moved by `d`, or the whole crop moved by `d`
@@ -536,6 +582,66 @@ mod tests {
         assert!(!drag.about_centre);
         drag.follow_alt(true, [0.3, 0.2, 0.7, 0.6], Vec2::new(30., 0.));
         assert_eq!(drag.from, Vec2::ZERO);
+    }
+
+    #[test]
+    fn a_crop_is_fitted_to_its_ratio_about_its_centre() {
+        // Wider than 1:1: the width shrinks, the centre stays.
+        let c = fit([0.1, 0.2, 0.9, 0.6], 1.).expect("changed");
+        assert_near(c[2] - c[0], 0.4, "width");
+        assert_near(c[3] - c[1], 0.4, "height");
+        assert_near(centre(c).0, 0.5, "centre x");
+        assert_near(centre(c).1, 0.4, "centre y");
+        // Taller: the height shrinks.
+        let c = fit([0.4, 0.1, 0.6, 0.9], 0.5).expect("changed");
+        assert_near(c[3] - c[1], 0.4, "height");
+        assert_near(centre(c).1, 0.5, "centre y");
+        // Already at the ratio: left exactly as it is.
+        assert_eq!(fit([0., 0., 1., 1.], 1.), None);
+        // Never below the smallest crop.
+        let c = fit([0.5, 0.5, 0.505, 0.9], 10.).expect("changed");
+        assert!(c[2] - c[0] >= 0.0099 && c[3] - c[1] >= 0.0099, "{c:?}");
+    }
+
+    /// The drag's crop takes the pointer from where this part of the drag began, in
+    /// fractions of the photo as drawn, and picks the rule by Alt and the lock.
+    #[test]
+    fn a_drag_picks_its_rule_by_alt_and_the_lock() {
+        let start = [0.2, 0.3, 0.6, 0.7];
+        let size = Vec2::new(400., 200.);
+        let right = Some(Handle { x: 1, y: 0 });
+        let moved = Vec2::new(40., 0.);
+        let d = Vec2::new(0.1, 0.);
+        // Free: the side moves.
+        let drag = CropDrag::new(start, right, false);
+        assert_eq!(drag.crop(moved, size, None), drag_sides(start, right, d));
+        // Locked: from the opposite side.
+        assert_eq!(
+            drag.crop(moved, size, Some(1.)),
+            resize_locked(start, Handle { x: 1, y: 0 }, d, 1., 2.)
+        );
+        // Alt: about the centre, locked or not.
+        let drag = CropDrag::new(start, right, true);
+        for ratio in [None, Some(1.)] {
+            assert_eq!(
+                drag.crop(moved, size, ratio),
+                resize_about_centre(start, Handle { x: 1, y: 0 }, d, ratio, 2.)
+            );
+        }
+        // A later part of the drag starts from where the pointer was then.
+        let mut drag = CropDrag::new(start, right, false);
+        drag.follow_alt(true, start, Vec2::new(20., 0.));
+        assert_eq!(
+            drag.crop(Vec2::new(60., 0.), size, None),
+            resize_about_centre(start, Handle { x: 1, y: 0 }, d, None, 2.)
+        );
+        // The whole crop moved while locked is fitted to the ratio.
+        let drag = CropDrag::new(start, None, false);
+        let moved_crop = drag_sides(start, None, d);
+        assert_eq!(
+            drag.crop(moved, size, Some(0.5)),
+            fit(moved_crop, 0.5).expect("changed")
+        );
     }
 
     #[test]

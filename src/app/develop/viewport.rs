@@ -44,26 +44,8 @@ impl Editor {
     }
     /// The crop [`Self::fit_aspect`] makes, when it changes it.
     fn fitted_crop(&self) -> Option<[f32; 4]> {
-        const MIN_SIZE: f32 = crate::model::recipe::Recipe::MIN_CROP_SIZE;
         let ratio = self.crop_constraint()?;
-        let c = self.document.edit.recipe().crop;
-        let cx = (c[0] + c[2]) / 2.;
-        let cy = (c[1] + c[3]) / 2.;
-        let mut w = c[2] - c[0];
-        let mut h = c[3] - c[1];
-        // A crop already at the aspect and size stays exactly as it is: rounding
-        // would otherwise nudge an uncropped photo's crop off the whole frame.
-        if (w / h / ratio - 1.).abs() < 1e-5 && w >= MIN_SIZE && h >= MIN_SIZE {
-            return None;
-        }
-        if w / h > ratio {
-            w = h * ratio;
-        } else {
-            h = w / ratio;
-        }
-        let w = w.max(MIN_SIZE);
-        let h = h.max(MIN_SIZE);
-        Some([cx - w / 2., cy - h / 2., cx + w / 2., cy + h / 2.])
+        crop_drag::fit(self.document.edit.recipe().crop, ratio)
     }
     /// Opening the Crop tool shows the photo's own aspect, as Lightroom does,
     /// rather than the last photo's: Original at the photo's ratio, a preset it
@@ -872,30 +854,8 @@ impl Editor {
                 let moved = tools.total_drag_delta().unwrap_or_default();
                 drag.follow_alt(alt, c, moved);
                 let drag = *drag;
-                let d = (moved - drag.from) / rect.size();
                 let ratio = self.crop_constraint();
-                let photo_aspect = rect.width() / rect.height();
-                match (drag.handle, ratio) {
-                    (Some(handle), _) if drag.about_centre => {
-                        let crop = crop_drag::resize_about_centre(
-                            drag.start,
-                            handle,
-                            d,
-                            ratio,
-                            photo_aspect,
-                        );
-                        self.document.edit.recipe_mut().crop = crop;
-                    }
-                    (Some(handle), Some(ratio)) => {
-                        self.document.edit.recipe_mut().crop =
-                            crop_drag::resize_locked(drag.start, handle, d, ratio, photo_aspect);
-                    }
-                    _ => {
-                        self.document.edit.recipe_mut().crop =
-                            crop_drag::drag_sides(drag.start, drag.handle, d);
-                        self.fit_aspect();
-                    }
-                }
+                self.document.edit.recipe_mut().crop = drag.crop(moved, rect.size(), ratio);
             }
             if tools.drag_stopped() {
                 self.view.crop_drag = None;
@@ -991,10 +951,7 @@ impl Editor {
                 );
                 self.document
                     .edit
-                    .name_next_step(crate::app::history::Step::new(
-                        "Straighten",
-                        format!("{angle:+.2}"),
-                    ));
+                    .name_next_step(crate::app::develop::tools::crop_tool::ruler_step(angle));
             }
         }
         true
