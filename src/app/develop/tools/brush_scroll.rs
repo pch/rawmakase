@@ -192,10 +192,12 @@ impl Editor {
             }
             match scroll.adjust {
                 Adjust::Size => {
-                    tool.size = (tool.size * scroll.scale()).clamp(0.001, 0.25);
+                    tool.size = crate::model::retouch::clamp_size(tool.size * scroll.scale());
                     // A Generate spot keeps the size its patch was made for.
                     if let Some(op) = op.filter(|op| !op.is_generated()) {
-                        op.set_radius((op.radius() * scroll.scale()).clamp(0.001, 0.25));
+                        op.set_radius(crate::model::retouch::clamp_size(
+                            op.radius() * scroll.scale(),
+                        ));
                     }
                 }
                 Adjust::Feather => {

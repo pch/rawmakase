@@ -19,7 +19,7 @@ use crate::app::ui::design::{Tone, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{segmented, slider_with};
 use crate::develop::{ViewMapping, retouch};
-use crate::model::retouch::{RetouchMode, RetouchOp, RetouchShape};
+use crate::model::retouch::{self as retouch_model, RetouchMode, RetouchOp, RetouchShape};
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 
 pub(in crate::app) struct RetouchTool {
@@ -46,9 +46,9 @@ impl Default for RetouchTool {
     fn default() -> Self {
         Self {
             mode: RetouchMode::Heal,
-            size: 0.012,
-            feather: 0.5,
-            opacity: 1.,
+            size: retouch_model::DEFAULT_SIZE,
+            feather: retouch_model::DEFAULT_FEATHER,
+            opacity: retouch_model::DEFAULT_OPACITY,
             selected: None,
             hide_pins: false,
             visualize: false,
@@ -536,14 +536,14 @@ impl Editor {
         self.push_op(self.brush_op(points));
     }
     fn push_op(&mut self, mut op: RetouchOp) {
-        if self.document.edit.recipe().retouch.len() >= crate::model::retouch::MAX_OPS {
-            self.messages.warn("Too many spots on this photo");
+        if let Err(full) = retouch_model::room_for_another(&self.document.edit.recipe().retouch) {
+            self.messages.warn(full.message());
             return;
         }
         if op.offset[0].is_nan() {
             op.offset = self
                 .automatic_source(&op, &[])
-                .unwrap_or([op.radius() * 3., 0.]);
+                .unwrap_or_else(|| op.fallback_offset());
         }
         self.document.edit.recipe_mut().add_retouch(op);
         let i = self.document.edit.recipe().retouch.len() - 1;
@@ -706,10 +706,10 @@ impl Editor {
             }
         } else {
             let k = if grow { 1.15 } else { 1. / 1.15 };
-            tool.size = (tool.size * k).clamp(0.001, 0.25);
+            tool.size = retouch_model::clamp_size(tool.size * k);
             // A Generate spot keeps the size its patch was made for.
             if let Some(op) = op.filter(|op| !op.is_generated()) {
-                op.set_radius((op.radius() * k).clamp(0.001, 0.25));
+                op.set_radius(retouch_model::clamp_size(op.radius() * k));
             }
         }
     }
@@ -783,8 +783,8 @@ impl Editor {
                 &mut self.step_name,
                 "Size",
                 &mut size,
-                0.001..=0.25,
-                0.012,
+                retouch_model::MIN_SIZE..=retouch_model::MAX_SIZE,
+                retouch_model::DEFAULT_SIZE,
                 Some((long, 0)),
                 None,
             );
@@ -795,7 +795,7 @@ impl Editor {
             "Feather",
             &mut feather,
             0. ..=1.,
-            0.5,
+            retouch_model::DEFAULT_FEATHER,
             Some((100., 0)),
             None,
         );
@@ -805,7 +805,7 @@ impl Editor {
             "Opacity",
             &mut opacity,
             0. ..=1.,
-            1.,
+            retouch_model::DEFAULT_OPACITY,
             Some((100., 0)),
             None,
         );

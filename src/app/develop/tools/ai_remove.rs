@@ -691,8 +691,10 @@ impl Editor {
             self.messages.warn(why);
             return;
         }
-        if self.document.edit.recipe().retouch.len() >= crate::model::retouch::MAX_OPS {
-            self.messages.warn("Too many spots on this photo");
+        if let Err(full) =
+            crate::model::retouch::room_for_another(&self.document.edit.recipe().retouch)
+        {
+            self.messages.warn(full.message());
             return;
         }
         if let Some(why) = why {
@@ -1085,8 +1087,10 @@ impl Editor {
             self.discard_generated_patch(Some(generated));
             return;
         }
-        if self.document.edit.recipe().retouch.len() >= crate::model::retouch::MAX_OPS {
-            self.messages.warn("Too many spots on this photo");
+        if let Err(full) =
+            crate::model::retouch::room_for_another(&self.document.edit.recipe().retouch)
+        {
+            self.messages.warn(full.message());
             self.discard_generated_patch(Some(generated));
             return;
         }

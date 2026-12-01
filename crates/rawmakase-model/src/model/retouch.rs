@@ -173,6 +173,48 @@ pub struct RetouchOp {
 pub const MAX_POINTS: usize = 4096;
 /// Most operations per photo.
 pub const MAX_OPS: usize = 1000;
+/// The smallest and largest Size a Heal or Clone spot is given or resized
+/// to, as fractions of the long edge: the Size slider's range, which `[`,
+/// `]` and the mouse wheel keep to as well. Validation accepts more
+/// ([`RetouchOp::validate`]), as Lightroom's own spots can be.
+pub const MIN_SIZE: f32 = 0.001;
+pub const MAX_SIZE: f32 = 0.25;
+/// A new spot's Size, Feather and Opacity until the user changes them.
+pub const DEFAULT_SIZE: f32 = 0.012;
+pub const DEFAULT_FEATHER: f32 = 0.5;
+pub const DEFAULT_OPACITY: f32 = 1.;
+/// `size` kept within [`MIN_SIZE`] and [`MAX_SIZE`].
+pub fn clamp_size(size: f32) -> f32 {
+    size.clamp(MIN_SIZE, MAX_SIZE)
+}
+
+/// Why a photo takes no more spots: it holds [`MAX_OPS`] already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpotsFull;
+
+impl SpotsFull {
+    /// The sentence to show the user.
+    pub fn message(self) -> String {
+        "Too many spots on this photo".to_string()
+    }
+}
+
+impl std::fmt::Display for SpotsFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message())
+    }
+}
+
+impl std::error::Error for SpotsFull {}
+
+/// Whether `ops` has room for another spot, of any mode.
+pub fn room_for_another(ops: &[RetouchOp]) -> Result<(), SpotsFull> {
+    if ops.len() < MAX_OPS {
+        Ok(())
+    } else {
+        Err(SpotsFull)
+    }
+}
 impl RetouchOp {
     pub fn validate(&self) -> Result<()> {
         let unit = |v: f32| v.is_finite() && (0. ..=1.).contains(&v);
@@ -237,6 +279,12 @@ impl RetouchOp {
             | RetouchShape::Brush { radius, .. }
             | RetouchShape::Strokes { radius, .. } => *radius = r,
         }
+    }
+    /// Where a new Heal or Clone spot copies from when no source is found
+    /// for it: three of its radii to the right, as an
+    /// [`offset`](Self::offset).
+    pub fn fallback_offset(&self) -> [f32; 2] {
+        [self.radius() * 3., 0.]
     }
     /// Where the pin sits: the spot's centre, or the brush path's (the last
     /// stroke's) last dab.
@@ -343,6 +391,30 @@ mod tests {
             radius: 0.1,
         };
         assert!(long.validate().is_err());
+    }
+
+    #[test]
+    fn a_new_spot_keeps_to_the_spot_limit_and_its_sizes() {
+        let spot = RetouchOp {
+            mode: RetouchMode::Heal,
+            shape: RetouchShape::Spot {
+                center: [0.5, 0.5],
+                radius: 0.02,
+            },
+            feather: DEFAULT_FEATHER,
+            opacity: DEFAULT_OPACITY,
+            offset: [0.; 2],
+            patch: None,
+        };
+        let mut ops = vec![spot.clone(); MAX_OPS - 1];
+        assert_eq!(room_for_another(&ops), Ok(()));
+        ops.push(spot.clone());
+        assert_eq!(room_for_another(&ops), Err(SpotsFull));
+        assert_eq!(SpotsFull.to_string(), "Too many spots on this photo");
+        assert_eq!(spot.fallback_offset(), [0.02 * 3., 0.]);
+        assert_eq!(clamp_size(0.0001), MIN_SIZE);
+        assert_eq!(clamp_size(0.3), MAX_SIZE);
+        assert_eq!(clamp_size(DEFAULT_SIZE), DEFAULT_SIZE);
     }
 
     fn patch() -> RetouchPatch {
