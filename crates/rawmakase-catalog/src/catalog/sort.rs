@@ -242,6 +242,43 @@ fn digits(s: &[u8], from: usize) -> (&[u8], usize) {
     (&s[start..end], end)
 }
 
+/// `visible`, filtered and sorted, with each stack's photos together in
+/// stack order, where the first of them shown (its top, unless the filters
+/// hide it) sorts; a collapsed stack shows that photo alone. A photo the
+/// filters hide stays hidden, stacked or not: a filter shows each match.
+pub fn stacked(photos: &[Photo], visible: Vec<usize>) -> Vec<usize> {
+    let key = |i: usize| photos[i].stack.map(|s| (s.id, photos[i].folder));
+    let mut members: HashMap<_, Vec<usize>> = HashMap::new();
+    for &i in &visible {
+        if let Some(k) = key(i) {
+            members.entry(k).or_default().push(i);
+        }
+    }
+    if members.is_empty() {
+        return visible;
+    }
+    for m in members.values_mut() {
+        m.sort_by_key(|i| photos[*i].stack.map(|s| s.index));
+    }
+    let mut out = Vec::with_capacity(visible.len());
+    for &i in &visible {
+        let Some(k) = key(i) else {
+            out.push(i);
+            continue;
+        };
+        // The stack's photos come where its first one shown sorts.
+        if members.get(&k).is_some_and(|m| m[0] == i) {
+            let m = members.remove(&k).unwrap_or_default();
+            if photos[i].stack.is_some_and(|s| s.collapsed) {
+                out.push(i);
+            } else {
+                out.extend(m);
+            }
+        }
+    }
+    out
+}
+
 /// Lightroom's `sortDirection` for `reverse`, as a collection's options
 /// keep it.
 pub fn lightroom_direction(reverse: bool) -> &'static str {
