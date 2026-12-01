@@ -462,7 +462,7 @@ fn a_presets_upright_is_measured_on_a_full_decode() {
     assert_ne!(measured.mode, UprightMode::Off);
     assert!(!measured.needs_analysis());
     let settings = photo.apply_settings(&recipe, &preset, Some(&full)).unwrap();
-    assert!(!settings.0.upright.needs_analysis());
+    assert!(!settings.recipe.0.upright.needs_analysis());
     // A Guided Upright whose guides can't be solved is left for the export,
     // which says why.
     let mut guided = recipe.clone();
@@ -543,6 +543,113 @@ fn a_presets_upright_is_measured_on_a_full_decode() {
             .unwrap();
         assert_eq!(exported.notices.len(), 1, "{:?}", exported.notices);
     }
+}
+
+/// A preset applied with the full decode says why the edit's Guided Upright
+/// corrects less than its guides might, as one of the reasons Develop gives,
+/// in Develop's words: corrected as nearly as the guides allow, or not at all
+/// and left for the export. Guides that solve say nothing, and so does an
+/// Upright left unmeasured on a half-size draft.
+#[test]
+fn a_guided_uprights_reason_comes_with_the_preset_applied() {
+    use rawmakase_engine::develop::guided::Issue;
+    use rawmakase_model::model::transform::{UprightGuide, UprightMode};
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
+    let exposure = dir.path().join("exposure.xmp");
+    std::fs::write(
+        &exposure,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:PresetType="Normal" crs:Version="15.0" crs:Exposure2012="+0.50"><crs:Name><rdf:Alt><rdf:li xml:lang="x-default">Brighter</rdf:li></rdf:Alt></crs:Name></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+    )
+    .unwrap();
+    let brighter = ctx.load_preset(&exposure).unwrap();
+    let full = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
+    let guide = |a, b| UprightGuide { a, b };
+    let applied = |guides: Vec<UprightGuide>, image: &Image| {
+        let mut guided = recipe.clone();
+        guided.0.upright.mode = UprightMode::Guided;
+        guided.0.upright.guides = guides;
+        let preset = photo.apply_preset(&guided, &brighter, Some(image)).unwrap();
+        let settings = photo
+            .apply_settings(&guided, &brighter, Some(image))
+            .unwrap();
+        assert_eq!(settings.upright, preset.upright);
+        assert_eq!(
+            settings.recipe.0.upright.needs_analysis(),
+            preset.recipe.0.upright.needs_analysis()
+        );
+        preset
+    };
+    let not_applied = |guides, issue| {
+        let applied = applied(guides, &full);
+        assert_eq!(applied.upright, Some(GuidedUpright::NotApplied(issue)));
+        assert!(applied.recipe.0.upright.needs_analysis());
+    };
+    let partial = |guides, issue| {
+        let applied = applied(guides, &full);
+        assert_eq!(applied.upright, Some(GuidedUpright::Partial(issue)));
+        assert!(!applied.recipe.0.upright.needs_analysis());
+    };
+    let vertical = guide([0.2, 0.1], [0.2, 0.9]);
+    let short = guide([0.5, 0.5], [0.5, 0.505]);
+    let converging = || {
+        vec![
+            guide([0.2, 0.1], [0.27, 0.9]),
+            guide([0.8, 0.1], [0.73, 0.9]),
+        ]
+    };
+    not_applied(vec![vertical], UprightIssue::TooFew);
+    not_applied(vec![vertical, short], UprightIssue::TooShort);
+    not_applied(vec![vertical, vertical], UprightIssue::SameLine);
+    not_applied(
+        vec![
+            guide([0.1, 0.1], [0.45, 0.9]),
+            guide([0.9, 0.1], [0.55, 0.9]),
+        ],
+        UprightIssue::TooSteep,
+    );
+    partial([converging(), vec![short]].concat(), UprightIssue::TooShort);
+    partial(
+        [
+            converging(),
+            vec![
+                guide([0.1, 0.4], [0.9, 0.3]),
+                guide([0.1, 0.6], [0.9, 0.75]),
+            ],
+        ]
+        .concat(),
+        UprightIssue::Disagree,
+    );
+    // Guides that solve say nothing; nor does a draft, on which nothing is
+    // measured.
+    assert_eq!(applied(converging(), &full).upright, None);
+    let half = photo.decode(Decode::Half, Cancel::NEVER).unwrap();
+    let draft = applied(vec![vertical], &half);
+    assert_eq!(draft.upright, None);
+    assert!(draft.recipe.0.upright.needs_analysis());
+    // Every reason Develop gives, in its words, and shown as them.
+    for (issue, engine) in [
+        (UprightIssue::TooFew, Issue::TooFew),
+        (UprightIssue::TooShort, Issue::TooShort),
+        (UprightIssue::SameLine, Issue::SameLine),
+        (UprightIssue::TooSteep, Issue::TooSteep),
+        (UprightIssue::Disagree, Issue::Disagree),
+    ] {
+        assert_eq!(UprightIssue::of(engine), issue);
+        assert_eq!(issue.message(), engine.message());
+        assert_eq!(issue.to_string(), engine.message());
+        assert_eq!(GuidedUpright::Partial(issue).issue(), issue);
+        assert_eq!(
+            GuidedUpright::NotApplied(issue).to_string(),
+            engine.message()
+        );
+    }
+    assert_eq!(
+        UprightIssue::TooFew.message(),
+        "Guided Upright: draw two or more guides along verticals or horizontals"
+    );
 }
 
 /// A profile is chosen from the photo's own, as the Profile menu chooses it:
@@ -1146,9 +1253,7 @@ mod export {
             .unwrap();
         assert_eq!(
             exported.notices,
-            [Notice::GuidedUpright(
-                rawmakase_engine::develop::guided::Issue::TooFew.message()
-            )]
+            [Notice::GuidedUpright(UprightIssue::TooFew)]
         );
         assert_eq!(
             exported.notices[0].to_string(),

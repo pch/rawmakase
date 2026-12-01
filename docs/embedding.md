@@ -255,8 +255,13 @@ fn main() -> rawmakase_core::Result<()> {
   HDR and AI Denoise are switches on the recipe itself (`set_hdr`,
   `set_ai_denoise`), which need nothing of the photo. Presets apply with
   `Photo::apply_preset`, measuring their Auto settings on a decode and
-  their Upright on a full one, and `Photo::auto_tone` and `auto_white_balance` are the Basic
-  panel's Auto.
+  their Upright on a full one. Its `Applied` says why a Guided Upright's
+  guides correct less than they might (`Applied::upright`): a
+  `GuidedUpright`, `Partial` when they corrected as nearly as they allow or
+  `NotApplied` when they corrected nothing, with an `UprightIssue` to match
+  on (`TooFew`, `TooShort`, `SameLine`, `TooSteep`, `Disagree`) and
+  show, in Develop's words, with `message` or `{}`. `Photo::auto_tone` and
+  `auto_white_balance` are the Basic panel's Auto.
 - **An edit session** (`EditSession`, the `edit` feature, on by default)
   holds the recipe while it is edited, with its History and whether it has
   changes not yet saved. Each change is `EditSession::edit` with the same
@@ -730,3 +735,11 @@ change to the listing comes with a line here.
   `release`, `undo`, `redo`, `read`, `read_shown`, `snapshot` and `save`;
   `Closed::save`, `Snapshot::image`; `ErrorKind::NotOpen` and
   `Error::came_too_late`.
+- **A Guided Upright says why**: `Applied::upright`, a `GuidedUpright`
+  (`Partial` or `NotApplied`) with its `UprightIssue`, for guides that
+  can't be solved as drawn when `apply_preset` or `apply_settings` measures
+  them on a full decode; guides corrected as nearly as they allow were
+  measured without saying why. `apply_settings` returns `Applied` where it
+  returned the `Recipe`, with nothing skipped or substituted, and
+  `Notice::GuidedUpright` holds the `UprightIssue` where it held its
+  message, which `{}` still prints.

@@ -4,7 +4,7 @@
 use crate::{Error, Image, Photo, Recipe, Result};
 use rawmakase_cancel::Cancel;
 use rawmakase_engine::develop::black_white::TreatmentChoice;
-use rawmakase_engine::develop::{self, Measures};
+use rawmakase_engine::develop::{self, Measures, guided};
 use rawmakase_interop::{presets, xmp};
 use rawmakase_model::model::edit::{change_setting, turn_on_edited_panel};
 use rawmakase_model::model::params::ParameterId;
@@ -98,18 +98,111 @@ impl Preset {
     }
 }
 
-/// A preset applied to a photo's settings.
+/// A preset applied to a photo's settings, by [`Photo::apply_preset`] or
+/// [`Photo::apply_settings`].
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Applied {
     /// The settings, with the preset applied.
     pub recipe: Recipe,
     /// What of the preset did not fit this photo and was left as it was, one
-    /// line each.
+    /// line each. [`Photo::apply_settings`] applies settings whole or refuses
+    /// them, so its list is empty.
     pub skipped: Vec<String>,
     /// The profile used in place of one the preset names that this camera
-    /// lacks, by name.
+    /// lacks, by name. [`Photo::apply_settings`] refuses such a profile, so
+    /// it names none.
     pub substitute: Option<String>,
+    /// Why the edit's Guided Upright, measured on the full decode the call
+    /// was given, corrects less than its guides might. `None` when its
+    /// guides solve, when there was nothing to measure, and when there was
+    /// no full decode to measure it on.
+    pub upright: Option<GuidedUpright>,
+}
+
+/// What became of a Guided Upright whose guides could not be solved as
+/// drawn, measured on the photo's full decode. `{}` prints the reason, in
+/// Develop's words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GuidedUpright {
+    /// Corrected as nearly as the guides allow, and kept in the recipe, so a
+    /// render shows what an export writes.
+    Partial(UprightIssue),
+    /// Corrected nothing, and left unmeasured: a render leaves it out, and
+    /// [`Photo::export`](crate::Photo::export) measures it again on its full
+    /// decode and reports the same reason
+    /// ([`Notice::GuidedUpright`](crate::Notice::GuidedUpright)).
+    NotApplied(UprightIssue),
+}
+
+impl GuidedUpright {
+    /// Why, whether the guides corrected anything or not.
+    pub const fn issue(self) -> UprightIssue {
+        match self {
+            Self::Partial(issue) | Self::NotApplied(issue) => issue,
+        }
+    }
+}
+
+impl std::fmt::Display for GuidedUpright {
+    /// The reason, as Develop's status line shows it.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.issue().fmt(f)
+    }
+}
+
+/// Why a Guided Upright's guides correct less than they might: the reasons
+/// Develop gives, for an app to match on, and [`UprightIssue::message`] to
+/// show, which `{}` prints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum UprightIssue {
+    /// Fewer than two guides to go by.
+    TooFew,
+    /// A guide too short to measure was left out.
+    TooShort,
+    /// Two guides of one kind lie along one line, so they count as one.
+    SameLine,
+    /// The guides call for turning the camera too far.
+    TooSteep,
+    /// The guides ask for more than one turn of the camera can give.
+    Disagree,
+}
+
+impl UprightIssue {
+    pub(crate) const fn of(issue: guided::Issue) -> Self {
+        match issue {
+            guided::Issue::TooFew => Self::TooFew,
+            guided::Issue::TooShort => Self::TooShort,
+            guided::Issue::SameLine => Self::SameLine,
+            guided::Issue::TooSteep => Self::TooSteep,
+            guided::Issue::Disagree => Self::Disagree,
+        }
+    }
+
+    const fn engine(self) -> guided::Issue {
+        match self {
+            Self::TooFew => guided::Issue::TooFew,
+            Self::TooShort => guided::Issue::TooShort,
+            Self::SameLine => guided::Issue::SameLine,
+            Self::TooSteep => guided::Issue::TooSteep,
+            Self::Disagree => guided::Issue::Disagree,
+        }
+    }
+
+    /// The reason in Develop's words, as its status line shows it: "Guided
+    /// Upright: draw two or more guides along verticals or horizontals".
+    pub fn message(self) -> &'static str {
+        self.engine().message()
+    }
+}
+
+impl std::fmt::Display for UprightIssue {
+    /// [`UprightIssue::message`].
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
 }
 
 impl Photo {
@@ -228,12 +321,13 @@ impl Photo {
     /// Measured on nothing or on a half-size draft, which gives other
     /// corrections, it is left without them: a render leaves it out and
     /// [`Photo::export`](crate::Photo::export) measures it on its full decode.
-    /// So is a Guided Upright whose guides correct nothing, which the export
-    /// measures and says why
-    /// ([`Notice::GuidedUpright`](crate::Notice::GuidedUpright)); guides that
-    /// correct only as nearly as they allow are measured here, and say
-    /// nothing. Pass the full decode whenever the app holds one: a preset that
-    /// changes a lens setting drops this photo's Upright corrections too.
+    /// A Guided Upright whose guides can't be solved as drawn says why in
+    /// [`Applied::upright`]: guides that correct nothing are left
+    /// unmeasured too, for the export to measure and report
+    /// ([`Notice::GuidedUpright`](crate::Notice::GuidedUpright)), and guides
+    /// that correct only as nearly as they allow are measured here. Pass the
+    /// full decode whenever the app holds one: a preset that changes a lens
+    /// setting drops this photo's Upright corrections too.
     ///
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
     /// not this photo's decode.
@@ -257,11 +351,12 @@ impl Photo {
         )
         .map_err(Error::of)?;
         let mut done = turned_on(&recipe.0, applied.recipe);
-        measured_on(&mut done, image);
+        let upright = measured_on(&mut done, image);
         Ok(Applied {
             recipe: Recipe(done),
             skipped: applied.skipped,
             substitute: applied.substitute,
+            upright,
         })
     }
 
@@ -276,8 +371,11 @@ impl Photo {
     /// needs; without it they leave the settings as they are, as
     /// [`Photo::apply_preset`]'s do. An Upright mode recorded without its
     /// corrections is measured on a full decode, as `apply_preset` measures
-    /// one; settings that change a lens setting drop the photo's own
-    /// corrections too, so pass the full decode whenever the app holds one.
+    /// one, and a Guided Upright's guides that can't be solved say why in
+    /// [`Applied::upright`]; settings that change a lens setting drop the
+    /// photo's own corrections too, so pass the full decode whenever the app
+    /// holds one. Applied whole, they skip nothing and substitute no
+    /// profile.
     ///
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
     /// not this photo's decode; settings that can't be applied whole (a
@@ -289,7 +387,7 @@ impl Photo {
         recipe: &Recipe,
         settings: &Preset,
         image: Option<&Image>,
-    ) -> Result<Recipe> {
+    ) -> Result<Applied> {
         image.map(|i| self.decoded_here(i)).transpose()?;
         let measures = image.map(|i| Measures(i.camera()));
         settings
@@ -304,8 +402,13 @@ impl Photo {
                 self.context().lensfun(),
             )
             .map(|mut done| {
-                measured_on(&mut done, image);
-                Recipe(done)
+                let upright = measured_on(&mut done, image);
+                Applied {
+                    recipe: Recipe(done),
+                    skipped: Vec::new(),
+                    substitute: None,
+                    upright,
+                }
             })
             .map_err(Error::of)
     }
@@ -360,13 +463,14 @@ impl Photo {
 /// full decode: a Straighten Auto copied from another photo, and Upright's
 /// corrections, as the desktop measures them once a photo's full image is
 /// there and its batch export measures them. Returns why a Guided Upright's
-/// guides could not be solved, in Develop's words, if they couldn't.
+/// guides could not be solved, if they couldn't.
 pub(crate) fn measure(
     recipe: &mut rawmakase_model::model::recipe::Recipe,
     image: &rawmakase_model::camera_data::CameraImage,
-) -> Option<rawmakase_engine::develop::guided::Issue> {
+) -> Option<UprightIssue> {
     let issue = rawmakase_engine::develop::upright::complete(recipe, image)?;
-    (recipe.upright.mode == rawmakase_model::model::transform::UprightMode::Guided).then_some(issue)
+    (recipe.upright.mode == rawmakase_model::model::transform::UprightMode::Guided)
+        .then_some(UprightIssue::of(issue))
 }
 
 /// [`measure`] on `image` when it is a full decode; a half-size draft gives
@@ -374,13 +478,15 @@ pub(crate) fn measure(
 /// that correct nothing, for whatever reason, leave the Upright unmeasured,
 /// for the export to measure and say why
 /// ([`Notice::GuidedUpright`](crate::Notice)); guides that correct as nearly
-/// as they allow are kept, so a render shows what the export writes.
-fn measured_on(recipe: &mut rawmakase_model::model::recipe::Recipe, image: Option<&Image>) {
+/// as they allow are kept, so a render shows what the export writes. Returns
+/// which of the two, and why, when the guides could not be solved.
+fn measured_on(
+    recipe: &mut rawmakase_model::model::recipe::Recipe,
+    image: Option<&Image>,
+) -> Option<GuidedUpright> {
     use rawmakase_model::model::transform::UprightMode;
     const IDENTITY: [f32; 9] = [1., 0., 0., 0., 1., 0., 0., 0., 1.];
-    let Some(image) = image.filter(|i| i.camera().photo_scale() >= 1.) else {
-        return;
-    };
+    let image = image.filter(|i| i.camera().photo_scale() >= 1.)?;
     let mut measured = recipe.clone();
     let issue = measure(&mut measured, image.camera());
     let corrected_nothing = measured
@@ -388,10 +494,16 @@ fn measured_on(recipe: &mut rawmakase_model::model::recipe::Recipe, image: Optio
         .corrections
         .get(UprightMode::Guided.code())
         .is_none_or(|m| m.iter().zip(IDENTITY).all(|(a, b)| (a - b).abs() < 1e-6));
-    if issue.is_some() && corrected_nothing {
-        measured.upright = recipe.upright.clone();
-    }
+    let upright = issue.map(|issue| {
+        if corrected_nothing {
+            measured.upright = recipe.upright.clone();
+            GuidedUpright::NotApplied(issue)
+        } else {
+            GuidedUpright::Partial(issue)
+        }
+    });
     *recipe = measured;
+    upright
 }
 
 /// `after`, an edit of `before`, with a switched-off panel turned back on

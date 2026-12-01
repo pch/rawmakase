@@ -103,6 +103,24 @@ impl core::hash::Hash for rawmakase_core::GpuBackend
 pub fn rawmakase_core::GpuBackend::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for rawmakase_core::GpuBackend
 impl core::marker::StructuralPartialEq for rawmakase_core::GpuBackend
+#[non_exhaustive] pub enum rawmakase_core::GuidedUpright
+pub rawmakase_core::GuidedUpright::NotApplied(rawmakase_core::UprightIssue)
+pub rawmakase_core::GuidedUpright::Partial(rawmakase_core::UprightIssue)
+impl rawmakase_core::GuidedUpright
+pub const fn rawmakase_core::GuidedUpright::issue(self) -> rawmakase_core::UprightIssue
+impl core::clone::Clone for rawmakase_core::GuidedUpright
+pub fn rawmakase_core::GuidedUpright::clone(&self) -> Self
+impl core::cmp::Eq for rawmakase_core::GuidedUpright
+impl core::cmp::PartialEq for rawmakase_core::GuidedUpright
+pub fn rawmakase_core::GuidedUpright::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rawmakase_core::GuidedUpright
+pub fn rawmakase_core::GuidedUpright::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rawmakase_core::GuidedUpright
+pub fn rawmakase_core::GuidedUpright::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rawmakase_core::GuidedUpright
+pub fn rawmakase_core::GuidedUpright::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rawmakase_core::GuidedUpright
+impl core::marker::StructuralPartialEq for rawmakase_core::GuidedUpright
 #[non_exhaustive] pub enum rawmakase_core::Missing
 pub rawmakase_core::Missing::File
 pub rawmakase_core::Missing::Model
@@ -120,7 +138,7 @@ pub fn rawmakase_core::Missing::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for rawmakase_core::Missing
 impl core::marker::StructuralPartialEq for rawmakase_core::Missing
 #[non_exhaustive] pub enum rawmakase_core::Notice
-pub rawmakase_core::Notice::GuidedUpright(&'static str)
+pub rawmakase_core::Notice::GuidedUpright(rawmakase_core::UprightIssue)
 pub rawmakase_core::Notice::OverSizeLimit
 pub rawmakase_core::Notice::OverSizeLimit::limit: u64
 pub rawmakase_core::Notice::OverSizeLimit::written: u64
@@ -222,6 +240,27 @@ pub rawmakase_core::Rendered::Frame::tag: u64
 pub rawmakase_core::Rendered::Frame::took: core::time::Duration
 impl core::fmt::Debug for rawmakase_core::Rendered
 pub fn rawmakase_core::Rendered::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub enum rawmakase_core::UprightIssue
+pub rawmakase_core::UprightIssue::Disagree
+pub rawmakase_core::UprightIssue::SameLine
+pub rawmakase_core::UprightIssue::TooFew
+pub rawmakase_core::UprightIssue::TooShort
+pub rawmakase_core::UprightIssue::TooSteep
+impl rawmakase_core::UprightIssue
+pub fn rawmakase_core::UprightIssue::message(self) -> &'static str
+impl core::clone::Clone for rawmakase_core::UprightIssue
+pub fn rawmakase_core::UprightIssue::clone(&self) -> Self
+impl core::cmp::Eq for rawmakase_core::UprightIssue
+impl core::cmp::PartialEq for rawmakase_core::UprightIssue
+pub fn rawmakase_core::UprightIssue::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rawmakase_core::UprightIssue
+pub fn rawmakase_core::UprightIssue::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for rawmakase_core::UprightIssue
+pub fn rawmakase_core::UprightIssue::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for rawmakase_core::UprightIssue
+pub fn rawmakase_core::UprightIssue::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for rawmakase_core::UprightIssue
+impl core::marker::StructuralPartialEq for rawmakase_core::UprightIssue
 pub enum rawmakase_core::View
 pub rawmakase_core::View::Fit(u32)
 pub rawmakase_core::View::Full
@@ -253,6 +292,7 @@ pub fn rawmakase_core::AiDenoise::fmt(&self, &mut core::fmt::Formatter<'_>) -> c
 pub rawmakase_core::Applied::recipe: rawmakase_core::Recipe
 pub rawmakase_core::Applied::skipped: alloc::vec::Vec<alloc::string::String>
 pub rawmakase_core::Applied::substitute: core::option::Option<alloc::string::String>
+pub rawmakase_core::Applied::upright: core::option::Option<rawmakase_core::GuidedUpright>
 impl core::clone::Clone for rawmakase_core::Applied
 pub fn rawmakase_core::Applied::clone(&self) -> Self
 impl core::fmt::Debug for rawmakase_core::Applied
@@ -520,7 +560,7 @@ pub fn rawmakase_core::Opened::fmt(&self, &mut core::fmt::Formatter<'_>) -> core
 pub struct rawmakase_core::Photo
 impl rawmakase_core::Photo
 pub fn rawmakase_core::Photo::apply_preset(&self, &rawmakase_core::Recipe, &rawmakase_core::Preset, core::option::Option<&rawmakase_core::Image>) -> rawmakase_core::Result<rawmakase_core::Applied>
-pub fn rawmakase_core::Photo::apply_settings(&self, &rawmakase_core::Recipe, &rawmakase_core::Preset, core::option::Option<&rawmakase_core::Image>) -> rawmakase_core::Result<rawmakase_core::Recipe>
+pub fn rawmakase_core::Photo::apply_settings(&self, &rawmakase_core::Recipe, &rawmakase_core::Preset, core::option::Option<&rawmakase_core::Image>) -> rawmakase_core::Result<rawmakase_core::Applied>
 pub fn rawmakase_core::Photo::auto_tone(&self, &rawmakase_core::Recipe, &rawmakase_core::Image, rawmakase_cancel::Cancel<'_>) -> rawmakase_core::Result<rawmakase_core::Recipe>
 pub fn rawmakase_core::Photo::auto_white_balance(&self, &rawmakase_core::Recipe, &rawmakase_core::Image, rawmakase_cancel::Cancel<'_>) -> rawmakase_core::Result<rawmakase_core::Recipe>
 pub fn rawmakase_core::Photo::control(&self, &rawmakase_core::Recipe, rawmakase_core::Parameter) -> rawmakase_model::model::params::Control

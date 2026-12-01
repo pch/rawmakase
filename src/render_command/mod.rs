@@ -436,7 +436,7 @@ pub fn render(
         } else {
             None
         };
-        edit = photo.apply_settings(&edit, &preset, measured)?;
+        edit = photo.apply_settings(&edit, &preset, measured)?.recipe;
         if let Some(e) = o.exposure {
             photo.set(&mut edit, Parameter::Exposure, e)?;
         }
@@ -869,7 +869,7 @@ pub fn render_batch(
             };
             check_output(&job.output, space)?;
             let preset = ctx.load_preset(&job.xmp)?;
-            let edit = photo.apply_settings(&base, &preset, Some(&image))?;
+            let edit = photo.apply_settings(&base, &preset, Some(&image))?.recipe;
             if edit.uses_ai_denoise() && ai.is_none() {
                 ai = Some(ctx.ai_denoise());
             }
