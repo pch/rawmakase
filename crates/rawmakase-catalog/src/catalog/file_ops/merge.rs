@@ -27,6 +27,14 @@
 //!   chosen, moved under the first free name `name-2`, `name-3`…, its
 //!   companions renamed alike.
 //!
+//! A folder moved beside the catalog's roots may be merged with a folder of
+//! its name there that the catalog has no root for. That folder becomes a
+//! root of the catalog when the merge runs, before anything moves, and the
+//! merge is then planned again as one into that root and runs only when it
+//! is the one confirmed; when it isn't, the root is taken out again. What
+//! was in that folder stays as it is, outside the catalog, as files the
+//! catalog doesn't know in any of its folders do.
+//!
 //! A folder there that is the merged folder itself by another path (a
 //! firmlink, a bind mount), and a file there that is the photo's own file
 //! so, are never merged or compared: they would be duplicates of
@@ -95,17 +103,28 @@ pub enum Collisions {
     KeepBoth,
 }
 
+/// What a folder is merged with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MergeWith {
+    /// The folder at a logical path of a root of the catalog (`""` for the
+    /// root folder itself).
+    Folder(RootId, String),
+    /// A folder on disk beside the catalog's roots, by its canonical path,
+    /// that the catalog has no root for: it becomes a root folder of the
+    /// catalog as the folder is merged with it, and what is in it already
+    /// stays as it is, outside the catalog.
+    NewRoot(PathBuf),
+}
+
 /// What merging one folder would do, whatever is chosen, for its question.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MergeCounts {
     /// The folder merged, by name.
     pub folder: String,
-    /// Its root and logical path, and the root and logical path of the
-    /// folder it is merged with.
+    /// Its root and logical path, and what it is merged with.
     pub root: RootId,
     pub from: String,
-    pub to_root: RootId,
-    pub to: String,
+    pub with: MergeWith,
     /// Catalog photos that move into it (virtual copies included), not
     /// counting the clashes.
     pub photos: usize,
@@ -155,14 +174,13 @@ impl Watch<'_> {
     };
 }
 
-/// A folder to merge: of `root` at logical path `from`, into the folder of
-/// its name at logical path `to` of the destination root.
+/// A folder to merge: of `root` at logical path `from`, with the folder of
+/// its name `with`.
 #[derive(Clone, Debug)]
 pub(super) struct Clash {
     pub root: RootId,
     pub from: String,
-    pub to_root: RootId,
-    pub to: String,
+    pub with: MergeWith,
 }
 
 /// A photo whose name is taken where it would go.
@@ -202,8 +220,7 @@ impl There {
 pub(super) struct MergeMove {
     pub root: RootId,
     pub from: String,
-    pub to_root: RootId,
-    pub to: String,
+    pub with: MergeWith,
     /// The folders in it that move whole, each into the folder it is merged
     /// with.
     pub trees: Vec<TreeMove>,
@@ -315,17 +332,20 @@ pub(super) fn clash_at(
     Ok((is_dir && !itself).then(|| Clash {
         root,
         from: folder.to_string(),
-        to_root,
-        to: join(parent, there),
+        with: MergeWith::Folder(to_root, join(parent, there)),
     }))
 }
 
-/// The root folder of the catalog named as `root`'s folder at logical path
-/// `folder` in directory `dir`, when one is there: what moving the folder
-/// beside the roots into `dir` would merge into. A folder of that name there
-/// that isn't a root of the catalog is no root to merge into.
+/// The folder named as `root`'s folder at logical path `folder` in
+/// directory `dir`, when one is there: what moving the folder beside the
+/// roots into `dir` would merge into. That is a root folder of the catalog,
+/// or a folder on disk the catalog has no root for, which becomes one
+/// ([`MergeWith::NewRoot`]). A file, a link, a folder holding the
+/// catalog's or RAWmakase's own files, or one with a root of the catalog
+/// at, around or in it is nothing to merge into.
 pub(super) fn root_clash_at(
     catalog: &Catalog,
+    disk: &dyn Disk,
     root: RootId,
     folder: &str,
     dir: &Path,
@@ -348,12 +368,160 @@ pub(super) fn root_clash_at(
             return Ok(Some(Clash {
                 root,
                 from: folder.to_string(),
-                to_root,
-                to: String::new(),
+                with: MergeWith::Folder(to_root, String::new()),
             }));
         }
     }
-    Ok(None)
+    // The name as the drive spells it there, as `clash_at` finds it.
+    let Ok(listed) = disk.list(dir) else {
+        return Ok(None);
+    };
+    let key = caseless(OsStr::new(name));
+    let spelled = listed
+        .iter()
+        .find(|n| n.as_os_str() == OsStr::new(name))
+        .or_else(|| listed.iter().find(|n| caseless(n) == key));
+    let Some(spelled) = spelled else {
+        return Ok(None);
+    };
+    let Ok(path) = std::fs::canonicalize(dir).map(|d| d.join(spelled)) else {
+        return Ok(None);
+    };
+    // A directory itself, not a link to one.
+    let plain = disk
+        .entry(&path)
+        .is_ok_and(|e| e.kind == EntryKind::Directory)
+        && std::fs::canonicalize(&path).is_ok_and(|p| p == path);
+    if !plain
+        || super::plan::protected(&catalog.opener, &path)
+        || super::tree::holds_own(catalog, &path)
+        || super::tree::root_around(&catalog.db, computer, &path, true)?.is_some()
+    {
+        return Ok(None);
+    }
+    Ok(Some(Clash {
+        root,
+        from: folder.to_string(),
+        with: MergeWith::NewRoot(path),
+    }))
+}
+
+/// Adds each folder `merges` merge with that the catalog has no root for
+/// ([`MergeWith::NewRoot`]) as a root of the catalog, with its root
+/// folder, in one transaction: nothing in it is read or added, so what is
+/// there stays outside the catalog. A root added so is no step of a file
+/// operation: older releases read it as any root Add Folder added. `None`,
+/// adding none, when the catalog has a root at, around or in one of them
+/// now.
+///
+/// Nor is it journalled: a process that ends after it is added and before
+/// anything is merged into it leaves it in the catalog, an empty root
+/// folder, which nothing tells from one the user added. Recovery leaves
+/// it, and the user can remove it.
+pub(super) fn adopt(
+    catalog: &mut Catalog,
+    merges: &[MergeMove],
+) -> Result<Option<Vec<(RootId, PathBuf)>>, FileOpError> {
+    let mut dirs: Vec<&PathBuf> = merges
+        .iter()
+        .filter_map(|m| match &m.with {
+            MergeWith::NewRoot(dir) => Some(dir),
+            MergeWith::Folder(..) => None,
+        })
+        .collect();
+    dirs.sort();
+    dirs.dedup();
+    if dirs.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let computer = catalog.opener.computer.id.clone();
+    // A root there now ends the transaction with an error, so the roots
+    // added before it are rolled back with it.
+    let added = catalog.db.write_immediate(|w| {
+        let mut added = Vec::new();
+        for dir in dirs {
+            if super::tree::root_around(w, &computer, dir, true)?.is_some() {
+                return Err(RootThere.into());
+            }
+            let root: RootId = w.insert_returning_id(
+                sql!("INSERT INTO roots(original_path) VALUES(?) RETURNING id"),
+                &[&super::journal::text(dir)?],
+            )?;
+            super::super::ingest::folder_id(w, root, "")?;
+            added.push((root, dir.clone()));
+        }
+        Ok(added)
+    });
+    match added {
+        Ok(added) => Ok(Some(added)),
+        Err(e) if e.is::<RootThere>() => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Why [`adopt`] adds no root: the catalog has one at, around or in a
+/// folder it would add.
+#[derive(Debug)]
+struct RootThere;
+
+impl std::fmt::Display for RootThere {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The catalog has a root folder there now.")
+    }
+}
+
+impl std::error::Error for RootThere {}
+
+/// Takes the roots [`adopt`] added out of the catalog again when nothing
+/// was merged into them: each while nothing but its root folder, with no
+/// photo, is in it. While a step of run `batch` is unfinished, every one
+/// stays: recovery may yet move what it holds into one.
+pub(super) fn unadopt(
+    catalog: &mut Catalog,
+    added: &[(RootId, PathBuf)],
+    batch: &BatchId,
+) -> anyhow::Result<()> {
+    if added.is_empty() {
+        return Ok(());
+    }
+    catalog.db.write(|w| {
+        if super::journal::unresolved_anywhere(w)?
+            .iter()
+            .any(|item| item.batch == batch.0)
+        {
+            return Ok(());
+        }
+        for (root, _) in added {
+            let folders: Vec<FolderId> =
+                w.read(sql!("SELECT id FROM folders WHERE root=?"), &[root])?;
+            let photos: i64 = w.read_one(
+                sql!(
+                    "SELECT count(*) FROM photos p JOIN folders f ON p.folder=f.id
+                     WHERE f.root=?"
+                ),
+                &[root],
+            )?;
+            // The root goes with its last folder.
+            if folders.len() == 1 && photos == 0 {
+                super::super::ingest::remove_folders(w, &folders)?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Says of each of `merges` into a root [`adopt`] added that it is merged
+/// with the folder that became that root, as the plan confirmed said.
+pub(super) fn adopted(merges: &mut [MergeMove], added: &[(RootId, PathBuf)]) {
+    for m in merges {
+        let new = added.iter().find(
+            |(root, _)| matches!(&m.with, MergeWith::Folder(r, to) if r == root && to.is_empty()),
+        );
+        if let Some((_, dir)) = new {
+            m.with = MergeWith::NewRoot(dir.clone());
+            m.counts.with = m.with.clone();
+        }
+    }
 }
 
 /// What planning merges reads once.
@@ -433,8 +601,7 @@ pub(super) fn plan(
         let mut merge = MergeMove {
             root: clash.root,
             from: clash.from.clone(),
-            to_root: clash.to_root,
-            to: clash.to.clone(),
+            with: clash.with.clone(),
             trees: Vec::new(),
             merged: Vec::new(),
             moves: Vec::new(),
@@ -444,14 +611,22 @@ pub(super) fn plan(
                 folder: names(&clash.from).last().unwrap_or_default().to_string(),
                 root: clash.root,
                 from: clash.from.clone(),
-                to_root: clash.to_root,
-                to: clash.to.clone(),
-                ..MergeCounts::default()
+                with: clash.with.clone(),
+                photos: 0,
+                duplicates: 0,
+                duplicates_kept: 0,
+                collisions: 0,
+                collisions_unnamed: 0,
+                left: Vec::new(),
             },
             across: None,
         };
         let mut levels = Vec::new();
-        match level(&mut cx, &mut merge, &mut levels, &clash.from, &clash.to, "") {
+        let to = match &clash.with {
+            MergeWith::Folder(_, to) => to.as_str(),
+            MergeWith::NewRoot(_) => "",
+        };
+        match level(&mut cx, &mut merge, &mut levels, &clash.from, to, "") {
             Ok(()) => pending.push(Pending { merge, levels }),
             Err(FileOpError::Destination(why)) => stays.push(Stay {
                 folder: clash.from,
@@ -469,9 +644,10 @@ pub(super) fn plan(
 }
 
 /// Plans one folder of a merge: `root`'s folder at logical path `from`
-/// into the destination's at `to`, `rel` being its path in the merged
-/// folder. Its photos are sorted into those that move and those whose name
-/// is taken; its folders move whole, or are merged in turn.
+/// into the folder at logical path `to` of what it is merged with, `rel`
+/// being its path in the merged folder. Its photos are sorted into those
+/// that move and those whose name is taken; its folders move whole, or are
+/// merged in turn.
 fn level(
     cx: &mut Cx<'_>,
     merge: &mut MergeMove,
@@ -493,7 +669,10 @@ fn level(
             "Folders in the Trash, or holding the catalog or RAWmakase's own folders, can't be merged.",
         ));
     }
-    let target = cx.files.destination(merge.to_root, to)?;
+    let target = match &merge.with {
+        MergeWith::Folder(to_root, _) => cx.files.destination(*to_root, to)?,
+        MergeWith::NewRoot(dir) => cx.files.destination_in(dir, to)?,
+    };
     if target.dir.starts_with(&source) || source.starts_with(&target.dir) {
         return Err(refuse(INTO_ITSELF));
     }
@@ -627,8 +806,18 @@ fn level(
             .or_else(|| target.names.iter().find(|n| target.rules.key(n) == key))
             .cloned();
         let result = match there {
-            None => super::tree::relocate(cx.catalog, cx.disk, root, &inner, merge.to_root, to)
-                .map(|tree| merge.trees.push(tree)),
+            // Into a folder that isn't a root yet, it is planned as a folder
+            // moved beside the roots into it would be. Once that folder is a
+            // root, the merge is planned again and it moves into that root.
+            None => match &merge.with {
+                MergeWith::Folder(to_root, _) => {
+                    super::tree::relocate(cx.catalog, cx.disk, root, &inner, *to_root, to)
+                }
+                MergeWith::NewRoot(_) => {
+                    super::tree::relocate_beside(cx.catalog, cx.disk, root, &inner, &target.dir)
+                }
+            }
+            .map(|tree| merge.trees.push(tree)),
             Some(there) => {
                 let is_dir = cx
                     .disk
@@ -1155,10 +1344,7 @@ impl Plan {
         };
         let mut key: Vec<String> = self.trees.iter().map(tree).collect();
         for m in &self.merges.moves {
-            key.push(format!(
-                "merge {:?} {} {:?} {}",
-                m.root, m.from, m.to_root, m.to
-            ));
+            key.push(format!("merge {:?} {} {:?}", m.root, m.from, m.with));
             key.extend(m.trees.iter().map(tree));
             key.extend(m.moves.iter().map(item));
             key.extend(m.duplicates.iter().map(clash));

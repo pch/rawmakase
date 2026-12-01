@@ -73,7 +73,7 @@ pub use import::{
 };
 pub use journal::OperationId;
 pub(in crate::catalog) use lock::opening;
-pub use merge::{Collisions, Duplicates, Hashing, MergeChoice, MergeCounts};
+pub use merge::{Collisions, Duplicates, Hashing, MergeChoice, MergeCounts, MergeWith};
 pub use names::{NameProblem, photo_name_problem};
 pub use plan::plan;
 pub use recover::{

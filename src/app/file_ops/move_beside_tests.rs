@@ -182,6 +182,63 @@ fn a_root_folder_of_its_name_there_is_merged_with_when_chosen() -> anyhow::Resul
 }
 
 #[test]
+fn a_folder_of_its_name_the_catalog_doesn_t_know_is_merged_with_and_becomes_a_root()
+-> anyhow::Result<()> {
+    let (d, mut e, mine, _, top) = lightroom()?;
+    let c = photo(&e, &d, "2023/2024/c.RAF");
+    // An empty folder `2024` beside the roots that the catalog doesn't know.
+    std::fs::create_dir(top.join("2024"))?;
+    let ask = |e: &mut Editor| {
+        e.request_folders_beside(
+            vec![(mine, "2023/2024".into())],
+            top.clone(),
+            "Images".into(),
+        );
+        settle(e);
+        e.file_ops.question().expect("it asks")
+    };
+    let (title, lines, actions) = ask(&mut e);
+    assert_eq!(title, "Merge folder “2024” into the folder of its name?");
+    assert_eq!(actions, ["Merge"]);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("“2024” there isn't in the catalog yet")),
+        "{lines:?}"
+    );
+    // Return alone cancels: nothing changes.
+    tap(&mut e, Key::Enter, Modifiers::NONE);
+    settle(&mut e);
+    assert!(!e.file_ops.confirming());
+    assert!(root_at(&e, &top.join("2024")).is_none());
+    assert_eq!(at(&e, &d, c), "photos/2023/2024/c.RAF");
+    ask(&mut e);
+    confirm(&mut e);
+    assert!(!e.activity.is_busy());
+    assert_eq!(at(&e, &d, c), "2024/c.RAF");
+    assert!(
+        !d.path().join("photos/2023/2024").exists(),
+        "emptied, in the Trash"
+    );
+    let new = root_at(&e, &top.join("2024")).expect("a root folder now");
+    assert_ne!(new, mine);
+    assert_eq!(
+        e.messages.line(),
+        "Merged 2024 into the folder of its name in Images: 1 photo moved"
+    );
+    let library = e.library.as_ref().unwrap();
+    assert!(
+        library
+            .selected_folder_keys()
+            .iter()
+            .all(|k| !k.contains("2023/2024")),
+        "{:?}",
+        library.selected_folder_keys()
+    );
+    Ok(())
+}
+
+#[test]
 fn a_name_taken_after_the_question_moves_nothing() -> anyhow::Result<()> {
     let (d, mut e, mine, _, top) = lightroom()?;
     e.request_folders_beside(vec![(mine, "2023/2022".into())], top.clone(), "Disk".into());
