@@ -68,6 +68,9 @@ struct Pending {
     kind: Kind,
     /// `None` for a new mask; otherwise the selected mask gets a component.
     op: Option<MaskOp>,
+    /// The mask list's identity when it was chosen ([`settings_identity`]).
+    /// One with `op` waits only while that holds ([`Editor::waiting_shape`]).
+    settings: (u64, u64),
 }
 #[derive(Clone, Debug, Default)]
 enum Drag {
@@ -394,21 +397,42 @@ impl Editor {
                 self.view.masking.pending = None;
             }
             Kind::Linear | Kind::Radial | Kind::Color => {
-                self.view.masking.pending = Some(Pending { kind, op });
+                self.view.masking.pending = Some(Pending {
+                    kind,
+                    op,
+                    settings: settings_identity(&self.document.edit),
+                });
             }
             // Made by the Select actions, never drawn.
             Kind::Subject | Kind::Sky | Kind::Background => {}
         }
     }
+    /// The shape waiting to be drawn on the photo. One for the selected mask,
+    /// with an operation, is dropped once the settings as a whole brought
+    /// other masks (Undo, Redo, a History click, a preset): the selected
+    /// place may name another mask by then, or none.
+    fn waiting_shape(&mut self) -> Option<Pending> {
+        let settings = settings_identity(&self.document.edit);
+        let t = &mut self.view.masking;
+        if t.pending
+            .is_some_and(|p| p.op.is_some() && p.settings != settings)
+        {
+            t.pending = None;
+        }
+        t.pending
+    }
     /// Adds `component` to the selected mask with `op`, or as a new mask without
     /// one. A selected mask full of components takes none, and no new mask is
-    /// made in its place.
+    /// made in its place; nor is one for an operation whose mask is gone.
     fn add_component(&mut self, mut component: MaskComponent, op: Option<MaskOp>) {
         let masks = &mut self.document.edit.recipe_mut().masks;
         match (op, self.view.masking.selected.filter(|i| *i < masks.len())) {
             (Some(_), Some(m)) if let Err(full) = masks[m].room_for_another() => {
                 self.messages.warn(full.message());
             }
+            // Choosing another mask or none, deleting it, and History
+            // bringing other masks each drop the waiting shape first.
+            (Some(_), None) => {}
             (Some(op), Some(m)) => {
                 component.op = op;
                 masks[m].components.push(component);
@@ -520,7 +544,7 @@ impl Editor {
                 .shape
                 .clone()
         });
-        let pending = self.view.masking.pending;
+        let pending = self.waiting_shape();
         let brushing = self.mask_brush_shown();
         let handles: Vec<(Handle, Pos2)> = match &shape {
             Some(s) if pending.is_none() => handles(s, space, &to_screen),
@@ -727,7 +751,7 @@ impl Editor {
         shape: Option<&MaskShape>,
         ui: &egui::Ui,
     ) {
-        let pending = self.view.masking.pending;
+        let pending = self.waiting_shape();
         let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
         if let Some(i) = pin.filter(|_| pending.is_none()) {
             self.view.masking.select(Some(i), Some(0));

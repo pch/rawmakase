@@ -1073,3 +1073,133 @@ fn clicking_the_selected_mask_again_selects_none() {
     assert_eq!(e.view.masking.selected, Some(0), "a double-click keeps it");
     assert_eq!(e.view.masking.renaming.as_ref().map(|r| r.mask), Some(0));
 }
+
+/// A gradient chosen from a mask's Subtract menu and still waiting to be
+/// drawn is dropped once Undo brings other masks: the selected place may name
+/// another mask by then (one put back before it), or none (the mask's own
+/// creation undone), and the drag adds nothing.
+#[test]
+fn a_waiting_gradient_with_an_operation_does_not_outlive_undo() {
+    use crate::app::develop::tools::mask_tool::Kind;
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskOp, MaskShape};
+    let ctx = egui::Context::default();
+    let mut editor = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    editor.document.set_image(Arc::new(CameraImage {
+        recovered: Default::default(),
+        width: 400,
+        height: 400,
+        pixels: vec![[0.2; 3]; 160000].into(),
+        metadata: Metadata {
+            width: 400,
+            height: 400,
+            wb: [1.; 3],
+            ..Default::default()
+        },
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    }));
+    editor.preview.texture = Some(
+        ctx.load_texture(
+            "photo",
+            egui::ColorImage::filled([200, 200], egui::Color32::GRAY),
+            egui::TextureOptions::LINEAR,
+        )
+        .into(),
+    );
+    let frame = |editor: &mut Editor, events: Vec<egui::Event>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let frame = editor.begin_edit_frame();
+                if editor.view.is(crate::app::develop::state::Tool::Mask) {
+                    editor.mask_keys(ui.ctx())
+                }
+                editor.viewport_ui(ui);
+                editor.finish_edit_frame(frame, &ctx);
+            },
+        );
+        output.textures_delta.clear();
+    };
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let drag = |editor: &mut Editor, a: Pos2, b: Pos2| {
+        frame(editor, vec![egui::Event::PointerMoved(a), button(a, true)]);
+        for k in 1..=8 {
+            frame(
+                editor,
+                vec![egui::Event::PointerMoved(a + (b - a) * k as f32 / 8.)],
+            );
+        }
+        frame(editor, vec![button(b, false)]);
+    };
+    let mask = |name: &str| MaskGroup {
+        name: name.into(),
+        components: vec![MaskComponent::new(MaskShape::Brush { strokes: vec![] })],
+        ..Default::default()
+    };
+    let subtract_linear = |editor: &mut Editor| {
+        in_edit_frame(&ctx, editor, |e| {
+            e.create_mask(Kind::Linear, Some(MaskOp::Subtract))
+        })
+    };
+    in_edit_frame(&ctx, &mut editor, |e| {
+        e.document.edit.recipe_mut().masks = vec![mask("A"), mask("B"), mask("C")]
+    });
+    editor.view.set_tool(crate::app::develop::state::Tool::Mask);
+    frame(&mut editor, vec![]);
+
+    // Delete A, so B is first; Subtract a gradient from B; Undo brings A
+    // back where B was.
+    editor.view.masking.selected = Some(0);
+    frame(
+        &mut editor,
+        vec![egui::Event::Key {
+            key: egui::Key::Delete,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(editor.document.edit.recipe().masks.len(), 2);
+    editor.view.masking.selected = Some(0);
+    subtract_linear(&mut editor);
+    editor.undo();
+    let restored = editor.document.edit.recipe().masks.clone();
+    assert_eq!(restored, [mask("A"), mask("B"), mask("C")]);
+    drag(&mut editor, Pos2::new(100., 40.), Pos2::new(100., 160.));
+    assert_eq!(
+        editor.document.edit.recipe().masks,
+        restored,
+        "A is left as it was"
+    );
+
+    // Make a mask, Subtract a gradient from it, then undo its making.
+    in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Brush, None));
+    assert_eq!(editor.document.edit.recipe().masks.len(), 4);
+    assert_eq!(editor.view.masking.selected, Some(3));
+    subtract_linear(&mut editor);
+    editor.undo();
+    assert_eq!(editor.document.edit.recipe().masks, restored);
+    drag(&mut editor, Pos2::new(100., 40.), Pos2::new(100., 160.));
+    assert_eq!(
+        editor.document.edit.recipe().masks,
+        restored,
+        "no new mask is made of it"
+    );
+}
