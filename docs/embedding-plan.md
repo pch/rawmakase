@@ -1835,9 +1835,8 @@ follows each item.
     correction and a Generate region are measured by (`LongEdge::radii`,
     which was `model::retouch::radii`). Each keeps its own arithmetic,
     since they differ in the last bit and what is cached and stored through
-    them stays as it was; the Retouch tool's spacing check and a retouch
-    texture's cell size (`retouch/texture.rs`) write the conversion again,
-    left as they are
+    them stays as it was; a retouch texture's cell size
+    (`retouch/texture.rs`) writes the conversion again, left as it is
     ([#1427](https://github.com/pch/rawmakase/pull/1427)). Point Color's
     range handles are the swatch's: which handle a press takes, how far a
     drag moves it and what a reset restores, with the ranges' labels and
@@ -1856,9 +1855,26 @@ follows each item.
     wheel holds, their units and limits are the model's
     (`model::color_grading`), and where a press lands, how a drag moves and
     what History calls each change the editing crate's
-    ([#1434](https://github.com/pch/rawmakase/pull/1434)). Orientation,
-    crop geometry with the Straighten ruler, and Retouch spacing with Red
-    Eye are next.
+    ([#1434](https://github.com/pch/rawmakase/pull/1434)). Rotate and Flip
+    are the model's `orientation`
+    ([#1439](https://github.com/pch/rawmakase/pull/1439)). The Crop tool's
+    geometry and the Straighten ruler are the editing crate's `crop` and
+    `straighten`: a drag on a handle or side, fit to a ratio, X, the aspect
+    presets and the padlock's choice, the ruler's angle and History step,
+    with the crop's smallest size the model's (`Recipe::MIN_CROP_SIZE`)
+    ([#1441](https://github.com/pch/rawmakase/pull/1441)); X no longer
+    crashes on an uncropped photo, and every crop these rules make passes
+    `Recipe::validate`, where a side could round a hair under the minimum
+    and the edit then failed to save
+    ([#1443](https://github.com/pch/rawmakase/pull/1443)). The Remove and
+    Red Eye tools' value rules are the model's (`model::retouch`,
+    `model::red_eye`: limits, defaults, what a new correction inherits,
+    the limit refusals), and the `[` `]` and wheel steps, Remove's brush and
+    stroke, and Red Eye's Type menu and click circle the editing crate's
+    (`steps`, `retouch`, `red_eye`); a Remove stroke's dab spacing is
+    measured in `LongEdge` units, so the conversion has one owner
+    ([#1445](https://github.com/pch/rawmakase/pull/1445)). The two tools'
+    drag state, the add flows and the drawers' rules follow.
 24. The engine's CPU path apart from its GPU port: the types the CPU path
     shares with the port are separated (`render_preview` builds
     `develop::gpu::Finish`; `quality::Output` carries GPU frames) and the
@@ -2154,6 +2170,24 @@ Additions are left out unless they replace something.
   clamp and give `None` for NaN); the wheel itself is
   `rawmakase_editing::color_grading` (`HueSat`, `Pickup`, `WheelDrag`,
   `click`, and `wheel_step`, which takes a `Region` and returns a `Step`).
+- [#1439](https://github.com/pch/rawmakase/pull/1439):
+  `rawmakase_engine::develop::{turn, mirror, turned_crop, QuarterTurn,
+  Mirror}` are `rawmakase_model::orientation::*`.
+- [#1441](https://github.com/pch/rawmakase/pull/1441): the crop's handles,
+  drags, fit, X and aspect presets are `rawmakase_editing::crop` (`Handle`,
+  `CropDrag`, `fit`, `swap_orientation`, `swapped_aspect`, `ASPECTS`,
+  `aspect_name`, `aspect_key`/`aspect_from_key` returning `Option`,
+  `aspect_shown`, `chosen_aspect`, `constraint`, `ORIGINAL`, `FREE`); the
+  ruler is `rawmakase_editing::straighten` (`ruler_angle`, `ruler_step`);
+  the crop's smallest size is `Recipe::MIN_CROP_SIZE`.
+- [#1445](https://github.com/pch/rawmakase/pull/1445): Remove's and Red
+  Eye's limits, defaults and refusals are `model::retouch` (`clamp_size`,
+  `RetouchOp::fallback_offset`, `room_for_another` with `SpotsFull`) and
+  `model::red_eye` (`EyeType`, `RedEyeOp::new`, `room_for_another` with
+  `CorrectionsFull`); `red_eye::{outline, contains, catchlight_at,
+  set_catchlight}` take a `LongEdge`, not an aspect; the steps, brush,
+  stroke and click circle are `rawmakase_editing::{steps, retouch,
+  red_eye}`.
 
 **Outside the library's stages**, from the desktop's own work in the same
 weeks: `gpu::Display::scope` and `Frame::scope` (the vectorscope,

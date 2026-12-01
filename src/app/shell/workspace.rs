@@ -2512,21 +2512,40 @@ impl Editor {
 }
 
 impl Editor {
-    /// Lightroom's Rotate Left and Rotate Right in Develop: the Crop panel's
-    /// buttons, each press in order a History step of its own. Run as
+    /// Lightroom's Rotate Left, Rotate Right and Reset Crop in Develop: the Crop
+    /// panel's buttons, each press in order a History step of its own. Run as
     /// [`Editor::develop_key_steps`] runs, last in the frame and outside its edit
     /// frame, on the photo the frame ends on once it is ready. Not while a drag,
     /// wheel scroll or dial turn is under way: a crop drag sets the crop from
     /// where it started.
     fn develop_rotate_keys(&mut self, ctx: &egui::Context) {
+        use crate::model::orientation::QuarterTurn;
         use bindings as b;
         let held = ctx.input(|i| i.pointer.any_down()) || self.document.edit.history().in_gesture();
         if held || !self.basic_keys_ready(ctx) {
             return;
         }
         let keys = self.keys(ctx);
-        for turn in quarter_turns(&keys, &b::ROTATE_LEFT, &b::ROTATE_RIGHT) {
-            self.change_edit(None, |r| crate::model::orientation::turn(r, turn));
+        // A turn, or `None` for a Reset.
+        let mut edits = Vec::new();
+        for press in keys.presses() {
+            let edit = if keys.is(&press, &b::ROTATE_LEFT) {
+                Some(QuarterTurn::Left)
+            } else if keys.is(&press, &b::ROTATE_RIGHT) {
+                Some(QuarterTurn::Right)
+            } else if keys.is(&press, &b::RESET_CROP) {
+                None
+            } else {
+                continue;
+            };
+            keys.take_press(&press);
+            edits.push(edit);
+        }
+        for edit in edits {
+            self.change_edit(None, |r| match edit {
+                Some(turn) => crate::model::orientation::turn(r, turn),
+                None => crate::model::orientation::reset_crop(r),
+            });
         }
     }
 }
