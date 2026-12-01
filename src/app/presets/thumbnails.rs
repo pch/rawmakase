@@ -307,13 +307,19 @@ impl Thumbnails {
 
     /// The preset at `index` of the library, `id`, shows this frame.
     pub(in crate::app) fn want(&mut self, index: usize, id: &str) {
-        self.wanted.push((Source::Preset(index), id.to_owned()));
+        self.push_wanted(Source::Preset(index), id);
     }
     /// The tile `id`, choosing `profile` (`None`, the camera matrix), shows this
     /// frame.
     pub(in crate::app) fn want_profile(&mut self, profile: Option<&Arc<CameraProfile>>, id: &str) {
-        self.wanted
-            .push((Source::Profile(profile.cloned()), id.to_owned()));
+        self.push_wanted(Source::Profile(profile.cloned()), id);
+    }
+    /// A tile shown twice in a frame (a favorite look, in Favorites and in its
+    /// group) is rendered once.
+    fn push_wanted(&mut self, source: Source, id: &str) {
+        if !self.wanted.iter().any(|(_, w)| w == id) {
+            self.wanted.push((source, id.to_owned()));
+        }
     }
 
     /// What tile `id` shows.

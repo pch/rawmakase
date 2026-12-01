@@ -615,3 +615,33 @@ fn looks_tiles_follow_the_profiles_without_a_library() {
     more.profiles = std::slice::from_ref(&profile);
     assert!(!seen.same(&more), "the profiles changed");
 }
+
+/// A tile shown twice in one frame (a favorite, in Favorites and in its group)
+/// is rendered once.
+#[test]
+fn a_tile_shown_twice_renders_once() {
+    let photo = Photo::new(&[]);
+    let mut p = Panel::new();
+    let look = Arc::new(crate::camera_profiles::CameraProfile::creative_for_test(
+        &photo.image.metadata,
+    ));
+    let mut inputs = photo.inputs();
+    inputs.library = None;
+    let start = Instant::now();
+    let mut now = 5.;
+    loop {
+        now += 1.;
+        p.t.begin(&p.ctx, now, 64, Some(&inputs));
+        p.t.want_profile(Some(&look), "look");
+        p.t.want_profile(Some(&look), "look");
+        let _ = p.t.tile("look");
+        p.t.end(&p.ctx, now, true, Some(&inputs));
+        p.t.sweep();
+        if !p.t.due("look") {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 10, "the tile never arrived");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(p.stub.started().len(), 1, "{:?}", p.stub.started());
+}

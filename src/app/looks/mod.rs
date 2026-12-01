@@ -418,6 +418,11 @@ impl Editor {
     /// frame drawing the tab: one History step, the Treatment following.
     pub(in crate::app) fn apply_look(&mut self, profile: Option<Arc<CameraProfile>>) {
         self.end_look_hover();
+        // The photo's own look again changes nothing, its Amount included, as
+        // choosing it again in the menu does.
+        if self.document.edit.recipe().profile == profile {
+            return;
+        }
         let m = self.document.metadata.clone();
         let old = self
             .document

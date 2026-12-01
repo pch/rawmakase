@@ -461,3 +461,55 @@ fn shots_of_the_looks_tab() {
         },
     );
 }
+
+/// A black & white look clicked on a color photo converts it, in the same
+/// History step that chooses it, as the Profile menu does. (The Fuji-ish
+/// monochromes are color looks with no saturation: they don't convert.)
+#[test]
+fn clicking_a_black_and_white_look_converts_the_photo_in_one_step() {
+    use crate::model::recipe::Treatment;
+    let (ctx, mut editor) = editor();
+    let mut mono = (*fuji(&editor).remove(0).1).clone();
+    mono.name = "Test Monochrome".into();
+    mono.enhanced.as_mut().unwrap().monochrome = true;
+    editor.document.profiles.push(Arc::new(mono));
+    assert_eq!(editor.document.edit.recipe().treatment(), Treatment::Color);
+    // Searched for, so its tile is on screen; unlike the title, so the search
+    // field isn't found for it.
+    editor.looks.filter = "monochrom".into();
+    click(&ctx, &mut editor, 0.1, "Test Monochrome");
+    assert_eq!(
+        editor
+            .document
+            .edit
+            .recipe()
+            .profile
+            .as_ref()
+            .map(|p| p.name.as_str()),
+        Some("Test Monochrome")
+    );
+    // The photo's own Black & White setting is on, not only the profile's.
+    assert!(editor.document.edit.recipe().effects.monochrome);
+    assert_eq!(
+        editor.document.edit.recipe().treatment(),
+        Treatment::BlackWhite
+    );
+    assert_eq!(editor.document.edit.history().steps().1, 1);
+}
+
+/// Clicking the look the photo already has changes nothing, as choosing it again
+/// in the Profile menu does: its Amount stays.
+#[test]
+fn clicking_the_photos_own_look_keeps_its_amount() {
+    let (ctx, mut editor) = editor();
+    let (title, look) = fuji(&editor).remove(4);
+    let r = editor.document.edit.setup_mut();
+    r.profile = Some(look);
+    r.profile_amount = 0.4;
+    // Searched for, so its tile is on screen; unlike the title, so the search
+    // field isn't found for it.
+    editor.looks.filter = title.to_lowercase().replace("-ish", "");
+    click(&ctx, &mut editor, 0.1, &title);
+    assert_eq!(editor.document.edit.recipe().profile_amount, 0.4);
+    assert!(editor.document.edit.history().steps().0.is_empty());
+}
