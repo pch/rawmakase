@@ -248,6 +248,13 @@ fn generated(seed: u8) -> Generated {
 }
 /// Starts a selection as a request would, without sending it.
 fn begin(editor: &mut Editor, request: Request) -> u64 {
+    start(editor, request, false)
+}
+/// As [`begin`], as aiming's click or box starts it.
+fn begin_aimed(editor: &mut Editor, request: Request) -> u64 {
+    start(editor, request, true)
+}
+fn start(editor: &mut Editor, request: Request, aimed: bool) -> u64 {
     let (generation, cancel) = editor.selection.task.start();
     let guard = Guard::of(editor.document.edit.recipe(), request.target);
     let lifecycle = editor
@@ -257,6 +264,7 @@ fn begin(editor: &mut Editor, request: Request) -> u64 {
     editor.selection.pending = Some(Pending {
         request,
         guard,
+        aimed,
         call: Call {
             load: editor.document.load_id(),
             generation,
@@ -470,6 +478,124 @@ fn a_full_mask_refuses_another_component_for_the_component_limit() {
     assert_eq!(e.messages.line(), "A mask holds up to 32 components");
 }
 
+/// A failed selection's card keeps its request. Tried again once the mask it
+/// was for is deleted, it says the masks changed, not that the photo is full.
+#[test]
+fn a_retry_for_a_mask_that_is_gone_says_the_masks_changed() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    let gradient = MaskComponent::new(MaskShape::Linear {
+        from: [0.; 2],
+        to: [1.; 2],
+    });
+    e.change_edit(None, |r| {
+        r.masks.push(MaskGroup {
+            components: vec![gradient],
+            ..Default::default()
+        })
+    });
+    let request = tile(
+        e,
+        "Subject",
+        Target::Component {
+            mask: 0,
+            op: MaskOp::Add,
+        },
+    );
+    let g = begin(e, request);
+    finish(e, g, Err(Failure::NoSubject));
+    let request = e.selection.failure.clone().expect("a card").request;
+    e.change_edit(None, |r| r.masks.clear());
+    e.request_selection(request);
+    assert!(e.selection.pending.is_none());
+    assert!(e.document.edit.recipe().masks.is_empty());
+    assert_eq!(
+        e.messages.line(),
+        "The masks changed. Start Subject again from the mask you want."
+    );
+    // Refining a component that is gone is refused before it runs too.
+    e.messages.clear_line();
+    e.request_selection(tile(e, "Subject", REFINE));
+    assert!(e.selection.pending.is_none());
+    assert_eq!(
+        e.messages.line(),
+        "The masks changed. Start Subject again from the mask you want."
+    );
+}
+
+/// With the masks as they were, Try again asks for the same selection.
+#[test]
+fn a_retry_with_the_masks_unchanged_runs_again() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    let g = begin(e, subject(e));
+    finish(e, g, Ok(generated(33)));
+    let request = tile(
+        e,
+        "Subject",
+        Target::Component {
+            mask: 0,
+            op: MaskOp::Subtract,
+        },
+    );
+    let g = begin(e, request.clone());
+    finish(e, g, Err(Failure::NoSubject));
+    e.retry_failed_selection();
+    assert!(e.selection.failure.is_none());
+    assert_eq!(e.selection.running(), Some(&request));
+}
+
+/// A failed selection's card keeps its request, which names its mask by
+/// place. Tried again once a mask before it is deleted, that place holds
+/// another mask: the retry is refused rather than added to it.
+#[test]
+fn a_retry_after_the_masks_moved_does_not_join_another_mask() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    let gradient = MaskComponent::new(MaskShape::Linear {
+        from: [0.; 2],
+        to: [1.; 2],
+    });
+    e.change_edit(None, |r| {
+        for name in ["A", "B", "C"] {
+            r.masks.push(MaskGroup {
+                name: name.into(),
+                components: vec![gradient.clone()],
+                ..Default::default()
+            })
+        }
+    });
+    let request = tile(
+        e,
+        "Subject",
+        Target::Component {
+            mask: 1,
+            op: MaskOp::Subtract,
+        },
+    );
+    let g = begin(e, request);
+    finish(e, g, Err(Failure::NoSubject));
+    // Deleting A puts C where B was.
+    e.change_edit(None, |r| {
+        r.masks.remove(0);
+    });
+    let before = e.document.edit.recipe().masks.clone();
+    e.retry_failed_selection();
+    if let Some(g) = e.selection.pending.as_ref().map(|p| p.call.generation) {
+        finish(e, g, Ok(generated(32)));
+    }
+    assert_eq!(
+        e.document.edit.recipe().masks,
+        before,
+        "C is left as it was"
+    );
+    assert!(e.selection.failure.is_none(), "the card is gone");
+    assert_eq!(
+        e.messages.line(),
+        "The masks changed. Start Subject again from the mask you want."
+    );
+}
+
 #[test]
 fn failures_and_cancellation_record_no_edit() {
     let mut f = fixture(0.2);
@@ -480,7 +606,7 @@ fn failures_and_cancellation_record_no_edit() {
     assert_eq!(e.document.edit.history().steps().1, 0);
     assert!(!e.document.edit.save_state().needs_save());
     assert_eq!(
-        e.selection.failure.as_ref().map(|f| &f.1),
+        e.selection.failure.as_ref().map(|f| &f.failure),
         Some(&Failure::NoSubject)
     );
     assert_eq!(e.messages.line(), "No person or animal found");
@@ -767,13 +893,21 @@ fn a_selections_status_is_said_once_with_a_generated_component_selected() {
     assert_eq!(said(e, "Regenerate"), 1, "the component is shown");
 
     // A new mask's selection failed.
-    e.selection.failure = Some((subject(e), Failure::NoSubject));
+    e.selection.failure = Some(Failed {
+        request: subject(e),
+        failure: Failure::NoSubject,
+        guard: Guard::of(e.document.edit.recipe(), Target::NewMask),
+    });
     assert_eq!(said(e, "No person or animal found"), 1);
     assert_eq!(said(e, "Try again"), 1);
     assert_eq!(said(e, "Dismiss"), 1);
 
     // The component's own regeneration failed.
-    e.selection.failure = Some((tile(e, "Subject", REFINE), Failure::Failed("boom".into())));
+    e.selection.failure = Some(Failed {
+        request: tile(e, "Subject", REFINE),
+        failure: Failure::Failed("boom".into()),
+        guard: Guard::of(e.document.edit.recipe(), REFINE),
+    });
     assert_eq!(said(e, "Selection failed: boom"), 1);
     assert_eq!(said(e, "Try again"), 1);
     e.selection.failure = None;
@@ -806,12 +940,18 @@ fn a_selections_status_is_said_once_with_a_generated_component_selected() {
 
     // Refining the component with clicks, and the clicks found nothing: said
     // in the clicking card, which can try again.
-    e.selection.prompting = Some(Prompting {
+    let mut prompting = Prompting::new(
+        tile(e, "Subject", REFINE),
+        Some((0, 0)),
+        e.document.edit.recipe(),
+    );
+    prompting.input = collector(vec![at(0.5, 0.5, true)], None);
+    e.selection.prompting = Some(prompting);
+    e.selection.failure = Some(Failed {
         request: tile(e, "Subject", REFINE),
-        input: collector(vec![at(0.5, 0.5, true)], None),
-        applied: Some((0, 0)),
+        failure: Failure::NothingThere,
+        guard: Guard::of(e.document.edit.recipe(), REFINE),
     });
-    e.selection.failure = Some((tile(e, "Subject", REFINE), Failure::NothingThere));
     assert_eq!(
         said(e, "Nothing selected there; click on the subject itself"),
         1
@@ -828,14 +968,17 @@ fn the_drawer_draws_in_every_state_a_selection_can_be_in() {
     draw_masking_panel(e); // running
     finish(e, g, Ok(generated(100)));
     draw_masking_panel(e); // with a generated component selected
-    e.selection.failure = Some((subject(e), Failure::NoSubject));
+    let guard = Guard::of(e.document.edit.recipe(), Target::NewMask);
+    e.selection.failure = Some(Failed {
+        request: subject(e),
+        failure: Failure::NoSubject,
+        guard,
+    });
     draw_masking_panel(e);
     e.selection.failure = None;
-    e.selection.prompting = Some(Prompting {
-        request: subject(e),
-        input: collector(vec![at(0.5, 0.5, true)], Some([0.1, 0.1, 0.9, 0.9])),
-        applied: None,
-    });
+    let mut prompting = Prompting::new(subject(e), None, e.document.edit.recipe());
+    prompting.input = collector(vec![at(0.5, 0.5, true)], Some([0.1, 0.1, 0.9, 0.9]));
+    e.selection.prompting = Some(prompting);
     draw_masking_panel(e);
     e.selection.prompting = None;
     e.selection.prompt = Some(Prompt::Setup {
@@ -850,6 +993,52 @@ fn the_drawer_draws_in_every_state_a_selection_can_be_in() {
     draw_masking_panel(e);
     e.library = None;
     draw_masking_panel(e); // disabled with its reason
+}
+
+/// A click's result belongs to the aiming that clicked. Aiming that begins
+/// while it runs (a setup finishing, waiting to aim) takes up nothing of it:
+/// its first click makes its own mask, rather than refining the one the
+/// earlier aiming's click made or refined.
+#[test]
+fn a_new_aiming_takes_up_nothing_of_an_earlier_aimings_result() {
+    let mut f = fixture(0.27);
+    let e = &mut f.editor;
+    three_masks(e, [true, true]);
+    let waiting = subject(e);
+    e.selection.prompt = Some(Prompt::Setup {
+        request: waiting.clone(),
+        setup: NeedsSetup {
+            what: "the selection models".into(),
+            bytes: 270_000_000,
+        },
+        guard: Guard::of(e.document.edit.recipe(), Target::NewMask),
+        then: Resume::Aim,
+    });
+    // Refining B by hand, a click in flight.
+    e.begin_refining(1, 0);
+    let g = begin_aimed(
+        e,
+        tile(
+            e,
+            "Subject",
+            Target::Regenerate {
+                mask: 1,
+                component: 0,
+            },
+        ),
+    );
+    // The setup finishes: aiming for a new mask begins.
+    e.mask_setup_done(
+        &waiting.generator.extension,
+        &waiting.generator.generator,
+        Ok(serde_json::Value::Null),
+    );
+    let p = e.selection.prompting.as_ref().expect("aiming again");
+    assert_eq!(p.request, waiting);
+    finish(e, g, Ok(generated(120)));
+    let p = e.selection.prompting.as_ref().expect("still aiming");
+    assert_eq!(p.applied, None);
+    assert_eq!(p.target(), Target::NewMask);
 }
 
 /// A setup that finishes while another selection runs (one started from a
@@ -917,11 +1106,7 @@ fn the_tiles_are_subject_sky_and_background() {
 fn aiming_starts_with_nothing_and_each_click_refines_the_same_mask() {
     let mut f = fixture(0.2);
     let e = &mut f.editor;
-    e.selection.prompting = Some(Prompting {
-        request: subject(e),
-        input: collector(Vec::new(), None),
-        applied: None,
-    });
+    e.selection.prompting = Some(Prompting::new(subject(e), None, e.document.edit.recipe()));
     // Outside the photo, and a leave-out click before anything is selected, do nothing.
     e.prompt_click([1.5, 0.5], true);
     e.prompt_click([0.5, 0.5], false);
@@ -936,13 +1121,13 @@ fn aiming_starts_with_nothing_and_each_click_refines_the_same_mask() {
             .is_empty()
     );
     // A first result makes the mask and remembers it; later ones replace its raster.
-    let g = begin(e, subject(e));
+    let g = begin_aimed(e, subject(e));
     finish(e, g, Ok(generated(110)));
     assert_eq!(
         e.selection.prompting.as_ref().unwrap().applied,
         Some((0, 0))
     );
-    let g = begin(e, tile(e, "Subject", REFINE));
+    let g = begin_aimed(e, tile(e, "Subject", REFINE));
     finish(e, g, Ok(generated(111)));
     assert_eq!(e.document.edit.recipe().masks.len(), 1);
     assert_eq!(
@@ -953,11 +1138,7 @@ fn aiming_starts_with_nothing_and_each_click_refines_the_same_mask() {
     e.selection.end_prompting();
     assert!(e.selection.prompting.is_none() && e.document.edit.recipe().masks.len() == 1);
     // Boxes too small to be a drag are ignored.
-    e.selection.prompting = Some(Prompting {
-        request: subject(e),
-        input: collector(Vec::new(), None),
-        applied: None,
-    });
+    e.selection.prompting = Some(Prompting::new(subject(e), None, e.document.edit.recipe()));
     e.prompt_box([0.5, 0.5], [0.501, 0.501]);
     assert!(
         e.selection
@@ -1027,11 +1208,8 @@ fn a_different_mask_of_the_same_kind_in_the_same_place_is_not_the_one_asked_for(
 #[test]
 fn a_box_starts_over_without_the_clicks_before_it() {
     let f = fixture(0.2);
-    let mut p = Prompting {
-        request: subject(&f.editor),
-        input: collector(vec![at(0.2, 0.2, true)], None),
-        applied: None,
-    };
+    let mut p = Prompting::new(subject(&f.editor), None, f.editor.document.edit.recipe());
+    p.input = collector(vec![at(0.2, 0.2, true)], None);
     assert!(p.input.drag([0.3, 0.3], [0.7, 0.8]));
     assert!(p.input.clicks.is_empty());
     assert_eq!(p.input.bounds, Some([0.3, 0.3, 0.7, 0.8]));
@@ -1274,7 +1452,7 @@ fn aiming_from_a_failed_selections_card_never_passes_the_mask_limit() {
     });
     let g = begin(e, subject(e));
     finish(e, g, Err(Failure::NoSubject));
-    let (request, _) = e.selection.failure.clone().expect("a card");
+    let request = e.selection.failure.clone().expect("a card").request;
     e.change_edit(None, |r| r.masks.push(one));
     let before = e.document.edit.recipe().masks.clone();
     // The card's "Click the subject…", then a click on the photo.
@@ -1328,11 +1506,25 @@ fn an_aimed_selection_never_passes_the_limits() {
             op: MaskOp::Add,
         },
     );
-    aim(e, request);
+    aim(e, request.clone());
     e.change_edit(None, |r| {
         r.masks[0].components = vec![gradient; crate::model::masks::MAX_COMPONENTS]
     });
     let before = e.document.edit.recipe().masks.clone();
+    e.prompt_click([0.5, 0.5], true);
+    if e.selection.pending.is_some() {
+        answered(e);
+    }
+    assert_eq!(e.document.edit.recipe().masks, before);
+    // Components added to the mask aimed at change the masks it was aimed
+    // at, which is refused before the limit is asked.
+    assert_eq!(
+        e.messages.line(),
+        "The masks changed. Start Subject again from the mask you want."
+    );
+    // Aiming that begins on a full mask, as a failed selection's card or a
+    // finished setup begins it, is refused for the limit.
+    aim(e, request);
     e.prompt_click([0.5, 0.5], true);
     if e.selection.pending.is_some() {
         answered(e);
@@ -1451,7 +1643,7 @@ fn background_aimed_or_refined_by_hand_asks_for_the_subject_and_stays_inverted()
     e.request_selection(background(e));
     answered(e);
     assert_eq!(
-        e.selection.failure.as_ref().map(|f| &f.1),
+        e.selection.failure.as_ref().map(|f| &f.failure),
         Some(&Failure::NoSubject)
     );
     assert_eq!(e.messages.line(), "No person or animal found");
@@ -1485,6 +1677,242 @@ fn background_aimed_or_refined_by_hand_asks_for_the_subject_and_stays_inverted()
     assert_eq!(
         e.document.edit.history().steps().0.last().unwrap().name,
         "Refine Background"
+    );
+}
+
+/// Masks A (a gradient), B and C, by `kinds`: `true` makes a Subject raster,
+/// `false` a gradient.
+fn three_masks(e: &mut Editor, kinds: [bool; 2]) {
+    let gradient = |name: &str| MaskGroup {
+        name: name.into(),
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.; 2],
+            to: [1.; 2],
+        })],
+        ..Default::default()
+    };
+    e.change_edit(None, |r| r.masks = vec![gradient("A")]);
+    for (name, raster) in ["B", "C"].into_iter().zip(kinds) {
+        if raster {
+            let g = begin(e, subject(e));
+            finish(e, g, Ok(generated(if name == "B" { 50 } else { 51 })));
+        } else {
+            e.change_edit(None, |r| r.masks.push(gradient(name)));
+        }
+    }
+    e.selection.end_prompting();
+    e.messages.clear_line();
+}
+/// Runs what a click started, if anything.
+fn settle(e: &mut Editor) {
+    if e.selection.pending.is_some() {
+        answered(e);
+    }
+}
+
+/// Aiming names its mask by place. Once a mask before it is deleted, that
+/// place holds another mask, and a click is refused rather than joining it.
+#[test]
+fn aiming_at_a_mask_that_moved_joins_no_other_mask() {
+    let mut f = fixture(0.22);
+    let e = &mut f.editor;
+    three_masks(e, [false, false]);
+    let request = tile(
+        e,
+        "Subject",
+        Target::Component {
+            mask: 1,
+            op: MaskOp::Subtract,
+        },
+    );
+    aim(e, request);
+    e.change_edit(None, |r| {
+        r.masks.remove(0);
+    });
+    let before = e.document.edit.recipe().masks.clone();
+    e.prompt_click([0.5, 0.5], true);
+    settle(e);
+    assert_eq!(
+        e.document.edit.recipe().masks,
+        before,
+        "C is left as it was"
+    );
+    assert!(e.selection.prompting.is_none(), "aiming ended");
+    assert_eq!(
+        e.messages.line(),
+        "The masks changed. Start Subject again from the mask you want."
+    );
+}
+
+/// Refining by hand names its component by place too: once a mask before it
+/// is deleted, a click replaces nothing of the mask now there.
+#[test]
+fn refining_a_mask_that_moved_replaces_no_other_raster() {
+    let mut f = fixture(0.22);
+    let e = &mut f.editor;
+    three_masks(e, [true, true]);
+    e.begin_refining(1, 0);
+    assert!(e.selection.prompting.is_some());
+    e.change_edit(None, |r| {
+        r.masks.remove(0);
+    });
+    let before = e.document.edit.recipe().masks.clone();
+    e.prompt_box([0.2, 0.2], [0.7, 0.7]);
+    settle(e);
+    assert_eq!(
+        e.document.edit.recipe().masks,
+        before,
+        "C is left as it was"
+    );
+    assert!(e.selection.prompting.is_none());
+    assert_eq!(
+        e.messages.line(),
+        "The masks changed. Start Subject again from the mask you want."
+    );
+}
+
+/// A refine whose click failed shows the card in the component drawer; its
+/// Try again, once a mask before it is deleted, replaces no gradient of the
+/// mask now there.
+#[test]
+fn trying_a_refine_again_after_the_masks_moved_changes_nothing() {
+    let mut f = fixture(0.22);
+    let e = &mut f.editor;
+    three_masks(e, [true, false]);
+    e.begin_refining(1, 0);
+    let p = e.selection.prompting.as_mut().expect("aiming");
+    p.input = collector(vec![at(0.5, 0.5, true)], None);
+    let request = p.request.clone();
+    let g = begin(e, request);
+    finish(e, g, Err(Failure::NothingThere));
+    assert!(e.selection.failure.is_some(), "a card");
+    e.change_edit(None, |r| {
+        r.masks.remove(0);
+    });
+    let before = e.document.edit.recipe().masks.clone();
+    e.retry_failed_selection();
+    settle(e);
+    assert_eq!(
+        e.document.edit.recipe().masks,
+        before,
+        "C is left as it was"
+    );
+    assert!(e.selection.prompting.is_none());
+    assert_eq!(
+        e.messages.line(),
+        "The masks changed. Start Subject again from the mask you want."
+    );
+}
+
+/// A selection made from a mask's menu while aiming at another is not the
+/// aiming's: the next click refines neither it nor the mask it joined, as
+/// the masks have changed since aiming began.
+#[test]
+fn aiming_does_not_take_up_a_result_from_a_masks_menu() {
+    let mut f = fixture(0.22);
+    let e = &mut f.editor;
+    three_masks(e, [true, true]);
+    e.begin_refining(1, 0);
+    assert!(e.selection.prompting.is_some());
+    // C's Add menu ▸ Sky.
+    let sky = tile(
+        e,
+        "Sky",
+        Target::Component {
+            mask: 2,
+            op: MaskOp::Add,
+        },
+    );
+    e.request_selection(sky);
+    answered(e);
+    let before = e.document.edit.recipe().masks.clone();
+    assert_eq!(before[2].components.len(), 2, "{}", e.messages.line());
+    e.prompt_box([0.2, 0.2], [0.7, 0.7]);
+    settle(e);
+    assert_eq!(
+        e.document.edit.recipe().masks,
+        before,
+        "B and C's Sky are left as they were"
+    );
+    assert!(e.selection.prompting.is_none());
+    assert_eq!(
+        e.messages.line(),
+        "The masks changed. Start Subject again from the mask you want."
+    );
+}
+
+/// Edits to a mask's values, not to which masks and components there are,
+/// leave an aimed click and a failed selection's Try again alone: the mask
+/// named by place is still the same one.
+#[test]
+fn edits_to_a_masks_values_refuse_no_aimed_or_retried_selection() {
+    type Edit = (&'static str, fn(&mut MaskGroup));
+    let edits: [Edit; 5] = [
+        ("name", |g| g.name = "Renamed".into()),
+        ("Amount", |g| g.amount = 0.5),
+        ("hidden", |g| g.hidden = true),
+        ("exposure", |g| g.adjust.exposure = 1.),
+        ("opacity", |g| g.components[0].opacity = 0.5),
+    ];
+    for (what, edit) in edits {
+        // A click while refining B.
+        let mut f = fixture(0.22);
+        let e = &mut f.editor;
+        three_masks(e, [true, true]);
+        e.begin_refining(1, 0);
+        e.change_edit(None, |r| edit(&mut r.masks[1]));
+        e.prompt_box([0.2, 0.2], [0.7, 0.7]);
+        assert_eq!(
+            e.selection.running().map(|r| r.target),
+            Some(Target::Regenerate {
+                mask: 1,
+                component: 0
+            }),
+            "{what}: {}",
+            e.messages.line()
+        );
+        answered(e);
+
+        // Try again on the card of a Subtract from B that failed.
+        let mut f = fixture(0.22);
+        let e = &mut f.editor;
+        three_masks(e, [true, true]);
+        let request = tile(
+            e,
+            "Subject",
+            Target::Component {
+                mask: 1,
+                op: MaskOp::Subtract,
+            },
+        );
+        let g = begin(e, request.clone());
+        finish(e, g, Err(Failure::NoSubject));
+        e.change_edit(None, |r| edit(&mut r.masks[1]));
+        e.retry_failed_selection();
+        assert_eq!(
+            e.selection.running(),
+            Some(&request),
+            "{what}: {}",
+            e.messages.line()
+        );
+        answered(e);
+    }
+}
+
+/// Only a raster is refined: a request naming a gradient is refused before
+/// it runs.
+#[test]
+fn a_refine_of_a_gradient_is_refused() {
+    let mut f = fixture(0.22);
+    let e = &mut f.editor;
+    three_masks(e, [false, false]);
+    let before = e.document.edit.recipe().masks.clone();
+    e.request_selection(tile(e, "Subject", REFINE));
+    settle(e);
+    assert_eq!(e.document.edit.recipe().masks, before);
+    assert_eq!(
+        e.messages.line(),
+        "The masks changed. Start Subject again from the mask you want."
     );
 }
 
@@ -1649,7 +2077,7 @@ fn a_selection_runs_through_the_remote_worker_into_one_mask() {
     let e = &mut f.editor;
     e.request_selection(subject(e));
     answered(e);
-    let (_, failure) = e.selection.failure.clone().unwrap();
+    let failure = e.selection.failure.clone().unwrap().failure;
     assert!(
         matches!(failure, Failure::RuntimeUnavailable(_)),
         "{failure:?}"
@@ -1766,7 +2194,7 @@ fn the_built_program_answers_a_request() {
     aim(e, aimed);
     e.prompt_click([0.5, 0.5], true);
     answered(e);
-    let (_, failure) = e.selection.failure.clone().expect("an answer");
+    let failure = e.selection.failure.clone().expect("an answer").failure;
     assert_eq!(failure, Failure::Failed("sky takes no such input".into()));
     pump(e, "the request's buffers to be let go of", |e| {
         e.extensions.mask_ledger(ID).unwrap().in_use() == 0

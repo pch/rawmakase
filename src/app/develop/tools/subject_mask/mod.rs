@@ -124,7 +124,26 @@ pub(crate) struct Done {
     pub(crate) result: Result<Generated, Failure>,
 }
 
-/// What must still hold when a result arrives for it to be applied.
+/// A selection that failed, for the drawer's card to show and try again.
+#[derive(Clone, Debug)]
+pub(in crate::app) struct Failed {
+    pub(in crate::app) request: Request,
+    pub(in crate::app) failure: Failure,
+    /// The masks as they were when it started, which the request's indices
+    /// name.
+    guard: Guard,
+}
+
+/// The masks as a selection, aiming, a failed selection's card or a setup
+/// found them: what must still hold for a result to be applied
+/// ([`Guard::holds`]), or for a request kept for later to name the same mask
+/// ([`Guard::still_names`]).
+///
+/// Masks have no persistent identity, so the structure hash stands in for
+/// it, and errs both ways. It refuses after any shape edit, a gradient's
+/// handle moved or a brush stroke on another mask among them. And it can
+/// accept masks that only hash the same: a Duplicate, then the original
+/// deleted, leaves the copy at the same place with the same structure.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) struct Guard {
     /// The masks' structure: how many, with which components. Any addition, removal,
@@ -153,6 +172,19 @@ impl Guard {
         }
     }
     fn holds(&self, recipe: &Recipe, target: Target) -> bool {
+        self.same_target(recipe, target) && self.content == content(recipe)
+    }
+    /// Whether a request kept for later (on a card, while aiming, during a
+    /// setup) still names what it named: a new mask always does; a mask or
+    /// component, by place, only while [`Guard::same_target`] holds. It runs
+    /// afresh, so the spots may have changed.
+    fn still_names(&self, recipe: &Recipe, target: Target) -> bool {
+        target == Target::NewMask || self.same_target(recipe, target)
+    }
+    /// Whether `target`'s indices still name the mask and component they
+    /// named: the masks' structure is as it was, and a regenerated
+    /// component's shape too. The spots may have changed.
+    fn same_target(&self, recipe: &Recipe, target: Target) -> bool {
         let same_shape = match target {
             Target::Regenerate { mask, component } => {
                 recipe
@@ -165,7 +197,7 @@ impl Guard {
             }
             _ => true,
         };
-        same_shape && self.structure == structure(&recipe.masks) && self.content == content(recipe)
+        same_shape && self.structure == structure(&recipe.masks)
     }
 }
 /// The masks' structure, not their values.
@@ -184,6 +216,14 @@ fn structure(masks: &[MaskGroup]) -> u64 {
         }
     }
     h.finish()
+}
+/// Why a request for a mask or component by its place is refused once the
+/// masks changed since it was made: that place may name another one now.
+fn masks_changed(generator: &Offer) -> String {
+    format!(
+        "The masks changed. Start {} again from the mask you want.",
+        generator.name()
+    )
 }
 /// The bounding box (fractions of the photo) of a raster's selected pixels.
 fn raster_extent(id: &str) -> Option<[f32; 4]> {
@@ -231,6 +271,11 @@ pub(in crate::app) fn content(recipe: &Recipe) -> u64 {
 struct Pending {
     request: Request,
     guard: Guard,
+    /// Started by the open aiming's click or box: its result is the one
+    /// aiming refines next. A selection from a mask's menu meanwhile is
+    /// not, nor one of an aiming that has since been replaced
+    /// ([`Selection::begin_prompting`]).
+    aimed: bool,
     /// From its input rendered until its answer is kept.
     call: Call,
 }
@@ -304,6 +349,32 @@ pub(in crate::app) struct Prompting {
     pub(in crate::app) input: Collector,
     /// The mask and component the first result made (or the one being regenerated).
     applied: Option<(usize, usize)>,
+    /// The masks as they were when aiming began, or the latest result was
+    /// applied: the mask list and Undo stay live while aiming, and the
+    /// indices above name a mask by place.
+    guard: Guard,
+}
+impl Prompting {
+    fn new(request: Request, applied: Option<(usize, usize)>, recipe: &Recipe) -> Self {
+        Self {
+            guard: Guard::of(recipe, aimed_target(request.target, applied)),
+            request,
+            input: Collector::default(),
+            applied,
+        }
+    }
+    /// What the next click or box does.
+    fn target(&self) -> Target {
+        aimed_target(self.request.target, self.applied)
+    }
+}
+/// What a click or box does while aiming at `asked`: makes it, or, once a
+/// result was `applied`, refines that.
+fn aimed_target(asked: Target, applied: Option<(usize, usize)>) -> Target {
+    match applied {
+        Some((mask, component)) => Target::Regenerate { mask, component },
+        None => asked,
+    }
 }
 
 #[derive(Default)]
@@ -314,7 +385,7 @@ pub(in crate::app) struct Selection {
     task: Task,
     pending: Option<Pending>,
     /// What the last attempt ended in, for the drawer, until the next.
-    failure: Option<(Request, Failure)>,
+    failure: Option<Failed>,
     prompt: Option<Prompt>,
     worker: worker::Worker,
     /// Rasters of results not taken while another selection was running, to let go of
@@ -351,6 +422,15 @@ impl Selection {
     /// The extensions' requests to cancel at the program.
     pub(in crate::app) fn take_withdrawn(&mut self) -> Vec<(String, u64)> {
         std::mem::take(&mut self.withdrawn)
+    }
+    /// Starts aiming as `prompting` says. A click of an earlier aiming
+    /// still running is not this one's: its result is applied, but not
+    /// refined by this aiming's clicks.
+    fn begin_prompting(&mut self, prompting: Prompting) {
+        if let Some(pending) = &mut self.pending {
+            pending.aimed = false;
+        }
+        self.prompting = Some(prompting);
     }
     /// Stops aiming (Done, Escape, a new photo).
     pub(in crate::app) fn end_prompting(&mut self) {
@@ -428,20 +508,60 @@ impl Editor {
         // The models find the subject and the sky by themselves; clicks only refine.
         self.start_selection(request, None);
     }
-    /// Whether the masks have room for what `request` adds: another mask, or
-    /// another component of the mask it names. `Err` is the sentence to show.
+    /// Whether the masks have room for what `request` adds (another mask, or
+    /// another component of the mask it names) and still have the mask or
+    /// component it names. `Err` is the sentence to show.
     fn room_for(&self, request: &Request) -> Result<(), String> {
         let masks = &self.document.edit.recipe().masks;
+        // A mask or component that is gone was deleted since the request
+        // was made, as a failed selection's card keeps it: the photo may
+        // well have room.
+        let changed = || masks_changed(&request.generator);
         match request.target {
             Target::NewMask => {
                 crate::model::masks::room_for_another(masks).map_err(|f| f.message())
             }
-            // A mask that is gone is refused as before, as no room.
             Target::Component { mask, .. } => match masks.get(mask) {
                 Some(group) => group.room_for_another().map_err(|f| f.message()),
-                None => Err(crate::model::masks::MasksFull.message()),
+                None => Err(changed()),
             },
-            Target::Regenerate { .. } => Ok(()),
+            // Only a raster is refined; another shape there is another
+            // component than the one asked for.
+            Target::Regenerate { mask, component } => masks
+                .get(mask)
+                .and_then(|m| m.components.get(component))
+                .filter(|c| matches!(c.shape, MaskShape::Bitmap(_)))
+                .map(|_| ())
+                .ok_or_else(changed),
+        }
+    }
+    /// The failed request on the drawer's card, to try again. Its indices
+    /// name a mask by its place, so when the masks changed since (a mask
+    /// deleted, Undo) the card goes and the user is asked to choose again,
+    /// rather than the selection joining whatever mask is there now.
+    pub(in crate::app) fn take_failed_request(&mut self) -> Option<Request> {
+        let failed = self.selection.failure.as_ref()?;
+        let request = &failed.request;
+        if !failed
+            .guard
+            .still_names(self.document.edit.recipe(), request.target)
+        {
+            let why = masks_changed(&request.generator);
+            self.selection.failure = None;
+            self.messages.warn(why);
+            return None;
+        }
+        Some(request.clone())
+    }
+    /// The card's Try again. A failed click is retried with its clicks, not
+    /// as an automatic selection.
+    pub(in crate::app) fn retry_failed_selection(&mut self) {
+        if self.selection.prompting.is_some() {
+            self.selection.failure = None;
+            self.run_prompt();
+        } else if let Some(request) = self.take_failed_request() {
+            self.selection.failure = None;
+            self.request_selection(request);
         }
     }
     /// Whether `generator` can be aimed with now: it takes clicks, and its
@@ -459,14 +579,12 @@ impl Editor {
         }
         self.selection.failure = None;
         let hint = request.generator.aim_hint();
-        self.selection.prompting = Some(Prompting {
-            applied: match request.target {
-                Target::Regenerate { mask, component } => Some((mask, component)),
-                _ => None,
-            },
-            request,
-            input: Collector::default(),
-        });
+        let applied = match request.target {
+            Target::Regenerate { mask, component } => Some((mask, component)),
+            _ => None,
+        };
+        let prompting = Prompting::new(request, applied, self.document.edit.recipe());
+        self.selection.begin_prompting(prompting);
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
         self.messages.note(hint);
     }
@@ -507,11 +625,12 @@ impl Editor {
             return;
         }
         self.selection.failure = None;
-        self.selection.prompting = Some(Prompting {
+        let prompting = Prompting::new(
             request,
-            input: Collector::default(),
-            applied: Some((mask, component)),
-        });
+            Some((mask, component)),
+            self.document.edit.recipe(),
+        );
+        self.selection.begin_prompting(prompting);
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
         self.messages
             .note("Click the part of the photo to add, Alt-click to leave out");
@@ -612,11 +731,19 @@ impl Editor {
         };
         let request = Request {
             generator: p.request.generator.clone(),
-            target: match p.applied {
-                Some((mask, component)) => Target::Regenerate { mask, component },
-                None => p.request.target,
-            },
+            target: p.target(),
         };
+        // Clicks, boxes and Try again alike: a mask named by place is the
+        // same one only while the masks are as they were.
+        if !p
+            .guard
+            .still_names(self.document.edit.recipe(), request.target)
+        {
+            self.selection.end_prompting();
+            self.selection.failure = None;
+            self.messages.warn(masks_changed(&request.generator));
+            return;
+        }
         let input = p.input.input();
         self.selection.failure = None;
         self.start_selection(request, Some(input));
@@ -654,6 +781,7 @@ impl Editor {
         let recipe = self.document.edit.recipe().clone();
         self.selection.pending = Some(Pending {
             guard: Guard::of(&recipe, request.target),
+            aimed: input.is_some(),
             request,
             call: Call {
                 load,
@@ -909,14 +1037,9 @@ impl Editor {
                 self.messages.done(format!("{what} installed"));
                 if let Some((request, _, guard, then)) = waiting {
                     self.selection.prompt = None;
-                    // Indices name the mask it was asked for only while the
-                    // masks are as they were; a new mask needs no such thing.
-                    let target = request.target;
-                    if target != Target::NewMask
-                        && !guard.holds(self.document.edit.recipe(), target)
-                    {
+                    if !guard.still_names(self.document.edit.recipe(), request.target) {
                         self.messages.warn(format!(
-                            "The masks changed while setting up; choose where to use {} again",
+                            "The masks changed while setting up. Start {} again from the mask you want.",
                             request.generator.name()
                         ));
                     } else {
@@ -983,6 +1106,7 @@ impl Editor {
             return;
         };
         let request = pending.request;
+        let aimed = pending.aimed;
         let generated = match result {
             Ok(generated) => generated,
             Err(Failure::Cancelled) => return,
@@ -1003,7 +1127,11 @@ impl Editor {
             }
             Err(failure) => {
                 self.messages.fail(failure.message());
-                self.selection.failure = Some((request, failure));
+                self.selection.failure = Some(Failed {
+                    request,
+                    failure,
+                    guard: pending.guard,
+                });
                 return;
             }
         };
@@ -1092,8 +1220,9 @@ impl Editor {
             self.discard_raster(&id);
         }
         if let Some((mask, component)) = selected {
-            if let Some(p) = &mut self.selection.prompting {
+            if aimed && let Some(p) = &mut self.selection.prompting {
                 p.applied = Some((mask, component));
+                p.guard = Guard::of(self.document.edit.recipe(), p.target());
             }
             self.view.masking.select_after_selection(mask, component);
             // The render the edit started was scheduled before the new mask was

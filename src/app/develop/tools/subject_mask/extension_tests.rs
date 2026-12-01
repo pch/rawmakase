@@ -442,7 +442,7 @@ fn an_input_a_mask_generator_doesnt_take_is_refused_before_it_is_sent() {
     );
     pump(e, "the refusal", settled);
     assert!(
-        matches!(&e.selection.failure, Some((_, Failure::Failed(why))) if why.contains("box")),
+        matches!(&e.selection.failure, Some(Failed { failure: Failure::Failed(why), .. }) if why.contains("box")),
         "{:?}",
         e.selection.failure
     );
@@ -466,13 +466,16 @@ fn an_extensions_failures_and_stale_answers_record_nothing() {
     ] {
         e.request_selection(tile(e, name));
         pump(e, name, settled);
-        assert_eq!(e.selection.failure.as_ref().map(|(_, f)| f), Some(&failure));
+        assert_eq!(
+            e.selection.failure.as_ref().map(|f| &f.failure),
+            Some(&failure)
+        );
         assert!(e.document.edit.recipe().masks.is_empty() && !busy_row(e));
     }
     e.request_selection(tile(e, "Unnamed"));
     pump(e, "Unnamed", settled);
     assert!(
-        matches!(&e.selection.failure, Some((_, Failure::Failed(why))) if why.contains("model")),
+        matches!(&e.selection.failure, Some(Failed { failure: Failure::Failed(why), .. }) if why.contains("model")),
         "{:?}",
         e.selection.failure
     );
@@ -545,7 +548,13 @@ fn an_extensions_failures_and_stale_answers_record_nothing() {
     e.request_selection(tile(e, "Crash"));
     pump(e, "the crash", settled);
     assert!(!busy_row(e));
-    assert!(matches!(e.selection.failure, Some((_, Failure::Failed(_)))));
+    assert!(matches!(
+        e.selection.failure,
+        Some(Failed {
+            failure: Failure::Failed(_),
+            ..
+        })
+    ));
     assert_eq!(e.document.edit.history().steps().1, steps);
     pump(e, "the crash's buffers", |e| leased(e) == 0);
     e.request_selection(tile(e, "Blob"));
@@ -852,8 +861,58 @@ fn a_setup_finished_after_its_mask_moved_doesnt_go_on() {
     assert_eq!(e.document.edit.recipe().masks, [flat]);
     assert_eq!(
         e.messages.line(),
-        "The masks changed while setting up; choose where to use Setup again"
+        "The masks changed while setting up. Start Setup again from the mask you want."
     );
+}
+
+/// A spot added while a model is set up leaves the masks as they were: the
+/// selection asked for goes on once it is set up, and selects from the photo
+/// as it is then.
+#[test]
+fn a_setup_finished_after_a_spot_was_added_goes_on() {
+    let mut f = fixture(0.44);
+    let folder = f.folder.clone();
+    let e = &mut f.editor;
+    e.request_selection(tile(e, "Blob"));
+    pump(e, "Blob", settled);
+    let mut setup = tile(e, "Setup");
+    setup.target = Target::Component {
+        mask: 0,
+        op: MaskOp::Add,
+    };
+    e.request_selection(setup);
+    pump(e, "Setup", settled);
+    assert!(matches!(e.selection.prompt, Some(Prompt::Setup { .. })));
+    e.setup_generator(&offer(e, "Setup"));
+    pump(e, "the setup to start", |e| {
+        matches!(
+            e.extensions.mask_setup(ID, "setup"),
+            Some(mask_generator::Setup::Running { done: Some(_), .. })
+        )
+    });
+    e.change_edit(None, |r| {
+        r.retouch.push(crate::model::retouch::RetouchOp {
+            mode: Default::default(),
+            shape: crate::model::retouch::RetouchShape::Spot {
+                center: [0.5, 0.5],
+                radius: 0.05,
+            },
+            feather: 0.5,
+            opacity: 1.,
+            offset: [0.1, 0.],
+            patch: None,
+        });
+    });
+    std::fs::write(folder.join("finish-setup"), b"").unwrap();
+    pump(e, "the setup to finish", |e| {
+        e.extensions.mask_setup(ID, "setup").is_none() && e.selection.prompt.is_none()
+    });
+    assert_ne!(
+        e.messages.line(),
+        "The masks changed while setting up. Start Setup again from the mask you want."
+    );
+    pump(e, "the selection", settled);
+    assert_eq!(e.document.edit.recipe().masks[0].components.len(), 2);
 }
 
 #[test]
