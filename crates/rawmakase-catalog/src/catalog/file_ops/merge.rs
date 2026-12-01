@@ -100,10 +100,11 @@ pub enum Collisions {
 pub struct MergeCounts {
     /// The folder merged, by name.
     pub folder: String,
-    /// Its root and logical path, and the logical path of the folder it is
-    /// merged with, in the root it goes into.
+    /// Its root and logical path, and the root and logical path of the
+    /// folder it is merged with.
     pub root: RootId,
     pub from: String,
+    pub to_root: RootId,
     pub to: String,
     /// Catalog photos that move into it (virtual copies included), not
     /// counting the clashes.
@@ -160,6 +161,7 @@ impl Watch<'_> {
 pub(super) struct Clash {
     pub root: RootId,
     pub from: String,
+    pub to_root: RootId,
     pub to: String,
 }
 
@@ -313,8 +315,45 @@ pub(super) fn clash_at(
     Ok((is_dir && !itself).then(|| Clash {
         root,
         from: folder.to_string(),
+        to_root,
         to: join(parent, there),
     }))
+}
+
+/// The root folder of the catalog named as `root`'s folder at logical path
+/// `folder` in directory `dir`, when one is there: what moving the folder
+/// beside the roots into `dir` would merge into. A folder of that name there
+/// that isn't a root of the catalog is no root to merge into.
+pub(super) fn root_clash_at(
+    catalog: &Catalog,
+    root: RootId,
+    folder: &str,
+    dir: &Path,
+) -> Result<Option<Clash>, FileOpError> {
+    let Some(name) = names(folder).last().filter(|_| !folder.is_empty()) else {
+        return Ok(None);
+    };
+    let Ok(there) = std::fs::canonicalize(dir.join(name)) else {
+        return Ok(None);
+    };
+    let computer = &catalog.opener.computer.id;
+    let roots: Vec<RootId> = catalog
+        .db
+        .read(sql!("SELECT id FROM roots ORDER BY id"), &[])?;
+    for to_root in roots {
+        let at = super::super::locations::logical_location(&catalog.db, computer, to_root, "")?;
+        if at.and_then(|p| std::fs::canonicalize(p).ok()).as_ref() == Some(&there)
+            && to_root != root
+        {
+            return Ok(Some(Clash {
+                root,
+                from: folder.to_string(),
+                to_root,
+                to: String::new(),
+            }));
+        }
+    }
+    Ok(None)
 }
 
 /// What planning merges reads once.
@@ -325,7 +364,6 @@ struct Cx<'a> {
     located: &'a HashMap<FolderId, Located>,
     photos: &'a [PhotoRow],
     by_id: HashMap<PhotoId, &'a PhotoRow>,
-    to_root: RootId,
 }
 
 /// A photo whose name is taken there, before its files are compared.
@@ -356,8 +394,8 @@ struct Pending {
     levels: Vec<Level>,
 }
 
-/// Plans merging each of `clashes` into the folder of its name in
-/// `to_root`, on this computer, for run `batch`, partial copies named from
+/// Plans merging each of `clashes` into the folder of its name, on this
+/// computer, for run `batch`, partial copies named from
 /// `index` on. A merge that can't be planned at all (the folder offline,
 /// its destination unable to take files) stays, with why; anything else
 /// that stops the plan (a catalog that can't be read, Stop) is an error.
@@ -365,7 +403,6 @@ pub(super) fn plan(
     catalog: &Catalog,
     disk: &dyn Disk,
     clashes: Vec<Clash>,
-    to_root: RootId,
     batch: &BatchId,
     index: &mut usize,
     watch: Watch<'_>,
@@ -389,7 +426,6 @@ pub(super) fn plan(
         located: &located,
         photos: &photos,
         by_id: photos.iter().map(|p| (p.id(), p)).collect(),
-        to_root,
     };
     let mut pending = Vec::new();
     let mut stays = Vec::new();
@@ -397,7 +433,7 @@ pub(super) fn plan(
         let mut merge = MergeMove {
             root: clash.root,
             from: clash.from.clone(),
-            to_root,
+            to_root: clash.to_root,
             to: clash.to.clone(),
             trees: Vec::new(),
             merged: Vec::new(),
@@ -408,6 +444,7 @@ pub(super) fn plan(
                 folder: names(&clash.from).last().unwrap_or_default().to_string(),
                 root: clash.root,
                 from: clash.from.clone(),
+                to_root: clash.to_root,
                 to: clash.to.clone(),
                 ..MergeCounts::default()
             },
@@ -456,7 +493,7 @@ fn level(
             "Folders in the Trash, or holding the catalog or RAWmakase's own folders, can't be merged.",
         ));
     }
-    let target = cx.files.destination(cx.to_root, to)?;
+    let target = cx.files.destination(merge.to_root, to)?;
     if target.dir.starts_with(&source) || source.starts_with(&target.dir) {
         return Err(refuse(INTO_ITSELF));
     }
@@ -590,7 +627,7 @@ fn level(
             .or_else(|| target.names.iter().find(|n| target.rules.key(n) == key))
             .cloned();
         let result = match there {
-            None => super::tree::relocate(cx.catalog, cx.disk, root, &inner, cx.to_root, to)
+            None => super::tree::relocate(cx.catalog, cx.disk, root, &inner, merge.to_root, to)
                 .map(|tree| merge.trees.push(tree)),
             Some(there) => {
                 let is_dir = cx

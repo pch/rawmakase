@@ -165,6 +165,19 @@ pub enum FileOp {
         to_root: RootId,
         parent: String,
     },
+    /// Moves several folders (or one), each at its root and logical path,
+    /// out of their roots into directory `dir`, beside the catalog's roots
+    /// (the folder a drive's root folders are in): each becomes a root of
+    /// the catalog, named as it is, its catalog folders keeping their ids.
+    /// On the same drive by one rename, onto another by a copy of its whole
+    /// tree. Checked as [`Self::MoveFolders`] is: a folder that can't go
+    /// stays, and one whose name a root folder of the catalog has there may
+    /// be merged with it. A folder of a root nested in another can't go,
+    /// nor one into a directory inside a root.
+    MoveFoldersBeside {
+        folders: Vec<(RootId, String)>,
+        dir: PathBuf,
+    },
     /// Moves root folder `root` into logical folder `parent` of another
     /// root, `to_root` (#586), with every catalog folder of it: on its
     /// drive by one rename, onto another by a copy of its whole tree, as
@@ -666,7 +679,9 @@ pub fn plan_watched(
         hashing: Some(hashing),
     };
     match op {
-        op @ (FileOp::MoveFolder { .. } | FileOp::MoveFolders { .. }) => plan::plan_as(
+        op @ (FileOp::MoveFolder { .. }
+        | FileOp::MoveFolders { .. }
+        | FileOp::MoveFoldersBeside { .. }) => plan::plan_as(
             catalog,
             op,
             &disk::Real,
@@ -776,6 +791,8 @@ pub fn outcome(catalog: &super::Catalog, batch: &BatchId) -> anyhow::Result<Outc
 mod arrive_tests;
 #[cfg(test)]
 mod batch_tests;
+#[cfg(test)]
+mod beside_tests;
 #[cfg(test)]
 mod copy_tests;
 #[cfg(test)]

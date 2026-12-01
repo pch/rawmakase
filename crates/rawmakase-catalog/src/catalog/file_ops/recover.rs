@@ -401,6 +401,7 @@ fn decide(
         | Kind::RenameFolder
         | Kind::MoveFolder
         | Kind::MoveRoot
+        | Kind::NewRoot
             if item
                 .members
                 .iter()
@@ -621,7 +622,7 @@ pub(super) fn outcome_of(item: &Item) -> ItemOutcome {
             },
             Subject::Folder(_) => ItemResult::Unchanged(item.error.clone()),
             Subject::Tree(_) => match item.kind {
-                Kind::MoveFolder | Kind::MoveRoot => ItemResult::FolderMoved,
+                Kind::MoveFolder | Kind::MoveRoot | Kind::NewRoot => ItemResult::FolderMoved,
                 _ => ItemResult::FolderRenamed,
             },
             Subject::TrashTree(_) if super::tree_trash::trashed(item) => ItemResult::Trashed,

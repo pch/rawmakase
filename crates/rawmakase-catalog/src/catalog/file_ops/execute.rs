@@ -103,6 +103,7 @@ pub(super) fn execute_with(
         | Kind::RenameFolder
         | Kind::MoveFolder
         | Kind::MoveRoot
+        | Kind::NewRoot
         | Kind::TrashFolder
         | Kind::ImportCopy => {
             let lock = super::lock::acquire(catalog)?;
@@ -290,6 +291,7 @@ impl Run<'_> {
                     Kind::RenameFolder
                     | Kind::MoveFolder
                     | Kind::MoveRoot
+                    | Kind::NewRoot
                     | Kind::TrashFolder
                     | Kind::ImportCopy => {}
                 }
@@ -479,13 +481,20 @@ impl Run<'_> {
             return Ok(());
         }
         let involved = tree.state.photos.iter().any(|p| busy.contains(p));
+        // A folder that becomes a root is journalled as its own kind; one
+        // a merge moves whole into a root's folder as a folder move.
+        let kind = match (&tree.state.new_root, self.kind) {
+            (Some(_), _) => Kind::NewRoot,
+            (None, Kind::NewRoot) => Kind::MoveFolder,
+            (None, kind) => kind,
+        };
         // To another volume, its tree is copied.
         if let Some(copy) = &tree.copy {
             return super::tree_copy::run(
                 &self.cx(),
                 catalog,
                 self.batch,
-                self.kind,
+                kind,
                 tree,
                 copy,
                 involved,
@@ -507,7 +516,7 @@ impl Run<'_> {
                 w,
                 self.batch,
                 self.computer,
-                self.kind,
+                kind,
                 state,
                 &tree.state,
                 (&tree.source, &tree.destination, tree.id),
@@ -1628,6 +1637,7 @@ pub(super) fn complete(
             | Kind::RenameFolder
             | Kind::MoveFolder
             | Kind::MoveRoot
+            | Kind::NewRoot
             | Kind::TrashFolder
             | Kind::ImportCopy => Some("not a photo operation".into()),
         },
