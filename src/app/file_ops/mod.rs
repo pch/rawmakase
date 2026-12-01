@@ -50,7 +50,8 @@ mod folders;
 use folders::ChoosingParent;
 mod import;
 pub(crate) use import::{
-    Drive, ImportPlanned, Scanned as ImportScanned, Thumbnail as ImportThumbnail,
+    Drive, FoundSome as ImportFound, ImportPlanned, Scanned as ImportScanned,
+    Thumbnail as ImportThumbnail,
 };
 
 /// A Trash that takes nothing, for tests whose operations have no file to

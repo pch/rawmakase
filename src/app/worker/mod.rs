@@ -161,6 +161,8 @@ pub(crate) enum Event {
     /// Import Photos' attached drives, for dialog `.0` (see
     /// `app::file_ops::import`).
     ImportVolumes(u64, Vec<crate::app::file_ops::Drive>),
+    /// What Import Photos' scan of its source found next, as it reads it.
+    ImportFound(Box<crate::app::file_ops::ImportFound>),
     /// Import Photos' scan of its source finished, or failed.
     ImportScanned(Box<crate::app::file_ops::ImportScanned>),
     /// One of the scan's photos' thumbnails.

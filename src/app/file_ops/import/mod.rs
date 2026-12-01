@@ -36,6 +36,7 @@ use crate::catalog::{CatalogLocation, Choice, NewPhotoDefaults};
 use crate::export_settings::{Decimal, NameContext, NameTemplate};
 use eframe::egui::{self, Vec2};
 use rawmakase_cancel::Cancel;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -43,7 +44,7 @@ use std::sync::{Arc, Mutex};
 mod scan;
 mod settings;
 pub(in crate::app) use scan::FileReader;
-pub(crate) use scan::{Scanned, Thumbnail};
+pub(crate) use scan::{FoundSome, Scanned, Thumbnail};
 pub(in crate::app) use settings::ImportCopySettings;
 
 /// Tells each dialog, scan, plan and run of Import Photos from every other.
@@ -65,7 +66,6 @@ struct Row {
     source: ImportSource,
     duplicate: Option<Duplicate>,
     checked: bool,
-    thumbnail: Option<egui::TextureHandle>,
 }
 
 /// Where the source's scan is.
@@ -102,9 +102,14 @@ pub(super) struct Importing {
     /// other are dropped.
     generation: u64,
     scan: Scan,
+    /// The photos found so far, in path order: the scan adds them as it
+    /// reads them, and their suspected duplicates once it is done.
     rows: Vec<Row>,
     /// Files and folders the scan couldn't read, with why.
     unreadable: Vec<(PathBuf, String)>,
+    /// The thumbnails read, by photo file: one can come in before the
+    /// scan has read its photo.
+    textures: HashMap<PathBuf, egui::TextureHandle>,
     /// Stops the thumbnails being read.
     thumbnails: Arc<AtomicBool>,
     reader: FileReader,
@@ -273,6 +278,8 @@ impl Importing {
         self.stop_reads();
         self.rows.clear();
         self.unreadable.clear();
+        self.textures.clear();
+        self.thumbnails = Arc::new(AtomicBool::new(false));
         self.planned = None;
         self.changed = false;
         self.choices.clear();
@@ -295,6 +302,7 @@ impl Importing {
                 catalog: self.catalog.clone(),
                 reader: self.reader.clone(),
                 cancel,
+                thumbnails: self.thumbnails.clone(),
                 progress,
             },
             events.clone(),
@@ -310,9 +318,10 @@ impl Importing {
     ) {
         self.thumbnails.store(true, Ordering::Relaxed);
         self.thumbnails = Arc::new(AtomicBool::new(false));
-        let missing: Vec<(usize, PathBuf)> = (self.rows.iter().enumerate())
-            .filter(|(_, r)| r.thumbnail.is_none())
-            .map(|(i, r)| (i, r.source.file.path.clone()))
+        let missing: Vec<PathBuf> = (self.rows.iter())
+            .map(|r| &r.source.file.path)
+            .filter(|path| !self.textures.contains_key(*path))
+            .cloned()
             .collect();
         if !missing.is_empty() {
             scan::thumbnails(
@@ -463,6 +472,7 @@ impl Editor {
             scan: Scan::None,
             rows: Vec::new(),
             unreadable: Vec::new(),
+            textures: HashMap::new(),
             thumbnails: Arc::new(AtomicBool::new(false)),
             reader: self.import_reader(),
             editor: None,
@@ -512,11 +522,36 @@ impl Editor {
         }
     }
 
-    /// The source was scanned: its photos are listed, checked, the suspected
-    /// duplicates marked, and their thumbnails read. A scan of an earlier
-    /// source is dropped.
+    /// The scan of the source shown found more: its photos are listed,
+    /// checked, as it reads them. What an earlier scan found is dropped.
+    pub(in crate::app) fn import_found(&mut self, found: FoundSome) {
+        let State::Importing(d) = &mut self.file_ops.state else {
+            return;
+        };
+        if found.generation != d.generation || !matches!(d.scan, Scan::Reading { .. }) {
+            return;
+        }
+        for f in found.found {
+            match f {
+                scan::Found::Photo(mut source) => {
+                    // The region's number format, as Rename Photos names
+                    // with it.
+                    source.fields.decimal = d.decimal;
+                    d.rows.push(Row {
+                        source: *source,
+                        duplicate: None,
+                        checked: true,
+                    });
+                }
+                scan::Found::Unreadable { path, why } => d.unreadable.push((path, why)),
+            }
+        }
+    }
+
+    /// The source was scanned: its photos' suspected duplicates are marked,
+    /// and the choices planned. A scan of an earlier source is dropped; one
+    /// that failed lists nothing.
     pub(in crate::app) fn import_scanned(&mut self, scanned: Scanned) {
-        let (events, ctx) = (self.tx.clone(), self.context.clone());
         let State::Importing(d) = &mut self.file_ops.state else {
             return;
         };
@@ -524,30 +559,20 @@ impl Editor {
             return;
         }
         match scanned.result {
-            Ok((found, duplicates)) => {
-                let mut photos = 0;
-                for f in found {
-                    match f {
-                        scan::Found::Photo(mut source) => {
-                            // The region's number format, as Rename Photos
-                            // names with it.
-                            source.fields.decimal = d.decimal;
-                            let duplicate = duplicates.get(photos).copied().flatten();
-                            photos += 1;
-                            d.rows.push(Row {
-                                source: *source,
-                                duplicate,
-                                checked: true,
-                                thumbnail: None,
-                            });
-                        }
-                        scan::Found::Unreadable { path, why } => d.unreadable.push((path, why)),
-                    }
+            Ok(duplicates) => {
+                for (row, duplicate) in d.rows.iter_mut().zip(duplicates) {
+                    row.duplicate = duplicate;
                 }
+                d.unreadable.sort_by(|a, b| a.0.cmp(&b.0));
                 d.scan = Scan::Done;
-                d.read_thumbnails(&events, &ctx);
             }
-            Err(why) => d.scan = Scan::Failed(why),
+            Err(why) => {
+                d.thumbnails.store(true, Ordering::Relaxed);
+                d.textures.clear();
+                d.rows.clear();
+                d.unreadable.clear();
+                d.scan = Scan::Failed(why);
+            }
         }
         self.plan_import();
     }
@@ -558,12 +583,18 @@ impl Editor {
         let State::Importing(d) = &mut self.file_ops.state else {
             return;
         };
-        if thumbnail.generation != d.generation {
+        // One read before a failed scan stopped them has nothing to show.
+        if thumbnail.generation != d.generation || matches!(d.scan, Scan::Failed(_)) {
             return;
         }
-        if let (Some(row), Some(image)) = (d.rows.get_mut(thumbnail.index), thumbnail.image) {
-            let name = format!("import-thumbnail-{}-{}", d.generation, thumbnail.index);
-            row.thumbnail = Some(ctx.load_texture(name, image, egui::TextureOptions::LINEAR));
+        if let Some(image) = thumbnail.image {
+            let name = format!(
+                "import-thumbnail-{}-{}",
+                d.generation,
+                thumbnail.path.display()
+            );
+            let texture = ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
+            d.textures.insert(thumbnail.path, texture);
         }
     }
 
@@ -1223,6 +1254,16 @@ fn source_section(
         {
             shown.subfolders_changed = true;
         }
+        if let Scan::Reading { progress, .. } = &d.scan
+            && !d.rows.is_empty()
+        {
+            // The photos read so far are in the well below.
+            let line = reading(progress);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                note(ui, line, palette.tone(Tone::LABEL));
+            });
+            return;
+        }
         if !matches!(d.scan, Scan::Done) || d.rows.is_empty() {
             return;
         }
@@ -1264,26 +1305,18 @@ fn photos_section(
             let inner = Vec2::new(ui.available_width(), height - 2. * space::M);
             ui.set_min_size(inner);
             ui.set_max_size(inner);
+            if matches!(d.scan, Scan::Reading { .. }) {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(100));
+            }
             let message = match &d.scan {
                 Scan::None => Some((
                     "Choose a card or folder to import from.".to_string(),
                     palette.tone(Tone::MUTED),
                 )),
+                Scan::Reading { .. } if !d.rows.is_empty() => None,
                 Scan::Reading { progress, .. } => {
-                    let (read, found) = (
-                        progress.read.load(Ordering::Relaxed),
-                        progress.found.load(Ordering::Relaxed),
-                    );
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(100));
-                    Some((
-                        if found == 0 {
-                            "Looking for photos…".to_string()
-                        } else {
-                            format!("Reading {} of {found} photos…", (read + 1).min(found))
-                        },
-                        palette.tone(Tone::MUTED),
-                    ))
+                    Some((reading(progress), palette.tone(Tone::MUTED)))
                 }
                 Scan::Failed(why) => Some((why.clone(), palette.warning())),
                 Scan::Done if d.rows.is_empty() && d.unreadable.is_empty() => {
@@ -1324,7 +1357,8 @@ fn photos_section(
                     ui.horizontal_wrapped(|ui| {
                         let skip = d.settings.skip_duplicates;
                         for row in &mut d.rows {
-                            cell(ui, palette, row, skip);
+                            let texture = d.textures.get(&row.source.file.path);
+                            cell(ui, palette, row, texture, skip);
                         }
                     });
                     for (path, why) in &d.unreadable {
@@ -1333,6 +1367,19 @@ fn photos_section(
                     }
                 });
         });
+}
+
+/// How far the scan `progress` tells of is: "Reading 140 of 302 photos…".
+fn reading(progress: &scan::Progress) -> String {
+    let (read, found) = (
+        progress.read.load(Ordering::Relaxed),
+        progress.found.load(Ordering::Relaxed),
+    );
+    if found == 0 {
+        "Looking for photos…".to_string()
+    } else {
+        format!("Reading {} of {found} photos…", (read + 1).min(found))
+    }
 }
 
 /// A photo's thumbnail and checkbox, with what marks it: a suspected
@@ -1344,6 +1391,7 @@ fn cell(
     ui: &mut egui::Ui,
     palette: &crate::app::ui::theme::Palette,
     row: &mut Row,
+    texture: Option<&egui::TextureHandle>,
     skip_duplicates: bool,
 ) {
     const EDGE: f32 = 112.;
@@ -1362,7 +1410,7 @@ fn cell(
     let dimmed = !importable || !row.checked;
     ui.painter()
         .rect_filled(thumb, radius::CONTROL, palette.tone(Tone::DEEP));
-    if let Some(texture) = &row.thumbnail {
+    if let Some(texture) = texture {
         let size = texture.size_vec2();
         let scale = (EDGE / size.x.max(size.y).max(1.)).min(1.);
         let image = egui::Rect::from_center_size(thumb.center(), size * scale);
@@ -2002,6 +2050,22 @@ impl super::FileOps {
             })
             .collect()
     }
+    /// The photos shown with a thumbnail, by name.
+    pub(in crate::app) fn import_thumbnails(&mut self) -> Vec<String> {
+        let d = self.importing();
+        (d.rows.iter())
+            .filter(|r| d.textures.contains_key(&r.source.file.path))
+            .map(|r| {
+                r.source
+                    .file
+                    .path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    }
     pub(in crate::app) fn import_unreadable(&mut self) -> Vec<(PathBuf, String)> {
         self.importing().unreadable.clone()
     }
@@ -2057,5 +2121,96 @@ mod layout_tests {
             assert_eq!(*ui.style(), before);
         });
         output.textures_delta.clear();
+    }
+}
+
+/// Import Photos while it reads a card and once it has, for
+/// `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]): before any photo is
+/// read, partway with the photos read so far and their thumbnails, and
+/// done with suspected duplicates marked.
+#[cfg(test)]
+mod shots_tests {
+    use super::*;
+    use crate::app::ui::shots::shot;
+
+    /// What `progress` and the first `shown` of twelve photos (the last
+    /// two suspected duplicates, once `done`) put on screen.
+    fn reading(e: &mut Editor, ctx: &egui::Context, dir: &Path, shown: usize, done: bool) {
+        let card = dir.join("DCIM/105LEICA");
+        std::fs::create_dir_all(&card).unwrap();
+        let photos = dir.join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        std::fs::write(photos.join("home.DNG"), b"fixture").unwrap();
+        let catalog = dir.join("photos.rawmakase");
+        crate::catalog::Catalog::create(&catalog)
+            .unwrap()
+            .add_folder(&photos)
+            .unwrap();
+        let library = crate::app::library::Library::load(&catalog, ctx.clone()).unwrap();
+        e.library = Some(Box::new(library));
+        e.onboarding.visible = false;
+        e.file_ops.import_settings.source = Some(dir.join("DCIM"));
+        e.request_import();
+        let State::Importing(d) = &mut e.file_ops.state else {
+            panic!("not open");
+        };
+        let progress = scan::Progress::default();
+        progress.found.store(12, Ordering::Relaxed);
+        progress.read.store(shown, Ordering::Relaxed);
+        d.scan = match done {
+            true => Scan::Done,
+            false => Scan::Reading {
+                cancel: Arc::new(AtomicBool::new(false)),
+                progress,
+            },
+        };
+        for i in 0..shown {
+            let path = card.join(format!("L10515{:02}.DNG", 11 + i));
+            std::fs::write(&path, b"a card's photo").unwrap();
+            let file = file_ops::scan_file(&path).unwrap();
+            let captured = Some(format!("2026-11-09T22:{:02}:00.000", 10 + i));
+            d.rows.push(Row {
+                source: ImportSource {
+                    file,
+                    companions: Vec::new(),
+                    captured: captured.clone(),
+                    modified: captured.clone(),
+                    fields: crate::export_settings::NameFields {
+                        captured,
+                        ..Default::default()
+                    },
+                },
+                duplicate: (done && i >= 10).then_some(Duplicate::InCatalog),
+                checked: true,
+            });
+            // A thumbnail in the card's shape, lighter by its place.
+            let shade = 60 + (i as u8) * 12;
+            let image =
+                egui::ColorImage::new([240, 160], vec![egui::Color32::from_gray(shade); 240 * 160]);
+            let texture =
+                ctx.load_texture(format!("shot-{i}"), image, egui::TextureOptions::LINEAR);
+            d.textures.insert(path, texture);
+        }
+    }
+
+    #[test]
+    fn shots_of_import_photos_reading_a_card() {
+        if std::env::var_os("RAWMAKASE_UI_SHOTS").is_none() {
+            return;
+        }
+        for (name, shown, done) in [
+            ("import-reading-none-yet", 0, false),
+            ("import-reading-partway", 5, false),
+            ("import-read", 12, true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().to_path_buf();
+            shot(
+                name,
+                egui::Vec2::new(1200., 820.),
+                move |e, ctx| reading(e, ctx, &path, shown, done),
+                |e, ctx| e.import_window(ctx),
+            );
+        }
     }
 }
