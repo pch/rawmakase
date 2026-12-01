@@ -16,6 +16,9 @@ mod gain_map;
 mod heic;
 mod heif;
 mod hevc;
+#[cfg(target_vendor = "apple")]
+mod imageio;
+mod jpeg;
 mod jxl;
 
 /// What a file's first bytes say it is.
@@ -387,6 +390,17 @@ struct Decoder {
 
 /// The [`Decoder`] for the file at `path`. Applies no size limit.
 fn open_decoder(path: &Path) -> Result<Decoder> {
+    open_decoder_reaching(path, None)
+}
+
+/// The [`Decoder`] for the file at `path`, which, given `reaching`, decodes
+/// it at the smallest size whose long side reaches that many pixels where the
+/// file can be decoded small without being decoded whole: a JPEG by its
+/// scaled inverse DCT ([`jpeg::reaching`]), a HEIC by ImageIO's thumbnail
+/// ([`heic::HeicFile::reaching`]), both on Apple's systems. Any other file, or one these can't decode
+/// so, it decodes whole. Its orientation and profile are the whole image's,
+/// read as without `reaching`.
+fn open_decoder_reaching(path: &Path, reaching: Option<u32>) -> Result<Decoder> {
     let mut head = [0u8; 64];
     let n = {
         use std::io::Read;
@@ -438,7 +452,10 @@ fn open_decoder(path: &Path) -> Result<Decoder> {
             opened(Box::new(file), refused, false)
         }
         Kind::Heic => {
-            let file = heic::HeicFile::open(path)?;
+            let mut file = heic::HeicFile::open(path)?;
+            if let Some(edge) = reaching {
+                file.reaching(edge);
+            }
             let (refused, heic_hdr, heic_map) =
                 (file.refusal(), file.hdr_decodes(), file.gain_map());
             Decoder {
@@ -447,11 +464,23 @@ fn open_decoder(path: &Path) -> Result<Decoder> {
                 ..opened(Box::new(file), refused, false)
             }
         }
-        _ => opened(generic()?, None, false),
+        _ => match reaching {
+            Some(edge) if head.starts_with(&[0xff, 0xd8]) => {
+                opened(jpeg::reaching(path, generic()?, edge)?, None, false)
+            }
+            _ => opened(generic()?, None, false),
+        },
     })
 }
 
 fn prepare(path: &Path) -> Result<Prepared> {
+    prepare_reaching(path, None)
+}
+
+/// [`prepare`], with the decoder [`open_decoder_reaching`] opens. A file
+/// decoded small this way is shown, not edited, so its gain map isn't looked
+/// for.
+fn prepare_reaching(path: &Path, reaching: Option<u32>) -> Result<Prepared> {
     let Decoder {
         mut decoder,
         refused,
@@ -460,7 +489,7 @@ fn prepare(path: &Path) -> Result<Prepared> {
         heic_hdr,
         heic_map,
         jxl_hdr,
-    } = open_decoder(path)?;
+    } = open_decoder_reaching(path, reaching)?;
     // The `image` crate's decoders, whose float samples are linear light (a 32-bit
     // TIFF); JPEG XL, AVIF and HEIC have readers of their own.
     let generic = matches!(kind, Kind::Webp { .. } | Kind::Other);
@@ -515,7 +544,7 @@ fn prepare(path: &Path) -> Result<Prepared> {
     // a HEIC's where its decoder reads maps (not on Windows). A file whose own samples
     // are HDR opens by them, as above, whatever map it carries.
     let found = match kind {
-        _ if hdr_white.is_some() => Ok(None),
+        _ if hdr_white.is_some() || reaching.is_some() => Ok(None),
         Kind::Jxl | Kind::Other => {
             gain_map::find(&mut std::fs::File::open(path)?, (w, h)).map(|m| m.map(GainMap::File))
         }
@@ -658,6 +687,21 @@ pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
 /// grey for a grey image), is taken to be sRGB already. An HDR (PQ or HLG)
 /// file is tone mapped: its reference white shown as white.
 pub fn decode(path: &Path) -> Result<RgbImage> {
+    decode_from(prepare(path)?, path)
+}
+
+/// The image at `path` as [`decode`] gives it, turned, converted and tone
+/// mapped the same way, but decoded at the smallest size whose long side
+/// reaches `edge` pixels that its file decodes to without being decoded
+/// whole ([`open_decoder_reaching`]): a JPEG at 1/2 or 1/4 of its size,
+/// a HEIC on Apple's systems at `edge` itself. Smaller than `edge` only where
+/// the image is; a file that can't be decoded small is decoded whole, as
+/// [`decode`] decodes it. A thumbnail's decode: it is not for editing.
+pub fn decode_reaching(path: &Path, edge: u32) -> Result<RgbImage> {
+    decode_from(prepare_reaching(path, Some(edge))?, path)
+}
+
+fn decode_from(prepared: Prepared, path: &Path) -> Result<RgbImage> {
     let Prepared {
         decoder,
         orientation,
@@ -665,7 +709,7 @@ pub fn decode(path: &Path) -> Result<RgbImage> {
         hdr_white,
         hdr,
         ..
-    } = prepare(path)?;
+    } = prepared;
     if let Some(hdr) = hdr {
         let mut image = DynamicImage::from_decoder(decoder).map_err(read_error(path))?;
         image.apply_orientation(orientation);
@@ -3589,5 +3633,298 @@ mod tests {
                 assert!(!cfg!(target_vendor = "apple") || error.contains("not the size"));
             }
         }
+    }
+
+    /// A `width` × `height` JPEG of four flat quadrants (red, green, blue and
+    /// white-ish, clockwise from the top left as stored), with an EXIF
+    /// orientation and an ICC profile when given, or grey.
+    fn quadrant_jpeg(
+        path: &Path,
+        (width, height): (u32, u32),
+        orientation: Option<u8>,
+        icc: Option<Vec<u8>>,
+        grey: bool,
+    ) {
+        let colors = [[220, 40, 30], [30, 200, 60], [230, 230, 220], [40, 60, 210]];
+        let image = image::RgbImage::from_fn(width, height, |x, y| {
+            let quadrant = match (x < width / 2, y < height / 2) {
+                (true, true) => 0,
+                (false, true) => 1,
+                (false, false) => 2,
+                (true, false) => 3,
+            };
+            image::Rgb(colors[quadrant])
+        });
+        let mut jpeg = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95);
+        if let Some(icc) = icc {
+            encoder.set_icc_profile(icc).unwrap();
+        }
+        if let Some(orientation) = orientation {
+            // Big-endian TIFF: one IFD entry, Orientation (0x0112), SHORT, 1.
+            let mut exif = b"MM\0\x2a\0\0\0\x08\0\x01".to_vec();
+            exif.extend([
+                0x01,
+                0x12,
+                0,
+                3,
+                0,
+                0,
+                0,
+                1,
+                0,
+                orientation,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ]);
+            encoder.set_exif_metadata(exif).unwrap();
+        }
+        match grey {
+            true => encoder.write_image(
+                image::DynamicImage::ImageRgb8(image).to_luma8().as_raw(),
+                width,
+                height,
+                ExtendedColorType::L8,
+            ),
+            false => encoder.write_image(image.as_raw(), width, height, ExtendedColorType::Rgb8),
+        }
+        .unwrap();
+        std::fs::write(path, jpeg).unwrap();
+    }
+
+    /// `small` is `whole` shrunk to its size: on average within `mean` levels
+    /// per sample, and within `most` at the middle of each quadrant, where a
+    /// photo turned the wrong way or converted from the wrong colors would be
+    /// far off.
+    fn assert_whole_shrunk(small: &image::RgbImage, whole: &image::RgbImage, mean: f64, most: u8) {
+        let (w, h) = small.dimensions();
+        let (ww, wh) = whole.dimensions();
+        assert_eq!(w > h, ww > wh, "{w}×{h} turned from {ww}×{wh}");
+        let shrunk = crate::raw::shrink(whole, w, h);
+        let differences: Vec<u8> = small
+            .as_raw()
+            .iter()
+            .zip(shrunk.as_raw())
+            .map(|(a, b)| a.abs_diff(*b))
+            .collect();
+        let average =
+            differences.iter().map(|d| f64::from(*d)).sum::<f64>() / differences.len() as f64;
+        assert!(average <= mean, "on average {average} levels apart");
+        for (x, y) in [
+            (w / 4, h / 4),
+            (3 * w / 4, h / 4),
+            (w / 4, 3 * h / 4),
+            (3 * w / 4, 3 * h / 4),
+        ] {
+            let (a, b) = (small.get_pixel(x, y).0, shrunk.get_pixel(x, y).0);
+            assert!(
+                a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) <= most),
+                "{a:?} at ({x}, {y}), shrunk from the whole image {b:?}"
+            );
+        }
+    }
+
+    /// A HEIC's own thumbnail (`thmb`), as iPhones write one, is what its
+    /// thumbnail is made from where it reaches the size asked for, and comes out
+    /// as the whole image shrunk: turned by the header and converted from Display
+    /// P3. Where it is smaller, the thumbnail is made from the image.
+    #[test]
+    #[cfg(target_vendor = "apple")]
+    fn a_heic_s_own_thumbnail_is_used_where_it_reaches_the_size() -> anyhow::Result<()> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let path = fixture("thumbnailed.heic");
+        let whole = decode(&path)?;
+        assert_eq!(whole.dimensions(), (768, 1024));
+        for (edge, stored, own) in [
+            (240, (240, 180), 1),
+            (320, (320, 240), 1),
+            (640, (640, 480), 0),
+        ] {
+            assert_eq!(decoded_size(&path, edge), stored, "{edge}");
+            let before = super::heic::OWN_THUMBNAILS.load(Relaxed);
+            let small = super::decode_reaching(&path, edge)?;
+            assert_eq!(
+                super::heic::OWN_THUMBNAILS.load(Relaxed) - before,
+                own,
+                "{edge}"
+            );
+            assert_eq!(small.dimensions(), (stored.1, stored.0), "{edge}");
+            assert_whole_shrunk(&small, &whole, 4., 12);
+        }
+        Ok(())
+    }
+
+    /// The size a decoder made for a thumbnail reaching `edge` decodes at.
+    fn decoded_size(path: &Path, edge: u32) -> (u32, u32) {
+        super::prepare_reaching(path, Some(edge))
+            .unwrap()
+            .decoder
+            .dimensions()
+    }
+
+    /// A JPEG's thumbnail is decoded small on Apple's systems, at the smallest
+    /// scale reaching the edge, and comes out as its whole decode shrunk: upright
+    /// by its EXIF and converted from its profile. Elsewhere it is decoded whole.
+    #[test]
+    fn a_jpeg_thumbnail_is_decoded_small_and_as_the_whole_photo() -> anyhow::Result<()> {
+        use image::ImageDecoder;
+        let dir = tempfile::tempdir()?;
+        let cases = [
+            ("upright.jpg", None, None),
+            ("turned.jpg", Some(6), None),
+            ("turned-p3.jpg", Some(8), Some(p3())),
+            ("upside-down-p3.jpg", Some(3), Some(p3())),
+        ];
+        for (name, orientation, icc) in cases {
+            let path = dir.path().join(name);
+            quadrant_jpeg(&path, (1024, 768), orientation, icc, false);
+            let whole = decode(&path)?;
+            for (edge, stored) in [(256, (256, 192)), (300, (512, 384)), (500, (512, 384))] {
+                let small = super::decode_reaching(&path, edge)?;
+                match cfg!(target_vendor = "apple") {
+                    true => {
+                        assert_eq!(decoded_size(&path, edge), stored, "{name} at {edge}");
+                        assert_whole_shrunk(&small, &whole, 1.5, 3);
+                    }
+                    false => assert_eq!(small, whole, "{name} at {edge}"),
+                }
+            }
+            // No scale is smaller than the image and reaches 600: decoded whole.
+            assert_eq!(decoded_size(&path, 600), (1024, 768), "{name}");
+            assert_eq!(super::decode_reaching(&path, 600)?, whole, "{name}");
+            let mut decoder = super::prepare_reaching(&path, Some(256))?.decoder;
+            assert_eq!(
+                decoder.icc_profile()?.is_some(),
+                name.contains("p3"),
+                "{name}"
+            );
+        }
+        Ok(())
+    }
+
+    /// ImageIO rounds a scaled JPEG's sides down (a 1023 × 767 photo decodes
+    /// to 511 × 383 at 1/2), so the scale is chosen by those sides, and the
+    /// thumbnail is decoded at the size ImageIO decodes, not stretched to
+    /// another.
+    #[test]
+    #[cfg(target_vendor = "apple")]
+    fn a_jpeg_of_odd_sides_is_decoded_small_at_the_size_imageio_decodes() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("odd.jpg");
+        quadrant_jpeg(&path, (1023, 767), Some(6), Some(p3()), false);
+        let whole = decode(&path)?;
+        for (edge, stored) in [
+            (255, (255, 191)),
+            (256, (511, 383)),
+            (511, (511, 383)),
+            (512, (1023, 767)),
+        ] {
+            assert_eq!(decoded_size(&path, edge), stored, "{edge}");
+            let small = super::decode_reaching(&path, edge)?;
+            assert_whole_shrunk(&small, &whole, 1.5, 3);
+        }
+        Ok(())
+    }
+
+    /// A JPEG cut short, which both decoders show with the rest grey, still gets
+    /// an upright thumbnail, not an error.
+    #[test]
+    fn a_jpeg_cut_short_still_gets_a_thumbnail() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("cut.jpg");
+        quadrant_jpeg(&path, (1024, 768), Some(6), Some(p3()), false);
+        let bytes = std::fs::read(&path)?;
+        std::fs::write(&path, &bytes[..bytes.len() * 3 / 5])?;
+        let small = super::decode_reaching(&path, 256)?;
+        let upright = match cfg!(target_vendor = "apple") {
+            true => (192, 256),
+            false => (768, 1024),
+        };
+        assert_eq!(small.dimensions(), upright);
+        Ok(())
+    }
+
+    /// A JPEG that ImageIO and the `image` crate might read differently is
+    /// decoded whole: grey, or with a profile RAWmakase can't read as RGB (and
+    /// so ignores).
+    #[test]
+    fn a_jpeg_read_differently_is_decoded_whole_for_a_thumbnail() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let grey_profile = moxcms::ColorProfile::new_gray_with_gamma(2.2).encode()?;
+        let cases = [
+            ("grey.jpg", None, true),
+            ("grey-profile.jpg", Some(grey_profile), false),
+        ];
+        for (name, icc, grey) in cases {
+            let path = dir.path().join(name);
+            quadrant_jpeg(&path, (1024, 768), Some(6), icc, grey);
+            assert_eq!(decoded_size(&path, 256), (1024, 768), "{name}");
+            assert_eq!(
+                super::decode_reaching(&path, 256)?,
+                decode(&path)?,
+                "{name}"
+            );
+        }
+        Ok(())
+    }
+
+    /// An 8-bit SDR HEIC's thumbnail is ImageIO's, made at the size asked for,
+    /// and comes out as its whole decode shrunk: turned by its header, a grid's,
+    /// and one with a gain map as its SDR base. An HDR one is decoded whole,
+    /// exactly as before, as its light decodes only from the whole picture, and
+    /// so is one cropped by a clean aperture (as libheif crops its small
+    /// files), ten-bit, or with alpha.
+    #[test]
+    fn a_heic_thumbnail_is_decoded_small_unless_it_is_hdr() -> anyhow::Result<()> {
+        if !heic_decodes() {
+            return Ok(());
+        }
+        let small = [
+            "thumbnailed.heic",
+            "grid.heic",
+            "wide.heic",
+            "apple-gain-map.heic",
+            "apple-gain-map-turned.heic",
+            "iso-gain-map.heic",
+        ];
+        let whole = [
+            "hdr-pq.heic",
+            "hdr-hlg.heic",
+            "hdr-pq-p3.heic",
+            "hdr-pq-icc.heic",
+            "pq.heic",
+            "p3.heic",
+            "rotated.heic",
+            "rotated-mirrored.heic",
+            "ten-bit.heic",
+            "metadata.heic",
+            "half-alpha.heic",
+            "transparent.heic",
+        ];
+        for name in small.into_iter().chain(whole) {
+            let path = fixture(name);
+            let image = decode(&path)?;
+            let stored = super::prepare(&path)?.decoder.dimensions();
+            let edge = stored.0.max(stored.1) / 2;
+            let reached = super::decode_reaching(&path, edge)?;
+            if cfg!(target_vendor = "apple") && small.contains(&name) {
+                let scale = edge as f32 / stored.0.max(stored.1) as f32;
+                let side = |s: u32| ((s as f32 * scale).round() as u32).max(1);
+                assert_eq!(
+                    decoded_size(&path, edge),
+                    (side(stored.0), side(stored.1)),
+                    "{name}"
+                );
+                assert_whole_shrunk(&reached, &image, 4., 12);
+            } else {
+                assert_eq!(decoded_size(&path, edge), stored, "{name}");
+                assert_eq!(reached, image, "{name}");
+            }
+        }
+        Ok(())
     }
 }

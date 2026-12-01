@@ -71,3 +71,9 @@ ramping left to right and green top to bottom. `apple-gain-map.heic` has Apple's
 `apple-gain-map-no-headroom.heic` has no maker note and `apple-gain-map-unversioned.heic` no
 version XMP. `iso-gain-map.heic` is ImageIO's ISO 21496-1 (`tmap`) encoding of an HDR ramp to 4×
 SDR white.
+
+`thumbnailed.heic` is written by ImageIO too, with
+`swift scripts/make-heic-thumbnail-fixture.swift tests/data/formats` (made on macOS 27.2): 1024×768
+8-bit Display P3 in four flat quadrants (red, green, near white, blue clockwise from the top left as
+stored), EXIF orientation 6 (`irot` 3), a grid of tiles without a crop, and ImageIO's own 320×240
+thumbnail (`thmb`), as an iPhone writes its photos.
