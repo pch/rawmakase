@@ -185,6 +185,14 @@ fn structure(masks: &[MaskGroup]) -> u64 {
     }
     h.finish()
 }
+/// Why a request for a mask or component by its place is refused once the
+/// masks changed since it was made: that place may name another one now.
+fn masks_changed(generator: &Offer) -> String {
+    format!(
+        "The masks changed; choose where to use {} again",
+        generator.name()
+    )
+}
 /// The bounding box (fractions of the photo) of a raster's selected pixels.
 fn raster_extent(id: &str) -> Option<[f32; 4]> {
     let raster = crate::storage::mask_assets::resolve_coverage(id).ok()?;
@@ -428,20 +436,28 @@ impl Editor {
         // The models find the subject and the sky by themselves; clicks only refine.
         self.start_selection(request, None);
     }
-    /// Whether the masks have room for what `request` adds: another mask, or
-    /// another component of the mask it names. `Err` is the sentence to show.
+    /// Whether the masks have room for what `request` adds (another mask, or
+    /// another component of the mask it names) and still have the mask or
+    /// component it names. `Err` is the sentence to show.
     fn room_for(&self, request: &Request) -> Result<(), String> {
         let masks = &self.document.edit.recipe().masks;
+        // A mask or component that is gone was deleted since the request
+        // was made, as a failed selection's card keeps it: the photo may
+        // well have room.
+        let changed = || masks_changed(&request.generator);
         match request.target {
             Target::NewMask => {
                 crate::model::masks::room_for_another(masks).map_err(|f| f.message())
             }
-            // A mask that is gone is refused as before, as no room.
             Target::Component { mask, .. } => match masks.get(mask) {
                 Some(group) => group.room_for_another().map_err(|f| f.message()),
-                None => Err(crate::model::masks::MasksFull.message()),
+                None => Err(changed()),
             },
-            Target::Regenerate { .. } => Ok(()),
+            Target::Regenerate { mask, component } => masks
+                .get(mask)
+                .and_then(|m| m.components.get(component))
+                .map(|_| ())
+                .ok_or_else(changed),
         }
     }
     /// Whether `generator` can be aimed with now: it takes clicks, and its

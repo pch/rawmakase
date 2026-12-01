@@ -470,6 +470,51 @@ fn a_full_mask_refuses_another_component_for_the_component_limit() {
     assert_eq!(e.messages.line(), "A mask holds up to 32 components");
 }
 
+/// A failed selection's card keeps its request. Tried again once the mask it
+/// was for is deleted, it says the masks changed, not that the photo is full.
+#[test]
+fn a_retry_for_a_mask_that_is_gone_says_the_masks_changed() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    let gradient = MaskComponent::new(MaskShape::Linear {
+        from: [0.; 2],
+        to: [1.; 2],
+    });
+    e.change_edit(None, |r| {
+        r.masks.push(MaskGroup {
+            components: vec![gradient],
+            ..Default::default()
+        })
+    });
+    let request = tile(
+        e,
+        "Subject",
+        Target::Component {
+            mask: 0,
+            op: MaskOp::Add,
+        },
+    );
+    let g = begin(e, request);
+    finish(e, g, Err(Failure::NoSubject));
+    let (request, _) = e.selection.failure.clone().expect("a card");
+    e.change_edit(None, |r| r.masks.clear());
+    e.request_selection(request);
+    assert!(e.selection.pending.is_none());
+    assert!(e.document.edit.recipe().masks.is_empty());
+    assert_eq!(
+        e.messages.line(),
+        "The masks changed; choose where to use Subject again"
+    );
+    // Refining a component that is gone is refused before it runs too.
+    e.messages.clear_line();
+    e.request_selection(tile(e, "Subject", REFINE));
+    assert!(e.selection.pending.is_none());
+    assert_eq!(
+        e.messages.line(),
+        "The masks changed; choose where to use Subject again"
+    );
+}
+
 #[test]
 fn failures_and_cancellation_record_no_edit() {
     let mut f = fixture(0.2);
