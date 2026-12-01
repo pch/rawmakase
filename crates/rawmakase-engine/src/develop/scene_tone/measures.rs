@@ -28,8 +28,12 @@ pub(crate) struct PhotoMeasures {
     /// raises the SDR positive-Whites stretch target by `0.2 * (5 - dr)` stops.
     pub(crate) whites_p01: f32,
     /// Whether the source is a rendered file (JPEG, PNG, TIFF), which keeps the legacy
-    /// rendered-file Whites and Blacks rules calibrated against Lightroom.
+    /// rendered-file Whites, Blacks and Contrast pivot rules calibrated against Lightroom.
     pub(crate) rendered: bool,
+    /// Camera Raw 18.7's Contrast pivot (encoded sRGB level) measured on the raw scene
+    /// input (before the scene tone stage, profile tone curve and Dehaze). For rendered
+    /// files, `contrast_pivot` uses the legacy Lightroom-calibrated rendered rule instead.
+    pub(crate) contrast_pivot: f32,
 }
 /// What the stage cache keeps of a photo's measurement copy for the settings the
 /// measures read: the measures, and the haze Dehaze uses, measured on the
@@ -156,6 +160,7 @@ impl Default for PhotoMeasures {
             whites_p99: -1.,
             whites_p01: -12.,
             rendered: false,
+            contrast_pivot: crate::develop::basic_tone::TYPICAL_PIVOT,
         }
     }
 }
@@ -220,6 +225,7 @@ mod tests {
             whites_p99: -1.,
             whites_p01: -12.,
             rendered: false,
+            ..Default::default()
         }
         .white_point(exposure)
         .exp2()
@@ -239,6 +245,7 @@ mod tests {
             whites_p99: p99,
             whites_p01: -12.,
             rendered: false,
+            ..Default::default()
         };
         // A specular highlight at the sensor's white does not hold Whites back.
         assert_eq!(measures(1., -3.).whites_top(0.), -2.);
@@ -255,6 +262,7 @@ mod tests {
             whites_p99: -1.,
             whites_p01: -3.,
             rendered: false,
+            ..Default::default()
         };
         assert!((narrow.whites_top(0.) - 0.6).abs() < 1e-6);
     }
