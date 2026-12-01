@@ -203,7 +203,7 @@ impl Editor {
             let at = to_image(pos);
             let selected = self.view.retouch.selected;
             let size = self.view.retouch.brush.size;
-            let aspect = map.frame().aspect();
+            let units = map.frame().long_edges();
             let moved = match &mut self.view.retouch.drag {
                 Drag::Dest(start, original) => {
                     let mut op = original.clone();
@@ -217,7 +217,7 @@ impl Editor {
                     Some(op)
                 }
                 Drag::Stroke(stroke) => {
-                    stroke.drag_to(at, size, aspect);
+                    stroke.drag_to(at, size, units);
                     None
                 }
                 Drag::Manual => selected

@@ -9,6 +9,7 @@
 //! Positions are image-space `[f32; 2]` points, `[x, y]` with y down, 0–1
 //! across the oriented photo; sizes are fractions of its long edge.
 use crate::steps::{Adjust, Steps};
+use rawmakase_model::model::image_frame::LongEdge;
 use rawmakase_model::model::retouch::{
     self, DEFAULT_FEATHER, DEFAULT_OPACITY, DEFAULT_SIZE, MAX_POINTS, RetouchMode, RetouchOp,
     RetouchShape,
@@ -107,18 +108,14 @@ impl Stroke {
         Self { dabs: vec![at] }
     }
     /// The drag moved to `at`: a dab goes there when it lies at least a
-    /// quarter of `size` (a fraction of the long edge) from the last, on a
-    /// photo `aspect` wide for each unit of its height, and the stroke has
-    /// room for it.
-    pub fn drag_to(&mut self, at: [f32; 2], size: f32, aspect: f32) {
+    /// quarter of `size` (a fraction of the long edge) from the last,
+    /// measured in the photo's long-edge units `units`
+    /// ([`ImageFrame::long_edges`](rawmakase_model::model::image_frame::ImageFrame::long_edges)),
+    /// and the stroke has room for it.
+    pub fn drag_to(&mut self, at: [f32; 2], size: f32, units: LongEdge) {
         let spacing = size * SPACING;
         let last = self.dabs[self.dabs.len() - 1];
-        // Spacing in long-edge units, whatever the photo's aspect.
-        let (dx, dy) = if aspect >= 1. {
-            (at[0] - last[0], (at[1] - last[1]) / aspect)
-        } else {
-            ((at[0] - last[0]) * aspect, at[1] - last[1])
-        };
+        let [dx, dy] = units.to([at[0] - last[0], at[1] - last[1]]);
         if dx.hypot(dy) >= spacing && self.dabs.len() < MAX_POINTS {
             self.dabs.push(at);
         }
@@ -215,28 +212,44 @@ mod tests {
     fn a_stroke_lays_dabs_a_quarter_of_the_size_apart_in_long_edge_units() {
         // A 3:2 photo: a long edge is 1 across and 1.5 down.
         let mut stroke = Stroke::new([0.5, 0.5]);
-        stroke.drag_to([0.5 + 0.024, 0.5], 0.1, 1.5);
+        stroke.drag_to([0.5 + 0.024, 0.5], 0.1, LongEdge::new(1.5));
         assert_eq!(stroke.dabs().len(), 1, "short of a quarter of 0.1");
-        stroke.drag_to([0.5 + 0.026, 0.5], 0.1, 1.5);
+        stroke.drag_to([0.5 + 0.026, 0.5], 0.1, LongEdge::new(1.5));
         assert_eq!(stroke.dabs().len(), 2);
         // 0.036 down is 0.024 long edges, short of 0.025; 0.038 is past it.
-        stroke.drag_to([0.526, 0.5 + 0.036], 0.1, 1.5);
+        stroke.drag_to([0.526, 0.5 + 0.036], 0.1, LongEdge::new(1.5));
         assert_eq!(stroke.dabs().len(), 2);
-        stroke.drag_to([0.526, 0.5 + 0.038], 0.1, 1.5);
+        stroke.drag_to([0.526, 0.5 + 0.038], 0.1, LongEdge::new(1.5));
         assert_eq!(stroke.dabs().len(), 3);
         // Upright, a long edge is 1 down and 1.5 across.
         let mut upright = Stroke::new([0.5, 0.5]);
-        upright.drag_to([0.5 + 0.026, 0.5], 0.1, 2. / 3.);
+        upright.drag_to([0.5 + 0.026, 0.5], 0.1, LongEdge::new(2. / 3.));
         assert_eq!(upright.dabs().len(), 1);
-        upright.drag_to([0.5 + 0.0376, 0.5], 0.1, 2. / 3.);
+        upright.drag_to([0.5 + 0.0376, 0.5], 0.1, LongEdge::new(2. / 3.));
         assert_eq!(upright.into_dabs(), [[0.5, 0.5], [0.5 + 0.0376, 0.5]]);
+    }
+
+    /// The step from the last dab is measured with [`LongEdge::to`], the
+    /// frame's own conversion, not a copy of it: on a 3:2 photo, `0.0100004`
+    /// down is `0.006666939` long edges, which dividing by the aspect, as the
+    /// copy did, made one bit shorter.
+    #[test]
+    fn a_stroke_measures_its_spacing_in_long_edge_units() {
+        let units = LongEdge::new(1.5);
+        let at = [0.5, 0.5100004];
+        let size = 0.026667755f32;
+        let [dx, dy] = units.to([0., at[1] - 0.5]);
+        assert_eq!(dx.hypot(dy), size * 0.25);
+        let mut stroke = Stroke::new([0.5, 0.5]);
+        stroke.drag_to(at, size, units);
+        assert_eq!(stroke.dabs(), [[0.5, 0.5], at]);
     }
 
     #[test]
     fn a_stroke_stops_at_the_longest_path_kept() {
         let mut stroke = Stroke::new([0., 0.]);
         for i in 1..MAX_POINTS + 10 {
-            stroke.drag_to([i as f32 * 0.001, 0.], 0.001, 1.);
+            stroke.drag_to([i as f32 * 0.001, 0.], 0.001, LongEdge::new(1.));
         }
         assert_eq!(stroke.dabs().len(), MAX_POINTS);
     }
