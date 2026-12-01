@@ -162,11 +162,6 @@ pub fn switch_catchlight(op: &mut RedEyeOp, on: bool) {
 /// edge is pulled in to it, and a change gets History's step for it
 /// ([`update_step`]). A front end calls it once a frame, after the drawer's
 /// controls.
-///
-/// Pulling a catchlight in is not yet idempotent: on a correction nobody
-/// touched, a catchlight already pulled in to a strongly tilted pupil can
-/// move again by the last bit, and this returns a step for it, until the
-/// model's fit settles.
 pub fn finish_edit(op: &mut RedEyeOp, before: &RedEyeOp) -> Option<Step> {
     op.fit_catchlight();
     (op != before).then(|| update_step(op.kind))
