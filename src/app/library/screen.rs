@@ -381,8 +381,10 @@ fn work(
 
 /// `path` within `edge` pixels: developed with its edit (or, for a RAW, the
 /// defaults Develop opens it with), as `previews::develop_quickly` does; a JPEG,
-/// TIFF or PNG without an edit as it is, which its defaults reproduce. An edit with
-/// AI Denoise renders from a finished result instead (see `work`).
+/// TIFF or PNG without an edit as it is, which its defaults reproduce, decoded
+/// small where its format allows, as its thumbnail is
+/// ([`crate::raster::decode_reaching`]). An edit with AI Denoise renders from a
+/// finished result instead (see `work`).
 fn render(
     path: &Path,
     libraries: &crate::libraries::Libraries,
@@ -395,7 +397,10 @@ fn render(
         Some(EditSource::Recipe(_) | EditSource::Unreadable(_) | EditSource::Lightroom(_))
     );
     if !edited && !crate::storage::is_raw(path) {
-        return Ok(thumbnails::downscale(&crate::raster::decode(path)?, edge));
+        return Ok(thumbnails::downscale(
+            &crate::raster::decode_reaching(path, edge)?,
+            edge,
+        ));
     }
     super::previews::develop_quickly(path, libraries, edit, edge, cancel)
 }
@@ -430,6 +435,28 @@ mod tests {
             Cancel::new(&cancel),
         )?;
         assert!(unedited.pixels().all(|p| p.0[1].abs_diff(60) <= 2));
+        Ok(())
+    }
+
+    /// An unedited JPEG shows as its thumbnail does, decoded small: the same
+    /// pixels as `thumbnail::within` at the size shown.
+    #[test]
+    fn an_unedited_jpeg_shows_as_its_thumbnail() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("photo.jpg");
+        image::RgbImage::from_fn(1200, 800, |x, y| {
+            image::Rgb([(x / 5) as u8, (y / 4) as u8, ((x + y) / 8) as u8])
+        })
+        .save(&path)?;
+        let cancel = AtomicBool::new(false);
+        let shown = render(
+            &path,
+            &crate::libraries::Libraries::default(),
+            240,
+            None,
+            Cancel::new(&cancel),
+        )?;
+        assert_eq!(shown, crate::thumbnail::within(&path, 240)?);
         Ok(())
     }
 
