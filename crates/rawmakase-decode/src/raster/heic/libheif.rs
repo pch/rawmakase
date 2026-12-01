@@ -16,6 +16,12 @@
 //! 8-bit grey or RGB, in the image's stored frame, turned as the image is. On the
 //! fixtures, every sample is ImageIO's own.
 //!
+//! For a thumbnail ([`thumbnail`]), the image's own `thmb` is decoded by its
+//! item the same way, at its own size, by libheif 1.17 or later, the first to
+//! open an item that isn't a top-level image. libheif makes no thumbnail from
+//! the image, so a file without such a thumbnail, or an older libheif, decodes
+//! it whole.
+//!
 //! The process exiting runs libheif's static destructors, which crash its
 //! threads still decoding (a worker's, quitting mid-decode). So, once libheif
 //! is opened, exiting first waits for the decodes running, and its
@@ -199,6 +205,10 @@ struct Library {
     height: unsafe extern "C" fn(*const Image, c_int) -> c_int,
     bits: unsafe extern "C" fn(*const Image, c_int) -> c_int,
     plane: unsafe extern "C" fn(*const Image, c_int, *mut c_int) -> *const u8,
+    /// Whether `image_handle` opens any image item, a thumbnail among them:
+    /// libheif 1.17 and later. Earlier ones (1.15, Debian 12's) open only the
+    /// top-level images.
+    reads_items: bool,
 }
 
 // SAFETY: plain function pointers into a library never closed; libheif's
@@ -216,6 +226,12 @@ fn library() -> Result<&'static Library, &'static str> {
 /// Whether libheif and its HEVC decoder are there, or what to install.
 pub(super) fn available() -> std::result::Result<(), String> {
     library().map(|_| ()).map_err(String::from)
+}
+
+/// Whether libheif is there and decodes a file's own thumbnail by its item
+/// ([`thumbnail`]).
+pub(super) fn reads_thumbnails() -> bool {
+    library().is_ok_and(|lib| lib.reads_items)
 }
 
 /// A symbol's address as the function pointer `F`.
@@ -272,7 +288,23 @@ fn open() -> Result<Library, &'static str> {
         Ok(())
     });
     initialized.ok_or("RAWmakase is quitting")??;
+    let version = |name: &CStr| {
+        symbol(name).map(|address| {
+            // SAFETY: libheif's version functions take nothing and return an int.
+            let version: unsafe extern "C" fn() -> c_int = unsafe { cast(address) };
+            // SAFETY: a query of the library's own version.
+            unsafe { version() }
+        })
+    };
+    let reads_items = match (
+        version(c"heif_get_version_number_major"),
+        version(c"heif_get_version_number_minor"),
+    ) {
+        (Some(major), Some(minor)) => (major, minor) >= (1, 17),
+        _ => false,
+    };
     Ok(Library {
+        reads_items,
         context_alloc: function!(c"heif_context_alloc"),
         context_free: function!(c"heif_context_free"),
         read_from_memory: function!(c"heif_context_read_from_memory_without_copy"),
@@ -332,13 +364,71 @@ pub(super) fn pixels(mut file: HeicFile) -> Result<Pixels> {
     let bytes = file.bytes()?;
     // Declared after `bytes`, so released before them: libheif reads them
     // without a copy.
+    let context = context(lib, &bytes)?;
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: a live context; `handle` is written on success.
+    check(unsafe { (lib.primary_handle)(context.pointer, &mut handle) })?;
+    let handle = Owned {
+        pointer: handle,
+        release: lib.handle_release,
+    };
+    let options = options(lib)?;
+    let pixels = decoded(lib, &handle, &options, file.deep, |w, h| file.expects(w, h))?;
+    // The map, from the same context and options, once the image has decoded.
+    if let Ok(Some(map)) = &file.map {
+        let _ = map.decoded.set(gain_map(
+            lib,
+            context.pointer,
+            options.pointer,
+            map,
+            file.orientation,
+        ));
+    }
+    Ok(pixels)
+}
+
+/// The image's own thumbnail ([`HeicFile::reaching`]), decoded by its item at
+/// its own size, unturned and uncropped as a whole decode is: an 8-bit picture
+/// in the image's colors, which [`HeicFile::thumbnail_size`] checked it is.
+/// libheif makes no thumbnail of its own from the image, so without one this
+/// fails and the image is decoded whole.
+pub(super) fn thumbnail(file: &mut HeicFile, _: (u32, u32)) -> Result<Pixels> {
+    let (id, _) = file
+        .own_thumbnail
+        .clone()
+        .ok_or_else(|| anyhow!("The HEIF image has no thumbnail of its own"))?;
+    let (_, size) = super::picture(&file.heif, id, false)?;
+    let lib = library().map_err(|e| anyhow!(e))?;
+    // As in `pixels`: first, so it ends after every libheif object below.
+    let _running = RUNNING
+        .start()
+        .ok_or_else(|| anyhow!("RAWmakase is quitting"))?;
+    let bytes = file.bytes()?;
+    let context = context(lib, &bytes)?;
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: a live context; `handle` is written on success.
+    check(unsafe { (lib.image_handle)(context.pointer, id, &mut handle) })?;
+    let handle = Owned {
+        pointer: handle,
+        release: lib.handle_release,
+    };
+    let pixels = decoded(lib, &handle, &options(lib)?, false, |w, h| (w, h) == size)?;
+    #[cfg(test)]
+    super::OWN_THUMBNAILS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Ok(pixels)
+}
+
+/// A context reading `bytes`, which must outlive it: libheif reads them
+/// without a copy.
+fn context(lib: &Library, bytes: &[u8]) -> Result<Owned<Context>> {
     let context = Owned {
         // SAFETY: an allocation libheif makes, released once by `Owned`.
         pointer: unsafe { (lib.context_alloc)() },
         release: lib.context_free,
     };
     ensure!(!context.pointer.is_null(), "libheif could not start");
-    // SAFETY: `bytes` outlive the context, which only reads them.
+    // SAFETY: the caller keeps `bytes` alive past the context, which only
+    // reads them.
     check(unsafe {
         (lib.read_from_memory)(
             context.pointer,
@@ -347,13 +437,11 @@ pub(super) fn pixels(mut file: HeicFile) -> Result<Pixels> {
             std::ptr::null(),
         )
     })?;
-    let mut handle = std::ptr::null_mut();
-    // SAFETY: a live context; `handle` is written on success.
-    check(unsafe { (lib.primary_handle)(context.pointer, &mut handle) })?;
-    let handle = Owned {
-        pointer: handle,
-        release: lib.handle_release,
-    };
+    Ok(context)
+}
+
+/// Decoding options that leave the picture uncropped and unturned.
+fn options(lib: &Library) -> Result<Owned<Options>> {
     let options = Owned {
         // SAFETY: an allocation libheif makes, of its current version.
         pointer: unsafe { (lib.options_alloc)() },
@@ -363,7 +451,20 @@ pub(super) fn pixels(mut file: HeicFile) -> Result<Pixels> {
     // SAFETY: the options are at least version 1, whose second byte is
     // `ignore_transformations`.
     unsafe { *options.pointer.cast::<u8>().add(IGNORE_TRANSFORMATIONS) = 1 };
-    let chroma = if file.deep {
+    Ok(options)
+}
+
+/// The picture of `handle` decoded with `options` to interleaved RGB: 8 bits a
+/// sample, or 16 (`deep`) from libheif's own depth. Its size is checked by
+/// `expected` before its pixels are read.
+fn decoded(
+    lib: &Library,
+    handle: &Owned<Handle>,
+    options: &Owned<Options>,
+    deep: bool,
+    expected: impl FnOnce(u32, u32) -> bool,
+) -> Result<Pixels> {
+    let chroma = if deep {
         INTERLEAVED_RRGGBB_LE
     } else {
         INTERLEAVED_RGB
@@ -384,13 +485,13 @@ pub(super) fn pixels(mut file: HeicFile) -> Result<Pixels> {
     };
     let (width, height) = (u32::try_from(width)?, u32::try_from(height)?);
     ensure!(
-        file.expects(width, height),
+        width > 0 && height > 0 && expected(width, height),
         "The HEIF image is not the size it says"
     );
     let mut stride = 0;
     // SAFETY: as above; `stride` is written with the plane.
     let plane = unsafe { (lib.plane)(image.pointer, INTERLEAVED, &mut stride) };
-    let pixel = if file.deep { 6 } else { 3 };
+    let pixel = if deep { 6 } else { 3 };
     let row = width as usize * pixel;
     let stride = usize::try_from(stride)?;
     ensure!(
@@ -401,7 +502,7 @@ pub(super) fn pixels(mut file: HeicFile) -> Result<Pixels> {
     // as long as `image`.
     let plane = unsafe { std::slice::from_raw_parts(plane, stride * (height as usize - 1) + row) };
     let rows = (0..height as usize).map(|y| &plane[y * stride..y * stride + row]);
-    let rgb = if file.deep {
+    let rgb = if deep {
         // SAFETY: as above.
         let bits = unsafe { (lib.bits)(image.pointer, INTERLEAVED) };
         let bits = u8::try_from(bits)
@@ -415,16 +516,6 @@ pub(super) fn pixels(mut file: HeicFile) -> Result<Pixels> {
     } else {
         rows.flatten().copied().collect()
     };
-    // The map, from the same context and options, once the image has decoded.
-    if let Ok(Some(map)) = &file.map {
-        let _ = map.decoded.set(gain_map(
-            lib,
-            context.pointer,
-            options.pointer,
-            map,
-            file.orientation,
-        ));
-    }
     Ok(Pixels { width, height, rgb })
 }
 
