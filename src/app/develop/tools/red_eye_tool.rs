@@ -10,7 +10,7 @@ use crate::app::ui::theme;
 use crate::app::ui::widgets::{segmented, slider_with};
 use crate::develop::red_eye::PupilGlow;
 use crate::develop::{ViewMapping, red_eye};
-use crate::edit_session::red_eye::{self as edit_red_eye, Click, CorrectionDrag, Target};
+use crate::edit_session::red_eye::{self as edit_red_eye, Click, CorrectionDrag, Search, Target};
 use crate::edit_session::steps::Steps;
 use crate::model::image_frame::LongEdge;
 use crate::model::red_eye::{self as red_eye_model, EyeKind, EyeType, RedEyeOp};
@@ -181,41 +181,32 @@ impl Editor {
     /// Corrects the pupil (red, or glowing for Pet Eye) found within `size` (long-edge
     /// fraction) of image position `center`, or says none was found.
     pub(in crate::app) fn add_red_eye(&mut self, center: [f32; 2], size: f32) {
-        if let Err(full) = red_eye_model::room_for_another(&self.document.edit.recipe().red_eye) {
-            self.messages.warn(full.message());
-            return;
-        }
+        let tool = &self.view.red_eye;
+        let ops = &self.document.edit.recipe().red_eye;
+        let search = match Search::new(ops, tool.selected, tool.pet, center, size) {
+            Ok(search) => search,
+            Err(full) => {
+                self.messages.warn(full.message());
+                return;
+            }
+        };
         let Some(im) = self.document.full() else {
             return;
         };
-        let selected = self
-            .view
-            .red_eye
-            .selected
-            .and_then(|i| self.document.edit.recipe().red_eye.get(i));
-        let kind = edit_red_eye::shown_type(self.view.red_eye.pet, selected).new_kind();
-        match red_eye::find_pupil(im, center, edit_red_eye::search_radius(size), kind.glow()) {
+        match red_eye::find_pupil(im, search.center(), search.radius(), search.kind().glow()) {
             Ok(pupil) => {
-                let op = RedEyeOp::new(
-                    kind,
-                    pupil.center,
-                    pupil.radius,
-                    pupil.correlation,
-                    selected,
-                );
-                if let Err(e) = op.validate() {
-                    self.messages.fail(e.to_string());
-                    return;
-                }
+                let op = match search.correction(pupil.center, pupil.radius, pupil.correlation) {
+                    Ok(op) => op,
+                    Err(why) => {
+                        self.messages.fail(why.message());
+                        return;
+                    }
+                };
                 self.document.edit.recipe_mut().red_eye.push(op);
                 self.show_red_eye();
                 self.select_red_eye(Some(self.document.edit.recipe().red_eye.len() - 1));
             }
-            // Lightroom's warning.
-            Err(_) => self.messages.warn(format!(
-                "Unable to find {}. Be sure to use an area that includes the entire eye.",
-                kind.name().to_lowercase()
-            )),
+            Err(_) => self.messages.warn(search.not_found()),
         }
     }
     /// Selects correction `i`; its type becomes the one new corrections get, as the

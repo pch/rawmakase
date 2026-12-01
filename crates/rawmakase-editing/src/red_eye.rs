@@ -1,16 +1,19 @@
 //! The Red Eye tool, apart from whatever draws it: the type the Type menu shows
 //! and a new correction gets, the circle a click looks for a pupil within, with
-//! its sizes, which `[`, `]` and the mouse wheel step ([`crate::steps`]), and
-//! what a click ([`click`]) and a drag ([`CorrectionDrag`]) on the photo do.
-//! The circle is the tool's, never stored. What a new correction takes from the
-//! selected one, the largest pupil and the correction limit are the model's
+//! its sizes, which `[`, `]` and the mouse wheel step ([`crate::steps`]), what
+//! a click ([`click`]) and a drag ([`CorrectionDrag`]) on the photo do, and a
+//! new correction's search for its pupil ([`Search`]). The circle is the
+//! tool's, never stored. What a new correction takes from the selected one, the
+//! largest pupil and the correction limit are the model's
 //! ([`model::red_eye`](rawmakase_model::model::red_eye)); finding the pupil in
 //! the photo's pixels is the engine's.
 //!
 //! The circle's radius is a fraction of the photo's long edge.
 use crate::steps::Steps;
 use rawmakase_model::model::image_frame::LongEdge;
-use rawmakase_model::model::red_eye::{EyeType, MAX_RADIUS, RedEyeOp};
+use rawmakase_model::model::red_eye::{
+    CorrectionsFull, EyeKind, EyeType, MAX_RADIUS, RedEyeOp, room_for_another,
+};
 
 /// The click circle's radius until the user sizes it, and the smallest it is
 /// sized to. The largest is the model's [`MAX_RADIUS`], the largest a pupil
@@ -37,9 +40,103 @@ pub fn step_circle(radius: f32, steps: Steps) -> f32 {
 
 /// How far from a click to look for a pupil, for a circle of `radius`: no
 /// farther than the largest pupil a correction can have.
-pub fn search_radius(radius: f32) -> f32 {
+pub(crate) fn search_radius(radius: f32) -> f32 {
     radius.min(MAX_RADIUS)
 }
+
+/// A new correction's search for its pupil, from a click or a drag placed
+/// off every correction: what to look for and where. The engine finds the
+/// pupil; [`Search::correction`] makes the correction over it.
+#[derive(Clone, Debug)]
+pub struct Search {
+    kind: EyeKind,
+    center: [f32; 2],
+    radius: f32,
+    /// The correction selected when the search began, whose settings the new
+    /// one takes.
+    selected: Option<RedEyeOp>,
+}
+impl Search {
+    /// The search for a correction centred at image-space `center` with a
+    /// click circle of `circle`, among the photo's corrections `ops`, with
+    /// `selected` the selected one's index and `chosen` the Type menu's
+    /// choice. Refused when the photo holds no more corrections.
+    pub fn new(
+        ops: &[RedEyeOp],
+        selected: Option<usize>,
+        chosen: EyeType,
+        center: [f32; 2],
+        circle: f32,
+    ) -> Result<Self, CorrectionsFull> {
+        room_for_another(ops)?;
+        let selected = selected.and_then(|i| ops.get(i)).cloned();
+        Ok(Self {
+            kind: shown_type(chosen, selected.as_ref()).new_kind(),
+            center,
+            radius: search_radius(circle),
+            selected,
+        })
+    }
+    /// What the new correction corrects, and so what kind of pupil to find.
+    pub fn kind(&self) -> EyeKind {
+        self.kind
+    }
+    /// Where to look, image space.
+    pub fn center(&self) -> [f32; 2] {
+        self.center
+    }
+    /// How far from [`Self::center`] to look, as a fraction of the long edge.
+    pub fn radius(&self) -> f32 {
+        self.radius
+    }
+    /// The correction over the pupil found, with semi-axes `radius` and
+    /// `correlation` about `center` as [`RedEyeOp`] keeps them, taking the
+    /// selected correction's settings ([`RedEyeOp::new`]); refused when it
+    /// isn't one a recipe can keep ([`RedEyeOp::validate`]).
+    pub fn correction(
+        self,
+        center: [f32; 2],
+        radius: [f32; 2],
+        correlation: f32,
+    ) -> Result<RedEyeOp, InvalidCorrection> {
+        let op = RedEyeOp::new(
+            self.kind,
+            center,
+            radius,
+            correlation,
+            self.selected.as_ref(),
+        );
+        op.validate().map_err(|_| InvalidCorrection)?;
+        Ok(op)
+    }
+    /// Lightroom's warning when no pupil is found.
+    pub fn not_found(&self) -> String {
+        format!(
+            "Unable to find {}. Be sure to use an area that includes the entire eye.",
+            self.kind.name().to_lowercase()
+        )
+    }
+}
+
+/// Why a pupil found makes no correction: the ellipse over it is one a
+/// recipe can't keep ([`RedEyeOp::validate`]), as too large a pupil is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvalidCorrection;
+
+impl InvalidCorrection {
+    /// The sentence to show the user: [`RedEyeOp::validate`]'s.
+    pub fn message(self) -> String {
+        "Invalid red eye correction".to_string()
+    }
+}
+
+impl std::fmt::Display for InvalidCorrection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message())
+    }
+}
+
+impl std::error::Error for InvalidCorrection {}
 
 /// What a press or a click on the photo is on, as the front end's hit test
 /// finds it: the selected pet eye's catchlight handle, which can lie outside
@@ -138,7 +235,7 @@ impl CorrectionDrag {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rawmakase_model::model::red_eye::EyeKind;
+    use rawmakase_model::model::red_eye::MAX_OPS;
 
     #[test]
     fn the_type_shown_is_the_selected_correction_s() {
@@ -196,5 +293,37 @@ mod tests {
         assert_eq!(click(Some(Target::Catchlight)), Click::Nothing);
         assert_eq!(click(Some(Target::Correction(0))), Click::Select(0));
         assert_eq!(click(None), Click::Add);
+    }
+
+    #[test]
+    fn a_new_correction_searches_with_the_selected_one_s_type_and_settings() {
+        let pet = RedEyeOp {
+            pupil_size: 0.8,
+            ..RedEyeOp::new(EyeType::Pet.new_kind(), [0.2, 0.2], [0.02, 0.02], 0., None)
+        };
+        let ops = [pet];
+        let search = Search::new(&ops, Some(0), EyeType::Red, [0.5, 0.5], 0.4).unwrap();
+        assert_eq!(search.kind(), EyeType::Pet.new_kind());
+        assert_eq!((search.center(), search.radius()), ([0.5, 0.5], MAX_RADIUS));
+        assert_eq!(
+            search.not_found(),
+            "Unable to find pet eye. Be sure to use an area that includes the entire eye."
+        );
+        let op = search.correction([0.5, 0.5], [0.01, 0.01], 0.).unwrap();
+        assert_eq!((op.pupil_size, op.kind), (0.8, EyeType::Pet.new_kind()));
+        // With none selected, the Type menu's choice and the defaults.
+        let search = Search::new(&ops, None, EyeType::Red, [0.5, 0.5], 0.02).unwrap();
+        assert_eq!((search.kind(), search.radius()), (EyeKind::Red, 0.02));
+        let too_large = RedEyeOp::new(EyeKind::Red, [0.5, 0.5], [0.3, 0.01], 0., None);
+        assert_eq!(
+            search.correction([0.5, 0.5], [0.3, 0.01], 0.),
+            Err(InvalidCorrection)
+        );
+        assert_eq!(
+            InvalidCorrection.to_string(),
+            too_large.validate().unwrap_err().to_string()
+        );
+        let full = vec![ops[0].clone(); MAX_OPS];
+        assert!(Search::new(&full, None, EyeType::Red, [0.5, 0.5], 0.02).is_err());
     }
 }
