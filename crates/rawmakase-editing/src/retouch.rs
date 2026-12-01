@@ -229,7 +229,8 @@ pub enum Press {
     /// `[0, 0]`), whose source then follows the pointer with this drag.
     Place(SpotDrag),
     /// Spot `.0` is selected, and moves with the drag when there is one. A
-    /// Generate spot is fixed where its patch was made: selected, never moved.
+    /// Generate spot is fixed where its patch was made, and its source is its
+    /// patch: a press on it or on its source selects it, never moves it.
     Select(usize, Option<SpotDrag>),
     /// The selected spot's source moves with this drag.
     Source(SpotDrag),
@@ -247,7 +248,9 @@ pub fn press(ops: &[RetouchOp], target: Option<Target>, at: [f32; 2], place_sour
     let drag = |kind| SpotDrag { kind };
     match target {
         _ if place_source => Press::Place(drag(SpotDragKind::Manual)),
-        Some(Target::Spot(i)) if ops[i].is_generated() => Press::Select(i, None),
+        Some(Target::Spot(i) | Target::Source(i)) if ops[i].is_generated() => {
+            Press::Select(i, None)
+        }
         Some(Target::Spot(i)) => Press::Select(
             i,
             Some(drag(SpotDragKind::Move {
@@ -626,5 +629,17 @@ mod tests {
             (brush.mode, op.mode),
             (RetouchMode::Clone, RetouchMode::Heal)
         );
+    }
+
+    /// A Generate spot's source is its patch: a press on where its source
+    /// handle would be selects it, as a press on the spot does, and never
+    /// starts a drag that rewrites its offset.
+    #[test]
+    fn a_press_on_a_generate_spot_s_source_selects_it() {
+        let ops = [spot(RetouchMode::Generate, 0.02)];
+        assert!(matches!(
+            press(&ops, Some(Target::Source(0)), [0.5, 0.5], false),
+            Press::Select(0, None)
+        ));
     }
 }
