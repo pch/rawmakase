@@ -20,8 +20,17 @@ pub(super) struct ChoosingParent {
     /// The window's title.
     title: String,
     filter: String,
-    /// The root and logical path chosen ("" for the root itself).
-    chosen: Option<(RootId, String)>,
+    /// Where they go, as chosen.
+    chosen: Option<Spot>,
+}
+
+/// Where Move Folder… may put folders: a folder of a root by its root and
+/// logical path ("" for the root itself), or a drive's top, beside its root
+/// folders, by the folder there and the drive's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Spot {
+    Folder(RootId, String),
+    Beside(std::path::PathBuf, String),
 }
 
 /// The last name of logical path `path`.
@@ -65,7 +74,7 @@ fn located_name(roots: &[(RootId, String, Option<String>)], root: RootId) -> Str
 fn parent_rows(
     library: &crate::app::library::Library,
     c: &ChoosingParent,
-) -> Vec<((RootId, String), String, std::path::PathBuf)> {
+) -> Vec<(Spot, String, std::path::PathBuf)> {
     // Whether folder `l` of root `root` can take every one of them.
     let takes = |root: RootId, l: &str| {
         c.folders.iter().all(|(from_root, from)| {
@@ -116,10 +125,26 @@ fn parent_rows(
                 format!("{name} / {}", l.replace('/', " / "))
             };
             let path = paths.get(l.as_str()).cloned().unwrap_or_default();
-            ((*root, l), label, path)
+            (Spot::Folder(*root, l), label, path)
         }));
     }
     rows.sort_by_key(|(_, label, _)| label.to_lowercase());
+    // Each drive's top, beside its root folders, where a folder becomes a
+    // root of its own: first, as the Folders panel shows drives above their
+    // folders. Not for root folders, which are there already.
+    if c.folders.iter().all(|(_, from)| !from.is_empty()) {
+        let mut drives: Vec<(Spot, String, std::path::PathBuf)> = library
+            .drives_beside()
+            .into_iter()
+            .map(|(drive, dir)| {
+                let label = format!("{drive} (beside its root folders)");
+                (Spot::Beside(dir.clone(), drive), label, dir)
+            })
+            .collect();
+        drives.sort_by_key(|(_, label, _)| label.to_lowercase());
+        drives.extend(rows);
+        return drives;
+    }
     rows
 }
 
@@ -139,10 +164,40 @@ impl Editor {
         match (&self.file_ops.state, &self.library) {
             (State::ChoosingParent(c), Some(library)) => parent_rows(library, c)
                 .into_iter()
-                .map(|(at, ..)| at)
+                .filter_map(|(at, ..)| match at {
+                    Spot::Folder(root, logical) => Some((root, logical)),
+                    Spot::Beside(..) => None,
+                })
                 .collect(),
             _ => Vec::new(),
         }
+    }
+    /// The drives Move Folder… offers to put the folders on, beside their
+    /// root folders, by name with where they go.
+    #[cfg(test)]
+    pub(super) fn beside_choices(&self) -> Vec<(String, std::path::PathBuf, String)> {
+        match (&self.file_ops.state, &self.library) {
+            (State::ChoosingParent(c), Some(library)) => parent_rows(library, c)
+                .into_iter()
+                .filter_map(|(at, label, _)| match at {
+                    Spot::Beside(dir, drive) => Some((drive, dir, label)),
+                    Spot::Folder(..) => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+    /// Chooses the drive named `drive` in Move Folder… and moves the
+    /// folders there, as its Move… does.
+    #[cfg(test)]
+    pub(super) fn choose_beside_for_tests(&mut self, drive: &str) {
+        let Some((_, dir, _)) = self.beside_choices().into_iter().find(|(d, ..)| d == drive) else {
+            panic!("{drive} not offered");
+        };
+        let State::ChoosingParent(c) = std::mem::take(&mut self.file_ops.state) else {
+            return;
+        };
+        self.request_folders_beside(c.folders, dir, drive.to_string());
     }
     /// Where Move Folder… says its row for `root`'s logical path `at` is.
     #[cfg(test)]
@@ -150,7 +205,7 @@ impl Editor {
         match (&self.file_ops.state, &self.library) {
             (State::ChoosingParent(c), Some(library)) => parent_rows(library, c)
                 .into_iter()
-                .find(|((r, l), ..)| *r == root && l == at)
+                .find(|(spot, ..)| *spot == Spot::Folder(root, at.to_string()))
                 .map(|(.., path)| path),
             _ => None,
         }
@@ -201,6 +256,36 @@ impl Editor {
             to_root,
             to,
             into,
+            stays: Vec::new(),
+            merged: Default::default(),
+        };
+        self.request_file_op(op, None, verb);
+    }
+
+    /// Moves `folders`, each by its root and logical path, out of their
+    /// roots into folder `dir` beside the root folders of drive `drive`,
+    /// each becoming a root of its own, once confirmed (a folder given twice
+    /// once).
+    pub(in crate::app) fn request_folders_beside(
+        &mut self,
+        folders: Vec<(RootId, String)>,
+        dir: std::path::PathBuf,
+        drive: String,
+    ) {
+        let mut chosen: Vec<(RootId, String)> = Vec::new();
+        for folder in folders {
+            if !chosen.contains(&folder) {
+                chosen.push(folder);
+            }
+        }
+        let op = FileOp::MoveFoldersBeside {
+            folders: chosen.clone(),
+            dir: dir.clone(),
+        };
+        let verb = Verb::MoveBeside {
+            folders: chosen,
+            dir,
+            drive,
             stays: Vec::new(),
             merged: Default::default(),
         };
@@ -392,11 +477,14 @@ impl Editor {
             self.file_ops.state = State::Idle;
             return;
         }
-        if let Some((to_root, to)) = go {
+        if let Some(spot) = go {
             let State::ChoosingParent(c) = std::mem::take(&mut self.file_ops.state) else {
                 return;
             };
-            self.request_folders_move(c.folders, to_root, to);
+            match spot {
+                Spot::Folder(to_root, to) => self.request_folders_move(c.folders, to_root, to),
+                Spot::Beside(dir, drive) => self.request_folders_beside(c.folders, dir, drive),
+            }
         }
     }
 }

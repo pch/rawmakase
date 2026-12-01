@@ -303,9 +303,47 @@ pub(super) fn spawn_volume_check<T: PartialEq + Send + 'static>(
     });
     true
 }
+/// Where folders moved onto drive `volume`'s row go, beside its root
+/// folders, given where those roots are (`roots`): the folder they are all
+/// in, or, where they are in several, the deepest folder holding them all;
+/// never above the drive's top (a root at the top of the drive is the whole
+/// drive, and nothing goes beside it), nor the top of the startup disk.
+/// `None` when there is no such folder.
+pub(crate) fn beside_roots(volume: &Volume, roots: &[PathBuf]) -> Option<PathBuf> {
+    // Windows keeps a root folder canonical (`\\?\D:\Photos`) but names its
+    // drive without that prefix (`D:\`), so both are compared in the plain
+    // form.
+    let roots: Vec<PathBuf> = roots
+        .iter()
+        .map(|r| crate::platform::volume::plain(r))
+        .collect();
+    let mut parents = roots.iter().filter_map(|r| r.parent());
+    let first = parents.next()?.to_path_buf();
+    let common = parents.fold(first, |common, p| {
+        let mut c = common.as_path();
+        while !p.starts_with(c) {
+            match c.parent() {
+                Some(up) => c = up,
+                None => break,
+            }
+        }
+        c.to_path_buf()
+    });
+    let fits = match &volume.mount {
+        Some(mount) => common.starts_with(mount),
+        // The startup disk's top holds the system, not photos.
+        None => common.parent().is_some_and(|up| up.parent().is_some()),
+    };
+    // A root that is that folder, or holds it, would have it inside.
+    let inside_a_root = roots.iter().any(|r| common.starts_with(r));
+    (fits && !inside_a_root).then_some(common)
+}
+
 /// A volume's header in the folder tree: a dot lit green when the drive is
 /// attached, its name, its free space (or Offline) and a disclosure chevron
-/// on the right. Clicking it folds its folders away.
+/// on the right. Clicking it folds its folders away. While folders are
+/// dragged over it that can go beside its root folders (`takes`), it is lit
+/// as a folder row is.
 pub(super) fn volume_row(
     ui: &mut egui::Ui,
     volume: &Volume,
@@ -313,13 +351,25 @@ pub(super) fn volume_row(
     space: Option<(u64, u64)>,
     photos: usize,
     open: bool,
+    takes: &dyn Fn(&super::DraggedFolder) -> bool,
 ) -> egui::Response {
     let palette = theme::palette(ui.ctx());
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.), egui::Sense::click());
     let painter = ui.painter();
     let hovered = response.hovered();
-    if hovered {
+    let dropping = response
+        .dnd_hover_payload::<super::DraggedFolder>()
+        .is_some_and(|d| takes(&d));
+    if dropping {
+        painter.rect_filled(rect, radius::CONTROL, palette.selected_row());
+        painter.rect_stroke(
+            rect.shrink(0.5),
+            3.,
+            egui::Stroke::new(1., palette.selected_marker()),
+            egui::StrokeKind::Inside,
+        );
+    } else if hovered {
         painter.rect_filled(rect, radius::CONTROL, palette.tone(Tone::CARD));
     }
     let y = rect.center().y;
@@ -389,6 +439,11 @@ pub(super) fn volume_row(
     let space_text = space
         .map(|(free, total)| format!(" · {:.0} of {:.0} GB free", gb(free), gb(total)))
         .unwrap_or_default();
+    // No tip while something is dragged over it: it would cover the
+    // folders below.
+    if egui::DragAndDrop::has_any_payload(ui.ctx()) {
+        return response;
+    }
     response.on_hover_text(match (&volume.mount, attached) {
         (None, _) => format!("Startup disk · {photos} photos{space_text}"),
         (Some(mount), Some(false)) => format!("{} is not attached", mount.display()),

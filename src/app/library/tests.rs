@@ -6469,3 +6469,231 @@ fn a_folder_of_several_chosen_offers_to_move_them_all() {
         "{labels:?}"
     );
 }
+/// A folder dragged onto a drive's row lights it and is dropped there, to
+/// go beside its root folders; a root folder dragged there isn't taken.
+#[test]
+fn a_folder_dragged_onto_a_drive_row_is_dropped_there() {
+    use crate::catalog::FolderId;
+    let ctx = egui::Context::default();
+    let node = |logical: &str, root: Option<RootId>| FolderNode {
+        key: match logical {
+            "" => "root:42".into(),
+            l => format!("root:42/{l}"),
+        },
+        name: logical.rsplit('/').next().unwrap_or("Lightroom").into(),
+        in_root: RootId(42),
+        root,
+        logical: logical.into(),
+        folder: Some(FolderId(1)),
+        ..Default::default()
+    };
+    let drive = crate::platform::volume::Volume {
+        name: "Images".into(),
+        mount: Some("/Volumes/Images".into()),
+        id: None,
+    };
+    let selected = folder_selection::FolderSelection::default();
+    let mut expanded = HashSet::new();
+    let mut run = |source: &FolderNode, events: Vec<egui::Event>| {
+        let mut dropped = None;
+        let mut lit = false;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(360., 240.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let takes = |d: &DraggedFolder| d.folders.iter().all(|(_, f)| !f.is_empty());
+                let row = volumes::volume_row(ui, &drive, Some(true), None, 3, true, &takes);
+                lit = row
+                    .dnd_hover_payload::<DraggedFolder>()
+                    .is_some_and(|d| takes(&d));
+                if let Some(d) = tree::released::<DraggedFolder>(&row)
+                    && takes(&d)
+                {
+                    dropped = Some(d.folders.clone());
+                }
+                folder_tree_row(ui, source, 0, &mut expanded, &selected, true);
+            },
+        );
+        output.textures_delta.clear();
+        (dropped, lit)
+    };
+    let press = |at: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let (drive_at, row_at) = (egui::pos2(120., 14.), egui::pos2(120., 39.));
+    let day = node("2022", None);
+    run(&day, vec![]);
+    run(
+        &day,
+        vec![egui::Event::PointerMoved(row_at), press(row_at, true)],
+    );
+    run(
+        &day,
+        vec![egui::Event::PointerMoved(row_at - Vec2::new(0., 12.))],
+    );
+    let (_, lit) = run(&day, vec![egui::Event::PointerMoved(drive_at)]);
+    assert!(lit, "the drive row is lit");
+    let (dropped, _) = run(&day, vec![press(drive_at, false)]);
+    assert_eq!(dropped, Some(vec![(RootId(42), "2022".to_string())]));
+    // A root folder isn't taken there.
+    let root = node("", Some(RootId(42)));
+    run(
+        &root,
+        vec![egui::Event::PointerMoved(row_at), press(row_at, true)],
+    );
+    run(
+        &root,
+        vec![egui::Event::PointerMoved(row_at - Vec2::new(0., 12.))],
+    );
+    let (_, lit) = run(&root, vec![egui::Event::PointerMoved(drive_at)]);
+    assert!(!lit);
+    let (dropped, _) = run(&root, vec![press(drive_at, false)]);
+    assert_eq!(dropped, None);
+}
+
+/// Where folders dropped on a drive go: the folder its root folders are in,
+/// never above the drive's top, nor inside a root.
+#[test]
+fn folders_dropped_on_a_drive_go_beside_its_root_folders() {
+    let images = crate::platform::volume::Volume {
+        name: "Images".into(),
+        mount: Some("/Volumes/Images".into()),
+        id: None,
+    };
+    let p = |s: &str| PathBuf::from(s);
+    let at = |roots: &[&str]| {
+        volumes::beside_roots(&images, &roots.iter().map(|r| p(r)).collect::<Vec<_>>())
+    };
+    assert_eq!(
+        at(&["/Volumes/Images/2023", "/Volumes/Images/Lightroom"]),
+        Some(p("/Volumes/Images"))
+    );
+    // Deeper than the drive's top: beside them, where they are.
+    assert_eq!(
+        at(&["/Volumes/Images/Photos/2023", "/Volumes/Images/Photos/2024"]),
+        Some(p("/Volumes/Images/Photos"))
+    );
+    assert_eq!(
+        at(&[
+            "/Volumes/Images/Photos/2023",
+            "/Volumes/Images/Archive/old/2019"
+        ]),
+        Some(p("/Volumes/Images"))
+    );
+    // A root that is the whole drive holds everything on it.
+    assert_eq!(at(&["/Volumes/Images"]), None);
+    assert_eq!(at(&["/Volumes/Images", "/Volumes/Images/2023"]), None);
+    let startup = crate::platform::volume::Volume {
+        name: "Macintosh HD".into(),
+        mount: None,
+        id: None,
+    };
+    assert_eq!(
+        volumes::beside_roots(&startup, &[p("/Users/me/Pictures/2023")]),
+        Some(p("/Users/me/Pictures"))
+    );
+    assert_eq!(volumes::beside_roots(&startup, &[p("/Photos")]), None);
+}
+
+/// A Windows drive's root folders, kept canonical with `\\?\`, go beside
+/// them on the drive its letter names, however each path is written.
+#[cfg(windows)]
+#[test]
+fn folders_dropped_on_a_windows_drive_go_beside_its_canonical_root_folders() {
+    let d = crate::platform::volume::Volume {
+        name: "Images (D:)".into(),
+        mount: Some(r"D:\".into()),
+        id: Some("1234-ABCD".into()),
+    };
+    let p = |s: &str| PathBuf::from(s);
+    let at =
+        |roots: &[&str]| volumes::beside_roots(&d, &roots.iter().map(|r| p(r)).collect::<Vec<_>>());
+    assert_eq!(at(&[r"\\?\D:\Photos\2023"]), Some(p(r"D:\Photos")));
+    assert_eq!(
+        at(&[r"\\?\D:\Photos\2023", r"D:\Photos\2024"]),
+        Some(p(r"D:\Photos"))
+    );
+    // Not on another drive, nor above a root that is the whole drive.
+    assert_eq!(at(&[r"\\?\E:\Photos\2023"]), None);
+    assert_eq!(at(&[r"\\?\D:\"]), None);
+}
+
+/// A drive row lit as a folder is dragged over it, for `RAWMAKASE_UI_SHOTS`
+/// ([`crate::app::ui::shots`]): the drive "Images" with its root folders,
+/// and Lightroom's `2022` being dragged onto it.
+#[test]
+fn shots_of_a_folder_dragged_onto_a_drive() {
+    if std::env::var_os("RAWMAKASE_UI_SHOTS").is_none() {
+        return;
+    }
+    let node = |key: &str, name: &str, logical: &str, root: Option<RootId>| FolderNode {
+        key: key.into(),
+        name: name.into(),
+        in_root: RootId(1),
+        root,
+        logical: logical.into(),
+        count: 120,
+        own_count: 120,
+        ..Default::default()
+    };
+    let images = crate::platform::volume::Volume {
+        name: "Images".into(),
+        mount: Some("/Volumes/Images".into()),
+        id: None,
+    };
+    let mut lightroom = node("root:4", "Lightroom", "", Some(RootId(4)));
+    for year in ["2022", "2024", "2025", "2026"] {
+        lightroom.children.insert(
+            year.into(),
+            node(&format!("root:4/{year}"), year, year, None),
+        );
+    }
+    let roots = [
+        node("root:1", "2023", "", Some(RootId(1))),
+        node("root:2", "2024", "", Some(RootId(2))),
+        node("root:3", "2025", "", Some(RootId(3))),
+        lightroom,
+    ];
+    let selected = folder_selection::FolderSelection::default();
+    crate::app::ui::shots::shot_hovering(
+        "drive-row-folder-dropped",
+        Vec2::new(320., 260.),
+        Some(egui::pos2(150., 22.)),
+        |_, ctx| {
+            egui::DragAndDrop::set_payload(
+                ctx,
+                DraggedFolder {
+                    folders: vec![(RootId(4), "2022".into())],
+                    name: "2022".into(),
+                },
+            );
+        },
+        move |_, ctx| {
+            let mut expanded: HashSet<String> = ["root:4".to_string()].into();
+            crate::app::ui::shots::panel(ctx, 300., |ui| {
+                let takes = |_: &DraggedFolder| true;
+                volumes::volume_row(
+                    ui,
+                    &images,
+                    Some(true),
+                    Some((1_743_000_000_000, 4_000_000_000_000)),
+                    480,
+                    true,
+                    &takes,
+                );
+                for root in &roots {
+                    folder_tree_row(ui, root, 0, &mut expanded, &selected, true);
+                }
+            });
+        },
+    );
+}

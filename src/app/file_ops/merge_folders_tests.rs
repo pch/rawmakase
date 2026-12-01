@@ -17,9 +17,9 @@ use std::sync::atomic::AtomicUsize;
 
 /// A Trash that moves what it takes into `dir`, each under a name of its
 /// own.
-struct TestTrash {
-    dir: PathBuf,
-    n: AtomicUsize,
+pub(super) struct TestTrash {
+    pub(super) dir: PathBuf,
+    pub(super) n: AtomicUsize,
 }
 
 impl Trash for TestTrash {

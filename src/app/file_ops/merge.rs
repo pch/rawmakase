@@ -287,7 +287,7 @@ pub(super) fn outcome_text(outcome: &Outcome, verb: &Verb, merged: &Merged, into
     }
     // The chosen folders, which moved whole, aren't among what merged.
     let top: Vec<(crate::catalog::RootId, String)> = match verb {
-        Verb::MoveFolders { folders, .. } => folders.clone(),
+        Verb::MoveFolders { folders, .. } | Verb::MoveBeside { folders, .. } => folders.clone(),
         _ => Vec::new(),
     };
     let merging: Vec<&crate::catalog::file_ops::ItemOutcome> = outcome
