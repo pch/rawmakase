@@ -1951,7 +1951,10 @@ fn eye_icon(painter: &egui::Painter, c: Pos2, open: bool, hovered: bool) {
 }
 
 /// Which mask list a mask index belongs to: the History, and how many times
-/// setting the settings as a whole brought other masks.
+/// setting the settings as a whole brought other masks
+/// ([`EditSession::mask_lists`](crate::edit_session::EditSession::mask_lists)).
+/// An Undo of a mask's slider or stroke moves it too, though the list keeps
+/// the same masks: what waits on it is let go of then as well.
 fn settings_identity(edit: &crate::edit_session::EditSession) -> (u64, u64) {
     (edit.history().id(), edit.mask_lists())
 }
