@@ -97,32 +97,49 @@ black: a softer print than Auto's, whose black point is the frame's thinnest fil
 **Clear film base** (the × beside "Picked") puts the black point back at
 the frame's thin end the same way.
 
-**Auto sets the brightness from the midtones.** It samples a reduced copy of the scan
-inside the crop, leaving out 5% at each side and any clipped sample, and measures on
-blocks of 4 × 4 samples, each the median density of its samples, so dust, specks and
-isolated speculars don't count:
+**Auto sets the brightness from the frame's range.** It samples a reduced copy of the
+scan inside the crop, leaving out 5% at each side and any clipped sample, and measures
+on blocks of 4 × 4 samples, each the median density of its samples, so dust, specks
+and isolated speculars don't count:
 
 - The thin end is the 0.5th percentile of the blocks, in each channel: the black
-  point, unless a base is picked.
-- The midtones are metered on the frame's texture: blocks that differ from at least
-  half their neighbours by more than 0.05 in density (a third of a stop of the scene).
-  Flat sky, the rebate, a holder and plain backgrounds don't count, nor does a single
-  edge between them and the rest. If fewer than a tenth of the blocks qualify, every
-  block is metered. The meter is the mean of the 5th to 95th percentiles, as the
-  logarithm of each block's scene exposure, and it renders at middle grey.
-- Dense highlights land where they fall, above 1.0 if they are brighter than about
-  2.5 stops above the midtones; the white point and Highlights handle them.
-- A colour negative's balance runs from the thin end to its densest near-neutral
-  tones where it has them (else the dense percentile), so greys render grey and a
-  coloured highlight, denser in one layer than any white, isn't taken for a cast.
+  point, unless a base is picked. The dense end, the frame's white, is the 99.5th
+  percentile; a colour negative's is its densest near-neutral tones where it has them
+  (else the dense percentile), so greys render grey and a coloured highlight, denser
+  in one layer than any white, isn't taken for a cast or for the white. Both ends
+  leave out blocks with an unlit sample (at most 2<sup>−8</sup> of the sensor's white),
+  so a sliver of the film holder doesn't become the white; a scene's own film that
+  dense (a sky on a dark base) then renders above 1.0.
+- Middle grey (0.18) sits at 0.57 of the frame's range of log exposure, from the black
+  point to the white. A normal frame, from a hundredth of its white to its white, puts
+  its middle grey there on film with a toe (0.574 on the synthetic film the tests
+  use); a ColorChecker's 19% patch sits at 0.54 of its range.
+- The frame's texture nudges it: blocks that differ from at least half their
+  neighbours by more than 0.05 in density (a third of a stop of the scene), metered as
+  the mean of the 5th to 95th percentiles of their scene exposure's logarithm. Middle
+  grey moves a fifth of the way toward that, and a tenth of the range at most (under a
+  stop on a normal frame). Texture is often mostly dark edges (a chart's black frame,
+  a carousel's shadows, a lava field), which pulled all the way would overexpose the
+  rest by a stop or two. If fewer than a tenth of the blocks qualify, every block is
+  metered.
+- Middle grey is placed so that it renders at middle grey once the camera's baseline
+  exposure is applied. The baseline applies after the conversion, as to any photo from
+  that camera (+0.5 EV for some Nikons, more with a Canon's Highlight Tone Priority),
+  but it belongs to the sensor's response to a scene, not to film on a light, so Auto
+  leaves it out. A 19% grey then renders where a positive photo's metered grey does at
+  default settings.
+- Flat sky within the frame's range, the rebate and plain backgrounds don't move the
+  brightness. A sky brighter than everything else is the frame's white, so the
+  midtones darken (about a stop for a sky two stops over the rest) and the sky lands
+  above 1.0, where the white point and Highlights handle it.
 - Contrast follows the film: density is turned into scene exposure through the film
   gamma, with no stretching to fill the range.
 
 Apart from the inset, Auto measures everything inside the crop: a sliver of the film
 holder left in it recorded no light, and Auto can't tell it reliably from a scene's
-own dense areas (a sky along an edge, or dense film over a dark base), so it never
-leaves anything out. Being flat, a holder doesn't move the midtones, but it can sway a
-colour negative's balance and raise the white the highlights roll off to. When Auto
+own dense areas (a sky along an edge, or dense film over a dark base), so only its
+ends leave unlit film out. A holder in the crop still raises the white the highlights
+roll off to. When Auto
 sees an unlit strip along the crop's edge (samples at most 2<sup>−8</sup> of the
 sensor's white, where camera scans record 0.0005 to 0.002 of it inside a holder,
 running along at least 40% of an edge), the panel says so under Levels: crop the holder
@@ -158,10 +175,9 @@ Auto refuses a blank or flat frame.
   sits close below its midtones, and a black point is a subtraction: the few tenths of
   a stop between them become the whole range from black to middle grey. Picking the
   base, which lies further below, softens it, as do Contrast and Blacks.
-- **Auto meters texture.** A frame whose subject is a dark, textured area against a
-  bright, flat one (a lava field under a white sky) is metered on the subject, as a
-  camera's meter would be, and the flat area may render brighter than wanted; finish
-  with Exposure.
+- **Auto's brightness follows the frame's range.** A frame with no white in it (a
+  low-key scene) or one whose white is a bright sky renders as if its densest film
+  were the scene's white, nudged only a little by its texture; finish with Exposure.
 - **What runs before the conversion sees the negative:** highlight recovery, noise
   reduction and AI Denoise, Texture, spot removal, lens corrections. They work on the
   scan as it is, which suits them.
