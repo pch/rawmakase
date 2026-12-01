@@ -12,8 +12,7 @@ use crate::app::ui::widgets::{local_setting_slider, segmented, set_edit_context,
 use crate::develop::{ViewMapping, masks};
 use crate::model::image_frame::LongEdge;
 use crate::model::masks::{
-    BrushStroke, LocalAdjust, MAX_COMPONENTS, MAX_POINTS, MAX_STROKES, MaskComponent, MaskGroup,
-    MaskOp, MaskShape,
+    BrushStroke, LocalAdjust, MAX_POINTS, MAX_STROKES, MaskComponent, MaskGroup, MaskOp, MaskShape,
 };
 use crate::model::params::LocalParameterId;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
@@ -397,7 +396,7 @@ impl Editor {
     fn add_component(&mut self, mut component: MaskComponent, op: Option<MaskOp>) {
         let masks = &mut self.document.edit.recipe_mut().masks;
         match (op, self.view.masking.selected.filter(|i| *i < masks.len())) {
-            (Some(op), Some(m)) if masks[m].components.len() < MAX_COMPONENTS => {
+            (Some(op), Some(m)) if masks[m].room_for_another().is_ok() => {
                 component.op = op;
                 masks[m].components.push(component);
                 let c = masks[m].components.len() - 1;

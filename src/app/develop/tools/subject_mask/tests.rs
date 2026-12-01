@@ -439,6 +439,37 @@ fn a_selection_can_join_a_mask_as_a_component() {
     assert_eq!(e.view.masking.component, Some(1));
 }
 
+/// A mask with as many components as it holds takes no generated one, and
+/// the refusal names the component limit, not the mask limit.
+#[test]
+fn a_full_mask_refuses_another_component_for_the_component_limit() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    let gradient = MaskComponent::new(MaskShape::Linear {
+        from: [0.; 2],
+        to: [1.; 2],
+    });
+    e.change_edit(None, |r| {
+        r.masks.push(MaskGroup {
+            components: vec![gradient; crate::model::masks::MAX_COMPONENTS],
+            ..Default::default()
+        })
+    });
+    let before = e.document.edit.recipe().masks.clone();
+    let request = tile(
+        e,
+        "Subject",
+        Target::Component {
+            mask: 0,
+            op: MaskOp::Add,
+        },
+    );
+    e.request_selection(request);
+    assert!(e.selection.pending.is_none());
+    assert_eq!(e.document.edit.recipe().masks, before);
+    assert_eq!(e.messages.line(), "A mask holds up to 32 components");
+}
+
 #[test]
 fn failures_and_cancellation_record_no_edit() {
     let mut f = fixture(0.2);

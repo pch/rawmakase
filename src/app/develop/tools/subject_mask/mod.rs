@@ -23,8 +23,8 @@ use crate::app::extensions::mask_generator::{self, Offer};
 use crate::app::extensions::viewer_input::Collector;
 use crate::app::task::{Stopping, Task};
 use crate::model::masks::{
-    BITMAP_SAMPLING, BitmapMask, BitmapSource, FEATURE_SKY, FEATURE_SUBJECT, MAX_COMPONENTS,
-    MAX_GROUPS, MaskComponent, MaskGroup, MaskOp, MaskShape,
+    BITMAP_SAMPLING, BitmapMask, BitmapSource, FEATURE_SKY, FEATURE_SUBJECT, MAX_GROUPS,
+    MaskComponent, MaskGroup, MaskOp, MaskShape,
 };
 use crate::model::recipe::Recipe;
 use rawmakase_extensions::protocol::RemoteError;
@@ -411,21 +411,18 @@ impl Editor {
         }
         let masks = &self.document.edit.recipe().masks;
         let room = match request.target {
-            Target::NewMask => crate::model::masks::room_for_another(masks),
-            Target::Component { mask, .. } => {
-                if masks
-                    .get(mask)
-                    .is_some_and(|m| m.components.len() < MAX_COMPONENTS)
-                {
-                    Ok(())
-                } else {
-                    Err(crate::model::masks::MasksFull)
-                }
+            Target::NewMask => {
+                crate::model::masks::room_for_another(masks).map_err(|f| f.message())
             }
+            // A mask that is gone is refused as before, as no room.
+            Target::Component { mask, .. } => match masks.get(mask) {
+                Some(group) => group.room_for_another().map_err(|f| f.message()),
+                None => Err(crate::model::masks::MasksFull.message()),
+            },
             Target::Regenerate { .. } => Ok(()),
         };
-        if let Err(full) = room {
-            self.messages.warn(full.message());
+        if let Err(why) = room {
+            self.messages.warn(why);
             return;
         }
         if let Err(why) = self.extensions.mask_ready(&request.generator) {
