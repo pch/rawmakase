@@ -122,11 +122,11 @@ pub(in crate::app) struct MaskTool {
     /// The press under way, of any button, when the photo last ran, by
     /// when it began ([`egui::PointerState::press_start_time`]).
     press: Option<f64>,
-    /// A press made to draw a waiting shape that an Undo or another History
-    /// move then dropped ([`Editor::waiting_shape`]): it starts no drag on
-    /// the photo, of any kind. It is known by when it began, so it is over
-    /// once let go, wherever and whenever that is, and the next press drags
-    /// as usual.
+    /// A press made to draw a waiting shape that was then dropped (an Undo
+    /// or another History move, Delete, Escape, another mask chosen): it
+    /// starts no drag on the photo, of any kind. It is known by when it
+    /// began, so it is over once let go, wherever and whenever that is,
+    /// and the next press drags as usual ([`MaskTool::drop_waiting`]).
     spent_press: Option<f64>,
     drag: Drag,
     renaming: Option<Renaming>,
@@ -274,10 +274,17 @@ impl MaskTool {
         self.hovered_pin = None;
         self.hovered_row = None;
     }
+    /// Drops the shape waiting to be drawn, if any. The press under way was
+    /// made to draw it, so it is spent ([`MaskTool::spent_press`]).
+    fn drop_waiting(&mut self) {
+        if self.pending.take().is_some() {
+            self.spent_press = self.press;
+        }
+    }
     /// Shows a mask a selection just made, with its overlay.
     pub(in crate::app) fn select_after_selection(&mut self, mask: usize, component: usize) {
         self.select(Some(mask), Some(component));
-        self.pending = None;
+        self.drop_waiting();
         self.overlay = true;
         self.hidden_by_adjusting = false;
     }
@@ -301,7 +308,7 @@ impl MaskTool {
                 self.hidden_by_adjusting = false;
             }
             if self.pending.is_some_and(|p| p.op.is_some()) {
-                self.pending = None;
+                self.drop_waiting();
             }
         }
         self.selected = mask;
@@ -439,10 +446,8 @@ impl Editor {
     fn drop_stale_shape(&mut self) -> bool {
         let stale = self.view.masking.pending.is_some() && self.waiting_shape().is_none();
         if stale {
-            let t = &mut self.view.masking;
-            t.pending = None;
-            t.spent_press = t.press;
-            t.select(None, None);
+            self.view.masking.drop_waiting();
+            self.view.masking.select(None, None);
         }
         stale
     }
@@ -507,7 +512,7 @@ impl Editor {
             if self.selection.prompting.is_some() {
                 self.selection.end_prompting();
             } else if self.waiting_shape().is_some() {
-                self.view.masking.pending = None;
+                self.view.masking.drop_waiting();
             } else {
                 self.close_masking();
             }
@@ -1078,7 +1083,7 @@ impl Editor {
     }
     pub(in crate::app) fn close_masking(&mut self) {
         self.selection.end_prompting();
-        self.view.masking.pending = None;
+        self.view.masking.drop_waiting();
         self.view.masking.end_drag();
         self.view.masking.forget_strokes();
         self.view.masking.leave();

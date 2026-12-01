@@ -1571,6 +1571,62 @@ fn a_secondary_press_held_through_the_undo_drags_nothing() {
     );
 }
 
+/// Delete drops a gradient waiting for the deleted mask's Subtract; the
+/// press made to draw it, held, drags no pin of what is left.
+#[test]
+fn a_press_held_through_the_delete_that_drops_its_gradient_drags_nothing() {
+    use crate::app::develop::tools::mask_tool::Kind;
+    use crate::model::masks::MaskOp;
+    let ctx = egui::Context::default();
+    let mut editor = masking_on_photo(&ctx, vec![gradient_a(), brush_mask("B"), brush_mask("C")]);
+    editor.view.masking.select(Some(1), Some(0));
+    in_edit_frame(&ctx, &mut editor, |e| {
+        e.create_mask(Kind::Linear, Some(MaskOp::Subtract))
+    });
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(PIN), primary(PIN, true)],
+    );
+    photo_frame(&mut editor, vec![delete_key()]);
+    assert_eq!(editor.document.edit.recipe().masks.len(), 2, "B deleted");
+    drag_on_from(&mut editor, PIN);
+    assert_eq!(
+        editor.document.edit.recipe().masks[0],
+        gradient_a(),
+        "A is left as it was"
+    );
+}
+
+/// Escape drops a waiting gradient; the press made to draw it, held,
+/// paints nothing on the mask still selected.
+#[test]
+fn a_press_held_through_the_escape_that_drops_its_gradient_paints_nothing() {
+    use crate::app::develop::tools::mask_tool::Kind;
+    use crate::model::masks::MaskOp;
+    let ctx = egui::Context::default();
+    let mut editor = masking_on_photo(&ctx, vec![brush_mask("B"), brush_mask("C")]);
+    editor.view.masking.select(Some(0), Some(0));
+    in_edit_frame(&ctx, &mut editor, |e| {
+        e.create_mask(Kind::Linear, Some(MaskOp::Subtract))
+    });
+    let at = Pos2::new(50., 50.);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(at), primary(at, true)],
+    );
+    photo_frame(&mut editor, vec![escape_key()]);
+    assert!(
+        editor.view.is(crate::app::develop::state::Tool::Mask),
+        "still masking"
+    );
+    drag_on_from(&mut editor, at);
+    assert_eq!(
+        editor.document.edit.recipe().masks[0],
+        brush_mask("B"),
+        "B is left as it was"
+    );
+}
+
 /// A spent press ends when it is let go, even when the next press comes in
 /// the same frame.
 #[test]
