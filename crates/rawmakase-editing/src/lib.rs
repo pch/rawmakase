@@ -2,6 +2,11 @@
 //! settings, the History of how they came to be and whether they still need
 //! saving consistent through its operations. RAWmakase's Develop and the
 //! library's `EditSession` are its front ends.
+//!
+//! It also holds the tools' rules, one module per tool: what a tool does with
+//! a pointer or a key, whatever draws it, such as [`color_grading`]'s wheels
+//! and [`before_after`]'s transfers. Rules about a setting's values stay
+//! beside the setting in `rawmakase-model`.
 #![forbid(unsafe_code)]
 pub mod before_after;
 pub mod color_grading;
