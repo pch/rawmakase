@@ -1,15 +1,15 @@
 //! How `[` and `]` and the mouse wheel step a tool's size and feather, as in
 //! Lightroom: the Remove brush with the selected spot ([`crate::retouch`]) and
-//! the Red Eye circle, by key and by wheel, and the mask brush by wheel alone
-//! (its keys step it in the app). One wheel notch steps as far as one key
-//! press.
+//! the Red Eye circle ([`crate::red_eye`]), by key and by wheel, and the mask
+//! brush by wheel alone (its keys step it in the app). One wheel notch steps
+//! as far as one key press.
 //!
 //! These are steps of a gesture, the same for every tool that has one, so
 //! they live here rather than beside a setting, as a slider's key steps do
 //! ([`ParameterId::key_steps`](rawmakase_model::model::params::ParameterId::key_steps)).
 //! The sizes a step is kept within are each tool's own: the Remove brush's
-//! and a spot's are the model's; the Red Eye circle's and the mask brush's
-//! (0.002 to 0.5) are still the app's.
+//! and a spot's are the model's, the Red Eye circle's [`crate::red_eye`]'s,
+//! and the mask brush's (0.002 to 0.5) still the app's.
 
 /// How much one step scales a size.
 pub const SIZE_STEP: f32 = 1.15;

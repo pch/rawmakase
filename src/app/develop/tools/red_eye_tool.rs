@@ -10,6 +10,7 @@ use crate::app::ui::theme;
 use crate::app::ui::widgets::{segmented, slider_with};
 use crate::develop::red_eye::PupilGlow;
 use crate::develop::{ViewMapping, red_eye};
+use crate::edit_session::red_eye as edit_red_eye;
 use crate::edit_session::steps::Steps;
 use crate::model::red_eye::{self as red_eye_model, EyeKind, EyeType, RedEyeOp};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
@@ -28,7 +29,7 @@ impl Default for RedEyeTool {
         Self {
             pet: EyeType::Red,
             selected: None,
-            size: 0.02,
+            size: edit_red_eye::DEFAULT_CIRCLE,
             drag: Drag::None,
         }
     }
@@ -49,9 +50,7 @@ impl RedEyeTool {
     /// The click circle stepped by `[`, `]` or the wheel, within the sizes a
     /// pupil can have.
     pub(in crate::app) fn step(&mut self, steps: Steps) {
-        self.size = steps
-            .scale(self.size)
-            .clamp(0.002, red_eye_model::MAX_RADIUS);
+        self.size = edit_red_eye::step_circle(self.size, steps);
     }
     pub(in crate::app) fn clear_document(&mut self) {
         self.selected = None;
@@ -205,21 +204,14 @@ impl Editor {
         let Some(im) = self.document.full() else {
             return;
         };
-        // The selected correction's type, as the Type menu shows it.
-        let pet = self
+        let selected = self
             .view
             .red_eye
             .selected
-            .and_then(|i| self.document.edit.recipe().red_eye.get(i))
-            .map_or(self.view.red_eye.pet, |op| EyeType::of(op.kind));
-        let kind = pet.new_kind();
-        match red_eye::find_pupil(im, center, size.min(red_eye_model::MAX_RADIUS), kind.glow()) {
+            .and_then(|i| self.document.edit.recipe().red_eye.get(i));
+        let kind = edit_red_eye::shown_type(self.view.red_eye.pet, selected).new_kind();
+        match red_eye::find_pupil(im, center, edit_red_eye::search_radius(size), kind.glow()) {
             Ok(pupil) => {
-                let selected = self
-                    .view
-                    .red_eye
-                    .selected
-                    .and_then(|i| self.document.edit.recipe().red_eye.get(i));
                 let op = RedEyeOp::new(
                     kind,
                     pupil.center,
@@ -293,9 +285,10 @@ impl Editor {
             .selected
             .filter(|i| *i < self.document.edit.recipe().red_eye.len());
         crate::app::develop::tools::retouch_tool::control_label(ui, "Type", |ui| {
-            let mut pet = selected.map_or(self.view.red_eye.pet, |i| {
-                EyeType::of(self.document.edit.recipe().red_eye[i].kind)
-            });
+            let mut pet = edit_red_eye::shown_type(
+                self.view.red_eye.pet,
+                selected.map(|i| &self.document.edit.recipe().red_eye[i]),
+            );
             let w = ui.available_width();
             if segmented(
                 ui,
