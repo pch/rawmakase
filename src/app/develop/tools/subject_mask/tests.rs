@@ -400,7 +400,7 @@ fn a_selection_becomes_one_named_mask_and_one_history_step() {
         e.document.edit.history().steps().0[0].name,
         "Select Subject"
     );
-    assert_eq!(e.view.masking.selected, Some(0));
+    assert_eq!(e.selected_mask(), Some(0));
     assert!(e.view.masking.overlay);
     assert!(e.document.edit.save_state().needs_save());
     assert!(e.selection.running().is_none());
@@ -444,7 +444,7 @@ fn a_selection_can_join_a_mask_as_a_component() {
     assert_eq!(mask.components.len(), 2);
     assert_eq!(mask.components[1].op, MaskOp::Subtract);
     assert!(mask.components[1].invert);
-    assert_eq!(e.view.masking.component, Some(1));
+    assert_eq!(e.selected_component().map(|(_, c)| c), Some(1));
 }
 
 /// A mask with as many components as it holds takes no generated one, and
@@ -889,7 +889,8 @@ fn a_selections_status_is_said_once_with_a_generated_component_selected() {
     let e = &mut f.editor;
     let g = begin(e, subject(e));
     finish(e, g, Ok(generated(41)));
-    e.view.masking.select_after_selection(0, 0);
+    let list = e.document.edit.mask_list();
+    e.view.masking.select_after_selection(0, 0, list);
     assert_eq!(said(e, "Regenerate"), 1, "the component is shown");
 
     // A new mask's selection failed.
@@ -2150,7 +2151,8 @@ fn saved_masks_render_and_keep_their_labels_without_the_extension() {
         assert_eq!(e.raster_generator(&sky_raster, false), Err(why.into()));
         e.begin_refining(0, 0);
         assert!(e.selection.prompting.is_none());
-        e.view.masking.select_after_selection(0, 0);
+        let list = e.document.edit.mask_list();
+        e.view.masking.select_after_selection(0, 0, list);
         draw_masking_panel(e);
     };
     e.set_extension_enabled(ID, false);

@@ -10,6 +10,7 @@ use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{local_setting_slider, segmented, set_edit_context, slider_with};
 use crate::develop::{ViewMapping, masks};
+use crate::edit_session::MaskList;
 use crate::model::image_frame::LongEdge;
 use crate::model::masks::{
     BrushStroke, LocalAdjust, MAX_POINTS, MAX_STROKES, MaskComponent, MaskGroup, MaskOp, MaskShape,
@@ -106,10 +107,16 @@ enum Handle {
 }
 
 pub(in crate::app) struct MaskTool {
-    /// Index into the recipe's masks.
-    pub(in crate::app) selected: Option<usize>,
+    /// Index into the masks of `list`; read through
+    /// [`Editor::selected_mask`], which follows it to where its mask is now.
+    selected: Option<usize>,
     /// Index into the selected mask's components.
-    pub(in crate::app) component: Option<usize>,
+    component: Option<usize>,
+    /// The mask list `selected` names a place in. An Undo, a History click
+    /// or a preset can bring other masks, or put back one before the
+    /// selected mask: the selection then follows its mask, or names none
+    /// ([`Editor::settle_mask_selection`]).
+    list: MaskList,
     /// Show the selected mask as a red overlay (O).
     pub(in crate::app) overlay: bool,
     /// Whether moving a slider hid the overlay, rather than O or Show Overlay: it
@@ -182,6 +189,7 @@ impl Default for MaskTool {
         Self {
             selected: None,
             component: None,
+            list: MaskList::default(),
             overlay: true,
             hidden_by_adjusting: false,
             brushes: [Brush::default(); 3],
@@ -290,9 +298,14 @@ impl MaskTool {
             self.spent_press = self.press;
         }
     }
-    /// Shows a mask a selection just made, with its overlay.
-    pub(in crate::app) fn select_after_selection(&mut self, mask: usize, component: usize) {
-        self.select(Some(mask), Some(component));
+    /// Shows a mask a selection just made in `list`, with its overlay.
+    pub(in crate::app) fn select_after_selection(
+        &mut self,
+        mask: usize,
+        component: usize,
+        list: MaskList,
+    ) {
+        self.select(Some(mask), Some(component), list);
         self.drop_waiting();
         self.overlay = true;
         self.hidden_by_adjusting = false;
@@ -307,10 +320,11 @@ impl MaskTool {
             self.hidden_by_adjusting = true;
         }
     }
-    /// Selects `mask`, or none. A shape waiting to be added to the mask that was
-    /// selected is dropped with it, so it never lands on another mask or becomes a
-    /// new one.
-    fn select(&mut self, mask: Option<usize>, component: Option<usize>) {
+    /// Selects `mask` of `list`, or none. A shape waiting to be added to the
+    /// mask that was selected is dropped with it, so it never lands on another
+    /// mask or becomes a new one. The selection is taken to be of `list`
+    /// already ([`Editor::select_mask`]).
+    fn select(&mut self, mask: Option<usize>, component: Option<usize>, list: MaskList) {
         if mask != self.selected {
             if self.hidden_by_adjusting {
                 self.overlay = true;
@@ -322,11 +336,47 @@ impl MaskTool {
         }
         self.selected = mask;
         self.component = component;
+        self.list = list;
         self.renaming = None;
     }
 }
 
 impl Editor {
+    /// Selects `mask` of the masks as they are now, and its `component`, or
+    /// none.
+    pub(in crate::app) fn select_mask(&mut self, mask: Option<usize>, component: Option<usize>) {
+        self.settle_mask_selection();
+        let list = self.document.edit.mask_list();
+        self.view.masking.select(mask, component, list);
+    }
+    /// Moves the mask selection to where its mask is once the masks were
+    /// set as a whole (an Undo, a History click, a preset), or selects none
+    /// when the mask is gone or can't be told
+    /// ([`EditSession::follow_mask`](crate::edit_session::EditSession::follow_mask)).
+    /// An Undo of the selected mask's stroke, slider, name or a component
+    /// added or removed leaves it selected, and one that puts back a mask
+    /// before it moves the selection with it; a preset's or a paste's masks
+    /// are their own unless equal.
+    /// Each Develop frame settles it first; [`Editor::selected_mask`] follows
+    /// it meanwhile.
+    pub(in crate::app) fn settle_mask_selection(&mut self) {
+        let now = self.document.edit.mask_list();
+        let t = &mut self.view.masking;
+        if t.list == now {
+            return;
+        }
+        match t
+            .selected
+            .map(|m| self.document.edit.follow_mask(t.list, m))
+        {
+            Some(Some(m)) => {
+                t.selected = Some(m);
+                t.list = now;
+            }
+            Some(None) => t.select(None, None, now),
+            None => t.list = now,
+        }
+    }
     /// The mask the vectorscope is pinned to, while the pin still names it.
     pub(in crate::app) fn scope_pin(&self) -> Option<usize> {
         let pin = self.view.masking.scope_pin?;
@@ -344,7 +394,7 @@ impl Editor {
     /// own mask: it goes with `m`, and moves up when an earlier mask goes.
     fn delete_mask(&mut self, m: usize) {
         self.document.edit.recipe_mut().masks.remove(m);
-        self.view.masking.select(None, None);
+        self.select_mask(None, None);
         let pin = &mut self.view.masking.scope_pin;
         match pin.map(|p| p.mask.cmp(&m)) {
             Some(std::cmp::Ordering::Equal) => *pin = None,
@@ -364,17 +414,20 @@ impl Editor {
                 return;
             }
         };
-        self.view.masking.select(Some(copy), Some(0));
+        self.select_mask(Some(copy), Some(0));
         if let Some(pin) = &mut self.view.masking.scope_pin
             && pin.mask > i
         {
             pin.mask += 1;
         }
     }
-    fn selected_mask(&self) -> Option<usize> {
-        self.view
-            .masking
-            .selected
+    /// The selected mask, followed to where it is in the masks as they are
+    /// now ([`Editor::settle_mask_selection`]).
+    pub(in crate::app) fn selected_mask(&self) -> Option<usize> {
+        let t = &self.view.masking;
+        self.document
+            .edit
+            .follow_mask(t.list, t.selected?)
             .filter(|i| *i < self.document.edit.recipe().masks.len())
     }
     /// Whether the brush is in use: a brush component is selected and no new shape is
@@ -388,7 +441,8 @@ impl Editor {
                 )
             })
     }
-    fn selected_component(&self) -> Option<(usize, usize)> {
+    /// The selected mask and its selected component.
+    pub(in crate::app) fn selected_component(&self) -> Option<(usize, usize)> {
         let m = self.selected_mask()?;
         let c = self
             .view
@@ -456,7 +510,7 @@ impl Editor {
         let stale = self.view.masking.pending.is_some() && self.waiting_shape().is_none();
         if stale {
             self.view.masking.drop_waiting();
-            self.view.masking.select(None, None);
+            self.select_mask(None, None);
         }
         stale
     }
@@ -464,8 +518,9 @@ impl Editor {
     /// one. A selected mask full of components takes none, and no new mask is
     /// made in its place; nor is one for an operation whose mask is gone.
     fn add_component(&mut self, mut component: MaskComponent, op: Option<MaskOp>) {
+        let selected = self.selected_mask();
         let masks = &mut self.document.edit.recipe_mut().masks;
-        match (op, self.view.masking.selected.filter(|i| *i < masks.len())) {
+        match (op, selected) {
             (Some(_), Some(m)) if let Err(full) = masks[m].room_for_another() => {
                 self.messages.warn(full.message());
             }
@@ -476,7 +531,7 @@ impl Editor {
                 component.op = op;
                 masks[m].components.push(component);
                 let c = masks[m].components.len() - 1;
-                self.view.masking.select(Some(m), Some(c));
+                self.select_mask(Some(m), Some(c));
             }
             _ => match crate::model::masks::room_for_another(masks) {
                 Ok(()) => {
@@ -485,7 +540,7 @@ impl Editor {
                         ..Default::default()
                     });
                     let m = masks.len() - 1;
-                    self.view.masking.select(Some(m), Some(0));
+                    self.select_mask(Some(m), Some(0));
                 }
                 Err(full) => self.messages.warn(full.message()),
             },
@@ -667,7 +722,7 @@ impl Editor {
                 Drag::None
             };
             if let Drag::Move { mask, .. } = drag {
-                self.view.masking.select(Some(mask), Some(0));
+                self.select_mask(Some(mask), Some(0));
             }
             self.view.masking.drag = drag;
         }
@@ -753,8 +808,9 @@ impl Editor {
             let hot = pointer.is_some_and(|p| p.distance(*at) < 9.);
             overlay::handle(&painter, *at, hot && *h != Handle::Middle);
         }
+        let selected = self.selected_mask();
         for (i, at) in &pins {
-            overlay::pin(&painter, *at, self.view.masking.selected == Some(*i));
+            overlay::pin(&painter, *at, selected == Some(*i));
         }
         if let (Drag::Create(start), Some(pos), Some(p)) =
             (&self.view.masking.drag, pointer, pending)
@@ -809,7 +865,7 @@ impl Editor {
         let pending = self.waiting_shape();
         let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
         if let Some(i) = pin.filter(|_| pending.is_none()) {
-            self.view.masking.select(Some(i), Some(0));
+            self.select_mask(Some(i), Some(0));
             return;
         }
         if let Some(p) = pending.filter(|p| p.kind == Kind::Color) {
@@ -1325,7 +1381,7 @@ impl Editor {
         }
         if let Some(i) = select {
             let component = i.filter(|i| !masks[*i].components.is_empty()).map(|_| 0);
-            self.view.masking.select(i, component);
+            self.select_mask(i, component);
         }
         if rename.is_some() {
             self.view.masking.renaming = rename;
@@ -2101,7 +2157,7 @@ mod tests {
     fn moving_a_masks_slider_hides_its_overlay() {
         let mut e = editor(&["Radial"]);
         e.context.enable_accesskit();
-        e.view.masking.select(Some(0), Some(0));
+        e.select_mask(Some(0), Some(0));
         assert!(e.view.masking.overlay);
         let tree = |e: &mut Editor, events| {
             let ctx = e.context.clone();
@@ -2157,13 +2213,13 @@ mod tests {
         // The next mask made shows its own overlay.
         let ctx = e.context.clone();
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.create_mask(Kind::Brush, None));
-        assert_eq!(e.view.masking.selected, Some(1));
+        assert_eq!(e.selected_mask(), Some(1));
         assert!(matches!(
             e.overlay(),
             crate::app::worker::Overlay::Mask { index: 1, .. }
         ));
         // Hidden again by a slider, O shows it.
-        e.view.masking.select(Some(0), Some(0));
+        e.select_mask(Some(0), Some(0));
         let t = tree(&mut e, vec![]);
         let field = crate::app::testing::labelled(&t, "Exposure")
             .and_then(|n| n.bounds())
@@ -2313,7 +2369,7 @@ mod tests {
         let mut e = editor(&["A"]);
         e.document.edit.setup_mut().masks[0].components =
             vec![mask("").components[0].clone(); crate::model::masks::MAX_COMPONENTS];
-        e.view.masking.select(Some(0), Some(0));
+        e.select_mask(Some(0), Some(0));
         let before = e.document.edit.recipe().masks.clone();
         let steps = e.document.edit.history().steps().0.len();
         let ctx = e.context.clone();
@@ -2325,7 +2381,7 @@ mod tests {
             assert_eq!(e.document.edit.recipe().masks, before, "{kind:?}");
             assert_eq!(e.document.edit.history().steps().0.len(), steps);
             assert_eq!(e.view.masking.pending, None, "nothing to draw");
-            assert_eq!(e.view.masking.selected, Some(0));
+            assert_eq!(e.selected_mask(), Some(0));
             assert_eq!(e.messages.line(), "A mask holds up to 32 components");
         }
         // A shape for a full mask that reaches `add_component` all the same
@@ -2339,7 +2395,7 @@ mod tests {
         assert_eq!(e.messages.line(), "A mask holds up to 32 components");
         crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.create_mask(Kind::Brush, None));
         assert_eq!(e.document.edit.recipe().masks.len(), 2);
-        assert_eq!(e.view.masking.selected, Some(1));
+        assert_eq!(e.selected_mask(), Some(1));
     }
     /// A shape made for an operation whose mask is gone, none selected or
     /// its index past the list, makes no new mask of it.
@@ -2349,7 +2405,7 @@ mod tests {
         let before = e.document.edit.recipe().masks.clone();
         let ctx = e.context.clone();
         for selected in [None, Some(1)] {
-            e.view.masking.selected = selected;
+            e.select_mask(selected, None);
             crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
                 let shape = new_shape(Kind::Linear, LongEdge::new(1.), [0.; 2], [1.; 2]);
                 e.add_component(MaskComponent::new(shape), Some(MaskOp::Subtract))

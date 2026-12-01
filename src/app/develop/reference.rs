@@ -940,8 +940,7 @@ mod tests {
         let size = Vec2::new(900., 500.);
         let mask = |e: &mut Editor| {
             e.view.set_tool(Tool::Mask);
-            e.view.masking.selected = Some(0);
-            e.view.masking.component = Some(0);
+            e.select_mask(Some(0), Some(0));
         };
         ui_shot(
             "reference-view-mask",

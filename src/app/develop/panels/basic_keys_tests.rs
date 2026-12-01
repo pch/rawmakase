@@ -374,7 +374,7 @@ fn keys_step_the_global_setting_with_a_tool_open_or_a_mask_selected() {
         .setup_mut()
         .masks
         .push(crate::model::masks::MaskGroup::default());
-    e.view.masking.selected = Some(0);
+    e.select_mask(Some(0), None);
     let mask = e.document.edit.recipe().masks[0].clone();
     tap(&mut e, Key::Equals, Modifiers::NONE);
     assert!(close(e.document.edit.recipe().exposure, 0.2));

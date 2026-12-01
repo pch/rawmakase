@@ -183,7 +183,7 @@ fn in_masking_the_selected_masks_slider_moves() {
         .edit
         .change(None, |r| r.masks.push(Default::default()));
     e.view.set_tool(Tool::Mask);
-    e.view.masking.selected = Some(0);
+    e.select_mask(Some(0), None);
     e.view.slider_keys.on = true;
     frame(&mut e, vec![press(Key::C, Modifiers::NONE)]);
     frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
@@ -278,7 +278,7 @@ fn in_masking_the_moving_masks_slider_is_lit() {
         .edit
         .change(None, |r| r.masks.push(Default::default()));
     e.view.set_tool(Tool::Mask);
-    e.view.masking.selected = Some(0);
+    e.select_mask(Some(0), None);
     e.view.slider_keys.on = true;
     frame(&mut e, vec![press(Key::H, Modifiers::NONE)]);
     frame(&mut e, vec![press(Key::ArrowDown, Modifiers::NONE)]);
@@ -402,11 +402,11 @@ fn another_mask_or_leaving_masking_mid_hold_is_a_step_of_its_own() {
         r.masks.push(Default::default());
     });
     e.view.set_tool(Tool::Mask);
-    e.view.masking.selected = Some(0);
+    e.select_mask(Some(0), None);
     e.view.slider_keys.on = true;
     frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
     frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
-    e.view.masking.selected = Some(1);
+    e.select_mask(Some(1), None);
     frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
     e.view.set_tool(Tool::None);
     frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
@@ -555,7 +555,7 @@ fn moving_a_masks_slider_hides_its_overlay() {
         .edit
         .change(None, |r| r.masks.push(Default::default()));
     e.view.set_tool(Tool::Mask);
-    e.view.masking.selected = Some(0);
+    e.select_mask(Some(0), None);
     e.view.masking.overlay = true;
     e.view.slider_keys.on = true;
     frame(&mut e, vec![press(Key::S, Modifiers::NONE)]);
@@ -572,7 +572,7 @@ fn a_step_for_a_mask_left_in_its_frame_moves_nothing() {
         .edit
         .change(None, |r| r.masks.push(Default::default()));
     e.view.set_tool(Tool::Mask);
-    e.view.masking.selected = Some(0);
+    e.select_mask(Some(0), None);
     e.view.slider_keys.on = true;
     frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
     // Up, then Shift+W closing Masking, in one frame.
@@ -711,7 +711,7 @@ fn a_masks_steps_stop_at_its_ends_one_by_one() {
         r.masks[0].adjust.exposure = 4.;
     });
     e.view.set_tool(Tool::Mask);
-    e.view.masking.selected = Some(0);
+    e.select_mask(Some(0), None);
     e.view.slider_keys.on = true;
     frame(&mut e, vec![press(Key::E, Modifiers::NONE)]);
     frame(
@@ -1169,7 +1169,7 @@ fn a_held_key_shows_its_slider_before_it_moves() {
         r.masks[0].name = "Sky".into();
     });
     e.view.set_tool(Tool::Mask);
-    e.view.masking.selected = Some(0);
+    e.select_mask(Some(0), None);
     frame(&mut e, vec![press(Key::C, Modifiers::NONE)]);
     let texts = frame(&mut e, vec![]);
     assert!(drawn(&texts, "Sky Contrast  0"), "{texts:?}");
@@ -1258,7 +1258,7 @@ fn on_a_monochrome_photo_a_masks_temp_and_tint_move_and_the_photos_do_not() {
         .edit
         .change(None, |r| r.masks.push(Default::default()));
     e.view.set_tool(Tool::Mask);
-    e.view.masking.selected = Some(0);
+    e.select_mask(Some(0), None);
     for (k, label) in [(Key::T, "Mask 1 Temp  +5"), (Key::G, "Mask 1 Tint  +5")] {
         frame(&mut e, vec![press(k, Modifiers::NONE)]);
         let texts = frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);

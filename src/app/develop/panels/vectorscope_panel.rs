@@ -2967,7 +2967,7 @@ mod tests {
             ..Default::default()
         }];
         e.view.set_tool(crate::app::develop::state::Tool::Mask);
-        e.view.masking.selected = Some(0);
+        e.select_mask(Some(0), None);
     }
 
     /// Renders the edit shown, as the preview would with the scope shown, and
