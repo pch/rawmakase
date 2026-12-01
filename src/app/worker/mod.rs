@@ -53,6 +53,8 @@ pub(crate) enum Pane {
     #[default]
     After,
     Before,
+    /// The reference photo, in its panel beside the edit.
+    Reference,
     Magnifier,
 }
 

@@ -310,7 +310,7 @@ metadata field being typed, and the session file ([shutdown](shutdown.md#where-t
   keeps the busy state; how each of those checks that its result still applies is
   its own (a catalog location, the catalog session's structural generation).
 - **Latest-only workers** (`app::worker::Latest`): the Develop loader, its full-size
-  stage and prefetch, the renderer (with lanes for the edit and Before), Reference
+  stage and prefetch, the renderer (with lanes for the edit, Before and the reference), Reference
   View, stand-ins, the Loupe and its zoom, the Tone Curve's histogram, the vectorscope
   and the Presets panel's tiles. A single-slot mailbox replaces pending
   work with the newest request; a panicking job does not end the thread.

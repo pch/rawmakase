@@ -1,18 +1,28 @@
 //! Lightroom's Reference View in Develop (Shift+R): another catalog photo shown
 //! beside the one being edited, left/right or top/bottom, to match its look.
 //!
-//! The reference is set from the filmstrip (drag a photo onto the Reference side, or
+//! The reference is set from the filmstrip (drag a photo onto the Reference panel, or
 //! right-click › Set as Reference Photo) and stays while moving between photos.
-//! Leaving Develop clears it unless it is locked, as in Lightroom. It shows with its
+//! It is a panel docked beside the photo's view, left of it or above it
+//! ([`Editor::reference_panel`]), not one of Develop's views: the photo's view
+//! still shows the edit or Before alone, and the toolbar runs under both. The
+//! panel's header names the reference and holds its flip and Close
+//! ([`Editor::reference_header`]); its edge sizes it
+//! ([`Editor::reference_divider`]).
+//! The reference stays for the session, with its pane open or closed as it was
+//! when leaving Develop; Lightroom's Lock, which keeps it only when set, isn't
+//! needed. It shows with its
 //! own saved edit, framed by its own crop, and is never edited: panels, keys and tools
 //! act on the Active photo. Unlike Before beside the edit, it keeps tools open, so
 //! the edit can be matched to the reference with the masks, Crop or a dropper; a
-//! press on the reference's side is the reference's (see [`Editor::edit_response`]).
+//! press in the panel is the reference's, as the panel is a view of its own.
 //! It has its own zoom, Fit or 100%, as Lightroom's has. It is
 //! decoded on its own worker (half size first, for Fit, then in full for 100%) and
-//! rendered in Before's lane of the renderer, so it never holds up the edit.
+//! rendered in a lane of the renderer of its own, so it never holds up the edit
+//! and shows while Before does.
 use crate::app::Editor;
-use crate::app::develop::before_after::{Axis, Compare, Pane, Panes, badge};
+use crate::app::develop::before_after::{Axis, FitKey, Pane, Side, best_axis};
+use crate::app::develop::sample_points::Shown;
 use crate::app::ui::design::{Tone, text};
 use crate::app::view::navigator::Zoom;
 use crate::app::worker::{ReferenceImage, ReferenceJob, Resolution};
@@ -26,15 +36,26 @@ use crate::{
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use std::sync::Arc;
 
-/// Reference View's state: the reference photo, its lock, layout and zoom, and the
+/// Reference View's state: the reference photo, its layout and zoom, and the
 /// photo as last developed.
 pub(in crate::app) struct ReferenceView {
+    /// The reference's panel is open beside the photo. Changed only through
+    /// [`Editor::open_reference_view`] and [`Editor::close_reference_view`],
+    /// which ask for its photo and free its render.
+    open: bool,
     /// The catalog photo shown as the reference.
     pub(in crate::app) photo: Option<PhotoId>,
-    /// Kept when leaving Develop, as Lightroom's lock in the toolbar.
-    pub(in crate::app) locked: bool,
-    /// Where the reference sits: left or on top. Shift+R shows the last one used.
-    pub(in crate::app) layout: Axis,
+    /// Left open in Develop for another module: its photo is developed
+    /// again, in case its edit changed there, when Develop shows it next.
+    away: bool,
+    /// Where the reference sits, left or on top: the way that fits the
+    /// viewport and the two photos, or the other way, chosen by hand until
+    /// another reference is.
+    pub(in crate::app) layout: crate::app::develop::before_after::Fitted,
+    /// The share of the room the two photos split that the reference's
+    /// panel takes, across its layout: half at first, and as its edge was last
+    /// dragged. Stacked, its header comes on top of its share.
+    pub(in crate::app) share: f32,
     /// The reference's own Fit or 100%, and where.
     pub(in crate::app) zoom: Zoom,
     /// The reference as developed, once it is.
@@ -44,23 +65,35 @@ pub(in crate::app) struct ReferenceView {
     load: crate::app::task::Task,
     /// Why the reference could not be shown.
     pub(in crate::app) error: Option<String>,
-    /// Whose the pointer's press is: the reference's (`true`) or the edit's.
-    /// egui forgets where a press began on the frame it is released, the frame
-    /// a click or the end of a drag is seen, so this keeps it through that frame.
-    press: Option<bool>,
+    /// The room the reference is drawn in, in pixels, as its panel last laid it
+    /// out: what its renders are sized for.
+    pub(in crate::app) viewport: Vec2,
+    /// What the panel drew this frame, for the sample points, which the
+    /// viewport handles after it.
+    pub(in crate::app) drawn: Option<Drawn>,
+}
+/// The reference's view in its panel this frame: its response, and where its
+/// photo is drawn.
+#[derive(Clone)]
+pub(in crate::app) struct Drawn {
+    pub(in crate::app) response: egui::Response,
+    pub(in crate::app) shown: Shown,
 }
 impl Default for ReferenceView {
     fn default() -> Self {
         Self {
+            open: false,
             photo: None,
-            locked: false,
-            layout: Axis::LeftRight,
+            away: false,
+            layout: Default::default(),
+            share: 0.5,
             zoom: Zoom::default(),
             loaded: None,
             pending: None,
             load: Default::default(),
             error: None,
-            press: None,
+            viewport: Vec2::ZERO,
+            drawn: None,
         }
     }
 }
@@ -72,7 +105,7 @@ struct Loaded {
     image: Arc<CameraImage>,
     recipe: Recipe,
 }
-/// What the Reference side renders: the photo and its edit.
+/// What the Reference panel renders: the photo and its edit.
 pub(in crate::app) struct ReferenceSide {
     pub(in crate::app) image: Arc<CameraImage>,
     pub(in crate::app) recipe: Recipe,
@@ -86,11 +119,17 @@ impl ReferenceView {
         self.pending = None;
         self.load.invalidate();
     }
+    /// Frees the developed reference, a full-size decode, and stops
+    /// developing it, while it isn't shown. The photo stays the reference, and
+    /// is developed again when it shows.
+    fn release(&mut self) {
+        self.loaded = None;
+        self.cancel_load();
+    }
     /// No reference: the side shows how to set one.
     fn clear(&mut self) {
         self.photo = None;
-        self.loaded = None;
-        self.cancel_load();
+        self.release();
         self.error = None;
         self.zoom = Zoom::default();
     }
@@ -101,25 +140,65 @@ impl ReferenceView {
 }
 
 impl Editor {
-    /// Reference View is shown.
+    /// Reference View is shown: its panel is open beside the photo, in Develop.
     pub(in crate::app) fn reference_view(&self) -> bool {
-        self.view.compare.reference()
+        self.reference.open && self.module == crate::app::Module::Develop
     }
-    /// Shift+R: Reference View in its last layout, or back to the edit alone.
+    /// Shift+R: opens Reference View in its last layout, or closes it.
     pub(in crate::app) fn toggle_reference_view(&mut self) {
-        let view = self
-            .view
-            .compare
-            .toggled(Compare::Reference(self.reference.layout));
-        self.set_compare(view);
+        if self.reference.open {
+            self.close_reference_view();
+        } else {
+            self.open_reference_view();
+        }
     }
-    /// Reference View with the reference left or on top.
-    pub(in crate::app) fn set_reference_layout(&mut self, layout: Axis) {
-        self.reference.layout = layout;
-        self.set_compare(Compare::Reference(layout));
+    /// Opens the reference's panel beside the photo's view, which shows what it
+    /// did.
+    pub(in crate::app) fn open_reference_view(&mut self) {
+        if self.reference.open {
+            return;
+        }
+        self.reference.open = true;
+        self.load_reference();
+    }
+    /// Closes the reference's panel; the photo's view shows as it did.
+    pub(in crate::app) fn close_reference_view(&mut self) {
+        if !self.reference.open {
+            return;
+        }
+        self.reference.open = false;
+        self.reference.release();
+        self.preview.reference.clear();
+    }
+    /// The reference the other way from how it is laid out: the other way
+    /// from the one that fits best, or back to it.
+    pub(in crate::app) fn flip_reference_layout(&mut self) {
+        let flipped = self.reference.layout.chosen.is_none();
+        self.reference.layout.choose(flipped);
+        self.open_reference_view();
+    }
+    /// The reference's size as framed, and as decoded: its stand-in's until it
+    /// is developed, and a landscape photo's with nothing to go by.
+    pub(in crate::app) fn reference_size(&self) -> (Vec2, [u32; 2]) {
+        if let Some(side) = self.reference_side() {
+            let g = Geometry::new(&side.image, &side.recipe, 0);
+            return (
+                Vec2::new(g.width as f32, g.height as f32),
+                [side.image.width, side.image.height],
+            );
+        }
+        let stand_in = self
+            .reference
+            .photo
+            .and_then(|id| self.library.as_ref()?.thumbnail(id))
+            .map(|texture| texture.size_vec2());
+        match stand_in {
+            Some(size) => (size, [0, 0]),
+            None => (Vec2::new(3., 2.), [0, 0]),
+        }
     }
     /// Makes catalog photo `id` the reference and shows Reference View, as dropping
-    /// it on the Reference side or Set as Reference Photo does.
+    /// it on the Reference panel or Set as Reference Photo does.
     pub(in crate::app) fn set_reference(&mut self, id: PhotoId) {
         let source = self
             .library
@@ -138,11 +217,9 @@ impl Editor {
         if self.reference.photo != Some(id) {
             self.reference.clear();
             self.reference.photo = Some(id);
-            self.preview.before.clear();
+            self.preview.reference.clear();
         }
-        if !self.reference_view() {
-            self.set_compare(Compare::Reference(self.reference.layout));
-        }
+        self.open_reference_view();
         self.load_reference();
     }
     /// Develops the reference photo when it is not, or its edit changed since; the
@@ -180,6 +257,11 @@ impl Editor {
             .is_some_and(|l| l.photo == id && l.tag == source.tag);
         let pending = self.reference.pending.as_ref();
         if developed || pending.is_some_and(|(p, tag)| *p == id && *tag == source.tag) {
+            return;
+        }
+        // Checked above even while hidden, so a reference removed from the
+        // catalog still goes; developed only while Develop shows it.
+        if !self.reference_view() {
             return;
         }
         let wanted = (id, source.tag);
@@ -238,9 +320,9 @@ impl Editor {
                 self.reference.error = Some(error);
             }
         }
-        self.schedule_before();
+        self.schedule_sides();
     }
-    /// What the Reference side shows: the reference as developed, or the photo being
+    /// What the Reference panel shows: the reference as developed, or the photo being
     /// edited, live, when it is the reference.
     pub(in crate::app) fn reference_side(&self) -> Option<ReferenceSide> {
         let id = self.reference.photo?;
@@ -276,64 +358,205 @@ impl Editor {
             image,
             recipe,
         });
-        self.view.compare = Compare::Reference(self.reference.layout);
+        self.reference.open = true;
     }
     /// No reference photo any more; Reference View, if shown, waits for another.
     pub(in crate::app) fn clear_reference(&mut self) {
         self.reference.clear();
-        self.preview.before.clear();
+        self.preview.reference.clear();
     }
-    /// Leaving Develop: the reference goes unless locked, as in Lightroom, the edit
-    /// shows alone on return, and the RGB readout stops.
+    /// Out of Develop, on each frame another module is shown: the RGB readout
+    /// stops. The reference stays, and its pane open or closed as it was: it
+    /// isn't shown outside Develop ([`Self::reference_view`]), and its render
+    /// is freed until Develop shows it again.
     pub(in crate::app) fn left_develop(&mut self) {
         self.view.readout = Default::default();
-        if self.reference_view() {
-            self.view.compare = Compare::Off;
-            self.preview.before.clear();
+        if !self.reference.open {
+            return;
         }
-        if !self.reference.locked && self.reference.photo.is_some() {
-            self.clear_reference();
+        self.reference.away = true;
+        if self.reference.loaded.is_some() || self.reference.loading() {
+            self.reference.release();
+        }
+        if self.preview.reference.holds_anything() {
+            self.preview.reference.clear();
         }
     }
 }
 
+/// The height of the Reference panel's header: the photo's margin above a
+/// row of toolbar buttons. Beside the photo's view, the view leaves the same
+/// height empty over the edit, so the two photos line up.
+const HEADER: f32 = crate::app::shell::workspace::PHOTO_MARGIN + PANE_ROW;
+/// The header's row: a toolbar button's height.
+const PANE_ROW: f32 = crate::app::ui::design::size::TOOL;
+
+/// What of `room` the two photos split along `axis`: how far in from its
+/// edge that starts, and how long it is. Side by side, the whole width, as
+/// each side leaves the header's height; stacked, the height under the
+/// reference's header.
+fn split(axis: Axis, room: Rect) -> (f32, f32) {
+    match axis {
+        Axis::LeftRight => (0., room.width()),
+        Axis::TopBottom => (HEADER, (room.height() - HEADER).max(0.)),
+    }
+}
+/// The reference's share for its panel's edge dragged to `at` in `room`,
+/// laid out along `axis`; none while there is no room to split.
+pub(super) fn share_at(axis: Axis, room: Rect, at: Pos2) -> Option<f32> {
+    let (header, length) = split(axis, room);
+    let offset = match axis {
+        Axis::LeftRight => at.x - room.left(),
+        Axis::TopBottom => at.y - room.top(),
+    } - header;
+    (length > 0.).then(|| crate::app::develop::view_controls::pane_share(offset / length, length))
+}
+
 impl Editor {
-    /// Draws the Reference side: the reference photo at its own zoom, a stand-in
-    /// while it is developed, or how to set one. Returns where the photo is drawn.
-    pub(in crate::app) fn reference_pane_ui(
-        &mut self,
-        ui: &egui::Ui,
-        panes: &Panes,
-        pane: Pane,
-    ) -> Option<Rect> {
+    /// Reference View's panel, docked inside the photo's room beside its
+    /// view: left of it or above it, whichever fits the room the two share
+    /// (`ui`'s, after the toolbar takes its row and before the viewport takes
+    /// the rest) and the two photos, unless flipped by hand. Drawn after the
+    /// toolbar, so the toolbar runs under both photos. Nothing while
+    /// Reference View is closed.
+    pub(in crate::app) fn reference_panel(&mut self, ui: &mut egui::Ui) {
+        self.reference.drawn = None;
+        if !self.reference_view() {
+            return;
+        }
+        let room = ui.available_rect_before_wrap();
+        self.fit_reference_layout(room);
+        let axis = self.reference.layout.axis();
+        let size = self.reference_panel_size(axis, room);
+        let fill = theme::palette(ui.ctx()).photo_backdrop();
+        let panel = match axis {
+            Axis::LeftRight => egui::Panel::left("develop-reference-left"),
+            Axis::TopBottom => egui::Panel::top("develop-reference-top"),
+        };
+        let panel = panel
+            .resizable(false)
+            .exact_size(size)
+            .frame(egui::Frame::new().fill(fill))
+            .show(ui, |ui| self.reference_panel_ui(ui))
+            .response
+            .rect;
+        if axis == Axis::LeftRight {
+            // The edit's side leaves the header's height empty, so the two
+            // photos share their top edge.
+            let backdrop = self.view.backdrop.fill(&theme::palette(ui.ctx()));
+            egui::Panel::top("develop-reference-beside-header")
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_size(HEADER)
+                .frame(egui::Frame::new().fill(backdrop))
+                .show(ui, |_| {});
+        }
+        self.reference_divider(ui.ctx(), room, panel);
+    }
+    /// Fits the reference's layout to `room`, the panel's and the photo's
+    /// view's together, and the two photos (see
+    /// [`Fitted`](crate::app::develop::before_after::Fitted)). It is fitted
+    /// once for each reference and room, with the photo open then, and not
+    /// again for each photo opened after it: matching a series of landscape
+    /// and portrait photos to one reference leaves the reference in place.
+    /// While the photo is decoded, a layout fitted for the reference and the
+    /// room stays as it was; fitted against the photo's 3:2 stand-in (first,
+    /// for another reference or for a resized window), it is fitted again once
+    /// the photo is decoded, keeping a flip chosen meanwhile.
+    fn fit_reference_layout(&mut self, room: Rect) {
+        let (edit, edit_pixels) = self.edit_size();
+        let decoded = edit_pixels != [0, 0];
+        let (reference, reference_pixels) = self.reference_size();
+        let key = FitKey {
+            keeps: self.reference.photo,
+            beside: None,
+            // Whether the edit was decoded, not its size.
+            sizes: [reference_pixels, [u32::from(decoded); 2]],
+            viewport: [room.width() as u32, room.height() as u32],
+        };
+        if !decoded && self.reference.layout.fitted_for_view(&key) {
+            return;
+        }
+        let share = self.reference.share;
+        // Both photos sit under the header's height: beside each other each
+        // loses it, and stacked it comes out before the two are split.
+        let photos = room.size() - Vec2::new(0., HEADER);
+        self.reference
+            .layout
+            .fit(key, || best_axis(photos, reference, edit, share));
+    }
+    /// The panel's size along `axis` in `room`: its share of the room the two
+    /// photos split. Stacked, that is the room less the panel's header, which
+    /// the panel adds to its share, so at an even share the two photos' views
+    /// are the same size.
+    fn reference_panel_size(&self, axis: Axis, room: Rect) -> f32 {
+        let (header, length) = split(axis, room);
+        let share = crate::app::develop::view_controls::pane_share(self.reference.share, length);
+        (header + length * share).round()
+    }
+    /// The panel's contents: a header along its top, with the reference's
+    /// name, flip and Close at its right end ([`Editor::reference_header`]),
+    /// and under it the reference photo at its own zoom on the photo's
+    /// backdrop, a stand-in while it is developed, or how to set one.
+    fn reference_panel_ui(&mut self, ui: &mut egui::Ui) {
         let palette = theme::palette(ui.ctx());
-        badge(ui, panes.after.clip, "Active");
+        let whole = ui.max_rect();
+        ui.painter()
+            .rect_filled(whole, 0., self.view.backdrop.fill(&palette));
+        let margin = crate::app::shell::workspace::PHOTO_MARGIN;
+        let header = Rect::from_min_max(
+            Pos2::new(whole.left() + margin, whole.top() + margin),
+            Pos2::new(whole.right() - margin, whole.top() + HEADER),
+        );
+        self.reference_header(ui, header);
+        let well = Rect::from_min_max(Pos2::new(whole.left(), header.bottom()), whole.max);
+        let response = ui.allocate_rect(well, egui::Sense::click_and_drag());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Reference photo")
+        });
+        let inner = well.shrink(crate::app::shell::workspace::PHOTO_MARGIN);
+        let pane = Pane {
+            area: inner,
+            clip: inner,
+        };
+        self.reference.viewport = inner.size() * ui.ctx().pixels_per_point();
         let rect = self.reference_rect(ui, pane);
         match (rect, self.reference.photo) {
-            (Some((rect, g)), _) => self.paint_second_side(ui, pane, rect, &g),
+            (Some((rect, g)), _) => self.paint_side(Side::Reference, ui, pane, rect, &g),
             (None, Some(id)) => self.reference_stand_in(ui, pane, id),
             (None, None) => {
                 let text = "Drag a photo from the filmstrip here,\nor right-click one and choose\nSet as Reference Photo";
-                ui.painter().with_clip_rect(pane.clip).text(
-                    pane.clip.center(),
+                ui.painter().with_clip_rect(well).text(
+                    well.center(),
                     egui::Align2::CENTER_CENTER,
                     text,
                     egui::FontId::proportional(text::BODY),
-                    palette.tone(Tone::SECONDARY),
+                    self.view.backdrop.text(&palette, Tone::SECONDARY),
                 );
             }
         }
         if let Some(error) = &self.reference.error {
-            ui.painter().with_clip_rect(pane.clip).text(
-                pane.clip.center_bottom() - Vec2::new(0., 24.),
+            ui.painter().with_clip_rect(well).text(
+                well.center_bottom() - Vec2::new(0., 24.),
                 egui::Align2::CENTER_CENTER,
                 error,
                 egui::FontId::proportional(text::LABEL),
-                palette.tone(Tone::LABEL),
+                self.view.backdrop.text(&palette, Tone::LABEL),
             );
         }
-        badge(ui, pane.clip, "Reference");
-        rect.map(|(rect, _)| rect)
+        if std::mem::take(&mut self.reference.away) {
+            // Its edit may have changed while Develop was away.
+            self.load_reference();
+        }
+        let photo = rect.map(|(rect, _)| rect);
+        if let Some(photo) = photo {
+            crate::app::shell::lights::light(ui.ctx(), photo.intersect(inner));
+        }
+        self.reference_pointer(ui, &response, pane, photo);
+        self.reference.drawn = photo.map(|photo| Drawn {
+            response,
+            shown: Shown { photo, clip: inner },
+        });
     }
     /// Where the reference photo is drawn in `pane` at its own zoom, and its
     /// geometry, once it is developed.
@@ -361,99 +584,56 @@ impl Editor {
             crate::app::ui::widgets::paint_spinner(ui, at, None);
         }
     }
-    /// `response` as the tools see it: without the pointer while it is the
-    /// reference's, pressed there or, with no button down, over it. A drag begun on
-    /// the edit stays the edit's when it runs over the reference, up to its release.
-    /// Tools stay open in Reference View, and the edit, zoomed in, runs on under the
-    /// reference's side. Asked after [`Editor::reference_pointer`] in the same frame,
-    /// which notes whose the press is.
-    pub(in crate::app) fn edit_response(
-        &self,
-        ui: &egui::Ui,
-        response: &egui::Response,
-        panes: &Panes,
-    ) -> egui::Response {
-        let Some(pane) = panes.before.filter(|_| self.reference_view()) else {
-            return response.clone();
-        };
-        let ours = self.reference.press.unwrap_or_else(|| {
-            ui.input(|i| i.pointer.hover_pos())
-                .is_some_and(|p| on_reference_side(p, pane, panes))
-        });
-        if !ours {
-            return response.clone();
-        }
-        let mut blind = response.clone();
-        blind.flags &= egui::response::Flags::ENABLED;
-        blind.interact_pointer_pos_or_nan = Pos2::NAN;
-        blind
-    }
-    /// Clicks, drags and drops on the Reference side: a click zooms the reference
-    /// alone between Fit and 100%, a drag pans it, and a photo dragged from the
-    /// filmstrip becomes the reference. While a click places the sample points,
-    /// the press is theirs instead ([`Editor::sample_points_ui`]). Returns
-    /// whether the pointer is the reference's, so the Active side leaves it
-    /// alone.
-    pub(in crate::app) fn reference_pointer(
+    /// Clicks, drags and drops on the reference's view (`response`): a click
+    /// zooms the reference between Fit and 100%, a drag pans it, and a photo
+    /// dragged from the filmstrip becomes the reference. While a click places
+    /// the sample points, the press is theirs instead
+    /// ([`Editor::sample_points_ui`]).
+    fn reference_pointer(
         &mut self,
         ui: &egui::Ui,
         response: &egui::Response,
-        panes: &Panes,
+        pane: Pane,
         photo: Option<Rect>,
-    ) -> bool {
-        let Some(pane) = panes.before.filter(|_| self.reference_view()) else {
-            self.reference.press = None;
-            return false;
-        };
-        let (origin, released, hover) = ui.input(|i| {
-            let p = &i.pointer;
-            (p.press_origin(), p.any_released(), p.hover_pos())
-        });
-        self.reference.press = match origin {
-            Some(p) => Some(on_reference_side(p, pane, panes)),
-            // Released this frame: whose the press was, or, pressed and released
-            // within the frame, where it was let go.
-            None if released => self
-                .reference
-                .press
-                .or_else(|| hover.map(|p| on_reference_side(p, pane, panes))),
-            None => None,
-        };
-        let drop = ui.interact(
-            pane.clip,
-            ui.id().with("reference-drop"),
-            egui::Sense::hover(),
-        );
-        if drop.dnd_hover_payload::<DraggedPhoto>().is_some() {
+    ) {
+        if response.dnd_hover_payload::<DraggedPhoto>().is_some() {
             ui.painter().rect_stroke(
-                pane.clip.shrink(2.),
+                response.rect.shrink(1.),
                 0.,
                 egui::Stroke::new(2., theme::palette(ui.ctx()).accent()),
                 egui::StrokeKind::Inside,
             );
         }
-        if let Some(dropped) = drop.dnd_release_payload::<DraggedPhoto>() {
+        if let Some(dropped) = response.dnd_release_payload::<DraggedPhoto>() {
             self.set_reference(dropped.0);
-            return true;
-        }
-        if self.reference.press != Some(true) {
-            return false;
+            return;
         }
         // The sample points take the press instead (`Editor::sample_points_ui`).
         if self.places_sample_points() && !ui.input(|i| i.key_down(egui::Key::Space)) {
-            return true;
+            return;
         }
         let (Some(rect), Some(side)) = (photo, self.reference_side()) else {
-            return true;
+            return;
         };
         let g = Geometry::new(&side.image, &side.recipe, 0);
         let zoom = &mut self.reference.zoom;
+        let zoomed_in = zoom.on
+            && (rect.width() > pane.area.width() + 0.5 || rect.height() > pane.area.height() + 0.5);
+        if response.hovered() {
+            ui.ctx()
+                .set_cursor_icon(match (zoomed_in, response.dragged()) {
+                    (true, true) => egui::CursorIcon::Grabbing,
+                    (true, false) => egui::CursorIcon::Grab,
+                    (false, _) if zoom.on => egui::CursorIcon::ZoomOut,
+                    (false, _) => egui::CursorIcon::ZoomIn,
+                });
+        }
         if zoom.on && response.dragged() {
             let delta = ui.input(|i| i.pointer.delta());
             zoom.pan[0] = (zoom.pan[0] - delta.x / rect.width()).clamp(0., 1.);
             zoom.pan[1] = (zoom.pan[1] - delta.y / rect.height()).clamp(0., 1.);
-        }
-        if response.clicked()
+            self.schedule_sides();
+        } else if response.clicked()
             && !response.double_clicked()
             && let Some(pos) = response.interact_pointer_pos()
             && rect.contains(pos)
@@ -461,36 +641,35 @@ impl Editor {
             let size = Vec2::new(g.width as f32, g.height as f32);
             let ppp = ui.ctx().pixels_per_point();
             zoom.toggle_at(pos, rect, pane.area, size, ppp);
+            self.schedule_sides();
         }
-        self.schedule_before();
-        true
+    }
+    /// The sample points on the reference alone, where the viewport draws no
+    /// edit to place them on: while it loads, or shows the camera's JPEG.
+    pub(in crate::app) fn reference_sample_points(&mut self, ui: &egui::Ui) {
+        let reference = self.reference.drawn.clone();
+        self.sample_points_ui(ui, None, reference.as_ref().map(|d| (&d.response, d.shown)));
     }
 }
 
+#[cfg(test)]
 impl Editor {
-    /// The reference photo as drawn at `photo` in its pane, in Reference View.
-    pub(in crate::app) fn reference_shown(
-        &self,
-        panes: &Panes,
-        photo: Option<Rect>,
-    ) -> Option<crate::app::develop::sample_points::Shown> {
-        let pane = panes.before.filter(|_| self.reference_view())?;
-        Some(crate::app::develop::sample_points::Shown {
-            photo: photo?,
-            clip: pane.clip,
-        })
+    /// The reference's panel, then the photo's view in the room it leaves, as
+    /// Develop lays them out in `ui`.
+    pub(in crate::app) fn reference_and_viewport_ui(&mut self, ui: &mut egui::Ui) {
+        self.reference_panel(ui);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new())
+            .show(ui, |ui| {
+                self.viewport_ui(ui);
+            });
     }
-}
-
-/// Whether `p` is on the reference's side and not on the edit's, which overlaps
-/// it zoomed in.
-fn on_reference_side(p: Pos2, pane: Pane, panes: &Panes) -> bool {
-    pane.clip.contains(p) && !panes.after.clip.contains(p)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::develop::before_after::Compare;
     use crate::app::worker::Event;
     use eframe::egui;
     use std::path::Path;
@@ -583,7 +762,7 @@ mod tests {
         editor.view.set_tool(crate::app::develop::state::Tool::Mask);
         editor.set_reference(other);
         // Setting a reference shows Reference View, which keeps the open tool.
-        assert_eq!(editor.view.compare, Compare::Reference(Axis::LeftRight));
+        assert!(editor.reference_view());
         assert_eq!(editor.view.tool(), crate::app::develop::state::Tool::Mask);
         assert!(editor.reference.loading());
         wait_for_reference(editor);
@@ -593,9 +772,9 @@ mod tests {
         // Editing changes the Active photo, never the reference.
         editor.document.edit.setup_mut().exposure = -0.5;
         assert_eq!(editor.reference_side().unwrap().recipe.exposure, 1.5);
-        // The reference renders in Before's lane, from its own photo.
-        editor.schedule_before();
-        assert!(editor.preview.before.task.is_running());
+        // The reference renders in its own lane, from its own photo.
+        editor.schedule_sides();
+        assert!(editor.preview.reference.task.is_running());
         // Opening the reference photo itself keeps it, shown live as it is edited.
         let image = editor.reference_side().unwrap().image;
         editor.document.reset(Some(other));
@@ -652,7 +831,7 @@ mod tests {
         wait_for_reference(editor);
         let shown =
             crate::app::develop::state::Picture::presented(egui::TextureId::Managed(1), [1, 1]);
-        editor.preview.before.texture = Some(shown);
+        editor.preview.reference.texture = Some(shown);
         // Left/Right moves the Active photo; the reference stays where it was.
         editor.reference.error = Some("was offline".into());
         // A load still running for it is dropped once it opens.
@@ -662,11 +841,11 @@ mod tests {
         assert!(!editor.reference.loading());
         editor.reference_ready(stale, Err("stale".into()));
         assert_eq!(editor.document.catalog_photo, Some(other));
-        assert!(editor.preview.before.texture.is_some());
+        assert!(editor.preview.reference.texture.is_some());
         // Open now, it can't be offline; until it decodes, it shows as developed.
         assert_eq!(editor.reference.error, None);
         assert_eq!(editor.reference_side().unwrap().recipe.exposure, 1.5);
-        assert_eq!(editor.view.compare, Compare::Reference(Axis::LeftRight));
+        assert!(editor.reference_view());
         // Before beside the edit belongs to the photo, and goes with it.
         editor.set_compare(Compare::SideBySide(Axis::LeftRight));
         let shown =
@@ -765,30 +944,85 @@ mod tests {
         Ok(())
     }
 
+    /// The reference's decoded photo is held only while it is shown: closing
+    /// its panel or leaving Develop frees it, nothing develops it while it is
+    /// hidden, and Develop develops it again when it shows it next.
     #[test]
-    fn leaving_develop_clears_the_reference_unless_it_is_locked() -> anyhow::Result<()> {
+    fn the_reference_is_freed_while_it_is_not_shown() -> anyhow::Result<()> {
+        let mut fixture = fixture()?;
+        let other = fixture.other;
+        let editor = &mut fixture.editor;
+        let frame = |editor: &mut Editor| {
+            let ctx = editor.context.clone();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| editor.reference_panel(ui));
+            output.textures_delta.clear();
+        };
+        editor.set_reference(other);
+        wait_for_reference(editor);
+        assert!(editor.reference_side().is_some());
+
+        editor.close_reference_view();
+        assert!(editor.reference_side().is_none(), "closed, it is freed");
+        assert!(!editor.reference.loading());
+        editor.load_reference();
+        assert!(!editor.reference.loading(), "not developed while closed");
+        assert_eq!(editor.reference.photo, Some(other), "but it stays");
+        editor.open_reference_view();
+        assert!(editor.reference.loading(), "opened, developed again");
+        wait_for_reference(editor);
+
+        editor.module = crate::app::Module::Library;
+        editor.left_develop();
+        assert!(editor.reference_side().is_none(), "out of Develop, freed");
+        assert!(!editor.reference.loading());
+        editor.load_reference();
+        assert!(!editor.reference.loading(), "not developed out of Develop");
+        editor.module = crate::app::Module::Develop;
+        frame(editor);
+        assert!(
+            editor.reference.loading(),
+            "back in Develop, developed again"
+        );
+        wait_for_reference(editor);
+        assert!(editor.reference_side().is_some());
+        Ok(())
+    }
+
+    /// The reference stays for the session, with its pane open as it was:
+    /// it isn't shown outside Develop, and is there again on return. Closed,
+    /// Shift+R opens it again with the same photo, in its last layout.
+    #[test]
+    fn the_reference_stays_through_leaving_develop() -> anyhow::Result<()> {
         // The fixture keeps its folder for as long as it lives.
         let mut fixture = fixture()?;
         let other = fixture.other;
         let editor = &mut fixture.editor;
         editor.set_reference(other);
+        editor.module = crate::app::Module::Library;
         editor.left_develop();
-        assert_eq!(editor.view.compare, Compare::Off);
-        assert_eq!(editor.reference.photo, None);
-        assert!(!editor.reference.loading());
-        // Locked, it stays for the next visit to Develop.
-        editor.set_reference(other);
-        editor.reference.locked = true;
         editor.left_develop();
+        assert!(!editor.reference_view(), "not shown outside Develop");
+        assert!(
+            editor.preview.reference.texture.is_none(),
+            "its render freed"
+        );
         assert_eq!(editor.reference.photo, Some(other));
+        editor.module = crate::app::Module::Develop;
+        assert!(editor.reference_view(), "open again on return");
+        assert_eq!(editor.reference.photo, Some(other));
+        editor.close_reference_view();
         editor.toggle_reference_view();
-        assert_eq!(editor.view.compare, Compare::Reference(Axis::LeftRight));
-        // Top/bottom is remembered for Shift+R.
-        editor.set_reference_layout(Axis::TopBottom);
+        assert!(editor.reference_view());
+        assert_eq!(editor.reference.photo, Some(other));
+        // A layout flipped by hand is kept for Shift+R.
+        editor.flip_reference_layout();
+        let flipped = editor.reference.layout.axis();
         editor.toggle_reference_view();
+        assert!(!editor.reference_view());
         assert_eq!(editor.view.compare, Compare::Off);
         editor.toggle_reference_view();
-        assert_eq!(editor.view.compare, Compare::Reference(Axis::TopBottom));
+        assert!(editor.reference_view());
+        assert_eq!(editor.reference.layout.axis(), flipped);
         Ok(())
     }
 
@@ -826,18 +1060,18 @@ mod tests {
             .preview
             .before
             .task
-            .finish(editor.preview.before.task.id());
-        let fit = editor.preview.before.task.id();
+            .finish(editor.preview.reference.task.id());
+        let fit = editor.preview.reference.task.id();
         // The Active photo zoomed in, the reference still fitted.
         editor.view.zoom.on = true;
-        editor.schedule_before();
-        assert_eq!(editor.preview.before.task.id(), fit);
+        editor.schedule_sides();
+        assert_eq!(editor.preview.reference.task.id(), fit);
         // The reference at 100%: a 100% region of it, the Active photo unchanged.
         editor.view.zoom.on = false;
         editor.reference.zoom.on = true;
-        editor.schedule_before();
-        assert!(editor.preview.before.task.id() > fit);
-        assert!(editor.preview.before.zoomed());
+        editor.schedule_sides();
+        assert!(editor.preview.reference.task.id() > fit);
+        assert!(editor.preview.reference.zoomed());
         assert!(!editor.view.zoom.on);
         Ok(())
     }
@@ -887,7 +1121,61 @@ mod tests {
             ..Default::default()
         });
         e.show_reference(PhotoId(9), image([0.3, 0.25, 0.2]), Recipe::default());
-        e.preview.before.texture = Some(texture("reference", Color32::from_rgb(140, 105, 80)));
+        e.preview.reference.texture = Some(texture("reference", Color32::from_rgb(140, 105, 80)));
+    }
+    /// Turns both of [`tool_shot_setup`]'s photos upright, as portraits
+    /// whose height fills their views.
+    fn portraits(e: &mut Editor, ctx: &egui::Context) {
+        let upright = |rgb: [f32; 3]| {
+            Arc::new(CameraImage {
+                recovered: Default::default(),
+                width: 400,
+                height: 600,
+                pixels: vec![rgb; 240_000].into(),
+                metadata: crate::camera_data::Metadata {
+                    width: 400,
+                    height: 600,
+                    wb: [1.; 3],
+                    ..Default::default()
+                },
+                fast: false,
+                scale_factor: 1.,
+                scale_clipped: 0,
+                hdr: Default::default(),
+            })
+        };
+        let texture = |name: &str, color: Color32| {
+            ctx.load_texture(
+                name,
+                egui::ColorImage::filled([200, 300], color),
+                egui::TextureOptions::LINEAR,
+            )
+            .into()
+        };
+        e.document.set_image(upright([0.25; 3]));
+        e.preview.texture = Some(texture("photo", Color32::from_rgb(75, 92, 110)));
+        let id = e.reference.photo.expect("a reference");
+        e.show_reference(id, upright([0.3, 0.25, 0.2]), Recipe::default());
+        e.preview.reference.texture = Some(texture("reference", Color32::from_rgb(140, 105, 80)));
+    }
+    /// A catalog of one photo named `file` for `e`, kept for the test's
+    /// run, and the photo's id.
+    fn catalog_with(e: &mut Editor, ctx: &egui::Context, file: &str) -> PhotoId {
+        let dir = Box::leak(Box::new(tempfile::tempdir().expect("a folder")));
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos).expect("photos");
+        let chart =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/charts/synthetic-d65.dng");
+        std::fs::copy(&chart, photos.join(file)).expect("the chart");
+        let catalog = dir.path().join("test.rawmakase");
+        let mut c = crate::catalog::Catalog::create(&catalog).expect("a catalog");
+        c.add_folder(&photos).expect("its folder");
+        drop(c);
+        let library =
+            crate::app::library::Library::load(&catalog, ctx.clone()).expect("the library");
+        let id = library.session.photos()[0].id;
+        e.library = Some(Box::new(library));
+        id
     }
     /// As [`crate::app::ui::shots::shot`], drawing into the window's `Ui`, as the
     /// viewport and the whole window draw: `setup`, then six frames of `draw`.
@@ -927,13 +1215,531 @@ mod tests {
             .save(dir.join(format!("{name}.png")))
             .expect("the shot");
     }
+    /// The reference's panel, the toolbar and the photo's view, with the
+    /// margin the app leaves around the photo, as Develop draws them.
     fn viewport_shot(e: &mut Editor, ui: &mut egui::Ui) {
-        e.viewport_ui(ui);
+        e.toolbar(ui);
+        e.reference_panel(ui);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new())
+            .show(ui, |ui| {
+                let area = e.backdrop_stage(ui, ui.max_rect());
+                ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                    e.viewport_ui(ui);
+                });
+            });
+    }
+
+    /// The viewport `size` drawn for one frame given `events`, `time`
+    /// seconds in, and what it tells screen readers.
+    fn viewport_frame(
+        ctx: &egui::Context,
+        e: &mut Editor,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> egui::accesskit::TreeUpdate {
+        viewport_frame_sized(ctx, e, Vec2::new(900., 500.), time, events)
+    }
+    fn viewport_frame_sized(
+        ctx: &egui::Context,
+        e: &mut Editor,
+        size: Vec2,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> egui::accesskit::TreeUpdate {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                e.reference_and_viewport_ui(ui);
+            },
+        );
+        output.textures_delta.clear();
+        output
+            .platform_output
+            .accesskit_update
+            .expect("accessibility is on")
+    }
+    fn find(tree: &egui::accesskit::TreeUpdate, name: &str) -> Option<egui::accesskit::Node> {
+        tree.nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.role() == egui::accesskit::Role::Button && n.label() == Some(name))
+            .cloned()
+    }
+
+    /// With the reference's panel open, Before beside the edit shows in the
+    /// photo's view, beside the panel: the reference and Before each render
+    /// in their own lane, and neither clears the other.
+    #[test]
+    fn before_beside_the_edit_shows_with_the_reference() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        e.toggle_side_by_side(Axis::LeftRight);
+        for time in [0.1, 0.2] {
+            viewport_frame(&ctx, &mut e, time, vec![]);
+        }
+        assert!(e.reference_view());
+        assert!(matches!(e.view.compare, Compare::SideBySide(_)));
+        assert!(e.side_submitted(Side::Before).is_some(), "Before asked for");
+        assert!(
+            e.side_submitted(Side::Reference).is_some(),
+            "the reference too"
+        );
+        assert!(e.preview.reference.texture.is_some(), "the reference kept");
+        let panel = e.reference.drawn.as_ref().expect("the panel").response.rect;
+        let edit = e.view.shown_rect.expect("the edit drawn");
+        assert!(!panel.intersects(edit), "{panel:?} beside {edit:?}");
+    }
+
+    /// With the camera's JPEG in the photo's view, the reference's panel
+    /// still renders: when it opens, and again when it is sized anew.
+    #[test]
+    fn the_reference_renders_beside_the_cameras_jpeg() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        let shown = e.reference_side().expect("a reference");
+        e.close_reference_view();
+        e.set_compare(Compare::CameraThumbnail);
+        // Opened again on the reference already developed.
+        e.show_reference(PhotoId(9), shown.image, shown.recipe);
+        viewport_frame(&ctx, &mut e, 0.1, vec![]);
+        assert!(e.preview.reference.task.is_running(), "rendered on opening");
+        let opened = e.preview.reference.task.id();
+        e.preview.reference.task.finish(opened);
+        e.reference.share = 0.75;
+        viewport_frame(&ctx, &mut e, 0.2, vec![]);
+        assert!(
+            e.preview.reference.task.id() > opened,
+            "rendered again for its new size"
+        );
+    }
+
+    /// The panel, sized small in a large window, keeps the room its header
+    /// needs when the window shrinks.
+    #[test]
+    fn a_small_panel_keeps_its_least_size_in_a_smaller_window() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        e.reference.share = 0.2;
+        viewport_frame_sized(&ctx, &mut e, Vec2::new(560., 560.), 0.1, vec![]);
+        // The photo's well, under the header; the panel runs from the
+        // window's edge to its far edge, less the divider's line.
+        let well = e.reference.drawn.as_ref().expect("the panel").response.rect;
+        let across = match e.reference.layout.axis() {
+            Axis::LeftRight => well.right(),
+            Axis::TopBottom => well.bottom(),
+        };
+        assert!(across >= 239., "{well:?}");
+    }
+
+    /// Reference View's way out is in its own panel's header: Close goes
+    /// back to the edit alone, and the click is the button's, not a click that
+    /// zooms the reference.
+    #[test]
+    fn reference_views_controls_sit_on_its_side() {
+        use crate::app::testing::{centre, press_and_release};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        e.clear_reference();
+        viewport_frame(&ctx, &mut e, 0.05, vec![]);
+        let tree = viewport_frame(&ctx, &mut e, 0.1, vec![]);
+        assert!(find(&tree, "Close Reference View").is_some());
+
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        viewport_frame(&ctx, &mut e, 0.15, vec![]);
+        let tree = viewport_frame(&ctx, &mut e, 0.2, vec![]);
+        assert!(
+            find(&tree, "Lock").is_none(),
+            "the reference stays without one"
+        );
+        let close = find(&tree, "Close Reference View").expect("Close");
+        let bounds = close.bounds().expect("placed");
+        // The reference is on the left, the half up to x = 450: Close ends
+        // in line with the right edge of its photo's view, in the header
+        // above the photo.
+        let margin = f64::from(crate::app::shell::workspace::PHOTO_MARGIN);
+        let photo = e.reference.drawn.as_ref().expect("drawn").shown.clip;
+        assert!(
+            (bounds.x1 - f64::from(photo.right())).abs() < 0.5 && bounds.x1 < 450.,
+            "at the right of the reference's panel: {bounds:?} {photo:?}"
+        );
+        assert!(
+            (bounds.y0 - margin).abs() < 0.5 && bounds.y1 < f64::from(photo.top()),
+            "in the header, above the photo: {bounds:?} {photo:?}"
+        );
+        let [down, up] = press_and_release(centre(&close));
+        viewport_frame(&ctx, &mut e, 0.3, down);
+        viewport_frame(&ctx, &mut e, 0.4, up);
+        assert!(!e.reference_view(), "Close closed the reference's panel");
+        assert_eq!(e.view.compare, Compare::Off);
+        assert!(!e.reference.zoom.on, "the click didn't zoom the reference");
+    }
+
+    /// The toolbar runs under both photos, and the reference's panel sits
+    /// inside the room above it. The edit's view leaves the header's height
+    /// empty over it, so the two photos share a top and bottom.
+    #[test]
+    fn the_toolbar_runs_under_both_photos() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        let mut toolbar = Rect::NOTHING;
+        for time in [0.1, 0.2] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900., 500.))),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    e.toolbar(ui);
+                    toolbar = Rect::from_min_max(
+                        Pos2::new(0., ui.available_rect_before_wrap().bottom()),
+                        Pos2::new(900., 500.),
+                    );
+                    e.reference_and_viewport_ui(ui);
+                },
+            );
+            output.textures_delta.clear();
+        }
+        let clip = e.reference.drawn.as_ref().expect("drawn").shown.clip;
+        let margin = crate::app::shell::workspace::PHOTO_MARGIN;
+        assert!(toolbar.height() > 0., "{toolbar:?}");
+        assert!(
+            (clip.bottom() - (toolbar.top() - margin)).abs() < 0.5,
+            "the reference stops above the toolbar: {clip:?} {toolbar:?}"
+        );
+        assert!(
+            (e.reference.viewport.y + 2. * margin - e.view.viewport.y).abs() < 0.5,
+            "as tall as the edit's view: {:?} {:?}",
+            e.reference.viewport,
+            e.view.viewport
+        );
+    }
+
+    /// The reference's panel is docked beside the photo's view, not laid over
+    /// it: zoomed in, the edit's view is only the room the panel leaves, and
+    /// the panel's photo view, which the reference renders for, is its own.
+    #[test]
+    fn the_reference_panel_is_docked_beside_the_photos_view() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        e.view.zoom.set(3.);
+        viewport_frame(&ctx, &mut e, 0.05, vec![]);
+        let tree = viewport_frame(&ctx, &mut e, 0.1, vec![]);
+        let panel = tree
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.label() == Some("Reference photo"))
+            .and_then(|n| n.bounds())
+            .expect("the reference's own view");
+        assert!(panel.x1 <= 450., "in the left half: {panel:?}");
+        let clip = e.reference.drawn.as_ref().expect("drawn").shown.clip;
+        assert!(clip.right() <= 450., "{clip:?}");
+        // The edit's view is the room the panel leaves, and the reference
+        // renders for its own.
+        assert_eq!(e.view.viewport.x, 450., "the edit's view is the other half");
+        assert!(e.reference.viewport.x < 450., "{:?}", e.reference.viewport);
+    }
+
+    /// A long file name in a narrow panel never widens it, and Close stays
+    /// inside it.
+    #[test]
+    fn a_long_file_name_never_widens_the_panel() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        let file = "20240331_0443 reception, second shooter, final edit.dng";
+        let id = catalog_with(&mut e, &ctx, file);
+        let image = e.reference_side().expect("shown").image;
+        e.show_reference(id, image, Recipe::default());
+        e.reference.share = 0.3;
+        viewport_frame(&ctx, &mut e, 0.05, vec![]);
+        let tree = viewport_frame(&ctx, &mut e, 0.1, vec![]);
+        let edge = 900. * 0.3;
+        let close = find(&tree, "Close Reference View").expect("Close");
+        let bounds = close.bounds().expect("placed");
+        assert!(bounds.x1 <= edge as f64, "inside the panel: {bounds:?}");
+        assert_eq!(e.view.viewport.x, 900. - edge, "the panel kept its size");
+    }
+
+    /// The reference is laid out to fit the window and the two photos: side by
+    /// side in a wide window, stacked in a tall one. Flipped by hand, from its
+    /// panel, it stays flipped as the window changes size, until another
+    /// photo is the reference.
+    #[test]
+    fn the_reference_is_laid_out_to_fit_the_window() {
+        use crate::app::testing::{centre, press_and_release};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        // A landscape edit and reference.
+        tool_shot_setup(&mut e, &ctx);
+        let (wide, tall) = (Vec2::new(900., 500.), Vec2::new(500., 900.));
+        viewport_frame_sized(&ctx, &mut e, wide, 0.1, vec![]);
+        assert_eq!(e.reference.layout.axis(), Axis::LeftRight, "wide");
+        viewport_frame_sized(&ctx, &mut e, tall, 0.2, vec![]);
+        assert_eq!(e.reference.layout.axis(), Axis::TopBottom, "tall");
+        let tree = viewport_frame_sized(&ctx, &mut e, tall, 0.3, vec![]);
+        let flip = find(&tree, "Put the reference on the left").expect("one button flips it");
+        let [down, up] = press_and_release(centre(&flip));
+        viewport_frame_sized(&ctx, &mut e, tall, 0.4, down);
+        viewport_frame_sized(&ctx, &mut e, tall, 0.5, up);
+        assert_eq!(e.reference.layout.axis(), Axis::LeftRight, "flipped");
+        viewport_frame_sized(&ctx, &mut e, Vec2::new(520., 900.), 0.6, vec![]);
+        assert_eq!(
+            e.reference.layout.axis(),
+            Axis::LeftRight,
+            "kept through a resize"
+        );
+        // Another reference: fitted again.
+        let image = e.reference_side().expect("shown").image;
+        e.show_reference(PhotoId(10), image, Recipe::default());
+        viewport_frame_sized(&ctx, &mut e, tall, 0.7, vec![]);
+        assert_eq!(e.reference.layout.axis(), Axis::TopBottom);
+    }
+
+    /// The layout is fitted for the reference and the window, not for each
+    /// photo matched to it: moving from a landscape photo to a portrait one
+    /// leaves the reference where it was.
+    #[test]
+    fn the_reference_stays_put_while_moving_between_photos() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        let size = Vec2::new(900., 700.);
+        e.document.catalog_photo = Some(PhotoId(11));
+        viewport_frame_sized(&ctx, &mut e, size, 0.1, vec![]);
+        assert_eq!(e.reference.layout.axis(), Axis::TopBottom, "two landscapes");
+        let reference = e.reference_side().expect("shown");
+        // The next photo opens, and is decoded a few frames later.
+        e.document.reset(Some(PhotoId(12)));
+        viewport_frame_sized(&ctx, &mut e, size, 0.15, vec![]);
+        assert_eq!(
+            e.reference.layout.axis(),
+            Axis::TopBottom,
+            "while it decodes"
+        );
+        portraits(&mut e, &ctx);
+        e.show_reference(PhotoId(9), reference.image, reference.recipe);
+        viewport_frame_sized(&ctx, &mut e, size, 0.2, vec![]);
+        assert_eq!(
+            e.reference.layout.axis(),
+            Axis::TopBottom,
+            "kept for a portrait photo"
+        );
+    }
+
+    /// A layout first fitted while the photo being edited is still decoded,
+    /// against a 3:2 stand-in, is fitted again once it is decoded.
+    #[test]
+    fn the_reference_is_fitted_again_once_the_edit_is_decoded() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        let size = Vec2::new(900., 700.);
+        let reference = e.reference_side().expect("shown");
+        portraits(&mut e, &ctx);
+        let portrait = e.document.full().expect("decoded").clone();
+        e.show_reference(PhotoId(9), reference.image, reference.recipe);
+        e.document.reset(Some(PhotoId(11)));
+        viewport_frame_sized(&ctx, &mut e, size, 0.1, vec![]);
+        assert_eq!(e.reference.layout.axis(), Axis::TopBottom, "a 3:2 stand-in");
+        e.document.set_image(portrait);
+        viewport_frame_sized(&ctx, &mut e, size, 0.2, vec![]);
+        assert_eq!(e.reference.layout.axis(), Axis::LeftRight, "a portrait");
+    }
+
+    /// A window resized while the edit is decoded is fitted at once, against
+    /// the edit's stand-in, without waiting for it.
+    #[test]
+    fn a_resize_while_the_edit_decodes_is_fitted_at_once() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        e.document.reset(Some(PhotoId(11)));
+        viewport_frame_sized(&ctx, &mut e, Vec2::new(900., 700.), 0.1, vec![]);
+        assert_eq!(e.reference.layout.axis(), Axis::TopBottom);
+        viewport_frame_sized(&ctx, &mut e, Vec2::new(1400., 500.), 0.2, vec![]);
+        assert_eq!(e.reference.layout.axis(), Axis::LeftRight, "wide now");
+    }
+
+    /// Another reference set while the edit is decoded is fitted at once, so
+    /// a flip chosen for it then lasts once the edit is decoded.
+    #[test]
+    fn a_flip_made_while_the_edit_decodes_lasts() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        let size = Vec2::new(900., 700.);
+        let landscape = e.document.full().expect("decoded").clone();
+        let reference = e.reference_side().expect("shown");
+        e.document.reset(Some(PhotoId(11)));
+        viewport_frame_sized(&ctx, &mut e, size, 0.1, vec![]);
+        e.show_reference(PhotoId(10), reference.image, reference.recipe);
+        viewport_frame_sized(&ctx, &mut e, size, 0.2, vec![]);
+        e.flip_reference_layout();
+        viewport_frame_sized(&ctx, &mut e, size, 0.3, vec![]);
+        assert_eq!(e.reference.layout.axis(), Axis::LeftRight, "flipped");
+        e.document.set_image(landscape);
+        viewport_frame_sized(&ctx, &mut e, size, 0.4, vec![]);
+        assert_eq!(e.reference.layout.axis(), Axis::LeftRight, "still flipped");
+    }
+
+    /// Stacked, the reference's header comes out of the room the two share
+    /// before it is split, so at an even share the two photos' views are
+    /// the same height, as they are the same width side by side.
+    #[test]
+    fn stacked_the_two_photos_get_the_same_room() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        viewport_frame_sized(&ctx, &mut e, Vec2::new(500., 900.), 0.1, vec![]);
+        assert_eq!(e.reference.layout.axis(), Axis::TopBottom);
+        // Less the panel's 1-point separator line, which it loses side by
+        // side too.
+        let margin = crate::app::shell::workspace::PHOTO_MARGIN;
+        let edge = 1.;
+        assert!(
+            (e.reference.viewport.y + edge + 2. * margin - e.view.viewport.y).abs() < 0.5,
+            "as tall as the edit's view: {:?} {:?}",
+            e.reference.viewport,
+            e.view.viewport
+        );
+    }
+
+    /// Before side by side goes the way its key says, as in Lightroom: Y
+    /// left and right, Alt+Y top and bottom, whatever the window's shape, and
+    /// stays so as the window changes size.
+    #[test]
+    fn before_side_by_side_goes_the_way_its_key_says() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        e.close_reference_view();
+        let (wide, tall) = (Vec2::new(900., 500.), Vec2::new(500., 900.));
+        e.toggle_side_by_side(Axis::LeftRight);
+        viewport_frame_sized(&ctx, &mut e, tall, 0.1, vec![]);
+        assert_eq!(e.view.compare, Compare::SideBySide(Axis::LeftRight));
+        assert_eq!(e.view.before_view, Compare::SideBySide(Axis::LeftRight));
+        e.toggle_side_by_side(Axis::TopBottom);
+        viewport_frame_sized(&ctx, &mut e, wide, 0.2, vec![]);
+        assert_eq!(e.view.compare, Compare::SideBySide(Axis::TopBottom));
+        // Again, the edit alone; then left and right in the wide window.
+        e.toggle_side_by_side(Axis::TopBottom);
+        assert_eq!(e.view.compare, Compare::Off);
+        e.toggle_side_by_side(Axis::LeftRight);
+        viewport_frame_sized(&ctx, &mut e, wide, 0.3, vec![]);
+        assert_eq!(e.view.compare, Compare::SideBySide(Axis::LeftRight));
+    }
+
+    /// The edge between the reference's panel and the photo's view sizes the
+    /// panel when dragged, within limits, and shares the room in half again
+    /// when double-clicked. The drag is the edge's: it pans neither photo.
+    #[test]
+    fn the_reference_panel_is_sized_by_its_edge() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        e.view.zoom.set(3.);
+        let pan = e.view.zoom.pan;
+        viewport_frame(&ctx, &mut e, 0.05, vec![]);
+        let tree = viewport_frame(&ctx, &mut e, 0.1, vec![]);
+        let divider = tree
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.label() == Some("Reference size"))
+            .expect("the divider")
+            .clone();
+        let from = crate::app::testing::centre(&divider);
+        assert!((from.x - 450.).abs() < 8., "between the halves: {from:?}");
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut time = 0.1;
+        let mut frame = |e: &mut Editor, events| {
+            time += 0.1;
+            viewport_frame(&ctx, e, time, events);
+        };
+        frame(
+            &mut e,
+            vec![egui::Event::PointerMoved(from), button(from, true)],
+        );
+        for x in [400., 300., 270.] {
+            frame(
+                &mut e,
+                vec![egui::Event::PointerMoved(Pos2::new(x, from.y))],
+            );
+        }
+        let to = Pos2::new(270., from.y);
+        frame(&mut e, vec![button(to, false)]);
+        assert!(
+            (e.reference.share - 0.3).abs() < 0.01,
+            "{}",
+            e.reference.share
+        );
+        assert_eq!(e.view.zoom.pan, pan, "the edit didn't pan");
+        assert!(!e.reference.zoom.on, "the reference didn't zoom");
+        // Past its limit, it stops there: a fifth, or room for its header.
+        frame(
+            &mut e,
+            vec![egui::Event::PointerMoved(to), button(to, true)],
+        );
+        let far = Pos2::new(20., from.y);
+        frame(&mut e, vec![egui::Event::PointerMoved(far)]);
+        frame(&mut e, vec![egui::Event::PointerMoved(far)]);
+        frame(&mut e, vec![button(far, false)]);
+        let least = 240. / 900.;
+        assert!(
+            (e.reference.share - least).abs() < 1e-4,
+            "{}",
+            e.reference.share
+        );
+        // Double-clicked, it is half again.
+        let at = Pos2::new(240., from.y);
+        for _ in 0..2 {
+            frame(
+                &mut e,
+                vec![egui::Event::PointerMoved(at), button(at, true)],
+            );
+            frame(&mut e, vec![button(at, false)]);
+        }
+        assert_eq!(e.reference.share, 0.5);
     }
 
     /// Reference View with a tool open, for `RAWMAKASE_UI_SHOTS`
-    /// ([`crate::app::ui::shots`]): the Mask tool fitted and zoomed in, where the
-    /// edit runs on under the reference's side, and Crop.
+    /// ([`crate::app::ui::shots`]): the Mask tool fitted and zoomed in, and
+    /// Crop.
     #[test]
     fn shots_of_tools_in_reference_view() {
         use crate::app::develop::state::Tool;
@@ -972,6 +1778,166 @@ mod tests {
                 e.document.edit.setup_mut().crop = [0.1, 0.1, 0.9, 0.85];
                 e.view.set_tool(Tool::Crop);
             },
+            viewport_shot,
+        );
+        ui_shot(
+            "reference-view-top-bottom",
+            size,
+            |e, ctx| {
+                tool_shot_setup(e, ctx);
+                e.flip_reference_layout();
+            },
+            viewport_shot,
+        );
+        ui_shot(
+            "reference-view-before",
+            size,
+            |e, ctx| {
+                tool_shot_setup(e, ctx);
+                e.set_compare(Compare::BeforeOnly);
+            },
+            viewport_shot,
+        );
+        // Before beside the edit in the room the panel leaves: side by side
+        // left and right, and split.
+        ui_shot(
+            "reference-view-before-side-by-side",
+            size,
+            |e, ctx| {
+                tool_shot_setup(e, ctx);
+                e.preview.before.texture = e.preview.texture.clone();
+                e.toggle_side_by_side(Axis::LeftRight);
+            },
+            viewport_shot,
+        );
+        ui_shot(
+            "reference-view-before-split",
+            size,
+            |e, ctx| {
+                tool_shot_setup(e, ctx);
+                e.preview.before.texture = e.preview.texture.clone();
+                e.set_compare(Compare::Split(Axis::LeftRight));
+            },
+            viewport_shot,
+        );
+        ui_shot(
+            "reference-view-narrow-pane",
+            size,
+            |e, ctx| {
+                tool_shot_setup(e, ctx);
+                e.reference.share = 0.3;
+            },
+            viewport_shot,
+        );
+        ui_shot(
+            "reference-view-empty",
+            size,
+            |e, ctx| {
+                tool_shot_setup(e, ctx);
+                e.clear_reference();
+            },
+            viewport_shot,
+        );
+        // Before and After name their sides over the photos, off them, with
+        // the reference's panel closed: beside each other, split, and Before
+        // alone, on the default and a white backdrop.
+        for (name, compare, backdrop) in [
+            (
+                "before-after-side-by-side",
+                Compare::SideBySide(Axis::LeftRight),
+                crate::app::view::backdrop::Backdrop::Default,
+            ),
+            (
+                "before-after-split",
+                Compare::Split(Axis::LeftRight),
+                crate::app::view::backdrop::Backdrop::Default,
+            ),
+            (
+                "before-after-split-top-bottom",
+                Compare::Split(Axis::TopBottom),
+                crate::app::view::backdrop::Backdrop::Default,
+            ),
+            (
+                "before-alone",
+                Compare::BeforeOnly,
+                crate::app::view::backdrop::Backdrop::Default,
+            ),
+            (
+                "before-after-white-backdrop",
+                Compare::SideBySide(Axis::LeftRight),
+                crate::app::view::backdrop::Backdrop::White,
+            ),
+        ] {
+            ui_shot(
+                name,
+                size,
+                move |e, ctx| {
+                    tool_shot_setup(e, ctx);
+                    e.close_reference_view();
+                    e.view.backdrop = backdrop;
+                    e.set_compare(compare);
+                    e.preview.before.texture = e.preview.texture.clone();
+                },
+                viewport_shot,
+            );
+        }
+        ui_shot(
+            "before-after-top-bottom",
+            size,
+            |e, ctx| {
+                tool_shot_setup(e, ctx);
+                e.close_reference_view();
+                e.set_compare(Compare::SideBySide(Axis::TopBottom));
+                e.preview.before.texture = e.preview.texture.clone();
+            },
+            viewport_shot,
+        );
+        // Its file name in the header, as a catalog names it: one of a
+        // usual length, and a long one in a narrow panel, cut short; a
+        // portrait reference, whose photo runs the panel's height.
+        for (name, file, share, size, upright) in [
+            (
+                "reference-view-file-name",
+                "20240331_0443.dng",
+                0.5,
+                size,
+                false,
+            ),
+            (
+                "reference-view-long-name-narrow",
+                "20240331_0443 reception, second shooter, final edit.dng",
+                0.3,
+                size,
+                false,
+            ),
+            (
+                "reference-view-portrait",
+                "20240331_0494.RAF",
+                0.5,
+                Vec2::new(1100., 560.),
+                true,
+            ),
+        ] {
+            ui_shot(
+                name,
+                size,
+                move |e, ctx| {
+                    tool_shot_setup(e, ctx);
+                    let id = catalog_with(e, ctx, file);
+                    let image = e.reference_side().expect("shown").image;
+                    e.show_reference(id, image, Recipe::default());
+                    if upright {
+                        portraits(e, ctx);
+                    }
+                    e.reference.share = share;
+                },
+                viewport_shot,
+            );
+        }
+        ui_shot(
+            "reference-view-tall-window",
+            Vec2::new(500., 800.),
+            tool_shot_setup,
             viewport_shot,
         );
         ui_shot(
