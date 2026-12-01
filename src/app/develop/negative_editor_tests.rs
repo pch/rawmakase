@@ -477,6 +477,36 @@ fn the_auto_mix_colors_follow_the_conversion() {
     assert_eq!(editor.document.color_spread().unwrap(), plain);
 }
 
+/// The colors kept for Auto black & white are the conversion's whatever the camera's
+/// baseline exposure: a picked, measured conversion renders the same before it, so a
+/// change of baseline never leaves them stale. The review's case: a baseline moved
+/// from 0 to 1 kept the colors measured at 0, while the conversion's middle grey
+/// followed the baseline.
+#[test]
+fn the_auto_mix_colors_hold_across_a_change_of_baseline_exposure() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_scan(&ctx, false, true);
+    let image = editor.document.full().unwrap().clone();
+    let n = NegativeConversion {
+        film: FilmType::Colour,
+        base: [0.7, 0.5, 0.3],
+        dmin: [0.02, 0.1, 0.3],
+        dmax: [0.52, 0.7, 1.0],
+    };
+    in_edit_frame(&ctx, &mut editor, |e| {
+        let r = e.document.edit.recipe_mut();
+        r.negative = Some(n.clone());
+        r.camera_exposure = 0.;
+    });
+    let before = editor.document.color_spread().unwrap();
+    in_edit_frame(&ctx, &mut editor, |e| {
+        e.document.edit.recipe_mut().camera_exposure = 1.;
+    });
+    let after = editor.document.color_spread().unwrap();
+    let fresh = crate::develop::ColorSpread::for_recipe(&image, editor.document.edit.recipe());
+    assert_eq!(after, fresh, "kept {before:?}");
+}
+
 /// An HDR file's HDR master doesn't render a conversion: the panel says so, where
 /// the conversion is set, while HDR is on.
 #[test]
