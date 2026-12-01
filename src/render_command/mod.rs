@@ -26,7 +26,8 @@ use crate::color::OutputSpace;
 use crate::color::hdr_output::HdrOutput;
 use crate::export_settings::{ExportOptions, Format};
 use crate::library::{
-    AiDenoise, Context, Decode, Existing, ExportRequest, ExportSettings, Parameter, RawDefaults,
+    AiDenoise, Context, Decode, Existing, ExportRequest, ExportSettings, GuidedUpright, Parameter,
+    RawDefaults,
 };
 use crate::{camera_data, develop};
 use anyhow::{Result, anyhow, ensure};
@@ -436,7 +437,13 @@ pub fn render(
         } else {
             None
         };
-        edit = photo.apply_settings(&edit, &preset, measured)?.recipe;
+        let applied = photo.apply_settings(&edit, &preset, measured)?;
+        // Guides corrected only as nearly as they allow say why here, once;
+        // the export measures guides that corrected nothing and notes them.
+        if let Some(why @ GuidedUpright::Partial(_)) = applied.upright {
+            writeln!(console.err, "{}: {why}", output.display())?;
+        }
+        edit = applied.recipe;
         if let Some(e) = o.exposure {
             photo.set(&mut edit, Parameter::Exposure, e)?;
         }
@@ -862,14 +869,21 @@ pub fn render_batch(
         .recipe;
     let mut ai: Option<AiDenoise> = None;
     for job in jobs.iter().filter(|j| !j.output.exists()) {
-        let rendered = (|| -> Result<Vec<crate::library::Notice>> {
+        // What the job had to say, in the desktop's words.
+        let rendered = (|| -> Result<Vec<String>> {
             let space = match &job.color_space {
                 Some(name) => parse_color_space(name).map_err(anyhow::Error::msg)?,
                 None => o.color_space,
             };
             check_output(&job.output, space)?;
             let preset = ctx.load_preset(&job.xmp)?;
-            let edit = photo.apply_settings(&base, &preset, Some(&image))?.recipe;
+            let applied = photo.apply_settings(&base, &preset, Some(&image))?;
+            // As `render` says it: guides that corrected nothing are noted by
+            // the export, which measures them again.
+            let partly = applied
+                .upright
+                .filter(|why| matches!(why, GuidedUpright::Partial(_)));
+            let edit = applied.recipe;
             if edit.uses_ai_denoise() && ai.is_none() {
                 ai = Some(ctx.ai_denoise());
             }
@@ -886,7 +900,12 @@ pub fn render_batch(
                 ai_denoise: ai.clone(),
                 ..ExportRequest::new(&job.output)
             };
-            Ok(photo.export(&edit, &request, cancel, |_| {})?.notices)
+            let notices = photo.export(&edit, &request, cancel, |_| {})?.notices;
+            Ok(partly
+                .iter()
+                .map(ToString::to_string)
+                .chain(notices.iter().map(ToString::to_string))
+                .collect())
         })();
         match rendered {
             Ok(notices) => {

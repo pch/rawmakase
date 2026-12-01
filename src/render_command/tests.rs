@@ -877,6 +877,68 @@ fn render_says_what_its_export_noted() {
         run.err
     );
 }
+/// Guides corrected as nearly as they allow when `render --xmp` applies the
+/// XMP on the full decode say why, once: the export then has nothing left to
+/// measure.
+#[test]
+fn render_says_why_its_xmp_corrected_guides_only_partly() {
+    use crate::model::transform::{UprightGuide, UprightMode};
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "chart.dng");
+    let metadata = crate::photo::open(&photo, &crate::photo::LensProfiles::none())
+        .unwrap()
+        .metadata;
+    let mut guided = Recipe::for_metadata(&metadata);
+    guided.upright.mode = UprightMode::Guided;
+    let guide = |a, b| UprightGuide { a, b };
+    // Two that solve, and one too short to use.
+    guided.upright.guides = vec![
+        guide([0.2, 0.1], [0.27, 0.9]),
+        guide([0.8, 0.1], [0.73, 0.9]),
+        guide([0.5, 0.5], [0.5, 0.505]),
+    ];
+    crate::catalog::legacy_sidecar::save(
+        &photo,
+        &guided,
+        &crate::export_settings::ExportOptions::default(),
+        dir.path(),
+    )
+    .unwrap();
+    // Auto Settings measure the photo, so the XMP is applied on its decode.
+    let auto = dir.path().join("auto.xmp");
+    std::fs::write(
+        &auto,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:PresetType="Normal" crs:Version="15.0" crs:AutoTone="True"><crs:Name><rdf:Alt><rdf:li xml:lang="x-default">Auto</rdf:li></rdf:Alt></crs:Name></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+    )
+    .unwrap();
+    let out = dir.path().join("guided.tif");
+    let options = Render {
+        input: photo,
+        output: out.clone(),
+        xmp: Some(auto),
+        max_edge: 64,
+        ..Default::default()
+    };
+    let run = run(|console| {
+        render(
+            &options,
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(run.result.is_ok(), "{:?}: {}", run.result, run.err);
+    let why = format!(
+        "{}: Guided Upright: a guide is too short to use; drag it longer",
+        out.display()
+    );
+    assert_eq!(run.err.matches(&why).count(), 1, "{}", run.err);
+}
+
 /// The command line reads the desktop's decode cache and adds no decode to
 /// it: a render keeps nothing of the photo there.
 #[test]
