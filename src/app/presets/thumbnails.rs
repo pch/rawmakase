@@ -1,5 +1,6 @@
-//! The Presets panel's tiles in Grid view: each preset applied to the open photo
-//! and rendered small, as a click would apply it (docs/xmp-presets.md#thumbnails).
+//! The Presets and Looks tabs' tiles in Grid view: each preset applied to the open
+//! photo, or each profile chosen for it, and rendered small, as a click would
+//! apply it (docs/xmp-presets.md#thumbnails, docs/looks-browser-plan.md).
 //!
 //! A library may hold a thousand presets, so only the tiles on screen, and a row
 //! either side, are ever rendered, and only while nothing else wants the
@@ -20,7 +21,7 @@
 //! batch cancelled part way reports nothing for the tile it was rendering, so
 //! that tile is asked for again, never taken for a failure.
 //!
-//! Tiles are kept by preset id, at most [`CACHE_BYTES`] of them, least recently
+//! Tiles are kept by the id the panel gives them, at most [`CACHE_BYTES`] of them, least recently
 //! drawn first out, until another photo opens.
 use crate::app::worker::Latest;
 use crate::camera_data::{CameraImage, Metadata};
@@ -51,7 +52,9 @@ pub(in crate::app) struct Inputs<'a> {
     pub(in crate::app) lensfun: &'a crate::lens::lensfun::installed::Handle,
     /// The display profile the tiles are converted for, as the main view's.
     pub(in crate::app) monitor: Option<PathBuf>,
-    pub(in crate::app) library: &'a Arc<crate::presets::Library>,
+    /// The presets the tiles apply; none for the Looks tab, whose tiles choose
+    /// profiles.
+    pub(in crate::app) library: Option<&'a Arc<crate::presets::Library>>,
     /// The photo, by its file and catalog entry: another photo's tiles are let go.
     pub(in crate::app) photo: (Option<PathBuf>, Option<PhotoId>),
 }
@@ -73,7 +76,7 @@ struct Seen {
     recipe: Recipe,
     profiles: Vec<Weak<CameraProfile>>,
     monitor: Option<PathBuf>,
-    library: Weak<crate::presets::Library>,
+    library: Option<Weak<crate::presets::Library>>,
 }
 impl Seen {
     fn of(inputs: &Inputs) -> Self {
@@ -82,13 +85,16 @@ impl Seen {
             recipe: inputs.recipe.clone(),
             profiles: inputs.profiles.iter().map(Arc::downgrade).collect(),
             monitor: inputs.monitor.clone(),
-            library: Arc::downgrade(inputs.library),
+            library: inputs.library.map(Arc::downgrade),
         }
     }
     /// Whether `inputs` renders every tile as these did.
     fn same(&self, inputs: &Inputs) -> bool {
         std::ptr::eq(self.image.as_ptr(), Arc::as_ptr(inputs.image))
-            && std::ptr::eq(self.library.as_ptr(), Arc::as_ptr(inputs.library))
+            && match (&self.library, inputs.library) {
+                (Some(seen), Some(now)) => std::ptr::eq(seen.as_ptr(), Arc::as_ptr(now)),
+                (seen, now) => seen.is_none() && now.is_none(),
+            }
             && self.profiles.len() == inputs.profiles.len()
             && (self.profiles.iter().zip(inputs.profiles))
                 .all(|(a, b)| std::ptr::eq(a.as_ptr(), Arc::as_ptr(b)))
@@ -127,6 +133,22 @@ struct Batch {
     outstanding: Vec<String>,
 }
 
+/// What a tile applies to the edit: a library preset by its index, or a profile
+/// chosen (`None`, the camera matrix).
+#[derive(Clone)]
+enum Source {
+    Preset(usize),
+    Profile(Option<Arc<CameraProfile>>),
+}
+
+/// What a tile applies, as the renderer is given it.
+pub(in crate::app) enum TileChange<'a> {
+    Preset(&'a crate::xmp::Preset),
+    /// The profile chosen as the Profile menu chooses it; `None` is the camera
+    /// matrix.
+    Profile(Option<&'a Arc<CameraProfile>>),
+}
+
 /// What the worker renders: a batch of tiles, everything captured once.
 struct Job {
     generation: u64,
@@ -138,9 +160,9 @@ struct Job {
     profiles: Vec<Arc<CameraProfile>>,
     lensfun: crate::lens::lensfun::installed::Handle,
     monitor: Option<PathBuf>,
-    library: Arc<crate::presets::Library>,
-    /// Indices into `library` and their ids, in display order.
-    tiles: Vec<(usize, String)>,
+    library: Option<Arc<crate::presets::Library>>,
+    /// What each tile applies and its id, in display order.
+    tiles: Vec<(Source, String)>,
 }
 
 /// A tile's result as the worker reports it.
@@ -153,12 +175,12 @@ struct Outcome {
 
 /// Renders one tile; [`Renderer`], or a stand-in in tests.
 pub(in crate::app) trait Render: Send + 'static {
-    /// `preset` applied over the job's edit and rendered `job.edge` pixels
+    /// `change` applied over the job's edit and rendered `job.edge` pixels
     /// square, honouring `cancel`.
     fn tile(
         &mut self,
         job: &JobView,
-        preset: &crate::xmp::Preset,
+        change: TileChange,
         cancel: &AtomicBool,
     ) -> anyhow::Result<egui::ColorImage>;
     /// Lets go of what it keeps: after a panic, whose state may be inconsistent,
@@ -200,7 +222,7 @@ pub(in crate::app) struct Thumbnails {
     ticks: u64,
     batch: Option<Batch>,
     /// The tiles the frame being drawn shows, in display order.
-    wanted: Vec<(usize, String)>,
+    wanted: Vec<(Source, String)>,
     /// Whether the frame being drawn showed the grid ([`Self::sweep`]).
     asked: bool,
     /// Whether the worker was asked to let go since the grid last showed.
@@ -285,10 +307,15 @@ impl Thumbnails {
 
     /// The preset at `index` of the library, `id`, shows this frame.
     pub(in crate::app) fn want(&mut self, index: usize, id: &str) {
-        self.wanted.push((index, id.to_owned()));
+        self.wanted.push((Source::Preset(index), id.to_owned()));
+    }
+    /// The tile `id`, choosing `profile` (`None`, the camera matrix), shows this
+    /// frame.
+    pub(in crate::app) fn want_profile(&mut self, profile: Option<&Arc<CameraProfile>>, id: &str) {
+        self.wanted.push((Source::Profile(profile.cloned()), id.to_owned()));
     }
 
-    /// What preset `id`'s tile shows.
+    /// What tile `id` shows.
     pub(in crate::app) fn tile(&mut self, id: &str) -> Tile<'_> {
         self.ticks += 1;
         let (generation, ticks) = (self.generation, self.ticks);
@@ -318,7 +345,7 @@ impl Thumbnails {
         let Some(inputs) = inputs else {
             return;
         };
-        let due: Vec<(usize, String)> = (self.wanted.iter())
+        let due: Vec<(Source, String)> = (self.wanted.iter())
             .filter(|(_, id)| self.due(id))
             .cloned()
             .collect();
@@ -362,7 +389,7 @@ impl Thumbnails {
             profiles: inputs.profiles.to_vec(),
             lensfun: inputs.lensfun.clone(),
             monitor: inputs.monitor.clone(),
-            library: inputs.library.clone(),
+            library: inputs.library.cloned(),
             tiles: due,
         })));
     }
@@ -419,7 +446,7 @@ impl Thumbnails {
         self.generation
     }
 
-    /// Whether preset `id`'s tile is to be rendered: none, one of an earlier
+    /// Whether tile `id` is to be rendered: none, one of an earlier
     /// generation, or a picture of another size. A failure stands for its
     /// generation.
     fn due(&self, id: &str) -> bool {
@@ -516,14 +543,21 @@ fn run(render: &mut impl Render, job: &Job, inbox: &Mutex<Vec<Outcome>>, ctx: &e
         monitor: job.monitor.as_deref(),
         edge: job.edge,
     };
-    for (index, id) in &job.tiles {
+    for (source, id) in &job.tiles {
         if job.cancel.load(Ordering::Relaxed) {
             return;
         }
-        let result = match job.library.presets.get(*index).filter(|p| p.id == *id) {
+        let change = match source {
+            Source::Preset(index) => (job.library.as_ref())
+                .and_then(|l| l.presets.get(*index))
+                .filter(|p| p.id == *id)
+                .map(TileChange::Preset),
+            Source::Profile(profile) => Some(TileChange::Profile(profile.as_ref())),
+        };
+        let result = match change {
             None => Err("The preset is no longer in the library".to_string()),
-            Some(preset) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                render.tile(&view, preset, &job.cancel)
+            Some(change) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                render.tile(&view, change, &job.cancel)
             }))
             .unwrap_or_else(|panic| {
                 render.reset();
@@ -554,7 +588,8 @@ fn run(render: &mut impl Render, job: &Job, inbox: &Mutex<Vec<Outcome>>, ctx: &e
     }
 }
 
-/// The tiles' renderer: presets applied on the worker's own thread, at normal
+/// The tiles' renderer: presets applied, or profiles chosen, on the worker's own
+/// thread, at normal
 /// priority (their Auto measures the whole photo, uncancellably), and rendered
 /// on a low-priority pool of two threads, as the neighbour prefetch decodes.
 #[derive(Default)]
@@ -566,24 +601,42 @@ impl Render for Renderer {
     fn tile(
         &mut self,
         job: &JobView,
-        preset: &crate::xmp::Preset,
+        change: TileChange,
         cancel: &AtomicBool,
     ) -> anyhow::Result<egui::ColorImage> {
         use crate::develop::thumbnails::ThumbnailRenderer;
-        let measures = crate::develop::Measures(job.image);
-        let applied = crate::presets::apply_to_photo(
-            preset,
-            job.recipe,
-            job.metadata,
-            job.profiles,
-            Some(&measures),
-            job.lensfun,
-        )?;
+        let recipe = match change {
+            TileChange::Preset(preset) => {
+                let measures = crate::develop::Measures(job.image);
+                crate::presets::apply_to_photo(
+                    preset,
+                    job.recipe,
+                    job.metadata,
+                    job.profiles,
+                    Some(&measures),
+                    job.lensfun,
+                )?
+                .recipe
+            }
+            TileChange::Profile(profile) => {
+                let mut r = job.recipe.clone();
+                let old = r.choose_profile(profile.cloned(), Some(job.metadata));
+                // A click's first black & white conversion also mixes the gray from the
+                // photo's colors; a tile skips that measure, so its gray may differ a
+                // little from the photo's once clicked.
+                crate::develop::black_white::TreatmentChoice::follow_profile_treatment(
+                    &mut r,
+                    old.as_deref(),
+                    None,
+                );
+                r
+            }
+        };
         // Auto CA is measured here, at normal priority, before the slow pool.
-        ThumbnailRenderer::prime(job.image, &applied.recipe);
+        ThumbnailRenderer::prime(job.image, &recipe);
         let thumbnails = self.thumbnails.get_or_insert_default();
         let cancel = rawmakase_cancel::Cancel::new(cancel);
-        let mut render = || thumbnails.render(job.image, &applied.recipe, job.edge, cancel);
+        let mut render = || thumbnails.render(job.image, &recipe, job.edge, cancel);
         let pool = self
             .pool
             .get_or_insert_with(|| crate::raw::background_pool(2, "preset-thumbnails").ok());

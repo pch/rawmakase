@@ -265,7 +265,11 @@ fn rendered(
             let result = match failed.contains(&p.id.as_str()) {
                 true => Err("The look's profile isn't installed".to_string()),
                 false => renderer
-                    .tile(&job, p, &std::sync::atomic::AtomicBool::new(false))
+                    .tile(
+                        &job,
+                        crate::app::presets::thumbnails::TileChange::Preset(p),
+                        &std::sync::atomic::AtomicBool::new(false),
+                    )
                     .map_err(|e| e.to_string()),
             };
             (p.id.clone(), result)

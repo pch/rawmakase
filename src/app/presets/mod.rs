@@ -914,7 +914,7 @@ pub(in crate::app) fn thumbnail_inputs<'a>(
         profiles: &document.profiles,
         lensfun,
         monitor,
-        library,
+        library: Some(library),
         photo: (document.path.clone(), document.catalog_photo),
     })
 }
