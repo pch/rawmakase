@@ -480,6 +480,11 @@ impl Raw {
     pub fn thumbnail_reaching(&mut self, edge: u32) -> Result<Vec<u8>> {
         self.own.thumbnail_reaching(edge)
     }
+    /// [`Self::thumbnail_reaching`]'s preview, as stored, when it isn't the
+    /// largest ([`rawmakase_raw::smaller_preview_reaching`]).
+    pub(crate) fn smaller_thumbnail_reaching(&mut self, edge: u32) -> Option<Vec<u8>> {
+        self.own.smaller_thumbnail_reaching(edge)
+    }
     /// The unpacked sensor data as development reads it, without developing.
     pub(crate) fn sensor(&self) -> Result<Sensor> {
         self.own.sensor()
@@ -833,6 +838,20 @@ pub fn thumbnail_within(raw: &mut Raw, edge: u32) -> anyhow::Result<image::RgbIm
     let bytes = raw.thumbnail()?;
     preview_image_within(bytes, raw.metadata.flip, Some(edge))
 }
+/// A smaller preview than [`thumbnail_within`]'s, for Develop's placeholder to
+/// show first: the smallest that reaches `reaching` pixels on its long side,
+/// within `edge` and upright as [`thumbnail_within`]'s. `None` when the
+/// largest is the only one that reaches `reaching`, or the file has none.
+/// An EOS R5's 1620 × 1080 preview is ready in 2–5 ms, its 8192 × 5464 JPEG
+/// decoded and shrunk to 2560 pixels in 230–260 (M4 Pro, under load).
+pub fn smaller_thumbnail_within(
+    raw: &mut Raw,
+    reaching: u32,
+    edge: u32,
+) -> Option<anyhow::Result<image::RgbImage>> {
+    let bytes = raw.smaller_thumbnail_reaching(reaching)?;
+    Some(preview_image_within(bytes, raw.metadata.flip, Some(edge)))
+}
 /// A camera JPEG's color space as its maker notes, or the writer of its file,
 /// give it ([`rawmakase_raw::PreviewSpace`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -881,8 +900,8 @@ pub fn largest_thumbnail_from_file(path: &Path) -> anyhow::Result<image::RgbImag
     largest_from_file(path, None)
 }
 /// [`largest_thumbnail_from_file`]'s preview within `edge` pixels, shrunk
-/// before it is turned as [`thumbnail_within`]'s: for Develop's placeholder on
-/// a network volume.
+/// before it is turned as [`thumbnail_within`]'s: for a thumbnail no smaller
+/// preview reaches.
 pub fn largest_thumbnail_within_from_file(
     path: &Path,
     edge: u32,
@@ -896,6 +915,42 @@ fn largest_from_file(path: &Path, edge: Option<u32>) -> anyhow::Result<image::Rg
         anyhow::anyhow!("No embedded preview found without reading the whole file")
     })?;
     preview_image_within(partial.preview, partial.info.flip, edge)
+}
+/// Develop's placeholder previews of the RAW at `path` on a network volume,
+/// read without its sensor data and from one read of its header (see
+/// [`rawmakase_raw::PlaceholderPreviews`]): [`smaller_thumbnail_within`]'s,
+/// then [`thumbnail_within`]'s.
+pub struct PlaceholderPreviews(rawmakase_raw::PlaceholderPreviews<std::fs::File>);
+
+impl PlaceholderPreviews {
+    /// The header of the RAW at `path`, read in pieces; an error when the file
+    /// can't be read that way.
+    pub fn open(path: &Path) -> anyhow::Result<Self> {
+        // Unbuffered: each piece is read whole, and a buffer would read past it.
+        let file = std::fs::File::open(path)?;
+        let previews = rawmakase_raw::placeholder_previews_from_file(file)
+            .ok_or_else(|| anyhow::anyhow!("No header found without reading the whole file"))?;
+        Ok(Self(previews))
+    }
+    /// [`smaller_thumbnail_within`]'s preview: `None` as its, and when it
+    /// can't be read this way.
+    pub fn smaller_within(
+        &mut self,
+        reaching: u32,
+        edge: u32,
+    ) -> Option<anyhow::Result<image::RgbImage>> {
+        let bytes = self.0.smaller(reaching)?;
+        Some(preview_image_within(bytes, self.0.info.flip, Some(edge)))
+    }
+    /// [`thumbnail_within`]'s preview, the largest; an error when it can't be
+    /// read this way. Last: the file and its buffer, the file's size, are let
+    /// go before the preview is decoded.
+    pub fn largest_within(self, edge: u32) -> anyhow::Result<image::RgbImage> {
+        let largest = self.0.largest().ok_or_else(|| {
+            anyhow::anyhow!("No embedded preview found without reading the whole file")
+        })?;
+        preview_image_within(largest.preview, largest.info.flip, Some(edge))
+    }
 }
 /// The most pixels a JPEG XL preview may claim: a 100-megapixel camera's.
 /// Its header is read before any pixel, so a hostile one is refused before

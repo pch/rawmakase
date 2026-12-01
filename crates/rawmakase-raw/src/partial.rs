@@ -94,16 +94,62 @@ fn largest_in_pieces(
     file: &mut (impl Read + Seek),
     allow: impl Fn(Variant) -> bool,
 ) -> Option<PartialPreview> {
+    previews_in_pieces(file, allow)?.largest()
+}
+
+/// Develop's placeholder previews of a RAW, read without its sensor data from
+/// one read of its header ([`placeholder_previews_from_file`]): a smaller one
+/// to show first, then the largest. Reading the header again for each would
+/// keep the largest waiting for a second round of reads on a network volume.
+pub struct PlaceholderPreviews<R: Read + Seek> {
+    f: Sparse<R>,
+    /// The header facts, as [`PartialPreview::info`]'s.
+    pub info: RawInfo,
+}
+
+/// The RAW `file`'s header read in pieces, for [`PlaceholderPreviews`], as
+/// [`largest_preview_from_file`] reads it. `None` when it can't be read this
+/// way.
+pub fn placeholder_previews_from_file<R: Read + Seek>(file: R) -> Option<PlaceholderPreviews<R>> {
+    previews_in_pieces(file, checked)
+}
+
+fn previews_in_pieces<R: Read + Seek>(
+    file: R,
+    allow: impl Fn(Variant) -> bool,
+) -> Option<PlaceholderPreviews<R>> {
     let mut f = Sparse::new(file)?;
     let info = header_in_pieces(&mut f, allow)?;
-    let (at, len) = crate::preview::find(&info, &f.bytes).ok()?;
-    f.fill(at, len)?;
-    let preview = crate::embedded(&f.bytes, (at, len)).ok()?.into_owned();
-    Some(PartialPreview {
-        info,
-        preview,
-        read: f.read,
-    })
+    Some(PlaceholderPreviews { f, info })
+}
+
+impl<R: Read + Seek> PlaceholderPreviews<R> {
+    /// [`crate::smaller_preview_reaching`]'s preview: `None` when the largest
+    /// is the only one that reaches `edge`, or it can't be read.
+    pub fn smaller(&mut self, edge: u32) -> Option<Vec<u8>> {
+        let found = crate::preview::find_smaller_reaching(&self.info, &self.f.bytes, edge)?;
+        self.preview(found)
+    }
+    /// The largest preview, as [`crate::preview()`] chooses it, with the
+    /// header facts and the bytes read. Last, as it lets go of the buffer the
+    /// file's size and of the file, before the preview is decoded.
+    pub fn largest(mut self) -> Option<PartialPreview> {
+        let found = crate::preview::find(&self.info, &self.f.bytes).ok()?;
+        let preview = self.preview(found)?;
+        Some(PartialPreview {
+            preview,
+            read: self.f.read,
+            info: self.info,
+        })
+    }
+    /// The bytes read from the file so far.
+    pub fn read(&self) -> u64 {
+        self.f.read
+    }
+    fn preview(&mut self, (at, len): (u64, u64)) -> Option<Vec<u8>> {
+        self.f.fill(at, len)?;
+        Some(crate::embedded(&self.f.bytes, (at, len)).ok()?.into_owned())
+    }
 }
 
 /// Whether a preview read in pieces is the one the whole file gives, for
@@ -221,7 +267,7 @@ fn in_pieces(
 /// preview candidate's start up to its JPEG frame header, at which it is
 /// opened again. `None` when they can't be read this way.
 fn header_in_pieces<R: Read + Seek>(
-    f: &mut Sparse<'_, R>,
+    f: &mut Sparse<R>,
     allow: impl Fn(Variant) -> bool,
 ) -> Option<RawInfo> {
     f.fill(0, HEAD)?;
@@ -282,16 +328,16 @@ fn header_in_pieces<R: Read + Seek>(
 /// (measured 2026-11-18 on macOS: a 100 MB RAF's preview peaks at 111 MB
 /// either way), take the file's size, as the file read whole does: what
 /// reading in pieces saves there is the reading.
-struct Sparse<'r, R: Read + Seek> {
-    file: &'r mut R,
+struct Sparse<R: Read + Seek> {
+    file: R,
     bytes: Vec<u8>,
     /// The ranges read, as start and end, sorted and apart.
     filled: Vec<(u64, u64)>,
     read: u64,
 }
 
-impl<'r, R: Read + Seek> Sparse<'r, R> {
-    fn new(file: &'r mut R) -> Option<Self> {
+impl<R: Read + Seek> Sparse<R> {
+    fn new(mut file: R) -> Option<Self> {
         let len = file.seek(SeekFrom::End(0)).ok()?;
         if len == 0 || len > MAX_FILE {
             return None;

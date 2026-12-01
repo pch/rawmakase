@@ -6,7 +6,7 @@ use crate::{
     decode_cache::DecodeCache,
     export_settings::ExportOptions,
     photo::Opened,
-    raw::thumbnail_within,
+    raw::{smaller_thumbnail_within, thumbnail_within},
 };
 use eframe::egui;
 use rawmakase_cancel::Cancel;
@@ -286,6 +286,10 @@ impl Loader {
 /// shows it: some cameras embed a full-size JPEG (60 MP on a Sony A7CR), and a
 /// screen-sized copy is all the placeholder needs.
 const PLACEHOLDER_EDGE: u32 = 2560;
+/// The least a smaller preview shown before the placeholder's must reach on
+/// its long side (Canon's 1620 × 1080, Sony's 1616 × 1080), so that it is
+/// stretched at most twice where the placeholder is not.
+const FIRST_PLACEHOLDER_EDGE: u32 = PLACEHOLDER_EDGE / 2;
 fn opener(
     tx: Sender<Event>,
     ctx: egui::Context,
@@ -325,23 +329,42 @@ fn opener(
             let was_ahead = prefetched.is_some();
             // On a network volume the camera's preview is read alone and shown
             // first, rather than once the whole file has arrived.
-            let mut embedded_sent = false;
+            let (mut smaller_sent, mut embedded_sent) = (false, false);
             if prefetched.is_none()
                 && crate::storage::is_raw(&path)
                 && crate::platform::preview_reads::previews_only(&path)
-                && let Ok(im) = crate::raw::largest_thumbnail_within_from_file(&path, PLACEHOLDER_EDGE)
-                // As every image sent: of this file, not one replaced meanwhile.
-                && unchanged(&path, file.as_ref()).is_ok()
+                && let Ok(mut previews) = crate::raw::PlaceholderPreviews::open(&path)
             {
-                send(
-                    &tx,
-                    &ctx,
-                    Event::Embedded {
-                        id: job.id,
-                        image: im,
-                    },
-                );
-                embedded_sent = true;
+                // A smaller preview first, as for a file read whole below.
+                if let Some(Ok(im)) =
+                    previews.smaller_within(FIRST_PLACEHOLDER_EDGE, PLACEHOLDER_EDGE)
+                    // As every image sent: of this file, not one replaced meanwhile.
+                    && unchanged(&path, file.as_ref()).is_ok()
+                {
+                    send(
+                        &tx,
+                        &ctx,
+                        Event::Embedded {
+                            id: job.id,
+                            image: im,
+                        },
+                    );
+                    smaller_sent = true;
+                }
+                if !job.cancel.load(Ordering::Relaxed)
+                    && let Ok(im) = previews.largest_within(PLACEHOLDER_EDGE)
+                    && unchanged(&path, file.as_ref()).is_ok()
+                {
+                    send(
+                        &tx,
+                        &ctx,
+                        Event::Embedded {
+                            id: job.id,
+                            image: im,
+                        },
+                    );
+                    embedded_sent = true;
+                }
             }
             if job.cancel.load(Ordering::Relaxed) {
                 return Ok(());
@@ -424,7 +447,27 @@ fn opener(
                     return Ok(());
                 }
             };
-            if !embedded_sent && let Ok(im) = thumbnail_within(&mut raw, PLACEHOLDER_EDGE) {
+            // A smaller preview first where the largest takes a while to decode
+            // and shrink: an EOS R5's 1620 × 1080 one is ready in a few
+            // milliseconds, its 8192 × 5464 JPEG some 200 later.
+            if !smaller_sent
+                && !embedded_sent
+                && let Some(Ok(im)) =
+                    smaller_thumbnail_within(&mut raw, FIRST_PLACEHOLDER_EDGE, PLACEHOLDER_EDGE)
+            {
+                send(
+                    &tx,
+                    &ctx,
+                    Event::Embedded {
+                        id: job.id,
+                        image: im,
+                    },
+                );
+            }
+            if !embedded_sent
+                && !job.cancel.load(Ordering::Relaxed)
+                && let Ok(im) = thumbnail_within(&mut raw, PLACEHOLDER_EDGE)
+            {
                 send(
                     &tx,
                     &ctx,
@@ -692,6 +735,124 @@ pub(in crate::app) mod tests {
         assert_eq!((full.width, full.height), (40, 30));
         let cached = std::fs::read_dir(&cache).map_or(0, |entries| entries.count());
         assert_eq!(cached, 0, "a rendered file is never decode-cached");
+        Ok(())
+    }
+
+    /// The previews a test RAW's placeholder is made from: red on the left and
+    /// blue on the right.
+    fn halves(width: u32, height: u32) -> image::RgbImage {
+        image::RgbImage::from_fn(width, height, |x, _| {
+            image::Rgb(if x < width / 2 {
+                [255, 0, 0]
+            } else {
+                [0, 0, 255]
+            })
+        })
+    }
+
+    /// The embedded previews a load sent, in order.
+    fn placeholders(events: &[Event]) -> Vec<&image::RgbImage> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Embedded { image, .. } => Some(image),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether `im` is upright for a RAW turned a quarter clockwise: its
+    /// previews' left half on top.
+    fn red_on_top(im: &image::RgbImage) -> bool {
+        let near = |p: &image::Rgb<u8>, want: [u8; 3]| {
+            p.0.iter().zip(want).all(|(&a, b)| a.abs_diff(b) <= 24)
+        };
+        let (w, h) = im.dimensions();
+        near(im.get_pixel(w / 2, h / 8), [255, 0, 0])
+            && near(im.get_pixel(w / 2, h - h / 8), [0, 0, 255])
+    }
+
+    /// Where a RAW's largest preview takes a while to decode, Develop's
+    /// placeholder shows a smaller one first, then the largest within its
+    /// edge, both upright: an EOS R5's 8192 × 5464 JPEG took some 200 ms to
+    /// show, its 1620 × 1080 preview a few. Here a 1350 × 900 preview and a
+    /// 2700 × 1800 one, of a RAW turned a quarter clockwise.
+    #[test]
+    fn a_smaller_preview_shows_before_the_largest() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = crate::platform::preview_reads::fixture::with_previews(
+            dir.path(),
+            &[halves(1350, 900), halves(2700, 1800)],
+            Some(6),
+        );
+
+        let events = load(&path, &dir.path().join("decoded"));
+
+        let shown = placeholders(&events);
+        let sizes: Vec<_> = shown.iter().map(|im| im.dimensions()).collect();
+        assert_eq!(sizes, [(900, 1350), (1707, 2560)]);
+        assert!(shown.iter().all(|im| red_on_top(im)));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Ready { full, .. } if !full.fast)),
+            "{:?}",
+            events.iter().map(name).collect::<Vec<_>>()
+        );
+        Ok(())
+    }
+
+    /// A RAW whose largest preview is the only one that reaches half the
+    /// placeholder's edge shows it once: a 640 × 427 thumbnail isn't shown
+    /// before it, nor the largest twice.
+    #[test]
+    fn a_raw_s_only_large_preview_shows_once() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = crate::platform::preview_reads::fixture::with_previews(
+            dir.path(),
+            &[halves(640, 427), halves(1600, 1066)],
+            Some(6),
+        );
+
+        let events = load(&path, &dir.path().join("decoded"));
+
+        let shown = placeholders(&events);
+        let sizes: Vec<_> = shown.iter().map(|im| im.dimensions()).collect();
+        assert_eq!(sizes, [(1066, 1600)]);
+        assert!(red_on_top(shown[0]));
+        Ok(())
+    }
+
+    /// On a network volume the placeholder's previews are read in pieces, and
+    /// are the ones the whole file gives.
+    #[test]
+    fn the_placeholder_s_previews_read_in_pieces_are_the_whole_file_s() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = crate::platform::preview_reads::fixture::with_previews(
+            dir.path(),
+            &[halves(1350, 900), halves(2700, 1800)],
+            Some(6),
+        );
+        let mut raw = crate::raw::Raw::open_file(&path)?;
+
+        let mut previews = crate::raw::PlaceholderPreviews::open(&path)?;
+        let smaller = previews
+            .smaller_within(1280, 2560)
+            .expect("a smaller preview")?;
+        let largest = previews.largest_within(2560)?;
+
+        let whole = crate::raw::smaller_thumbnail_within(&mut raw, 1280, 2560)
+            .expect("a smaller preview")?;
+        assert_eq!(smaller, whole);
+        assert_eq!(largest, crate::raw::thumbnail_within(&mut raw, 2560)?);
+        assert_eq!(smaller.dimensions(), (900, 1350));
+        // None where the largest is the only one that reaches the edge.
+        assert!(
+            crate::raw::PlaceholderPreviews::open(&path)?
+                .smaller_within(2000, 2560)
+                .is_none()
+        );
+        assert!(crate::raw::smaller_thumbnail_within(&mut raw, 2000, 2560).is_none());
         Ok(())
     }
 

@@ -103,6 +103,20 @@ pub(crate) mod fixture {
     /// [`dng`] with the EXIF `orientation` in its first directory: 6 when the
     /// camera was turned a quarter clockwise, 8 a quarter counter-clockwise.
     pub(crate) fn turned_dng(dir: &Path, orientation: u16) -> PathBuf {
+        let preview = image::RgbImage::from_fn(PREVIEW[0], PREVIEW[1], |x, y| {
+            image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])
+        });
+        with_previews(dir, &[preview], Some(orientation))
+    }
+
+    /// As [`dng`], with these JPEG `previews`, each in a directory of its own
+    /// after the first, and the RAW turned by `orientation` (EXIF's) when
+    /// given.
+    pub(crate) fn with_previews(
+        dir: &Path,
+        previews: &[image::RgbImage],
+        orientation: Option<u16>,
+    ) -> PathBuf {
         let chart =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/charts/synthetic-d65.dng");
         let mut out = std::fs::read(chart).unwrap();
@@ -136,16 +150,19 @@ pub(crate) mod fixture {
             out.extend(next.to_le_bytes());
             at
         };
-        let mut jpeg = Vec::new();
-        let preview = image::RgbImage::from_fn(PREVIEW[0], PREVIEW[1], |x, y| {
-            image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])
-        });
-        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
-            .encode_image(&preview)
-            .unwrap();
-        out.resize(out.len() + out.len() % 2, 0);
-        let jpeg_at = out.len() as u32;
-        out.extend(&jpeg);
+        let jpegs: Vec<(u32, u32)> = previews
+            .iter()
+            .map(|preview| {
+                let mut jpeg = Vec::new();
+                image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+                    .encode_image(preview)
+                    .unwrap();
+                out.resize(out.len() + out.len() % 2, 0);
+                let at = out.len() as u32;
+                out.extend(&jpeg);
+                (at, jpeg.len() as u32)
+            })
+            .collect();
         out.resize(out.len() + out.len() % 2, 0);
         let rationals = out.len() as u32;
         for value in [1u32, 250, 28, 10] {
@@ -161,18 +178,19 @@ pub(crate) mod fixture {
             ],
             0,
         );
-        // NewSubFileType (a reduced image), JPEGInterchangeFormat and its length.
-        let second = directory(
-            &mut out,
-            &[
-                entry(254, 4, 1),
-                entry(513, 4, jpeg_at),
-                entry(514, 4, jpeg.len() as u32),
-            ],
-            0,
-        );
-        entries.retain(|e| u16::from_le_bytes([e[0], e[1]]) != 274);
-        entries.push(entry(274, 3, orientation.into()));
+        // NewSubFileType (a reduced image), JPEGInterchangeFormat and its
+        // length; the directories linked one to the next, written last first.
+        let second = jpegs.iter().rev().fold(0, |next, &(at, len)| {
+            directory(
+                &mut out,
+                &[entry(254, 4, 1), entry(513, 4, at), entry(514, 4, len)],
+                next,
+            )
+        });
+        if let Some(orientation) = orientation {
+            entries.retain(|e| u16::from_le_bytes([e[0], e[1]]) != 274);
+            entries.push(entry(274, 3, u32::from(orientation)));
+        }
         entries.push(entry(34665, 4, exif));
         entries.sort_by_key(|e| u16::from_le_bytes([e[0], e[1]]));
         let first = directory(&mut out, &entries, second);

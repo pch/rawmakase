@@ -14,6 +14,8 @@ use std::{path::Path, sync::atomic::AtomicBool, time::Instant};
 
 /// The Fit of a 1600-pixel viewport, as in `preview_benchmark`.
 const FIT: u32 = 1600;
+/// The long edge of Develop's placeholder, as the loader's `PLACEHOLDER_EDGE`.
+const PLACEHOLDER: u32 = 2560;
 /// The default Standard Preview Size.
 const STANDARD: u32 = 2048;
 
@@ -26,12 +28,28 @@ fn main() -> Result<()> {
     let path = Path::new(&path);
     let cancel = AtomicBool::new(false);
 
-    // What the loader shows first today: the camera's JPEG, at most 2560 px.
+    // What the loader shows first without a stored preview, once the file is
+    // open: a smaller camera JPEG where there is one, then the largest within
+    // Develop's placeholder edge.
     let t = Instant::now();
     let mut raw = rawmakase::photo::open(path, &rawmakase::photo::LensProfiles::none())?;
-    let embedded = rawmakase::raw::thumbnail(&mut raw)?;
+    println!("RAW opened: {:.1} ms", ms(t));
+    let t = Instant::now();
+    if let Some(smaller) =
+        rawmakase::raw::smaller_thumbnail_within(&mut raw, PLACEHOLDER / 2, PLACEHOLDER)
+    {
+        let smaller = smaller?;
+        println!(
+            "Smaller embedded JPEG shown first, {}x{}: {:.1} ms",
+            smaller.width(),
+            smaller.height(),
+            ms(t)
+        );
+    }
+    let t = Instant::now();
+    let embedded = rawmakase::raw::thumbnail_within(&mut raw, PLACEHOLDER)?;
     println!(
-        "Embedded JPEG {}x{}: {:.1} ms",
+        "Embedded JPEG within {PLACEHOLDER} px, {}x{}: {:.1} ms",
         embedded.width(),
         embedded.height(),
         ms(t)

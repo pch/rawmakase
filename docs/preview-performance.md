@@ -641,6 +641,35 @@ measurably slow the first live Fit: from the decode cache, 330–343 ms against
 on the A7CR, within the run-to-run spread on this loaded machine. Builds are
 therefore not paused while Develop loads or renders.
 
+## The camera's smaller preview first — 2026-11-30
+
+Without a stored preview, Develop's placeholder is the camera's largest
+preview within 2560 pixels. Where that is a full-size JPEG, getting it on screen
+costs its decode and, more, its shrinking: on an EOS R5's 8192 × 5464 JPEG, 46 ms
+to decode and 174–197 ms to shrink with `image`'s Triangle filter (fastest of
+7–11 runs in each of four sessions; Apple M4 Pro, load average 40–100 on 14
+cores). `zune-jpeg`, the JPEG decoder `image` uses, has no reduced-scale
+(DCT-scaled) decode to skip most of both, so the loader first shows the smallest
+preview that reaches 1280 pixels when it isn't the largest
+(`raw::smaller_thumbnail_within`), then the largest as before.
+
+The calls `stand_in_benchmark`'s first lines time, fastest of 24 runs of each
+on the same machine:
+
+| | Smaller preview first | Largest within 2560 px |
+| --- | ---: | ---: |
+| Canon EOS R5, landscape | 2.3 ms, 1620 × 1080 | 226 ms |
+| Canon EOS R5, portrait | 4.6 ms, 1080 × 1620 | 259 ms |
+| Sony A7 IV, portrait | 4.4 ms, 1080 × 1616 | 158 ms |
+| Nikon D800 | 7.2 ms, 1632 × 1080 | 158 ms |
+| Leica Q2 DNG | 2.9 ms, 1620 × 1080 | 203 ms |
+| Fujifilm X-T30 | none (no preview between 1280 px and the largest) | 112 ms |
+
+Scaled to the placeholder's size, the smaller preview differs from it by 0.003–0.007
+on average (8-bit sRGB, 0–1 scale; 0.014 on a Q2 photo of fine, bright detail),
+with the same frame and orientation. Opening a photo takes the smaller preview's
+few milliseconds longer before its decode starts.
+
 ## Reproduce
 
 Standard tests do not require a GPU. Run hardware checks explicitly:

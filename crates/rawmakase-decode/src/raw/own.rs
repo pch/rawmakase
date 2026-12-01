@@ -122,6 +122,9 @@ impl Own {
     pub(super) fn thumbnail_reaching(&self, edge: u32) -> Result<Vec<u8>> {
         Ok(rawmakase_raw::preview_reaching(&self.info, &self.bytes, edge)?.to_vec())
     }
+    pub(super) fn smaller_thumbnail_reaching(&self, edge: u32) -> Option<Vec<u8>> {
+        Some(rawmakase_raw::smaller_preview_reaching(&self.info, &self.bytes, edge)?.to_vec())
+    }
     fn decode(&self, cancel: Cancel<'_>) -> Result<rawmakase_raw::Sensor> {
         let s = rawmakase_raw::decode(&self.info, &self.bytes, cancel).map_err(typed)?;
         let [left, top, w, h] = s.area;

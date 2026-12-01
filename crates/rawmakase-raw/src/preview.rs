@@ -153,6 +153,14 @@ pub(crate) fn find_reaching(
     smallest_reaching(&info.previews, bytes, edge).ok_or(none(info))
 }
 
+/// Where [`find_reaching`]'s preview is when it isn't the largest: a smaller
+/// one that still reaches `edge`, to show while the largest is decoded. `None`
+/// when the largest is the only one that reaches it, or there is none.
+pub(crate) fn find_smaller_reaching(info: &RawInfo, bytes: &[u8], edge: u32) -> Option<(u64, u64)> {
+    let largest = largest(&info.previews, bytes)?;
+    smallest_reaching(&info.previews, bytes, edge).filter(|&found| found != largest)
+}
+
 fn none(info: &RawInfo) -> NoPreview {
     if info.uncompressed_preview {
         NoPreview::NotJpeg
@@ -198,6 +206,36 @@ mod tests {
         let (bytes, candidates) = jpegs(sizes);
         let (at, _) = super::smallest_reaching(&candidates, &bytes, edge).unwrap();
         candidates.iter().position(|c| c.offset == at).unwrap()
+    }
+
+    /// Develop's placeholder shows a smaller preview first only when it isn't
+    /// the largest: the smallest that reaches the edge and has the largest's
+    /// shape.
+    #[test]
+    fn a_smaller_preview_is_another_than_the_largest() {
+        let smaller = |sizes: &[[u16; 2]], edge| {
+            let (bytes, previews) = jpegs(sizes);
+            let mut info = crate::info::base(crate::Variant::DngUncompressed);
+            info.previews = previews.clone();
+            super::find_smaller_reaching(&info, &bytes, edge)
+                .map(|(at, _)| previews.iter().position(|c| c.offset == at).unwrap())
+        };
+        // A Canon CR3's: thumbnail, mid-sized preview, full-size JPEG.
+        assert_eq!(
+            smaller(&[[160, 120], [1620, 1080], [8192, 5464]], 1280),
+            Some(1)
+        );
+        // Nothing but the largest reaches the edge.
+        assert_eq!(
+            smaller(&[[160, 120], [1620, 1080], [8192, 5464]], 2000),
+            None
+        );
+        assert_eq!(smaller(&[[160, 120], [1616, 1080]], 1280), None);
+        assert_eq!(smaller(&[[640, 424], [7360, 4912]], 1280), None);
+        // Of another shape, a turned or letterboxed one isn't a smaller copy.
+        assert_eq!(smaller(&[[1080, 1620], [8192, 5464]], 1280), None);
+        assert_eq!(smaller(&[[1920, 1080], [8192, 5464]], 1280), None);
+        assert_eq!(smaller(&[], 1280), None);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use super::{
     HEAD, MAX_PART, Sparse, TAIL, checked, header_from_file, in_pieces, largest_in_pieces,
-    largest_preview_from_file, preview_from_file,
+    largest_preview_from_file, placeholder_previews_from_file, preview_from_file,
 };
 use crate::container::cr2::tests::{Entry, put_ifd, shorts};
 use crate::container::nef::tests::nef;
@@ -689,6 +689,46 @@ fn the_largest_preview_read_in_pieces_is_the_whole_file_s() {
     }
 }
 
+/// Develop's placeholder previews read in pieces are the ones the whole file
+/// gives: the smaller one without the largest, then the largest, from one
+/// read of the header; none smaller when the largest is the only one that
+/// reaches the edge.
+#[test]
+fn the_placeholder_s_previews_read_in_pieces_are_the_whole_file_s() {
+    let file = nef_with_previews(3 << 20, &sizes(), 0);
+    let info = crate::open(&file).unwrap();
+    let mut previews = placeholder_previews_from_file(Cursor::new(&file)).unwrap();
+    let smaller = previews.smaller(600).unwrap();
+    assert_eq!(
+        smaller,
+        crate::smaller_preview_reaching(&info, &file, 600)
+            .unwrap()
+            .as_ref()
+    );
+    assert_eq!(
+        crate::preview::jpeg_size(&smaller, 0, smaller.len() as u64),
+        Some([640, 424])
+    );
+    assert!(previews.read() < 1 << 20, "{}", previews.read());
+    let largest = previews.largest().unwrap();
+    assert_eq!(
+        largest.preview,
+        crate::preview(&info, &file).unwrap().as_ref()
+    );
+    // The header was read once for both.
+    let alone = largest_preview_from_file(&mut Cursor::new(&file))
+        .unwrap()
+        .read;
+    assert_eq!(largest.read, alone);
+    assert!(crate::smaller_preview_reaching(&info, &file, 1000).is_none());
+    // Without a smaller preview, the largest costs what it cost alone.
+    let mut previews = placeholder_previews_from_file(Cursor::new(&file)).unwrap();
+    assert!(previews.smaller(1000).is_none());
+    let only = previews.largest().unwrap();
+    assert_eq!(only.preview, largest.preview);
+    assert_eq!(only.read, alone);
+}
+
 #[test]
 fn each_byte_is_read_once() {
     let file: Vec<u8> = (0..10_000u32).map(|i| i as u8).collect();
@@ -710,7 +750,8 @@ fn each_byte_is_read_once() {
 /// decoding included), how many others and how many only read whole. Its
 /// preview for a 640-pixel thumbnail, where it has one: how many gave the
 /// same preview, how many another and how many only read whole; and the
-/// largest preview, as Develop's placeholder reads it. Then how much of the
+/// largest preview, as Develop's placeholder reads it, and the smaller one it
+/// shows first (reaching 1280 pixels). Then how much of the
 /// files was read for the previews and for the headers alone. Fails if a
 /// format [`checked`] accepts gives another preview or other header facts; a
 /// format may be added there once none of its files does.
@@ -726,6 +767,7 @@ fn real_files_give_the_same_preview_read_in_pieces() {
     let mut differ = Vec::new();
     let mut other_facts = Vec::new();
     let mut largest_same = 0;
+    let (mut smaller_same, mut smaller_found) = (0, 0);
     let (mut total, mut read) = (0u64, 0u64);
     // What the headers alone take, as photo info reads them.
     let (mut header_total, mut header_read) = (0u64, 0u64);
@@ -810,8 +852,25 @@ fn real_files_give_the_same_preview_read_in_pieces() {
                 None => {}
             }
         }
+        // The smaller one the placeholder shows first, from the same read of
+        // the header as the largest after it.
+        if let Some(mut p) = super::previews_in_pieces(Cursor::new(&file), |_| true) {
+            let whole = crate::smaller_preview_reaching(&info, &file, 1280);
+            if p.smaller(1280).as_deref() == whole.as_deref() {
+                smaller_same += 1;
+                if whole.is_some() {
+                    smaller_found += 1;
+                }
+            } else {
+                eprintln!("another smaller: {} ({:?})", path.display(), info.variant);
+                if checked(info.variant) || checked(p.info.variant) {
+                    differ.push(path.display().to_string());
+                }
+            }
+        }
     }
     eprintln!("largest previews the same: {largest_same}");
+    eprintln!("smaller previews the same: {smaller_same} ({smaller_found} found)");
     for (variant, [same, other, whole, facts, other_facts, facts_whole]) in &tally {
         eprintln!(
             "{variant}: same {same}, another {other}, read whole {whole}; \
