@@ -19,6 +19,7 @@ use crate::app::ui::design::{Tone, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{segmented, slider_with};
 use crate::develop::{ViewMapping, retouch};
+use crate::edit_session::steps::Steps;
 use crate::model::retouch::{self as retouch_model, RetouchMode, RetouchOp, RetouchShape};
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 
@@ -698,18 +699,17 @@ impl Editor {
         let op = tool
             .selected
             .and_then(|i| self.document.edit.recipe_mut().retouch.get_mut(i));
+        let steps = if grow { Steps::Larger } else { Steps::Smaller };
         if feather {
-            let step = if grow { 0.1 } else { -0.1 };
-            tool.feather = (tool.feather + step).clamp(0., 1.);
+            tool.feather = steps.feather(tool.feather);
             if let Some(op) = op {
-                op.feather = (op.feather + step).clamp(0., 1.);
+                op.feather = steps.feather(op.feather);
             }
         } else {
-            let k = if grow { 1.15 } else { 1. / 1.15 };
-            tool.size = retouch_model::clamp_size(tool.size * k);
+            tool.size = retouch_model::clamp_size(steps.scale(tool.size));
             // A Generate spot keeps the size its patch was made for.
             if let Some(op) = op.filter(|op| !op.is_generated()) {
-                op.set_radius(retouch_model::clamp_size(op.radius() * k));
+                op.set_radius(retouch_model::clamp_size(steps.scale(op.radius())));
             }
         }
     }

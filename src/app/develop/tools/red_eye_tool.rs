@@ -10,6 +10,7 @@ use crate::app::ui::theme;
 use crate::app::ui::widgets::{segmented, slider_with};
 use crate::develop::red_eye::PupilGlow;
 use crate::develop::{ViewMapping, red_eye};
+use crate::edit_session::steps::Steps;
 use crate::model::red_eye::{self as red_eye_model, EyeKind, EyeType, RedEyeOp};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 
@@ -44,23 +45,13 @@ enum Drag {
     /// Placing the selected pet eye's catchlight.
     Catchlight,
 }
-/// A step of `[` or `]`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SizeStep {
-    Smaller,
-    Larger,
-}
 impl RedEyeTool {
-    /// The click circle one step smaller or larger, within sizes a pupil can have.
-    fn resize(&mut self, step: SizeStep) {
-        self.scale(match step {
-            SizeStep::Smaller => 1. / 1.15,
-            SizeStep::Larger => 1.15,
-        });
-    }
-    /// The click circle scaled by `k`, within sizes a pupil can have.
-    pub(in crate::app) fn scale(&mut self, k: f32) {
-        self.size = (self.size * k).clamp(0.002, red_eye_model::MAX_RADIUS);
+    /// The click circle stepped by `[`, `]` or the wheel, within the sizes a
+    /// pupil can have.
+    pub(in crate::app) fn step(&mut self, steps: Steps) {
+        self.size = steps
+            .scale(self.size)
+            .clamp(0.002, red_eye_model::MAX_RADIUS);
     }
     pub(in crate::app) fn clear_document(&mut self) {
         self.selected = None;
@@ -279,10 +270,10 @@ impl Editor {
             self.delete_red_eye();
         }
         if keys.take(&b::RED_EYE_SMALLER).is_some() {
-            self.view.red_eye.resize(SizeStep::Smaller);
+            self.view.red_eye.step(Steps::Smaller);
         }
         if keys.take(&b::RED_EYE_LARGER).is_some() {
-            self.view.red_eye.resize(SizeStep::Larger);
+            self.view.red_eye.step(Steps::Larger);
         }
     }
     pub(in crate::app) fn delete_red_eye(&mut self) {
