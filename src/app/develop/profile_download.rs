@@ -42,7 +42,6 @@ use crate::camera_data::Metadata;
 use crate::camera_profiles::CameraProfile;
 use crate::camera_profiles::catalogue::{Entry, MAX_BYTES, Status, catalogue};
 use crate::develop::black_white::TreatmentChoice;
-use crate::model::recipe::Recipe;
 use crate::storage::Identity;
 use anyhow::{Context, Result, ensure};
 use eframe::egui;
@@ -379,7 +378,7 @@ impl Editor {
                     return;
                 };
                 let profile = self.listed_profile(profile);
-                let old = choose(self.document.edit.recipe_mut(), profile, &m);
+                let old = self.document.edit.recipe_mut().choose_profile(Some(profile), Some(&m));
                 self.follow_profile_treatment(old.as_deref());
                 self.applied(entry);
             }
@@ -558,7 +557,7 @@ impl Editor {
             }
         };
         self.change_edit(None, |r| {
-            let old = choose(r, profile, &m);
+            let old = r.choose_profile(Some(profile), Some(&m));
             r.follow_profile_treatment(old.as_deref(), None);
         });
         self.applied(entry);
@@ -580,16 +579,6 @@ impl Editor {
             entry.profile.name, entry.source.name
         ));
     }
-}
-
-/// Makes `profile` the photo's at 100%, as choosing it in the Profile menu does:
-/// Temp and Tint follow the new profile's white. Returns the old profile, for the
-/// Treatment to follow.
-fn choose(r: &mut Recipe, profile: Arc<CameraProfile>, m: &Metadata) -> Option<Arc<CameraProfile>> {
-    let old = r.profile.replace(profile);
-    r.profile_amount = 1.;
-    r.profile_changed(m);
-    old
 }
 
 fn fetch(entry: &Entry, cancel: Cancel<'_>, progress: &AtomicUsize) -> Result<Vec<u8>> {

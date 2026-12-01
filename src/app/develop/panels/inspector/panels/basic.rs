@@ -283,14 +283,13 @@ pub(in crate::app::develop::panels::inspector) fn show(
             }
         }
         if old_profile != r.profile {
-            // A newly chosen profile starts at 100%, as in Lightroom.
-            r.profile_amount = 1.;
-        }
-        if old_profile != r.profile
-            && let Some(m) = metadata
-        {
-            r.profile_changed(m);
-            actions.push(Action::ProfileChanged(old_profile));
+            // The menu chose into the settings; the choice is made again as every
+            // other place makes it.
+            let chosen = std::mem::replace(&mut r.profile, old_profile.clone());
+            r.choose_profile(chosen, metadata);
+            if metadata.is_some() {
+                actions.push(Action::ProfileChanged(old_profile));
+            }
         }
         // White balance is its own group below the profile, as in Lightroom.
         ui.add_space(space::L);
