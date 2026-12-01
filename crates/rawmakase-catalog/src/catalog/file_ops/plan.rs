@@ -216,7 +216,7 @@ pub(super) fn plan_as(
                 catalog,
                 disk,
                 (Vec::new(), Vec::new(), vec![clash]),
-                to_root,
+                Kind::MoveFolder,
                 (batch, watch),
                 request,
             )?;
@@ -231,8 +231,28 @@ pub(super) fn plan_as(
             to_root,
             parent,
         } => {
-            let planned = super::tree::relocate_several(catalog, disk, &folders, to_root, &parent)?;
-            return merging_plan(catalog, disk, planned, to_root, (batch, watch), request);
+            let to = super::tree::Where::Into(to_root, &parent);
+            let planned = super::tree::relocate_several(catalog, disk, &folders, to)?;
+            return merging_plan(
+                catalog,
+                disk,
+                planned,
+                Kind::MoveFolder,
+                (batch, watch),
+                request,
+            );
+        }
+        FileOp::MoveFoldersBeside { folders, dir } => {
+            let to = super::tree::Where::Beside(&dir);
+            let planned = super::tree::relocate_several(catalog, disk, &folders, to)?;
+            return merging_plan(
+                catalog,
+                disk,
+                planned,
+                Kind::NewRoot,
+                (batch, watch),
+                request,
+            );
         }
         FileOp::MoveRoot {
             root,
@@ -317,6 +337,7 @@ pub(super) fn plan_as(
         Kind::RenameFolder
         | Kind::MoveFolder
         | Kind::MoveRoot
+        | Kind::NewRoot
         | Kind::TrashFolder
         | Kind::ImportCopy => Vec::new(),
     };
@@ -550,14 +571,14 @@ fn merging_plan(
     catalog: &Catalog,
     disk: &dyn Disk,
     planned: super::tree::Several,
-    to_root: RootId,
+    kind: Kind,
     (batch, watch): (BatchId, Watch<'_>),
     request: FileOp,
 ) -> Result<Plan, FileOpError> {
     let (trees, stays, clashes) = planned;
     let mut index = trees.len();
     let (merges, merge_stays) =
-        super::merge::plan(catalog, disk, clashes, to_root, &batch, &mut index, watch)?;
+        super::merge::plan(catalog, disk, clashes, &batch, &mut index, watch)?;
     let name = |folder: &str| names(folder).last().unwrap_or_default().to_string();
     let stays: Vec<(String, String)> = stays
         .into_iter()
@@ -570,7 +591,7 @@ fn merging_plan(
     {
         return Err(FileOpError::Destination(format!("“{folder}”: {why}")));
     }
-    let mut plan = trees_plan(catalog, Kind::MoveFolder, trees, batch)?;
+    let mut plan = trees_plan(catalog, kind, trees, batch)?;
     // Everything the merges may copy must fit, whatever is chosen; the
     // summary counts what the choice copies ([`Plan::choose`]).
     let mut across = plan.summary.across.clone();
