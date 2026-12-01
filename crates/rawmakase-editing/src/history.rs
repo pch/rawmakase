@@ -626,6 +626,12 @@ fn panel_switch_step(before: &Recipe, after: &Recipe) -> Step {
     };
     Step::new(format!("Enable {name}"), value)
 }
+/// The step a drag of a Point Color range's handles makes: "Point Color Hue
+/// Range", showing the range's points × 100, as "0 / 33 / 67 / 100".
+pub fn point_color_range_step(range: model::point_color::Range, points: [f32; 4]) -> Step {
+    let shown: Vec<String> = points.iter().map(|p| format!("{:.0}", p * 100.)).collect();
+    Step::new(format!("Point Color {}", range.label()), shown.join(" / "))
+}
 /// Lightroom names red eye edits by what happened and the type: "Add Red Eye
 /// Correction", "Update Pet Eye Correction", "Delete Red Eye Correction".
 fn red_eye_step(before: &Recipe, after: &Recipe) -> String {
@@ -711,6 +717,22 @@ fn mask_step(before: &Recipe, after: &Recipe) -> Step {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_point_color_range_step_shows_its_points_in_percent() {
+        use model::point_color::{PointColor, Range};
+        let p = PointColor::sampled([1., 0.5, 0.3]);
+        let step = point_color_range_step(Range::Hue, p.range_points(Range::Hue));
+        assert_eq!(step.name, "Point Color Hue Range");
+        assert_eq!(step.value, "0 / 33 / 67 / 100");
+        let step = point_color_range_step(Range::Saturation, [0., 0.125, 0.5, 1.]);
+        assert_eq!(
+            (step.name.as_str(), step.value.as_str()),
+            ("Point Color Sat Range", "0 / 12 / 50 / 100")
+        );
+        let step = point_color_range_step(Range::Luminance, [0.1, 0.2, 0.3, 0.4]);
+        assert_eq!(step.name, "Point Color Lum Range");
+    }
     #[test]
     fn a_panel_switch_is_one_step_named_as_lightroom_names_it() {
         use model::panels::{Panel, PanelState};

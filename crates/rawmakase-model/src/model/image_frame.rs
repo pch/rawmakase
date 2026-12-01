@@ -72,6 +72,11 @@ impl ImageFrame {
         let [w, h] = self.size();
         w / h
     }
+    /// The long-edge units of this frame, in which masks' and spots' sizes
+    /// and distances are measured.
+    pub fn long_edges(&self) -> LongEdge {
+        LongEdge::new(self.aspect())
+    }
     /// Long edge in decoded pixels, the unit of image-space sizes.
     pub fn long_edge(&self) -> f32 {
         let [w, h] = self.size();
@@ -109,6 +114,53 @@ impl ImageFrame {
             (self.inset[0] + x * self.inset[2]) * self.width as f32 - 0.5,
             (self.inset[1] + y * self.inset[3]) * self.height as f32 - 0.5,
         ]
+    }
+}
+/// Image-space positions scaled to long-edge units. Both axes then share one unit, so a
+/// distance measures the same along x and y and a brush's circle stays round on a photo
+/// of any aspect.
+#[derive(Clone, Copy, Debug)]
+pub struct LongEdge {
+    aspect: f32,
+    scale: [f32; 2],
+}
+impl LongEdge {
+    /// The long-edge units of a photo `aspect` wide for each unit of height,
+    /// the image frame's as [`ImageFrame::aspect`] gives it
+    /// ([`ImageFrame::long_edges`]), never a cropped view's.
+    pub fn new(aspect: f32) -> Self {
+        Self {
+            aspect,
+            scale: if aspect >= 1. {
+                [1., 1. / aspect]
+            } else {
+                [aspect, 1.]
+            },
+        }
+    }
+    /// Long-edge units of image-space position `p`.
+    pub fn to(&self, p: [f32; 2]) -> [f32; 2] {
+        [p[0] * self.scale[0], p[1] * self.scale[1]]
+    }
+    /// The image-space position of `p` in long-edge units; the inverse of [`Self::to`].
+    pub fn from(&self, p: [f32; 2]) -> [f32; 2] {
+        [p[0] / self.scale[0], p[1] / self.scale[1]]
+    }
+    /// The factors [`Self::to`] multiplies x and y by.
+    pub fn scale(&self) -> [f32; 2] {
+        self.scale
+    }
+    /// A length of `r` long edges as image-space radii along x and y: a
+    /// circle's, as a spot, a red eye correction or a Generate region
+    /// measures it. Its own arithmetic, not [`Self::from`]'s: the two differ
+    /// in the last bit, and what is stored and found through it stays as it
+    /// was.
+    pub fn radii(&self, r: f32) -> (f32, f32) {
+        if self.aspect >= 1. {
+            (r, r * self.aspect)
+        } else {
+            (r / self.aspect, r)
+        }
     }
 }
 /// How much Straighten enlarges a `width` by `height` photo turned by `degrees`, so
@@ -168,6 +220,39 @@ pub fn turn(turns: u8, x: f32, y: f32) -> [f32; 2] {
 
 #[cfg(test)]
 mod tests {
+    use super::LongEdge;
+
+    /// Long-edge units as brush strokes, gradients and spots have always
+    /// measured them, bit for bit: masks' rasters are cached by `scale`, and
+    /// spots, red eye corrections and Generate regions by `radii`.
+    #[test]
+    fn long_edges_keep_their_arithmetic() {
+        for aspect in [1.5f32, 1., 2. / 3., 1.3333334, 0.75] {
+            let units = LongEdge::new(aspect);
+            let scale = if aspect >= 1. {
+                [1., 1. / aspect]
+            } else {
+                [aspect, 1.]
+            };
+            assert_eq!(units.scale().map(f32::to_bits), scale.map(f32::to_bits));
+            let p = [0.3f32, 0.7];
+            let to = units.to(p);
+            assert_eq!(to, [p[0] * scale[0], p[1] * scale[1]]);
+            assert_eq!(units.from(to), [to[0] / scale[0], to[1] / scale[1]]);
+            let r = 0.05f32;
+            let radii = if aspect >= 1. {
+                (r, r * aspect)
+            } else {
+                (r / aspect, r)
+            };
+            let got = units.radii(r);
+            assert_eq!(
+                (got.0.to_bits(), got.1.to_bits()),
+                (radii.0.to_bits(), radii.1.to_bits())
+            );
+        }
+    }
+
     use super::*;
     fn image(flip: i32) -> CameraImage {
         CameraImage {

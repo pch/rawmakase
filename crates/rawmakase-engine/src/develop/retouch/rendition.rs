@@ -74,7 +74,7 @@ pub struct Region {
 /// outside the photo.
 pub fn region(op: &RetouchOp, frame: &ImageFrame) -> Option<Region> {
     let [w, h] = frame.size();
-    let (rx, ry) = crate::model::retouch::radii(op.radius(), frame.aspect());
+    let (rx, ry) = frame.long_edges().radii(op.radius());
     let (points, _) = op.shape.dabs();
     let mut b = [
         f32::INFINITY,

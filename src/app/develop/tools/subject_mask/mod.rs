@@ -15,7 +15,7 @@
 mod ui;
 mod worker;
 
-pub(in crate::app) use ui::paint_feature_icon;
+pub(in crate::app) use ui::{Said, paint_feature_icon};
 pub(in crate::app) use worker::{Worker, keep, render_input};
 
 use crate::app::Editor;

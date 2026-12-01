@@ -11,22 +11,43 @@ use crate::app::extensions::viewer_input::Gesture;
 use crate::app::ui::design::{self, Tone, radius, space, text};
 use eframe::egui;
 
+/// What the top of the Masking drawer said about the selection this frame, so
+/// that a generated component's [`Editor::regenerate_ui`] says only the rest:
+/// each status is said once.
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::app) struct Said {
+    progress: bool,
+    setup: bool,
+    failure: bool,
+}
+
 impl Editor {
     /// The Select Subject and Select Background actions, with whatever the running or
     /// failed selection has to say. While the first use is being set up, the actions
-    /// give way to a card that says what is needed, in order, and does it.
-    pub(in crate::app) fn selection_actions(&mut self, ui: &mut egui::Ui) {
+    /// give way to a card that says what is needed, in order, and does it. Returns
+    /// what it said.
+    pub(in crate::app) fn selection_actions(&mut self, ui: &mut egui::Ui) -> Said {
         if let Some(request) = self.selection.running().cloned() {
             self.selection_progress(ui, &request);
-            return;
+            return Said {
+                progress: true,
+                ..Said::default()
+            };
         }
         if self.selection.prompting.is_some() {
             self.prompting_card(ui);
-            return;
+            // The clicking card says why the clicks failed, with Try again.
+            return Said {
+                failure: true,
+                ..Said::default()
+            };
         }
         if self.selection.prompt.is_some() {
             self.setup_card(ui);
-            return;
+            return Said {
+                setup: true,
+                ..Said::default()
+            };
         }
         let reason = self.selection_unavailable();
         // Three to a row, the first labelled.
@@ -57,8 +78,13 @@ impl Editor {
         if let Some(why) = reason {
             hint(ui, why);
         }
-        if let Some((request, failure)) = self.selection.failure.clone() {
-            self.selection_failure(ui, request, &failure);
+        let failure = self.selection.failure.clone();
+        if let Some((request, failure)) = &failure {
+            self.selection_failure(ui, request.clone(), failure);
+        }
+        Said {
+            failure: failure.is_some(),
+            ..Said::default()
         }
     }
     /// One of the Select tiles: an icon over its name, as Lightroom's Add New Mask;
@@ -173,7 +199,7 @@ impl Editor {
                     .wrap(),
                 );
                 ui.add(egui::Label::new(used));
-                if let Some(why) = failure {
+                if let Some(why) = &failure {
                     ui.colored_label(egui::Color32::from_rgb(230, 170, 90), why);
                 }
                 ui.add_space(space::XS);
@@ -189,6 +215,10 @@ impl Editor {
                         .clicked()
                     {
                         self.clear_prompt();
+                    }
+                    if failure.is_some() && ui.button("Try again").clicked() {
+                        self.selection.failure = None;
+                        self.run_prompt();
                     }
                 });
             });
@@ -454,7 +484,8 @@ impl Editor {
     }
     /// The selected generated component's source, Regenerate and, for generators
     /// that take clicks, aiming with them. When the generator that made it can't run
-    /// (its extension disabled or missing), both show disabled with why.
+    /// (its extension disabled or missing), both show disabled with why. Below them,
+    /// what the selection has to say that the drawer's top has not `said`.
     pub(in crate::app) fn regenerate_ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -462,6 +493,7 @@ impl Editor {
         component: usize,
         generator: Result<Offer, String>,
         source: &str,
+        said: Said,
     ) {
         hint(ui, source);
         let reason = self
@@ -511,13 +543,19 @@ impl Editor {
         if let Some(why) = generator.as_ref().err() {
             hint(ui, why);
         }
-        if let Some(request) = self.selection.running().cloned() {
+        if !said.progress
+            && let Some(request) = self.selection.running().cloned()
+        {
             self.selection_progress(ui, &request);
         }
-        if let Some((request, failure)) = self.selection.failure.clone() {
+        if !said.failure
+            && let Some((request, failure)) = self.selection.failure.clone()
+        {
             self.selection_failure(ui, request, &failure);
         }
-        if self.selection.prompt.is_some() {
+        // While a selection runs, the top shows its progress in the setup
+        // card's place: the card is here.
+        if !said.setup && self.selection.prompt.is_some() {
             self.setup_card(ui);
         }
     }

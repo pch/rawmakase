@@ -9,10 +9,8 @@ use crate::app::ui::design::{Tone, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{local_setting_slider, segmented, set_edit_context, slider_with};
-use crate::develop::{
-    ViewMapping,
-    masks::{self, Space},
-};
+use crate::develop::{ViewMapping, masks};
+use crate::model::image_frame::LongEdge;
 use crate::model::masks::{
     BrushStroke, LocalAdjust, MAX_COMPONENTS, MAX_GROUPS, MAX_POINTS, MAX_STROKES, MaskComponent,
     MaskGroup, MaskOp, MaskShape,
@@ -479,7 +477,7 @@ impl Editor {
         };
         let recipe = self.effective_recipe();
         let map = ViewMapping::new(&im, &recipe);
-        let space = Space::new(map.frame().aspect());
+        let space = map.frame().long_edges();
         let to_screen = |p: [f32; 2]| {
             let [u, v] = map.to_view(p);
             Pos2::new(
@@ -779,7 +777,7 @@ impl Editor {
         to_image: &impl Fn(Pos2) -> [f32; 2],
         to_screen: &impl Fn([f32; 2]) -> Pos2,
         radius_on_screen: &impl Fn([f32; 2], f32) -> f32,
-        space: Space,
+        space: LongEdge,
     ) -> Vec<(egui::TextureId, Rect, Color32)> {
         let overlay = self.overlay();
         let recipe = self.document.edit.recipe();
@@ -968,7 +966,7 @@ impl Editor {
     }
     /// The Masking panel's drawer.
     pub(in crate::app) fn mask_panel(&mut self, ui: &mut egui::Ui) {
-        self.selection_actions(ui);
+        let said = self.selection_actions(ui);
         ui.add_space(space::XS);
         self.create_row(ui);
         ui.add_space(space::XS);
@@ -982,7 +980,7 @@ impl Editor {
             return;
         };
         ui.add_space(space::XS);
-        self.component_settings(ui, m);
+        self.component_settings(ui, m, said);
         ui.add_space(space::S);
         self.adjustment_sliders(ui, m);
         ui.add_space(space::S);
@@ -1288,7 +1286,12 @@ impl Editor {
         });
     }
     /// Settings of the selected component: brush, gradient feather or ranges.
-    fn component_settings(&mut self, ui: &mut egui::Ui, m: usize) {
+    fn component_settings(
+        &mut self,
+        ui: &mut egui::Ui,
+        m: usize,
+        said: crate::app::develop::tools::subject_mask::Said,
+    ) {
         let Some((_, c)) = self.selected_component() else {
             return;
         };
@@ -1369,7 +1372,7 @@ impl Editor {
             _ => None,
         };
         if let Some((source, generator)) = generated {
-            self.regenerate_ui(ui, m, c, generator, &source);
+            self.regenerate_ui(ui, m, c, generator, &source, said);
         }
         let percent = Some((100., 0));
         let component = &mut self.document.edit.recipe_mut().masks[m].components[c];
@@ -1666,7 +1669,7 @@ fn shifted(shape: &MaskShape, delta: [f32; 2]) -> MaskShape {
     shape
 }
 /// A gradient drawn by dragging from `start` to `end` (image space).
-fn new_shape(kind: Kind, space: Space, start: [f32; 2], end: [f32; 2]) -> MaskShape {
+fn new_shape(kind: Kind, space: LongEdge, start: [f32; 2], end: [f32; 2]) -> MaskShape {
     match kind {
         Kind::Linear => {
             let start = clamp_pos(start);
@@ -1699,7 +1702,7 @@ fn new_shape(kind: Kind, space: Space, start: [f32; 2], end: [f32; 2]) -> MaskSh
 /// Handle positions of a gradient on screen.
 fn handles(
     shape: &MaskShape,
-    space: Space,
+    space: LongEdge,
     to_screen: &impl Fn([f32; 2]) -> Pos2,
 ) -> Vec<(Handle, Pos2)> {
     match shape {
@@ -1740,7 +1743,7 @@ fn handles(
 fn move_handle(
     original: &MaskShape,
     h: Handle,
-    space: Space,
+    space: LongEdge,
     start: [f32; 2],
     at: [f32; 2],
 ) -> MaskShape {
@@ -1781,7 +1784,7 @@ fn move_handle(
 fn draw_shape(
     painter: &egui::Painter,
     shape: &MaskShape,
-    space: Space,
+    space: LongEdge,
     to_screen: &impl Fn([f32; 2]) -> Pos2,
 ) {
     let line = |points: Vec<Pos2>, width: f32, closed: bool| {
