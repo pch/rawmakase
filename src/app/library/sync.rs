@@ -141,7 +141,7 @@ pub(crate) enum BatchChange {
     Proposed(Box<ProposedSettings>),
     /// Lightroom's Rotate Left or Rotate Right, as the Crop panel's buttons turn
     /// the open photo.
-    Turn(crate::develop::QuarterTurn),
+    Turn(crate::model::orientation::QuarterTurn),
 }
 /// What Auto Sync takes from steps of the open photo to each other photo.
 #[derive(Clone, Debug, PartialEq)]
@@ -186,8 +186,10 @@ impl BatchChange {
             },
             BatchChange::Preset(p) => format!("Apply Preset: {}", p.name),
             BatchChange::Proposed(p) => p.name.clone(),
-            BatchChange::Turn(crate::develop::QuarterTurn::Left) => "Rotate Left".into(),
-            BatchChange::Turn(crate::develop::QuarterTurn::Right) => "Rotate Right".into(),
+            BatchChange::Turn(crate::model::orientation::QuarterTurn::Left) => "Rotate Left".into(),
+            BatchChange::Turn(crate::model::orientation::QuarterTurn::Right) => {
+                "Rotate Right".into()
+            }
         }
     }
     /// Each photo's History step, named as Develop names the same change.
@@ -917,7 +919,7 @@ fn prepare(
         }
         BatchChange::Turn(turn) => {
             let mut recipe = before.recipe().clone();
-            crate::develop::turn(&mut recipe, *turn);
+            crate::model::orientation::turn(&mut recipe, *turn);
             settings_groups::Transferred {
                 recipe,
                 notes: Vec::new(),

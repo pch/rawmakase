@@ -517,7 +517,10 @@ impl Editor {
                 .or_else(|| self.document.full().map(|im| &im.metadata));
             let then = match (self.preview.embedded, metadata) {
                 (true, Some(m)) => Some(embedded_frame(m, texture.size_vec2())),
-                _ => self.preview.crop.map(|c| develop::turned_crop(c, turns)),
+                _ => self
+                    .preview
+                    .crop
+                    .map(|c| crate::model::orientation::turned_crop(c, turns)),
             };
             let (at, clipped) = match then {
                 Some(then) if then != now && zoomed.is_some() => {
@@ -550,7 +553,7 @@ impl Editor {
                 (at.right() - rect.left()) / rect.width(),
                 (at.bottom() - rect.top()) / rect.height(),
             ];
-            let n = develop::turned_crop(n, region_turns);
+            let n = crate::model::orientation::turned_crop(n, region_turns);
             let turned = Rect::from_min_max(
                 rect.min + Vec2::new(n[0], n[1]) * rect.size(),
                 rect.min + Vec2::new(n[2], n[3]) * rect.size(),

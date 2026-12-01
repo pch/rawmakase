@@ -1157,7 +1157,7 @@ fn cmd_brackets_rotate_the_open_photo_or_the_selection() {
     let o = tap_in(&mut f, Key::OpenBracket, cmd());
     assert!(o.get("photos").is_none(), "{o:?}");
     let mut left = start.clone();
-    crate::develop::turn(&mut left, crate::develop::QuarterTurn::Left);
+    crate::model::orientation::turn(&mut left, crate::model::orientation::QuarterTurn::Left);
     assert_eq!(*f.e.document.edit.recipe(), left);
     let (steps, now) = f.e.document.edit.history().steps();
     assert_eq!(now, applied + 1);
@@ -1169,7 +1169,7 @@ fn cmd_brackets_rotate_the_open_photo_or_the_selection() {
     assert_eq!(*f.e.document.edit.recipe(), start);
     tap_in(&mut f, Key::CloseBracket, cmd());
     let mut right = start;
-    crate::develop::turn(&mut right, crate::develop::QuarterTurn::Right);
+    crate::model::orientation::turn(&mut right, crate::model::orientation::QuarterTurn::Right);
     assert_eq!(*f.e.document.edit.recipe(), right);
     // Held, it turns once.
     let o = repeat(Place::Develop, Key::OpenBracket, cmd());
@@ -1197,7 +1197,7 @@ fn cmd_brackets_rotate_the_open_photo_or_the_selection() {
 /// and a later one is dropped as a press while it runs is.
 #[test]
 fn rotate_keys_take_every_press_of_a_frame_in_order() {
-    use crate::develop::{QuarterTurn, turn};
+    use crate::model::orientation::{QuarterTurn, turn};
     let mut f = Fixture::new(Place::Develop);
     let start = f.e.document.edit.recipe().clone();
     f.taps(&[(Key::OpenBracket, cmd()), (Key::OpenBracket, cmd())]);
@@ -1244,7 +1244,7 @@ fn rotate_keys_wait_for_the_pointer() {
 /// the Undo restored, not a change History never sees.
 #[test]
 fn a_turn_in_the_frame_of_an_undo_is_its_own_step() {
-    use crate::develop::{QuarterTurn, turn};
+    use crate::model::orientation::{QuarterTurn, turn};
     let mut f = Fixture::new(Place::Develop);
     let undone = f.e.document.edit.recipe().clone();
     f.e.change_edit(None, |r| r.exposure += 0.3);

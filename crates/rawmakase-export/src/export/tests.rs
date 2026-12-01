@@ -184,8 +184,8 @@ fn a_turned_and_mirrored_crop_round_trips_through_xmp() -> Result<()> {
         straighten: 4.5,
         ..Default::default()
     };
-    crate::develop::turn(&mut r, crate::develop::QuarterTurn::Right);
-    crate::develop::mirror(&mut r, crate::develop::Mirror::Horizontal);
+    crate::model::orientation::turn(&mut r, crate::model::orientation::QuarterTurn::Right);
+    crate::model::orientation::mirror(&mut r, crate::model::orientation::Mirror::Horizontal);
     assert_eq!(r.crop, [0.25, 0.1, 0.875, 0.6]);
     assert_eq!(r.straighten, -4.5);
     let photo = crate::xmp::write::Photo {
