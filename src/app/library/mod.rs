@@ -145,6 +145,14 @@ pub(crate) enum FileRequest {
         to_root: crate::catalog::RootId,
         to: String,
     },
+    /// Moves folders, by root and logical path, out of their roots into
+    /// folder `dir` beside the root folders of drive `drive`, each a root of
+    /// its own (dropped on the drive's row).
+    MoveBeside {
+        folders: Vec<(crate::catalog::RootId, String)>,
+        dir: std::path::PathBuf,
+        drive: String,
+    },
     /// Rename Folder… for the folder of `root` at logical path `logical`.
     RenameFolder {
         root: crate::catalog::RootId,
@@ -1256,7 +1264,10 @@ impl Library {
             "" => format!("root:{root}"),
             from => format!("root:{root}/{from}"),
         };
-        let to = format!("root:{to_root}/{to}");
+        let to = match to {
+            "" => format!("root:{to_root}"),
+            to => format!("root:{to_root}/{to}"),
+        };
         // Named as planned now; as the disk spelled it there (composed, on
         // FAT, exFAT and SMB shares) once the catalog is read again.
         let folders = self

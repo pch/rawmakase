@@ -780,7 +780,11 @@ Some features span several owners; each module's docs describe its part:
   another root moves as a folder does, and leaves the catalog's roots, with
   its locations on every computer, in the transaction that re-keys its
   folders; it is journalled as its own kind (`move_root`), which earlier
-  releases fail closed on. A folder merged with the folder of its name
+  releases fail closed on. A folder moved out of its root beside the
+  catalog's roots becomes a root of its own: the root is added and the
+  folder's subtree re-keyed into it in the transaction that completes the
+  move, journalled as its own kind (`new_root`), which earlier releases fail
+  closed on too. A folder merged with the folder of its name
   (`file_ops::merge`) is made only of those steps (folders moved whole,
   photos moved, duplicates and emptied folders put in the Trash), each
   journalled and recovered as it is on its own; its plan is made again under
