@@ -23,8 +23,8 @@ use crate::app::extensions::mask_generator::{self, Offer};
 use crate::app::extensions::viewer_input::Collector;
 use crate::app::task::{Stopping, Task};
 use crate::model::masks::{
-    BITMAP_SAMPLING, BitmapMask, BitmapSource, FEATURE_SKY, FEATURE_SUBJECT, MAX_COMPONENTS,
-    MAX_GROUPS, MaskComponent, MaskGroup, MaskOp, MaskShape,
+    BITMAP_SAMPLING, BitmapMask, BitmapSource, FEATURE_SKY, FEATURE_SUBJECT, MAX_GROUPS,
+    MaskComponent, MaskGroup, MaskOp, MaskShape,
 };
 use crate::model::recipe::Recipe;
 use rawmakase_extensions::protocol::RemoteError;
@@ -409,23 +409,9 @@ impl Editor {
             self.messages.warn(why);
             return;
         }
-        let masks = &self.document.edit.recipe().masks;
-        let room = match request.target {
-            Target::NewMask => crate::model::masks::room_for_another(masks),
-            Target::Component { mask, .. } => {
-                if masks
-                    .get(mask)
-                    .is_some_and(|m| m.components.len() < MAX_COMPONENTS)
-                {
-                    Ok(())
-                } else {
-                    Err(crate::model::masks::MasksFull)
-                }
-            }
-            Target::Regenerate { .. } => Ok(()),
-        };
-        if let Err(full) = room {
-            self.messages.warn(full.message());
+        // Asked before aiming too, so a full photo is not aimed at.
+        if let Err(why) = self.room_for(&request) {
+            self.messages.warn(why);
             return;
         }
         if let Err(why) = self.extensions.mask_ready(&request.generator) {
@@ -441,6 +427,22 @@ impl Editor {
         self.selection.failure = None;
         // The models find the subject and the sky by themselves; clicks only refine.
         self.start_selection(request, None);
+    }
+    /// Whether the masks have room for what `request` adds: another mask, or
+    /// another component of the mask it names. `Err` is the sentence to show.
+    fn room_for(&self, request: &Request) -> Result<(), String> {
+        let masks = &self.document.edit.recipe().masks;
+        match request.target {
+            Target::NewMask => {
+                crate::model::masks::room_for_another(masks).map_err(|f| f.message())
+            }
+            // A mask that is gone is refused as before, as no room.
+            Target::Component { mask, .. } => match masks.get(mask) {
+                Some(group) => group.room_for_another().map_err(|f| f.message()),
+                None => Err(crate::model::masks::MasksFull.message()),
+            },
+            Target::Regenerate { .. } => Ok(()),
+        }
     }
     /// Whether `generator` can be aimed with now: it takes clicks, and its
     /// extension can run. What its models need it says at the first click.
@@ -621,7 +623,14 @@ impl Editor {
     }
     /// Starts `request`, automatic or with the clicks and box of `input`: the
     /// worker thread renders its input, which is then handed back to be sent.
+    /// Every start is checked against the limits, as the masks can change
+    /// while aiming; the result then applies only to the masks as they were
+    /// here ([`Guard`]).
     fn start_selection(&mut self, request: Request, input: Option<ViewerInput>) {
+        if let Err(why) = self.room_for(&request) {
+            self.messages.warn(why);
+            return;
+        }
         let Some(image) = self.document.full().cloned() else {
             return;
         };
@@ -1032,7 +1041,6 @@ impl Editor {
             self.discard_generated(Some(generated));
             return;
         }
-        let masks = self.document.edit.recipe().masks.len();
         let id = generated.id.clone();
         let shape = MaskShape::Bitmap(BitmapMask {
             id: generated.id,
@@ -1076,7 +1084,9 @@ impl Editor {
                     }
                 },
             );
-        debug_assert!(masks <= MAX_GROUPS);
+        // `start_selection` asked for room, and the guard held the masks as
+        // they were then.
+        debug_assert!(self.document.edit.recipe().masks.len() <= MAX_GROUPS);
         if selected.is_none() {
             // The mask it was for is gone: nothing refers to the raster.
             self.discard_raster(&id);

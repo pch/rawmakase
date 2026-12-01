@@ -372,6 +372,35 @@ pub fn room_for_another(groups: &[MaskGroup]) -> Result<(), MasksFull> {
         Err(MasksFull)
     }
 }
+/// Why a mask takes no more components: it holds [`MAX_COMPONENTS`] already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ComponentsFull;
+
+impl ComponentsFull {
+    /// The sentence to show the user.
+    pub fn message(self) -> String {
+        format!("A mask holds up to {MAX_COMPONENTS} components")
+    }
+}
+
+impl std::fmt::Display for ComponentsFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message())
+    }
+}
+
+impl std::error::Error for ComponentsFull {}
+
+impl MaskGroup {
+    /// Whether the mask has room for another component.
+    pub fn room_for_another(&self) -> Result<(), ComponentsFull> {
+        if self.components.len() < MAX_COMPONENTS {
+            Ok(())
+        } else {
+            Err(ComponentsFull)
+        }
+    }
+}
 /// Puts a copy of mask `index` right after it and returns the copy's index,
 /// or refuses, changing nothing, when `groups` has no room for another mask
 /// ([`room_for_another`]). A named mask's copy is named with " copy"
@@ -481,6 +510,24 @@ mod tests {
         assert_eq!(groups, full, "nothing changed");
         assert_eq!(MasksFull.to_string(), "A photo holds up to 16 masks");
         validate(&groups).unwrap();
+    }
+    #[test]
+    fn a_mask_has_room_for_components_up_to_the_limit() {
+        let mut group = named("A");
+        group.components = vec![
+            MaskComponent::new(MaskShape::Linear {
+                from: [0.; 2],
+                to: [1.; 2],
+            });
+            MAX_COMPONENTS - 1
+        ];
+        assert_eq!(group.room_for_another(), Ok(()));
+        group.components.push(group.components[0].clone());
+        assert_eq!(group.room_for_another(), Err(ComponentsFull));
+        assert_eq!(
+            ComponentsFull.to_string(),
+            "A mask holds up to 32 components"
+        );
     }
     /// A stale index is a caller's mistake whether or not the photo is full.
     #[test]

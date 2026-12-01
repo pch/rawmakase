@@ -266,8 +266,10 @@ impl EditSession {
     }
     /// Counts the times setting the settings as a whole (a photo, preset, snapshot
     /// or History state shown, an Undo) brought other masks. A mask's index may name
-    /// another mask once this moves, even one just like it; edits in place, a
-    /// preset's Amount or settings that keep their masks leave it.
+    /// another mask once this moves, even one just like it. Edits in place, a
+    /// preset's Amount or settings that keep their masks leave it; but an Undo or
+    /// Redo of an edit in place to a mask's own values (a slider, a stroke) sets
+    /// the settings as a whole, and moves it like any other.
     pub fn mask_lists(&self) -> u64 {
         self.mask_lists
     }
