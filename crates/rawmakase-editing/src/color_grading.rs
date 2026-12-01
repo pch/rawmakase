@@ -68,7 +68,9 @@ impl HueSat {
     }
     /// The color at `offset` (in radii, clamped to the rim), in whole degrees and
     /// percent as Lightroom keeps them. At the centre, where every hue looks the
-    /// same, `hue` stays.
+    /// same, `hue` stays. `offset` must be finite: a wheel with no size yet gives
+    /// NaN, which [`Recipe::validate`](rawmakase_model::model::recipe::Recipe::validate)
+    /// rejects.
     pub fn at(offset: [f32; 2], hue: f32) -> Self {
         let hue = if length(offset) < 1e-4 {
             hue
@@ -292,7 +294,9 @@ pub fn luminance_step(region: Region, value: f32) -> Step {
 
 /// The Luminance a click or drag `fraction` of the way along a wheel's rail
 /// (0 at its dark end, 1 at its light end, clamped to them) sets: −1 to 1 in
-/// whole percent.
+/// whole percent. `fraction` must be finite: a rail not yet laid out gives
+/// 0 / 0, NaN, which [`Recipe::validate`](rawmakase_model::model::recipe::Recipe::validate)
+/// rejects.
 pub fn luminance_at(fraction: f32) -> f32 {
     ((fraction.clamp(0., 1.) * 2. - 1.) * 100.).round() / 100.
 }

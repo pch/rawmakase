@@ -5,9 +5,11 @@
 //! the puck finely, and double-clicking resets the wheel. Each wheel's Luminance sits
 //! under it, Blending and Balance below them all, and every number can be typed.
 //!
-//! The wheels' rules (what a click, press and drag set, the numbers and the History
-//! steps) are [`color_grading`](crate::edit_session::color_grading)'s; this draws the
-//! wheels and turns egui's input into their facts.
+//! What a click, press and drag set, and the History steps, are the editing crate's
+//! [`color_grading`](crate::edit_session::color_grading) rules. The numbers in degrees
+//! and percent, and their limits, are the model's
+//! [`color_grading`](crate::model::color_grading). This draws the wheels and turns
+//! egui's input into their facts.
 use crate::app::develop::step_name::StepName;
 use crate::app::ui::design::{Tone, radius, size, space, text};
 use crate::app::ui::theme;
