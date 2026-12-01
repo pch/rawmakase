@@ -88,7 +88,7 @@ impl core::default::Default for rawmakase_core::Gpu
 pub fn rawmakase_core::Gpu::default() -> Self
 impl core::fmt::Debug for rawmakase_core::Gpu
 pub fn rawmakase_core::Gpu::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub enum rawmakase_core::GpuBackend
+#[non_exhaustive] pub enum rawmakase_core::GpuBackend
 pub rawmakase_core::GpuBackend::Vulkan
 impl rawmakase_core::GpuBackend
 pub const rawmakase_core::GpuBackend::ALL: &'static [rawmakase_core::GpuBackend]
@@ -409,13 +409,13 @@ impl core::fmt::Debug for rawmakase_core::Error
 pub fn rawmakase_core::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for rawmakase_core::Error
 pub fn rawmakase_core::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub struct rawmakase_core::ExportRequest
-pub rawmakase_core::ExportRequest::ai_denoise: core::option::Option<rawmakase_core::AiDenoise>
+#[non_exhaustive] pub struct rawmakase_core::ExportRequest
 pub rawmakase_core::ExportRequest::existing: rawmakase_core::Existing
 pub rawmakase_core::ExportRequest::settings: rawmakase_core::ExportSettings
 pub rawmakase_core::ExportRequest::target: std::path::PathBuf
 impl rawmakase_core::ExportRequest
 pub fn rawmakase_core::ExportRequest::new(impl core::convert::Into<std::path::PathBuf>) -> Self
+pub fn rawmakase_core::ExportRequest::set_ai_denoise(&mut self, core::option::Option<rawmakase_core::AiDenoise>)
 impl core::clone::Clone for rawmakase_core::ExportRequest
 pub fn rawmakase_core::ExportRequest::clone(&self) -> Self
 impl core::cmp::PartialEq for rawmakase_core::ExportRequest

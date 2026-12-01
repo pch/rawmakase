@@ -131,8 +131,28 @@ impl ExportSettings {
 
 /// An export to make: the file to write, how it is encoded, and what to do
 /// when it is already there. [`ExportRequest::new`] is the default settings,
-/// refusing a file that exists.
+/// refusing a file that exists; its fields are then changed in place.
+///
+/// What a request holds grows with the library's features (the `ai-denoise`
+/// feature's service), so it is made only by [`ExportRequest::new`], never
+/// written out as a literal: an app's request then still compiles when
+/// another crate in its build turns a feature on.
+///
+/// ```
+/// # use rawmakase_core::{Existing, ExportRequest};
+/// let mut request = ExportRequest::new("photo.jpg");
+/// request.existing = Existing::Replace;
+/// ```
+///
+/// ```compile_fail,E0639
+/// # use rawmakase_core::{Existing, ExportRequest};
+/// let request = ExportRequest {
+///     existing: Existing::Replace,
+///     ..ExportRequest::new("photo.jpg")
+/// };
+/// ```
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ExportRequest {
     /// The file to write. Its extension names the format: `jpg` or `jpeg`,
     /// `tif` or `tiff`, `png` or `jxl`.
@@ -142,10 +162,11 @@ pub struct ExportRequest {
     /// What happens when `target` is already there.
     pub existing: Existing,
     /// The AI Denoise service an edit with AI Denoise on is exported with,
-    /// made by [`Context::ai_denoise`](crate::Context::ai_denoise). With the
-    /// `ai-denoise` feature; without one, such an edit is refused.
+    /// given by [`ExportRequest::set_ai_denoise`]; without one, such an edit
+    /// is refused. Not a public field, which would exist only with the
+    /// feature.
     #[cfg(feature = "ai-denoise")]
-    pub ai_denoise: Option<crate::AiDenoise>,
+    ai_denoise: Option<crate::AiDenoise>,
 }
 
 impl ExportRequest {
@@ -159,6 +180,15 @@ impl ExportRequest {
             #[cfg(feature = "ai-denoise")]
             ai_denoise: None,
         }
+    }
+
+    /// The AI Denoise service an edit with AI Denoise on is exported with,
+    /// made by [`Context::ai_denoise`](crate::Context::ai_denoise) for the
+    /// context the photo was opened in. With the `ai-denoise` feature;
+    /// without a service, such an edit is refused.
+    #[cfg(feature = "ai-denoise")]
+    pub fn set_ai_denoise(&mut self, ai: Option<crate::AiDenoise>) {
+        self.ai_denoise = ai;
     }
 }
 

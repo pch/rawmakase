@@ -5,8 +5,25 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 /// A GPU backend this build has: one for each `gpu-*` feature turned on, so a
-/// backend that was not compiled can't be asked for.
+/// backend that was not compiled can't be asked for. Another crate in an
+/// app's build may turn on a backend the app doesn't name, so a match on one
+/// has a `_` arm, without which it doesn't compile in any build:
+///
+/// ```compile_fail,E0004
+/// # use rawmakase_core::GpuBackend;
+/// fn name(backend: GpuBackend) -> &'static str {
+///     match backend {
+///         #[cfg(feature = "gpu-metal")]
+///         GpuBackend::Metal => "Metal",
+///         #[cfg(feature = "gpu-vulkan")]
+///         GpuBackend::Vulkan => "Vulkan",
+///         #[cfg(feature = "gpu-dx12")]
+///         GpuBackend::Dx12 => "DirectX 12",
+///     }
+/// }
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum GpuBackend {
     /// Metal, on Apple's systems (`gpu-metal`).
     #[cfg(feature = "gpu-metal")]
