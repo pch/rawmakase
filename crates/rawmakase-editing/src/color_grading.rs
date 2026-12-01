@@ -264,18 +264,21 @@ pub fn wheel_step(region: Region, start: HueSat, end: HueSat) -> Step {
     }
 }
 
-/// History's step for a hue typed or dragged in the field beside a wheel, in
+/// History's step for a wheel's hue set to `hue` (0–1) alone, shown in whole
 /// degrees.
-pub fn hue_step(region: Region, degrees: f32) -> Step {
-    Step::new(format!("{} Hue", step(region)), format!("{degrees:.0}"))
+pub fn hue_step(region: Region, hue: f32) -> Step {
+    Step::new(
+        format!("{} Hue", step(region)),
+        format!("{:.0}", hue * 360.),
+    )
 }
 
-/// History's step for a saturation typed or dragged in the field beside a
-/// wheel, in percent.
-pub fn saturation_step(region: Region, percent: f32) -> Step {
+/// History's step for a wheel's saturation set to `saturation` (0–1) alone,
+/// shown in whole percent.
+pub fn saturation_step(region: Region, saturation: f32) -> Step {
     Step::new(
         format!("{} Saturation", step(region)),
-        format!("{percent:.0}"),
+        format!("{:.0}", saturation * 100.),
     )
 }
 
@@ -474,11 +477,11 @@ mod tests {
             ("Highlight Luminance".into(), "-42".into())
         );
         assert_eq!(
-            step(hue_step(Region::Shadows, 12.)),
+            step(hue_step(Region::Shadows, 12. / 360.)),
             ("Shadow Hue".into(), "12".into())
         );
         assert_eq!(
-            step(saturation_step(Region::Shadows, 7.)),
+            step(saturation_step(Region::Shadows, 0.07)),
             ("Shadow Saturation".into(), "7".into())
         );
     }

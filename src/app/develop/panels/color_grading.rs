@@ -455,13 +455,20 @@ fn hue_saturation_fields(
         &saturation_name,
     )
     .on_hover_text(saturation_name);
+    // An arrow key past a field's end reports a change the limits undo: only
+    // a value that moved names a step.
+    let before = *grade;
     if hue.changed() {
         grade[0] = values::hue_from_degrees(degrees);
-        name_step(step, rules::hue_step(region, degrees));
+        if grade[0] != before[0] {
+            name_step(step, rules::hue_step(region, grade[0]));
+        }
     }
     if saturation.changed() {
         grade[1] = values::saturation_from_percent(percent);
-        name_step(step, rules::saturation_step(region, percent));
+        if grade[1] != before[1] {
+            name_step(step, rules::saturation_step(region, grade[1]));
+        }
     }
 }
 
@@ -653,6 +660,8 @@ mod tests {
         time: f64,
         rect: Rect,
         luminance: bool,
+        /// Draws the hue and saturation fields in place of the wheel.
+        fields: bool,
         step: StepName,
         /// A shortcut took this frame's keys before the wheel is drawn.
         keys_taken: bool,
@@ -666,6 +675,7 @@ mod tests {
                 ctx,
                 time: 0.,
                 luminance: false,
+                fields: false,
                 step: StepName::default(),
                 keys_taken: false,
                 rect: Rect::from_min_size(corner + Vec2::splat(10.), Vec2::splat(200.)),
@@ -695,6 +705,8 @@ mod tests {
                     }
                     if self.luminance {
                         luminance_rail(ui, &mut self.step, rect, &mut grade[2], Region::Shadows);
+                    } else if self.fields {
+                        hue_saturation_fields(ui, &mut self.step, rect, grade, Region::Shadows);
                     } else {
                         wheel(ui, &mut self.step, rect, grade, Region::Shadows);
                     }
@@ -976,6 +988,45 @@ mod tests {
         let mut typed = Recipe::default();
         typed.grading[0] = [40. / 360., 0.25, 0.];
         assert_eq!(dragged, typed);
+    }
+
+    #[test]
+    fn an_arrow_key_past_a_fields_limit_names_no_step() {
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Tab focuses the hue field, Tab again the saturation field; an arrow
+        // past the field's end changes nothing, so no step may be named.
+        let (up, down) = (egui::Key::ArrowUp, egui::Key::ArrowDown);
+        for (start, tabs, arrow, named) in [
+            ([0.5, 0.3, 0.], 1, up, Some(("Shadow Hue", "181"))),
+            ([0., 0.3, 0.], 1, down, None),
+            ([1., 0.3, 0.], 1, up, None),
+            ([0.5, 0., 0.], 2, down, None),
+            ([0.5, 1., 0.], 2, up, None),
+        ] {
+            let mut h = Harness::new();
+            h.fields = true;
+            let mut grade = start;
+            h.frame(&mut grade, vec![], egui::Modifiers::NONE);
+            for _ in 0..tabs {
+                h.frame(&mut grade, vec![key(egui::Key::Tab)], egui::Modifiers::NONE);
+            }
+            h.frame(&mut grade, vec![key(arrow)], egui::Modifiers::NONE);
+            let given = h.step.given();
+            assert_eq!(
+                given.as_ref().map(|(n, v)| (n.as_str(), v.as_str())),
+                named,
+                "{start:?} {arrow:?}"
+            );
+            if named.is_none() {
+                assert_eq!(grade, start);
+            }
+        }
     }
 
     #[test]
