@@ -1402,3 +1402,100 @@ fn partial_header_over_one_mib_cap_returns_none_instead_of_dropping_camera_look(
     assert_eq!(whole.camera_look.as_deref(), Some("Classic Chrome"));
     assert!(header_from_file(&mut Cursor::new(&file)).is_none());
 }
+
+/// Regression test: an Olympus/OM ORF whose `0x927c` MakerNote blob exceeds
+/// `MAX_PART` (1 MiB, because modern bodies enclose the embedded preview inside
+/// the maker note) still reads in pieces and extracts `camera_look`.
+#[test]
+fn olympus_orf_with_over_one_mib_maker_note_reads_in_pieces_with_camera_look() {
+    use crate::container::test_tiff::{offsets, point};
+
+    // OLYMPUS\0II\x03\x00 + main IFD (1 entry: 0x2020 CameraSettings -> offset 32)
+    // + CameraSettings IFD at offset 32 (1 entry: 0x0520 PictureMode = 256 Monochrome)
+    // + 1.5 MiB embedded preview tail inside the 0x927c blob!
+    let mut mn = Vec::new();
+    mn.extend(b"OLYMPUS\0II\x03\x00");
+    mn.extend(1u16.to_le_bytes()); // 1 entry in main IFD
+    mn.extend(0x2020u16.to_le_bytes()); // CameraSettings
+    mn.extend(4u16.to_le_bytes()); // LONG
+    mn.extend(1u32.to_le_bytes());
+    mn.extend(32u32.to_le_bytes()); // CameraSettings IFD at +32 within maker note
+    mn.extend(0u32.to_le_bytes()); // next IFD = 0
+    assert_eq!(mn.len(), 30);
+    mn.resize(32, 0);
+    mn.extend(1u16.to_le_bytes()); // 1 entry in CameraSettings
+    mn.extend(0x0520u16.to_le_bytes()); // PictureMode
+    mn.extend(3u16.to_le_bytes()); // SHORT
+    mn.extend(2u32.to_le_bytes()); // count 2 (inline 4 bytes)
+    mn.extend(256u16.to_le_bytes()); // Monochrome
+    mn.extend(2u16.to_le_bytes());
+    mn.extend(0u32.to_le_bytes());
+    // Pad maker note past MAX_PART (1.5 MiB), simulating an embedded preview inside 0x927c.
+    mn.resize(MAX_PART as usize + 512 * 1024, 0xaa);
+
+    let strip = vec![0u8; 4 * 4 * 2];
+    let tail_pad = vec![0x33u8; 100_000];
+    let at = offsets(&[&strip, &mn, &tail_pad]);
+    let ifd0 = vec![
+        ascii_e(271, "OLYMPUS CORPORATION"),
+        ascii_e(272, "E-M1MarkIII"),
+        long(LE, 256, &[4]),
+        long(LE, 257, &[4]),
+        short(LE, 258, &[16]),
+        short(LE, 259, &[1]),
+        long(LE, 273, &[at[0]]),
+        long(LE, 279, &[strip.len() as u32]),
+    ];
+    let exif = vec![E(0x927c, 7, vec![0; mn.len()])];
+    let mut file = tiff(b"IIRO", LE, ifd0, exif, &[&strip, &mn, &tail_pad]);
+    point(&mut file, LE, 0x927c, mn.len(), at[1]);
+
+    let whole = crate::open(&file).unwrap();
+    assert_eq!(whole.camera_look.as_deref(), Some("Monotone"));
+    let partial = header_from_file(&mut Cursor::new(&file))
+        .expect("ORF with >1 MiB maker note must still read in pieces");
+    assert_eq!(partial.info.camera_look, whole.camera_look);
+}
+
+/// Regression test: a DNG from a make whose `DNGPrivateData` `dng::open` does
+/// not read (e.g. Microsoft Lumia) still reads in pieces when `DNGPrivateData`
+/// exceeds `MAX_PART` (1 MiB).
+#[test]
+fn non_vendor_dng_with_over_one_mib_private_data_still_reads_in_pieces() {
+    use crate::container::test_tiff::{offsets, point};
+
+    let priv_data = vec![0x77u8; MAX_PART as usize + 512 * 1024];
+    let pad1 = vec![0x55u8; 600_000];
+    let raw_data = vec![0u8; 4 * 2 * 2];
+    let tail_pad = vec![0x33u8; 100_000];
+    let at = offsets(&[&pad1, &raw_data, &priv_data, &tail_pad]);
+    let ifd0 = vec![
+        long(LE, 254, &[0]),
+        long(LE, 256, &[4]),
+        long(LE, 257, &[2]),
+        short(LE, 258, &[16]),
+        short(LE, 259, &[1]),
+        short(LE, 262, &[32803]),
+        ascii_e(271, "Microsoft"),
+        ascii_e(272, "Lumia 950 XL"),
+        long(LE, 273, &[at[1]]),
+        long(LE, 279, &[raw_data.len() as u32]),
+        short(LE, 33421, &[2, 2]),
+        E(33422, 1, vec![0, 1, 1, 2]),
+        E(50706, 1, vec![1, 4, 0, 0]),
+        E(50740, 7, vec![0; priv_data.len()]),
+    ];
+    let mut file = tiff(
+        b"II*\0",
+        LE,
+        ifd0,
+        vec![],
+        &[&pad1, &raw_data, &priv_data, &tail_pad],
+    );
+    point(&mut file, LE, 50740, priv_data.len(), at[2]);
+
+    let whole = crate::open(&file).unwrap();
+    let partial = header_from_file(&mut Cursor::new(&file))
+        .expect("non-vendor DNG with >1 MiB DNGPrivateData must still read in pieces");
+    assert_eq!(partial.info.camera_look, whole.camera_look);
+}

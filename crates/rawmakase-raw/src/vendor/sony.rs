@@ -460,9 +460,6 @@ pub(crate) fn header_parts(t: &TiffFile) -> Vec<(u64, u64)> {
     let Some(e) = t.exif.as_ref().and_then(|exif| exif.entries.get(&0x927c)) else {
         return parts;
     };
-    if let Some(range) = t.entry_range(e) {
-        parts.push(range);
-    }
     if let Some(mn) = maker_note(t) {
         for (tag, max) in [(0xb020, 64), (0xb029, 4), (FULL_IMAGE_SIZE, 8)] {
             if let Some(entry) = mn.entries.get(&tag)
@@ -471,6 +468,11 @@ pub(crate) fn header_parts(t: &TiffFile) -> Vec<(u64, u64)> {
                 parts.push(range);
             }
         }
+    } else if let Some(at) = t.offset_of(e) {
+        parts.push((
+            t.base.saturating_add(at),
+            crate::container::tiff::UNREAD_DIRECTORY,
+        ));
     }
     parts
 }

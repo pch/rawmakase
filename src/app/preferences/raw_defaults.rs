@@ -86,7 +86,18 @@ struct ProfileSlot {
 impl ProfileSlot {
     fn cancel(&mut self) {
         self.task.invalidate();
-        if matches!(self.state, ProfileState::Loading) {
+        if matches!(
+            self.state,
+            ProfileState::Loading | ProfileState::Ready(None)
+        ) {
+            self.state = ProfileState::Idle;
+        }
+    }
+
+    /// Clears a cached "no online RAW" outcome so reopening Preferences re-checks
+    /// after the user connects a drive or imports RAWs; keeps `Ready(Some(_))`.
+    fn reset_missing(&mut self) {
+        if matches!(self.state, ProfileState::Ready(None)) {
             self.state = ProfileState::Idle;
         }
     }
@@ -341,13 +352,13 @@ impl Editor {
             return;
         }
 
-        let candidates = if open_raw.is_none() {
-            self.library
-                .as_ref()
-                .and_then(|l| l.session.catalog().raw_paths_for_camera(&camera).ok())
-                .unwrap_or_default()
+        let catalog_info = if open_raw.is_none() {
+            self.library.as_ref().map(|l| {
+                let catalog = l.session.catalog();
+                (catalog.location().clone(), catalog.opener().clone())
+            })
         } else {
-            Vec::new()
+            None
         };
         let (generation, cancel) = {
             let slot = self.preferences.raw_defaults.slot_mut(kind);
@@ -366,6 +377,18 @@ impl Editor {
             self.tx.clone(),
             ctx.clone(),
             move |events| {
+                let candidates = if open_meta.is_none() && !cancel.load(Ordering::Relaxed) {
+                    catalog_info
+                        .and_then(|(location, opener)| {
+                            opener
+                                .open(location)
+                                .and_then(|catalog| catalog.raw_paths_for_camera(&camera))
+                                .ok()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 let result = load_camera_profiles(
                     &camera,
                     open_meta,
@@ -422,6 +445,11 @@ impl Editor {
         }
         cameras.sort_by_key(|c| c.to_lowercase());
         let form = &mut self.preferences.raw_defaults;
+        // Re-check any previously offline/missing camera on each Preferences open.
+        form.camera_profiles.reset_missing();
+        form.style_profiles.reset_missing();
+        let before_camera = form.camera.clone();
+        let before_style_camera = form.style_camera.clone();
         // The open photo's camera first, as Lightroom does.
         let open = self
             .document
@@ -431,8 +459,11 @@ impl Editor {
         if !cameras.contains(&form.camera) {
             form.camera = open.or(cameras.first()).cloned().unwrap_or_default();
         }
-        // Shows the camera's own choice, ready to update.
-        if let Some(own) = settings.camera_choice(&form.camera) {
+        // Shows the camera's own choice, ready to update; clears a previous
+        // camera's profile choice when switching to another camera.
+        if form.camera != before_camera {
+            choice_for_camera(&mut form.choice, settings.camera_choice(&form.camera));
+        } else if let Some(own) = settings.camera_choice(&form.camera) {
             form.choice = own.clone();
         }
         // Pre-select the open photo's camera and detected picture style when available.
@@ -451,7 +482,12 @@ impl Editor {
         } else if !cameras.contains(&form.style_camera) {
             form.style_camera = cameras.first().cloned().unwrap_or_default();
         }
-        if let Some(own) = settings.style_choice(&form.style_camera, &form.style) {
+        if form.style_camera != before_style_camera {
+            choice_for_camera(
+                &mut form.style_choice,
+                settings.style_choice(&form.style_camera, &form.style),
+            );
+        } else if let Some(own) = settings.style_choice(&form.style_camera, &form.style) {
             form.style_choice = own.clone();
         }
         form.cameras = cameras;
@@ -519,11 +555,9 @@ impl Editor {
                         });
                     });
                 });
-                // Picking a camera shows its own choice, to update.
-                if form.camera != before
-                    && let Some(own) = settings.camera_choice(&form.camera)
-                {
-                    form.choice = own.clone();
+                // Picking a camera shows its own choice, or resets a previous camera's profile.
+                if form.camera != before {
+                    choice_for_camera(&mut form.choice, settings.camera_choice(&form.camera));
                 }
             });
         });
@@ -547,9 +581,10 @@ impl Editor {
                     };
                     create = ui
                         .add_enabled(
-                            existing
-                                .as_ref()
-                                .is_none_or(|e| !same_choice(e, &form.choice)),
+                            choice_ready(&form.choice, camera_profiles.as_ref())
+                                && existing
+                                    .as_ref()
+                                    .is_none_or(|e| !same_choice(e, &form.choice)),
                             egui::Button::new(label).min_size(egui::vec2(116., DROPDOWN_HEIGHT)),
                         )
                         .clicked();
@@ -642,10 +677,11 @@ impl Editor {
                         });
                     });
                 });
-                if form.style_camera != before
-                    && let Some(own) = settings.style_choice(&form.style_camera, &form.style)
-                {
-                    form.style_choice = own.clone();
+                if form.style_camera != before {
+                    choice_for_camera(
+                        &mut form.style_choice,
+                        settings.style_choice(&form.style_camera, &form.style),
+                    );
                 }
             });
         });
@@ -731,6 +767,7 @@ impl Editor {
                         "Create Default"
                     };
                     let enabled = can_create_style
+                        && choice_ready(&form.style_choice, style_profiles.as_ref())
                         && style_existing
                             .as_ref()
                             .is_none_or(|e| !same_choice(e, &form.style_choice));
@@ -913,6 +950,31 @@ fn style_suggestions(
         }
     }
     out
+}
+
+/// Updates a form's choice after switching cameras: loads the new camera's
+/// existing choice if any, otherwise resets any camera-specific `Profile`
+/// choice back to Adobe Default so another body's profile can never be saved.
+fn choice_for_camera(current: &mut DefaultChoice, existing: Option<&DefaultChoice>) {
+    match existing {
+        Some(own) => *current = own.clone(),
+        None if matches!(current, DefaultChoice::Profile { .. }) => {
+            *current = DefaultChoice::Adobe;
+        }
+        None => {}
+    }
+}
+
+/// Whether `choice` can currently be saved for the selected camera: fixed
+/// choices and presets always can, whereas a camera-specific `Profile` must be
+/// confirmed in the camera's loaded profile list.
+fn choice_ready(choice: &DefaultChoice, loaded: Option<&CameraProfiles>) -> bool {
+    match choice {
+        DefaultChoice::Profile { name, uuid } => {
+            loaded.is_some_and(|cp| find_loaded_profile(name, uuid.as_deref(), cp).is_some())
+        }
+        _ => true,
+    }
 }
 
 /// Whether two [`DefaultChoice`] values pick the same target, matching enhanced
@@ -1841,6 +1903,69 @@ mod tests {
             choice_text(&gone, &[], Some(&loaded)),
             "Deleted Look (missing)"
         );
+    }
+
+    #[test]
+    fn offline_cache_resets_on_reopen_and_camera_switch_clears_foreign_profile() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
+
+        // 1. A cached "no online RAW" (`Ready(None)`) resets to `Idle` on close and reopen,
+        //    whereas `Ready(Some(_))` remains cached.
+        editor.preferences.raw_defaults.camera_profiles.state = ProfileState::Ready(None);
+        editor.preferences.raw_defaults.style_profiles.state =
+            ProfileState::Ready(Some(CameraProfiles {
+                make: "Fujifilm".into(),
+                profiles: Vec::new(),
+                groups: Default::default(),
+            }));
+        editor.preferences.raw_defaults.cancel_profile_loads();
+        assert!(matches!(
+            editor.preferences.raw_defaults.camera_profiles.state,
+            ProfileState::Idle
+        ));
+        assert!(matches!(
+            editor.preferences.raw_defaults.style_profiles.state,
+            ProfileState::Ready(Some(_))
+        ));
+
+        editor.preferences.raw_defaults.style_profiles.state = ProfileState::Ready(None);
+        editor.measure_raw_defaults();
+        assert!(matches!(
+            editor.preferences.raw_defaults.style_profiles.state,
+            ProfileState::Idle
+        ));
+
+        // 2. Switching to another camera with no saved rule clears a camera-specific Profile
+        //    choice back to Adobe Default, while keeping fixed choices and presets.
+        let mut profile_choice = DefaultChoice::Profile {
+            name: "Camera Classic Chrome".into(),
+            uuid: None,
+        };
+        choice_for_camera(&mut profile_choice, None);
+        assert_eq!(profile_choice, DefaultChoice::Adobe);
+
+        let mut preset_choice = DefaultChoice::Preset {
+            id: "builtin:1".into(),
+            name: "Lighten".into(),
+        };
+        choice_for_camera(&mut preset_choice, None);
+        assert!(matches!(preset_choice, DefaultChoice::Preset { .. }));
+
+        // 3. `choice_ready` refuses a Profile choice when no profiles are loaded or when
+        //    the profile is missing from the selected camera's loaded list.
+        let fuji_only = DefaultChoice::Profile {
+            name: "Camera Classic Chrome".into(),
+            uuid: None,
+        };
+        assert!(!choice_ready(&fuji_only, None));
+        let empty_loaded = CameraProfiles {
+            make: "Sony".into(),
+            profiles: Vec::new(),
+            groups: Default::default(),
+        };
+        assert!(!choice_ready(&fuji_only, Some(&empty_loaded)));
+        assert!(choice_ready(&DefaultChoice::Adobe, None));
     }
 
     #[test]

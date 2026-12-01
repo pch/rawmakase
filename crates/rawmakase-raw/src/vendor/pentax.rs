@@ -229,16 +229,29 @@ fn notes(v: &TiffFile, ifd: &Ifd) -> Notes {
 
 /// Where a Pentax / Ricoh PEF maker note keeps its directory and any out-of-line
 /// ImageTone value, for partial header reads.
+///
+/// Requests only the directory header window until parsed, never the whole
+/// `0x927c` blob (Samsung SRWs also reach this check via `may_be_pef` and can
+/// have maker notes larger than `MAX_PART`).
 pub(crate) fn header_parts(t: &TiffFile) -> Vec<(u64, u64)> {
     let mut parts = Vec::new();
     let Some(e) = t.exif.as_ref().and_then(|exif| exif.entries.get(&0x927c)) else {
         return parts;
     };
-    if let Some(range) = t.entry_range(e) {
-        parts.push(range);
-    }
-    if let Some(at) = t.offset_of(e) {
-        look_part_at(t, at, &mut parts);
+    let Some(at) = t.offset_of(e) else {
+        return parts;
+    };
+    if let Some((view, ifd)) = directory(t, at) {
+        if let Some(entry) = ifd.entries.get(&IMAGE_TONE)
+            && let Some(range) = view.entry_range_upto(entry, 4)
+        {
+            parts.push(range);
+        }
+    } else {
+        parts.push((
+            t.base.saturating_add(at),
+            crate::container::tiff::UNREAD_DIRECTORY,
+        ));
     }
     parts
 }

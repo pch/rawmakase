@@ -126,22 +126,25 @@ pub(crate) fn header_parts(t: &TiffFile) -> Vec<(u64, u64)> {
     let Some(e) = t.exif.as_ref().and_then(|exif| exif.entries.get(&0x927c)) else {
         return parts;
     };
-    if let Some(range) = t.entry_range(e) {
-        parts.push(range);
-    }
     if let Some(note) = maker_note(t) {
         look_parts(&note, &mut parts);
-    } else if let Some(at) = t.offset_of(e)
-        && t.base == 0
-        && let Some(head) = usize::try_from(at).ok().and_then(|a| t.bytes.data.get(a..))
-        && head.starts_with(b"Nikon\0")
-        && let Some(tiff_base) = at.checked_add(10)
-    {
-        parts.extend(crate::container::tiff::parts(
-            t.bytes.data,
-            tiff_base,
-            crate::container::tiff::UNREAD_DIRECTORY,
-        ));
+    } else if let Some(at) = t.offset_of(e) {
+        if t.base == 0
+            && let Some(head) = usize::try_from(at).ok().and_then(|a| t.bytes.data.get(a..))
+            && head.starts_with(b"Nikon\0")
+            && let Some(tiff_base) = at.checked_add(10)
+        {
+            parts.extend(crate::container::tiff::parts(
+                t.bytes.data,
+                tiff_base,
+                crate::container::tiff::UNREAD_DIRECTORY,
+            ));
+        } else {
+            parts.push((
+                t.base.saturating_add(at),
+                crate::container::tiff::UNREAD_DIRECTORY,
+            ));
+        }
     }
     parts
 }

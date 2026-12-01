@@ -342,15 +342,22 @@ pub(crate) fn read(t: &TiffFile) -> Option<Notes> {
 
 /// Where an Olympus maker note keeps its directory, CameraSettings (0x2020) and
 /// any out-of-line PictureMode (0x0520) value, for partial header reads.
+///
+/// Never requests the entire `0x927c` MakerNote blob: on modern Olympus/OM
+/// bodies the maker note encloses the embedded preview (1.5–1.8 MiB), which
+/// would exceed `MAX_PART` and force whole-file reads.
 pub(crate) fn header_parts(t: &TiffFile) -> Vec<(u64, u64)> {
     let mut parts = Vec::new();
     let Some(e) = t.exif.as_ref().and_then(|exif| exif.entries.get(&0x927c)) else {
         return parts;
     };
-    if let Some(range) = t.entry_range(e) {
-        parts.push(range);
-    }
     let Some(n) = note(t) else {
+        if let Some(at) = t.offset_of(e) {
+            parts.push((
+                t.base.saturating_add(at),
+                crate::container::tiff::UNREAD_DIRECTORY,
+            ));
+        }
         return parts;
     };
     if let Some(s) = &n.settings {

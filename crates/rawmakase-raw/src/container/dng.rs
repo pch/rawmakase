@@ -59,11 +59,24 @@ pub(crate) struct DngPlan {
 /// Where a DNG keeps DNGPrivateData (50740) and any out-of-line maker-note
 /// look values beyond the TIFF directories' short values, for partial header
 /// reads.
+///
+/// Only requests `DNGPrivateData` for makes whose embedded private records
+/// [`open`] actually inspects (Pentax/Ricoh, Nikon, Fujifilm), so other DNGs
+/// with large private payloads (such as Lumia 950 XL's 1.8 MiB record) still
+/// read in pieces.
 pub(crate) fn header_parts(bytes: &[u8], t: &TiffFile) -> Vec<(u64, u64)> {
     let mut parts = Vec::new();
-    let Some(entry) = t.ifds.first().and_then(|ifd| ifd.entries.get(&50740)) else {
+    let Some(ifd0) = t.ifds.first() else {
         return parts;
     };
+    let Some(entry) = ifd0.entries.get(&50740) else {
+        return parts;
+    };
+    let raw_make = t.text_upto(ifd0, 271, NAME_MAX).unwrap_or_default();
+    let make = crate::names::make(&raw_make);
+    if !matches!(make.as_str(), "Pentax" | "Ricoh" | "Nikon" | "Fujifilm") {
+        return parts;
+    }
     if let Some(range) = t.entry_range(entry) {
         parts.push(range);
     }
