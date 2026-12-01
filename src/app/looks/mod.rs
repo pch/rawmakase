@@ -432,6 +432,30 @@ impl Editor {
         }
     }
 
+    /// Opens the Looks tab on the photo's look: its group opens and it is
+    /// scrolled into view.
+    pub(in crate::app) fn browse_looks(&mut self) {
+        self.set_develop_tab(crate::app::shell::panels::DevelopTab::Looks);
+        self.open_develop_tabs();
+        let profile = self.document.edit.recipe().profile.clone();
+        let rendered = (self.document.metadata.as_ref()).is_some_and(Metadata::is_rendered);
+        self.looks.filter.clear();
+        self.looks.reveal = sections(
+            &self.document.profiles,
+            &self.document.profile_groups,
+            &self.profile_menu,
+            !rendered,
+            profile.as_ref(),
+            "",
+        )
+        .into_iter()
+        // Past Favorites, where a favorite is listed first too.
+        .filter(|s| s.name != "Favorites")
+        .flat_map(|s| s.tiles)
+        .find(|t| t.profile == profile)
+        .map(|t| t.key);
+    }
+
     /// Ends a hover over a look, rendering the edit again if it was previewed.
     pub(in crate::app) fn end_look_hover(&mut self) {
         if self.looks.hover.take().is_some() && self.presets.preview.take().is_some() {

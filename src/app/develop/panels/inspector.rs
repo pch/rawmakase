@@ -840,6 +840,7 @@ impl Editor {
             import_luts,
             import_adobe,
             manage_profiles,
+            browse_looks,
         } = requests;
         if let Some(kind) = auto_request {
             self.start_auto(kind);
@@ -921,6 +922,9 @@ impl Editor {
         }
         if manage_profiles {
             self.open_profile_manager(&ui.ctx().clone());
+        }
+        if browse_looks {
+            self.browse_looks();
         }
         // Manage Profiles may be changing the library the profiles are copied into.
         if import_adobe && self.managing_profiles() {

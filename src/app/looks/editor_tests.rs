@@ -219,3 +219,31 @@ fn profiles_of_one_name_have_tiles_of_their_own() {
     assert_ne!(a, b);
     assert_ne!(super::tile_key(None, super::MATRIX), a);
 }
+
+/// Basic's Browse looks button opens the Looks tab on the photo's look, its group
+/// opened again though it had been closed.
+#[test]
+fn browse_looks_opens_the_tab_on_the_current_group() {
+    use crate::app::shell::panels::DevelopTab;
+    use crate::app::testing::{centre, controls_frame, labelled, press_and_release};
+    let (ctx, mut editor) = editor();
+    editor.panels.develop_tab = DevelopTab::Presets;
+    let (title, look) = fuji(&editor).remove(3);
+    editor.document.edit.setup_mut().profile = Some(look);
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            super::group_open_id(crate::camera_profiles::film_looks::GROUP),
+            false,
+        )
+    });
+    controls_frame(&ctx, &mut editor, vec![]);
+    let tree = controls_frame(&ctx, &mut editor, vec![]);
+    let [down, up] = press_and_release(centre(&node(&tree, "Browse looks")));
+    controls_frame(&ctx, &mut editor, down);
+    controls_frame(&ctx, &mut editor, up);
+    assert_eq!(editor.panels.develop_tab, DevelopTab::Looks);
+    #[cfg(not(target_os = "windows"))]
+    assert!(editor.develop_tabs_shown());
+    let tree = frame(&ctx, &mut editor, 1., vec![]);
+    assert!(labelled(&tree, &title).is_some(), "the look's group is open");
+}

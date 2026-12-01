@@ -143,7 +143,7 @@ impl Editor {
     }
     /// Opens the tab panel on its tab, in a narrow window too; false if the
     /// layout could not be saved.
-    pub(super) fn open_develop_tabs(&mut self) -> bool {
+    pub(in crate::app) fn open_develop_tabs(&mut self) -> bool {
         let room = self
             .context
             .data(|d| d.get_temp::<bool>(room_id()).unwrap_or(true));

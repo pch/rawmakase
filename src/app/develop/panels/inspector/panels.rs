@@ -53,6 +53,8 @@ pub(super) enum Action {
     ImportLuts,
     ImportAdobe,
     ManageProfiles,
+    /// Open the Looks tab on the photo's look.
+    BrowseLooks,
 }
 
 /// The actions of one frame's panels, one of each kind (the last asked), which
@@ -78,6 +80,7 @@ pub(super) struct Requests {
     pub import_luts: bool,
     pub import_adobe: bool,
     pub manage_profiles: bool,
+    pub browse_looks: bool,
 }
 
 impl Requests {
@@ -104,6 +107,7 @@ impl Requests {
                 Action::ImportLuts => self.import_luts = true,
                 Action::ImportAdobe => self.import_adobe = true,
                 Action::ManageProfiles => self.manage_profiles = true,
+                Action::BrowseLooks => self.browse_looks = true,
             }
         }
     }
