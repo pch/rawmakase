@@ -4,7 +4,9 @@
 //! the lines it draws over a crop.
 //!
 //! The lines' points are measured from the top-left corner of the size they are
-//! drawn over, in that size's units.
+//! drawn over, in that size's units. While the Straighten ruler is drawn, the
+//! overlay is a grid the right way round, whatever is chosen:
+//! `Guide::Grid.lines(0, size)`.
 //!
 //! Nothing here reads a clock: how long ago something happened is measured by
 //! the caller and passed in.
@@ -67,7 +69,8 @@ impl Guide {
     }
     /// Its lines over a crop `size` across, from its top-left corner, turned
     /// `orientation` ways round: each a polyline. An orientation it doesn't have
-    /// is its last.
+    /// is its last. The size must be above zero both ways: the triangle's lines
+    /// over an empty crop are not numbers.
     pub fn lines(self, orientation: u8, size: [f32; 2]) -> Vec<Vec<[f32; 2]>> {
         let orientation = orientation.min(self.orientations() - 1);
         let [w, h] = size;
@@ -197,7 +200,9 @@ impl Attention {
     /// The attention on the guides when the crop or the Straighten ruler is
     /// `dragging`, the pointer is or isn't `over_photo`, and the overlay, its
     /// orientation or when it shows last changed `since_change` ago (`None` if it
-    /// hasn't since the front end started).
+    /// hasn't since the front end started). A command that leaves all three as
+    /// they were, such as Shift+O on an overlay with one orientation, is not a
+    /// change.
     pub fn of(dragging: bool, over_photo: bool, since_change: Option<Duration>) -> Attention {
         if dragging {
             Attention::Dragging
