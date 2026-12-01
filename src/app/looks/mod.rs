@@ -288,8 +288,11 @@ impl Editor {
             if revealed {
                 ui.ctx().data_mut(|d| d.insert_temp(id, true));
             }
-            let open =
-                force_open || ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(section.open);
+            let open = force_open
+                || ui
+                    .ctx()
+                    .data(|d| d.get_temp::<bool>(id))
+                    .unwrap_or(section.open);
             let row = crate::app::presets::list_row(
                 ui,
                 &section.name,
@@ -327,7 +330,17 @@ impl Editor {
                         egui::pos2(response.rect.right() - 12., response.rect.center().y),
                         Vec2::splat(16.),
                     );
-                    tile_item(ui, response, star, tile, false, enabled, &self.profile_menu, asked);
+                    let star_id = ui.id().with(("look-favorite", &section.name, &tile.key));
+                    tile_item(
+                        ui,
+                        response,
+                        (star, star_id),
+                        tile,
+                        false,
+                        enabled,
+                        &self.profile_menu,
+                        asked,
+                    );
                 }
                 continue;
             }
@@ -343,8 +356,9 @@ impl Editor {
                         self.look_thumbnails
                             .want_profile(tile.profile.as_ref(), &tile.key);
                     }
-                    let response =
-                        ui.interact(rect, ui.id().with(("look-tile", &tile.key)), Sense::click());
+                    // A favorite is listed twice: the section tells the two apart.
+                    let id = ui.id().with(("look-tile", &section.name, &tile.key));
+                    let response = ui.interact(rect, id, Sense::click());
                     let response = named(response, &tile.title);
                     if reveal.as_ref() == Some(&tile.key) {
                         response.scroll_to_me(Some(egui::Align::Center));
@@ -369,14 +383,26 @@ impl Editor {
                         _ => None,
                     };
                     let response = match failed {
-                        Some(why) => response.on_hover_text(format!("Thumbnail not rendered: {why}")),
+                        Some(why) => {
+                            response.on_hover_text(format!("Thumbnail not rendered: {why}"))
+                        }
                         None => response,
                     };
                     let star = egui::Rect::from_center_size(
                         egui::pos2(rect.right() - 12., rect.top() + 12.),
                         Vec2::splat(18.),
                     );
-                    tile_item(ui, response, star, tile, true, enabled, &self.profile_menu, asked);
+                    let star_id = ui.id().with(("look-favorite", &section.name, &tile.key));
+                    tile_item(
+                        ui,
+                        response,
+                        (star, star_id),
+                        tile,
+                        true,
+                        enabled,
+                        &self.profile_menu,
+                        asked,
+                    );
                 }
                 ui.add_space(layout.gap);
             }
@@ -408,7 +434,12 @@ impl Editor {
     /// photo shows `profile` chosen.
     ///
     /// [`HOVER_PREVIEW`]: crate::app::presets::HOVER_PREVIEW
-    fn hover_look(&mut self, ctx: &egui::Context, key: String, profile: Option<Arc<CameraProfile>>) {
+    fn hover_look(
+        &mut self,
+        ctx: &egui::Context,
+        key: String,
+        profile: Option<Arc<CameraProfile>>,
+    ) {
         if self.looks.hover.as_ref().is_none_or(|(old, _)| *old != key) {
             if self.presets.preview.take().is_some() {
                 self.schedule();
@@ -465,7 +496,13 @@ impl Editor {
 }
 
 /// A header icon button of the tab, as the Presets tab draws its own.
-fn header_icon(ui: &mut egui::Ui, rect: egui::Rect, icon: Icon, on: bool, name: &str) -> egui::Response {
+fn header_icon(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    icon: Icon,
+    on: bool,
+    name: &str,
+) -> egui::Response {
     let palette = theme::palette(ui.ctx());
     let response = ui.interact(rect, ui.id().with(("look-header", name)), Sense::click());
     if on || response.hovered() {
@@ -487,7 +524,7 @@ fn header_icon(ui: &mut egui::Ui, rect: egui::Rect, icon: Icon, on: bool, name: 
 fn tile_item(
     ui: &mut egui::Ui,
     response: egui::Response,
-    star: egui::Rect,
+    (star, star_id): (egui::Rect, egui::Id),
     tile: &Tile,
     on_photo: bool,
     enabled: bool,
@@ -497,8 +534,14 @@ fn tile_item(
     if let Some(p) = &tile.profile {
         let key = favorite_key(p);
         let favorite = choices.favorites.contains(&key);
-        let id = ui.id().with(("look-favorite", &tile.key));
-        if crate::app::presets::favorite_star(ui, star, id, favorite, response.hovered(), on_photo) {
+        if crate::app::presets::favorite_star(
+            ui,
+            star,
+            star_id,
+            favorite,
+            response.hovered(),
+            on_photo,
+        ) {
             asked.starred = Some(key);
             return;
         }

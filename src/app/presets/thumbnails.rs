@@ -312,7 +312,8 @@ impl Thumbnails {
     /// The tile `id`, choosing `profile` (`None`, the camera matrix), shows this
     /// frame.
     pub(in crate::app) fn want_profile(&mut self, profile: Option<&Arc<CameraProfile>>, id: &str) {
-        self.wanted.push((Source::Profile(profile.cloned()), id.to_owned()));
+        self.wanted
+            .push((Source::Profile(profile.cloned()), id.to_owned()));
     }
 
     /// What tile `id` shows.

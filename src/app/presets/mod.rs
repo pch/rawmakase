@@ -1052,7 +1052,12 @@ const NAME_STRIP: f32 = 20.;
 /// placeholder until it lands (with a warning mark when it failed), the name on a
 /// strip over its bottom, dimmed when it doesn't apply in full, and outlined when
 /// selected or hovered.
-pub(in crate::app) fn paint_tile(ui: &egui::Ui, rect: egui::Rect, shown: &thumbnails::Tile, look: TileLook) {
+pub(in crate::app) fn paint_tile(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    shown: &thumbnails::Tile,
+    look: TileLook,
+) {
     use egui::{Color32, CornerRadius, Stroke, StrokeKind};
     let palette = theme::palette(ui.ctx());
     let painter = ui.painter_at(rect);
@@ -1359,7 +1364,7 @@ mod tests {
 #[cfg(test)]
 mod editor_tests;
 #[cfg(test)]
-mod thumbnails_editor_tests;
+pub(in crate::app) mod thumbnails_editor_tests;
 
 pub(in crate::app) mod bulk_import;
 pub(in crate::app) mod lut_import;

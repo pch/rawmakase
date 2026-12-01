@@ -1319,10 +1319,10 @@ mod export;
 mod extensions;
 mod file_ops;
 pub(crate) mod library;
+mod looks;
 mod merge_hdr;
 mod merge_pano;
 pub(crate) mod preferences;
-mod looks;
 mod presets;
 mod shell;
 #[cfg(test)]

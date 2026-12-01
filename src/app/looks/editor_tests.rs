@@ -61,9 +61,8 @@ fn node(tree: &egui::accesskit::TreeUpdate, label: &str) -> egui::accesskit::Nod
 /// Clicks the control named `label`.
 fn click(ctx: &egui::Context, editor: &mut Editor, time: f64, label: &str) {
     let tree = frame(ctx, editor, time, vec![]);
-    let [down, up] = crate::app::testing::press_and_release(crate::app::testing::centre(
-        &node(&tree, label),
-    ));
+    let [down, up] =
+        crate::app::testing::press_and_release(crate::app::testing::centre(&node(&tree, label)));
     frame(ctx, editor, time, down);
     frame(ctx, editor, time, up);
 }
@@ -94,7 +93,12 @@ fn clicking_a_look_applies_it_as_one_step() {
     let (ctx, mut editor) = editor();
     let (title, look) = fuji(&editor).remove(1);
     editor.document.edit.setup_mut().profile_amount = 0.5;
-    click(&ctx, &mut editor, 0., crate::camera_profiles::film_looks::GROUP);
+    click(
+        &ctx,
+        &mut editor,
+        0.,
+        crate::camera_profiles::film_looks::GROUP,
+    );
     click(&ctx, &mut editor, 0.1, &title);
     let r = editor.document.edit.recipe();
     assert_eq!(r.profile.as_ref(), Some(&look));
@@ -109,7 +113,12 @@ fn clicking_a_look_applies_it_as_one_step() {
 fn hovering_a_look_previews_it_and_leaving_ends_it() {
     let (ctx, mut editor) = editor();
     let (title, look) = fuji(&editor).remove(0);
-    click(&ctx, &mut editor, 0., crate::camera_profiles::film_looks::GROUP);
+    click(
+        &ctx,
+        &mut editor,
+        0.,
+        crate::camera_profiles::film_looks::GROUP,
+    );
     let tree = frame(&ctx, &mut editor, 0.1, vec![]);
     let at = crate::app::testing::centre(&node(&tree, &title));
     frame(&ctx, &mut editor, 0.2, vec![egui::Event::PointerMoved(at)]);
@@ -119,7 +128,12 @@ fn hovering_a_look_previews_it_and_leaving_ends_it() {
     assert_ne!(editor.document.edit.recipe().profile.as_ref(), Some(&look));
     // Onto the tab's caption, away from every tile.
     let away = egui::pos2(40., 8.);
-    frame(&ctx, &mut editor, 0.7, vec![egui::Event::PointerMoved(away)]);
+    frame(
+        &ctx,
+        &mut editor,
+        0.7,
+        vec![egui::Event::PointerMoved(away)],
+    );
     assert_eq!(
         editor.settings_on_screen().profile,
         editor.document.edit.recipe().profile
@@ -131,12 +145,22 @@ fn hovering_a_look_previews_it_and_leaving_ends_it() {
 fn starring_a_look_saves_it_as_a_favorite() {
     let (ctx, mut editor) = editor();
     let (title, look) = fuji(&editor).remove(2);
-    click(&ctx, &mut editor, 0., crate::camera_profiles::film_looks::GROUP);
+    click(
+        &ctx,
+        &mut editor,
+        0.,
+        crate::camera_profiles::film_looks::GROUP,
+    );
     let tree = frame(&ctx, &mut editor, 0.1, vec![]);
     let tile = node(&tree, &title).bounds().unwrap();
     // The star sits in the tile's top right corner.
     let star = egui::pos2(tile.x1 as f32 - 12., tile.y0 as f32 + 12.);
-    frame(&ctx, &mut editor, 0.2, vec![egui::Event::PointerMoved(star)]);
+    frame(
+        &ctx,
+        &mut editor,
+        0.2,
+        vec![egui::Event::PointerMoved(star)],
+    );
     let [down, up] = crate::app::testing::press_and_release(star);
     frame(&ctx, &mut editor, 0.3, down);
     frame(&ctx, &mut editor, 0.3, up);
@@ -245,5 +269,195 @@ fn browse_looks_opens_the_tab_on_the_current_group() {
     #[cfg(not(target_os = "windows"))]
     assert!(editor.develop_tabs_shown());
     let tree = frame(&ctx, &mut editor, 1., vec![]);
-    assert!(labelled(&tree, &title).is_some(), "the look's group is open");
+    assert!(
+        labelled(&tree, &title).is_some(),
+        "the look's group is open"
+    );
+}
+
+/// The Looks tab of the test scene with the built-in profiles, in a `width`-point
+/// column: the photo decoded unless `photo` is false.
+fn with_scene(e: &mut Editor, photo: bool) {
+    let image = crate::app::presets::thumbnails_editor_tests::scene();
+    e.module = Module::Develop;
+    e.document.metadata = Some(image.metadata.clone());
+    let listed = crate::camera_profiles::listed_from(&[], &image.metadata);
+    e.document.profiles = listed.profiles;
+    e.document.profile_groups = listed.groups;
+    if photo {
+        e.document.set_image(image);
+        e.document.path = Some("scene.dng".into());
+    }
+    e.panels.develop_tab = crate::app::shell::panels::DevelopTab::Looks;
+}
+
+/// Renders the tiles of every open section as the worker does, except those
+/// titled in `failed` (which fail) and `missing` (left to come), and stops the
+/// worker.
+fn rendered(e: &mut Editor, ctx: &egui::Context, width: f32, failed: &[&str], missing: &[&str]) {
+    use crate::app::presets::thumbnails::{JobView, Render, Renderer, TileChange};
+    // The shot panel's 8 pt margins, then the grid's own inset on each side.
+    let inset = crate::app::ui::design::inset::ADJUSTMENT_CONTENT;
+    let side = ((width - 2. * (8. + inset) - 4.) / 2.).floor();
+    let edge = (side * 2.) as u32;
+    let Some(image) = e.document.full().cloned() else {
+        return;
+    };
+    let none = crate::lens::lensfun::installed::Handle::none();
+    let m = e.document.metadata.clone().unwrap();
+    let rendered = m.is_rendered();
+    let current = e.document.edit.recipe().profile.clone();
+    let sections = super::sections(
+        &e.document.profiles,
+        &e.document.profile_groups,
+        &e.profile_menu,
+        !rendered,
+        current.as_ref(),
+        &e.looks.filter,
+    );
+    let mut renderer = Renderer::default();
+    let job = JobView {
+        image: &image,
+        recipe: e.document.edit.recipe(),
+        metadata: &m,
+        profiles: &e.document.profiles,
+        lensfun: &none,
+        monitor: None,
+        edge,
+    };
+    let open = |s: &super::Section| {
+        !e.looks.filter.trim().is_empty()
+            || ctx
+                .data(|d| d.get_temp::<bool>(super::group_open_id(&s.name)))
+                .unwrap_or(s.open)
+    };
+    let tiles = (sections.iter())
+        .filter(|s| open(s))
+        .flat_map(|s| &s.tiles)
+        .filter(|t| !missing.contains(&t.title.as_str()))
+        .map(|t| {
+            let result = if failed.contains(&t.title.as_str()) {
+                Err("The look's table could not be read".to_string())
+            } else {
+                renderer
+                    .tile(
+                        &job,
+                        TileChange::Profile(t.profile.as_ref()),
+                        &std::sync::atomic::AtomicBool::new(false),
+                    )
+                    .map_err(|e| e.to_string())
+            };
+            (t.key.clone(), result)
+        })
+        .collect();
+    let inputs = super::look_inputs(&e.document, &none, e.view.display_profile());
+    e.look_thumbnails
+        .show_for_test(ctx, &inputs.unwrap(), edge, tiles);
+}
+
+fn tab(e: &mut Editor, ctx: &egui::Context, width: f32, height: f32) {
+    crate::app::ui::shots::panel(ctx, width, |ui| {
+        ui.allocate_ui(egui::vec2(width, height), |ui| {
+            let edit = e.begin_develop_frame();
+            e.looks_ui(ui);
+            e.finish_edit_frame(edit, ui.ctx());
+        });
+    });
+}
+
+fn look_named(e: &Editor, name: &str) -> Arc<CameraProfile> {
+    e.document
+        .profiles
+        .iter()
+        .find(|p| p.name == name)
+        .unwrap_or_else(|| panic!("{name}"))
+        .clone()
+}
+
+#[test]
+fn shots_of_the_looks_tab() {
+    use crate::app::ui::shots::shot;
+    let size = egui::vec2(261., 900.);
+    let typical = |e: &mut Editor| {
+        with_scene(e, true);
+        e.document.edit.setup_mut().profile = Some(look_named(e, "Classic Chrome-ish"));
+        let velvia = look_named(e, "Velvia-ish");
+        e.profile_menu
+            .favorites
+            .insert(super::favorite_key(&velvia));
+    };
+    shot(
+        "looks-grid-typical",
+        size,
+        |e, ctx| {
+            typical(e);
+            rendered(e, ctx, 245., &[], &[]);
+        },
+        |e, ctx| tab(e, ctx, 245., 880.),
+    );
+    shot(
+        "looks-grid-failed-and-waiting",
+        size,
+        |e, ctx| {
+            typical(e);
+            rendered(e, ctx, 245., &["Astia-ish"], &["Acros-ish", "Acros +G-ish"]);
+        },
+        |e, ctx| tab(e, ctx, 245., 880.),
+    );
+    shot(
+        "looks-grid-search",
+        egui::vec2(261., 520.),
+        |e, ctx| {
+            typical(e);
+            e.looks.filter = "acros".into();
+            rendered(e, ctx, 245., &[], &[]);
+        },
+        |e, ctx| tab(e, ctx, 245., 500.),
+    );
+    shot(
+        "looks-grid-search-no-match",
+        egui::vec2(261., 360.),
+        |e, _| {
+            typical(e);
+            e.looks.filter = "kodachrome".into();
+        },
+        |e, ctx| tab(e, ctx, 245., 340.),
+    );
+    shot(
+        "looks-list",
+        size,
+        |e, _| {
+            typical(e);
+            e.looks.view = crate::app::presets::PresetView::List;
+        },
+        |e, ctx| tab(e, ctx, 245., 880.),
+    );
+    shot(
+        "looks-no-photo",
+        egui::vec2(261., 520.),
+        |e, _| with_scene(e, false),
+        |e, ctx| tab(e, ctx, 245., 500.),
+    );
+    let narrow = crate::app::shell::workspace::PRESETS_MIN;
+    shot(
+        "looks-grid-narrow",
+        egui::vec2(narrow + 16., 640.),
+        move |e, ctx| {
+            typical(e);
+            rendered(e, ctx, narrow, &[], &[]);
+        },
+        move |e, ctx| tab(e, ctx, narrow, 620.),
+    );
+    shot(
+        "basic-profile-with-browse-looks",
+        egui::vec2(340., 200.),
+        |e, _| typical(e),
+        |e, ctx| {
+            crate::app::ui::shots::panel(ctx, 324., |ui| {
+                let frame = e.begin_edit_frame();
+                e.controls(ui);
+                e.finish_edit_frame(frame, ctx);
+            });
+        },
+    );
 }

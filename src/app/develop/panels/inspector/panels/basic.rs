@@ -694,7 +694,11 @@ fn browse_looks_button(ui: &mut egui::Ui, side: f32) -> egui::Response {
         radius::CONTROL,
         palette.tone(if hovered { Tone::RAISED } else { Tone::CARD }),
     );
-    let tint = palette.tone(if hovered { Tone::STRONG } else { Tone::SECONDARY });
+    let tint = palette.tone(if hovered {
+        Tone::STRONG
+    } else {
+        Tone::SECONDARY
+    });
     paint_at(ui.painter(), Icon::Looks, rect.center(), 14., tint);
     crate::app::ui::widgets::named(response, "Browse looks")
         .on_hover_cursor(egui::CursorIcon::PointingHand)

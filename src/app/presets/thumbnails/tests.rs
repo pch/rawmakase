@@ -606,7 +606,10 @@ fn looks_tiles_follow_the_profiles_without_a_library() {
     looks.library = None;
     let seen = Seen::of(&looks);
     assert!(seen.same(&looks));
-    assert!(!seen.same(&photo.inputs()), "a library where there was none");
+    assert!(
+        !seen.same(&photo.inputs()),
+        "a library where there was none"
+    );
     let mut more = photo.inputs();
     more.library = None;
     more.profiles = std::slice::from_ref(&profile);

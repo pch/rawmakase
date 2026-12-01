@@ -1,6 +1,6 @@
 # Looks browser: plan
 
-Status: Plan (2026-12-01), not built.
+Status: Plan (2026-12-01), built. Where the build differs, [notes](#build-notes) say so.
 
 Choosing a profile or look today means opening Basic's Profile drop-down, finding
 a group's submenu and reading names. Nothing shows what a look does to the photo
@@ -153,3 +153,17 @@ browser does, without taking over the Basic panel as Lightroom's does.
 - The icon for "Browse looks" from the existing icon set, and the tab's icon.
 - How the hover state is shared between tabs, as long as only one preview
   exists at a time and leaving either tab ends it.
+
+## Build notes
+
+- The tab's icon is Lucide's `film` (`assets/icons/film.svg`); its header has
+  Manage Profiles behind a gear, where the Presets tab has its `+`.
+- The Basic panel's Profile drop-down took each choice through
+  `Recipe::choose_profile` too, with Fit Camera Look and the community profile
+  download, so the four places choose alike.
+- A favorite shows twice (Favorites and its group): a tile's widget id holds its
+  section, so the two never share one.
+- The hover preview shares the Presets tab's slot (`settings_on_screen`); only
+  the tab drawn can hover, and leaving either tab ends its preview.
+- Not covered by a test: long imported look names (the strip truncates them as
+  the preset tiles do).

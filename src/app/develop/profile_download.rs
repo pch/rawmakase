@@ -378,7 +378,11 @@ impl Editor {
                     return;
                 };
                 let profile = self.listed_profile(profile);
-                let old = self.document.edit.recipe_mut().choose_profile(Some(profile), Some(&m));
+                let old = self
+                    .document
+                    .edit
+                    .recipe_mut()
+                    .choose_profile(Some(profile), Some(&m));
                 self.follow_profile_treatment(old.as_deref());
                 self.applied(entry);
             }
