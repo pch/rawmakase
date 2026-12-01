@@ -12,7 +12,8 @@ use rawmakase_model::model::params::STRAIGHTEN_LIMIT;
 /// The Straighten angle that makes the ruler drawn from `from` to `to` on the photo as
 /// shown level or, when it is nearer upright, plumb; `current` is the angle the photo is
 /// shown at. None for a ruler shorter than `shortest`, in the points' units: a click or
-/// a slip of the pointer is not a line.
+/// a slip of the pointer is not a line. The points must be finite: a ruler from or to
+/// a point that is not a number gives an angle that is not one either.
 pub fn ruler_angle(from: [f32; 2], to: [f32; 2], current: f32, shortest: f32) -> Option<f32> {
     let d = [to[0] - from[0], to[1] - from[1]];
     if d[0].hypot(d[1]) < shortest {

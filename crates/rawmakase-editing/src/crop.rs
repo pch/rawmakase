@@ -137,6 +137,9 @@ impl CropDrag {
     /// ([`constraint`]) or free (`None`). With Alt held a handle resizes the crop
     /// about its centre; locked, it resizes from the opposite corner or side; else its
     /// sides move, or the whole crop does, and the result is fitted to the ratio.
+    ///
+    /// `size` must be above zero both ways: a photo drawn with no size gives a crop
+    /// that is not numbers.
     pub fn crop(&self, moved: [f32; 2], size: [f32; 2], ratio: Option<f32>) -> [f32; 4] {
         let d = [
             (moved[0] - self.from[0]) / size[0],
@@ -159,9 +162,10 @@ impl CropDrag {
 }
 
 /// `crop` fitted to `ratio` (its width over its height in 0–1 coordinates) about its
-/// centre, at no less than [`MIN_SIZE`] either way: the larger side shrinks. `None`
-/// when it is already at the ratio and valid, so it stays exactly as it is: rounding
-/// would otherwise nudge an uncropped photo's crop off the whole frame.
+/// centre, at no less than [`Recipe::MIN_CROP_SIZE`] either way: the larger side
+/// shrinks. `None` when it is already at the ratio and valid, so it stays exactly as
+/// it is: rounding would otherwise nudge an uncropped photo's crop off the whole
+/// frame.
 pub fn fit(crop: [f32; 4], ratio: f32) -> Option<[f32; 4]> {
     let c = crop;
     let cx = (c[0] + c[2]) / 2.;
@@ -219,12 +223,13 @@ fn drag_sides(start: [f32; 4], handle: Option<Handle>, d: [f32; 2]) -> [f32; 4] 
     c
 }
 
-/// The crop `start` locked to `ratio` ([`constraint`]) and
-/// resized by dragging `handle` by `d`, as Lightroom does: the opposite corner, or the
-/// opposite side, stays where it is. A side sets its own dimension and the other follows
-/// about its middle; a corner takes the size nearest the pointer, measured on the photo as
-/// shown, whose width over height is `photo_aspect`. The crop stops at the photo's edge and
-/// at its smallest size, and one with no locked size that fits is left as it is.
+/// The crop `start` locked to `ratio` ([`constraint`]) and resized by dragging
+/// `handle` by `d`, as Lightroom does: the opposite corner, or the opposite side,
+/// stays where it is. A side sets its own dimension and the other follows about its
+/// middle; a corner takes the size nearest the pointer, measured on the photo as
+/// shown, whose width over height is `photo_aspect`. The crop stops at the photo's
+/// edge and at its smallest size, and one with no locked size that fits is left as
+/// it is.
 fn resize_locked(
     start: [f32; 4],
     handle: Handle,
