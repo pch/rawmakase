@@ -1597,10 +1597,11 @@ fn a_press_held_through_the_delete_that_drops_its_gradient_drags_nothing() {
     );
 }
 
-/// Escape drops a waiting gradient; the press made to draw it, held,
-/// paints nothing on the mask still selected.
+/// Escape drops a waiting gradient and keeps the mask selected; the press
+/// made to draw it, let go without moving, is no click on the photo: it
+/// paints no dab on the selected brush.
 #[test]
-fn a_press_held_through_the_escape_that_drops_its_gradient_paints_nothing() {
+fn the_release_of_a_press_held_through_escape_paints_nothing() {
     use crate::app::develop::tools::mask_tool::Kind;
     use crate::model::masks::MaskOp;
     let ctx = egui::Context::default();
@@ -1619,7 +1620,8 @@ fn a_press_held_through_the_escape_that_drops_its_gradient_paints_nothing() {
         editor.view.is(crate::app::develop::state::Tool::Mask),
         "still masking"
     );
-    drag_on_from(&mut editor, at);
+    assert_eq!(editor.view.masking.selected, Some(0), "B still selected");
+    photo_frame(&mut editor, vec![primary(at, false)]);
     assert_eq!(
         editor.document.edit.recipe().masks[0],
         brush_mask("B"),

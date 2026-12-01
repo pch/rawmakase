@@ -124,9 +124,10 @@ pub(in crate::app) struct MaskTool {
     press: Option<f64>,
     /// A press made to draw a waiting shape that was then dropped (an Undo
     /// or another History move, Delete, Escape, another mask chosen): it
-    /// starts no drag on the photo, of any kind. It is known by when it
-    /// began, so it is over once let go, wherever and whenever that is,
-    /// and the next press drags as usual ([`MaskTool::drop_waiting`]).
+    /// starts no drag on the photo, of any kind, and its release is no click
+    /// on the photo. It is known by when it began, so it is over once let
+    /// go, wherever and whenever that is, and the next press drags as usual
+    /// ([`MaskTool::drop_waiting`]).
     spent_press: Option<f64>,
     drag: Drag,
     renaming: Option<Renaming>,
@@ -572,11 +573,14 @@ impl Editor {
         // the drop, before the selection is read: it goes with a shape that
         // no longer waits.
         let press = ui.input(|i| i.pointer.press_start_time());
-        self.view.masking.press = press;
+        let previous = std::mem::replace(&mut self.view.masking.press, press);
         let dropped = self.drop_stale_shape();
-        // However many frames later its drag starts (past the drag
-        // threshold, or after a hold).
-        let spent = dropped || (press.is_some() && press == self.view.masking.spent_press);
+        // The spent press while it is held, however many frames later its
+        // drag starts (past the drag threshold, or after a hold), and in the
+        // frame of its release, whose click egui reports with the press
+        // already over.
+        let held = self.view.masking.spent_press;
+        let spent = dropped || (held.is_some() && (press == held || previous == held));
         let selected = self.selected_component();
         let shape = selected.map(|(m, c)| {
             self.document.edit.recipe().masks[m].components[c]
@@ -713,7 +717,8 @@ impl Editor {
                 self.view.masking.pending = None;
             }
         }
-        if response.clicked()
+        if !spent
+            && response.clicked()
             && let Some(pos) = response.interact_pointer_pos()
             && view_clip.contains(pos)
         {
