@@ -4218,8 +4218,12 @@ dependencies = [
 name = "rawmakase-faces"
 version = "0.1.0"
 dependencies = [
+ "image",
+ "ort",
+ "rawmakase-cancel",
  "rawmakase-inference",
  "rawmakase-pack",
+ "tempfile",
 ]
 
 [[package]]
