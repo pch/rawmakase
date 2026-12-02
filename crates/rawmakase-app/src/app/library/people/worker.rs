@@ -51,6 +51,9 @@ pub(crate) struct Worker {
     /// Answers [`Worker::wait`] took, which [`Worker::poll`] reads first.
     #[cfg(any(test, feature = "test-support"))]
     early: Vec<(u64, Result<Answer, String>)>,
+    /// How many times it was asked to read every face, for the tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) loads: usize,
 }
 
 impl Worker {
@@ -170,6 +173,8 @@ impl Worker {
             answered: 0,
             #[cfg(any(test, feature = "test-support"))]
             early: Vec::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            loads: 0,
         }
     }
 
@@ -199,6 +204,10 @@ impl Worker {
     }
 
     pub(crate) fn ask(&mut self, ask: Ask) {
+        #[cfg(any(test, feature = "test-support"))]
+        if matches!(ask, Ask::Load(..)) {
+            self.loads += 1;
+        }
         if let Some(tx) = &self.tx
             && tx.send((self.sent + 1, ask)).is_ok()
         {

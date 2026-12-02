@@ -108,6 +108,9 @@ pub struct People {
     /// Saving what a scan found failed, and was said; said again only after a save
     /// succeeded.
     save_failing: bool,
+    /// Reading faces back for grouping fails, for the tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fail_face_reads: bool,
     /// How many times the photos to scan were worked out, for the tests.
     #[cfg(any(test, feature = "test-support"))]
     pub todo_reads: usize,
@@ -292,6 +295,11 @@ impl LibraryCore {
         }
         if self.people.worker.is_none() && self.people.restarts <= RESTARTS {
             self.people.worker = Some(worker::Worker::start(self.wake()));
+            // A new grouping gets its own retries: an earlier one's spent ones don't
+            // keep its failures from being worked out again.
+            self.people.reloads = 0;
+            self.people.rounds = 0;
+            self.people.read_again_at = None;
             self.reload_grouping();
         }
         if self
@@ -408,7 +416,7 @@ impl LibraryCore {
                             return;
                         }
                         Ok(saved) => {
-                            match self.session.catalog().faces_with_ids(&saved.added) {
+                            match self.faces_for_grouping(&saved.added) {
                                 Ok(added) => {
                                     // What grouping holds, by what it is sent: faces
                                     // removed untold stay a difference.
@@ -575,6 +583,13 @@ impl LibraryCore {
         }
     }
 
+    /// The faces with `ids` as the catalog has them now, to hand grouping.
+    fn faces_for_grouping(&self, ids: &[FaceId]) -> anyhow::Result<Vec<StoredFace>> {
+        #[cfg(any(test, feature = "test-support"))]
+        anyhow::ensure!(!self.people.fail_face_reads, "the faces could not be read");
+        self.session.catalog().faces_with_ids(ids)
+    }
+
     /// Hands grouping the faces and rejections a person's change touched, as they are
     /// now that it is made (or undone: `was` to `now`).
     fn regroup_changed(
@@ -591,11 +606,12 @@ impl LibraryCore {
         // Grouping holds the faces of the models in use alone: an Undo may touch the
         // faces other models found, which it never compares with these.
         let model = FACES.key();
-        let mut faces = self
-            .session
-            .catalog()
-            .faces_with_ids(&ids)
-            .unwrap_or_default();
+        // Faces that can't be read back aren't gone: grouping would leave them out
+        // until something else had it read every face, so it reads them all now.
+        let Ok(mut faces) = self.faces_for_grouping(&ids) else {
+            self.reload_grouping();
+            return;
+        };
         faces.retain(|f| f.model == model);
         let gone = ids
             .iter()
@@ -840,6 +856,11 @@ impl People {
     pub fn lose_grouping_for_tests(&mut self) {
         self.worker = Some(worker::Worker::lost());
     }
+    /// How many times grouping was asked to read every face; `None` without a
+    /// grouping thread.
+    pub fn grouping_loads_for_tests(&self) -> Option<usize> {
+        self.worker.as_ref().map(|w| w.loads)
+    }
     /// Waits until grouping has answered everything asked, without reading the answer.
     pub fn wait_for_grouping_for_tests(&mut self) {
         self.worker.as_mut().expect("grouping").wait();
@@ -892,6 +913,12 @@ impl People {
         self.reloads = RELOADS + 1;
         self.rounds = 1;
         self.read_again_at = Some(std::time::Instant::now());
+    }
+    /// Grouping gave up for good: its retries and waits are spent.
+    pub fn give_up_for_good_for_tests(&mut self) {
+        self.reloads = RELOADS + 1;
+        self.rounds = ROUNDS;
+        self.read_again_at = None;
     }
     /// Whether saving what a scan found failed, and was said.
     pub fn save_failing_for_tests(&self) -> bool {

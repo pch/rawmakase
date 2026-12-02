@@ -1232,6 +1232,34 @@ fn grouping_that_finds_people_off_when_it_writes_starts_no_other() -> Result<()>
     Ok(())
 }
 
+/// A new grouping thread doesn't inherit an earlier one's spent retries: after the
+/// earlier one gave up for good, the new one's failed answer is still worked out
+/// again.
+#[test]
+fn a_new_grouping_retries_what_an_earlier_one_gave_up_on() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(6, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    library.people.give_up_for_good_for_tests();
+    library.set_finds_people(false)?;
+    library.set_finds_people(true)?;
+    library.people.fail_grouping_writes = true;
+    library.poll_people(None, false, false);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while library.people.grouping_loads_for_tests().unwrap_or(0) < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the new grouping's failed answer isn't worked out again"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        library.poll_people(None, false, false);
+    }
+    assert!((1..=3).contains(&library.people.reloads_for_tests()));
+    Ok(())
+}
+
 /// A scan whose faces can't be saved isn't started again at once, frame after frame:
 /// its photos wait for the next online check, and the failure is said once.
 #[test]
@@ -2917,5 +2945,34 @@ fn faces_removed_untold_are_regrouped_at_the_next_read() -> Result<()> {
     let library = e.core.library.as_mut().unwrap();
     library.reread_after(&[], &[])?;
     assert!(grouping_reads(&e), "grouping holds the faces removed");
+    Ok(())
+}
+
+/// Faces a person's change touched that can't be read back aren't taken for gone,
+/// which would leave them out of grouping until something else had it read every
+/// face: grouping reads every face again at once, as after a scan whose faces can't
+/// be read back.
+#[test]
+fn faces_a_change_cannot_read_back_have_grouping_read_every_face() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(4, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    let faces: Vec<FaceId> = library
+        .people_data()
+        .faces
+        .iter()
+        .take(2)
+        .map(|f| f.id)
+        .collect();
+    let loads = library.people.grouping_loads_for_tests().expect("grouping");
+    library.people.fail_face_reads = true;
+    library.change_people(PeopleEdit::Name(faces, "Ann".into()), "Name Ann");
+    assert_eq!(
+        library.people.grouping_loads_for_tests().expect("grouping"),
+        loads + 1,
+        "grouping went on without the faces it couldn't read back"
+    );
     Ok(())
 }
