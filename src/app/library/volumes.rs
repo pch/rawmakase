@@ -307,7 +307,9 @@ pub(super) fn spawn_volume_check<T: PartialEq + Send + 'static>(
 /// folders, given where those roots are (`roots`): the folder they are all
 /// in, or, where they are in several, the deepest folder holding them all;
 /// never above the drive's top (a root at the top of the drive is the whole
-/// drive, and nothing goes beside it), nor the top of the startup disk.
+/// drive, and nothing goes beside it), nor the top of the startup disk or
+/// of Windows' system drive, nor a folder right in that top, such as
+/// `Users`.
 /// `None` when there is no such folder.
 pub(crate) fn beside_roots(volume: &Volume, roots: &[PathBuf]) -> Option<PathBuf> {
     // Windows keeps a root folder canonical (`\\?\D:\Photos`) but names its
@@ -326,14 +328,32 @@ pub(crate) fn beside_roots(volume: &Volume, roots: &[PathBuf]) -> Option<PathBuf
         }
         Some(c.to_path_buf())
     })?;
-    let fits = match &volume.mount {
-        Some(mount) => common.starts_with(mount),
-        // The startup disk's top holds the system, not photos.
-        None => common.parent().is_some_and(|up| up.parent().is_some()),
-    };
+    let system = crate::platform::volume::system_drive();
+    let fits = fits_on(volume.mount.as_deref(), &common, system.as_deref());
     // A root that is that folder, or holds it, would have it inside.
     let inside_a_root = roots.iter().any(|r| common.starts_with(r));
     (fits && !inside_a_root).then_some(common)
+}
+
+/// Whether folder `common` can take folders beside root folders on the
+/// drive mounted at `mount` (`None` for the startup disk), where `system`
+/// names Windows' system drive (`C:`).
+fn fits_on(mount: Option<&Path>, common: &Path, system: Option<&str>) -> bool {
+    // A drive letter is one drive in either case, with or without its `\`.
+    let plain = |p: &str| p.trim_end_matches(['\\', '/']).to_ascii_lowercase();
+    let is_system = |mount: &Path| {
+        system.is_some_and(|system| plain(&mount.to_string_lossy()) == plain(system))
+    };
+    match mount {
+        // The startup disk's top holds the system, not photos, and so does
+        // Windows' system drive's: two folders down at least, as
+        // `/Users/me` or `C:\Users\me`.
+        Some(mount) if is_system(mount) => common
+            .strip_prefix(mount)
+            .is_ok_and(|below| below.components().count() >= 2),
+        Some(mount) => common.starts_with(mount),
+        None => common.parent().is_some_and(|up| up.parent().is_some()),
+    }
 }
 
 /// A volume's header in the folder tree: a dot lit green when the drive is
@@ -500,6 +520,30 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// Windows' system drive is the startup disk there: what goes beside
+    /// root folders on it goes two folders down at least, never into its
+    /// top or `Users`.
+    #[test]
+    fn the_system_drive_takes_folders_only_two_folders_down() {
+        let fits = |mount: &str, common: &str| {
+            fits_on(Some(Path::new(mount)), Path::new(common), Some("/C"))
+        };
+        assert!(!fits("/C", "/C"));
+        assert!(!fits("/C", "/C/Users"));
+        assert!(fits("/C", "/C/Users/me"));
+        assert!(fits("/C/", "/C/Users/me/Pictures"));
+        // Another drive takes them anywhere on it.
+        assert!(fits("/D", "/D"));
+        assert!(fits("/D", "/D/Photos"));
+        assert!(!fits("/D", "/C/Users/me"));
+        // The letter is the same drive in either case.
+        assert!(!fits_on(
+            Some(Path::new("/c")),
+            Path::new("/c/Photos"),
+            Some("/C")
+        ));
     }
 
     /// A drive mounted outside /Volumes holds its folders, with its own free

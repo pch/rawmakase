@@ -6627,6 +6627,30 @@ fn folders_dropped_on_a_windows_drive_go_beside_its_canonical_root_folders() {
     assert_eq!(at(&[r"\\?\D:\"]), None);
 }
 
+/// Windows' system drive is its startup disk: nothing goes into its top,
+/// nor into `C:\Users` beside the folders of several users.
+#[cfg(windows)]
+#[test]
+fn folders_dropped_on_the_windows_system_drive_go_two_folders_down() {
+    let c = crate::platform::volume::Volume {
+        name: "Windows (C:)".into(),
+        mount: Some(r"C:\".into()),
+        id: Some("1234-ABCD".into()),
+    };
+    let p = |s: &str| PathBuf::from(s);
+    let at =
+        |roots: &[&str]| volumes::beside_roots(&c, &roots.iter().map(|r| p(r)).collect::<Vec<_>>());
+    assert_eq!(at(&[r"\\?\C:\Photos"]), None);
+    assert_eq!(
+        at(&[r"C:\Users\a\Pictures\2023", r"C:\Users\b\Pictures\2024"]),
+        None
+    );
+    assert_eq!(
+        at(&[r"\\?\C:\Users\me\Pictures\2023"]),
+        Some(p(r"C:\Users\me\Pictures"))
+    );
+}
+
 /// A drive row lit as a folder is dragged over it, for `RAWMAKASE_UI_SHOTS`
 /// ([`crate::app::ui::shots`]): the drive "Images" with its root folders,
 /// and Lightroom's `2022` being dragged onto it.

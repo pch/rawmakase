@@ -436,6 +436,12 @@ fn gvfs_share(gvfs: &Path, path: &Path) -> Option<(PathBuf, String)> {
         .unwrap_or_else(|| folder.clone());
     Some((gvfs.join(&folder), name))
 }
+/// Windows' system drive (`SystemDrive`, `C:` where it isn't set), whose
+/// top holds the system as the startup disk's does elsewhere; `None`
+/// elsewhere, where the startup disk has no drive letter.
+pub(crate) fn system_drive() -> Option<String> {
+    cfg!(windows).then(|| std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()))
+}
 /// The startup disk's name: on macOS the /Volumes entry that links to "/"
 /// (usually "Macintosh HD").
 fn startup_name() -> String {
