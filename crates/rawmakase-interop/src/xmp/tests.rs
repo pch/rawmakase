@@ -4149,3 +4149,47 @@ fn a_negative_conversion_is_never_written_to_xmp_and_survives_applying_it() -> R
     assert_eq!(applied.negative, converted.negative);
     Ok(())
 }
+
+/// A photo holds up to `MAX_GROUPS` masks: Lightroom corrections past them
+/// are skipped by name, and the masks before them come in.
+#[test]
+fn lightroom_masks_past_the_limit_are_skipped() -> Result<()> {
+    use crate::model::masks::MAX_GROUPS;
+    let corrections: String = (1..=MAX_GROUPS + 1)
+        .map(|k| {
+            format!(
+                r#"<r:li><r:Description c:What="Correction" c:CorrectionName="M{k}" c:LocalExposure2012="0.25">
+              <c:CorrectionMasks><r:Seq>
+                <r:li c:What="Mask/Gradient" c:MaskBlendMode="0" c:ZeroX="0.5" c:ZeroY="0.5" c:FullX="0.5" c:FullY="0.1"/>
+              </r:Seq></c:CorrectionMasks>
+            </r:Description></r:li>"#
+            )
+        })
+        .collect();
+    let body = format!(
+        "<c:MaskGroupBasedCorrections><r:Seq>{corrections}</r:Seq></c:MaskGroupBasedCorrections>"
+    );
+    let preset = parse(
+        Path::new("photo.xmp"),
+        &xml(r#"c:Exposure2012="0.2""#, &body),
+    )?;
+    let landscape = Metadata {
+        width: 6000,
+        height: 4000,
+        ..Default::default()
+    };
+    let (r, skipped) = preset.apply_lenient(
+        &Recipe::default(),
+        &landscape,
+        &[],
+        None,
+        &crate::lens::lensfun::installed::Handle::none(),
+    )?;
+    assert_eq!(r.masks.len(), MAX_GROUPS);
+    assert_eq!(r.masks[MAX_GROUPS - 1].name, format!("M{MAX_GROUPS}"));
+    assert_eq!(
+        skipped,
+        [format!("M{}: more than {MAX_GROUPS} masks", MAX_GROUPS + 1)]
+    );
+    Ok(())
+}
