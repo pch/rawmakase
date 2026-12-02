@@ -183,6 +183,7 @@ impl BatchChange {
                 Some(crate::app::worker::AutoKind::Settings) => "Auto Settings".into(),
                 Some(crate::app::worker::AutoKind::WhiteBalance) => "Auto White Balance".into(),
                 Some(crate::app::worker::AutoKind::Negative) => "Auto Negative Levels".into(),
+                Some(crate::app::worker::AutoKind::Slider(slider)) => slider.name(),
             },
             BatchChange::Preset(p) => format!("Apply Preset: {}", p.name),
             BatchChange::Proposed(p) => p.name.clone(),
@@ -860,6 +861,15 @@ fn prepare(
                     let image = photo.image(decoding, cancel)?;
                     let mut recipe = match kind {
                         AutoKind::Settings => crate::develop::auto_tone(image, &start, cancel)?,
+                        // That slider of this photo's Auto, set on its settings and
+                        // nothing else: copying the other groups back would rewrite
+                        // them (Spot Removal puts AI Remove patches last).
+                        AutoKind::Slider(slider) => {
+                            let auto = crate::develop::auto_tone(image, &start, cancel)?;
+                            let mut recipe = start.clone();
+                            slider.apply(&auto, &mut recipe);
+                            recipe
+                        }
                         AutoKind::WhiteBalance => {
                             let auto = crate::develop::auto_white_balance(image, &start, cancel)?;
                             let mut recipe = start.clone();
@@ -880,7 +890,9 @@ fn prepare(
                             recipe
                         }
                     };
-                    c.groups.complement().copy_as_set(&start, &mut recipe);
+                    if !matches!(kind, AutoKind::Slider(_)) {
+                        c.groups.complement().copy_as_set(&start, &mut recipe);
+                    }
                     settings_groups::Transferred {
                         recipe,
                         notes: Vec::new(),

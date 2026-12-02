@@ -1,3 +1,4 @@
+use crate::app::develop::auto::AutoSlider;
 use crate::app::develop::clipping::{self, ClipSide};
 use crate::app::develop::hdr_histogram::{HdrHighlights, Source};
 use crate::app::develop::panels::tone_drag::tone_drag_ui;
@@ -1370,7 +1371,8 @@ fn rail_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 /// [`setting_control`] for a Basic slider, which the `.` and `,` keys select for
 /// `+` and `-` to step (`basic_keys`): its label lights up while it is the
 /// `selected` one, and a click on the label selects it. While Slider Keys
-/// moves a slider (`moved`), that one alone is lit.
+/// moves a slider (`moved`), that one alone is lit. A slider Auto sets returns
+/// itself when Shift-double-clicked, for its Auto value alone.
 #[expect(clippy::too_many_arguments)]
 fn basic_control(
     ui: &mut egui::Ui,
@@ -1381,16 +1383,18 @@ fn basic_control(
     photo: Option<&crate::camera_data::Metadata>,
     selected: &mut Option<ParameterId>,
     moved: Option<ParameterId>,
-) {
+) -> Option<AutoSlider> {
     let canonical = basic_keys::canonical(id);
     let lit = moved.or(*selected) == Some(canonical) && basic_keys::enabled(id, photo);
+    let auto = AutoSlider::new(id);
     let event = crate::model::edit::change_setting(r, id, photo, |r| {
-        keyed_setting_slider(ui, step, id, id.value_mut(r), default, lit)
+        keyed_setting_slider(ui, step, id, id.value_mut(r), default, lit, auto.is_some())
     });
     if event == SliderEvent::LabelClicked {
         *selected = Some(canonical);
         ui.ctx().request_repaint();
     }
+    auto.filter(|_| event == SliderEvent::Auto)
 }
 /// The slider for develop setting `id`, and what changing it implies for the rest
 /// of the recipe (`model::edit`).

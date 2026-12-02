@@ -471,7 +471,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
             ParameterId::Blacks,
         ] {
             let moved = view.slider_keys.moved();
-            basic_control(
+            if let Some(slider) = basic_control(
                 ui,
                 step,
                 r,
@@ -480,7 +480,9 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 photo,
                 &mut view.selected_setting,
                 moved,
-            );
+            ) {
+                actions.push(Action::Auto(AutoKind::Slider(slider)));
+            }
         }
         subheading(ui, "Presence");
         for id in [
@@ -491,7 +493,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
             ParameterId::Saturation,
         ] {
             let moved = view.slider_keys.moved();
-            basic_control(
+            if let Some(slider) = basic_control(
                 ui,
                 step,
                 r,
@@ -500,7 +502,9 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 photo,
                 &mut view.selected_setting,
                 moved,
-            );
+            ) {
+                actions.push(Action::Auto(AutoKind::Slider(slider)));
+            }
         }
     }) {
         r.wb = [1.; 3];
