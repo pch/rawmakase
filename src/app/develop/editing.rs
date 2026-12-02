@@ -55,16 +55,16 @@ impl Editor {
         // The histogram sets it again while a triangle stays hovered, so the
         // warning goes once the pointer leaves or the histogram is not drawn.
         self.view.clipping.set_hover(None);
-        // Likewise the Sharpening view, set again while its slider stays held.
-        self.view.sharpening_preview = None;
         frame
     }
     /// [`Self::begin_edit_frame`] for a frame that draws Develop: a mask's pin or row
-    /// is found hovered again as it is drawn, after the frame took the overlay it
-    /// showed. A command's frame, which draws nothing, keeps the hover.
+    /// is found hovered again as it is drawn, and a Sharpening slider held with Alt
+    /// sets its view again, after the frame took the overlay it showed. A command's
+    /// frame, which draws nothing, keeps both.
     pub(in crate::app) fn begin_develop_frame(&mut self) -> EditFrame {
         let frame = self.begin_edit_frame();
         self.view.masking.leave();
+        self.view.sharpening_preview = None;
         frame
     }
     /// A dial turned on a control surface is one History step once it pauses. A

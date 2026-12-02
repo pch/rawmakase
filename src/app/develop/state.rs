@@ -544,8 +544,8 @@ pub(in crate::app) struct ViewState {
     /// The histogram's clipping warnings.
     pub(in crate::app) clipping: crate::app::develop::clipping::ClippingView,
     /// The view of the Sharpening slider held with Alt, shown in place of the
-    /// photo only while it stays held: each edit frame clears it and the slider
-    /// sets it again.
+    /// photo only while it stays held: each frame that draws Develop clears it
+    /// and the slider sets it again.
     pub(in crate::app) sharpening_preview: Option<crate::develop::sharpening::SharpeningPreview>,
     /// The vectorscope under the histogram: whether it shows, and how.
     pub(in crate::app) vectorscope: crate::app::develop::vectorscope::VectorscopeView,
