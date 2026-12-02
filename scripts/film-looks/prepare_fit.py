@@ -26,8 +26,10 @@ def fit_kind(sim):
     return "colour"
 
 
-def load_lattice(path, sims):
+def load_lattice(path, sims, model):
     with np.load(path) as source:
+        if model == "X100F" and set(NEW_SIMS.values()).intersection(source.files):
+            raise ValueError(f"{path} contains X100VI simulations, expected X100F")
         missing = set(sims) - set(source.files)
         if missing:
             raise ValueError(f"{path} is missing simulations: {', '.join(sorted(missing))}")
@@ -50,9 +52,9 @@ def main(capture, work, model="X100F", shift_ev=0.0):
     if model not in models:
         raise ValueError(f"Unsupported fit model: {model}")
     sims = tuple(models[model].values())
-    d = load_lattice(capture / "lattice.npz", sims)
+    d = load_lattice(capture / "lattice.npz", sims, model)
     tungsten_path = capture / "tungsten.npz"
-    tungsten = load_lattice(tungsten_path, sims) if tungsten_path.exists() else None
+    tungsten = load_lattice(tungsten_path, sims, model) if tungsten_path.exists() else None
     work.mkdir(parents=True, exist_ok=True)
     unpack(d, work, sims)
     levels = d["levels"] * 2 ** float(shift_ev)
@@ -60,6 +62,7 @@ def main(capture, work, model="X100F", shift_ev=0.0):
     r, g, b = np.unravel_index(np.arange(n**3), (n, n, n))
     np.stack([levels[r], levels[g], levels[b]], 1).astype("<f4").tofile(work / "camera_rgb.f32")
     (work / "sims.txt").write_text("".join(f"{s} {fit_kind(s)}\n" for s in sims))
+    (work / "model.txt").write_text(model + "\n")
     if tungsten is not None:
         unpack(tungsten, work, sims, ".tungsten")
     print(f"{len(sims)} film simulations, {n}^3 patches")
