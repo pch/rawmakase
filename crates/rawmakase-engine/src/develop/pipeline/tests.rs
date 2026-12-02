@@ -3882,6 +3882,47 @@ fn basic_controls_act_on_a_converted_negative() {
     }
 }
 
+/// A converted raw's HDR master is refused, as an HDR file's is, with an ordinary and
+/// with an HDR camera profile: the print renders in SDR only. Neither the CPU nor the
+/// GPU port renders the master, and the edit's SDR rendition is the print, its
+/// middle grey where the scene has it.
+#[test]
+fn a_converted_raws_hdr_master_is_refused_and_its_sdr_rendition_is_the_print() {
+    use crate::develop::negative::synthetic::COLOUR;
+    use crate::model::negative::FilmType;
+    let positive = crate::develop::negative::tests::image(8, 4, |_, _| [0.18; 3]);
+    let mut negative = COLOUR.scanned(&positive);
+    negative.metadata.cam_xyz = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    let ordinary =
+        crate::camera_profiles::CameraProfile::camera_matrix_default(&negative.metadata).unwrap();
+    for profile in [ordinary.clone(), ordinary.as_hdr_for_test()] {
+        let hdr = profile.is_hdr();
+        let mut r = Recipe {
+            negative: Some(COLOUR.conversion(FilmType::Colour)),
+            profile: Some(Arc::new(profile)),
+            ..Default::default()
+        };
+        r.hdr.enabled = true;
+        let error = crate::develop::quality::render_hdr(
+            &negative,
+            &r.checked().unwrap(),
+            None,
+            0,
+            Cancel::NEVER,
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("negative conversion"),
+            "{hdr}: {error}"
+        );
+        let master = r.resolved_hdr(&negative.metadata).into_owned();
+        assert!(pixel_params::pixel_params_hdr((&negative).into(), &master).is_none());
+        let shown = render(&negative, &r.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let grey = crate::color::luminance(shown.pixels[2 * 8 + 4].map(srgb_decode));
+        assert!((grey / 0.18 - 1.).abs() < 0.02, "{hdr}: {grey}");
+    }
+}
+
 /// The white balance picker reads a scanned negative's positive: picking a grey of the
 /// scene gives the gains picking it on the positive gives.
 #[test]
@@ -4092,10 +4133,14 @@ fn the_gpu_port_renders_a_converted_negative_as_a_print() {
     let tone = photo.profile.as_ref().unwrap().gpu_tables(0.).tone.len() as f32;
     let params = pixel_params::pixel_params((&positive).into(), &photo).unwrap();
     assert_eq!(params.get(pixel_params::slot::TONE_COUNT), [tone]);
+    assert_eq!(params.get(pixel_params::slot::PROFILE_TONE), [1.]);
     assert_eq!(params.get(pixel_params::slot::SCENE_KEYS)[2], 1.);
     assert_eq!(params.get(pixel_params::slot::SCENE_PRINT), [0.; 2]);
     let params = pixel_params::pixel_params((&negative).into(), &converted).unwrap();
-    assert_eq!(params.get(pixel_params::slot::TONE_COUNT), [0.]);
+    // The curve's points stay in the parameters, so nothing that reads them finds an
+    // empty table; the profile stage leaves the curve out.
+    assert_eq!(params.get(pixel_params::slot::TONE_COUNT), [tone]);
+    assert_eq!(params.get(pixel_params::slot::PROFILE_TONE), [0.]);
     assert_eq!(params.get(pixel_params::slot::SCENE_KEYS)[2], 0.);
     assert_eq!(params.get(pixel_params::slot::SCENE_DEFAULT_BLACK), [-1.]);
     let [knee, curvature] = params.get(pixel_params::slot::SCENE_PRINT) else {

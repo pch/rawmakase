@@ -22,9 +22,6 @@ pub(in crate::app::develop::panels::inspector) struct View {
     pub decoded: bool,
     /// An Auto estimate is running (any panel's: one runs at a time).
     pub auto_running: bool,
-    /// The photo is an HDR file, whose HDR master renders no conversion
-    /// (`model::hdr::check_hdr_file`).
-    pub hdr_file: bool,
     /// The last Auto found part of the film holder in this crop
     /// (`ViewState::negative_holder`).
     pub holder_in_crop: bool,
@@ -175,12 +172,14 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 palette.warning(),
             );
         }
-        // An HDR file's HDR master applies Exposure to its light before anything
-        // reads it, so it renders no conversion: the photo shows its SDR rendition.
-        if facts.hdr_file && r.hdr.enabled {
+        // An HDR master renders no conversion (`model::hdr::check_for`): a raw's
+        // converted positive is a print, which renders in SDR, and an HDR file's master
+        // applies Exposure to its light before anything reads it. The photo shows its
+        // SDR rendition.
+        if r.hdr.enabled {
             note(
                 ui,
-                "An HDR file's HDR master doesn't render a conversion yet: \
+                "The HDR master doesn't render a conversion yet: \
                  the photo shows its SDR rendition",
                 palette.warning(),
             );

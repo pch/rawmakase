@@ -507,37 +507,45 @@ fn the_auto_mix_colors_hold_across_a_change_of_baseline_exposure() {
     assert_eq!(after, fresh, "kept {before:?}");
 }
 
-/// An HDR file's HDR master doesn't render a conversion: the panel says so, where
-/// the conversion is set, while HDR is on.
+/// An HDR master doesn't render a conversion, a raw's (whose positive is a print) or
+/// an HDR file's: the panel says so, where the conversion is set, while HDR is on.
 #[test]
-fn the_negative_panel_says_an_hdr_files_master_has_no_conversion() {
-    let ctx = egui::Context::default();
-    let mut editor = editor_with_scan(&ctx, false, true);
-    if let Some(m) = editor.document.metadata.as_mut() {
-        m.source = crate::camera_data::Source::Rendered;
-        m.hdr_source = Some(crate::camera_data::HdrSource {
-            transfer: crate::color::hdr_output::HdrTransfer::Pq,
-            gain_map: false,
-            peak: 4.,
+fn the_negative_panel_says_an_hdr_master_has_no_conversion() {
+    for hdr_file in [false, true] {
+        let ctx = egui::Context::default();
+        let mut editor = editor_with_scan(&ctx, false, true);
+        if hdr_file && let Some(m) = editor.document.metadata.as_mut() {
+            m.source = crate::camera_data::Source::Rendered;
+            m.hdr_source = Some(crate::camera_data::HdrSource {
+                transfer: crate::color::hdr_output::HdrTransfer::Pq,
+                gain_map: false,
+                peak: 4.,
+            });
+        }
+        in_edit_frame(&ctx, &mut editor, |e| {
+            let r = e.document.edit.recipe_mut();
+            r.negative = Some(NegativeConversion::new(FilmType::BlackWhite));
+            r.hdr.enabled = true;
         });
+        let says = |shown: &egui::accesskit::TreeUpdate| {
+            shown.nodes.iter().any(|(_, n)| {
+                n.label()
+                    .or(n.value())
+                    .is_some_and(|t| t.contains("HDR master"))
+            })
+        };
+        assert!(
+            says(&controls_frame(&ctx, &mut editor, vec![])),
+            "{hdr_file}"
+        );
+        in_edit_frame(&ctx, &mut editor, |e| {
+            e.document.edit.recipe_mut().hdr.enabled = false
+        });
+        assert!(
+            !says(&controls_frame(&ctx, &mut editor, vec![])),
+            "{hdr_file}"
+        );
     }
-    in_edit_frame(&ctx, &mut editor, |e| {
-        let r = e.document.edit.recipe_mut();
-        r.negative = Some(NegativeConversion::new(FilmType::BlackWhite));
-        r.hdr.enabled = true;
-    });
-    let says = |shown: &egui::accesskit::TreeUpdate| {
-        shown.nodes.iter().any(|(_, n)| {
-            n.label()
-                .or(n.value())
-                .is_some_and(|t| t.contains("HDR master"))
-        })
-    };
-    assert!(says(&controls_frame(&ctx, &mut editor, vec![])));
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.document.edit.recipe_mut().hdr.enabled = false
-    });
-    assert!(!says(&controls_frame(&ctx, &mut editor, vec![])));
 }
 
 /// The Negative panel's note when Auto finds part of the film holder in the crop.
@@ -850,8 +858,8 @@ fn the_negative_panel_lines_up_its_rows() {
 /// its base's clear button; the picker out; the picker after a clipped click and after
 /// a click on dense film; Auto
 /// off before the photo decodes; while Auto runs; after an Auto that found part of
-/// the film holder in the crop; and an HDR file with HDR on, whose master renders no
-/// conversion.
+/// the film holder in the crop; and a raw and an HDR file with HDR on, whose master
+/// renders no conversion.
 #[test]
 fn shots_of_the_negative_panel() {
     use crate::app::develop::state::Tool;
@@ -868,7 +876,7 @@ fn shots_of_the_negative_panel() {
         ..NegativeConversion::new(FilmType::Colour)
     };
     type Setup = fn(&mut Editor);
-    let states: [(&str, Option<NegativeConversion>, bool, Setup); 11] = [
+    let states: [(&str, Option<NegativeConversion>, bool, Setup); 12] = [
         ("negative-off", None, true, |_| {}),
         ("negative-colour", colour.clone(), true, |_| {}),
         ("negative-from-auto", Some(from_auto), true, |_| {}),
@@ -901,6 +909,9 @@ fn shots_of_the_negative_panel() {
                 ));
             },
         ),
+        ("negative-hdr-raw", Some(measured.clone()), true, |e| {
+            e.document.edit.setup_mut().hdr.enabled = true;
+        }),
         ("negative-hdr-file", Some(measured), true, |e| {
             if let Some(m) = e.document.metadata.as_mut() {
                 m.source = crate::camera_data::Source::Rendered;

@@ -984,6 +984,15 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
             blacks: 0.3,
             ..base(&tables)
         });
+        // With HDR on: the master refuses a conversion, so the edit renders as its
+        // SDR rendition, the print.
+        let mut hdr = Recipe {
+            negative: Some(colour.clone()),
+            ..base(&tables)
+        };
+        hdr.hdr.enabled = true;
+        assert!(crate::model::hdr::check_recipe(&hdr).is_err());
+        recipes.push(hdr.resolved(&metadata).into_owned());
         recipes.push(Recipe {
             negative: Some(colour.with_film(FilmType::BlackWhite)),
             ..base(&plain)
@@ -2908,6 +2917,29 @@ fn gpu_develop_matches_cpu_hdr_master() -> Result<()> {
         assert!(
             p999 < 2e-3 && max < 1e-2 && mean < 2e-4,
             "recipe {i}: max {max}, 99.9% {p999}, mean {mean}"
+        );
+    }
+    // A converted raw's master is refused with an ordinary and with an HDR profile:
+    // the port renders none, and its SDR rendition is the print, on the GPU with an
+    // ordinary profile (`gpu_develop_matches_cpu_pixel_stage`), on the CPU with an
+    // HDR one, whose 3D tables the SDR port leaves to it.
+    let base = hdr_recipes(&image).remove(0);
+    let ordinary = base.profile.as_deref().unwrap().clone();
+    for profile in [ordinary.clone(), ordinary.as_hdr_for_test()] {
+        let hdr = profile.is_hdr();
+        let converted = Recipe {
+            negative: Some(crate::model::negative::NegativeConversion::new(
+                crate::model::negative::FilmType::Colour,
+            )),
+            profile: Some(std::sync::Arc::new(profile)),
+            ..base.clone()
+        };
+        let master = converted.resolved_hdr(&image.metadata).into_owned();
+        assert!(pixel_params_hdr(source, &master).is_none(), "{hdr}");
+        let sdr = converted.resolved(&image.metadata).into_owned();
+        assert_eq!(
+            crate::develop::pipeline::pixel_params::pixel_params(source, &sdr).is_some(),
+            !hdr
         );
     }
     Ok(())

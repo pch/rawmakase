@@ -81,8 +81,9 @@ impl SceneTone {
                 hdr: true,
             };
         }
-        // A print is SDR: an HDR master never renders a conversion
-        // (`model::hdr::check_recipe`).
+        // A print renders in SDR only: an HDR master refuses a conversion
+        // (`model::hdr::check_recipe`, and `check_hdr_file` for an HDR file), so the
+        // HDR stage above never prepares one.
         let printed;
         let (measures, shoulder) = if print {
             let shoulder = print::Shoulder::reaching((measures.max + r.exposure).exp2());

@@ -60,10 +60,12 @@ pub(crate) mod slot {
         // An HDR master's look channel curves (`tone::LookChannels`): their samples,
         // or -1 each.
         ENH_CHANNELS: 3,
-        // The profile's tone curve: its points, and how many; 0 for a print, which
-        // leaves it out (`CurveSet::print`).
+        // The profile's tone curve: its points, and how many.
         TONE: 1,
         TONE_COUNT: 1,
+        // 1 when the SDR profile stage applies that curve, 0 for a print, which leaves
+        // it out (`CurveSet::print`).
+        PROFILE_TONE: 1,
         // 1 for SDR rendered files using PV2012's profile tone operator, else 0.
         RENDERED_TONE: 1,
         LOCAL: 1,
@@ -642,14 +644,10 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
     };
     p.set(slot::RAW_VIBRANCE, &[raw_vibrance]);
     p.set(slot::ENH_CHANNELS, &[-1.; 3]);
-    if lut.print {
-        p.set(slot::TONE, &[-1.]);
-        p.set(slot::TONE_COUNT, &[0.]);
-    } else {
-        let tone = p.push(t.tone.iter().flatten().copied());
-        p.set(slot::TONE, &[tone]);
-        p.set(slot::TONE_COUNT, &[t.tone.len() as f32]);
-    }
+    let tone = p.push(t.tone.iter().flatten().copied());
+    p.set(slot::TONE, &[tone]);
+    p.set(slot::TONE_COUNT, &[t.tone.len() as f32]);
+    p.set(slot::PROFILE_TONE, &[!lut.print as u8 as f32]);
     p.set(slot::RENDERED_TONE, &[lut.rendered_tone as u8 as f32]);
     p.set(slot::EXPOSURE_EV, &[r.exposure + r.camera_exposure]);
     p.set(slot::GLOBAL_SH, &[r.shadows, r.highlights]);

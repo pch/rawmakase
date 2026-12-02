@@ -827,7 +827,7 @@ fn profile_finish(pro: vec3<f32>) -> vec3<f32> {
     }
     q = clamp(q, vec3(0.0), vec3(1.0));
     // A print has no tone curve (`CameraProfile::finish_without_tone`).
-    if p(P_TONE_COUNT) != 0.0 {
+    if p(P_PROFILE_TONE) != 0.0 {
         if p(P_RENDERED_TONE) != 0.0 {
             q = pv2012_tone_eval(q);
         } else {
