@@ -1393,3 +1393,34 @@ fn shots_of_the_preview_status_line() {
         );
     }
 }
+
+/// A converted negative's previews are made again once its conversion renders
+/// differently ([`crate::develop::negatives_rendered`]); an edit without one keeps
+/// its tag, so its previews aren't made again. The review's case: 0.10.0's previews
+/// of a negative, without the black point, were shown in the Library under the same
+/// tag as before.
+#[test]
+fn a_converted_negatives_previews_follow_its_rendering() {
+    use std::hash::{Hash, Hasher};
+    // The tag as it was before the conversion's rendering was part of it.
+    let before = |r: &Recipe| {
+        let mut identity = std::collections::hash_map::DefaultHasher::new();
+        crate::model::stored_recipe::to_text(r).hash(&mut identity);
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        ("stored recipe", identity.finish()).hash(&mut h);
+        crate::raw::developed().hash(&mut h);
+        format!("edit-{:016x}", h.finish())
+    };
+    let plain = Recipe {
+        exposure: 0.4,
+        ..Default::default()
+    };
+    let negative = Recipe {
+        negative: Some(crate::model::negative::NegativeConversion::new(
+            crate::model::negative::FilmType::Colour,
+        )),
+        ..plain.clone()
+    };
+    assert_eq!(EditSource::saved(plain.clone()).tag(), before(&plain));
+    assert_ne!(EditSource::saved(negative.clone()).tag(), before(&negative));
+}

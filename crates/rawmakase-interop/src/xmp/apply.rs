@@ -635,8 +635,9 @@ impl Preset {
 
     /// The note for white balance these settings carry that photo `m` ignores:
     /// Kelvin Temperature and Tint, and the named modes they stand for, apply to RAW
-    /// files only, as in Lightroom.
-    pub(crate) fn ignored_white_balance(&self, m: &Metadata) -> Option<String> {
+    /// files only, as in Lightroom. [`Preset::apply`] leaves it out without
+    /// saying so; [`Preset::apply_lenient`] says so.
+    pub fn ignored_white_balance(&self, m: &Metadata) -> Option<String> {
         let v = &self.settings;
         let kelvin = v.contains_key("Temperature")
             || v.contains_key("Tint")

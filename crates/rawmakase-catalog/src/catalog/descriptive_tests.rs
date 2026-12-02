@@ -115,6 +115,50 @@ fn undoing_a_capture_override_restores_the_sort_key() -> Result<()> {
 }
 
 #[test]
+fn shifting_capture_time_keeps_subseconds_and_offset() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog(1)?;
+    cat.set_capture(
+        ids[0],
+        &Capture {
+            captured: "2024-05-01T12:30:15".into(),
+            subsec: Some("12".into()),
+            offset: Some("+02:00".into()),
+        },
+    )?;
+    assert_eq!(cat.shift_capture(&ids, 90)?, 1);
+    assert_eq!(
+        cat.descriptive(ids[0])?.capture,
+        Some(Capture {
+            captured: "2024-05-01T12:31:45".into(),
+            subsec: Some("12".into()),
+            offset: Some("+02:00".into()),
+        })
+    );
+    assert_eq!(cat.photos()?[0].captured, "2024-05-01T12:31:45.120");
+    Ok(())
+}
+
+#[test]
+fn shifting_a_files_own_time_crosses_the_year_and_undoes() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog(2)?;
+    // The second photo's time is not read yet: it is left as it is.
+    cat.fill_capture_times(&[(ids[0], "2026-12-31T23:59:30.500".into())])?;
+    let before = cat.metadata_snapshot(&ids)?;
+    assert_eq!(cat.shift_capture(&ids, 60)?, 1);
+    let capture = cat.descriptive(ids[0])?.capture.unwrap();
+    assert_eq!(capture.captured, "2027-01-01T00:00:30");
+    assert_eq!(capture.subsec.as_deref(), Some("500"));
+    assert_eq!(cat.descriptive(ids[1])?.capture, None);
+    let sorted: Vec<String> = cat.photos()?.into_iter().map(|p| p.captured).collect();
+    assert!(sorted.contains(&"2027-01-01T00:00:30.500".to_string()));
+    cat.restore_metadata(&before, &[])?;
+    assert_eq!(cat.descriptive(ids[0])?.capture, None);
+    let sorted: Vec<String> = cat.photos()?.into_iter().map(|p| p.captured).collect();
+    assert!(sorted.contains(&"2026-12-31T23:59:30.500".to_string()));
+    Ok(())
+}
+
+#[test]
 fn undoing_another_field_keeps_a_time_filled_in_since() -> Result<()> {
     let (_dir, mut cat, ids) = catalog(1)?;
     let before = cat.metadata_snapshot(&ids)?;

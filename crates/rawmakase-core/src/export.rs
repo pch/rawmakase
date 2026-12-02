@@ -1,7 +1,7 @@
 //! Writing a developed photo to a file, as the desktop's Export does: JPEG,
 //! TIFF, PNG, JPEG XL, an HDR master or a gain map, in the color space and
 //! size the settings choose. With the `export` feature.
-use crate::{Error, Photo, Recipe, Result};
+use crate::{Error, Photo, Recipe, Result, UprightIssue};
 use rawmakase_cancel::Cancel;
 use rawmakase_decode::ai::denoise::AiService;
 use rawmakase_export::export::{Replace, job};
@@ -233,9 +233,9 @@ pub enum Notice {
         written: u64,
     },
     /// The edit's Guided Upright was solved for this photo as it was
-    /// exported, and its guides could not be solved as drawn: why, in
-    /// Develop's words. What it could correct was corrected.
-    GuidedUpright(&'static str),
+    /// exported, and its guides could not be solved as drawn: why, which
+    /// prints in Develop's words. What it could correct was corrected.
+    GuidedUpright(UprightIssue),
 }
 
 impl std::fmt::Display for Notice {
@@ -246,7 +246,7 @@ impl std::fmt::Display for Notice {
                 let note = rawmakase_export::export::OverLimit { limit, written };
                 write!(f, "{note}")
             }
-            Notice::GuidedUpright(why) => f.write_str(why),
+            Notice::GuidedUpright(why) => why.fmt(f),
         }
     }
 }
@@ -321,7 +321,7 @@ impl Photo {
         // measures it: a recipe measured when its preset was applied has
         // nothing left.
         if let Some(issue) = crate::edit::measure(&mut recipe, image.camera()) {
-            notices.push(Notice::GuidedUpright(issue.message()));
+            notices.push(Notice::GuidedUpright(issue));
         }
         let job = job::Photo {
             image: image.camera().clone(),

@@ -3585,6 +3585,55 @@ fn a_converted_rendered_scans_white_follows_its_highlights() {
     );
 }
 
+/// A converted rendered scan takes Highlights as a RAW scan does: its white is
+/// re-measured after them, and their map is a RAW's, not a rendered file's whose white
+/// is pinned at 1. The review's case: the TIFF kept its white from before Highlights,
+/// and the rendered file's near-white trim on Highlights up.
+#[test]
+fn a_converted_rendered_scan_takes_highlights_as_a_raw_scan() {
+    use crate::develop::quality::{Stage, render_stage};
+    use crate::model::negative::{FilmType, NegativeConversion};
+    let n = NegativeConversion {
+        film: FilmType::BlackWhite,
+        base: [0.5; 3],
+        dmin: [0.; 3],
+        dmax: [0.6; 3],
+    };
+    let out = |rendered: bool, highlights: f32| {
+        let mut im = crate::develop::negative::tests::image(64, 64, |x, y| {
+            let d = 0.3 + 0.9 * (x as f32 / 63.) * (0.5 + 0.5 * y as f32 / 63.);
+            [0.5 * 10f32.powf(-d); 3]
+        });
+        if rendered {
+            im.metadata.source = crate::camera_data::Source::Rendered;
+            im = crate::develop::rendered::to_scene(im);
+        }
+        let mut r = if rendered {
+            Recipe::for_rendered(&im.metadata)
+        } else {
+            Recipe::default()
+        };
+        r.negative = Some(n.clone());
+        r.highlights = highlights;
+        render_stage(&im, &r, Stage::SceneOutput, Cancel::NEVER)
+            .unwrap()
+            .pixels
+    };
+    // What Highlights does, apart from how either scan renders at 0: the file's own
+    // rendering differs from the RAW's by about a percent.
+    let (raw0, tiff0) = (out(false, 0.), out(true, 0.));
+    for highlights in [-1., -0.5, 0.5, 1.] {
+        let (raw, tiff) = (out(false, highlights), out(true, highlights));
+        let worst = (0..raw.len())
+            .map(|i| {
+                let effect = |a: &[[f32; 3]], at0: &[[f32; 3]]| a[i][1] / at0[i][1].max(1e-3);
+                (effect(&raw, &raw0) - effect(&tiff, &tiff0)).abs()
+            })
+            .fold(0f32, f32::max);
+        assert!(worst < 0.004, "Highlights {highlights}: {worst}");
+    }
+}
+
 /// Black & white film converts to equal channels before white balance: a scan of a
 /// toned base renders as greys at neutral white balance.
 #[test]

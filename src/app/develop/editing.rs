@@ -63,6 +63,7 @@ impl Editor {
     pub(in crate::app) fn begin_develop_frame(&mut self) -> EditFrame {
         let frame = self.begin_edit_frame();
         self.view.masking.leave();
+        self.settle_mask_selection();
         frame
     }
     /// A dial turned on a control surface is one History step once it pauses. A
