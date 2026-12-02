@@ -43,10 +43,10 @@
 //! What can't be moved (files the catalog doesn't know, a virtual copy of a
 //! photo elsewhere, a subfolder the catalog doesn't know, anything a
 //! photo's or a folder's own move refuses) stays where it is. A merged
-//! folder left holding nothing but folders and the files the system writes
-//! on its own goes to the Trash once its contents moved, as a folder moved
-//! to another drive does; one with anything left in it stays, with what is
-//! left.
+//! folder left holding nothing but the files the system writes on its own
+//! goes to the Trash once its contents moved, as a folder moved to another
+//! drive does; one with anything left in it, a folder that stayed
+//! included, stays, with what is left.
 //!
 //! The plan is made once with the user's choices left open: what the
 //! question counts doesn't depend on them, and [`Plan::choose`] picks the

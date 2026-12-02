@@ -165,8 +165,11 @@ pub(super) fn plan(
 /// once a merge emptied it ([`super::merge`]): as [`plan`] does, but for a
 /// folder the catalog may have no folder of its own at or below any more
 /// (its folders moved whole into the folder it was merged with). `None`
-/// when it holds anything but folders and the files the system writes on
-/// its own, or a photo of the catalog, or can't go to the Trash.
+/// when it holds anything but the files the system writes on its own: a
+/// photo of the catalog, any other file, or a folder, which is one the
+/// merge left where it is (the catalog doesn't know it, or a file there has
+/// its name); or when it can't go to the Trash. The folders merged into it
+/// are planned first, deepest first, so those emptied are gone by then.
 pub(super) fn plan_emptied(
     catalog: &Catalog,
     disk: &dyn Disk,
@@ -181,10 +184,11 @@ pub(super) fn plan_emptied(
     let plan = plan_known(catalog, disk, trash, root, folder, batch).ok()?;
     let tree = plan.trash_tree?;
     let empty = tree.state.photos.is_empty()
+        && tree.state.folders.iter().all(|(_, l)| l == folder)
         && tree
             .entries
             .iter()
-            .all(|e| e.identity.is_none() || exempt(&e.rel));
+            .all(|e| e.rel.as_os_str().is_empty() || (e.identity.is_some() && exempt(&e.rel)));
     empty.then_some(tree)
 }
 

@@ -137,6 +137,76 @@ fn a_merge_runs_as_the_steps_it_is_made_of() -> Result<()> {
     Ok(())
 }
 
+/// Merges `a/d1` into `b/d1` with both kept where a name is taken; nothing
+/// is left to recover.
+fn merged(fx: &mut Fx) -> Result<()> {
+    let trash = FakeTrash::new(fx);
+    let plan = planned(fx, moving(fx, "a/d1", "b"), &Faulty::default(), KEEP_BOTH);
+    let outcome = execute::execute_with(
+        &mut fx.cat,
+        plan.confirm(),
+        &trash,
+        Cancel::NEVER,
+        &Faulty::default(),
+    )?;
+    assert!(
+        results(&outcome)
+            .iter()
+            .all(|r| !matches!(r, ItemResult::NeedsRecovery(_))),
+        "{outcome:?}"
+    );
+    Ok(())
+}
+
+/// A folder the catalog doesn't know stays where it is, empty or not, and
+/// so does the folder holding it.
+#[test]
+fn an_empty_folder_the_catalog_doesnt_know_stays_with_its_folder() -> Result<()> {
+    let mut fx = fixture(&["a/d1/x.NEF", "b/d1/w.NEF"]);
+    std::fs::create_dir(fx.root.join("a/d1/empty"))?;
+    merged(&mut fx)?;
+    assert!(fx.root.join("b/d1/x.NEF").is_file());
+    assert!(fx.root.join("a/d1/empty").is_dir(), "it stayed");
+    Ok(())
+}
+
+/// A folder of the catalog that stays, because a file there has its name,
+/// stays in the catalog and on disk, though it is empty.
+#[test]
+fn an_empty_folder_of_the_catalog_that_stays_is_kept() -> Result<()> {
+    let mut fx = fixture(&["a/d1/x.NEF", "b/d1/w.NEF"]);
+    let made = fx.plan(FileOp::CreateFolder {
+        root: fx.root_id(),
+        parent: "a/d1".into(),
+        name: "sub".into(),
+        then_move: Vec::new(),
+    });
+    let trash = FakeTrash::new(&fx);
+    let outcome = execute::execute_with(
+        &mut fx.cat,
+        made.confirm(),
+        &trash,
+        Cancel::NEVER,
+        &Faulty::default(),
+    )?;
+    assert!(fx.root.join("a/d1/sub").is_dir(), "{outcome:?}");
+    std::fs::write(fx.root.join("b/d1/sub"), b"a file")?;
+    let plan = planned(&fx, moving(&fx, "a/d1", "b"), &Faulty::default(), KEEP_BOTH);
+    let [m] = &plan.summary().merges[..] else {
+        panic!("{:?}", plan.summary())
+    };
+    assert_eq!(m.left.len(), 1, "{m:?}");
+    merged(&mut fx)?;
+    assert!(fx.root.join("b/d1/x.NEF").is_file());
+    assert!(fx.root.join("a/d1/sub").is_dir(), "it stayed");
+    let sub = fx.root.join("a/d1/sub");
+    assert!(
+        fx.cat.folders()?.iter().any(|f| f.path == sub),
+        "it is still a folder of the catalog"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_merge_planned_again_under_the_lock_runs_only_as_confirmed() -> Result<()> {
     let mut fx = days();

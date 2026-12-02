@@ -383,7 +383,7 @@ impl Run<'_> {
     /// under free names), its duplicates to the Trash with
     /// [`super::Duplicates::Trash`] (each while the files there are still the
     /// ones compared), and then the folder itself to the Trash when nothing
-    /// but folders and the files the system writes is left in it.
+    /// but the files the system writes is left in it.
     /// `false` when a folder in it was left unfinished, which stops the run.
     fn merge(
         &self,
