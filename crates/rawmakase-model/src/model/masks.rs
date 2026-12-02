@@ -441,15 +441,15 @@ pub fn duplicate(groups: &mut Vec<MaskGroup>, index: usize) -> Result<usize, Mas
     let mut copy = groups[index].clone();
     if !copy.name.is_empty() {
         const SUFFIX: &str = " copy";
-        let mut end = copy.name.len().min(MAX_NAME_BYTES - SUFFIX.len());
-        while !copy.name.is_char_boundary(end) {
-            end -= 1;
-        }
-        copy.name.truncate(end);
+        copy.name.truncate(cut(&copy.name, MAX_NAME_BYTES - SUFFIX.len()).len());
         copy.name.push_str(SUFFIX);
     }
     groups.insert(index + 1, copy);
     Ok(index + 1)
+}
+/// `name` cut to at most `bytes` bytes, at a character's start.
+fn cut(name: &str, bytes: usize) -> &str {
+    &name[..name.floor_char_boundary(bytes)]
 }
 /// The content IDs of the rasters `groups` refer to, in order, with repeats.
 pub fn bitmap_ids(groups: &[MaskGroup]) -> impl Iterator<Item = &str> {
