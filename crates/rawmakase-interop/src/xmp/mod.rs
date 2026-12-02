@@ -8,6 +8,7 @@ pub mod local;
 pub(crate) mod look;
 mod parse;
 pub mod preset_write;
+pub mod sidecar;
 pub mod write;
 use crate::color::curve::ToneCurve;
 pub use parse::parse;

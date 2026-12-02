@@ -101,7 +101,12 @@ pub use models::{Collection, CollectionKind, Folder, Photo, QUICK_COLLECTION};
 pub use opener::{FileReaders, Opener};
 pub use rule_inputs::{KeywordNode, RuleTexts};
 pub use sequences::SavedSequence;
-pub use sidecar::{RawXmpReader, SidecarReport, read_file as read_file_metadata, sidecars};
+pub use sidecar::{
+    RawXmpReader, SidecarAcquire, SidecarGuard, SidecarNaming, SidecarReport, SidecarSettings,
+    SidecarSnapshot, WriteOutcome as SidecarWriteOutcome, WriteTarget as SidecarWriteTarget,
+    read_file as read_file_metadata, sidecars, write_file as write_sidecar_file,
+    write_target as sidecar_write_target,
+};
 pub use snapshots::{Snapshot, SnapshotSettings};
 pub use stacks::{
     BurstCandidate, SavedStack, StackChange, StackPlace, StackState, StacksChanged, auto_stacks,
@@ -348,17 +353,37 @@ impl Catalog {
     /// Sets rating, flag and label of several photos in one transaction:
     /// all of them are saved, or none.
     pub fn set_metadata_of(&mut self, changes: &[(PhotoId, i32, i32, String)]) -> Result<()> {
+        row! {
+            struct Current {
+                rating: i32,
+                flag: i32,
+                label: String,
+            }
+        }
         self.db.write(|w| {
             for (id, rating, flag, label) in changes {
                 ensure!((0..=5).contains(rating), "Rating must be between 0 and 5");
                 ensure!((-1..=1).contains(flag), "Invalid pick/reject flag");
-                ensure!(
-                    w.execute(
-                        sql!("UPDATE photos SET rating=?,flag=?,label=? WHERE id=?"),
-                        &[rating, flag, label, id]
-                    )? == 1,
-                    "Unknown photo"
-                );
+                let current: Option<Current> = w.read_optional(
+                    sql!("SELECT rating, flag, label FROM photos WHERE id=?"),
+                    &[id],
+                )?;
+                let current = current.ok_or_else(|| anyhow::anyhow!("Unknown photo"))?;
+                let mut mask = crate::xmp::sidecar::SidecarFields::EMPTY;
+                if current.rating != *rating {
+                    mask |= crate::xmp::sidecar::SidecarFields::RATING;
+                }
+                if current.flag != *flag {
+                    mask |= crate::xmp::sidecar::SidecarFields::FLAG;
+                }
+                if current.label != *label {
+                    mask |= crate::xmp::sidecar::SidecarFields::LABEL;
+                }
+                w.execute(
+                    sql!("UPDATE photos SET rating=?,flag=?,label=? WHERE id=?"),
+                    &[rating, flag, label, id],
+                )?;
+                sidecar::enqueue_if_auto(w, &[*id], mask)?;
             }
             Ok(())
         })

@@ -56,6 +56,7 @@ pub(in crate::app) enum Kind {
     FolderSync,
     EditInWatch,
     LibraryPreviews,
+    SidecarWrite,
     MapTiles,
 }
 
@@ -65,7 +66,12 @@ enum Label {
     Fixed(&'static str),
     /// The batch edit's own name: Sync Settings, Auto Settings or a preset's.
     Batch,
+    /// Only waits while an explicit manual Save Metadata to Files batch runs.
+    ManualSidecarSave,
 }
+
+/// What the close guard calls a manual Save Metadata to Files batch.
+pub(in crate::app) const SIDECAR_SAVE: &str = "saving metadata to files";
 
 /// What the close guard calls an export or preview a control command started.
 /// `pending_work` matches on these names to offer what can be done instead.
@@ -573,6 +579,33 @@ const WORK: &[Row] = &[
                 .unwrap_or_default()
         }),
     },
+    // Background XMP sidecar writing and manual Save Metadata to Files.
+    // Closing waits only while an explicit manual batch runs; automatic writes
+    // stay persisted in `sidecar_pending` and resume on next open if cut off.
+    Row {
+        kind: Kind::SidecarWrite,
+        running: Some(|e| e.library.as_ref().is_some_and(|l| l.sidecar_writer_busy())),
+        closing: Some(Label::ManualSidecarSave),
+        status: Some(|e| {
+            let (manual, done, total) = e.library.as_ref()?.sidecar_progress()?;
+            // Manual batches draw their own top-bar progress with Stop.
+            if manual || total == 0 {
+                return None;
+            }
+            Some(work(
+                "sidecar",
+                &format!("Writing XMP sidecars ({done} / {total})"),
+            ))
+        }),
+        slows_previews: false,
+        pauses_checksums: false,
+        stop: Some(|e, _| {
+            e.library
+                .as_mut()
+                .map(|library| vec![library.close_sidecar_writer()])
+                .unwrap_or_default()
+        }),
+    },
     // Map tiles are fetched only while the map shows; no status or spinner.
     Row {
         kind: Kind::MapTiles,
@@ -603,6 +636,11 @@ impl Editor {
             .find_map(|row| match row.closing? {
                 Label::Fixed(text) => Some(text.into()),
                 Label::Batch => self.activity.batch().map(|b| b.name().to_string().into()),
+                Label::ManualSidecarSave => self
+                    .library
+                    .as_ref()
+                    .is_some_and(|l| l.sidecar_manual_running())
+                    .then(|| SIDECAR_SAVE.into()),
             })
     }
     /// What the user started that is still running and has no place of its own

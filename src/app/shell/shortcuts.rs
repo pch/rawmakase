@@ -335,6 +335,7 @@ static GENERAL: &[Row] = &[
         "Fold / open Presets, Looks and History",
     ),
     row(&[Keys(&b::VIRTUAL_COPY)], "Create virtual copy"),
+    row(&[Keys(&b::SAVE_METADATA)], "Save metadata to files"),
     row(&[Keys(&b::EDIT_IN)], "Edit in the first external editor"),
     row(
         &[Keys(&b::IMPORT_PHOTOS)],

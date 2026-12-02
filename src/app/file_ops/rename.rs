@@ -398,6 +398,7 @@ impl Editor {
         if !self.activity.begin_file_change() {
             return;
         }
+        let pause_gate = self.library.as_ref().map(|l| l.sidecar_pause_gate());
         if let Some(library) = &mut self.library {
             library.suspend_background_reads();
         }
@@ -411,9 +412,12 @@ impl Editor {
             self.tx.clone(),
             self.context.clone(),
             move |tx| {
-                let ordered = crate::environment::catalogs()
-                    .open(&location)
-                    .map_err(|e| format!("{e:#}"))
+                let ordered = super::wait_for_sidecar_idle(pause_gate.as_deref())
+                    .and_then(|()| {
+                        crate::environment::catalogs()
+                            .open(&location)
+                            .map_err(|e| format!("{e:#}"))
+                    })
                     .and_then(|catalog| {
                         file_ops::rename_order(&catalog, &photos).map_err(|e| e.to_string())
                     });

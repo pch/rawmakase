@@ -300,7 +300,7 @@ fn digikam_label(number: &str) -> Option<String> {
 
 /// An XMP date ("2024-05-01T12:30:15.12+02:00") with its time; a date alone
 /// is not a capture time.
-fn capture(text: &str) -> Option<Capture> {
+pub(super) fn capture(text: &str) -> Option<Capture> {
     let text = text.trim();
     let (date, rest) = text.split_once('T')?;
     let date_ok = date.len() == 10

@@ -241,12 +241,25 @@ impl Library {
                 .warn("Still reading metadata from files; try again when it's done");
             return Ok(());
         }
+        // Pause SidecarWriter immediately (non-blocking) and wait for at most
+        // one in-flight sidecar write off the UI thread before reading files.
+        self.sidecar_writer.set_paused(true);
+        let pause_gate = self.sidecar_writer.pause_gate();
+        let waited = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.reread = Some(Reread {
             paths: photos.iter().cloned().collect(),
             reader: crate::catalog_session::background::Reader::start(
                 photos,
                 self.wake(),
-                |path| {
+                move |path| {
+                    if !waited.swap(true, std::sync::atomic::Ordering::AcqRel)
+                        && let Err(why) =
+                            pause_gate.wait_idle(super::sidecar_writer::PAUSE_WAIT_TIMEOUT)
+                    {
+                        let mut report = crate::catalog::SidecarReport::default();
+                        report.unreadable.push((path.to_path_buf(), why.into()));
+                        return ((None, report), None);
+                    }
                     let read = crate::catalog_session::read_file_metadata(path);
                     // The file is opened again only when the camera's counts.
                     let location =
@@ -268,6 +281,12 @@ impl Library {
     /// change that may give photos' ids to others.
     pub(in crate::app) fn cancel_reread(&mut self) {
         if self.reread.take().is_some() {
+            if !self.reads_suspended {
+                self.sidecar_writer.set_paused(false);
+                if self.session.sidecar_settings().auto_write {
+                    self.sidecar_writer.nudge_auto();
+                }
+            }
             self.messages
                 .note("Read Metadata from Files stopped; nothing was read");
             self.reread_finished = true;
@@ -303,6 +322,12 @@ impl Library {
         let reread = self.reread.take().unwrap();
         if let Err(e) = self.finish_reread(reread) {
             self.messages.fail(format!("Metadata not read: {e:#}"));
+        }
+        if !self.reads_suspended {
+            self.sidecar_writer.set_paused(false);
+            if self.session.sidecar_settings().auto_write {
+                self.sidecar_writer.nudge_auto();
+            }
         }
         self.reread_finished = true;
     }

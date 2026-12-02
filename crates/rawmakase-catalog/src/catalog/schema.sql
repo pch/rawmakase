@@ -465,3 +465,15 @@ CREATE TABLE IF NOT EXISTS photo_uuids (
     photo INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
     uuid TEXT NOT NULL UNIQUE
 );
+
+-- Master photos whose metadata changed while automatic XMP sidecar writing
+-- is enabled, waiting to be written to disk. `seq` comes from the monotonic
+-- `sidecar_seq` counter in `catalog_counters` and is never reused, so a
+-- compare-and-swap delete never drops a newer edit. `fields` is a bitmask
+-- of changed field groups (`SidecarFields`), OR-ed on conflict so automatic
+-- writes patch only fields changed in RAWmakase.
+CREATE TABLE IF NOT EXISTS sidecar_pending (
+    photo INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    fields INTEGER NOT NULL
+);

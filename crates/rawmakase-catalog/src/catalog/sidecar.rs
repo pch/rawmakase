@@ -3,18 +3,23 @@
 //! reader the app passes in): when a folder is added, for its
 //! new photos, and on Read Metadata from Files, for photos already in the
 //! catalog. Never at render time; the catalog stays the source of truth.
-use super::db::{LightroomWrite, Write, sql, sqlite_sql};
+use super::db::{LightroomWrite, Reads, Write, sql, sqlite_sql};
 use super::value::{TextOrBlob, row};
-use super::{Catalog, PhotoId};
+use super::{Catalog, FolderId, PhotoId, RootId};
 use crate::jpeg::{APP1, Segments};
 use crate::storage::RasterFormat;
 use crate::xml::ns::JPEG_HEADER;
 use crate::xmp::descriptive::{self, Read};
+use crate::xmp::sidecar::{MAX_SIDECAR_BYTES, MergeOutcome, SidecarFields, SidecarMetadata};
+use crate::xmp::write::KeywordPath;
 use crate::{isobmff, riff};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
+use std::hash::{BuildHasher, Hasher};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What reading sidecars found besides the metadata.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -597,3 +602,589 @@ pub(super) fn copy_lightroom_metadata(lr: &mut LightroomWrite<'_>) -> Result<usi
 #[cfg(test)]
 #[path = "sidecar_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "sidecar_write_tests.rs"]
+mod write_tests;
+
+/// Catalog `meta` key for automatic XMP sidecar writing (`"1"` or `"0"`).
+pub(super) const SIDECAR_AUTO_WRITE: &str = "sidecar_auto_write";
+/// Catalog `meta` key for new sidecar naming (`"full"` or `"stem"`).
+const SIDECAR_NAMING: &str = "sidecar_naming";
+/// `catalog_counters` key for monotonic, never-reused `sidecar_pending.seq`.
+const SIDECAR_SEQ_COUNTER: &str = "sidecar_seq";
+
+/// How newly created XMP sidecars are named beside RAW files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SidecarNaming {
+    /// `IMG_1234.ARW.xmp` (digiKam and darktable default).
+    #[default]
+    FullExtension,
+    /// `IMG_1234.xmp` for RAWs when no other file in the folder shares that
+    /// stem sidecar (Lightroom convention); non-RAWs always use `<file>.xmp`.
+    StemForRaw,
+}
+
+impl SidecarNaming {
+    fn as_meta(self) -> &'static str {
+        match self {
+            Self::FullExtension => "full",
+            Self::StemForRaw => "stem",
+        }
+    }
+
+    fn from_meta(value: Option<&str>) -> Self {
+        match value {
+            Some("stem") => Self::StemForRaw,
+            _ => Self::FullExtension,
+        }
+    }
+}
+
+/// Per-catalog XMP sidecar writing preferences stored in `meta`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SidecarSettings {
+    pub auto_write: bool,
+    pub naming: SidecarNaming,
+}
+
+/// Resolved destination path for writing a photo's XMP sidecar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriteTarget {
+    /// Sidecar file path to create or update in place.
+    pub path: PathBuf,
+    /// When a RAW shares a stem sidecar (`IMG_1.xmp`) with another RAW in the
+    /// same folder, `path` falls back to `<file>.xmp` and `seed_from` points to
+    /// the shared stem sidecar so foreign tags carry over instead of being
+    /// shadowed by a blank file.
+    pub seed_from: Option<PathBuf>,
+}
+
+/// Outcome of writing one photo's XMP sidecar to disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WriteOutcome {
+    Written(PathBuf),
+    Unchanged(PathBuf),
+    Offline(PathBuf),
+    Missing(PathBuf),
+}
+
+/// Guard holding the catalog's operation lock for one XMP sidecar write.
+#[must_use]
+pub struct SidecarGuard {
+    _lock: Option<super::file_ops::OperationLock>,
+}
+
+/// Result of preparing a catalog for one XMP sidecar write.
+pub enum SidecarAcquire {
+    /// Ready to snapshot, write one sidecar, and CAS-complete while holding the guard.
+    Acquired(SidecarGuard),
+    /// Another process or in-process file operation holds the operation lock.
+    Busy,
+    /// Unfinished file operations exist; defer sidecar writes until recovery finishes.
+    Unresolved,
+}
+
+fn full_xmp_path(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_owned();
+    name.push(SUFFIX);
+    PathBuf::from(name)
+}
+
+fn stem_xmp_path(file: &Path) -> PathBuf {
+    let mut name = file.with_extension("").into_os_string();
+    name.push(SUFFIX);
+    PathBuf::from(name)
+}
+
+/// Resolves which sidecar path `file` should write to, honoring any existing
+/// unshared sidecar (preserving its `.xmp`/`.XMP` casing) and avoiding shared
+/// stem collisions between multiple RAWs in the same folder.
+pub fn write_target(file: &Path, naming: SidecarNaming) -> WriteTarget {
+    let parent = crate::storage::parent_dir(file);
+    let stem_path = stem_xmp_path(file);
+    let full_path = full_xmp_path(file);
+    let stem_key = stem_path.file_name().map(caseless);
+    let full_key = full_path.file_name().map(caseless);
+    let self_name = file.file_name();
+
+    // Check whether any other entry in the folder would read `<stem>.xmp`.
+    let stem_shared = if crate::storage::is_raw(file) {
+        match (std::fs::read_dir(parent), &stem_key) {
+            (Ok(entries), Some(stem_key)) => {
+                let mut shared = false;
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    if self_name.is_some_and(|own| own == name) {
+                        continue;
+                    }
+                    if caseless(&name) == *stem_key {
+                        continue;
+                    }
+                    if sidecar_names_caseless(Path::new(&name))
+                        .iter()
+                        .any(|candidate| candidate == stem_key)
+                    {
+                        shared = true;
+                        break;
+                    }
+                }
+                shared
+            }
+            // If the folder cannot be listed, err toward the unshared full name.
+            _ => true,
+        }
+    } else {
+        false
+    };
+
+    if let Some(found) = sidecars(file).into_iter().next() {
+        let is_full = found
+            .file_name()
+            .zip(full_key)
+            .is_some_and(|(name, key)| caseless(name) == key);
+        if is_full || !stem_shared {
+            return WriteTarget {
+                path: found,
+                seed_from: None,
+            };
+        }
+        return WriteTarget {
+            path: full_path,
+            seed_from: Some(found),
+        };
+    }
+
+    if naming == SidecarNaming::StemForRaw && crate::storage::is_raw(file) && !stem_shared {
+        WriteTarget {
+            path: stem_path,
+            seed_from: None,
+        }
+    } else {
+        WriteTarget {
+            path: full_path,
+            seed_from: None,
+        }
+    }
+}
+
+fn read_sidecar_text(path: &Path) -> Result<String> {
+    let size = std::fs::metadata(path)
+        .with_context(|| format!("could not read {}", path.display()))?
+        .len();
+    ensure!(size <= MAX_SIDECAR_BYTES as u64, "too large for a sidecar");
+    let bytes =
+        std::fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
+    ensure!(bytes.len() <= MAX_SIDECAR_BYTES, "too large for a sidecar");
+    decode(&bytes)
+}
+
+/// Strips a leading `<?xml ...?>` declaration from decoded UTF-8 seed XML so
+/// writing UTF-8 bytes never keeps a stale `encoding="UTF-16"` header.
+fn strip_xml_decl(xml: &str) -> &str {
+    let trimmed = xml.trim_start_matches('\u{feff}').trim_start();
+    if let Some(rest) = trimmed.strip_prefix("<?xml")
+        && let Some(end) = rest.find("?>")
+    {
+        return rest[end + 2..].trim_start_matches(['\r', '\n']);
+    }
+    xml
+}
+
+struct StagedCleanup(Option<PathBuf>);
+impl Drop for StagedCleanup {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+static STAGE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Creates a unique `rawmakase-<rand>.partial` staging file in `dir` with
+/// `O_CREAT | O_EXCL` so new sidecars inherit the process umask (typically
+/// `0o644` on Unix) rather than `tempfile`'s forced `0o600`.
+fn create_staging_file(dir: &Path) -> std::io::Result<(std::fs::File, PathBuf)> {
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u32(std::process::id());
+    hasher.write_u64(STAGE_COUNTER.fetch_add(1, Ordering::Relaxed));
+    let seed = hasher.finish();
+    for attempt in 0u64..64 {
+        let token = seed.wrapping_add(attempt.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let path = dir.join(format!("rawmakase-{token:016x}.partial"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => return Ok((file, path)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not allocate a unique sidecar staging file",
+    ))
+}
+
+/// Writes or merges `data` into `photo_path`'s XMP sidecar atomically.
+/// Never modifies the photo file itself; never creates an orphan sidecar when
+/// the photo file is missing or its volume is offline.
+pub fn write_file(
+    photo_path: &Path,
+    volume_online: bool,
+    naming: SidecarNaming,
+    data: &SidecarMetadata,
+    fields: SidecarFields,
+) -> Result<WriteOutcome> {
+    if !photo_path.is_file() {
+        return Ok(if volume_online {
+            WriteOutcome::Missing(photo_path.to_path_buf())
+        } else {
+            WriteOutcome::Offline(photo_path.to_path_buf())
+        });
+    }
+
+    let target = write_target(photo_path, naming);
+    let replacing = std::fs::symlink_metadata(&target.path).is_ok();
+
+    let content = if replacing {
+        let existing_xml = read_sidecar_text(&target.path)?;
+        match crate::xmp::sidecar::merge(&existing_xml, data, fields)? {
+            MergeOutcome::Written(xml) => xml,
+            MergeOutcome::Unchanged => return Ok(WriteOutcome::Unchanged(target.path)),
+        }
+    } else if let Some(seed) = &target.seed_from {
+        // Creating `<file>.xmp` from a shared stem sidecar: validate and merge
+        // `seed` so foreign tags carry over; refuse on unreadable/malformed seed.
+        let seed_xml = read_sidecar_text(seed)?;
+        match crate::xmp::sidecar::merge(&seed_xml, data, SidecarFields::ALL)? {
+            MergeOutcome::Written(xml) => xml,
+            MergeOutcome::Unchanged => strip_xml_decl(&seed_xml).to_string(),
+        }
+    } else {
+        crate::xmp::sidecar::write_new(data)
+    };
+
+    let parent = crate::storage::parent_dir(&target.path);
+    let existing_perms = if replacing {
+        std::fs::metadata(&target.path)
+            .ok()
+            .map(|m| m.permissions())
+    } else {
+        None
+    };
+
+    let (mut file, staged_path) = create_staging_file(parent)
+        .with_context(|| format!("could not stage sidecar in {}", parent.display()))?;
+    let mut cleanup = StagedCleanup(Some(staged_path.clone()));
+
+    file.write_all(content.as_bytes())
+        .with_context(|| format!("could not write {}", staged_path.display()))?;
+    if let Some(perms) = existing_perms {
+        let _ = file.set_permissions(perms);
+    }
+    if replacing {
+        // Best-effort: volumes without xattrs (FAT/exFAT/tmpfs) still succeed.
+        let _ = crate::fsops::copy_extras(&target.path, &staged_path, Some(&file));
+    }
+    file.sync_all()
+        .with_context(|| format!("could not sync {}", staged_path.display()))?;
+    drop(file);
+
+    std::fs::rename(&staged_path, &target.path)
+        .with_context(|| format!("could not replace sidecar {}", target.path.display()))?;
+    cleanup.0 = None;
+    let _ = crate::storage::sync_dir(parent);
+
+    Ok(WriteOutcome::Written(target.path))
+}
+
+/// Enqueues master photos in `ids` into `sidecar_pending` with `fields` inside
+/// an active write transaction, only when `sidecar_auto_write` is enabled.
+pub(super) fn enqueue_if_auto(
+    w: &mut Write<'_>,
+    ids: &[PhotoId],
+    fields: SidecarFields,
+) -> Result<()> {
+    if ids.is_empty() || fields.is_empty() {
+        return Ok(());
+    }
+    let enabled: Option<String> = w.read_optional(
+        sql!("SELECT value FROM meta WHERE key=?"),
+        &[&SIDECAR_AUTO_WRITE],
+    )?;
+    if enabled.as_deref() != Some("1") {
+        return Ok(());
+    }
+
+    // Filter to unique master photos (`master_id IS NULL`).
+    let mut masters = Vec::new();
+    let mut seen = HashSet::new();
+    for &id in ids {
+        if !seen.insert(id) {
+            continue;
+        }
+        let is_master: Option<Option<PhotoId>> =
+            w.read_optional(sql!("SELECT master_id FROM photos WHERE id=?"), &[&id])?;
+        if matches!(is_master, Some(None)) {
+            masters.push(id);
+        }
+    }
+    if masters.is_empty() {
+        return Ok(());
+    }
+
+    let last: Option<i64> = w.read_optional(
+        sql!("SELECT value FROM catalog_counters WHERE name=?"),
+        &[&SIDECAR_SEQ_COUNTER],
+    )?;
+    let mut seq = last.unwrap_or(0);
+    let mask = i64::from(fields.bits());
+    for id in masters {
+        seq += 1;
+        w.execute(
+            sql!(
+                "INSERT INTO sidecar_pending(photo, seq, fields) VALUES (?, ?, ?)
+                 ON CONFLICT(photo) DO UPDATE SET
+                     seq = excluded.seq,
+                     fields = sidecar_pending.fields | excluded.fields"
+            ),
+            &[&id, &seq, &mask],
+        )?;
+    }
+    w.execute(
+        sql!(
+            "INSERT INTO catalog_counters(name, value) VALUES (?, ?)
+             ON CONFLICT(name) DO UPDATE SET value = excluded.value"
+        ),
+        &[&SIDECAR_SEQ_COUNTER, &seq],
+    )?;
+    Ok(())
+}
+
+/// Resolves one folder's path on `computer` inside `db`.
+fn folder_path(db: &impl Reads, folder: FolderId, computer: &str) -> Result<PathBuf> {
+    row! {
+        struct FolderRow {
+            root: RootId,
+            original: String,
+            relative: String,
+            logical: Option<String>,
+        }
+    }
+    row! {
+        struct LocRow {
+            relative: String,
+            path: String,
+        }
+    }
+    let Some(f): Option<FolderRow> = db.read_optional(
+        sql!(
+            "SELECT f.root, r.original_path, f.relative_path, p.path
+             FROM folders f JOIN roots r ON r.id = f.root
+             LEFT JOIN folder_paths p ON p.folder = f.id
+             WHERE f.id = ?"
+        ),
+        &[&folder],
+    )?
+    else {
+        return Ok(PathBuf::new());
+    };
+    let locs: Vec<LocRow> = db.read(
+        sql!(
+            "SELECT relative_path, path FROM folder_locations
+             WHERE root = ? AND computer = ? ORDER BY relative_path"
+        ),
+        &[&f.root, &computer],
+    )?;
+    let own: Vec<(String, PathBuf)> = locs
+        .into_iter()
+        .map(|l| (l.relative, PathBuf::from(l.path)))
+        .collect();
+    let relative = f
+        .logical
+        .unwrap_or_else(|| super::locations::logical_from_legacy(&f.original, &f.relative));
+    Ok(
+        super::locations::resolve_in(&f.original, &own, &relative, cfg!(windows))
+            .unwrap_or_default(),
+    )
+}
+
+/// Consistent catalog snapshot for writing a master photo's XMP sidecar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SidecarSnapshot {
+    /// Resolved path to the master photo file on this computer.
+    pub path: PathBuf,
+    /// Pending queue entry `(seq, fields)` captured in the same snapshot, if any.
+    pub pending: Option<(i64, SidecarFields)>,
+    /// Full catalog metadata to write or merge into the sidecar.
+    pub data: SidecarMetadata,
+}
+
+impl Catalog {
+    /// Per-catalog XMP sidecar writing settings.
+    pub fn sidecar_settings(&self) -> Result<SidecarSettings> {
+        let auto_write = self.meta(SIDECAR_AUTO_WRITE)?.as_deref() == Some("1");
+        let naming = SidecarNaming::from_meta(self.meta(SIDECAR_NAMING)?.as_deref());
+        Ok(SidecarSettings { auto_write, naming })
+    }
+
+    /// Updates per-catalog XMP sidecar writing settings. Turning `auto_write`
+    /// from `true` to `false` clears any queued `sidecar_pending` rows in the
+    /// same transaction so re-enabling it later never writes stale edits.
+    pub fn set_sidecar_settings(&mut self, settings: SidecarSettings) -> Result<()> {
+        self.db.write(|w| {
+            let was_auto: Option<String> = w.read_optional(
+                sql!("SELECT value FROM meta WHERE key=?"),
+                &[&SIDECAR_AUTO_WRITE],
+            )?;
+            if was_auto.as_deref() == Some("1") && !settings.auto_write {
+                w.execute(sql!("DELETE FROM sidecar_pending"), &[])?;
+            }
+            super::set_meta(
+                w,
+                SIDECAR_AUTO_WRITE,
+                if settings.auto_write { "1" } else { "0" },
+            )?;
+            super::set_meta(w, SIDECAR_NAMING, settings.naming.as_meta())?;
+            Ok(())
+        })
+    }
+
+    /// Lists pending automatic sidecar writes `(photo, seq)` for candidate
+    /// selection only. Callers must read `(seq, fields)` atomically from
+    /// [`Self::sidecar_snapshot`] for both writing and CAS completion.
+    pub fn pending_sidecars(&self) -> Result<Vec<(PhotoId, i64)>> {
+        row! {
+            struct PendingRow {
+                photo: PhotoId,
+                seq: i64,
+            }
+        }
+        let rows: Vec<PendingRow> = self.db.read(
+            sql!("SELECT photo, seq FROM sidecar_pending ORDER BY seq, photo"),
+            &[],
+        )?;
+        Ok(rows.into_iter().map(|r| (r.photo, r.seq)).collect())
+    }
+
+    /// Number of master photos queued in `sidecar_pending`.
+    pub fn pending_sidecar_count(&self) -> Result<usize> {
+        let count: i64 = self
+            .db
+            .read_one(sql!("SELECT count(*) FROM sidecar_pending"), &[])?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
+    /// Acquires the operation lock and verifies no unfinished file operations
+    /// exist before writing one sidecar.
+    pub fn acquire_sidecar_write(&self) -> Result<SidecarAcquire> {
+        match super::file_ops::try_acquire_for_sidecar(self) {
+            Ok(lock) => {
+                if super::file_ops::any_unresolved(&self.db)? {
+                    return Ok(SidecarAcquire::Unresolved);
+                }
+                Ok(SidecarAcquire::Acquired(SidecarGuard { _lock: Some(lock) }))
+            }
+            Err(super::file_ops::FileOpError::Busy) => Ok(SidecarAcquire::Busy),
+            Err(super::file_ops::FileOpError::Unsupported(_)) => {
+                if super::file_ops::any_unresolved(&self.db)? {
+                    return Ok(SidecarAcquire::Unresolved);
+                }
+                Ok(SidecarAcquire::Acquired(SidecarGuard { _lock: None }))
+            }
+            Err(e) => Err(anyhow::anyhow!("{e}")),
+        }
+    }
+
+    /// Reads master photo `id`'s path, pending `(seq, fields)` (if any), and
+    /// full [`SidecarMetadata`] in one consistent snapshot. Returns `None` for
+    /// virtual copies or photos no longer in the catalog.
+    pub fn sidecar_snapshot(
+        &self,
+        id: PhotoId,
+        creator_tool: &str,
+        now: &str,
+    ) -> Result<Option<SidecarSnapshot>> {
+        row! {
+            struct PhotoRow {
+                folder: FolderId,
+                filename: String,
+                rating: i32,
+                flag: i32,
+                label: String,
+                master: Option<PhotoId>,
+            }
+        }
+        row! {
+            struct PendingRow {
+                seq: i64,
+                fields: i64,
+            }
+        }
+        let computer = self.opener.computer.id.clone();
+        self.db.snapshot(|s| {
+            let Some(photo): Option<PhotoRow> = s.read_optional(
+                sql!(
+                    "SELECT folder, filename, rating, flag, label, master_id FROM photos WHERE id=?"
+                ),
+                &[&id],
+            )?
+            else {
+                return Ok(None);
+            };
+            if photo.master.is_some() {
+                return Ok(None);
+            }
+            let dir = folder_path(s, photo.folder, &computer)?;
+            let path = if dir.as_os_str().is_empty() {
+                PathBuf::new()
+            } else {
+                dir.join(&photo.filename)
+            };
+            let pending: Option<(i64, SidecarFields)> = s
+                .read_optional::<PendingRow>(
+                    sql!("SELECT seq, fields FROM sidecar_pending WHERE photo=?"),
+                    &[&id],
+                )?
+                .map(|r| (r.seq, SidecarFields::from_bits_truncate(r.fields as u32)));
+            let descriptive = super::descriptive::read(s, id)?;
+            let keywords: Vec<KeywordPath> = super::descriptive::keywords(s, id)?
+                .into_iter()
+                .map(|k| KeywordPath {
+                    path: k.path,
+                    exported: k.exported,
+                })
+                .collect();
+            let data = SidecarMetadata {
+                creator_tool: creator_tool.to_string(),
+                now: now.to_string(),
+                rating: photo.rating,
+                flag: photo.flag,
+                label: photo.label,
+                keywords,
+                descriptive,
+            };
+            Ok(Some(SidecarSnapshot {
+                path,
+                pending,
+                data,
+            }))
+        })
+    }
+
+    /// Compare-and-swap completion of a pending sidecar write: deletes the
+    /// `sidecar_pending` row only if its `seq` still matches the snapshot's
+    /// `seq`, returning whether a row was removed.
+    pub fn complete_sidecar_write(&mut self, id: PhotoId, seq: i64) -> Result<bool> {
+        self.db.write(|w| {
+            Ok(w.execute(
+                sql!("DELETE FROM sidecar_pending WHERE photo=? AND seq=?"),
+                &[&id, &seq],
+            )? > 0)
+        })
+    }
+}

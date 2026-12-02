@@ -535,6 +535,8 @@ pub(in crate::app) enum PhotoAction {
     FindOnDisk,
     Edit(crate::app::library::photo_metadata::Edit),
     Copy(super::CopyAction),
+    /// Save Metadata to Files.
+    SaveMetadata,
     /// Read Metadata from Files.
     ReadMetadata,
     /// Edit Capture Time….
@@ -590,6 +592,11 @@ pub(in crate::app) const EXPORT_SHORTCUTS: (&str, &str) = if cfg!(target_os = "m
 };
 /// Edit In's shortcut for the first external editor, as Lightroom's Edit in
 /// Photoshop.
+pub(in crate::app) const SAVE_METADATA_SHORTCUT: &str = if cfg!(target_os = "macos") {
+    "⌘S"
+} else {
+    "Ctrl+S"
+};
 pub(in crate::app) const EDIT_IN_SHORTCUT: &str = if cfg!(target_os = "macos") {
     "⌘E"
 } else {
@@ -959,6 +966,16 @@ pub(in crate::app) fn photo_menu(
             ui.close();
         }
         menu_separator(ui);
+        if menu_item(
+            ui,
+            "Save Metadata to Files",
+            SAVE_METADATA_SHORTCUT,
+            true,
+            false,
+        ) {
+            action = Some(PhotoAction::SaveMetadata);
+            ui.close();
+        }
         if menu_item(ui, "Read Metadata from Files…", "", true, false) {
             action = Some(PhotoAction::ReadMetadata);
             ui.close();

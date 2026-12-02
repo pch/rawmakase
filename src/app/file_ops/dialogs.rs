@@ -379,6 +379,7 @@ impl Editor {
             self.file_ops.pending_recovery = Some(catalog);
             return;
         }
+        let pause_gate = self.library.as_ref().map(|l| l.sidecar_pause_gate());
         if let Some(library) = &mut self.library {
             library.suspend_background_reads();
         }
@@ -391,9 +392,12 @@ impl Editor {
             self.tx.clone(),
             self.context.clone(),
             move |tx| {
-                let recovered = crate::environment::catalogs()
-                    .open(&catalog)
-                    .map_err(|e| format!("{e:#}"))
+                let recovered = super::wait_for_sidecar_idle(pause_gate.as_deref())
+                    .and_then(|()| {
+                        crate::environment::catalogs()
+                            .open(&catalog)
+                            .map_err(|e| format!("{e:#}"))
+                    })
                     .and_then(|mut opened| match file_ops::recover(&mut opened, &*trash) {
                         Ok(recovery) => Ok(Some(recovery)),
                         // Another window holds it, or file operations
@@ -622,6 +626,7 @@ impl Editor {
             self.file_ops.state = State::Unfinished { catalog, items };
             return;
         }
+        let pause_gate = self.library.as_ref().map(|l| l.sidecar_pause_gate());
         if let Some(library) = &mut self.library {
             library.suspend_background_reads();
         }
@@ -636,9 +641,12 @@ impl Editor {
             self.tx.clone(),
             self.context.clone(),
             move |tx| {
-                let resolved = crate::environment::catalogs()
-                    .open(&catalog)
-                    .map_err(|e| format!("{e:#}"))
+                let resolved = super::wait_for_sidecar_idle(pause_gate.as_deref())
+                    .and_then(|()| {
+                        crate::environment::catalogs()
+                            .open(&catalog)
+                            .map_err(|e| format!("{e:#}"))
+                    })
                     .and_then(|mut opened| {
                         file_ops::resolve(&mut opened, operation, resolution, &*trash)
                             .map_err(|e| e.to_string())
