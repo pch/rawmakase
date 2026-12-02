@@ -999,27 +999,32 @@ fn apply_luma_linear_curve(q: vec3<f32>, base: i32) -> vec3<f32> {
 }
 // print::Shoulder::apply on one value: `knee` and up rolled off by `curvature`.
 fn shoulder(x: f32, knee: f32, curvature: f32) -> f32 {
-    if x <= knee {
+    if x <= knee || curvature == 0.0 {
         return x;
     }
     return knee + 1.0 / (1.0 / (x - knee) + curvature);
 }
-// GlobalTone::apply's print shoulder (`P_SCENE_PRINT`), DNG RGBTone fashion, on
-// non-negative values; without one (curvature 0), `q` as it is.
+// print::Shoulder::render (`P_SCENE_PRINT`) on non-negative values: the shoulder DNG
+// RGBTone fashion, and above white towards neutral white; without a print (knee 0),
+// `q` as it is.
 fn print_shoulder(q: vec3<f32>) -> vec3<f32> {
     let knee = p(P_SCENE_PRINT);
     let curvature = p(P_SCENE_PRINT + 1u);
-    if curvature == 0.0 {
+    if knee == 0.0 {
         return q;
     }
     let lo = min(min(q.x, q.y), q.z);
     let hi = max(max(q.x, q.y), q.z);
     let a = shoulder(lo, knee, curvature);
     let b = shoulder(hi, knee, curvature);
+    var toned = vec3(a);
     if hi - lo > 1e-12 {
-        return a + (b - a) * (q - lo) / (hi - lo);
+        toned = a + (b - a) * (q - lo) / (hi - lo);
     }
-    return vec3(a);
+    if !(hi > 1.0) {
+        return toned;
+    }
+    return toned + (vec3(b) - toned) * (1.0 - 1.0 / (hi * hi));
 }
 // GlobalTone::apply: the white curve (RGBTone, with SDR negative Whites as an L255
 // scalar gain after the default curve), then the default black (per channel) and Blacks

@@ -88,7 +88,7 @@ impl SceneTone {
         let (measures, shoulder) = if print {
             let shoulder = print::Shoulder::reaching((measures.max + r.exposure).exp2());
             printed = print::measures(measures, r.exposure, shoulder);
-            (&printed, shoulder)
+            (&printed, Some(shoulder))
         } else {
             (measures, None)
         };

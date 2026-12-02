@@ -3748,6 +3748,174 @@ fn a_converted_negatives_neutral_scale_renders_linear_up_to_white() {
         assert!(last > 0.98 && first < last - 0.03, "{named}: {above:?}");
     }
 }
+/// A print renders film that let almost no light through (a holder's edge, the film
+/// past the frame) as plain paper white: such film converts to values far above
+/// white whose channels differ by the scan's noise, and they go to neutral white
+/// together rather than each clipping on its own into coloured speckles. What lies
+/// below white is untouched by them.
+#[test]
+fn a_converted_negatives_unlit_border_renders_neutral_white() {
+    use crate::develop::negative::synthetic::COLOUR;
+    use crate::model::negative::FilmType;
+    let (w, h) = (64u32, 32u32);
+    let border = |x: u32| !(4..60).contains(&x);
+    let positive = {
+        let mut im = crate::develop::negative::tests::image(w, h, |x, y| match (x / 14, y / 16) {
+            (0, 0) => [0.18; 3],
+            (1, 0) => [0.4, 0.1, 0.05],
+            (2, 0) => [0.05, 0.3, 0.1],
+            (3, 0) => [0.08, 0.1, 0.45],
+            (0, 1) => [0.6; 3],
+            (1, 1) => [0.02; 3],
+            (2, 1) => [0.7, 0.55, 0.1],
+            _ => [0.3, 0.2, 0.25],
+        });
+        im.metadata.cam_xyz = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        im
+    };
+    let clean = COLOUR.scanned(&positive);
+    // The border recorded next to no light: film denser than `dmax` by one to four
+    // stops of scene exposure, in each channel by its own noise.
+    let mut noisy = clean.clone();
+    for (i, p) in noisy.pixels.iter_mut().enumerate() {
+        if border(i as u32 % w) {
+            let n =
+                |k: u32| 2f32.powf(1. + 3. * ((i as u32 * 7919 + k * 104_729) % 97) as f32 / 96.);
+            *p = COLOUR.scan([n(1), n(2), n(3)]);
+        }
+    }
+    let [_, profile] = profiles_of(&positive);
+    // Without sharpening and noise reduction, which reach across the border's edge.
+    let r = Recipe {
+        negative: Some(COLOUR.conversion(FilmType::Colour)),
+        profile,
+        sharpening: 0.,
+        noise_chroma: 0.,
+        ..Default::default()
+    };
+    let shown = |im: &CameraImage| {
+        render(im, &r.checked().unwrap(), 0, Cancel::NEVER)
+            .unwrap()
+            .pixels
+            .into_iter()
+            .map(|p| p.map(srgb_decode))
+            .collect::<Vec<[f32; 3]>>()
+    };
+    let (with, without) = (shown(&noisy), shown(&clean));
+    let scene = crate::develop::quality::render_stage(
+        &clean,
+        &r,
+        crate::develop::quality::Stage::SceneInput,
+        Cancel::NEVER,
+    )
+    .unwrap()
+    .pixels;
+    for (i, p) in with.iter().enumerate() {
+        let (lo, hi) = (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2]));
+        if border(i as u32 % w) {
+            assert!(lo > 0.95 && hi - lo < 0.02, "border at {i}: {p:?}");
+        } else if scene[i].iter().all(|v| *v < 0.75) {
+            // Below the shoulder's knee nothing changes for the border's sake, but for
+            // the white curves' sampling (0.2% of the value), whose top follows the
+            // frame's brightest.
+            let q = without[i];
+            assert!(
+                (0..3).all(|c| (p[c] - q[c]).abs() <= 2e-3 * q[c].max(0.1)),
+                "{i}: {p:?} {q:?}"
+            );
+        }
+    }
+}
+/// Settings that push a print far past the white its shoulder was measured for (an
+/// extreme white balance, Exposure, Whites down) still take what they push two stops
+/// or more above white to neutral white, whatever its colour. Highlights works before
+/// the shoulder, so what it brings back under white keeps its colour, as on a photo;
+/// and a saturated colour below white can clip in one channel on leaving the output's
+/// gamut, as any photo's does.
+#[test]
+fn a_print_pushed_past_its_white_clips_to_neutral_white() {
+    use crate::develop::negative::synthetic::COLOUR;
+    use crate::model::negative::FilmType;
+    let positive = crate::develop::negative::tests::image(64, 8, |x, y| {
+        let v = 0.004 * (1000f32).powf(x as f32 / 63.);
+        match y % 4 {
+            0 => [v; 3],
+            1 => [v, 0.4 * v, 0.2 * v],
+            2 => [0.3 * v, v, 0.5 * v],
+            _ => [0.2 * v, 0.4 * v, v],
+        }
+    });
+    let mut positive = positive;
+    positive.metadata.cam_xyz = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    let negative = COLOUR.scanned(&positive);
+    let [_, profile] = profiles_of(&positive);
+    let base = Recipe {
+        negative: Some(COLOUR.conversion(FilmType::Colour)),
+        profile,
+        sharpening: 0.,
+        noise_chroma: 0.,
+        ..Default::default()
+    };
+    let cases = [
+        (
+            "warm",
+            Recipe {
+                temperature: 2000.,
+                tint: 60.,
+                ..base.clone()
+            },
+        ),
+        (
+            "cool",
+            Recipe {
+                temperature: 40000.,
+                tint: -60.,
+                ..base.clone()
+            },
+        ),
+        (
+            "exposure +3",
+            Recipe {
+                exposure: 3.,
+                ..base.clone()
+            },
+        ),
+        (
+            "whites -50",
+            Recipe {
+                whites: -0.5,
+                exposure: 2.,
+                ..base
+            },
+        ),
+    ];
+    for (name, r) in cases {
+        let shown = render(&negative, &r.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let scene = crate::develop::quality::render_stage(
+            &negative,
+            &r,
+            crate::develop::quality::Stage::SceneInput,
+            Cancel::NEVER,
+        )
+        .unwrap();
+        let mut above = 0;
+        for (p, s) in shown.pixels.iter().zip(&scene.pixels) {
+            let p = p.map(srgb_decode);
+            let (lo, hi) = (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2]));
+            // A sixteenth of the way left two stops above white, a 256th four stops.
+            let x = s.iter().copied().fold(0f32, f32::max);
+            if x >= 4. {
+                above += 1;
+                let spread = if x >= 16. { 0.01 } else { 0.1 };
+                assert!(
+                    lo > 0.9 && hi - lo < spread,
+                    "{name}: {s:?} renders at {p:?}"
+                );
+            }
+        }
+        assert!(above > 0, "{name}");
+    }
+}
 /// A photo keeps its photographic rendition: the profile's tone curve lifts its
 /// midtones, and the scene tone stage keeps its default black.
 #[test]

@@ -1,7 +1,7 @@
 //! The scene tone stage of a converted negative, which renders as a print
 //! ([`crate::develop::negative::renders_as_print`]): no default white point or default
 //! black, so the positive stays linear up to white, and a shoulder that rolls the
-//! frame's highlights above white off into it.
+//! frame's highlights above white off into it, towards neutral white.
 //!
 //! A photo's default white point maps the sensor's white to 1 with a shoulder from
 //! about 0.25 of scene value, and its default black darkens the deepest shadows: a
@@ -20,28 +20,55 @@ pub(crate) const KNEE: f32 = 0.8;
 /// The shoulder above [`KNEE`]: `KNEE + d / (1 + c·d)` with `d = x − KNEE`, which
 /// leaves the knee with slope 1 and reaches 1 at the frame's brightest value. Values
 /// above that go on rising slowly, and the white curve clips them at 1.
+///
+/// Above white a colour also goes towards neutral white ([`Self::render`]), by
+/// `1 − 1/x²` of the way at its brightest channel's scene value `x` (three quarters
+/// a stop above white, all but a sixteenth two stops above): a print's paper
+/// is white where the film let through more light than its white. Film that let next
+/// to none through (a holder's edge, the film past the frame) converts to values far
+/// above white whose channels differ by the scan's noise; clipped each on its own,
+/// they turned into green, blue and magenta speckles on a chart's border.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Shoulder {
-    /// `c`: 0 would be no shoulder; at most `1 / (1 − KNEE)`, which reaches 1 only far
-    /// above white.
+    /// `c`: 0 when the frame has nothing above white to roll off; at most
+    /// `1 / (1 − KNEE)`, which reaches 1 only far above white.
     curvature: f32,
 }
 
 impl Shoulder {
-    /// The shoulder that renders scene value `top` (linear, after Exposure) at 1, or
-    /// none when `top` is at or below white: nothing to roll off.
-    pub(crate) fn reaching(top: f32) -> Option<Self> {
-        (top > 1.).then(|| Self {
-            curvature: 1. / (1. - KNEE) - 1. / (top - KNEE),
-        })
+    /// The shoulder that renders scene value `top` (linear, after Exposure, the frame's
+    /// brightest) at 1; none above the knee when `top` is at or below white.
+    pub(crate) fn reaching(top: f32) -> Self {
+        Self {
+            curvature: if top > 1. {
+                1. / (1. - KNEE) - 1. / (top - KNEE)
+            } else {
+                0.
+            },
+        }
     }
 
     pub(crate) fn apply(&self, x: f32) -> f32 {
-        if x <= KNEE {
+        if x <= KNEE || self.curvature == 0. {
             return x;
         }
         // `d / (1 + c·d)`, written so a huge `d` doesn't overflow.
         KNEE + 1. / (1. / (x - KNEE) + self.curvature)
+    }
+
+    /// Linear ProPhoto `p` through the shoulder, DNG RGBTone fashion (its brightest and
+    /// darkest channels curved, the middle one keeping its place, negative channels
+    /// held at 0), and above white `1 − 1/x²` of the way to neutral at the shoulder's
+    /// value of its brightest channel `x`. Up to white a colour keeps its hue and
+    /// chroma.
+    pub(crate) fn render(&self, p: [f32; 3]) -> [f32; 3] {
+        let toned = super::rgb_tone(p, |x| self.apply(x));
+        let x = p.into_iter().fold(0f32, f32::max);
+        if x.is_nan() || x <= 1. {
+            return toned;
+        }
+        let (white, towards) = (self.apply(x), 1. - 1. / (x * x));
+        toned.map(|v| v + (white - v) * towards)
     }
 
     /// What the GPU port reads (`slot::SCENE_PRINT`): the knee and the curvature.
@@ -58,12 +85,9 @@ impl Shoulder {
 pub(super) fn measures(
     measures: &PhotoMeasures,
     exposure: f32,
-    shoulder: Option<Shoulder>,
+    shoulder: Shoulder,
 ) -> PhotoMeasures {
-    let level = |log: f32| match shoulder {
-        Some(s) => s.apply((log + exposure).exp2()).log2() - exposure,
-        None => log,
-    };
+    let level = |log: f32| shoulder.apply((log + exposure).exp2()).log2() - exposure;
     PhotoMeasures {
         sensor_white: -exposure,
         max: level(measures.max),
@@ -85,11 +109,15 @@ mod tests {
     /// the frame's brightest value to 1 and rises on, more and more slowly, above it.
     #[test]
     fn the_shoulder_reaches_white_at_the_frames_brightest() {
-        assert_eq!(Shoulder::reaching(1.), None);
-        assert_eq!(Shoulder::reaching(0.5), None);
-        assert_eq!(Shoulder::reaching(f32::NAN), None);
+        for top in [1., 0.5, f32::NAN] {
+            let s = Shoulder::reaching(top);
+            assert!(
+                [0.5, 0.9, 1., 2.].iter().all(|x| s.apply(*x) == *x),
+                "{top}"
+            );
+        }
         for top in [1.01, 1.4, 4., 64.] {
-            let s = Shoulder::reaching(top).unwrap();
+            let s = Shoulder::reaching(top);
             assert_eq!(s.apply(0.5), 0.5);
             assert_eq!(s.apply(KNEE), KNEE);
             assert!((s.apply(KNEE + 1e-3) - (KNEE + 1e-3)).abs() < 1e-5, "{top}");
@@ -98,8 +126,36 @@ mod tests {
             assert!(a < b && b < c && c - b < b - a, "{top}: {a} {b} {c}");
         }
         // However far above white the frame reaches, a chart's white stays near it.
-        let far = Shoulder::reaching(f32::MAX).unwrap();
+        let far = Shoulder::reaching(f32::MAX);
         assert!(far.apply(0.944) > 0.88, "{}", far.apply(0.944));
         assert!(far.apply(f32::MAX) <= 1.);
+    }
+
+    /// Up to white a colour renders through the shoulder alone, its hue and chroma
+    /// kept; above it the colour goes towards neutral white, the further the brighter,
+    /// so channels far above white by different amounts end at white together.
+    #[test]
+    fn above_white_a_colour_goes_towards_neutral_white() {
+        let s = Shoulder::reaching(3.);
+        for p in [[0.3, 0.1, 0.05], [0.95, 0.5, 0.2], [0.1, 0.99, 0.4]] {
+            assert_eq!(s.render(p), super::super::rgb_tone(p, |x| s.apply(x)));
+        }
+        let spread = |p: [f32; 3]| {
+            let q = s.render(p);
+            q.iter().copied().fold(0f32, f32::max) - q.iter().copied().fold(f32::INFINITY, f32::min)
+        };
+        let (a, b, c) = (
+            spread([1.2, 0.6, 0.3]),
+            spread([2.4, 1.2, 0.6]),
+            spread([24., 12., 6.]),
+        );
+        assert!(a > b && b > c && c < 0.01, "{a} {b} {c}");
+        let speckle = s.render([400., 60., 900.]);
+        assert!(
+            speckle.iter().all(|v| (v - speckle[2]).abs() < 2e-3),
+            "{speckle:?}"
+        );
+        // Neutral values go through the shoulder alone, as the white curve reads them.
+        assert_eq!(s.render([2.; 3]), [s.apply(2.); 3]);
     }
 }

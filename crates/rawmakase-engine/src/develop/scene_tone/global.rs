@@ -178,8 +178,8 @@ pub(crate) struct GlobalTone {
     shadow_black: Option<(f32, Vec<f32>)>,
     /// An HDR render's ([`Self::hdr`]): its Whites as log2 gains over log2 scene value.
     hdr: Option<Box<[f32; super::hdr_whites::SAMPLES]>>,
-    /// A print's shoulder ([`super::print`]), applied DNG RGBTone fashion before
-    /// everything else: the frame's highlights above white rolled off into it.
+    /// A print's shoulder ([`super::print`]), applied before everything else: the
+    /// frame's highlights above white rolled off into it, towards neutral white.
     shoulder: Option<super::print::Shoulder>,
 }
 /// Camera Raw's luminance weight for negative Whites and positive Blacks scalar gains.
@@ -578,7 +578,7 @@ impl GlobalTone {
     }
     fn apply_with_shadow(&self, p: [f32; 3], shadow_delta: f32) -> [f32; 3] {
         let p = match &self.shoulder {
-            Some(s) => rgb_tone(p, |x| s.apply(x)),
+            Some(s) => s.render(p),
             None => p,
         };
         let p = match (&self.hdr, &self.neg_whites) {
