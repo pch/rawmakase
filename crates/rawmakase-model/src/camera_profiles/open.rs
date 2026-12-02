@@ -163,6 +163,20 @@ pub fn standard_of(color: &CameraProfile) -> Option<CameraProfile> {
     Some(p)
 }
 
+/// What a photo whose profile is `own` takes when another photo's settings bring
+/// `incoming`, where that only takes RAWmakase Color's look off: `own` is RAWmakase
+/// Color and `incoming` RAWmakase Standard, so the photo takes its own Color's
+/// Standard ([`standard_of`]), with the matrices and exposure it had. `None` for any
+/// other change of profile. Settings transferred this way keep the photo's white
+/// balance and baseline exposure (`model::settings_groups::transfer`), as turning a
+/// colour negative conversion on does on the photo itself.
+pub fn look_taken_off(own: &CameraProfile, incoming: &CameraProfile) -> Option<CameraProfile> {
+    if incoming.name != STANDARD || incoming.enhanced.is_some() {
+        return None;
+    }
+    standard_of(own)
+}
+
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0., 1.);
     t * t * (3. - 2. * t)

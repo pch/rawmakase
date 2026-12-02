@@ -2085,9 +2085,7 @@ mod tests {
 
     /// Another photo of the same camera, with a white balance of its own, synced the
     /// step that turned a colour conversion on keeps its white balance and takes the
-    /// conversion and RAWmakase Standard. Its gains stay bit for bit; its Temp and Tint
-    /// are read back through the profile it takes, as for any profile Treatment &
-    /// Profile brings, so they may move by thousandths.
+    /// conversion and RAWmakase Standard, bit for bit (see `settings_groups::transfer`).
     #[test]
     fn syncing_the_step_keeps_another_photos_white_balance() {
         use crate::camera_profiles::open;
@@ -2120,9 +2118,10 @@ mod tests {
             &crate::lens::lensfun::installed::Handle::none(),
         )
         .recipe;
-        assert_eq!(synced.wb, other.wb);
-        assert!((synced.temperature - other.temperature).abs() < 0.01);
-        assert!((synced.tint - other.tint).abs() < 0.01);
+        assert_eq!(
+            (synced.wb, synced.temperature, synced.tint),
+            (other.wb, other.temperature, other.tint)
+        );
         assert_eq!(synced.negative, after.negative);
         assert_eq!(synced.profile.as_ref().unwrap().name, open::STANDARD);
     }
