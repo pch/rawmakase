@@ -977,6 +977,13 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
         };
         r.effects.dehaze = 0.2;
         recipes.push(r);
+        // Whites and Blacks on a print's white curve, after its shoulder.
+        recipes.push(Recipe {
+            negative: Some(colour.clone()),
+            whites: -0.4,
+            blacks: 0.3,
+            ..base(&tables)
+        });
         recipes.push(Recipe {
             negative: Some(colour.with_film(FilmType::BlackWhite)),
             ..base(&plain)
@@ -1090,9 +1097,15 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
                 .iter()
                 .flat_map(|r| [(&rendered, r, &rendered_samples), (&rendered, r, &samples)]),
         );
+    // Converted negatives whose print rolls highlights off above white.
+    let mut shoulders = 0;
     for (i, (image, recipe, samples)) in cases.enumerate() {
         let source = Source::new(image);
         let params = pixel_params(source, recipe).expect("GPU port covers this recipe");
+        if recipe.negative.is_some() {
+            shoulders += (params.get(crate::develop::pipeline::pixel_params::slot::SCENE_PRINT)[1]
+                > 0.) as usize;
+        }
         let expected = develop_samples(source, recipe, samples, Cancel::new(&cancel), None)?;
         let actual = gpu.develop(samples, &params, Cancel::new(&cancel))?;
         // At a rendered file's defaults the GPU reproduces the file, as the CPU does.
@@ -1142,6 +1155,7 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
             "recipe {i}: max {max}, 99.9% {p999}, mean {mean}"
         );
     }
+    assert!(shoulders >= 2, "{shoulders} prints with a shoulder");
     Ok(())
 }
 

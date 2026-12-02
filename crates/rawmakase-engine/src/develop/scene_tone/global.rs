@@ -178,6 +178,9 @@ pub(crate) struct GlobalTone {
     shadow_black: Option<(f32, Vec<f32>)>,
     /// An HDR render's ([`Self::hdr`]): its Whites as log2 gains over log2 scene value.
     hdr: Option<Box<[f32; super::hdr_whites::SAMPLES]>>,
+    /// A print's shoulder ([`super::print`]), applied DNG RGBTone fashion before
+    /// everything else: the frame's highlights above white rolled off into it.
+    shoulder: Option<super::print::Shoulder>,
 }
 /// Camera Raw's luminance weight for negative Whites and positive Blacks scalar gains.
 fn luma_255(p: [f32; 3]) -> f32 {
@@ -414,6 +417,7 @@ impl GlobalTone {
             blacks_curve,
             shadow_black: None,
             hdr: None,
+            shoulder: None,
         };
         tone.white = tone.row_at(whites);
         if whites < 0. && (black_point || !rendered) {
@@ -449,6 +453,10 @@ impl GlobalTone {
         tone.hdr = Some(Box::new(super::hdr_whites::gains(whites, whites_level)));
         tone
     }
+    /// These curves after `shoulder` (a print's, [`super::print`]).
+    pub(crate) fn with_shoulder(self, shoulder: Option<super::print::Shoulder>) -> Self {
+        Self { shoulder, ..self }
+    }
     /// The white curve at Whites `whites`, between the two rows around it.
     fn row_at(&self, whites: f32) -> [f32; U_SAMPLES] {
         let (s, t) = bracket(whites, -1., SLIDER_STEP, SLIDERS);
@@ -457,7 +465,7 @@ impl GlobalTone {
     /// The white curve at the recipe's Whites on one value, as [`Self::apply`] reads
     /// it for each channel it curves.
     pub(crate) fn white_curve(&self, x: f32) -> f32 {
-        self.white_at(&self.white, x)
+        self.white_at(&self.white, self.shoulder.map_or(x, |s| s.apply(x)))
     }
     /// The white curve `curve` at scene value `x`.
     fn white_at(&self, curve: &[f32; U_SAMPLES], x: f32) -> f32 {
@@ -569,6 +577,10 @@ impl GlobalTone {
         self.apply_with_shadow(p, 0.)
     }
     fn apply_with_shadow(&self, p: [f32; 3], shadow_delta: f32) -> [f32; 3] {
+        let p = match &self.shoulder {
+            Some(s) => rgb_tone(p, |x| s.apply(x)),
+            None => p,
+        };
         let p = match (&self.hdr, &self.neg_whites) {
             // Positive Whites in HDR is a gain of the color's luminance over the default
             // curve (its toe), RGBTone: Camera Raw 18.7's keeps colors' saturation as it
@@ -675,6 +687,10 @@ impl GlobalTone {
             self.blacks_is_luma() as u8 as f32,
             self.linear_below,
         ]
+    }
+    /// The shoulder for the GPU port ([`super::print::Shoulder::gpu`]), or zeros.
+    pub(crate) fn gpu_shoulder(&self) -> [f32; 2] {
+        self.shoulder.map_or([0.; 2], |s| s.gpu())
     }
     /// The curves for the GPU port: the white rows (which carry the toe's removal
     /// without a black point), then the tail.

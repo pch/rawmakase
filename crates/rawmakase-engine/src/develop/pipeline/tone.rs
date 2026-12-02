@@ -54,6 +54,11 @@ pub(super) struct CurveSet {
     /// (`CameraProfile::finish_rendered`), enabled for SDR renders of rendered files
     /// (`is_rendered() && hdr.is_none()`).
     pub(super) rendered_tone: bool,
+    /// A converted negative's print rendition ([`crate::develop::negative::renders_as_print`]):
+    /// the profile stage leaves out the profile's tone curve (without a profile, the
+    /// default shoulder), and Auto tone's ramp its black. The scene tone stage's part
+    /// is in [`Self::scene`].
+    pub(super) print: bool,
 }
 /// How an HDR render finishes after the scene tone stage: the profile's tables and
 /// curve, and its look's, unclipped ([`crate::camera_profiles::CameraProfile::finish_hdr`]),
@@ -465,7 +470,10 @@ impl CurveSet {
             )
         });
         let shift_dark = r.shadows != 0. || local_tone;
-        let shift_white = r.highlights != 0. && !r.hdr.is_active() && !lut.measures.rendered;
+        // A print's shoulder keys on the frame's highlights as found, as a photo's white
+        // point keys on its sensor's white: Highlights then darkens or lifts them.
+        let shift_white =
+            r.highlights != 0. && !r.hdr.is_active() && !lut.measures.rendered && !lut.print;
         if (shift_dark || shift_white)
             && let (Some(map), Some(base)) = (&lut.local, &base)
         {
@@ -714,6 +722,7 @@ impl CurveSet {
                 .then(|| crate::develop::sdr_rendition::SdrRenditionTone::new(&r.hdr.sdr))
                 .flatten(),
             rendered_tone,
+            print: crate::develop::negative::renders_as_print(r),
         }
     }
 }

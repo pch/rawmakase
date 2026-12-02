@@ -63,6 +63,21 @@ pub(crate) const WHITE: f32 = 1.;
 /// clipped: it records the light, not the film.
 const CLIPPED: f32 = 0.98;
 
+/// Whether `r` renders as a print: a converted negative does. The conversion makes a
+/// print-like positive, its `dmax` at 1 and its midtones where Auto metered them, so
+/// it skips the rendition a photo gets automatically for display: the camera profile's
+/// tone curve (without a profile, the default shoulder), and the scene tone stage's
+/// default white point with its shoulder and its default black
+/// ([`crate::develop::scene_tone::print`]). On a chart's scan the tone curve lifted
+/// middle grey from L* 53 to 73, and the default white point pressed the white patch
+/// from L* 97.8 to 85.7 before it. The profile's colour (its matrices and tables) and
+/// the look it carries stay, and every control the user sets works as on a photo. The
+/// per-render state each stage prepares reads this alone (`CurveSet`, `SceneTone`), so
+/// the GPU port and everything measured on the render follow it.
+pub(crate) fn renders_as_print(r: &Recipe) -> bool {
+    r.negative.is_some()
+}
+
 /// A conversion prepared for rendering: the per-render constants of a
 /// [`NegativeConversion`]'s [`Levels`](crate::model::negative::Levels), so each pixel
 /// costs a logarithm, a few multiplies and an exponential per channel. Base-2
