@@ -443,6 +443,7 @@ fn hue_saturation_fields(
                 .range(HUE_DEGREES)
                 .speed(1.)
                 .max_decimals(0)
+                .custom_parser(typed_number)
                 .prefix("H "),
         ),
         &hue_name,
@@ -455,6 +456,7 @@ fn hue_saturation_fields(
                 .range(SATURATION_PERCENT)
                 .speed(1.)
                 .max_decimals(0)
+                .custom_parser(typed_number)
                 .prefix("S "),
         ),
         &saturation_name,
@@ -579,7 +581,8 @@ fn luminance_rail(
             egui::DragValue::new(&mut percent)
                 .range(LUMINANCE_PERCENT)
                 .speed(1.)
-                .max_decimals(0),
+                .max_decimals(0)
+                .custom_parser(typed_number),
         ),
         &format!("{} Luminance", region.title()),
     )
@@ -615,6 +618,18 @@ fn luminance_rail(
     if *value != before {
         name_step(step, rules::luminance_step(region, *value));
     }
+}
+
+/// A number typed in a field beside a wheel, read as egui reads it (spaces
+/// ignored, U+2212 as a minus sign), except that NaN is no number: egui's limits
+/// would turn it into the field's end before the panel saw it.
+fn typed_number(text: &str) -> Option<f64> {
+    let text: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| if c == '−' { '-' } else { c })
+        .collect();
+    text.parse().ok().filter(|n: &f64| !n.is_nan())
 }
 
 /// Names the step being made with a rule's [`Step`].
@@ -1136,10 +1151,11 @@ mod tests {
     }
 
     #[test]
-    fn junk_typed_over_a_field_changes_nothing() {
+    fn junk_or_nan_typed_over_a_field_changes_nothing() {
         // Fractional values, as the single-wheel view or a typed half leaves them.
+        // NaN parses as a number, which egui's limits would make the field's end.
         let start = [12.3 / 360., 0.303, -0.303];
-        for typed in ["x", "-", "e"] {
+        for typed in ["x", "-", "e", "nan", "NaN", "-nan"] {
             for field in [HUE, SATURATION, LUMINANCE] {
                 let (grade, given) =
                     field_input(start, field.0, field.1, egui::Event::Text(typed.into()));
