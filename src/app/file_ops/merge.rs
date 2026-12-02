@@ -319,10 +319,26 @@ pub(super) fn outcome_text(outcome: &Outcome, verb: &Verb, merged: &Merged, into
         .iter()
         .filter(|i| i.result == ItemResult::Trashed && !i.photos.is_empty())
         .count();
+    // A folder a merge emptied, put in the Trash, is the one item of a
+    // merge with neither a folder nor photos.
+    let emptied =
+        |i: &crate::catalog::file_ops::ItemOutcome| i.folder.is_none() && i.photos.is_empty();
     let not_moved: Vec<&str> = merging
         .iter()
+        .filter(|i| !emptied(i))
         .filter_map(|i| match (&i.result, &i.folder) {
             (ItemResult::Unchanged(why), None) => Some(why.as_deref().unwrap_or("unchanged")),
+            _ => None,
+        })
+        .collect();
+    let emptied_left: Vec<String> = merging
+        .iter()
+        .filter(|i| emptied(i))
+        .filter_map(|i| match &i.result {
+            ItemResult::Unchanged(why) => Some(why.clone().unwrap_or_else(|| "unchanged".into())),
+            ItemResult::NeedsRecovery(why) => Some(why.clone()),
+            ItemResult::Kept => Some("kept as it is".into()),
+            ItemResult::Interrupted => Some("interrupted".into()),
             _ => None,
         })
         .collect();
@@ -346,9 +362,16 @@ pub(super) fn outcome_text(outcome: &Outcome, verb: &Verb, merged: &Merged, into
             photos(not_moved.len())
         ));
     }
-    // A folder in them that was to move whole, or a folder emptied that
-    // was to go to the Trash, and didn't.
-    for i in &merging {
+    if let Some(first) = emptied_left.first() {
+        let left = match emptied_left.len() {
+            1 => "1 emptied folder left where it is".to_string(),
+            n => format!("{n} emptied folders left where they are"),
+        };
+        text.push_str(&format!(" · {left}: {first}"));
+    }
+    // A folder in them that was to move whole, or photos that were to
+    // move, and didn't.
+    for i in merging.iter().filter(|i| !emptied(i)) {
         let why = match &i.result {
             ItemResult::Unchanged(why) if i.folder.is_some() => {
                 why.clone().unwrap_or_else(|| "unchanged".into())

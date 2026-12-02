@@ -576,9 +576,7 @@ fn a_merge_beside_a_folder_that_stays_says_both() -> anyhow::Result<()> {
         "{line}"
     );
     assert!(
-        line.ends_with(
-            " · 2023-04-22 stayed: A file or folder named 2023-04-22 is already there."
-        ),
+        line.ends_with(" · 2023-04-22 stayed: A file or folder named 2023-04-22 is already there."),
         "{line}"
     );
     Ok(())
@@ -614,6 +612,49 @@ fn a_run_with_merges_counts_steps_not_folders() -> anyhow::Result<()> {
     assert_eq!(
         super::running_line(&moving(None), 1, 2, 0),
         "Moving folder 2 of 2…"
+    );
+    Ok(())
+}
+
+/// A Trash that takes files, as [`TestTrash`] does, but no folder.
+struct NoFolderTrash(TestTrash);
+
+impl Trash for NoFolderTrash {
+    fn trash(&self, path: &Path) -> Result<TrashReceipt, TrashError> {
+        match path.is_dir() {
+            true => Err(TrashError::Failed("the Trash refused it".into())),
+            false => self.0.trash(path),
+        }
+    }
+}
+
+#[test]
+fn an_emptied_folder_the_trash_refuses_is_said_to_be_left_not_a_photo() -> anyhow::Result<()> {
+    let (d, mut e, mine, other, trash) = clash()?;
+    e.file_ops.trash = Arc::new(NoFolderTrash(TestTrash {
+        dir: trash,
+        n: AtomicUsize::new(0),
+    }));
+    ask(&mut e, mine, other);
+    e.file_ops.choose_merge(Some(MergeChoice {
+        duplicates: Duplicates::Trash,
+        collisions: Collisions::KeepBoth,
+    }));
+    confirm(&mut e);
+    assert!(!e.activity.is_busy());
+    // An emptied folder goes to the Trash only where file ids are proven.
+    if !ids_proven(&d) {
+        return Ok(());
+    }
+    assert!(d.path().join("photos/2023/2023-04-21").is_dir());
+    let line = e.messages.line();
+    assert!(!line.contains("photo not moved"), "{line}");
+    assert!(!line.contains("photos not moved"), "{line}");
+    // The folder inside it the Trash refused stays, so the folder merged
+    // isn't emptied and isn't tried.
+    assert!(
+        line.ends_with(" · 1 emptied folder left where it is: the Trash refused it"),
+        "{line}"
     );
     Ok(())
 }
