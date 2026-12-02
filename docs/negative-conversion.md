@@ -163,13 +163,15 @@ Setting **Film** to **Color**, from Off or from B&W, on a photo whose profile is
 RAWmakase Color at 100% sets the profile to RAWmakase Standard
 (`Recipe::set_negative_film`). RAWmakase Color is the default look, and its table and
 curve are colour enhancement made for digital captures: on a converted negative they
-added saturation and part of a cast. Standard is its base, the same camera matrix
-without them, so white balance keeps its gains, Temp and Tint. On the ColorChecker
-scan, a new conversion (Color, Auto, default Basic) measures a mean ΔE00 of 6.39,
-5.81 and 5.56 (as exported, with the exposure matched, and with the exposure and grey
-matched) where it measured 7.23, 6.41 and 6.24 with RAWmakase Color, the colour
-patches gaining most (7.67 to 6.71); on camera scans of scenes it takes away much of
-the look's extra saturation.
+added saturation and part of a cast. Standard is its base, the same profile without
+them (`camera_profiles::open::standard_of`): the same matrices and exposure. Only the
+profile changes; white balance (gains, Temp and Tint) and the baseline exposure stay
+exactly as they were, so Sync and Auto Sync carry no white balance from the step. On
+the ColorChecker scan, a new conversion (Color, Auto, default Basic) measures a mean
+ΔE00 of 6.39, 5.81 and 5.56 (as exported, with the exposure matched, and with the
+exposure and grey matched) where it measured 7.23, 6.41 and 6.24 with RAWmakase
+Color, the colour patches gaining most (7.67 to 6.71); on camera scans of scenes it
+takes away much of the look's extra saturation.
 
 - **Any other profile stays.** A DCP, Adobe's profiles, a creative look or `.cube`,
   Embedded (a scanned TIFF or JPEG), Camera Matrix, and RAWmakase Color at another
