@@ -11,6 +11,7 @@ pub(in crate::app) mod mask_tool;
 pub(in crate::app) mod overlay;
 pub(in crate::app) mod red_eye_tool;
 pub(in crate::app) mod retouch_tool;
+pub(in crate::app) mod spent_press;
 pub(in crate::app) mod stroke_outline;
 pub(in crate::app) mod subject_mask;
 pub(in crate::app) mod targeted_tool;

@@ -674,10 +674,10 @@ impl Editor {
         }
         // Lightroom: a click zooms in keeping the clicked point under the
         // pointer; the next click returns to Fit.
-        // The second click of a double-click is not another toggle.
+        // The second click of a double-click is not another toggle; a spent
+        // press's release, which egui counts, is no first click.
         if response.clicked()
-            && !response.double_clicked()
-            && !response.triple_clicked()
+            && !self.view.masking.spent.repeated_click(&response)
             && !crate::app::ui::widgets::context_clicked(&response)
             && hand
             && !on_reference

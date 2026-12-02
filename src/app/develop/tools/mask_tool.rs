@@ -5,6 +5,7 @@ use crate::app::Editor;
 use crate::app::develop::tools::live_brush::{LiveBrush, StrokeAt};
 use crate::app::develop::tools::overlay;
 use crate::app::develop::tools::retouch_tool::{control_label, hint, indented};
+use crate::app::develop::tools::spent_press::SpentPress;
 use crate::app::ui::design::{Tone, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
@@ -126,24 +127,9 @@ pub(in crate::app) struct MaskTool {
     /// A, B, or 2 for the erase brush.
     pub(in crate::app) brush: usize,
     pending: Option<Pending>,
-    /// The press under way, of any button, when the photo last ran, by
-    /// when it began ([`egui::PointerState::press_start_time`]).
-    press: Option<f64>,
-    /// A press made to draw a waiting shape that was then dropped (an Undo
-    /// or another History move, Delete, Escape, another mask chosen): it
-    /// starts no drag on the photo, of any kind, and its release is neither
-    /// a click on the photo nor the photo's zoom. It is known by when it
-    /// began, so it is over once let go, wherever and whenever that is,
-    /// and the next press drags as usual ([`MaskTool::drop_waiting`]).
-    /// A second button pressed while it is held starts a new press, which
-    /// is not spent. The release is kept from the photo only while Masking
-    /// is open: once Escape or Shift+W closes it, the release can still
-    /// zoom. A short, stationary release counts as an egui click, so a
-    /// click on the same spot within the double-click time doesn't zoom
-    /// either. Neither changes a mask. One limit can: a press that begins
-    /// in the very frame of a Delete or Escape that drops the shape is not
-    /// spent, since the photo has not seen it yet, and can drag a pin.
-    spent_press: Option<f64>,
+    /// The press made to draw a shape that was then dropped, kept from the
+    /// photo ([`MaskTool::drop_waiting`]).
+    pub(in crate::app) spent: SpentPress,
     drag: Drag,
     renaming: Option<Renaming>,
     /// The mask whose pin, or row in the mask list, the pointer is over, as found
@@ -195,8 +181,7 @@ impl Default for MaskTool {
             brushes: [Brush::default(); 3],
             brush: 0,
             pending: None,
-            press: None,
-            spent_press: None,
+            spent: SpentPress::default(),
             drag: Drag::None,
             renaming: None,
             hovered_pin: None,
@@ -227,8 +212,7 @@ impl MaskTool {
         self.selected = None;
         self.component = None;
         self.pending = None;
-        self.press = None;
-        self.spent_press = None;
+        self.spent = SpentPress::default();
         self.drag = Drag::None;
         self.renaming = None;
         self.scope_pin = None;
@@ -292,10 +276,14 @@ impl MaskTool {
         self.hovered_row = None;
     }
     /// Drops the shape waiting to be drawn, if any. The press under way was
-    /// made to draw it, so it is spent ([`MaskTool::spent_press`]).
-    fn drop_waiting(&mut self) {
+    /// made to draw it, so it is spent ([`SpentPress::spend`]).
+    /// A gradient being drawn for it is drawn no further.
+    fn drop_waiting(&mut self, ctx: &egui::Context) {
         if self.pending.take().is_some() {
-            self.spent_press = self.press;
+            self.spent.spend(ctx);
+            if matches!(self.drag, Drag::Create(_)) {
+                self.drag = Drag::None;
+            }
         }
     }
     /// Shows a mask a selection just made in `list`, with its overlay.
@@ -304,9 +292,10 @@ impl MaskTool {
         mask: usize,
         component: usize,
         list: MaskList,
+        ctx: &egui::Context,
     ) {
-        self.select(Some(mask), Some(component), list);
-        self.drop_waiting();
+        self.select(Some(mask), Some(component), list, ctx);
+        self.drop_waiting(ctx);
         self.overlay = true;
         self.hidden_by_adjusting = false;
     }
@@ -324,14 +313,20 @@ impl MaskTool {
     /// mask that was selected is dropped with it, so it never lands on another
     /// mask or becomes a new one. The selection is taken to be of `list`
     /// already ([`Editor::select_mask`]).
-    fn select(&mut self, mask: Option<usize>, component: Option<usize>, list: MaskList) {
+    fn select(
+        &mut self,
+        mask: Option<usize>,
+        component: Option<usize>,
+        list: MaskList,
+        ctx: &egui::Context,
+    ) {
         if mask != self.selected {
             if self.hidden_by_adjusting {
                 self.overlay = true;
                 self.hidden_by_adjusting = false;
             }
             if self.pending.is_some_and(|p| p.op.is_some()) {
-                self.drop_waiting();
+                self.drop_waiting(ctx);
             }
         }
         self.selected = mask;
@@ -347,7 +342,9 @@ impl Editor {
     pub(in crate::app) fn select_mask(&mut self, mask: Option<usize>, component: Option<usize>) {
         self.settle_mask_selection();
         let list = self.document.edit.mask_list();
-        self.view.masking.select(mask, component, list);
+        self.view
+            .masking
+            .select(mask, component, list, &self.context);
     }
     /// Moves the mask selection to where its mask is once the masks were
     /// set as a whole (an Undo, a History click, a preset), or selects none
@@ -373,7 +370,7 @@ impl Editor {
                 t.selected = Some(m);
                 t.list = now;
             }
-            Some(None) => t.select(None, None, now),
+            Some(None) => t.select(None, None, now, &self.context),
             None => t.list = now,
         }
     }
@@ -502,17 +499,15 @@ impl Editor {
             .filter(|p| p.op.is_none() || p.settings == settings)
     }
     /// Drops a shape that no longer waits ([`Editor::waiting_shape`]), and
-    /// the selection with it, before the photo takes a drag or click, and
-    /// says whether it did. The selection names its mask by place too: left
-    /// on, a drag would go to the component now there, painting a stroke on
-    /// a brush, moving a gradient or sampling a range again.
-    fn drop_stale_shape(&mut self) -> bool {
-        let stale = self.view.masking.pending.is_some() && self.waiting_shape().is_none();
-        if stale {
-            self.view.masking.drop_waiting();
+    /// the selection with it, before the photo takes a drag or click. The
+    /// selection names its mask by place too: left on, a drag would go to
+    /// the component now there, painting a stroke on a brush, moving a
+    /// gradient or sampling a range again.
+    pub(super) fn drop_stale_shape(&mut self) {
+        if self.view.masking.pending.is_some() && self.waiting_shape().is_none() {
+            self.view.masking.drop_waiting(&self.context);
             self.select_mask(None, None);
         }
-        stale
     }
     /// Adds `component` to the selected mask with `op`, or as a new mask without
     /// one. A selected mask full of components takes none, and no new mask is
@@ -576,7 +571,7 @@ impl Editor {
             if self.selection.prompting.is_some() {
                 self.selection.end_prompting();
             } else if self.waiting_shape().is_some() {
-                self.view.masking.drop_waiting();
+                self.view.masking.drop_waiting(&self.context);
             } else {
                 self.close_masking();
             }
@@ -598,13 +593,15 @@ impl Editor {
     /// Pointer handling and drawing on the photo; returns whether the tool owns the
     /// pointer (it does unless nothing would respond to it). `area` is the edit's
     /// viewport pane, so gradients placed outside the photo frame show and edit
-    /// across the backdrop around it.
+    /// across the backdrop around it. A `spent` press, or its release, acts on
+    /// nothing ([`SpentPress`]).
     pub(in crate::app) fn mask_overlay(
         &mut self,
         ui: &mut egui::Ui,
         response: &egui::Response,
         rect: Rect,
         area: Rect,
+        spent: bool,
     ) -> bool {
         let Some(im) = self.document.full().cloned() else {
             return false;
@@ -632,18 +629,6 @@ impl Editor {
             let [rx, ry] = map.view_radius(p, r);
             (rx * rect.width()).max(ry * rect.height())
         };
-        // The press under way first, for a shape dropped now to spend; then
-        // the drop, before the selection is read: it goes with a shape that
-        // no longer waits.
-        let press = ui.input(|i| i.pointer.press_start_time());
-        let previous = std::mem::replace(&mut self.view.masking.press, press);
-        let dropped = self.drop_stale_shape();
-        // The spent press while it is held, however many frames later its
-        // drag starts (past the drag threshold, or after a hold), and in the
-        // frame of its release, whose click egui reports with the press
-        // already over.
-        let held = self.view.masking.spent_press;
-        let spent = dropped || (held.is_some() && (press == held || previous == held));
         let selected = self.selected_component();
         let shape = selected.map(|(m, c)| {
             self.document.edit.recipe().masks[m].components[c]
@@ -770,11 +755,15 @@ impl Editor {
             }
         }
         if response.drag_stopped() {
-            // A brush stroke is already painted in; a gradient is made now.
+            // A brush stroke is already painted in; a gradient is made now,
+            // unless by a spent press.
             let end = response.interact_pointer_pos().map(to_image);
-            if let (Drag::Create(start), Some(p), Some(end)) =
-                (std::mem::take(&mut self.view.masking.drag), pending, end)
-            {
+            if let (Drag::Create(start), Some(p), Some(end), false) = (
+                std::mem::take(&mut self.view.masking.drag),
+                pending,
+                end,
+                spent,
+            ) {
                 let shape = new_shape(p.kind, space, start, end);
                 self.add_component(MaskComponent::new(shape), p.op);
                 self.view.masking.pending = None;
@@ -1161,7 +1150,7 @@ impl Editor {
     }
     pub(in crate::app) fn close_masking(&mut self) {
         self.selection.end_prompting();
-        self.view.masking.drop_waiting();
+        self.view.masking.drop_waiting(&self.context);
         self.view.masking.end_drag();
         self.view.masking.forget_strokes();
         self.view.masking.leave();
