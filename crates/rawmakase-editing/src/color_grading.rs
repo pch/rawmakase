@@ -85,9 +85,10 @@ impl HueSat {
     }
 }
 
-/// A hue in whole degrees, 0 to 359.
+/// A hue in whole degrees, 0 to 359, never −0.
 fn round_hue(hue: f32) -> f32 {
-    (hue.rem_euclid(1.) * 360.).round() % 360. / 360.
+    // atan2(−0, x) is −0, which rem_euclid keeps; adding zero turns it into 0.
+    ((hue.rem_euclid(1.) * 360.).round() % 360. + 0.) / 360.
 }
 /// A saturation in whole percent, 0 to 100.
 fn round_saturation(saturation: f32) -> f32 {
@@ -502,6 +503,14 @@ mod tests {
         assert_eq!(luminance_at(1.5), 1.);
         assert_eq!(luminance_fraction(-1.), 0.);
         assert_eq!(luminance_fraction(1.), 1.);
+    }
+
+    #[test]
+    fn the_puck_straight_right_of_centre_is_hue_0_not_minus_0() {
+        // atan2(−0, x) is −0.
+        let hue = HueSat::at([0.5, 0.], 0.3).hue;
+        assert!(hue == 0. && hue.is_sign_positive(), "{hue}");
+        assert_eq!(hue_step(Region::Shadows, hue).value, "0");
     }
 
     #[test]

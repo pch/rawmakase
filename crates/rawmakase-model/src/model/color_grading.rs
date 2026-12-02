@@ -15,9 +15,10 @@ pub const SATURATION_PERCENT: RangeInclusive<f32> = 0. ..=100.;
 pub const LUMINANCE_PERCENT: RangeInclusive<f32> = -100. ..=100.;
 
 /// A hue as the field beside a wheel shows it: whole degrees, with a hue that
-/// rounds to a whole turn shown as 0°, where the wheel shows it.
+/// rounds to a whole turn shown as 0°, where the wheel shows it, and never −0.
 pub fn hue_degrees(hue: f32) -> f32 {
-    (hue * 360.).round().rem_euclid(360.)
+    // Adding zero turns −0 into 0.
+    (hue * 360.).round().rem_euclid(360.) + 0.
 }
 /// The hue a number of degrees typed in the field beside a wheel sets, held to
 /// [`HUE_DEGREES`]; none for NaN, which changes nothing.
@@ -41,9 +42,10 @@ pub fn luminance_from_percent(percent: f32) -> Option<f32> {
     within(percent, &LUMINANCE_PERCENT).map(|percent| percent / 100.)
 }
 /// `value` held to `range`: an infinity to its end, NaN to none, since
-/// [`f32::clamp`] would pass NaN on to a recipe that can't hold it.
+/// [`f32::clamp`] would pass NaN on to a recipe that can't hold it, and −0 to 0.
 fn within(value: f32, range: &RangeInclusive<f32>) -> Option<f32> {
-    (!value.is_nan()).then(|| value.clamp(*range.start(), *range.end()))
+    // Adding zero turns −0 into 0.
+    (!value.is_nan()).then(|| value.clamp(*range.start(), *range.end()) + 0.)
 }
 
 /// The tonal range a Color Grading wheel grades. Its [hue, saturation,
@@ -134,6 +136,25 @@ mod tests {
             for other in Region::ALL.into_iter().filter(|o| *o != region) {
                 assert_eq!(other.grade(&r), other.grade(&Recipe::default()));
             }
+        }
+    }
+
+    #[test]
+    fn no_number_or_value_is_minus_zero() {
+        for (what, v) in [
+            ("hue_degrees", hue_degrees(-0.)),
+            ("whole_percent", whole_percent(-0.)),
+            ("hue_from_degrees", hue_from_degrees(-0.).unwrap()),
+            (
+                "saturation_from_percent",
+                saturation_from_percent(-0.).unwrap(),
+            ),
+            (
+                "luminance_from_percent",
+                luminance_from_percent(-0.).unwrap(),
+            ),
+        ] {
+            assert!(v == 0. && v.is_sign_positive(), "{what}: {v}");
         }
     }
 
