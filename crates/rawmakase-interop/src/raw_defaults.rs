@@ -6,14 +6,14 @@
 //! are stored relative to Adobe's defaults, so they always convert from Adobe
 //! Default, and a saved edit stays as it is until Reset.
 use crate::model::recipe::{
-    ProfilePreference, Recipe, camera_matching_names, camera_matching_profile,
+    ProfilePreference, Recipe, camera_matching_names, camera_matching_profile, is_monochrome,
 };
 use crate::{camera_data::Metadata, camera_profiles::CameraProfile, xmp::Preset};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::Arc;
 
 /// The raw defaults as chosen in Preferences and kept in the session.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RawDefaults {
     #[serde(deserialize_with = "lenient")]
@@ -23,6 +23,25 @@ pub struct RawDefaults {
     pub camera_overrides: bool,
     #[serde(deserialize_with = "lenient_list")]
     pub cameras: Vec<CameraDefault>,
+    /// Per-(camera, in-camera picture style) overrides, applied independently of
+    /// `camera_overrides`.
+    #[serde(default, deserialize_with = "lenient_list")]
+    pub styles: Vec<StyleDefault>,
+}
+/// Omits `styles` when empty so `format!("{defaults:?}")` — which keys the
+/// Library's unedited preview cache — stays byte-for-byte identical on upgrade
+/// until a picture-style rule is added.
+impl std::fmt::Debug for RawDefaults {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut s = f.debug_struct("RawDefaults");
+        s.field("master", &self.master)
+            .field("camera_overrides", &self.camera_overrides)
+            .field("cameras", &self.cameras);
+        if !self.styles.is_empty() {
+            s.field("styles", &self.styles);
+        }
+        s.finish()
+    }
 }
 /// What a photo starts from.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +57,14 @@ pub enum DefaultChoice {
     /// camera-matching profile for the camera's standard look (Camera Standard,
     /// say), else Adobe Default.
     CameraSettings,
+    /// A specific compatible camera or look profile applied at 100%.
+    Profile {
+        /// The profile's name (`CameraProfile::name`).
+        name: String,
+        /// The look's UUID for enhanced profiles, so a renamed look still resolves.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uuid: Option<String>,
+    },
     /// A Develop preset applied over Adobe Default.
     Preset {
         /// `Preset::id`: `"builtin:<UUID>"` or the installed file's path.
@@ -52,8 +79,25 @@ impl DefaultChoice {
             DefaultChoice::Adobe => "Adobe Default".into(),
             DefaultChoice::Rawmakase => "RAWmakase Default".into(),
             DefaultChoice::CameraSettings => "Camera Settings".into(),
+            DefaultChoice::Profile { name, .. } => name.clone(),
             DefaultChoice::Preset { name, .. } => crate::presets::display_name(name),
         }
+    }
+    /// Choosing `profile` as a raw default. `None` for per-photo fitted looks
+    /// (`Camera Look (fitted)`), which cannot be a camera or picture-style default.
+    pub fn profile(profile: &CameraProfile) -> Option<Self> {
+        if crate::camera_profiles::fitted::is_fitted(profile) {
+            return None;
+        }
+        let uuid = profile
+            .enhanced
+            .as_ref()
+            .map(|e| e.uuid.clone())
+            .filter(|u| !u.is_empty());
+        Some(DefaultChoice::Profile {
+            name: profile.name.clone(),
+            uuid,
+        })
     }
     pub fn preset(preset: &Preset) -> Self {
         DefaultChoice::Preset {
@@ -69,13 +113,42 @@ pub struct CameraDefault {
     pub camera: String,
     pub choice: DefaultChoice,
 }
+/// A `(camera, in-camera picture style)` choice.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StyleDefault {
+    /// As Lightroom names the camera (see [`camera_name`]).
+    pub camera: String,
+    /// In-camera picture style key (`Metadata::camera_look`), matched
+    /// case-insensitively after trimming.
+    pub style: String,
+    pub choice: DefaultChoice,
+}
 impl RawDefaults {
-    /// The camera's own choice, when overrides are on, else the master.
-    pub fn choice_for(&self, m: &Metadata) -> &DefaultChoice {
+    /// The matched picture-style rule for `m`, if any (independent of
+    /// `camera_overrides`).
+    pub fn style_for(&self, m: &Metadata) -> Option<&StyleDefault> {
+        let look = m
+            .camera_look
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        self.styles
+            .iter()
+            .find(|s| same_camera(&s.camera, m) && same_style(&s.style, look))
+    }
+    /// The camera override (when `camera_overrides` is on) else the master,
+    /// ignoring picture-style rules.
+    pub fn non_style_choice_for(&self, m: &Metadata) -> &DefaultChoice {
         self.camera_overrides
             .then(|| self.cameras.iter().find(|c| same_camera(&c.camera, m)))
             .flatten()
             .map_or(&self.master, |c| &c.choice)
+    }
+    /// The matched picture-style rule, else the camera's own choice (when
+    /// overrides are on), else the master.
+    pub fn choice_for(&self, m: &Metadata) -> &DefaultChoice {
+        self.style_for(m)
+            .map_or_else(|| self.non_style_choice_for(m), |s| &s.choice)
     }
     /// Sets `camera`'s own choice, replacing any it had under this name or
     /// another for the same camera ("ILCE-7CR" and "Sony ILCE-7CR").
@@ -106,10 +179,53 @@ impl RawDefaults {
             .find(|c| same_name(&c.camera, camera))
             .map(|c| &c.choice)
     }
+    /// Sets the default for `(camera, style)`, replacing any rule matching the
+    /// same camera (`same_name`) and style (trimmed, ASCII case-insensitive).
+    /// Ignores an empty camera or style.
+    pub fn set_style(&mut self, camera: &str, style: &str, choice: DefaultChoice) {
+        let (camera, style) = (camera.trim(), style.trim());
+        if camera.is_empty() || style.is_empty() {
+            return;
+        }
+        match self
+            .styles
+            .iter_mut()
+            .find(|s| same_name(&s.camera, camera) && same_style(&s.style, style))
+        {
+            Some(s) => {
+                s.camera = camera.into();
+                s.style = style.into();
+                s.choice = choice;
+            }
+            None => {
+                self.styles.push(StyleDefault {
+                    camera: camera.into(),
+                    style: style.into(),
+                    choice,
+                });
+                self.styles
+                    .sort_by(|a, b| a.camera.cmp(&b.camera).then(a.style.cmp(&b.style)));
+            }
+        }
+    }
+    /// Removes the rule for `(camera, style)`, matching by `same_name` and
+    /// trimmed case-insensitive style.
+    pub fn remove_style(&mut self, camera: &str, style: &str) {
+        self.styles
+            .retain(|s| !(same_name(&s.camera, camera) && same_style(&s.style, style)));
+    }
+    /// The rule's choice for `(camera, style)`, if any.
+    pub fn style_choice(&self, camera: &str, style: &str) -> Option<&DefaultChoice> {
+        self.styles
+            .iter()
+            .find(|s| same_name(&s.camera, camera) && same_style(&s.style, style))
+            .map(|s| &s.choice)
+    }
     /// Follows a preset that moved to `id` (renamed), wherever it is chosen.
     pub fn rename_preset(&mut self, old: &str, id: &str, name: &str) {
-        let choices =
-            std::iter::once(&mut self.master).chain(self.cameras.iter_mut().map(|c| &mut c.choice));
+        let choices = std::iter::once(&mut self.master)
+            .chain(self.cameras.iter_mut().map(|c| &mut c.choice))
+            .chain(self.styles.iter_mut().map(|s| &mut s.choice));
         for choice in choices {
             if matches!(choice, DefaultChoice::Preset { id: was, .. } if was == old) {
                 *choice = DefaultChoice::Preset {
@@ -120,8 +236,16 @@ impl RawDefaults {
         }
     }
     fn choices(&self) -> impl Iterator<Item = &DefaultChoice> {
-        std::iter::once(&self.master).chain(self.cameras.iter().map(|c| &c.choice))
+        std::iter::once(&self.master)
+            .chain(self.cameras.iter().map(|c| &c.choice))
+            .chain(self.styles.iter().map(|s| &s.choice))
     }
+}
+
+/// Whether two picture-style keys match (trimmed, ASCII case-insensitive).
+pub fn same_style(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim(), b.trim());
+    !a.is_empty() && a.eq_ignore_ascii_case(b)
 }
 
 /// A camera as Lightroom names it: the model, after the make unless the model
@@ -268,9 +392,11 @@ impl DevelopDefaults {
     pub fn settings(&self) -> &RawDefaults {
         &self.settings
     }
-    /// What a photo from this camera starts from. Never fails: a preset that is
-    /// missing or does not apply, or a camera-matching profile that isn't
-    /// imported, leaves Adobe Default, with a note saying so.
+    /// What a photo from this camera starts from. Never fails: a matched
+    /// picture-style rule that is missing or does not apply falls back to the
+    /// photo's non-style default (camera override if on, else master, else
+    /// Adobe Default) with a note explaining why; if the fallback also fails,
+    /// both reasons are combined in `Resolved.note` and Adobe Default is used.
     /// Raw Defaults are for raw files: a JPEG, PNG or TIFF starts from
     /// [`Recipe::for_new_rendered`] whatever they say.
     pub fn resolve(&self, m: &Metadata, profiles: &[Arc<CameraProfile>]) -> Resolved {
@@ -281,42 +407,97 @@ impl DevelopDefaults {
                 note: None,
             };
         }
-        let choice = self.settings.choice_for(m);
         let adobe = || Recipe::with_profiles(m, profiles);
-        let fallback = |note: String| Resolved {
-            recipe: adobe(),
-            name: DefaultChoice::Adobe.label(),
-            note: Some(note),
-        };
+        if let Some(style) = self.settings.style_for(m) {
+            match self.resolve_choice(&style.choice, m, profiles) {
+                Ok(resolved) => return resolved,
+                Err(style_reason) => {
+                    let base_choice = self.settings.non_style_choice_for(m);
+                    return match self.resolve_choice(base_choice, m, profiles) {
+                        Ok(mut fallback) => {
+                            fallback.note = Some(format!(
+                                "Picture style ‘{}’: {style_reason}; using {}",
+                                style.style.trim(),
+                                fallback.name
+                            ));
+                            fallback
+                        }
+                        Err(base_reason) => Resolved {
+                            recipe: adobe(),
+                            name: DefaultChoice::Adobe.label(),
+                            note: Some(format!(
+                                "Picture style ‘{}’: {style_reason}; {base_reason}; using Adobe Default",
+                                style.style.trim()
+                            )),
+                        },
+                    };
+                }
+            }
+        }
+        let choice = self.settings.non_style_choice_for(m);
+        self.resolve_choice(choice, m, profiles)
+            .unwrap_or_else(|reason| Resolved {
+                recipe: adobe(),
+                name: DefaultChoice::Adobe.label(),
+                note: Some(format!("{reason}; using Adobe Default")),
+            })
+    }
+
+    fn resolve_choice(
+        &self,
+        choice: &DefaultChoice,
+        m: &Metadata,
+        profiles: &[Arc<CameraProfile>],
+    ) -> Result<Resolved, String> {
+        let adobe = || Recipe::with_profiles(m, profiles);
         match choice {
-            DefaultChoice::Adobe => Resolved {
+            DefaultChoice::Adobe => Ok(Resolved {
                 recipe: adobe(),
                 name: choice.label(),
                 note: None,
-            },
-            DefaultChoice::Rawmakase => Resolved {
+            }),
+            DefaultChoice::Rawmakase => Ok(Resolved {
                 recipe: Recipe::with_profile_preference(m, profiles, ProfilePreference::Rawmakase),
                 name: choice.label(),
                 note: None,
-            },
+            }),
             DefaultChoice::CameraSettings => {
                 if camera_matching_profile(m, profiles).is_none() {
-                    return fallback(format!(
-                        "Camera Settings: no {} profile for {} is imported; using Adobe Default",
+                    return Err(format!(
+                        "Camera Settings: no {} profile for {} is imported",
                         camera_matching_names(m).join(" or "),
                         camera_name(m)
                     ));
                 }
-                Resolved {
+                Ok(Resolved {
                     recipe: Recipe::with_profile_preference(m, profiles, ProfilePreference::Camera),
                     name: choice.label(),
                     note: None,
-                }
+                })
+            }
+            DefaultChoice::Profile { name, uuid } => {
+                let Some(p) = resolve_default_profile(name, uuid.as_deref(), m, profiles) else {
+                    return Err(format!(
+                        "Raw default profile ‘{name}’ is missing or doesn't fit {}",
+                        camera_name(m)
+                    ));
+                };
+                let mut r = adobe();
+                r.profile = Some(p.clone());
+                r.profile_amount = 1.;
+                r.use_camera_baseline(m);
+                r.reset_white_balance(m);
+                r.effects.monochrome = is_monochrome(Some(&p));
+                Ok(Resolved {
+                    recipe: r,
+                    name: p.name.clone(),
+                    note: None,
+                })
             }
             DefaultChoice::Preset { id, .. } => {
                 let Some(preset) = self.presets.iter().find(|p| p.id == *id) else {
-                    return fallback(format!(
-                        "Raw default preset ‘{}’ is missing; using Adobe Default",
+                    return Err(format!(
+                        "Raw default preset ‘{}’ is missing",
                         choice.label()
                     ));
                 };
@@ -328,19 +509,41 @@ impl DevelopDefaults {
                         // (which every view would have to wait for) or stored from
                         // the preset's own. A default leaves it off.
                         recipe.upright = Default::default();
-                        Resolved {
+                        Ok(Resolved {
                             recipe,
                             name: choice.label(),
                             note: None,
-                        }
+                        })
                     }
-                    Err(e) => fallback(format!(
-                        "Raw default ‘{}’ doesn't apply to this photo ({e:#}); using Adobe Default",
+                    Err(e) => Err(format!(
+                        "Raw default ‘{}’ doesn't apply to this photo ({e:#})",
                         choice.label()
                     )),
                 }
             }
         }
+    }
+}
+
+/// Resolves a `DefaultChoice::Profile` without calling any `Preset` method and
+/// never matching per-photo fitted looks (`Camera Look (fitted)`).
+fn resolve_default_profile(
+    name: &str,
+    uuid: Option<&str>,
+    m: &Metadata,
+    profiles: &[Arc<CameraProfile>],
+) -> Option<Arc<CameraProfile>> {
+    if name == crate::camera_profiles::fitted::LOOK {
+        return None;
+    }
+    let allowed: Vec<Arc<CameraProfile>> = profiles
+        .iter()
+        .filter(|p| !crate::camera_profiles::fitted::is_fitted(p))
+        .cloned()
+        .collect();
+    match uuid.filter(|u| !u.is_empty()) {
+        Some(uuid) => crate::xmp::look_named(name, Some(uuid), m, &allowed),
+        None => crate::xmp::profile_named(name, m, &allowed),
     }
 }
 
@@ -399,8 +602,8 @@ mod tests {
     use crate::camera_profiles::open;
 
     /// The Library's previews of photos on their defaults are identified by
-    /// the defaults' `Debug` text, so the Lensfun database they are given,
-    /// the context's, mustn't change it.
+    /// the defaults' `Debug` text, so the Lensfun database they are given and
+    /// an empty `styles` list mustn't change it, while adding a style rule must.
     #[test]
     fn the_lensfun_database_given_leaves_the_defaults_text_as_it_was() {
         let plain = DevelopDefaults::default();
@@ -408,13 +611,17 @@ mod tests {
             crate::lens::lensfun::installed::Handle::installed_in("/data/lensfun".into()),
         );
         assert_eq!(format!("{given:?}"), format!("{plain:?}"));
+        // Pinned exact pre-change literal so empty `styles` never invalidates
+        // Library preview caches on upgrade.
         assert_eq!(
             format!("{plain:?}"),
-            format!(
-                "DevelopDefaults {{ settings: {:?}, presets: [] }}",
-                RawDefaults::default()
-            )
+            "DevelopDefaults { settings: RawDefaults { master: Adobe, camera_overrides: false, cameras: [] }, presets: [] }"
         );
+        let mut with_style = RawDefaults::default();
+        with_style.set_style("Nikon Z f", "Monochrome", DefaultChoice::Rawmakase);
+        let styled = DevelopDefaults::with_presets(with_style, |_| None);
+        assert_ne!(format!("{styled:?}"), format!("{plain:?}"));
+        assert!(format!("{styled:?}").contains("styles:"));
     }
 
     #[allow(clippy::approx_constant)] // Exact camera matrix coefficients, not mathematical constants.
@@ -829,14 +1036,255 @@ mod tests {
             serde_json::from_str::<RawDefaults>("{}").unwrap(),
             RawDefaults::default()
         );
-        // A choice from a newer release is Adobe Default; its camera entries that
-        // don't read are left out, the rest kept.
+        // A choice from a newer release is Adobe Default; its camera and style
+        // entries that don't read are left out, the rest kept.
         let newer = r#"{"master":{"kind":"auto_tone"},"camera_overrides":true,
             "cameras":[{"camera":"A","choice":{"kind":"hdr"}},
-                       {"camera":"B","choice":{"kind":"rawmakase"}}],"later":1}"#;
+                       {"camera":"B","choice":{"kind":"rawmakase"}}],
+            "styles":[{"camera":"A","style":"Mono","choice":{"kind":"future"}},
+                      {"camera":"B","style":"Monochrome","choice":{"kind":"profile","name":"My B&W","uuid":"11111111111111111111111111111111"}}],
+            "later":1}"#;
         let read: RawDefaults = serde_json::from_str(newer).unwrap();
         assert_eq!(read.master, DefaultChoice::Adobe);
         assert_eq!(read.cameras.len(), 1);
         assert_eq!(read.cameras[0].camera, "B");
+        assert_eq!(read.styles.len(), 1);
+        assert_eq!(read.styles[0].camera, "B");
+        assert_eq!(read.styles[0].style, "Monochrome");
+        assert_eq!(
+            read.styles[0].choice,
+            DefaultChoice::Profile {
+                name: "My B&W".into(),
+                uuid: Some("11111111111111111111111111111111".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn style_rule_precedence_is_independent_of_camera_overrides_and_case_insensitive() {
+        let mut m = x100f();
+        m.camera_look = Some("  Classic Chrome ".into());
+        let mut settings = RawDefaults {
+            master: DefaultChoice::Adobe,
+            camera_overrides: true,
+            ..Default::default()
+        };
+        settings.set_camera("Fujifilm X100F", DefaultChoice::Rawmakase);
+        settings.set_style("X100F", "classic chrome", preset_choice("brighter"));
+        let r = load(settings.clone()).resolve(&m, &profiles(&m));
+        assert_eq!(r.name, "Brighter");
+        assert_eq!(r.recipe.exposure, 0.7);
+        assert!(r.note.is_none());
+
+        // Still applies when `camera_overrides` is off.
+        settings.camera_overrides = false;
+        let r = load(settings.clone()).resolve(&m, &profiles(&m));
+        assert_eq!(r.name, "Brighter");
+        assert_eq!(r.recipe.exposure, 0.7);
+
+        // A different in-camera look falls through to camera override (if on) else master.
+        m.camera_look = Some("Provia".into());
+        assert_eq!(
+            load(settings.clone()).resolve(&m, &profiles(&m)).name,
+            "Adobe Default"
+        );
+        settings.camera_overrides = true;
+        assert_eq!(
+            load(settings.clone()).resolve(&m, &profiles(&m)).name,
+            "RAWmakase Default"
+        );
+
+        // Rendered files ignore style rules too.
+        let rendered = Metadata {
+            source: crate::camera_data::Source::Rendered,
+            camera_look: Some("Classic Chrome".into()),
+            ..x100f()
+        };
+        let r = load(settings).resolve(&rendered, &profiles(&rendered));
+        assert_eq!(r.recipe, Recipe::for_new_rendered(&rendered));
+        assert!(r.note.is_none());
+    }
+
+    #[test]
+    fn profile_choice_survives_look_rename_and_refuses_fitted_and_other_cameras() {
+        let m = x100f();
+        // A monochrome enhanced look with a UUID.
+        let mut mono = open::color(&m).unwrap();
+        mono.name = "My B&W Look".into();
+        if let Some(e) = mono.enhanced.as_mut() {
+            e.uuid = "ABCDEF0123456789ABCDEF0123456789".into();
+            e.monochrome = true;
+        }
+        let choice = DefaultChoice::profile(&mono).unwrap();
+        assert_eq!(
+            choice,
+            DefaultChoice::Profile {
+                name: "My B&W Look".into(),
+                uuid: Some("ABCDEF0123456789ABCDEF0123456789".into()),
+            }
+        );
+        // Simulate rename in profile library: name changed, UUID kept.
+        let mut renamed = mono.clone();
+        renamed.name = "Studio B&W".into();
+        let mut list = profiles(&m);
+        list.push(Arc::new(renamed));
+        let mut settings = RawDefaults::default();
+        settings.set_style("Fujifilm X100F", "Acros", choice);
+        let mut m_acros = m.clone();
+        m_acros.camera_look = Some("Acros".into());
+        let r = load(settings).resolve(&m_acros, &list);
+        assert!(r.note.is_none(), "{:?}", r.note);
+        assert_eq!(r.name, "Studio B&W");
+        assert_eq!(r.recipe.profile.as_ref().unwrap().name, "Studio B&W");
+        assert_eq!(r.recipe.profile_amount, 1.);
+        assert_eq!(r.recipe.wb, [1.; 3]);
+        assert!(r.recipe.effects.monochrome);
+
+        // Fitted camera look is refused both by DefaultChoice::profile and during resolve
+        // (even if someone crafted a Profile choice with its name or UUID).
+        let base = open::standard(&m).unwrap();
+        let fitted = crate::camera_profiles::fitted::with_look(
+            &base,
+            &crate::camera_profiles::fitted::FittedLook::identity(),
+        )
+        .unwrap();
+        assert!(DefaultChoice::profile(&fitted).is_none());
+        let fitted_uuid = fitted.enhanced.as_ref().unwrap().uuid.clone();
+        let mut with_fitted = profiles(&m);
+        with_fitted.push(Arc::new(fitted));
+        for bad in [
+            DefaultChoice::Profile {
+                name: crate::camera_profiles::fitted::LOOK.into(),
+                uuid: None,
+            },
+            DefaultChoice::Profile {
+                name: "Not Fitted Name".into(),
+                uuid: Some(fitted_uuid),
+            },
+        ] {
+            let mut s = RawDefaults::default();
+            s.set_style("Fujifilm X100F", "Acros", bad);
+            let r = load(s).resolve(&m_acros, &with_fitted);
+            assert!(r.note.is_some());
+            assert_ne!(
+                r.recipe.profile.as_ref().unwrap().name,
+                crate::camera_profiles::fitted::LOOK
+            );
+        }
+
+        // Cross-camera refusal: another camera's DCP is never chosen.
+        let mut foreign = open::standard(&other_camera()).unwrap();
+        foreign.name = "Canon Custom".into();
+        foreign.camera = "Canon EOS R5".into();
+        let mut with_foreign = profiles(&m);
+        with_foreign.push(Arc::new(foreign));
+        let mut s = RawDefaults::default();
+        s.set_style(
+            "Fujifilm X100F",
+            "Acros",
+            DefaultChoice::Profile {
+                name: "Canon Custom".into(),
+                uuid: None,
+            },
+        );
+        let r = load(s).resolve(&m_acros, &with_foreign);
+        assert!(r.note.is_some());
+        assert_eq!(r.name, "Adobe Default");
+        assert_eq!(r.recipe.profile.as_ref().unwrap().name, "Adobe Color");
+    }
+
+    #[test]
+    fn style_fallback_uses_non_style_default_and_combines_double_fallback_notes() {
+        let mut m = x100f();
+        m.camera_look = Some("Velvia".into());
+        let list = profiles(&m);
+        // Single fallback: missing style profile falls back to camera override (Rawmakase).
+        let mut settings = RawDefaults {
+            master: DefaultChoice::Adobe,
+            camera_overrides: true,
+            ..Default::default()
+        };
+        settings.set_camera("Fujifilm X100F", DefaultChoice::Rawmakase);
+        settings.set_style(
+            "Fujifilm X100F",
+            "Velvia",
+            DefaultChoice::Profile {
+                name: "Gone Profile".into(),
+                uuid: None,
+            },
+        );
+        let r = load(settings).resolve(&m, &list);
+        assert_eq!(r.name, "RAWmakase Default");
+        assert_eq!(r.recipe.profile.as_ref().unwrap().name, open::COLOR);
+        let note = r.note.unwrap();
+        assert!(note.contains("Velvia"), "{note}");
+        assert!(note.contains("Gone Profile"), "{note}");
+        assert!(note.contains("RAWmakase Default"), "{note}");
+
+        // Double fallback: missing style profile AND missing camera override preset ->
+        // Adobe Default with BOTH reasons combined in Resolved.note.
+        let mut both_bad = RawDefaults {
+            master: DefaultChoice::Adobe,
+            camera_overrides: true,
+            ..Default::default()
+        };
+        both_bad.set_camera("Fujifilm X100F", preset_choice("gone-preset"));
+        both_bad.set_style(
+            "Fujifilm X100F",
+            "Velvia",
+            DefaultChoice::Profile {
+                name: "Gone Profile".into(),
+                uuid: None,
+            },
+        );
+        let r = load(both_bad).resolve(&m, &list);
+        assert_eq!(r.name, "Adobe Default");
+        assert_eq!(r.recipe, Recipe::with_profiles(&m, &list));
+        let note = r.note.unwrap();
+        assert!(note.contains("Velvia"), "{note}");
+        assert!(note.contains("Gone Profile"), "{note}");
+        assert!(note.contains("Brighter"), "{note}");
+        assert!(note.contains("Adobe Default"), "{note}");
+    }
+
+    #[test]
+    fn style_rules_deduplicate_load_presets_and_follow_preset_renames() {
+        let mut settings = RawDefaults::default();
+        settings.set_style("ILCE-7CR", "B&W", preset_choice("a.xmp"));
+        settings.set_style("Sony ILCE-7CR", " b&w ", preset_choice("b.xmp"));
+        assert_eq!(settings.styles.len(), 1);
+        assert_eq!(
+            settings.style_choice("ilce-7cr", "B&W"),
+            Some(&preset_choice("b.xmp"))
+        );
+        // Preset named only in a style rule is loaded by DevelopDefaults::with_presets.
+        let loaded = DevelopDefaults::with_presets(settings.clone(), |id| {
+            (id == "b.xmp").then(|| brighter_preset(id))
+        });
+        let mut m = Metadata {
+            make: "Sony".into(),
+            model: "ILCE-7CR".into(),
+            camera_look: Some("B&W".into()),
+            ..x100f()
+        };
+        let r = loaded.resolve(&m, &profiles(&m));
+        assert_eq!(r.recipe.exposure, 0.7);
+        // Rename follows style rules too.
+        settings.rename_preset("b.xmp", "c.xmp", "Brightest");
+        assert_eq!(
+            settings.style_choice("Sony ILCE-7CR", "b&w"),
+            Some(&DefaultChoice::Preset {
+                id: "c.xmp".into(),
+                name: "Brightest".into(),
+            })
+        );
+        // Remove deduplicates by (same_name, case-insensitive trimmed style).
+        settings.remove_style("ILCE-7CR", " b&w");
+        assert!(settings.styles.is_empty());
+        m.camera_look = Some("B&W".into());
+        assert_eq!(
+            load(settings).resolve(&m, &profiles(&m)).name,
+            "Adobe Default"
+        );
     }
 }

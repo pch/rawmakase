@@ -189,6 +189,8 @@ pub(in crate::app) struct Tabbed {
 pub(crate) enum DevelopTab {
     #[default]
     Presets,
+    /// Every profile and look as a tile of the photo (`app::looks`).
+    Looks,
     /// Snapshots over History, as in Lightroom.
     History,
 }
@@ -196,6 +198,8 @@ impl From<String> for DevelopTab {
     fn from(name: String) -> Self {
         if name == "history" {
             Self::History
+        } else if name == "looks" {
+            Self::Looks
         } else {
             Self::Presets
         }
@@ -292,6 +296,7 @@ impl Editor {
                 }
                 (Module::Develop, WorkspacePanel::Presets) => {
                     self.end_preset_hover();
+                    self.end_look_hover();
                     self.commit_snapshot_rename();
                 }
                 _ => {}
@@ -334,6 +339,7 @@ impl Editor {
         }
         match self.panels.develop_tab {
             DevelopTab::Presets => self.end_preset_hover(),
+            DevelopTab::Looks => self.end_look_hover(),
             DevelopTab::History => self.commit_snapshot_rename(),
         }
         self.panels.develop_tab = tab;
@@ -398,8 +404,10 @@ impl Editor {
             (WorkspacePanel::Right, false) => (Icon::PanelRightOpen, "the right panel", " · F8"),
             (WorkspacePanel::Filmstrip, true) => (Icon::PanelBottom, "the filmstrip", " · F6"),
             (WorkspacePanel::Filmstrip, false) => (Icon::PanelBottomOpen, "the filmstrip", " · F6"),
-            (WorkspacePanel::Presets, true) => (Icon::PanelRight, "Presets and History", ""),
-            (WorkspacePanel::Presets, false) => (Icon::PanelRightOpen, "Presets and History", ""),
+            (WorkspacePanel::Presets, true) => (Icon::PanelRight, "Presets, Looks and History", ""),
+            (WorkspacePanel::Presets, false) => {
+                (Icon::PanelRightOpen, "Presets, Looks and History", "")
+            }
             (WorkspacePanel::Adjustments, true) => (Icon::PanelRight, "the adjustments", ""),
             (WorkspacePanel::Adjustments, false) => (Icon::PanelRightOpen, "the adjustments", ""),
         };

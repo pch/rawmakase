@@ -555,6 +555,7 @@ fn a_label_click_selects_its_slider_and_lights_it() {
                         value,
                         0.,
                         false,
+                        false,
                     );
                     if e != crate::app::ui::widgets::SliderEvent::None {
                         event = e;

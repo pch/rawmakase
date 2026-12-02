@@ -618,7 +618,8 @@ fn box_reduce(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var xx = x0; xx < x1; xx++) {
             let cx = clamp(xx, cx_min, cx_max);
             let p = (row + cx) * 3u;
-            acc += clip_at_black(vec3<f32>(src_a[p], src_a[p + 1u], src_a[p + 2u]));
+            let raw = vec3<f32>(src_a[p], src_a[p + 1u], src_a[p + 2u]);
+            acc += select(clip_at_black(raw), raw, u.f0 != 0.0);
         }
     }
     let n = f32((x1 - x0) * (y1 - y0));

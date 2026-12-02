@@ -560,6 +560,7 @@ impl PreviewRenderer {
         let source = quality::Retouched {
             image: scene.clone(),
             unretouched: scene.clone(),
+            recovered: scene.clone(),
         };
         let mut stages = Stages {
             cache: &mut self.hdr_files.cache,
@@ -610,6 +611,7 @@ impl PreviewRenderer {
         let full = quality::Retouched {
             image: pyramid.source().clone(),
             unretouched: source.unretouched,
+            recovered: source.recovered,
         };
         Ok((pyramid.level_for(needed), full))
     }
@@ -1830,15 +1832,17 @@ mod tests {
             ..Default::default()
         };
         base.effects.dehaze = 0.3;
-        // (edit, kept pivots and map bases after it)
+        // A raw photo's Contrast pivot is measured once inside `PhotoMeasures` (from the
+        // signed scene input, invariant to Dehaze), so `measured.kept()[0]` stays 0 while
+        // `measured.kept()[1]` tracks map bases per Exposure.
         type Case<'a> = (&'a str, &'a dyn Fn(&mut Recipe), [usize; 2]);
         let cases: [Case; 9] = [
-            ("contrast", &|r| r.contrast = -0.6, [1, 1]),
-            ("shadows", &|r| r.shadows = 0.7, [1, 1]),
-            ("negative shadows", &|r| r.shadows = -0.5, [1, 1]),
-            ("highlights", &|r| r.highlights = 0.2, [1, 1]),
-            ("whites", &|r| r.whites = 0.5, [1, 1]),
-            ("clarity", &|r| r.effects.clarity = 0.4, [1, 1]),
+            ("contrast", &|r| r.contrast = -0.6, [0, 1]),
+            ("shadows", &|r| r.shadows = 0.7, [0, 1]),
+            ("negative shadows", &|r| r.shadows = -0.5, [0, 1]),
+            ("highlights", &|r| r.highlights = 0.2, [0, 1]),
+            ("whites", &|r| r.whites = 0.5, [0, 1]),
+            ("clarity", &|r| r.effects.clarity = 0.4, [0, 1]),
             (
                 "mask shadows",
                 &|r| {
@@ -1855,10 +1859,10 @@ mod tests {
                     mask.adjust.clarity = -0.3;
                     r.masks.push(mask);
                 },
-                [1, 1],
+                [0, 1],
             ),
-            ("exposure", &|r| r.exposure = 0.6, [1, 2]),
-            ("dehaze", &|r| r.effects.dehaze = 0.7, [2, 1]),
+            ("exposure", &|r| r.exposure = 0.6, [0, 2]),
+            ("dehaze", &|r| r.effects.dehaze = 0.7, [0, 1]),
         ];
         let cancel = AtomicBool::new(false);
         for (name, edit, kept) in cases {

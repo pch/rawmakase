@@ -8,15 +8,69 @@ use crate::app::{
 };
 use crate::develop::AutoTone;
 use crate::model::negative::NegativeConversion;
+use crate::model::params::{ParameterId, format_value};
 use crate::model::recipe::Recipe;
 use rawmakase_cancel::Cancel;
+
+/// A slider Auto sets, which a Shift-double-click sets to Auto's value alone
+/// ([`AutoKind::Slider`]). Lightroom Classic does this for Whites and Blacks, and
+/// current Lightroom for Exposure, Contrast, Highlights and Shadows too; Vibrance
+/// and Saturation, which Auto also sets, answer it here as well.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AutoSlider(ParameterId);
+impl AutoSlider {
+    /// The sliders [`AutoTone`] sets.
+    const ALL: [ParameterId; 8] = [
+        ParameterId::Exposure,
+        ParameterId::Contrast,
+        ParameterId::Highlights,
+        ParameterId::Shadows,
+        ParameterId::Whites,
+        ParameterId::Blacks,
+        ParameterId::Vibrance,
+        ParameterId::Saturation,
+    ];
+    /// Setting `id`, when Auto sets it.
+    pub(in crate::app) fn new(id: ParameterId) -> Option<Self> {
+        Self::ALL.contains(&id).then_some(Self(id))
+    }
+    /// What History and Undo call it: "Auto Whites".
+    pub(in crate::app) fn name(self) -> String {
+        format!("Auto {}", self.0.descriptor().label)
+    }
+    /// Its History step for Auto's estimate `auto`: its name, and the value as the
+    /// slider shows it.
+    fn step(self, auto: &Recipe) -> Step {
+        let d = self.0.descriptor();
+        let value = f64::from(self.value(auto) * d.display.scale);
+        Step::new(self.name(), format_value(value, d.display.decimals, true))
+    }
+    fn value(self, r: &Recipe) -> f32 {
+        let t = AutoTone::of(r);
+        match self.0 {
+            ParameterId::Exposure => t.exposure,
+            ParameterId::Contrast => t.contrast,
+            ParameterId::Highlights => t.highlights,
+            ParameterId::Shadows => t.shadows,
+            ParameterId::Whites => t.whites,
+            ParameterId::Blacks => t.blacks,
+            ParameterId::Vibrance => t.vibrance,
+            ParameterId::Saturation => t.saturation,
+            other => unreachable!("Auto does not set {other:?}"),
+        }
+    }
+    /// Auto's estimate `auto` of this slider set on `to`, and nothing else.
+    pub(in crate::app) fn apply(self, auto: &Recipe, to: &mut Recipe) {
+        *self.0.value_mut(to) = self.value(auto);
+    }
+}
 
 /// Everything an estimate of `kind` was fitted against: `r` without the settings it
 /// chooses. Auto tone measures the photo before its adjustments, as its profile, white
 /// balance and geometry render it, so only those are inputs.
 fn inputs(kind: AutoKind, r: &Recipe) -> Recipe {
     match kind {
-        AutoKind::Settings => crate::develop::auto_tone_basis(r),
+        AutoKind::Settings | AutoKind::Slider(_) => crate::develop::auto_tone_basis(r),
         AutoKind::WhiteBalance => Recipe {
             wb: [1.; 3],
             temperature: 0.,
@@ -81,7 +135,7 @@ impl Editor {
             move |tx| {
                 let mut holder_in_crop = false;
                 let result = match kind {
-                    AutoKind::Settings => {
+                    AutoKind::Settings | AutoKind::Slider(_) => {
                         crate::develop::auto_tone(&im, &base, Cancel::new(&cancel))
                     }
                     AutoKind::WhiteBalance => {
@@ -163,6 +217,7 @@ impl Editor {
             AutoKind::Settings => Step::new("Auto Settings", ""),
             AutoKind::WhiteBalance => Step::new("White Balance", "Auto"),
             AutoKind::Negative => Step::new("Negative", "Auto"),
+            AutoKind::Slider(slider) => slider.step(&auto),
         };
         let mut applied = self.document.edit.recipe().clone();
         match kind {
@@ -171,6 +226,7 @@ impl Editor {
                 self.document.auto_applied = Some(applied.clone());
                 self.document.auto_effect.take();
             }
+            AutoKind::Slider(slider) => slider.apply(&auto, &mut applied),
             AutoKind::WhiteBalance => apply_white_balance(&auto, &mut applied),
             AutoKind::Negative => {
                 apply_negative_levels(&auto, &mut applied);
@@ -215,3 +271,7 @@ pub(in crate::app) fn apply_negative_levels(auto: &Recipe, to: &mut Recipe) {
 #[cfg(test)]
 #[path = "auto_editor_tests.rs"]
 mod editor_tests;
+
+#[cfg(test)]
+#[path = "auto_slider_editor_tests.rs"]
+mod slider_editor_tests;

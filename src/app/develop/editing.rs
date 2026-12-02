@@ -244,6 +244,15 @@ impl Editor {
         self.sync_command_revision();
         // A conversion waiting for the photo lapses with any other edit.
         self.document.pending_treatment = None;
+        // A hover preview computed against the previous edit is now stale.
+        self.clear_hover_preview();
+    }
+    /// Drops any preset or look hover preview without scheduling a render on
+    /// its own (the caller renders the new edit).
+    pub(in crate::app) fn clear_hover_preview(&mut self) {
+        self.presets.preview = None;
+        self.presets.hover = None;
+        self.looks.hover = None;
     }
 }
 

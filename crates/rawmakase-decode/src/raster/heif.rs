@@ -10,7 +10,7 @@ use rawmakase_interop::isobmff::{Colour, Property};
 use rawmakase_model::color::hdr_output::CicpPrimaries;
 
 /// The CICP code points of an `nclx` box.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Nclx {
     pub(super) primaries: u16,
     pub(super) transfer: u16,

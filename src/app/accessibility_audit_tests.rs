@@ -391,6 +391,8 @@ fn develop_panels_name_every_control() {
     // Every panel starts expanded in a new session; the window is tall
     // enough for the whole inspector.
     let mut found = audit("Develop, Presets tab", &settled(&mut e), None);
+    e.set_develop_tab(crate::app::shell::panels::DevelopTab::Looks);
+    found.extend(audit("Develop, Looks tab", &settled(&mut e), None));
     e.set_develop_tab(crate::app::shell::panels::DevelopTab::History);
     found.extend(audit("Develop, History tab", &settled(&mut e), None));
     e.document.edit.setup_mut().effects.monochrome = true;

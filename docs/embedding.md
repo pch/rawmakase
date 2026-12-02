@@ -84,8 +84,9 @@ value is offered only once the library reads it from the context.
 
 What a photo without an edit starts from is not the context's, since an
 app's preferences change it while photos are open: `Context::raw_defaults`
-reads the raw defaults the app's preferences choose (Adobe Default or a
-preset, for every camera or for each), and each photo is given them. An app
+reads the raw defaults the app's preferences choose (Adobe Default, a camera
+profile, look or LUT, or a preset, for every camera, for each camera, or for
+a camera's in-camera picture style), and each photo is given them. An app
 makes new ones when its preferences change; a photo started from the old
 ones keeps what it started from.
 
@@ -730,3 +731,7 @@ change to the listing comes with a line here.
   `release`, `undo`, `redo`, `read`, `read_shown`, `snapshot` and `save`;
   `Closed::save`, `Snapshot::image`; `ErrorKind::NotOpen` and
   `Error::came_too_late`.
+- **Picture-style & profile raw defaults** (#1423): `DefaultChoice::Profile`
+  and `DefaultChoice::profile(&Profile) -> Option<Self>` (refusing
+  `Camera Look (fitted)`), `StyleDefault`, `RawDefaults::styles`, and
+  `Metadata::camera_look`.

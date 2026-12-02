@@ -1073,8 +1073,8 @@ impl Editor {
                     self.forget_preview_intent(id);
                     self.undo_log.forget_photo(id);
                 }
-                // The reference goes with them, even locked and open as the
-                // document too, where reloading it would keep it.
+                // The reference goes with them, even open as the document
+                // too, where reloading it would keep it.
                 if self
                     .reference
                     .photo
@@ -1110,6 +1110,7 @@ impl Editor {
         self.document.close();
         self.preview.clear_document();
         self.presets.clear_document();
+        self.looks.clear_document();
         self.view.clear_document();
     }
     /// Asks before Read Metadata from Files, as Lightroom does: it replaces

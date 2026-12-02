@@ -35,6 +35,10 @@ pub enum Slot {
     /// apart so neither side is presented into a texture the other still shows.
     BeforeWhole,
     BeforeRegion,
+    /// The reference photo's whole photo and region, in its panel beside the
+    /// edit: apart from Before's, as both can show at once.
+    ReferenceWhole,
+    ReferenceRegion,
     /// The magnifier's 100% region over a fitted photo.
     Magnifier,
 }

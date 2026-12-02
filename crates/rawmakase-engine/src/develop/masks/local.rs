@@ -136,7 +136,8 @@ impl LocalMath {
     }
 }
 /// Local Contrast: the measured global curve at the pixel's slider value, applied to
-/// ProPhoto-encoded values as DNG RGBTone does.
+/// ProPhoto-encoded values with PV2012's C1-smooth hue-preserving secant, matching
+/// global Contrast.
 pub(crate) fn tone(
     d: &LocalDelta,
     p: [f32; 3],
@@ -144,15 +145,7 @@ pub(crate) fn tone(
 ) -> [f32; 3] {
     let curve =
         |x| crate::develop::basic_tone::contrast_at(d[slot::CONTRAST], photo.contrast_pivot, x);
-    let p = p.map(|v| v.clamp(0., 1.));
-    let lo = p.into_iter().fold(f32::INFINITY, f32::min);
-    let hi = p.into_iter().fold(0f32, f32::max);
-    let (a, b) = (curve(lo), curve(hi));
-    if hi - lo > 1e-8 {
-        p.map(|v| a + (b - a) * (v - lo) / (hi - lo))
-    } else {
-        [a; 3]
-    }
+    crate::color::curve::apply_master(p.map(|v| v.clamp(0., 1.)), curve, 1.)
 }
 /// Local Contrast in an HDR master, on linear ProPhoto RGB (1 = graphics white, not
 /// negative): [`tone`]'s curve on sRGB-encoded values up to white, and the identity
@@ -355,7 +348,7 @@ mod tests {
         for photo in [typical, adaptive] {
             let global = contrast_curve(0.5, &photo).unwrap();
             for p in [[0.2; 3], [0.1, 0.5, 0.9]] {
-                let (a, b) = (tone(&d, p, &photo), global.apply(p));
+                let (a, b) = (tone(&d, p, &photo), global.apply_smooth(p));
                 assert!(
                     a.iter().zip(b).all(|(x, y)| (x - y).abs() < 2e-3),
                     "{photo:?}: {a:?} {b:?}"

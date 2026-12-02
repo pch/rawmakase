@@ -34,6 +34,14 @@ pub(crate) struct PefPlan {
     pub white: u32,
 }
 
+/// Whether the TIFF `t` may be a PEF before its maker note has been read in
+/// full (for partial header reads).
+pub(crate) fn may_be_pef(t: &TiffFile) -> bool {
+    let make = t.text_upto(&t.ifds[0], 271, NAME_MAX).unwrap_or_default();
+    let make = make.trim().to_ascii_uppercase();
+    make.starts_with("PENTAX") || make.starts_with("RICOH") || make.starts_with("SAMSUNG")
+}
+
 /// Whether the TIFF `t` is a PEF: Pentax's make, or a Samsung or Ricoh
 /// body with a Pentax maker note.
 pub(crate) fn is_pef(t: &TiffFile) -> bool {
@@ -109,6 +117,7 @@ pub(crate) fn open(t: TiffFile) -> Result<RawInfo> {
     info.cam_mul = notes.cam_mul;
     info.presets = notes.presets;
     info.lens_id = notes.lens_id;
+    info.camera_look = notes.image_tone;
     // The note's ISO code only without an EXIF ISO speed, which Adobe DNG
     // Converter keeps where the two differ.
     if let Some(iso) = notes.iso.filter(|_| info.iso <= 0.) {
@@ -308,6 +317,7 @@ pub(crate) mod tests {
             short(LE, 0x0038, &[3, 1]),
             short(LE, 0x0039, &[2, 2]),
             E(0x003f, 1, vec![7, 222]),
+            short(LE, 0x004f, &[7]),
             short(LE, 0x0200, &[1, 2, 3, 4]),
             short(LE, 0x0201, &[10656, 8448, 8448, 25216]),
             E(0x0220, 7, table()),
@@ -328,6 +338,7 @@ pub(crate) mod tests {
         );
         assert_eq!(&s.data.u16s()[..4], &[3, 1, 3, 1]);
         assert_eq!(info.lens_id, 7 * 256 + 222);
+        assert_eq!(info.camera_look.as_deref(), Some("Reversal Film"));
         // EXIF's 400 over the note's ISO code 13 (500), as Adobe takes it.
         assert_eq!(info.iso, 400.);
         assert_eq!(info.cam_mul, [10656., 8448., 25216., 8448.]);

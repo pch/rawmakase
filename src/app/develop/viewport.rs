@@ -1,6 +1,6 @@
 use crate::app::Editor;
 use crate::app::Module;
-use crate::app::develop::before_after;
+use crate::app::develop::before_after::{self, Side};
 use crate::app::develop::sample_points::Shown;
 use crate::app::develop::state::{Orientation, TextureMode, Tool};
 use crate::app::develop::tools::crop_drag::{CropDrag, HANDLE_REACH, Handle, handle_cursor};
@@ -341,6 +341,11 @@ impl Editor {
             && self.view.compare == before_after::Compare::CameraThumbnail
         {
             self.camera_thumbnail_ui(ui, whole);
+            self.reference_sample_points(ui);
+            // The reference's panel beside it renders as beside the edit.
+            if self.two_up() {
+                self.schedule_sides();
+            }
             return response;
         }
         // The edit's side of the viewport; all of it unless Before shows beside it.
@@ -376,9 +381,9 @@ impl Editor {
             }
         }
         // Before's own size can need a new render when the edit's does not, e.g. a
-        // Transform of its own; it renders only when its job changes.
-        if self.view.compare.two_up() {
-            self.schedule_before();
+        // Transform of its own; each side renders only when its job changes.
+        if self.two_up() {
+            self.schedule_sides();
         }
         let region_texture = match self.preview.mode {
             TextureMode::Region(_) => self.preview.region.clone(),
@@ -392,20 +397,9 @@ impl Editor {
             .then(|| self.preview.texture.clone().or(region_texture.clone()))
             .flatten();
         let Some(texture) = shown else {
-            // The reference stays on screen, and takes drops, while the Active photo
-            // loads.
-            if self.reference_view() {
-                self.loading_placeholder(ui, panes.after.clip);
-                let reference = self.before_pane_ui(ui, &panes, panes.after.area);
-                if let (Some(before), Some(pane)) = (reference, panes.before) {
-                    crate::app::shell::lights::light(ui.ctx(), before.intersect(pane.clip));
-                }
-                self.reference_pointer(ui, &response, &panes, reference);
-                let reference = self.reference_shown(&panes, reference);
-                self.sample_points_ui(ui, &response, None, reference);
-            } else {
-                self.loading_placeholder(ui, whole);
-            }
+            self.loading_placeholder(ui, whole);
+            // The reference's points still work while the photo loads.
+            self.reference_sample_points(ui);
             return response;
         };
         // The edit as shown this frame, read once: it copies the whole recipe.
@@ -557,23 +551,19 @@ impl Editor {
                 whole: gpu_whole,
                 region: gpu_region,
             };
-            self.hdr_preview_ui(&painter, rect, g, due, false, gpu);
+            self.hdr_preview_ui(&painter, rect, g, due, None, gpu);
             self.hdr_overlay_ui(&painter, rect, g);
         }
         if self.view.compare.renders_before_alone() {
-            before_after::badge(ui, area, "Before");
+            before_after::caption(ui, self.view.backdrop, rect, panes.after, "Before");
         }
         self.develop_info_overlay(ui, panes.after.clip);
-        // A click or drag on Before acts where the same point is on the edit; the
-        // reference photo takes its own (see `reference_pointer`).
+        // A click or drag on Before acts where the same point is on the edit.
         let before_rect = self.before_pane_ui(ui, &panes, rect);
         if let (Some(before), Some(pane)) = (before_rect, panes.before) {
             crate::app::shell::lights::light(ui.ctx(), before.intersect(pane.clip));
         }
-        let on_reference = self.reference_pointer(ui, &response, &panes, before_rect);
-        let tools = self.edit_response(ui, &response, &panes);
-        let mirrored = before_rect.filter(|_| !self.reference_view());
-        let on_after = |pos: Pos2| match (mirrored, panes.before) {
+        let on_after = |pos: Pos2| match (before_rect, panes.before) {
             (Some(before), Some(pane))
                 if pane.clip.contains(pos) && !panes.after.clip.contains(pos) =>
             {
@@ -589,7 +579,7 @@ impl Editor {
         let hand_held = ui.input(|i| i.key_down(egui::Key::Space));
         if !self.view.compare.shows_before()
             && !hand_held
-            && tools.hovered()
+            && response.hovered()
             && ui.rect_contains_pointer(rect)
             && self.tool_has_size()
         {
@@ -604,11 +594,10 @@ impl Editor {
         }
         // Zoomed in, the minimap shows where, as Lightroom's Navigator does.
         let on_minimap = self.view.zoom.on && self.develop_minimap(ui, panes.after.clip);
-        // Tools draw on the edit's side only: zoomed in, the edit runs on under
-        // the reference's.
+        // Tools draw on the edit's side only.
         let clip = ui.clip_rect();
         ui.set_clip_rect(clip.intersect(panes.after.clip));
-        let tool_overlay = self.tool_overlay(ui, &tools, rect, area);
+        let tool_overlay = self.tool_overlay(ui, &response, rect, area);
         ui.set_clip_rect(clip);
         let tool_owns_pointer = if tool_overlay {
             self.sample_points_let_go(ui);
@@ -618,8 +607,12 @@ impl Editor {
                 photo: rect,
                 clip: panes.after.clip,
             };
-            let reference = self.reference_shown(&panes, before_rect);
-            self.sample_points_ui(ui, &response, Some(edit), reference)
+            let reference = self.reference.drawn.clone();
+            self.sample_points_ui(
+                ui,
+                Some((&response, edit)),
+                reference.as_ref().map(|d| (&d.response, d.shown)),
+            )
         };
         let zoomed_in = self.view.zoom.on
             && (rect.width() > area.width() + 0.5 || rect.height() > area.height() + 0.5);
@@ -627,19 +620,13 @@ impl Editor {
         let space = ui.input(|i| i.key_down(egui::Key::Space));
         let picking = self.view.picks_color() && !space && !self.view.compare.shows_before();
         let hand = !tool_owns_pointer && (!self.view.picks_color() || space);
-        if zoomed_in
-            && hand
-            && response.dragged()
-            && !on_reference
-            && !on_minimap
-            && !self.view.is(Tool::Crop)
-        {
+        if zoomed_in && hand && response.dragged() && !on_minimap && !self.view.is(Tool::Crop) {
             let delta = ui.input(|i| i.pointer.delta());
             // Moved by the photo under the hand: Before's when the drag is on it.
             let on_before = response
                 .interact_pointer_pos()
                 .is_some_and(|p| on_after(p) != p);
-            let dragged = mirrored.filter(|_| on_before).unwrap_or(rect);
+            let dragged = before_rect.filter(|_| on_before).unwrap_or(rect);
             let pan = &mut self.view.zoom.pan;
             pan[0] = (pan[0] - delta.x / dragged.width()).clamp(0., 1.);
             pan[1] = (pan[1] - delta.y / dragged.height()).clamp(0., 1.);
@@ -680,7 +667,6 @@ impl Editor {
             && !response.triple_clicked()
             && !crate::app::ui::widgets::context_clicked(&response)
             && hand
-            && !on_reference
             && !on_minimap
             && !self.view.is(Tool::Crop)
             && let Some(pos) = response.interact_pointer_pos().map(on_after)
@@ -717,15 +703,15 @@ impl Editor {
             self.preview.stop_asking_for_samples();
         }
         if self.view.picks_color()
-            && let Some(pos) = tools.hover_pos()
+            && let Some(pos) = response.hover_pos()
             && rect.contains(pos)
         {
             self.white_balance_loupe(ui, pos, rect, region_rect, area, fit);
         }
         if self.view.is(Tool::WhiteBalance)
             && picking
-            && tools.clicked()
-            && let Some(pos) = tools.interact_pointer_pos()
+            && response.clicked()
+            && let Some(pos) = response.interact_pointer_pos()
             && rect.contains(pos)
             && let Some(im) = self.document.full().cloned()
         {
@@ -740,8 +726,8 @@ impl Editor {
         // The film base picker reads the decoded scan, which every photo shown has.
         if self.view.is(Tool::FilmBase)
             && picking
-            && tools.clicked()
-            && let Some(pos) = tools.interact_pointer_pos()
+            && response.clicked()
+            && let Some(pos) = response.interact_pointer_pos()
             && rect.contains(pos)
         {
             let u = (pos.x - rect.left()) / rect.width();
@@ -753,8 +739,8 @@ impl Editor {
         // settings the sample is taken with, or the clicked color isn't the one sampled.
         if self.view.is(Tool::PointColor)
             && picking
-            && tools.clicked()
-            && let Some(pos) = tools.interact_pointer_pos()
+            && response.clicked()
+            && let Some(pos) = response.interact_pointer_pos()
             && rect.contains(pos)
         {
             // And the final render, not a reduced draft of it.
@@ -772,8 +758,8 @@ impl Editor {
         // Before shows the unedited photo, so picking there would edit what is not shown.
         if self.view.is(Tool::Defringe)
             && picking
-            && tools.clicked()
-            && let Some(pos) = tools.interact_pointer_pos()
+            && response.clicked()
+            && let Some(pos) = response.interact_pointer_pos()
             && rect.contains(pos)
         {
             // The samples must come from the settings the pick is mapped through.
@@ -840,24 +826,24 @@ impl Editor {
             // What a press takes, or what the drag holds: before the drag starts, the
             // handle under the press, which it will take. The ruler's crosshair, set
             // after it, wins.
-            let held = tools.is_pointer_button_down_on();
+            let held = response.is_pointer_button_down_on();
             if let Some(drag) = self.view.crop_drag.filter(|_| held) {
                 ui.ctx().set_cursor_icon(handle_cursor(drag.handle(), true));
             } else if let Some(p) = if held {
                 ui.input(|i| i.pointer.press_origin())
             } else {
-                tools.hover_pos()
+                response.hover_pos()
             } {
                 let handle = Handle::pressed(on_screen, p.into(), HANDLE_REACH);
                 ui.ctx().set_cursor_icon(handle_cursor(handle, held));
             }
-            let ruling = self.straighten_ruler(ui, &tools, rect);
+            let ruling = self.straighten_ruler(ui, &response, rect);
             let alt = ui.input(|i| i.modifiers.alt);
             if !ruling
-                && tools.drag_started()
+                && response.drag_started()
                 && let Some(p) = ui
                     .input(|i| i.pointer.press_origin())
-                    .or_else(|| tools.interact_pointer_pos())
+                    .or_else(|| response.interact_pointer_pos())
             {
                 // The handle under the press, not under the pointer once it has moved far
                 // enough to start a drag: a quick flick would otherwise miss it.
@@ -865,17 +851,17 @@ impl Editor {
                 self.view.crop_drag = Some(CropDrag::new(c, handle, alt));
             }
             if !ruling
-                && tools.dragged()
+                && response.dragged()
                 && let Some(drag) = self.view.crop_drag.as_mut()
             {
-                let moved = tools.total_drag_delta().unwrap_or_default();
+                let moved = response.total_drag_delta().unwrap_or_default();
                 drag.follow_alt(alt, c, moved.into());
                 let drag = *drag;
                 let ratio = self.crop_constraint();
                 self.document.edit.recipe_mut().crop =
                     drag.crop(moved.into(), rect.size().into(), ratio);
             }
-            if tools.drag_stopped() {
+            if response.drag_stopped() {
                 self.view.crop_drag = None;
             }
         }
@@ -1248,19 +1234,20 @@ impl std::fmt::Debug for HdrDue {
     }
 }
 impl HdrDue {
-    /// The slots of `key` and `under`, for the edit's side or Before's.
+    /// The slots of `key` and `under`, for the edit's side (`None`) or the
+    /// `side` beside it.
     pub(in crate::app) fn slots(
         &self,
-        before: bool,
+        side: Option<Side>,
     ) -> (
         crate::app::develop::hdr_preview::Slot,
         crate::app::develop::hdr_preview::Slot,
     ) {
         use crate::app::develop::hdr_preview::Slot;
-        let (region, whole) = if before {
-            (Slot::BeforeRegion, Slot::BeforeWhole)
-        } else {
-            (Slot::Region, Slot::Whole)
+        let (region, whole) = match side {
+            None => (Slot::Region, Slot::Whole),
+            Some(Side::Before) => (Slot::BeforeRegion, Slot::BeforeWhole),
+            Some(Side::Reference) => (Slot::ReferenceRegion, Slot::ReferenceWhole),
         };
         match self.key.part() {
             crate::app::develop::hdr_preview::Part::Region(_) => (region, whole),
@@ -1463,20 +1450,24 @@ impl crate::app::Editor {
             );
         }
     }
-    /// The HDR preview due beside the edit: of Before, or of the reference photo, as
-    /// its SDR rendition last asked for it.
-    pub(in crate::app) fn hdr_second_side_due(&self) -> Result<HdrDue, &'static str> {
-        self.hdr_refused()?;
-        let side = self
-            .second_side_submitted()
+    /// The HDR preview due of `side`, Before or the reference photo, as its SDR
+    /// rendition last asked for it. A side whose settings have HDR off says so
+    /// before what the display refuses, so the Basic panel's note doesn't name
+    /// a side in SDR for the display.
+    pub(in crate::app) fn hdr_side_due(&self, side: Side) -> Result<HdrDue, &'static str> {
+        let shown = self
+            .side_submitted(side)
             .ok_or("nothing is beside the edit")?;
-        self.hdr_due_for(side.image, side.recipe, side.region, side.max_edge)
+        hdr_master_refused(shown.recipe, shown.image)?;
+        self.hdr_refused()?;
+        self.hdr_due_for(shown.image, shown.recipe, shown.region, shown.max_edge)
     }
     /// Renders the edit again when what its GPU render is to present of the HDR
     /// master changed since it was asked for (`RenderJob::hdr`): the display's
     /// headroom moved by a tenth of a stop (its brightness, or another monitor), or
-    /// the master became due or stopped being due. Before's job compares its own
-    /// (`schedule_before`). A view change, never an edit.
+    /// the master became due or stopped being due. The sides beside the edit
+    /// compare their own ([`Editor::schedule_sides`]). A view change, never an
+    /// edit.
     pub(in crate::app) fn follow_hdr_display(&mut self) {
         if self.module == Module::Develop
             && self.document.full().is_some()
@@ -1490,36 +1481,34 @@ impl crate::app::Editor {
         &self,
     ) -> crate::app::develop::hdr_preview::Presentation {
         let due = self.hdr_preview_due();
-        let gpu = self.gpu_hdr_shown(due.as_ref().ok(), false);
-        self.presentation_of(due, false, gpu)
+        let gpu = self.gpu_hdr_shown(due.as_ref().ok(), None);
+        self.presentation_of(due, None, gpu)
     }
-    /// What Develop shows of the side beside the edit, named (Before, or the
-    /// reference photo), while one is shown.
-    pub(in crate::app) fn hdr_second_side_presentation(
+    /// What Develop shows of each side beside the edit, named, the reference
+    /// photo's first: those shown and asked to render.
+    pub(in crate::app) fn hdr_side_presentations(
         &self,
-    ) -> Option<(&'static str, crate::app::develop::hdr_preview::Presentation)> {
-        let compare = self.view.compare;
-        if !compare.two_up() || self.second_side_submitted().is_none() {
-            return None;
-        }
-        let side = if compare.reference() {
-            "Reference"
-        } else {
-            "Before"
-        };
-        let due = self.hdr_second_side_due();
-        let gpu = self.gpu_hdr_shown(due.as_ref().ok(), true);
-        Some((side, self.presentation_of(due, true, gpu)))
+    ) -> Vec<(&'static str, crate::app::develop::hdr_preview::Presentation)> {
+        [Side::Reference, Side::Before]
+            .into_iter()
+            .filter(|&side| self.side_shown(side) && self.side_submitted(side).is_some())
+            .map(|side| {
+                let due = self.hdr_side_due(side);
+                let gpu = self.gpu_hdr_shown(due.as_ref().ok(), Some(side));
+                (side.name(), self.presentation_of(due, Some(side), gpu))
+            })
+            .collect()
     }
-    /// Whether the GPU's HDR master preview shows the part of a side `due` names:
-    /// presented with the picture drawn there, at the headroom due.
-    fn gpu_hdr_shown(&self, due: Option<&HdrDue>, before: bool) -> bool {
+    /// Whether the GPU's HDR master preview shows the part of a side `due` names
+    /// (the edit's, `None`): presented with the picture drawn there, at the
+    /// headroom due.
+    fn gpu_hdr_shown(&self, due: Option<&HdrDue>, side: Option<Side>) -> bool {
         use crate::app::develop::hdr_preview::Part;
         let Some(due) = due else {
             return false;
         };
-        let (whole, region, mode) = if before {
-            let b = &self.preview.before;
+        let (whole, region, mode) = if let Some(side) = side {
+            let b = self.preview.side(side);
             (&b.texture, &b.region, b.mode)
         } else {
             (
@@ -1538,7 +1527,7 @@ impl crate::app::Editor {
     fn presentation_of(
         &self,
         due: Result<HdrDue, &'static str>,
-        before: bool,
+        side: Option<Side>,
         gpu: bool,
     ) -> crate::app::develop::hdr_preview::Presentation {
         use crate::app::develop::hdr_preview::Presentation;
@@ -1548,7 +1537,7 @@ impl crate::app::Editor {
                 stops: self.view.hdr_display.headroom.log2(),
             },
             Ok(due) => {
-                let (slot, _) = due.slots(before);
+                let (slot, _) = due.slots(side);
                 match self.hdr_preview.failure(slot, &due.key) {
                     Some(e) => Presentation::Failed(e.to_owned()),
                     None if self.hdr_preview.shows(slot, &due.key) => Presentation::Hdr {
@@ -1571,7 +1560,7 @@ impl crate::app::Editor {
         rect: Rect,
         g: &Geometry,
         due: Result<HdrDue, &'static str>,
-        before: bool,
+        side: Option<Side>,
         gpu: GpuHdr,
     ) {
         use crate::app::develop::hdr_preview::Part;
@@ -1587,7 +1576,7 @@ impl crate::app::Editor {
         let Some(state) = self.render_state.clone() else {
             return;
         };
-        let (slot, other) = due.slots(before);
+        let (slot, other) = due.slots(side);
         self.hdr_preview
             .request(slot, due.key.clone(), due.image.clone());
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.));

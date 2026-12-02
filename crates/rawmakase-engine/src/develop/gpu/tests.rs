@@ -981,6 +981,15 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
             negative: Some(colour.with_film(FilmType::BlackWhite)),
             ..base(&plain)
         });
+        // No base picked: the black point at the thin end, above the scan's white.
+        recipes.push(Recipe {
+            negative: Some(NegativeConversion {
+                dmin: [0.3, 0.35, 0.4],
+                dmax: [1.6, 1.5, 1.7],
+                ..NegativeConversion::new(FilmType::Colour)
+            }),
+            ..base(&plain)
+        });
         // Valid extreme channel range whose dark pixels hit the exponent clamp.
         recipes.push(Recipe {
             negative: Some(NegativeConversion {

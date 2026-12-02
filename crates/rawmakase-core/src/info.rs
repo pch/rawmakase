@@ -38,6 +38,10 @@ pub struct Metadata {
     pub rendered: bool,
     /// A monochrome photo, developed as grey, with no white balance.
     pub monochrome: bool,
+    /// The camera's in-camera picture style or film simulation name (for
+    /// example `"Monochrome"` or `"Classic Chrome"`), when present in the
+    /// file's maker notes.
+    pub camera_look: Option<String>,
 }
 
 impl Metadata {
@@ -54,6 +58,7 @@ impl Metadata {
             height: m.height,
             rendered: m.is_rendered(),
             monochrome: m.monochrome,
+            camera_look: m.camera_look.clone(),
         }
     }
 }

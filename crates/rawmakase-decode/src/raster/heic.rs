@@ -49,8 +49,6 @@ use std::sync::{Arc, OnceLock};
 
 #[cfg(target_vendor = "apple")]
 mod imageio;
-#[cfg(all(test, target_vendor = "apple"))]
-pub(super) use imageio::OWN_THUMBNAILS;
 #[cfg(target_vendor = "apple")]
 use imageio::{pixels, thumbnail};
 #[cfg(windows)]
@@ -60,14 +58,24 @@ use wic::pixels;
 #[cfg(all(unix, not(target_vendor = "apple")))]
 mod libheif;
 #[cfg(all(unix, not(target_vendor = "apple")))]
-use libheif::pixels;
+use libheif::{pixels, thumbnail};
 /// No decoder on this system.
 #[cfg(not(any(unix, windows)))]
 fn pixels(_: HeicFile) -> Result<Pixels> {
     anyhow::bail!("RAWmakase can't show HEIF images on this system")
 }
+/// Whether the system decoder decodes a file's own thumbnail: ImageIO does,
+/// and libheif from 1.17 (`libheif::reads_thumbnails`, where libheif is the
+/// decoder); WIC is asked for none ([`HeicFile::thumbnail_size`]).
+pub(super) fn own_thumbnails_decode() -> bool {
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    return libheif::reads_thumbnails();
+    #[cfg(not(all(unix, not(target_vendor = "apple"))))]
+    true
+}
+
 /// No thumbnail decoded small: [`HeicFile::reaching`] asks for none here.
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(not(unix))]
 fn thumbnail(_: &mut HeicFile, _: (u32, u32)) -> Result<Pixels> {
     anyhow::bail!("This system makes no HEIF thumbnails")
 }
@@ -93,6 +101,11 @@ struct Pixels {
     height: u32,
     rgb: Vec<u8>,
 }
+
+/// How many thumbnails were made from the file's own, for tests.
+#[cfg(all(test, unix))]
+pub(super) static OWN_THUMBNAILS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 /// The most pixels decoded for an image, each of its tiles whole, as many as
 /// `prepare` lets an image have.
@@ -427,7 +440,8 @@ impl HeicFile {
 
     /// Decode it within `edge` pixels on its long side, as the system decoder
     /// makes a thumbnail, where that decoder makes one ImageIO's way (on Apple's
-    /// systems) and the image is larger: an 8-bit SDR image, its whole picture
+    /// systems; with libheif, below, only from the file's own) and the image is
+    /// larger: an 8-bit SDR image, its whole picture
     /// shown (no clean aperture cropping it) and without alpha, as phones take
     /// them. Its size is then the thumbnail's ([`ImageDecoder::dimensions`]),
     /// and its gain map isn't decoded. An HDR image is decoded whole, as its
@@ -439,10 +453,14 @@ impl HeicFile {
     /// iPhone 13 Pro's 320×240 does for Import Photos' 240 pixels (4 ms where
     /// ImageIO took 121 to make one from the image, on an M4 Pro): an 8-bit HEVC picture,
     /// uncropped and turned as the image is, of its shape to within a pixel,
-    /// and the image's only one.
+    /// and the image's only one. With libheif (as on Linux), which makes no
+    /// thumbnail of its own, only such a thumbnail is decoded small, at its own
+    /// size, and only when it has the image's `colr`, as libheif doesn't
+    /// convert it to the image's colors, and libheif is 1.17 or later, which
+    /// opens it by its item.
     ///
     /// The thumbnail is made here, while the image can still be decoded whole
-    /// instead: one ImageIO fails to make leaves it to be, as before.
+    /// instead: one the system decoder fails to make leaves it to be, as before.
     pub(super) fn reaching(&mut self, edge: u32) {
         let Some(size) = self.thumbnail_size(edge) else {
             return;
@@ -459,9 +477,10 @@ impl HeicFile {
                 self.own_thumbnail = None;
             }
         }
+        let image = (self.layout.width, self.layout.height);
         match thumbnail(self, size) {
-            Ok(Pixels { width, height, rgb }) if (width, height) == size => {
-                self.reduced = Some(size);
+            Ok(Pixels { width, height, rgb }) if reaches(image, size, (width, height)) => {
+                self.reduced = Some((width, height));
                 self.small = Some(rgb);
                 self.map = Ok(None);
                 self.map_pictures.clear();
@@ -481,7 +500,7 @@ impl HeicFile {
             height,
         };
         let alpha = self.pictures.len() != self.layout.tiles.len();
-        if !cfg!(target_vendor = "apple")
+        if !cfg!(unix)
             || heif::names_hdr(self.nclx, self.icc.as_deref())
             || self.deep
             || self.crop != whole
@@ -495,11 +514,6 @@ impl HeicFile {
         let scale = edge as f32 / width.max(height) as f32;
         let side = |s: u32| ((s as f32 * scale).round() as u32).max(1);
         let size = (side(width), side(height));
-        let reaches = |(w, h): (u32, u32)| {
-            let shape =
-                (u64::from(w) * u64::from(height)).abs_diff(u64::from(h) * u64::from(width));
-            w.max(h) >= size.0.max(size.1) && shape <= u64::from(width.max(height))
-        };
         // Only a file with one thumbnail of the image: ImageIO chooses which it
         // reads, and the one checked here, and held to the limits before it is
         // read, must be that one.
@@ -512,10 +526,18 @@ impl HeicFile {
                 .iter()
                 .any(|p| matches!(p, Property::CleanAperture(_)));
             let turned = heif::transforms(&props) == self.orientation;
-            (config.depth == 8 && !cropped && turned && reaches(thumbnail))
+            // libheif decodes it in its own colors, which must be the image's;
+            // ImageIO converts it to them.
+            let colored = cfg!(target_vendor = "apple")
+                || heif::colour(&props) == (self.icc.clone(), self.nclx);
+            let reached = reaches((width, height), size, thumbnail);
+            (config.depth == 8 && !cropped && turned && colored && reached)
                 .then(|| (id, Arc::new(config)))
         });
-        Some(size)
+        // Elsewhere only a file's own thumbnail is decoded small, where libheif
+        // can open it.
+        let own = self.own_thumbnail.is_some() && own_thumbnails_decode();
+        (cfg!(target_vendor = "apple") || own).then_some(size)
     }
 
     pub(super) fn refusal(&self) -> Option<Unsupported> {
@@ -646,6 +668,13 @@ impl HeicFile {
         (width, height) == (self.layout.width, self.layout.height)
             || (width, height) == (self.crop.width, self.crop.height)
     }
+}
+
+/// Whether a `w` × `h` thumbnail of a `width` × `height` image is at least
+/// `size` on its long side and of the image's shape to within a pixel.
+fn reaches((width, height): (u32, u32), size: (u32, u32), (w, h): (u32, u32)) -> bool {
+    let shape = (u64::from(w) * u64::from(height)).abs_diff(u64::from(h) * u64::from(width));
+    w.max(h) >= size.0.max(size.1) && shape <= u64::from(width.max(height))
 }
 
 /// An `hvc1` item's HEVC configuration (`hvcC`) and size; the item may be a
@@ -1163,9 +1192,9 @@ mod tests {
     /// A thumbnail decoded small uses the file's own thumbnail only when it
     /// reaches the size and is the image's only one: ImageIO chooses which it
     /// reads, so a second, unchecked one (larger than the limits, say) is never
-    /// let through.
+    /// let through. With libheif, nothing else is decoded small.
     #[test]
-    #[cfg(target_vendor = "apple")]
+    #[cfg(unix)]
     fn only_an_image_s_one_thumbnail_reaching_the_size_is_its_own() {
         let (hvcc, data) = coded();
         let extents = vec![(0, data.len() as u32)];
@@ -1208,9 +1237,30 @@ mod tests {
             let path = dir.path().join(format!("{i}.heic"));
             std::fs::write(&path, heic(&pictures, &hvcc, &data)).unwrap();
             let mut file = HeicFile::open(&path).unwrap();
-            assert!(file.thumbnail_size(edge).is_some(), "{i}");
+            let small = file.thumbnail_size(edge).is_some();
+            let decodes = own && own_thumbnails_decode();
+            assert_eq!(small, decodes || cfg!(target_vendor = "apple"), "{i}");
             assert_eq!(file.own_thumbnail.is_some(), own, "{i}");
         }
+    }
+
+    /// libheif decodes a thumbnail in its own colors, so one whose `colr` isn't
+    /// the image's is not used, and the image is decoded whole.
+    #[test]
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    fn with_libheif_a_thumbnail_in_other_colors_is_not_its_own() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/formats/thumbnailed.heic");
+        if !own_thumbnails_decode() {
+            return;
+        }
+        let mut file = HeicFile::open(&path).unwrap();
+        assert_eq!(file.thumbnail_size(240), Some((240, 180)));
+        assert!(file.own_thumbnail.is_some());
+        let mut other = HeicFile::open(&path).unwrap();
+        other.icc = None;
+        assert_eq!(other.thumbnail_size(240), None);
+        assert!(other.own_thumbnail.is_none());
     }
 
     /// A system decoder decodes an image's alpha with it, so the alpha is

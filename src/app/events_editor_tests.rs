@@ -278,6 +278,8 @@ fn develop_renders_with_ai_denoise_are_kept_apart_from_plain_previews() -> anyho
     Ok(())
 }
 
+/// The edit, Before and the reference each take only their own renders, so
+/// Before and the reference can show at once.
 #[test]
 fn before_and_after_renders_go_to_their_own_side() {
     use worker::Pane;
@@ -291,7 +293,9 @@ fn before_and_after_renders_go_to_their_own_side() {
     // Each side counts its renders from the same start: ids alone do not tell them apart.
     let (after, _) = e.preview.task.start();
     let (before, _) = e.preview.before.task.start();
+    let (reference, _) = e.preview.reference.task.start();
     assert_eq!(after, before);
+    assert_eq!(after, reference);
     let rendered = |pane, value: u8| Event::Rendered {
         id: after,
         pane,
@@ -316,6 +320,18 @@ fn before_and_after_renders_go_to_their_own_side() {
     assert!(e.preview.texture.is_none());
     assert!(e.preview.before.texture.is_some());
     assert!(!e.preview.before.task.is_running());
+    assert!(e.preview.task.is_running());
+    assert!(e.preview.reference.texture.is_none());
+    assert!(e.preview.reference.task.is_running());
+    e.tx.send(rendered(Pane::Reference, 90)).unwrap();
+    e.events(&ctx);
+    assert!(e.preview.reference.texture.is_some());
+    assert!(!e.preview.reference.task.is_running());
+    assert_ne!(
+        e.preview.reference.texture.as_ref().map(|p| p.id()),
+        e.preview.before.texture.as_ref().map(|p| p.id()),
+        "each its own texture"
+    );
     assert!(e.preview.task.is_running());
     e.tx.send(rendered(Pane::After, 200)).unwrap();
     e.events(&ctx);
@@ -460,6 +476,102 @@ fn a_failed_edit_render_renders_before_again_but_not_the_edit() {
     e.events(&ctx);
     assert!(e.preview.before.task.id() > before);
     assert_eq!(e.preview.task.id(), after);
+}
+
+/// An editor in Develop showing a 2 × 2 photo with Before beside it and the
+/// same photo as the reference, each side's first render done and its
+/// textures since retired by a renderer reset; the edit keeps its own, drawn
+/// on the CPU.
+fn editor_with_both_sides_retired(ctx: &egui::Context) -> Editor {
+    use crate::app::develop::before_after::{Axis, Compare};
+    let mut e = Editor::with_context(
+        ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.module = Module::Develop;
+    let image = Arc::new(CameraImage {
+        recovered: Default::default(),
+        width: 2,
+        height: 2,
+        pixels: vec![[0.2; 3]; 4].into(),
+        metadata: Metadata {
+            width: 2,
+            height: 2,
+            ..Default::default()
+        },
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    });
+    e.document.set_image(image.clone());
+    e.view.viewport = Vec2::new(40., 40.);
+    e.show_reference(PhotoId(9), image, Default::default());
+    e.set_compare(Compare::SideBySide(Axis::LeftRight));
+    e.schedule();
+    for task in [
+        &mut e.preview.task,
+        &mut e.preview.before.task,
+        &mut e.preview.reference.task,
+    ] {
+        task.finish(task.id());
+    }
+    crate::app::develop::state::Picture::upload(
+        &mut e.preview.texture,
+        ctx,
+        "edit",
+        egui::ColorImage::filled([2, 2], egui::Color32::GRAY),
+    );
+    e
+}
+
+/// A failed render of Before on the GPU retires the reference's textures
+/// too: the reference renders again; Before, which failed, does not, nor the
+/// edit, which kept its picture.
+#[test]
+fn a_failed_side_render_renders_the_other_side_again() {
+    use worker::{Pane, TaskKind};
+    let ctx = egui::Context::default();
+    let mut e = editor_with_both_sides_retired(&ctx);
+    let (after, before, reference) = (
+        e.preview.task.id(),
+        e.preview.before.task.id(),
+        e.preview.reference.task.id(),
+    );
+    e.tx.send(Event::Failed {
+        id: before,
+        task: TaskKind::Render(Pane::Before),
+        error: "Rendering failed".into(),
+    })
+    .unwrap();
+    e.events(&ctx);
+    assert!(e.preview.reference.task.id() > reference);
+    assert!(e.preview.reference.task.is_running());
+    assert_eq!(e.preview.before.task.id(), before);
+    assert_eq!(e.preview.task.id(), after);
+}
+
+/// As a failed render of a side, a failed magnifier render on the GPU renders
+/// the sides again that lost their textures.
+#[test]
+fn a_failed_magnifier_render_renders_the_sides_again() {
+    use worker::{Pane, TaskKind};
+    let ctx = egui::Context::default();
+    let mut e = editor_with_both_sides_retired(&ctx);
+    let (before, reference) = (e.preview.before.task.id(), e.preview.reference.task.id());
+    let (magnifier, _) = e.preview.magnifier.task.start();
+    e.tx.send(Event::Failed {
+        id: magnifier,
+        task: TaskKind::Render(Pane::Magnifier),
+        error: "Rendering failed".into(),
+    })
+    .unwrap();
+    e.events(&ctx);
+    assert!(e.preview.before.task.id() > before);
+    assert!(e.preview.reference.task.id() > reference);
+    assert_eq!(e.preview.magnifier.task.id(), magnifier);
 }
 
 #[test]
