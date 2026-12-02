@@ -217,9 +217,9 @@ impl There {
     /// its file object (where its drive keeps numbers), size, time and
     /// first bytes.
     pub(super) fn unchanged(&self, disk: &dyn Disk) -> bool {
-        disk.entry(&self.path).is_ok_and(|e| {
-            e.kind == EntryKind::File && (self.by_names || e.id == self.id)
-        }) && disk.identity(&self.path).is_ok_and(|i| i == self.identity)
+        disk.entry(&self.path)
+            .is_ok_and(|e| e.kind == EntryKind::File && (self.by_names || e.id == self.id))
+            && disk.identity(&self.path).is_ok_and(|i| i == self.identity)
     }
 
     /// [`There::unchanged`], and its contents read again whole still the

@@ -228,7 +228,10 @@ fn a_folder_no_longer_in_the_catalog_is_not_merged() -> Result<()> {
     let summary = plan.summary();
     assert!(summary.merges.is_empty(), "{summary:?}");
     assert_eq!(summary.folders, ["d2"], "{summary:?}");
-    assert!(summary.stays[0].1.contains("no longer in the catalog"), "{summary:?}");
+    assert!(
+        summary.stays[0].1.contains("no longer in the catalog"),
+        "{summary:?}"
+    );
     Ok(())
 }
 
@@ -495,10 +498,9 @@ fn a_duplicate_whose_copy_there_is_named_as_a_stray_virtual_copy_stays() -> Resu
         [fx.photo("b/d1/w.NEF").0],
         |r| r.get(0),
     )?;
-    fx.cat.db_for_tests().execute(
-        "UPDATE photos SET folder=?1 WHERE id=?2",
-        (folder, copy.0),
-    )?;
+    fx.cat
+        .db_for_tests()
+        .execute("UPDATE photos SET folder=?1 WHERE id=?2", (folder, copy.0))?;
     let plan = planned(&fx, moving(&fx, "a/d1", "b"), &Faulty::default(), TRASH);
     let [m] = &plan.summary().merges[..] else {
         panic!("{:?}", plan.summary())
@@ -668,11 +670,13 @@ fn a_duplicate_on_a_drive_proven_by_names_goes_to_the_trash_when_chosen() -> Res
 #[test]
 fn keeping_both_within_a_drive_proven_by_names_keeps_the_names_spelling() {
     let fx = fixture(&["far/a/d1/Cafe\u{301}.NEF", "far/b/d1/Cafe\u{301}.NEF"]);
-    let mut disk = Faulty::default();
-    disk.names_only = vec![fx.root.join("far")];
-    disk.renumber_on_close = true;
-    disk.renumber_on_rename = true;
-    disk.lists_decomposed = true;
+    let disk = Faulty {
+        names_only: vec![fx.root.join("far")],
+        renumber_on_close: true,
+        renumber_on_rename: true,
+        lists_decomposed: true,
+        ..Faulty::default()
+    };
     let plan = planned(&fx, moving(&fx, "far/a/d1", "far/b"), &disk, KEEP_BOTH);
     let [m] = &plan.merges.moves[..] else {
         panic!("{:?}", plan.summary())
@@ -681,7 +685,10 @@ fn keeping_both_within_a_drive_proven_by_names_keeps_the_names_spelling() {
         panic!("{m:?}")
     };
     let item = c.item.as_ref().expect("a free name");
-    let name = item.members[0].destination.as_deref().and_then(std::path::Path::file_name);
+    let name = item.members[0]
+        .destination
+        .as_deref()
+        .and_then(std::path::Path::file_name);
     assert_eq!(name, Some(std::ffi::OsStr::new("Cafe\u{301}-2.NEF")));
 }
 
@@ -695,7 +702,10 @@ fn kept_as(plan: &Plan) -> String {
         panic!("{m:?}")
     };
     let item = c.item.as_ref().expect("a free name");
-    let at = item.members[0].destination.as_deref().expect("a destination");
+    let at = item.members[0]
+        .destination
+        .as_deref()
+        .expect("a destination");
     at.file_name().unwrap().to_string_lossy().into_owned()
 }
 
@@ -777,8 +787,7 @@ fn a_remount_of_a_drive_proven_by_names_keeps_the_merge_as_confirmed() -> Result
     let trash = super::copy_tests::trash_as(&fx, Far::Names);
     let plan = planned(&fx, moving(&fx, "d1", "far"), &disk, TRASH);
     disk.remount(&[&fx.root.join("far/d1/y.NEF")], None);
-    let outcome =
-        execute::execute_with(&mut fx.cat, plan.confirm(), &trash, Cancel::NEVER, &disk)?;
+    let outcome = execute::execute_with(&mut fx.cat, plan.confirm(), &trash, Cancel::NEVER, &disk)?;
     let item = outcome
         .items
         .iter()
@@ -799,11 +808,10 @@ fn a_duplicate_whose_copy_there_changes_past_its_first_bytes_stays() -> Result<(
     };
     let mut fx = fixture(&["a/d1/x.NEF", "a/d1/y.NEF", "b/d1/y.NEF"]);
     std::fs::write(fx.root.join("a/d1/y.NEF"), big(1))?;
-    let there = fx.root.join("b/d1/y.NEF");
-    std::fs::write(&there, big(1))?;
+    let rewrite = fx.root.join("b/d1/y.NEF");
+    std::fs::write(&rewrite, big(1))?;
     let y = fx.photo("a/d1/y.NEF");
     let moved = fx.root.join("a/d1/x.NEF");
-    let rewrite = there.clone();
     let written = std::cell::Cell::new(false);
     let disk = Faulty {
         watch: Some(Box::new(move |call: &super::tests::Call| {
@@ -820,14 +828,16 @@ fn a_duplicate_whose_copy_there_changes_past_its_first_bytes_stays() -> Result<(
     };
     let plan = planned(&fx, moving(&fx, "a/d1", "b"), &disk, TRASH);
     let trash = FakeTrash::new(&fx);
-    let outcome =
-        execute::execute_with(&mut fx.cat, plan.confirm(), &trash, Cancel::NEVER, &disk)?;
+    let outcome = execute::execute_with(&mut fx.cat, plan.confirm(), &trash, Cancel::NEVER, &disk)?;
     assert!(fx.root.join("a/d1/y.NEF").is_file(), "not put in the Trash");
     let item = outcome
         .items
         .iter()
         .find(|i| i.photos.contains(&y))
         .expect("journalled");
-    assert!(matches!(item.result, ItemResult::Unchanged(_)), "{outcome:?}");
+    assert!(
+        matches!(item.result, ItemResult::Unchanged(_)),
+        "{outcome:?}"
+    );
     Ok(())
 }
