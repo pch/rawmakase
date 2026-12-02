@@ -1790,6 +1790,47 @@ fn folders_moved(
     text
 }
 
+/// The folders of `counts` that their merge left nothing of in the catalog
+/// (its folders `now`, its `roots`), each with the folder it is shown as
+/// now, the one it merged with: `(root, from, to_root, to)`. None when
+/// either can't be read: a folder not read isn't one the merge emptied.
+fn merged_away(
+    counts: &[MergeCounts],
+    now: anyhow::Result<Vec<crate::catalog::Folder>>,
+    roots: anyhow::Result<Vec<(crate::catalog::RootId, String, Option<String>)>>,
+) -> Vec<(
+    crate::catalog::RootId,
+    String,
+    crate::catalog::RootId,
+    String,
+)> {
+    let (Ok(now), Ok(roots)) = (now, roots) else {
+        return Vec::new();
+    };
+    let mut followed = Vec::new();
+    for m in counts {
+        if in_subtree(&now, m.root, &m.from).next().is_some() {
+            continue;
+        }
+        match &m.with {
+            file_ops::MergeWith::Folder(to_root, to) => {
+                followed.push((m.root, m.from.clone(), *to_root, to.clone()));
+            }
+            // The folder merged with became a root, added at the path the
+            // merge named: shown as that root.
+            file_ops::MergeWith::NewRoot(dir) => {
+                let new = roots
+                    .iter()
+                    .find(|(_, original, _)| std::path::Path::new(original) == dir);
+                if let Some((new, ..)) = new {
+                    followed.push((m.root, m.from.clone(), *new, String::new()));
+                }
+            }
+        }
+    }
+    followed
+}
+
 impl Editor {
     /// Remove from Catalog for `photos` (⌥Delete, the thumbnail menu):
     /// saves what is open, keeps the catalog quiet and plans it, then asks.
@@ -2474,27 +2515,10 @@ impl Editor {
             _ => None,
         };
         if let (Some(counts), Some(library)) = (merged, &mut self.library) {
-            let now = library.session.catalog().folders().unwrap_or_default();
-            let roots = library.session.catalog().roots().unwrap_or_default();
-            for m in counts {
-                if in_subtree(&now, m.root, &m.from).next().is_some() {
-                    continue;
-                }
-                match &m.with {
-                    file_ops::MergeWith::Folder(to_root, to) => {
-                        library.folder_renamed(m.root, &m.from, *to_root, to);
-                    }
-                    // The folder merged with became a root, added at the
-                    // path the merge named: shown as that root.
-                    file_ops::MergeWith::NewRoot(dir) => {
-                        let new = roots
-                            .iter()
-                            .find(|(_, original, _)| std::path::Path::new(original) == dir);
-                        if let Some((new, ..)) = new {
-                            library.folder_renamed(m.root, &m.from, *new, "");
-                        }
-                    }
-                }
+            let catalog = library.session.catalog();
+            let followed = merged_away(&counts, catalog.folders(), catalog.roots());
+            for (root, from, to_root, to) in followed {
+                library.folder_renamed(root, &from, to_root, &to);
             }
         }
         // A selection in a folder put in the Trash goes to its parent.

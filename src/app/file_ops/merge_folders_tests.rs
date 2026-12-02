@@ -658,3 +658,36 @@ fn an_emptied_folder_the_trash_refuses_is_said_to_be_left_not_a_photo() -> anyho
     );
     Ok(())
 }
+
+/// A catalog that can't be read after a merge doesn't make the folder
+/// merged look emptied: it stays shown where it is.
+#[test]
+fn a_folder_merged_is_not_followed_when_the_catalog_can_t_be_read() {
+    let counts = vec![MergeCounts {
+        folder: "2023-04-21".into(),
+        root: RootId(1),
+        from: "2023/2023-04-21".into(),
+        with: crate::catalog::file_ops::MergeWith::Folder(RootId(2), "2023-04-21".into()),
+        photos: 3,
+        duplicates: 0,
+        duplicates_kept: 0,
+        collisions: 0,
+        collisions_unnamed: 0,
+        left: Vec::new(),
+    }];
+    fn unread<T>() -> anyhow::Result<T> {
+        anyhow::bail!("the catalog is busy")
+    }
+    assert_eq!(super::merged_away(&counts, unread(), Ok(Vec::new())), []);
+    assert_eq!(super::merged_away(&counts, Ok(Vec::new()), unread()), []);
+    // Read, with nothing of it left: followed to the folder it merged with.
+    assert_eq!(
+        super::merged_away(&counts, Ok(Vec::new()), Ok(Vec::new())),
+        [(
+            RootId(1),
+            "2023/2023-04-21".into(),
+            RootId(2),
+            "2023-04-21".into()
+        )]
+    );
+}
