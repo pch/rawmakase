@@ -122,6 +122,7 @@ impl Editor {
         // `clear_document` keeps its render; Before goes.
         self.preview.clear_document();
         self.presets.clear_document();
+        self.looks.clear_document();
         self.view.next_document(another);
         self.selection.clear_document();
         self.ai_remove.clear_document();

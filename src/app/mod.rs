@@ -73,6 +73,9 @@ pub(crate) struct Editor {
     reference_scope: crate::app::develop::vectorscope::Vectorscopes,
     /// The Presets panel's tiles in Grid view, and their worker.
     preset_thumbnails: crate::app::presets::thumbnails::Thumbnails,
+    /// The Looks tab's tiles, kept apart from the presets' so each tab keeps its own.
+    look_thumbnails: crate::app::presets::thumbnails::Thumbnails,
+    looks: crate::app::develop::state::LookBrowser,
     /// The window's wgpu state this frame, for the HDR preview's texture.
     render_state: Option<eframe::egui_wgpu::RenderState>,
     /// Reads the window's display's HDR headroom.
@@ -532,6 +535,15 @@ impl Editor {
             vectorscope: crate::app::develop::vectorscope::Vectorscopes::new(ctx.clone()),
             reference_scope: crate::app::develop::vectorscope::Vectorscopes::new(ctx.clone()),
             preset_thumbnails: crate::app::presets::thumbnails::Thumbnails::new(ctx.clone()),
+            look_thumbnails: crate::app::presets::thumbnails::Thumbnails::new(ctx.clone()),
+            looks: crate::app::develop::state::LookBrowser {
+                view: if session.look_list {
+                    crate::app::presets::PresetView::List
+                } else {
+                    crate::app::presets::PresetView::Grid
+                },
+                ..Default::default()
+            },
             render_state: None,
             headroom: Default::default(),
             clipboard: None,
@@ -695,6 +707,7 @@ impl Editor {
                 hidden_profile_groups: self.profile_menu.hidden_groups.clone(),
                 favorite_profiles: self.profile_menu.favorites.clone(),
                 preset_list: self.presets.view == crate::app::presets::PresetView::List,
+                look_list: self.looks.view == crate::app::presets::PresetView::List,
                 backdrop: self.view.backdrop.key().map(str::to_owned),
                 minimap_corner: Some(self.view.minimap.corner.key().into()),
                 crop_guides: crate::app::develop::tools::crop_tool::guides_to_session(
@@ -857,8 +870,9 @@ impl eframe::App for Editor {
         // The vectorscope and its Reference View ghost, when they didn't show.
         self.vectorscope.sweep();
         self.reference_scope.sweep();
-        // The Presets panel's tiles, when no grid showed them.
+        // The Presets and Looks tabs' tiles, when no grid showed them.
         self.preset_thumbnails.sweep();
+        self.look_thumbnails.sweep();
         self.follow_hdr_display();
         if self.view.monitor.follows_system() {
             if self.view.system_display.update(frame) {
@@ -1305,6 +1319,7 @@ mod export;
 mod extensions;
 mod file_ops;
 pub(crate) mod library;
+mod looks;
 mod merge_hdr;
 mod merge_pano;
 pub(crate) mod preferences;

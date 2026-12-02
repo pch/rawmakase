@@ -1270,6 +1270,7 @@ impl Editor {
             self.view.compare = Default::default();
             self.view.clipping.clear();
             self.presets.preview = None;
+            self.looks.hover = None;
             self.schedule();
         }
         // On the photo's backdrop with Develop's margin, under the toolbar.

@@ -1110,6 +1110,7 @@ impl Editor {
         self.document.close();
         self.preview.clear_document();
         self.presets.clear_document();
+        self.looks.clear_document();
         self.view.clear_document();
     }
     /// Asks before Read Metadata from Files, as Lightroom does: it replaces

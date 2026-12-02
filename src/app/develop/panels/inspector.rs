@@ -33,7 +33,7 @@ pub(in crate::app) fn profile_offer_available() -> &'static str {
 }
 /// Lensfun's terms, for Preferences.
 pub(in crate::app) use lensfun::terms as lensfun_terms;
-mod profile_menu;
+pub(in crate::app) mod profile_menu;
 
 /// A histogram corner's clipping triangle: its corner point, which way it
 /// points (1 right, -1 left) and the area that takes its clicks.
@@ -841,6 +841,7 @@ impl Editor {
             import_luts,
             import_adobe,
             manage_profiles,
+            browse_looks,
         } = requests;
         if let Some(kind) = auto_request {
             self.start_auto(kind);
@@ -922,6 +923,9 @@ impl Editor {
         }
         if manage_profiles {
             self.open_profile_manager(&ui.ctx().clone());
+        }
+        if browse_looks {
+            self.browse_looks();
         }
         // Manage Profiles may be changing the library the profiles are copied into.
         if import_adobe && self.managing_profiles() {

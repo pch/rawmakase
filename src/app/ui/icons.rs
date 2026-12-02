@@ -40,6 +40,7 @@ fastframe_icons::icons! {
         SplitTopBottom => "square-split-vertical",
         SurveyView => "layout-dashboard",
         Presets => "layers",
+        Looks => "film",
         Bandage => "bandage",
         MaskTool => "circle-dot-dashed",
         History => "history",

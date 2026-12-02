@@ -1034,6 +1034,21 @@ impl Recipe {
         self.use_camera_baseline(m);
         self.sync_white_balance_controls(m);
     }
+    /// Makes `profile` the photo's at 100%, as Lightroom's profile choice does, with
+    /// the settings that follow it ([`Self::profile_changed`]) when the photo's
+    /// metadata is known. Returns the old profile, for the Treatment to follow.
+    pub fn choose_profile(
+        &mut self,
+        profile: Option<std::sync::Arc<crate::camera_profiles::CameraProfile>>,
+        m: Option<&Metadata>,
+    ) -> Option<std::sync::Arc<crate::camera_profiles::CameraProfile>> {
+        let old = std::mem::replace(&mut self.profile, profile);
+        self.profile_amount = 1.;
+        if let Some(m) = m {
+            self.profile_changed(m);
+        }
+        old
+    }
     /// The Crop panel's Auto straighten, while Straighten still has the angle it is
     /// about.
     pub fn auto_straighten(&self) -> Option<crate::model::transform::AutoStraighten> {
@@ -1944,5 +1959,31 @@ mod tests {
             "from_a_later_release": 1,
         }});
         assert!(serde_json::from_value::<Recipe>(json).is_err());
+    }
+
+    /// Choosing a profile, as the Profile menu and the Looks tab do: it starts at
+    /// 100% whatever the old one's Amount was, and the old one comes back for the
+    /// Treatment to follow.
+    #[test]
+    fn choosing_a_profile_starts_it_at_full_amount_and_returns_the_old_one() {
+        use std::sync::Arc;
+        let m = Metadata {
+            source: crate::camera_data::Source::Rendered,
+            ..Default::default()
+        };
+        let a = Arc::new(crate::camera_profiles::CameraProfile::embedded(&m));
+        let mut b = (*a).clone();
+        b.name = "B".into();
+        let b = Arc::new(b);
+        for metadata in [Some(&m), None] {
+            let mut r = Recipe {
+                profile: Some(a.clone()),
+                profile_amount: 0.4,
+                ..Recipe::default()
+            };
+            assert_eq!(r.choose_profile(Some(b.clone()), metadata), Some(a.clone()));
+            assert_eq!(r.profile, Some(b.clone()));
+            assert_eq!(r.profile_amount, 1.);
+        }
     }
 }

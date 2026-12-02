@@ -247,6 +247,14 @@ pub(crate) struct Session {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub preset_list: bool,
+    /// Develop's Looks tab shows its looks as a list of names rather than as
+    /// thumbnails of the photo.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub look_list: bool,
     /// The color behind the photo, by name ("white", "gray", "black"); none, or
     /// a name this version does not know, is the theme's.
     #[serde(
