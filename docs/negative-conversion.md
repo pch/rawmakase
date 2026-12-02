@@ -190,7 +190,12 @@ takes away much of the look's extra saturation.
 - **Presets, Paste and Sync carry the profile their source has**, as for any photo:
   a conversion synced from a frame set to Standard brings Standard where Treatment &
   Profile is synced too, and Auto Sync carries the step's profile with Treatment &
-  Profile among its groups. Nothing changes a profile on the photos they reach.
+  Profile among its groups. Nothing else changes a profile on the photos they reach.
+  Where Paste or Sync brings RAWmakase Standard to a raw with RAWmakase Color at
+  100%, it only takes the look off: the photo takes its own Color's Standard and
+  keeps its white balance and baseline exposure exactly (unless White Balance or
+  Process Version is synced too, which bring theirs). A preset names its profile as
+  Lightroom's do and chooses it as Lightroom does.
 
 The profile is the edit's own setting, so nothing new is saved: an edit made before
 keeps its profile and renders as it did.
