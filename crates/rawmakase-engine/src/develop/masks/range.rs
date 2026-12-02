@@ -58,26 +58,34 @@ fn from_range_features(f: [f32; 3]) -> [f32; 3] {
 const LIGHTNESS_FLOOR: f32 = 0.05;
 /// How much lightness counts against chromaticity: √0.2.
 const LIGHTNESS_WEIGHT: f32 = 0.447_213_6;
-/// The least share of an area a color needs to be kept: less is taken as
-/// background a box took in beside its object.
-const AREA_COLOR_SHARE: f32 = 0.15;
-/// The most pixels of an area its colors are found from, spread evenly over it.
+/// The least share of an area a color needs to be kept, 3 in 20 (15%): less is
+/// taken as background a box took in beside its object.
+const AREA_COLOR_SHARE: (usize, usize) = (3, 20);
+/// The most pixels of an area its colors are found from.
 const AREA_PIXELS: usize = 4096;
+/// The golden ratio's fractional part, which steps through an area's pixels
+/// without falling in step with its rows or a pattern in them.
+const GOLDEN: f64 = 0.618_033_988_749_894_9;
 /// The sample for an area's Oklab colors, as Lightroom's dragged box makes one:
 /// its main colors, up to [`MAX_AREA_COLORS`], found by k-means in the space
 /// colors are compared in, the most common first. A color with less than
-/// [`AREA_COLOR_SHARE`] of the area is left out as background. Deterministic.
+/// [`AREA_COLOR_SHARE`] of the pixels it is found from is left out as
+/// background. Deterministic.
 /// `None` without colors.
 pub fn area_sample(labs: &[[f32; 3]]) -> Option<ColorSample> {
     if labs.is_empty() {
         return None;
     }
-    let step = labs.len().div_ceil(AREA_PIXELS);
-    let points: Vec<[f32; 3]> = labs
-        .iter()
-        .step_by(step)
-        .map(|p| range_features(*p))
-        .collect();
+    let points: Vec<[f32; 3]> = if labs.len() <= AREA_PIXELS {
+        labs.iter().map(|p| range_features(*p)).collect()
+    } else {
+        (0..AREA_PIXELS)
+            .map(|i| {
+                let at = ((i as f64 * GOLDEN).fract() * labs.len() as f64) as usize;
+                range_features(labs[at.min(labs.len() - 1)])
+            })
+            .collect()
+    };
     let distance = |a: &[f32; 3], b: &[f32; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>();
     let nearest = |centers: &[[f32; 3]], p: &[f32; 3]| {
         (0..centers.len())
@@ -127,11 +135,11 @@ pub fn area_sample(labs: &[[f32; 3]]) -> Option<ColorSample> {
     }
     let mut kept: Vec<(usize, [f32; 3])> = counts.into_iter().zip(centers).collect();
     kept.sort_by_key(|k| std::cmp::Reverse(k.0));
-    let least = (AREA_COLOR_SHARE * points.len() as f32).ceil() as usize;
+    let (share, of) = AREA_COLOR_SHARE;
     let colors: Vec<[f32; 3]> = kept
         .iter()
         .enumerate()
-        .filter(|(i, (n, _))| *i == 0 || *n >= least)
+        .filter(|(i, (n, _))| *i == 0 || n * of >= points.len() * share)
         .map(|(_, (_, c))| from_range_features(*c))
         .collect();
     Some(ColorSample::Area(colors))
@@ -264,5 +272,27 @@ mod tests {
         for s in &labs[..90] {
             assert!(color_weight(&area, 0.5, *s) > 0.99, "{s:?}");
         }
+    }
+    /// A large box is thinned to the pixels its colors are found from without
+    /// falling in step with a pattern in it: in a 512 × 512 box of 32-pixel red
+    /// and green stripes both are kept.
+    #[test]
+    fn a_large_box_keeps_colors_in_step_with_its_rows() {
+        let (red, green) = (oklab([0.8, 0.2, 0.15]), oklab([0.2, 0.7, 0.15]));
+        let labs: Vec<[f32; 3]> = (0..512 * 512)
+            .map(|i| if (i % 512) / 32 % 2 == 0 { red } else { green })
+            .collect();
+        let area = [area_sample(&labs).unwrap()];
+        assert_eq!(color_weight(&area, 0.5, red), 1., "{area:?}");
+        assert_eq!(color_weight(&area, 0.5, green), 1., "{area:?}");
+    }
+    /// A color with exactly 15% of the box is kept: only less is background.
+    #[test]
+    fn a_color_with_exactly_the_least_share_is_kept() {
+        let (red, green) = (oklab([0.8, 0.2, 0.15]), oklab([0.2, 0.7, 0.15]));
+        let mut labs = vec![red; 85];
+        labs.extend([green; 15]);
+        let area = [area_sample(&labs).unwrap()];
+        assert_eq!(color_weight(&area, 0.5, green), 1., "{area:?}");
     }
 }
