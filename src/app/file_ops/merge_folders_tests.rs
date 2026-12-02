@@ -555,6 +555,35 @@ fn one_folder_merged_of_several_asks_to_merge_that_folder() -> anyhow::Result<()
     Ok(())
 }
 
+/// Merged, with nothing else of them to move: the top bar says the merge
+/// and the folder that stayed, not that none of the others moved.
+#[test]
+fn a_merge_beside_a_folder_that_stays_says_both() -> anyhow::Result<()> {
+    let (d, mut e, mine, other, _) = clash()?;
+    std::fs::write(d.path().join("elsewhere/2023-04-22"), b"notes")?;
+    let set = vec![
+        (mine, "2023/2023-04-21".to_string()),
+        (mine, "2023/2023-04-22".to_string()),
+    ];
+    e.request_folders_move(set, other, String::new());
+    settle(&mut e);
+    confirm(&mut e);
+    assert!(!e.activity.is_busy());
+    assert!(d.path().join("elsewhere/2023-04-21/c.RAF").is_file());
+    let line = e.messages.line();
+    assert!(
+        line.starts_with("Merged 2023-04-21 into the folder of its name in elsewhere: "),
+        "{line}"
+    );
+    assert!(
+        line.ends_with(
+            " · 2023-04-22 stayed: A file or folder named 2023-04-22 is already there."
+        ),
+        "{line}"
+    );
+    Ok(())
+}
+
 /// What the top bar says while folders move: the folders, or with merges
 /// the steps, which are photos and duplicates too.
 #[test]

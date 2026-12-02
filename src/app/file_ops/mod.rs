@@ -1527,11 +1527,13 @@ fn summary_of(outcome: &Outcome, verb: &Verb) -> String {
                 Verb::MoveBeside { .. } => format!("to {into}"),
                 _ => format!("into {into}"),
             };
+            // With nothing left to move but folders that stay, the merge
+            // and those folders are said alone.
             let moving = match merged.choice {
                 Some(_) => folders.len() - merged.counts.len(),
                 None => folders.len(),
             };
-            match (moving, merging.is_empty()) {
+            match (moving.saturating_sub(stays.len()), merging.is_empty()) {
                 (0, false) => {
                     let mut text = merging;
                     for (folder, why) in stays {
