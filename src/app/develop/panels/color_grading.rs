@@ -450,7 +450,7 @@ fn hue_saturation_fields(
             right,
             egui::DragValue::new(&mut percent)
                 .range(SATURATION_PERCENT)
-                .speed(0.5)
+                .speed(1.)
                 .max_decimals(0)
                 .prefix("S "),
         ),
@@ -572,7 +572,7 @@ fn luminance_rail(
             field,
             egui::DragValue::new(&mut percent)
                 .range(LUMINANCE_PERCENT)
-                .speed(0.5)
+                .speed(1.)
                 .max_decimals(0),
         ),
         &format!("{} Luminance", region.title()),
@@ -1074,5 +1074,55 @@ mod tests {
         h.keys_taken = false;
         h.frame(&mut grade, vec![], egui::Modifiers::NONE);
         assert_eq!((grade[0], grade[1]), (0., 0.));
+    }
+
+    fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// Focuses a field with `tabs` presses of Tab, sends `input`, and returns the
+    /// grade and the step named.
+    fn field_input(
+        start: [f32; 3],
+        luminance: bool,
+        tabs: usize,
+        input: egui::Event,
+    ) -> ([f32; 3], Option<(String, String)>) {
+        let mut h = Harness::new();
+        h.fields = !luminance;
+        h.luminance = luminance;
+        let mut grade = start;
+        h.frame(&mut grade, vec![], egui::Modifiers::NONE);
+        for _ in 0..tabs {
+            h.frame(&mut grade, vec![key(egui::Key::Tab)], egui::Modifiers::NONE);
+        }
+        h.frame(&mut grade, vec![input], egui::Modifiers::NONE);
+        (grade, h.step.given())
+    }
+
+    /// Tab presses that focus the saturation field and the Luminance field.
+    const SATURATION: (bool, usize) = (false, 2);
+    const LUMINANCE: (bool, usize) = (true, 2);
+
+    #[test]
+    fn the_arrows_step_saturation_and_luminance_by_one() {
+        let up = || key(egui::Key::ArrowUp);
+        for (field, start, name, value, stored) in [
+            (SATURATION, [0.5, 0.3, 0.], "Shadow Saturation", "31", 0.31),
+            (SATURATION, [0.5, 0.31, 0.], "Shadow Saturation", "32", 0.32),
+            (LUMINANCE, [0.5, 0.3, 0.3], "Shadow Luminance", "31", 0.31),
+            (LUMINANCE, [0.5, 0.3, 0.31], "Shadow Luminance", "32", 0.32),
+        ] {
+            let (grade, given) = field_input(start, field.0, field.1, up());
+            let slot = if field.0 { 2 } else { 1 };
+            assert_eq!(given, Some((name.into(), value.into())), "{start:?}");
+            assert_eq!(grade[slot], stored, "{start:?}");
+        }
     }
 }
