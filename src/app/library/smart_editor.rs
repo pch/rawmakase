@@ -306,6 +306,12 @@ impl Library {
             }
             Some(id) => {
                 let before = self.session.smart_rules_of(id).cloned();
+                // Rules saved unchanged keep the Lightroom text they came
+                // from, and with it Lightroom's meaning (a note isn't searched).
+                let rules = match &before {
+                    Some(b) if b.rules().ok().as_ref() == Some(&dialog.rules) => b.clone(),
+                    _ => rules,
+                };
                 self.session.set_smart_rules(id, &rules)?;
                 self.record_smart_rules(id, &dialog.name, before, rules);
                 id

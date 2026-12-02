@@ -209,6 +209,10 @@ pub fn criteria_name(criteria: &str) -> Option<&'static str> {
         .map(|(_, name)| *name)
 }
 
+/// The criterion of a photo's note, which only RAWmakase keeps: named so no
+/// Lightroom criterion can be read as it.
+pub const NOTE: &str = "rawmakaseNote";
+
 /// What a criterion is about, and so which operations it takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Field {
@@ -234,6 +238,7 @@ enum TextField {
     Lens,
     Title,
     Caption,
+    Note,
     Keywords,
     Creator,
     Metadata,
@@ -274,6 +279,7 @@ fn field(criteria: &str) -> Option<Field> {
         "lens" => Text(TextField::Lens),
         "title" => Text(TextField::Title),
         "caption" => Text(TextField::Caption),
+        NOTE => Text(TextField::Note),
         "keywords" => Text(TextField::Keywords),
         "creator" => Text(TextField::Creator),
         "metadata" => Text(TextField::Metadata),
@@ -328,7 +334,7 @@ fn text_operations(field: TextField) -> &'static [&'static str] {
             "beginsWith",
             "endsWith",
         ],
-        TextField::Title | TextField::Caption | TextField::Keywords => &[
+        TextField::Title | TextField::Caption | TextField::Note | TextField::Keywords => &[
             "any",
             "all",
             "words",
@@ -787,6 +793,7 @@ impl Test {
                 TextField::Lens => test.holds(info_text(e, |i| i.lens.as_deref())),
                 TextField::Title => test.holds(e.title),
                 TextField::Caption => test.holds(e.caption),
+                TextField::Note => test.holds(e.note),
                 TextField::Keywords => test.holds(e.keyword_terms),
                 TextField::Creator => test.holds(e.creator),
                 TextField::Metadata => test.holds(&searchable_metadata(e)),
@@ -875,12 +882,14 @@ fn number(e: &Entry<'_>, field: NumberField) -> Option<f64> {
     }
 }
 
-/// Any Searchable Metadata: title, caption, copyright, creator, keywords
-/// (with their ancestors and synonyms), label, camera and lens, one per line.
+/// Any Searchable Metadata: title, caption, note, copyright, creator,
+/// keywords (with their ancestors and synonyms), label, camera and lens, one
+/// per line.
 fn searchable_metadata(e: &Entry<'_>) -> String {
     [
         e.title,
         e.caption,
+        e.note,
         e.copyright,
         e.creator,
         e.keyword_terms,

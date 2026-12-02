@@ -298,6 +298,7 @@ pub const FIELDS: &[Field] = &[
     field("hasGPSData", "GPS Data", Some("Location"), GPS),
     field("title", "Title", Some("Other Metadata"), TEXT_OR_EMPTY),
     field("caption", "Caption", Some("Other Metadata"), TEXT_OR_EMPTY),
+    field(super::NOTE, "Note", Some("Other Metadata"), TEXT_OR_EMPTY),
     field("keywords", "Keywords", Some("Other Metadata"), KEYWORDS),
     field("creator", "Creator", Some("Other Metadata"), IS_OR_TEXT),
     field(

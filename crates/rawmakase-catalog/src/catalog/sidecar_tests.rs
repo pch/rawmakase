@@ -197,6 +197,30 @@ fn a_photo_whose_values_cant_be_written_is_reported_and_the_rest_imported() -> R
 }
 
 #[test]
+fn read_metadata_from_files_keeps_the_note() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut cat = Catalog::create(&dir.path().join("Photos.rawmakase"))?;
+    let folder = dir.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    std::fs::write(folder.join("A.NEF"), b"synthetic raw a")?;
+    cat.add_folder(&folder)?;
+    let a = id_of(&cat, "A.NEF")?;
+    cat.set_note(&[a], "Client asked for a warmer version")?;
+    let read = crate::xmp::descriptive::Read {
+        title: set("From the file"),
+        ..Default::default()
+    };
+    cat.apply_file_metadata(
+        &[(a, folder.join("A.NEF.xmp"), read)],
+        &[],
+        crate::catalog::Merge::Overwrite,
+    )?;
+    assert_eq!(title(&cat, a)?, set("From the file"));
+    assert_eq!(cat.note(a)?, "Client asked for a warmer version");
+    Ok(())
+}
+
+#[test]
 fn jpeg_fill_bytes_before_a_marker_are_skipped() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut jpeg = jpeg_with(&xmp(r#"dc:title="Filled""#, ""))?;

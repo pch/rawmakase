@@ -56,7 +56,10 @@ fn a_familys_digest_changes_with_any_of_its_rows() -> Result<()> {
     let copied = digest(&cat, a);
     assert_ne!(copied, tagged);
     cat.set_copy_name(copy, "Renamed")?;
-    assert_ne!(digest(&cat, a), copied);
+    let renamed = digest(&cat, a);
+    assert_ne!(renamed, copied);
+    cat.set_note(&[copy], "A note")?;
+    assert_ne!(digest(&cat, a), renamed);
     assert!(family(&cat.db, crate::catalog::PhotoId(9999))?.is_none());
     // Read a table at a time, every family's is the same.
     let every = every_family(&cat.db)?;

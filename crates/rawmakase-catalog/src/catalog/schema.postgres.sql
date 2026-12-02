@@ -263,6 +263,11 @@ CREATE TABLE IF NOT EXISTS photo_location (
     cleared BIGINT NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS photo_notes (
+    photo BIGINT PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+    text TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS keywords_parent_name ON keywords(parent, name);
 
 CREATE TABLE IF NOT EXISTS keyword_export (

@@ -1,4 +1,4 @@
-//! Title, caption, creator, copyright, location and keyword changes made in
+//! Title, caption, note, creator, copyright, location and keyword changes made in
 //! the Metadata and Keywording panels: to every photo selected in the Grid,
 //! else to the active one. Each is one transaction where it can be, and one
 //! command for the shared undo log, which puts back each photo's rows as they
@@ -139,16 +139,26 @@ impl Library {
             return Ok(());
         }
         let place_before = place.clone().unwrap_or_else(|| self.place());
+        let text_name = |field| match field {
+            TextField::Title => "Title",
+            TextField::Caption => "Caption",
+            TextField::Copyright => "Copyright",
+        };
         let what = match &edit {
-            DescriptiveEdit::Text(TextField::Title, _) => "Title",
-            DescriptiveEdit::Text(TextField::Caption, _) => "Caption",
-            DescriptiveEdit::Text(TextField::Copyright, _) => "Copyright",
-            DescriptiveEdit::Creators(_) => "Creator",
-            DescriptiveEdit::ClearLocation => "Location cleared",
-            DescriptiveEdit::AddKeywords(_) => "Keywords added",
-            DescriptiveEdit::AddKeyword(_) => "Keyword added",
-            DescriptiveEdit::RemoveKeyword(_) => "Keyword removed",
-            DescriptiveEdit::ShiftCapture(_) => "Capture time",
+            DescriptiveEdit::Text(field, _) => text_name(*field).to_string(),
+            DescriptiveEdit::Creators(_) => "Creator".into(),
+            DescriptiveEdit::ClearLocation => "Location cleared".into(),
+            DescriptiveEdit::AddKeywords(_) => "Keywords added".into(),
+            DescriptiveEdit::AddKeyword(_) => "Keyword added".into(),
+            DescriptiveEdit::RemoveKeyword(_) => "Keyword removed".into(),
+            DescriptiveEdit::ShiftCapture(_) => "Capture time".into(),
+            DescriptiveEdit::Note(_) => "Note".into(),
+            DescriptiveEdit::Fields { texts, note } => texts
+                .iter()
+                .map(|(field, _)| text_name(*field))
+                .chain(note.as_ref().map(|_| "Note"))
+                .collect::<Vec<_>>()
+                .join(", "),
         };
         let resort = matches!(edit, DescriptiveEdit::ShiftCapture(_));
         let crate::catalog_session::DescriptiveChange {
@@ -164,7 +174,7 @@ impl Library {
             return listed;
         }
         let summary = match ids.len() {
-            1 => what.to_string(),
+            1 => what,
             n => format!("{n} photos · {what}"),
         };
         self.messages.note(summary.clone());

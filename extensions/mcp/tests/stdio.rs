@@ -103,6 +103,7 @@ fn stdio_discovery_and_missing_app_return_useful_results() {
         "get_state",
         "get_capabilities",
         "find_photos",
+        "set_photo_metadata",
         "open_photo",
         "set_parameter",
         "set_tone_curve",

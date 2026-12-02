@@ -23,6 +23,8 @@ pub struct RuleTexts {
     /// Whether it has a GPS location: `Some(false)` when cleared, `None`
     /// when the catalog keeps none, its file's own being unknown here.
     pub gps: Option<bool>,
+    /// Its note; empty for none.
+    pub note: String,
 }
 
 /// A keyword of the catalog's tree.
@@ -34,9 +36,8 @@ pub struct KeywordNode {
 }
 
 impl Catalog {
-    /// Every photo's title, caption, copyright, creators and GPS location
-    /// that are set; a photo with
-    /// none is left out.
+    /// Every photo's title, caption, copyright, creators, GPS location and
+    /// note that are set; a photo with none is left out.
     pub fn rule_texts(&self) -> Result<HashMap<PhotoId, RuleTexts>> {
         row! {
             struct Text {
@@ -99,6 +100,18 @@ impl Catalog {
         )?;
         for l in located {
             out.entry(l.photo).or_default().gps = Some(l.at);
+        }
+        row! {
+            struct Note {
+                photo: PhotoId,
+                text: String,
+            }
+        }
+        let notes: Vec<Note> = self
+            .db
+            .read(sql!("SELECT photo, text FROM photo_notes"), &[])?;
+        for n in notes {
+            out.entry(n.photo).or_default().note = n.text;
         }
         Ok(out)
     }

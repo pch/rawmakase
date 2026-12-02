@@ -3,6 +3,7 @@
 mod collection;
 mod output;
 mod parameter;
+mod photo_text;
 mod preset;
 pub(in crate::app) mod registry;
 mod reply;
@@ -152,6 +153,13 @@ pub(in crate::app) enum Operation {
         collection: crate::catalog::CollectionId,
         photos: Vec<PhotoId>,
         add: bool,
+    },
+    /// Sets `photo`'s Title, Caption and Note, those given, as one step.
+    PhotoText {
+        photo: PhotoId,
+        title: Option<String>,
+        caption: Option<String>,
+        note: Option<String>,
     },
     /// The develop presets, of one group or all.
     Presets {
@@ -603,6 +611,7 @@ impl Editor {
                         "create_collection",
                         "add_to_collection",
                         "remove_from_collection",
+                        "set_photo_metadata",
                         "presets",
                         "preset",
                         "curve",
@@ -682,6 +691,12 @@ impl Editor {
                 photos,
                 add,
             } => return self.command_change_collection(collection, photos, add),
+            Operation::PhotoText {
+                photo,
+                title,
+                caption,
+                note,
+            } => return self.command_photo_text(photo, title, caption, note),
             Operation::BuildPreviews(kind) => {
                 if self.activity.is_busy() || self.command_modal() {
                     return Err(Error::new(
@@ -945,6 +960,7 @@ impl Editor {
             | Operation::Collections
             | Operation::CreateCollection { .. }
             | Operation::ChangeCollection { .. }
+            | Operation::PhotoText { .. }
             | Operation::Presets { .. }
             | Operation::Job(_)
             | Operation::Extension(_)

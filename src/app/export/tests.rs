@@ -2273,3 +2273,45 @@ fn ticked_presets_export_the_photos_once_with_each() -> anyhow::Result<()> {
     assert!(listing(&web).is_empty() && e.exports.queued.is_empty());
     Ok(())
 }
+
+/// A note is the catalog's only: no export writes it, whatever the format
+/// and with every metadata option on, while the caption beside it goes in.
+#[test]
+fn no_export_writes_the_note() -> anyhow::Result<()> {
+    let (dir, mut e, ids, ctx) = editor()?;
+    let library = e.library.as_mut().unwrap();
+    library.edit_descriptive(
+        &ids[..1],
+        crate::catalog_session::DescriptiveEdit::Fields {
+            texts: vec![
+                (crate::metadata::TextField::Title, "Harbour title".into()),
+                (
+                    crate::metadata::TextField::Caption,
+                    "Harbour caption".into(),
+                ),
+            ],
+            note: Some("Private note 7731".into()),
+        },
+    )?;
+    library.select(Some(ids[0]));
+    let scope = e.export_scope().expect("a photo to export");
+    for format in Format::ALL {
+        let out = dir.path().join(format!("{format:?}"));
+        let settings = ExportSettings {
+            format,
+            include: crate::export_settings::Include::All,
+            ..settings(&out)
+        };
+        export(&mut e, scope.clone(), settings)?;
+        wait(&mut e, &ctx);
+        let [file] = &listing(&out)[..] else {
+            panic!("{format:?}: {:?}", listing(&out));
+        };
+        let bytes = std::fs::read(out.join(file))?;
+        let has = |text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
+        assert!(!has("Private note 7731"), "{format:?}");
+        assert!(!has("7731"), "{format:?}");
+        assert!(has("Harbour caption"), "{format:?} writes metadata");
+    }
+    Ok(())
+}
