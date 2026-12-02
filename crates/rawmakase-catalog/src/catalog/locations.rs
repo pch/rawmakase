@@ -210,7 +210,7 @@ pub(super) fn names(logical: &str) -> impl Iterator<Item = &str> {
     logical.split('/').filter(|n| !n.is_empty())
 }
 /// Whether `path` was written on Windows: a drive letter or a UNC share.
-fn is_windows_path(path: &str) -> bool {
+pub(super) fn is_windows_path(path: &str) -> bool {
     let b = path.as_bytes();
     path.starts_with(r"\\")
         || (b.len() >= 3

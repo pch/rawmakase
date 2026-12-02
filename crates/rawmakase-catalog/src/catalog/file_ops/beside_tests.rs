@@ -576,3 +576,54 @@ fn comparing_files_for_a_merge_beside_the_roots_says_how_far_it_is_and_stops() -
     );
     Ok(())
 }
+
+/// Other computers find a folder that becomes a root beside theirs where
+/// they keep that root, when their location is written as this computer
+/// writes paths and isn't the top of a drive. A location written as
+/// another system writes paths, or at a drive's top, is left for that
+/// computer to locate itself.
+#[test]
+fn other_computers_find_the_new_root_beside_theirs_only_where_that_is_known() -> Result<()> {
+    let (mut fx, top) = lightroom();
+    let (native, foreign, at_top) = match cfg!(windows) {
+        true => (r"E:\Photos\trip", "/Volumes/Photos/trip", r"E:\"),
+        false => ("/Volumes/Photos/trip", r"D:\Photos\trip", "/"),
+    };
+    {
+        let db = fx.cat.db_for_tests();
+        for (computer, path) in [("native", native), ("foreign", foreign), ("top", at_top)] {
+            db.execute(
+                "INSERT OR IGNORE INTO computers(id, name) VALUES (?1, ?1)",
+                [computer],
+            )?;
+            db.execute(
+                "INSERT INTO folder_locations(root, relative_path, computer, path)
+                 VALUES (?1, '', ?2, ?3)",
+                rusqlite::params![fx.root_id().0, computer, path],
+            )?;
+        }
+    }
+    let plan = fx.plan(beside(&fx, &["2022"], &top));
+    let outcome = execute::execute_with(
+        &mut fx.cat,
+        plan.confirm(),
+        &NoTrash,
+        Cancel::NEVER,
+        &Faulty::default(),
+    )?;
+    assert_eq!(results(&outcome), [ItemResult::FolderMoved]);
+    let new = root_at(&fx, &top.join("2022")).expect("a root there");
+    let mut q = fx.cat.db_for_tests().prepare(
+        "SELECT computer, path FROM folder_locations
+         WHERE root=?1 AND relative_path='' AND computer<>'test' ORDER BY computer",
+    )?;
+    let rows: Vec<(String, String)> = q
+        .query_map([new.0], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let beside = Path::new(native).parent().unwrap().join("2022");
+    assert_eq!(
+        rows,
+        [("native".to_string(), beside.to_string_lossy().into_owned())]
+    );
+    Ok(())
+}

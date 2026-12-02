@@ -805,7 +805,9 @@ pub(super) enum Dest<'a> {
 /// Where the other computers that located root `root` find the folder at
 /// `from_path` once it is a root at `dir`/`name`: beside their location of
 /// `root`, when `dir` holds that root here. Where `dir` is elsewhere, none
-/// is known, and they locate it themselves.
+/// is known, and they locate it themselves; so does a computer whose
+/// location is written as another system writes paths (this one would
+/// read it by its own rules) or is the top of a drive.
 fn elsewhere(
     db: &impl Reads,
     computer: &str,
@@ -836,7 +838,11 @@ fn elsewhere(
     )?;
     Ok(rows
         .into_iter()
-        .map(|l| (l.computer, parent(Path::new(&l.path)).join(name)))
+        .filter(|l| super::super::locations::is_windows_path(&l.path) == cfg!(windows))
+        .filter_map(|l| {
+            let up = Path::new(&l.path).parent()?;
+            (!up.as_os_str().is_empty()).then(|| (l.computer, up.join(name)))
+        })
         .collect())
 }
 
