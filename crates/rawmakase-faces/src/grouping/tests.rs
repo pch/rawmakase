@@ -519,3 +519,26 @@ fn a_cancelled_load_gives_no_grouper() {
     assert_eq!(loaded.near, inserted.near);
     assert_eq!(loaded.grouping(), inserted.grouping());
 }
+
+/// Changes and the grouping after them stop part way once cancelled and give no
+/// grouper, as a load does: one with only some faces' neighbours or ranks is of no
+/// use. Not cancelled, they do what removing, inserting and grouping do.
+#[test]
+fn cancelled_changes_and_grouping_give_no_grouper() {
+    use std::sync::atomic::AtomicBool;
+    let faces = crowd();
+    let (first, more) = faces.split_at(faces.len() / 2);
+    let gone: Vec<i64> = first.iter().take(3).map(|f| f.id).collect();
+    let raised = AtomicBool::new(true);
+    let lowered = AtomicBool::new(false);
+    let loaded = || Grouper::load(PARAMS, BTreeMap::new(), first, Cancel::NEVER).unwrap();
+    assert!(loaded().update(&gone, more, Cancel::new(&raised)).is_none());
+    assert!(loaded().grouping_until(Cancel::new(&raised)).is_none());
+    let mut by_hand = loaded();
+    by_hand.remove(&gone);
+    by_hand.insert(more);
+    let updated = loaded().update(&gone, more, Cancel::new(&lowered)).unwrap();
+    assert_eq!(updated.near, by_hand.near);
+    let (_, grouping) = updated.grouping_until(Cancel::new(&lowered)).unwrap();
+    assert_eq!(grouping, by_hand.grouping());
+}

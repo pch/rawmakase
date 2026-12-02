@@ -6,13 +6,17 @@
 //! and suggestions, which the Library writes; an answer worked out before a person's
 //! change is still written, as the catalog never lets it override a name or a
 //! rejection.
+//!
+//! A load asked, or the Library letting go, stops what the thread works on part
+//! way, a load as well as a change and the grouping after it: what it worked on is
+//! moot, and a grouper cut short is dropped, as it holds only part of the faces.
 use crate::catalog::FaceReader;
 use rawmakase_cancel::Cancel;
 use rawmakase_faces::grouping::{FaceEntry, Grouper, Grouping};
 use rawmakase_faces::{FACES, GroupingParams};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 /// What the thread is told.
@@ -45,6 +49,11 @@ pub(super) struct Worker {
     /// Raised at exit, or when the Library lets go: what is still asked is dropped, and
     /// a load of every face stops part way.
     closing: Arc<AtomicBool>,
+    /// Raised by a load asked, and at exit: the thread stops what it works on part
+    /// way, and lowers it when it takes up the newest load.
+    halt: Arc<AtomicBool>,
+    /// The number of the last load asked.
+    newest_load: Arc<AtomicU64>,
     /// The last ask sent, and the last one answered.
     sent: u64,
     answered: u64,
@@ -66,17 +75,19 @@ impl Worker {
         let (tx, asks) = channel::<(u64, Ask)>();
         let (answers, rx) = channel();
         let closing = Arc::new(AtomicBool::new(false));
-        let closed = closing.clone();
+        let halt = Arc::new(AtomicBool::new(false));
+        let newest_load = Arc::new(AtomicU64::new(0));
+        let (closed, halted, newest) = (closing.clone(), halt.clone(), newest_load.clone());
         let thread = std::thread::Builder::new()
             .name("group-faces".into())
             .spawn(move || {
-                let mut grouper = Grouper::new(params);
-                // Whether every face was read, and which faces grouping holds: until a
-                // load succeeds, a change is answered with an error.
-                let mut loaded = false;
+                // `None` until every face was read: a change is then answered with an
+                // error. Work cut short drops it, as it holds only part of the faces.
+                let mut grouper: Option<Grouper> = None;
                 let mut known: BTreeSet<i64> = BTreeSet::new();
+                let stop = || closed.load(Ordering::Relaxed);
                 // Blocks until asked; ends once the Library lets go.
-                while let Ok(first) = asks.recv() {
+                'asks: while let Ok(first) = asks.recv() {
                     let mut all = vec![first];
                     all.extend(asks.try_iter());
                     let last = all.last().map_or(0, |(n, _)| *n);
@@ -86,44 +97,54 @@ impl Worker {
                         .rposition(|(_, a)| matches!(a, Ask::Load(..)))
                         .unwrap_or(0);
                     let mut failed = None;
-                    for (_, ask) in all.into_iter().skip(from) {
-                        if closed.load(Ordering::Relaxed) {
+                    for (n, ask) in all.into_iter().skip(from) {
+                        if stop() {
                             return;
                         }
+                        // Raised by a newer load, or at exit: what this works on is moot.
+                        let cancel = Cancel::new(&halted);
                         match ask {
-                            Ask::Load(reader, model) => match reader.read(&model) {
-                                Ok(read) => {
-                                    let groups: BTreeMap<i64, i64> = read
-                                        .faces
-                                        .iter()
-                                        .filter_map(|f| Some((f.id.0, f.cluster?)))
-                                        .collect();
-                                    let faces: Vec<FaceEntry> =
-                                        read.faces.iter().map(super::entry).collect();
-                                    // The long step: it stops part way once the
-                                    // Library lets go.
-                                    let Some(built) =
-                                        Grouper::load(params, groups, &faces, Cancel::new(&closed))
-                                    else {
-                                        return;
-                                    };
-                                    grouper = built;
-                                    for (face, person) in read.rejections {
-                                        grouper.reject(face.0, person.0);
+                            Ask::Load(reader, model) => {
+                                // Lowered only for the newest load: one asked after it
+                                // raised the flag before it was sent. Closing raises it
+                                // after it says so, so a close this lowering hid is
+                                // seen here.
+                                halted.store(false, Ordering::SeqCst);
+                                if closed.load(Ordering::SeqCst) {
+                                    return;
+                                }
+                                if newest.load(Ordering::SeqCst) > n {
+                                    continue 'asks;
+                                }
+                                match reader.read(&model) {
+                                    Ok(read) => {
+                                        let groups: BTreeMap<i64, i64> = read
+                                            .faces
+                                            .iter()
+                                            .filter_map(|f| Some((f.id.0, f.cluster?)))
+                                            .collect();
+                                        let faces: Vec<FaceEntry> =
+                                            read.faces.iter().map(super::entry).collect();
+                                        // The long step: it stops part way once the
+                                        // Library lets go, or a newer load is asked.
+                                        let Some(mut built) =
+                                            Grouper::load(params, groups, &faces, cancel)
+                                        else {
+                                            grouper = None;
+                                            continue 'asks;
+                                        };
+                                        for (face, person) in read.rejections {
+                                            built.reject(face.0, person.0);
+                                        }
+                                        grouper = Some(built);
+                                        known = faces.iter().map(|f| f.id).collect();
+                                        failed = None;
                                     }
-                                    known = faces.iter().map(|f| f.id).collect();
-                                    loaded = true;
-                                    failed = None;
+                                    Err(e) => {
+                                        grouper = None;
+                                        failed = Some(format!("{e:#}"));
+                                    }
                                 }
-                                Err(e) => {
-                                    loaded = false;
-                                    failed = Some(format!("{e:#}"));
-                                }
-                            },
-                            Ask::Changed { .. } if !loaded => {
-                                failed.get_or_insert_with(|| {
-                                    "the faces could not be read".to_string()
-                                });
                             }
                             Ask::Changed {
                                 faces,
@@ -131,31 +152,50 @@ impl Worker {
                                 rejected,
                                 unrejected,
                             } => {
-                                grouper.remove(&gone);
-                                grouper.insert(&faces);
+                                let Some(held) = grouper.take() else {
+                                    failed.get_or_insert_with(|| {
+                                        "the faces could not be read".to_string()
+                                    });
+                                    continue;
+                                };
+                                let Some(mut updated) = held.update(&gone, &faces, cancel) else {
+                                    continue 'asks;
+                                };
                                 for id in &gone {
                                     known.remove(id);
                                 }
                                 known.extend(faces.iter().map(|f| f.id));
                                 for (face, person) in rejected {
-                                    grouper.reject(face, person);
+                                    updated.reject(face, person);
                                 }
                                 for (face, person) in unrejected {
-                                    grouper.unreject(face, person);
+                                    updated.unreject(face, person);
                                 }
+                                grouper = Some(updated);
                             }
                         }
                     }
-                    if closed.load(Ordering::Relaxed) {
+                    if stop() {
                         return;
                     }
-                    // One answer covers every ask taken together.
-                    let answer = match failed {
-                        Some(e) => Err(e),
-                        None => Ok(Answer {
-                            grouping: grouper.grouping(),
-                            known: known.clone(),
-                        }),
+                    // One answer covers every ask taken together. Work cut short by a
+                    // newer load answers nothing: that load's answer covers it.
+                    let answer = match (failed, grouper.take()) {
+                        (Some(e), held) => {
+                            grouper = held;
+                            Err(e)
+                        }
+                        (None, Some(held)) => match held.grouping_until(Cancel::new(&halted)) {
+                            Some((held, grouping)) => {
+                                grouper = Some(held);
+                                Ok(Answer {
+                                    grouping,
+                                    known: known.clone(),
+                                })
+                            }
+                            None => continue,
+                        },
+                        (None, None) => Err("the faces could not be read".to_string()),
                     };
                     if answers.send((last, answer)).is_err() {
                         return;
@@ -169,6 +209,8 @@ impl Worker {
             rx,
             thread,
             closing,
+            halt,
+            newest_load,
             sent: 0,
             answered: 0,
             #[cfg(test)]
@@ -204,9 +246,15 @@ impl Worker {
     }
 
     pub(super) fn ask(&mut self, ask: Ask) {
-        #[cfg(test)]
         if matches!(ask, Ask::Load(..)) {
-            self.loads += 1;
+            #[cfg(test)]
+            {
+                self.loads += 1;
+            }
+            // Before it is sent, so the thread can't take it up first and then be
+            // stopped by its own load.
+            self.newest_load.store(self.sent + 1, Ordering::SeqCst);
+            self.halt.store(true, Ordering::SeqCst);
         }
         if let Some(tx) = &self.tx
             && tx.send((self.sent + 1, ask)).is_ok()
@@ -254,7 +302,8 @@ impl Worker {
     /// Lets the thread go: it drops what is still asked and ends after the step it is
     /// on, or part way through a load. Its handle, to wait for at exit.
     pub(super) fn stop(mut self) -> Option<std::thread::JoinHandle<()>> {
-        self.closing.store(true, Ordering::Relaxed);
+        self.closing.store(true, Ordering::SeqCst);
+        self.halt.store(true, Ordering::SeqCst);
         self.tx = None;
         self.thread.take()
     }
@@ -264,7 +313,8 @@ impl Worker {
 /// still asked as well, and ends after the step it is on, or part way through a load.
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.closing.store(true, Ordering::Relaxed);
+        self.closing.store(true, Ordering::SeqCst);
+        self.halt.store(true, Ordering::SeqCst);
     }
 }
 
@@ -360,6 +410,46 @@ mod tests {
             std::thread::yield_now();
         };
         assert!(second.is_err(), "nothing read to change");
+    }
+
+    /// A load asked while another is read or grouped makes it moot: whether the first
+    /// is cut short or done first, the one answer given is the newest load's, with the
+    /// changes asked after it, never a grouping the first load's faces are in.
+    #[test]
+    fn a_newer_load_is_the_one_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let reader = || {
+            crate::catalog::Catalog::open(dir.path().join("c.rawmakase"))
+                .unwrap()
+                .face_reader()
+        };
+        drop(crate::catalog::Catalog::create(&dir.path().join("c.rawmakase")).unwrap());
+        let mut worker = Worker::with(FACES.grouping, std::sync::Arc::new(|| {}));
+        worker.ask(Ask::Load(reader(), FACES.key()));
+        worker.ask(Ask::Changed {
+            faces: (1..40).map(|i| face(i, i as f32)).collect(),
+            gone: vec![],
+            rejected: vec![],
+            unrejected: vec![],
+        });
+        worker.ask(Ask::Load(reader(), FACES.key()));
+        worker.ask(Ask::Changed {
+            faces: vec![face(100, 0.0)],
+            gone: vec![],
+            rejected: vec![],
+            unrejected: vec![],
+        });
+        let start = std::time::Instant::now();
+        let answer = loop {
+            if let Some(a) = worker.poll() {
+                break a.unwrap();
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::yield_now();
+        };
+        assert_eq!(answer.known, BTreeSet::from([100]));
+        assert!(!worker.busy());
+        worker.stop().unwrap().join().unwrap();
     }
 
     /// A worker let go of without being stopped (its Library dropped when another

@@ -111,8 +111,10 @@ face.
 embedder's, in its manifest (`GroupingParams`, one place to tune), and are cosine
 distances (1 − cosine similarity). It runs on a thread of its own
 (`app/library/people/worker.rs`), which reads every face on a read-only connection of
-its own at the start (once its Library is let go of, that load stops part way). It
-stops when finding people is turned off or all face data is deleted, as its answers
+its own at the start. Once its Library is let go of, or every face is asked for
+again, what it works on stops part way, a load of every face as well as a change and the
+grouping after it; a grouper stopped so is dropped, and nothing is answered until the
+newest load is. It stops when finding people is turned off or all face data is deleted, as its answers
 aren't read while off, and starts anew once finding people is on again. It reads every
 face again after Set Copy as Master; after the catalog is read again with other numbers
 of faces or people than grouping was last told of (photos removed); and after a Keyword
@@ -121,7 +123,8 @@ person whose keyword is deleted or put back names their faces no more, or again.
 keyword made, renamed (a person's too) or deleted that names no one, a virtual copy or
 photos added change no face, and leave grouping as it is. It then takes
 only what changed: a scan's batch, and the faces and rejections a person's naming,
-rejecting, merging, removing or Undo touched. Its answer is written to the catalog for the faces
+rejecting, merging, removing or Undo touched (when those faces can't be read back, it
+reads every face again). Its answer is written to the catalog for the faces
 it holds, never others, and the catalog never lets it override a name or a rejection.
 Until a read of every face succeeds it answers changes with an error, never with a
 grouping of only the faces they named; a read that failed (the catalog busy) is tried
