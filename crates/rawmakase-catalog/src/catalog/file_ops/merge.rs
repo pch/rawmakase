@@ -60,6 +60,7 @@ use super::super::locations::{join, logical_anchored, names};
 use super::super::sidecar::caseless;
 use super::super::value::row;
 use super::super::{Catalog, FolderId, PhotoId, RootId};
+use super::companions::Listing;
 use super::conflicts::Destination;
 use super::disk::Disk;
 use super::journal::Kind;
@@ -940,11 +941,14 @@ fn taken_by(disk: &dyn Disk, target: &Target, item: &Item) -> Taken {
             continue;
         }
         any = true;
+        // The file of its very name there first, then one the drive takes
+        // for the same.
         let key = target.rules.key(name);
         let there = target
             .names
             .iter()
-            .find(|n| target.rules.key(n) == key)
+            .find(|n| n.as_os_str() == name)
+            .or_else(|| target.names.iter().find(|n| target.rules.key(n) == key))
             .map(|n| target.dir.join(n));
         let Some(path) = there else {
             pairs = None;
@@ -1064,6 +1068,7 @@ fn finish(
         let mut arrivals: Vec<Item> = level.free.clone();
         let mut skipped = Vec::new();
         super::plan::arrivals(cx.disk, target, &mut arrivals, &mut skipped);
+        let mut arriving = Arriving::new(target, &arrivals);
         for c in std::mem::take(&mut level.clashes) {
             if c.same {
                 let item = trash_item(cx, c.family, &c.pairs, target);
@@ -1075,7 +1080,7 @@ fn finish(
                 });
                 continue;
             }
-            let renamed = renamed(cx.disk, target, c.item, &arrivals);
+            let renamed = renamed(cx.disk, target, c.item, &mut arriving);
             if let Ok(item) = &renamed {
                 arrivals.push(item.clone());
             }
@@ -1157,19 +1162,24 @@ fn trash_item(
         .map(|p| p.filename().to_string())
         .unwrap_or_default();
     // The photo there is the master whose file is the very file its own
-    // was compared with, as the drive tells names apart: not a photo whose
-    // name differs only in case on a drive that tells case apart, nor a
-    // virtual copy whose master is in another folder.
+    // was compared with, by its file object: not a photo whose name differs
+    // only in case on a drive that tells case apart, or one whose name
+    // folds the same (`Straße`, `Strasse`) on a drive that tells them
+    // apart, nor a virtual copy whose master is in another folder. File
+    // numbers read in one pass name one file, on any drive.
     let compared = pairs
         .iter()
         .find(|(ours, _)| ours.file_name().map(caseless) == Some(caseless(OsStr::new(&name))))
-        .and_then(|(_, there)| there.path.file_name());
-    let there = compared.and_then(|file| {
-        let key = target.rules.key(file);
+        .map(|(_, there)| there);
+    let there = compared.and_then(|compared| {
         target
             .masters
             .iter()
-            .find(|(n, _)| target.rules.key(n) == key)
+            .find(|(n, _)| {
+                cx.disk
+                    .entry(&target.dir.join(n))
+                    .is_ok_and(|e| e.kind == EntryKind::File && e.id == compared.id)
+            })
             .map(|(_, id)| *id)
     });
     if family.preconditions.rows.len() > 1
@@ -1184,12 +1194,20 @@ fn trash_item(
         .files
         .family(family, &cx.by_id, None)
         .map_err(|(_, reason)| reason.to_string())?;
-    let no_trash = |trash| {
-        item.members.first().is_some_and(|m| {
-            super::plan::without_trash(cx.disk, trash, super::disk::parent(&m.source), &m.source)
-        })
-    };
-    if cx.trash.is_some_and(no_trash) {
+    // The drive is asked whether it has a Trash whether or not the Trash
+    // is given, as the run asks it, so the plan made again under the lock
+    // is the plan confirmed.
+    let no_trash = item.members.first().is_some_and(|m| {
+        let dir = super::disk::parent(&m.source);
+        match cx.trash {
+            Some(trash) => super::plan::without_trash(cx.disk, trash, dir, &m.source),
+            None => cx
+                .disk
+                .volume_facts(dir)
+                .is_ok_and(|f| super::proof::no_trash(&f)),
+        }
+    });
+    if no_trash {
         return Err(NO_TRASH.into());
     }
     Ok(item)
@@ -1265,25 +1283,75 @@ fn has_work(db: &impl Reads, master: PhotoId, there: Option<PhotoId>) -> anyhow:
     Ok(own.is_some() && own != there.map(location).transpose()?.flatten())
 }
 
+/// What arrives in one folder merged into, as photos kept as well are
+/// named: the names arriving, compared as the drive compares names and
+/// folded as the run compares them, and the folder's names with them, for
+/// companions one would read of another.
+struct Arriving {
+    keys: HashSet<String>,
+    folded: HashSet<String>,
+    projected: Listing,
+}
+
+impl Arriving {
+    /// What arrives in `target` with `items`, already checked together.
+    fn new(target: &Target, items: &[Item]) -> Self {
+        let mut arriving = Arriving {
+            keys: HashSet::new(),
+            folded: HashSet::new(),
+            projected: Listing::new(target.names.clone()),
+        };
+        for item in items {
+            arriving.add(target, item);
+        }
+        arriving
+    }
+
+    fn add(&mut self, target: &Target, item: &Item) {
+        for name in item
+            .members
+            .iter()
+            .filter_map(|m| m.destination.as_deref()?.file_name())
+        {
+            self.keys.insert(target.rules.key(name));
+            self.folded.insert(caseless(name));
+            self.projected.push(name.to_os_string());
+        }
+    }
+
+    /// Whether `name` arrives with another photo.
+    fn has(&self, target: &Target, name: &OsStr) -> bool {
+        self.keys.contains(&target.rules.key(name)) || self.folded.contains(&caseless(name))
+    }
+
+    /// Whether the photo named `all[0]`, with companions named `all[1..]`,
+    /// arrives with the rest without a companion clash: nothing there or
+    /// arriving it would read, and none of its companions another file
+    /// would read.
+    fn fits(&mut self, all: &[OsString]) -> bool {
+        let Some((photo, carried)) = all.split_first() else {
+            return false;
+        };
+        let len = self.projected.names().len();
+        for name in all {
+            self.projected.push(name.clone());
+        }
+        let clash = self.projected.arrival_conflict(photo, carried, &|_| false);
+        self.projected.truncate(len);
+        clash.is_none()
+    }
+}
+
 /// `item`, whose names are taken in `target`, given the first free stem
 /// `stem-2`, `stem-3`… for its file and companions alike: free there and
-/// among the names of the items `arriving` with it (compared as the drive
-/// compares names, and folded as the run compares them), and arriving with
-/// them all without a companion clash. Why not, when none is.
+/// among the names `arriving`, and arriving with them without a companion
+/// clash. Why not, when none is.
 fn renamed(
     disk: &dyn Disk,
     target: &Target,
     item: Item,
-    arriving: &[Item],
+    arriving: &mut Arriving,
 ) -> Result<Item, String> {
-    let names: Vec<&OsStr> = arriving
-        .iter()
-        .flat_map(|i| &i.members)
-        .filter_map(|m| m.destination.as_deref()?.file_name())
-        .collect();
-    let keys: HashSet<String> = names.iter().map(|n| target.rules.key(n)).collect();
-    let folded: HashSet<String> = names.iter().map(|n| caseless(n)).collect();
-    let arrives = |n: &OsStr| keys.contains(&target.rules.key(n)) || folded.contains(&caseless(n));
     let dest = Destination {
         dir: &target.dir,
         names: &target.names,
@@ -1311,7 +1379,6 @@ fn renamed(
     for n in 2..10_000u32 {
         let new = OsString::from(format!("{stem}-{n}{extension}"));
         let mut all = vec![new.clone()];
-        let mut fits = true;
         for m in item.members.iter().skip(1) {
             let from = m
                 .destination
@@ -1320,14 +1387,8 @@ fn renamed(
                 .unwrap_or_default();
             match super::companions::renamed(&photo, &new, from) {
                 Some(to) => all.push(to),
-                None => {
-                    fits = false;
-                    break;
-                }
+                None => return Err("Its sidecars can't be renamed to match.".into()),
             }
-        }
-        if !fits {
-            return Err("Its sidecars can't be renamed to match.".into());
         }
         let bad = all.iter().any(|n| {
             n.to_str()
@@ -1336,28 +1397,21 @@ fn renamed(
         if bad {
             return Err("It can't be given a free name there.".into());
         }
+        if composed {
+            all = all.iter().map(|n| super::proof::composed(n)).collect();
+        }
         let free = all
             .iter()
-            .all(|n| dest.taken(disk, n).is_none() && !arrives(n));
-        if !free {
+            .all(|n| dest.taken(disk, n).is_none() && !arriving.has(target, n));
+        if !free || !arriving.fits(&all) {
             continue;
         }
-        let mut named = item.clone();
+        let mut named = item;
         for (m, name) in named.members.iter_mut().zip(all) {
-            let name = match composed {
-                true => super::proof::composed(&name),
-                false => name,
-            };
             m.destination = Some(target.dir.join(name));
         }
-        // Arriving with the rest, no companion of one is another's.
-        let mut together: Vec<Item> = arriving.to_vec();
-        together.push(named.clone());
-        let mut clashing = Vec::new();
-        super::plan::arrivals(disk, target, &mut together, &mut clashing);
-        if clashing.is_empty() {
-            return Ok(named);
-        }
+        arriving.add(target, &named);
+        return Ok(named);
     }
     Err("It can't be given a free name there.".into())
 }

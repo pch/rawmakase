@@ -103,7 +103,7 @@ fn left_line(counts: &[MergeCounts]) -> Option<String> {
 
 /// What the question says of the `kept` of `duplicates` that stay even
 /// when duplicates go to the Trash.
-fn kept_line(kept: usize, duplicates: usize) -> String {
+pub(super) fn kept_line(kept: usize, duplicates: usize) -> String {
     let (who, have) = match (kept, kept == duplicates) {
         (1, true) => ("It stays".to_string(), "it has"),
         (_, true) => ("They all stay".to_string(), "they have"),
@@ -111,7 +111,7 @@ fn kept_line(kept: usize, duplicates: usize) -> String {
         (n, false) => (format!("{n} of them stay"), "they have"),
     };
     format!(
-        "{who} even so: {have} work in the catalog the Trash would lose (an edit, metadata, a rating, keywords, collections or virtual copies), or the copy there isn't in the catalog."
+        "{who} even so: {have} work in the catalog the Trash would lose (an edit, metadata, a rating, keywords, collections or virtual copies), the copy there isn't in the catalog, or the drive has no Trash."
     )
 }
 

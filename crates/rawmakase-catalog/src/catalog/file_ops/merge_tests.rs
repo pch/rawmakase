@@ -841,3 +841,50 @@ fn a_duplicate_whose_copy_there_changes_past_its_first_bytes_stays() -> Result<(
     );
     Ok(())
 }
+
+/// Where the drive tells `Straße` and `Strasse` apart, which fold to one
+/// name, a duplicate compared with the untracked `Strasse` there stays,
+/// though the photo of the catalog there is named `Straße`.
+#[test]
+fn a_duplicate_whose_copy_there_folds_like_a_photo_there_stays() -> Result<()> {
+    let fx = fixture(&["a/d1/x.NEF", "a/d1/Strasse.NEF", "b/d1/Stra\u{df}e.NEF"]);
+    let copy = fx.root.join("b/d1/Strasse.NEF");
+    std::fs::write(&copy, bytes("a/d1/Strasse.NEF"))?;
+    if std::fs::read(fx.root.join("b/d1/Stra\u{df}e.NEF"))? == bytes("a/d1/Strasse.NEF") {
+        // One file under both names: this drive folds them together.
+        return Ok(());
+    }
+    let plan = planned(&fx, moving(&fx, "a/d1", "b"), &Faulty::default(), TRASH);
+    let [m] = &plan.summary().merges[..] else {
+        panic!("{:?}", plan.summary())
+    };
+    assert_eq!((m.duplicates, m.duplicates_kept), (1, 1), "{m:?}");
+    Ok(())
+}
+
+/// A merge planned without the Trash (as [`plan`] plans) from a share,
+/// which has no Trash, runs as planned: the drive is asked either way.
+#[test]
+fn a_merge_from_a_share_planned_without_the_trash_runs_as_planned() -> Result<()> {
+    let mut fx = fixture(&["far/d1/x.NEF", "far/d1/y.NEF", "b/d1/y.NEF"]);
+    std::fs::write(fx.root.join("b/d1/y.NEF"), bytes("far/d1/y.NEF"))?;
+    let y = fx.photo("far/d1/y.NEF");
+    let disk = far_as(&fx, Far::Share);
+    let trash = super::copy_tests::trash_as(&fx, Far::Share);
+    let plan = planned(&fx, moving(&fx, "far/d1", "b"), &disk, TRASH);
+    let [m] = &plan.summary().merges[..] else {
+        panic!("{:?}", plan.summary())
+    };
+    assert_eq!((m.duplicates, m.duplicates_kept), (1, 1), "{m:?}");
+    let outcome = execute::execute_with(&mut fx.cat, plan.confirm(), &trash, Cancel::NEVER, &disk)?;
+    assert!(
+        fx.root.join("far/d1/y.NEF").is_file(),
+        "it stays: {outcome:?}"
+    );
+    let photos = fx.cat.photos()?;
+    assert_eq!(
+        photos.iter().find(|p| p.id == y).map(|p| p.path.clone()),
+        Some(fx.root.join("far/d1/y.NEF"))
+    );
+    Ok(())
+}

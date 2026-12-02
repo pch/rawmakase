@@ -691,3 +691,12 @@ fn a_folder_merged_is_not_followed_when_the_catalog_can_t_be_read() {
         )]
     );
 }
+
+/// The question says every reason a duplicate stays when duplicates go to
+/// the Trash, a drive with no Trash among them.
+#[test]
+fn the_question_says_a_duplicate_stays_on_a_drive_with_no_trash() {
+    let line = super::merge::kept_line(1, 2);
+    assert!(line.starts_with("1 of them stays even so: "), "{line}");
+    assert!(line.ends_with(", or the drive has no Trash."), "{line}");
+}
