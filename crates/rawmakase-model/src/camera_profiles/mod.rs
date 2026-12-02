@@ -699,6 +699,29 @@ impl CameraProfile {
         }
         mul(PRO_TO_RGB, p)
     }
+    /// [`Self::finish_with`] without the profile's tone curve: its look tables,
+    /// `between_look_and_tone`, then each channel clipped to 0–1 and the look's curve.
+    /// The profile's colour stays as it is; its tone curve, a rendition of a scene for
+    /// display, is left out (a scanned negative converted to a print, which is one
+    /// already).
+    pub fn finish_without_tone(
+        &self,
+        pro: [f32; 3],
+        between_look_and_tone: impl FnOnce([f32; 3]) -> [f32; 3],
+    ) -> [f32; 3] {
+        let mut p = pro;
+        if let Some(table) = &self.look {
+            p = table.apply(p, None, 0.);
+        }
+        if let Some(look) = &self.enhanced {
+            p = look.apply_table(p);
+        }
+        p = between_look_and_tone(p).map(|v| v.clamp(0., 1.));
+        if let Some(look) = &self.enhanced {
+            p = look.apply_curve(p);
+        }
+        mul(PRO_TO_RGB, p)
+    }
     /// [`Self::finish`] for an SDR rendered file: applies `&self.tone` with Camera Raw's
     /// PV2012 hue-ratio-preserving operator ([`pv2012_tone`]) instead of PV2010 DNG
     /// RGBTone, matching Camera Raw 18.7's `ProcessVersion = 15.4` rendering of SDR
