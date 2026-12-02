@@ -55,7 +55,9 @@ pub enum Region {
 }
 
 impl Region {
-    /// Every wheel, in the order of Lightroom's view buttons after 3-Way.
+    /// Every wheel, in the order of Lightroom's view buttons after 3-Way. This
+    /// is also the order the engine grades them in, and the order of its
+    /// settings for a look's split toning: rendering relies on it.
     pub const ALL: [Region; 4] = [
         Region::Shadows,
         Region::Midtones,
