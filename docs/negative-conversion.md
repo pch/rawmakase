@@ -117,7 +117,16 @@ scene tone stages reads, on the CPU and the GPU alike):
   above white has no shoulder. However far above white the frame reaches, a value at
   0.94 (a chart's white patch, L* 97.8) stays at 0.88 or above (L* 95). The curve
   applies as the white point does, to the brightest and darkest channels with the
-  middle one keeping its place, so a colour keeps its hue.
+  middle one keeping its place, so a colour keeps its hue up to white.
+- **Above white, neutral white.** Where a colour's brightest channel goes past white,
+  it goes towards neutral white too, `1 − 1/x²` of the way at that channel's scene
+  value `x` (three quarters a stop above white, all but a sixteenth two stops above),
+  as a print's paper is white wherever the film let through more light than its
+  white. Film that let next to no light through (a holder's edge, the film past the
+  frame) converts to values far above white whose channels differ by the scan's
+  noise; each clipped on its own, they turned a chart's border into green, blue and
+  magenta speckles, and now render plain white. Below white nothing changes: the
+  chart measures as before (mean ΔE00 6.39 against 6.38).
 - **The controls work as on any photo.** Exposure, Contrast, Highlights, Shadows,
   Whites, Blacks, Texture, Clarity, Dehaze, the curves, the mixer, grading and masks
   render as they do for a photo whose sensor white is 1. The shoulder follows the

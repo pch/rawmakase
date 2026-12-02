@@ -112,7 +112,8 @@ point nor the default black (`scene_tone/print.rs`,
 [negative conversion](negative-conversion.md#how-the-positive-renders)): the stage
 runs as for a photo whose sensor white is 1 and whose profile's DefaultBlackRender is
 None, so its default curve is the identity up to white, and before it a shoulder from
-0.8 brings the frame's measured maximum to 1 (`GlobalTone`'s `shoulder`, on the CPU
+0.8 brings the frame's measured maximum to 1 and takes colours above white towards
+neutral white (`GlobalTone`'s `shoulder`, `print::Shoulder::render`, on the CPU
 and the GPU's `scene_global`). Whites, Blacks and the masks' curves apply after it as
 on any photo; the shoulder follows the maximum as measured, not as global Highlights
 leaves it.
