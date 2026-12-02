@@ -399,6 +399,14 @@ impl History {
             self.record(before, current);
         }
     }
+    /// Abandons a pointer gesture still in progress: returns the settings it
+    /// began from, for the caller to go back to, and drops the name given for
+    /// its step. Nothing is recorded. `None` when no gesture is under way.
+    pub fn cancel_gesture(&mut self) -> Option<Recipe> {
+        let before = self.gesture.take()?;
+        self.label = None;
+        Some(before)
+    }
     /// Undo, redo or a History click changed the recipe this frame, not an edit.
     pub fn is_replaying(&self) -> bool {
         self.replaying

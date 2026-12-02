@@ -190,6 +190,8 @@ pub(super) const DEVELOP: &[Shortcut] = &[
     ("Cmd+Shift+E", "Export…"),
     ("Cmd+Alt+Shift+E", "Export with previous"),
     ("double-click", "Reset a slider or grading wheel"),
+    ("Shift+drag", "Slider: fine adjustment"),
+    ("Esc", "Slider: cancel the drag under way"),
     ("Shift+drag", "Grading wheel: hue or saturation only"),
     ("Cmd+drag", "Grading wheel: fine adjustment"),
     ("Shift+drag", "Point curve: move a point up or down only"),
