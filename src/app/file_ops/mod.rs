@@ -183,6 +183,30 @@ impl Verb {
         }
     }
 
+    /// What Stop's tip says it does while this runs, or, with `comparing`,
+    /// while the files a merge clashes with are compared before the
+    /// question.
+    fn stop_tip(&self, comparing: bool) -> &'static str {
+        if comparing {
+            return "Stop comparing the files: nothing is moved";
+        }
+        match self {
+            Self::Rename { .. } | Self::Move { .. } | Self::Create { .. } => {
+                "Stop after the photos under way"
+            }
+            Self::Remove
+            | Self::Delete { .. }
+            | Self::Trash
+            | Self::DeletePermanently
+            | Self::MoveFolder { .. }
+            | Self::TrashFolder { .. }
+            | Self::RenameFolder { .. } => "Stop after the photo under way",
+            Self::MoveFolders { .. } | Self::MoveBeside { .. } => {
+                "Stop: the folders not begun stay where they are, a folder being renamed finishes, and one being copied to another drive is undone"
+            }
+        }
+    }
+
     /// "nothing was removed", for a status line.
     fn nothing(&self) -> &'static str {
         match self {
@@ -2737,12 +2761,12 @@ impl Editor {
                 .size(text::LABEL)
                 .color(palette.tone(Tone::SOFT)),
         );
-        if stoppable
-            && ui
-                .small_button("Stop")
-                .on_hover_text("Stop after the photo under way")
-                .clicked()
-        {
+        let tip = match &self.file_ops.state {
+            State::Running { verb, .. } => verb.stop_tip(false),
+            State::Planning { verb, .. } => verb.stop_tip(true),
+            _ => "",
+        };
+        if stoppable && ui.small_button("Stop").on_hover_text(tip).clicked() {
             self.file_ops.stop();
         }
         ui.ctx()

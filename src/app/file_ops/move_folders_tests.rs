@@ -325,3 +325,30 @@ fn a_folder_left_as_it_is_is_said_beside_one_of_its_name_that_stayed() {
     );
     assert!(line.ends_with(" · Left as they are: m, x"), "{line}");
 }
+
+/// What Stop's tip says it does: while files are compared, that nothing
+/// moves; while several folders move, what becomes of those under way and
+/// of the rest; while photos go one by one, the photo under way finishes.
+#[test]
+fn stop_says_what_it_does() {
+    let several = super::Verb::MoveFolders {
+        folders: vec![(RootId(1), "a".into()), (RootId(1), "b".into())],
+        to_root: RootId(2),
+        to: String::new(),
+        into: "elsewhere".into(),
+        stays: Vec::new(),
+        merged: super::merge::Merged::default(),
+    };
+    assert_eq!(
+        several.stop_tip(true),
+        "Stop comparing the files: nothing is moved"
+    );
+    assert_eq!(
+        several.stop_tip(false),
+        "Stop: the folders not begun stay where they are, a folder being renamed finishes, and one being copied to another drive is undone"
+    );
+    assert_eq!(
+        super::Verb::Trash.stop_tip(false),
+        "Stop after the photo under way"
+    );
+}
