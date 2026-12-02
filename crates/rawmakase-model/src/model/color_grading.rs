@@ -6,25 +6,30 @@ use crate::model::recipe::Recipe;
 use std::ops::RangeInclusive;
 
 /// A wheel's hue in degrees, as Lightroom shows it. The recipe keeps it as a
-/// fraction of a turn, 0 to 1; 360° is red, as 0° is.
-pub const HUE_DEGREES: RangeInclusive<f32> = 0. ..=360.;
+/// fraction of a turn, 0 to 1. A whole turn, 360°, is red, as 0° is, so the
+/// numbers stop at 359° and show a whole turn as 0°.
+pub const HUE_DEGREES: RangeInclusive<f32> = 0. ..=359.;
 /// A wheel's saturation in percent. The recipe keeps it 0 to 1.
 pub const SATURATION_PERCENT: RangeInclusive<f32> = 0. ..=100.;
 /// A wheel's luminance in percent. The recipe keeps it −1 to 1.
 pub const LUMINANCE_PERCENT: RangeInclusive<f32> = -100. ..=100.;
 
-/// A hue as the field beside a wheel shows it: whole degrees.
+/// A hue as the field beside a wheel shows it: whole degrees, with a hue that
+/// rounds to a whole turn shown as 0°, where the wheel shows it, and never −0.
 pub fn hue_degrees(hue: f32) -> f32 {
-    (hue * 360.).round()
+    // Adding zero turns −0 into 0.
+    (hue * 360.).round().rem_euclid(360.) + 0.
 }
 /// The hue a number of degrees typed in the field beside a wheel sets, held to
 /// [`HUE_DEGREES`]; none for NaN, which changes nothing.
 pub fn hue_from_degrees(degrees: f32) -> Option<f32> {
     within(degrees, &HUE_DEGREES).map(|degrees| degrees / 360.)
 }
-/// A saturation or Luminance as the fields beside a wheel show it: whole percent.
+/// A saturation or Luminance as the fields beside a wheel show it: whole percent,
+/// with a value that rounds to zero from below shown as 0, not −0.
 pub fn whole_percent(value: f32) -> f32 {
-    (value * 100.).round()
+    // Adding zero turns −0 into 0.
+    (value * 100.).round() + 0.
 }
 /// The saturation a percentage typed beside a wheel sets, held to
 /// [`SATURATION_PERCENT`]; none for NaN, which changes nothing.
@@ -37,9 +42,10 @@ pub fn luminance_from_percent(percent: f32) -> Option<f32> {
     within(percent, &LUMINANCE_PERCENT).map(|percent| percent / 100.)
 }
 /// `value` held to `range`: an infinity to its end, NaN to none, since
-/// [`f32::clamp`] would pass NaN on to a recipe that can't hold it.
+/// [`f32::clamp`] would pass NaN on to a recipe that can't hold it, and −0 to 0.
 fn within(value: f32, range: &RangeInclusive<f32>) -> Option<f32> {
-    (!value.is_nan()).then(|| value.clamp(*range.start(), *range.end()))
+    // Adding zero turns −0 into 0.
+    (!value.is_nan()).then(|| value.clamp(*range.start(), *range.end()) + 0.)
 }
 
 /// The tonal range a Color Grading wheel grades. Its [hue, saturation,
@@ -55,7 +61,9 @@ pub enum Region {
 }
 
 impl Region {
-    /// Every wheel, in the order of Lightroom's view buttons after 3-Way.
+    /// Every wheel, in the order of Lightroom's view buttons after 3-Way. This
+    /// is also the order the engine grades them in, and the order of its
+    /// settings for a look's split toning: rendering relies on it.
     pub const ALL: [Region; 4] = [
         Region::Shadows,
         Region::Midtones,
@@ -91,6 +99,16 @@ impl Region {
     }
 }
 
+/// Puts the Color Grading panel's settings, its wheels, Blending and Balance,
+/// back to their values in `defaults`.
+pub fn set_defaults(r: &mut Recipe, defaults: &Recipe) {
+    for region in Region::ALL {
+        *region.grade_mut(r) = *region.grade(defaults);
+    }
+    r.effects.balance = defaults.effects.balance;
+    r.effects.blending = defaults.effects.blending;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,9 +140,30 @@ mod tests {
     }
 
     #[test]
+    fn no_number_or_value_is_minus_zero() {
+        for (what, v) in [
+            ("hue_degrees", hue_degrees(-0.)),
+            ("whole_percent", whole_percent(-0.)),
+            ("hue_from_degrees", hue_from_degrees(-0.).unwrap()),
+            (
+                "saturation_from_percent",
+                saturation_from_percent(-0.).unwrap(),
+            ),
+            (
+                "luminance_from_percent",
+                luminance_from_percent(-0.).unwrap(),
+            ),
+        ] {
+            assert!(v == 0. && v.is_sign_positive(), "{what}: {v}");
+        }
+    }
+
+    #[test]
     fn typed_numbers_are_held_to_the_settings_limits() {
         assert_eq!(hue_from_degrees(210.), Some(210. / 360.));
-        assert_eq!(hue_from_degrees(400.), Some(1.));
+        assert_eq!(hue_from_degrees(359.), Some(359. / 360.));
+        assert_eq!(hue_from_degrees(360.), Some(359. / 360.));
+        assert_eq!(hue_from_degrees(400.), Some(359. / 360.));
         assert_eq!(hue_from_degrees(-5.), Some(0.));
         assert_eq!(saturation_from_percent(40.), Some(0.4));
         assert_eq!(saturation_from_percent(150.), Some(1.));
@@ -134,7 +173,7 @@ mod tests {
         assert_eq!(luminance_from_percent(101.), Some(1.));
         // An infinity goes to the end it points at; NaN changes nothing.
         for (from, low, high) in [
-            (hue_from_degrees as fn(f32) -> Option<f32>, 0., 1.),
+            (hue_from_degrees as fn(f32) -> Option<f32>, 0., 359. / 360.),
             (saturation_from_percent, 0., 1.),
             (luminance_from_percent, -1., 1.),
         ] {
@@ -144,6 +183,10 @@ mod tests {
         }
         assert_eq!(whole_percent(0.426), 43.);
         assert_eq!(hue_degrees(0.5), 180.);
+        // A whole turn, as a file may hold, shows 0°, as the wheel does.
+        assert_eq!(hue_degrees(1.), 0.);
+        assert_eq!(hue_degrees(359.7 / 360.), 0.);
+        assert_eq!(hue_degrees(359.4 / 360.), 359.);
         // Whatever is typed, the recipe stays one that loads.
         let mut r = Recipe::default();
         for region in Region::ALL {

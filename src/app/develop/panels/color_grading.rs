@@ -14,7 +14,7 @@ use crate::app::develop::step_name::StepName;
 use crate::app::ui::design::{Tone, radius, size, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{
-    SliderStyle, set_edit_context, setting_slider, slider_styled, slider_with,
+    SliderEvent, SliderStyle, set_edit_context, setting_slider, slider_styled,
 };
 use crate::edit_session::color_grading::{
     self as rules, Constraint, HueSat, Pickup, Precision, Region, WheelDrag,
@@ -210,39 +210,84 @@ fn single(ui: &mut egui::Ui, step: &mut StepName, r: &mut Recipe, region: Region
         region,
     );
     ui.add_space(space::XS);
-    set_edit_context(ui, rules::step(region));
     ui.push_id(("grade", region), |ui| {
-        let mut degrees = grade[0] * 360.;
         let wheel = SliderStyle {
             hue_rail: true,
             ..SliderStyle::default()
         };
-        slider_styled(ui, step, "Hue", &mut degrees, HUE_DEGREES, 0., wheel);
-        if degrees != grade[0] * 360. {
-            grade[0] = degrees / 360.;
+        if let Some(hue) =
+            whole_slider(ui, "Hue", values::hue_degrees(grade[0]), HUE_DEGREES, wheel)
+                .and_then(values::hue_from_degrees)
+            && hue != grade[0]
+        {
+            grade[0] = hue;
+            name_step(step, rules::hue_step(region, hue));
         }
+        let rail = |gradient| SliderStyle {
+            gradient: Some(gradient),
+            ..SliderStyle::default()
+        };
         let tint = hue_color(grade[0], 1.);
-        slider_with(
+        if let Some(saturation) = whole_slider(
             ui,
-            step,
             "Saturation",
-            &mut grade[1],
-            0. ..=1.,
-            0.,
-            None,
-            Some((palette.tone(Tone::OUTLINE_STRONG), tint)),
-        );
-        slider_with(
+            values::whole_percent(grade[1]),
+            SATURATION_PERCENT,
+            rail((palette.tone(Tone::OUTLINE_STRONG), tint)),
+        )
+        .and_then(values::saturation_from_percent)
+            && saturation != grade[1]
+        {
+            grade[1] = saturation;
+            name_step(step, rules::saturation_step(region, saturation));
+        }
+        if let Some(luminance) = whole_slider(
             ui,
-            step,
             "Luminance",
-            &mut grade[2],
-            -1. ..=1.,
-            0.,
-            None,
-            Some((palette.tone(Tone::BAR), palette.tone(Tone::SOFT))),
-        );
+            values::whole_percent(grade[2]),
+            LUMINANCE_PERCENT,
+            rail((palette.tone(Tone::BAR), palette.tone(Tone::SOFT))),
+        )
+        .and_then(values::luminance_from_percent)
+            && luminance != grade[2]
+        {
+            grade[2] = luminance;
+            name_step(step, rules::luminance_step(region, luminance));
+        }
     });
+}
+
+/// A slider of the single-wheel view, over the whole degrees or percent the
+/// fields beside a small wheel show, `shown`, with 0 as its default: its rail,
+/// arrows and number step by whole units. Returns the whole number it was moved
+/// or reset to, if it was. The step is the caller's to name, from the value the
+/// number sets, as the fields name theirs.
+fn whole_slider(
+    ui: &mut egui::Ui,
+    label: &str,
+    shown: f32,
+    range: std::ops::RangeInclusive<f32>,
+    style: SliderStyle<'_>,
+) -> Option<f32> {
+    let mut number = shown;
+    let style = SliderStyle {
+        drag_step: Some(1.),
+        number_step: Some(1.),
+        ..style
+    };
+    let event = slider_styled(
+        ui,
+        &mut StepName::default(),
+        label,
+        &mut number,
+        range,
+        0.,
+        style,
+    );
+    // A reset sets 0 even where the number already shows 0: a whole turn of
+    // hue, or less than half a unit.
+    let reset = matches!(event, SliderEvent::Reset | SliderEvent::Peeked);
+    (number != shown || reset).then(|| number.round())
 }
 
 /// A single click waits for egui's double-click window before changing the recipe.
@@ -429,8 +474,11 @@ fn hue_saturation_fields(
         size,
     );
     let right = left.translate(Vec2::new(size.x + gap, 0.));
-    let mut degrees = values::hue_degrees(grade[0]);
-    let mut percent = values::whole_percent(grade[1]);
+    let shown = [
+        values::hue_degrees(grade[0]),
+        values::whole_percent(grade[1]),
+    ];
+    let [mut degrees, mut percent] = shown;
     let caption = rules::step(region);
     let (hue_name, saturation_name) = (format!("{caption} Hue"), format!("{caption} Saturation"));
     let hue = crate::app::ui::widgets::named(
@@ -440,6 +488,7 @@ fn hue_saturation_fields(
                 .range(HUE_DEGREES)
                 .speed(1.)
                 .max_decimals(0)
+                .custom_parser(typed_number)
                 .prefix("H "),
         ),
         &hue_name,
@@ -450,31 +499,33 @@ fn hue_saturation_fields(
             right,
             egui::DragValue::new(&mut percent)
                 .range(SATURATION_PERCENT)
-                .speed(0.5)
+                .speed(1.)
                 .max_decimals(0)
+                .custom_parser(typed_number)
                 .prefix("S "),
         ),
         &saturation_name,
     )
     .on_hover_text(saturation_name);
-    // An arrow key past a field's end reports a change the limits undo: only
-    // a value that moved names a step.
-    let before = *grade;
+    // A field reports a change for text that isn't a number, and an arrow key
+    // past its end leaves the number past it. Only a number the field moved
+    // within its limits, and that moves the value, sets it: neither names a
+    // step, and neither snaps a fractional value the field shows rounded.
     if hue.changed()
+        && degrees.clamp(*HUE_DEGREES.start(), *HUE_DEGREES.end()) != shown[0]
         && let Some(hue) = values::hue_from_degrees(degrees)
+        && hue != grade[0]
     {
         grade[0] = hue;
-        if hue != before[0] {
-            name_step(step, rules::hue_step(region, hue));
-        }
+        name_step(step, rules::hue_step(region, hue));
     }
     if saturation.changed()
+        && percent.clamp(*SATURATION_PERCENT.start(), *SATURATION_PERCENT.end()) != shown[1]
         && let Some(saturation) = values::saturation_from_percent(percent)
+        && saturation != grade[1]
     {
         grade[1] = saturation;
-        if saturation != before[1] {
-            name_step(step, rules::saturation_step(region, saturation));
-        }
+        name_step(step, rules::saturation_step(region, saturation));
     }
 }
 
@@ -566,18 +617,22 @@ fn luminance_rail(
             ui.data_mut(|d| d.insert_temp(memory, pending));
         }
     }
-    let mut percent = values::whole_percent(*value);
+    let shown = values::whole_percent(*value);
+    let mut percent = shown;
+    // As beside the wheel, only a number the field moved sets the value.
     if crate::app::ui::widgets::named(
         ui.put(
             field,
             egui::DragValue::new(&mut percent)
                 .range(LUMINANCE_PERCENT)
-                .speed(0.5)
-                .max_decimals(0),
+                .speed(1.)
+                .max_decimals(0)
+                .custom_parser(typed_number),
         ),
         &format!("{} Luminance", region.title()),
     )
     .changed()
+        && percent.clamp(*LUMINANCE_PERCENT.start(), *LUMINANCE_PERCENT.end()) != shown
         && let Some(typed) = values::luminance_from_percent(percent)
     {
         *value = typed;
@@ -608,6 +663,18 @@ fn luminance_rail(
     if *value != before {
         name_step(step, rules::luminance_step(region, *value));
     }
+}
+
+/// A number typed in a field beside a wheel, read as egui reads it (spaces
+/// ignored, U+2212 as a minus sign), except that NaN is no number: egui's limits
+/// would turn it into the field's end before the panel saw it.
+fn typed_number(text: &str) -> Option<f64> {
+    let text: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| if c == '−' { '-' } else { c })
+        .collect();
+    text.parse().ok().filter(|n: &f64| !n.is_nan())
 }
 
 /// Names the step being made with a rule's [`Step`].
@@ -669,6 +736,10 @@ mod tests {
         luminance: bool,
         /// Draws the hue and saturation fields in place of the wheel.
         fields: bool,
+        /// Draws the single-wheel view of Shadows in place of the wheel.
+        single: bool,
+        /// The text the last frame drew, and where.
+        texts: Vec<(String, Rect)>,
         step: StepName,
         /// A shortcut took this frame's keys before the wheel is drawn.
         keys_taken: bool,
@@ -683,6 +754,8 @@ mod tests {
                 time: 0.,
                 luminance: false,
                 fields: false,
+                single: false,
+                texts: Vec::new(),
                 step: StepName::default(),
                 keys_taken: false,
                 rect: Rect::from_min_size(corner + Vec2::splat(10.), Vec2::splat(200.)),
@@ -714,12 +787,27 @@ mod tests {
                         luminance_rail(ui, &mut self.step, rect, &mut grade[2], Region::Shadows);
                     } else if self.fields {
                         hue_saturation_fields(ui, &mut self.step, rect, grade, Region::Shadows);
+                    } else if self.single {
+                        let mut r = Recipe::default();
+                        *Region::Shadows.grade_mut(&mut r) = *grade;
+                        single(ui, &mut self.step, &mut r, Region::Shadows);
+                        *grade = *Region::Shadows.grade(&r);
                     } else {
                         wheel(ui, &mut self.step, rect, grade, Region::Shadows);
                     }
                 },
             );
             output.textures_delta.clear();
+            self.texts = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(t) => {
+                        Some((t.galley.text().to_owned(), t.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .collect();
         }
         fn at(&self, offset: Vec2) -> Pos2 {
             self.rect.center() + offset * (self.rect.width() / 2. - 3.)
@@ -1014,7 +1102,7 @@ mod tests {
         for (start, tabs, input, named) in [
             ([0.5, 0.3, 0.], 1, up.clone(), Some(("Shadow Hue", "181"))),
             ([0., 0.3, 0.], 1, down, None),
-            ([1., 0.3, 0.], 1, up.clone(), None),
+            ([359. / 360., 0.3, 0.], 1, up.clone(), None),
             ([0.5, 0.31, 0.], 2, up, Some(("Shadow Saturation", "32"))),
             ([0.5, 0.3, 0.], 1, typed(), None),
             ([0.5, 0.3, 0.], 2, typed(), None),
@@ -1074,5 +1162,247 @@ mod tests {
         h.keys_taken = false;
         h.frame(&mut grade, vec![], egui::Modifiers::NONE);
         assert_eq!((grade[0], grade[1]), (0., 0.));
+    }
+
+    fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// Focuses a field with `tabs` presses of Tab, sends `input`, and returns the
+    /// grade and the step named.
+    fn field_input(
+        start: [f32; 3],
+        luminance: bool,
+        tabs: usize,
+        input: egui::Event,
+    ) -> ([f32; 3], Option<(String, String)>) {
+        let mut h = Harness::new();
+        h.fields = !luminance;
+        h.luminance = luminance;
+        let mut grade = start;
+        h.frame(&mut grade, vec![], egui::Modifiers::NONE);
+        for _ in 0..tabs {
+            h.frame(&mut grade, vec![key(egui::Key::Tab)], egui::Modifiers::NONE);
+        }
+        h.frame(&mut grade, vec![input], egui::Modifiers::NONE);
+        (grade, h.step.given())
+    }
+
+    /// Tab presses that focus the hue field, the saturation field and the
+    /// Luminance field.
+    const HUE: (bool, usize) = (false, 1);
+    const SATURATION: (bool, usize) = (false, 2);
+    const LUMINANCE: (bool, usize) = (true, 2);
+
+    #[test]
+    fn the_arrows_step_saturation_and_luminance_by_one() {
+        let up = || key(egui::Key::ArrowUp);
+        for (field, start, name, value, stored) in [
+            (SATURATION, [0.5, 0.3, 0.], "Shadow Saturation", "31", 0.31),
+            (SATURATION, [0.5, 0.31, 0.], "Shadow Saturation", "32", 0.32),
+            (LUMINANCE, [0.5, 0.3, 0.3], "Shadow Luminance", "31", 0.31),
+            (LUMINANCE, [0.5, 0.3, 0.31], "Shadow Luminance", "32", 0.32),
+        ] {
+            let (grade, given) = field_input(start, field.0, field.1, up());
+            let slot = if field.0 { 2 } else { 1 };
+            assert_eq!(given, Some((name.into(), value.into())), "{start:?}");
+            assert_eq!(grade[slot], stored, "{start:?}");
+        }
+    }
+
+    #[test]
+    fn junk_or_nan_typed_over_a_field_changes_nothing() {
+        // Fractional values, as the single-wheel view or a typed half leaves them.
+        // NaN parses as a number, which egui's limits would make the field's end.
+        let start = [12.3 / 360., 0.303, -0.303];
+        for typed in ["x", "-", "e", "nan", "NaN", "-nan"] {
+            for field in [HUE, SATURATION, LUMINANCE] {
+                let (grade, given) =
+                    field_input(start, field.0, field.1, egui::Event::Text(typed.into()));
+                assert_eq!((grade, given), (start, None), "{typed:?} {field:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_hue_field_stops_short_of_360_where_the_wheel_shows_0() {
+        // Typed 360 or more is held to 359: 360 is the wheel's 0.
+        for typed in ["360", "400", "inf"] {
+            let (grade, given) = field_input(
+                [0.5, 0.3, 0.],
+                HUE.0,
+                HUE.1,
+                egui::Event::Text(typed.into()),
+            );
+            assert_eq!(grade[0], 359. / 360., "{typed}");
+            assert_eq!(given, Some(("Shadow Hue".into(), "359".into())), "{typed}");
+        }
+        // A hue of a whole turn, as a file may hold, shows 0 as the wheel does, and
+        // the arrows step on from there.
+        assert_eq!(values::hue_degrees(1.), 0.);
+        assert_eq!(values::hue_degrees(359.7 / 360.), 0.);
+        let (grade, given) = field_input([1., 0.3, 0.], HUE.0, HUE.1, key(egui::Key::ArrowUp));
+        assert_eq!(grade[0], 1. / 360.);
+        assert_eq!(given, Some(("Shadow Hue".into(), "1".into())));
+    }
+
+    #[test]
+    fn the_single_wheel_view_stores_whole_degrees_and_percent() {
+        // Up over a hovered slider steps it by one shown unit; from a fractional
+        // value it lands on a whole one, as the three-wheel fields store.
+        for (label, slot, stored, name, value) in [
+            ("Hue", 0, 13. / 360., "Shadow Hue", "13"),
+            ("Saturation", 1, 0.31, "Shadow Saturation", "31"),
+            ("Luminance", 2, -0.29, "Shadow Luminance", "-29"),
+        ] {
+            let mut h = Harness::new();
+            h.single = true;
+            let mut grade = [12.3 / 360., 0.303, -0.303];
+            h.frame(&mut grade, vec![], egui::Modifiers::NONE);
+            let at = h
+                .texts
+                .iter()
+                .find(|(t, _)| t == label)
+                .map(|(_, rect)| rect.center())
+                .unwrap_or_else(|| panic!("no {label} label in {:?}", h.texts));
+            h.frame(
+                &mut grade,
+                vec![egui::Event::PointerMoved(at)],
+                egui::Modifiers::NONE,
+            );
+            h.frame(
+                &mut grade,
+                vec![key(egui::Key::ArrowUp)],
+                egui::Modifiers::NONE,
+            );
+            assert_eq!(grade[slot], stored, "{label}: {grade:?}");
+            assert_eq!(h.step.given(), Some((name.into(), value.into())), "{label}");
+        }
+    }
+
+    /// Where the single-wheel view drew `label`, and the number beside it.
+    fn single_slider(h: &Harness, label: &str) -> (Rect, Pos2) {
+        let label_rect = h
+            .texts
+            .iter()
+            .find(|(t, _)| t == label)
+            .map(|(_, rect)| *rect)
+            .unwrap_or_else(|| panic!("no {label} label in {:?}", h.texts));
+        let number = h
+            .texts
+            .iter()
+            .filter(|(_, rect)| {
+                (rect.center().y - label_rect.center().y).abs() < 4.
+                    && rect.left() > label_rect.right() + 40.
+            })
+            .map(|(_, rect)| rect.center())
+            .next()
+            .unwrap_or_else(|| panic!("no number beside {label} in {:?}", h.texts));
+        (label_rect, number)
+    }
+
+    fn click(h: &mut Harness, grade: &mut [f32; 3], at: Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.frame(
+            grade,
+            vec![egui::Event::PointerMoved(at)],
+            egui::Modifiers::NONE,
+        );
+        h.frame(grade, vec![button(true)], egui::Modifiers::NONE);
+        h.time -= 0.45;
+        h.frame(grade, vec![button(false)], egui::Modifiers::NONE);
+    }
+
+    #[test]
+    fn the_single_wheel_numbers_step_by_one_with_the_arrows() {
+        // The number beside each slider, clicked to focus it, then an arrow.
+        for (label, slot, stored, value) in [
+            ("Hue", 0, 13. / 360., "13"),
+            ("Saturation", 1, 0.31, "31"),
+            ("Luminance", 2, 0.31, "31"),
+        ] {
+            let mut h = Harness::new();
+            h.single = true;
+            let mut grade = [12. / 360., 0.3, 0.3];
+            h.frame(&mut grade, vec![], egui::Modifiers::NONE);
+            let (_, number) = single_slider(&h, label);
+            click(&mut h, &mut grade, number);
+            h.frame(
+                &mut grade,
+                vec![key(egui::Key::ArrowUp)],
+                egui::Modifiers::NONE,
+            );
+            assert_eq!(grade[slot], stored, "{label}: {grade:?}");
+            assert_eq!(
+                h.step.given().map(|(_, v)| v),
+                Some(value.into()),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_single_wheel_reset_clears_a_value_that_shows_as_zero() {
+        // A whole turn of hue, or a value under half a unit, shows 0; a
+        // double-click on the slider's name still sets it to 0. (One on the
+        // rail moves the knob to the pointer with its first click.)
+        for (label, slot) in [("Hue", 0), ("Saturation", 1), ("Luminance", 2)] {
+            let mut h = Harness::new();
+            h.single = true;
+            let mut grade = [1., 0.004, -0.004];
+            h.frame(&mut grade, vec![], egui::Modifiers::NONE);
+            let (label_rect, _) = single_slider(&h, label);
+            let name = label_rect.center();
+            let button = |pressed| egui::Event::PointerButton {
+                pos: name,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            h.frame(
+                &mut grade,
+                vec![egui::Event::PointerMoved(name)],
+                egui::Modifiers::NONE,
+            );
+            // A twentieth of a second between the presses and releases.
+            for pressed in [true, false, true, false] {
+                h.time -= 0.45;
+                h.frame(&mut grade, vec![button(pressed)], egui::Modifiers::NONE);
+            }
+            assert_eq!(grade[slot], 0., "{label}: {grade:?}");
+            assert!(grade[slot].is_sign_positive(), "{label}: {grade:?}");
+        }
+    }
+
+    #[test]
+    fn an_arrow_past_a_fields_end_keeps_a_fractional_value() {
+        let (up, down) = (|| key(egui::Key::ArrowUp), || key(egui::Key::ArrowDown));
+        for (field, start, input) in [
+            (HUE, [359.4 / 360., 0.3, 0.], up()),
+            (HUE, [1., 0.3, 0.], down()),
+            (HUE, [0.4 / 360., 0.3, 0.], down()),
+            (SATURATION, [0.5, 0.996, 0.], up()),
+            (SATURATION, [0.5, 0.004, 0.], down()),
+            (LUMINANCE, [0.5, 0.3, 0.996], up()),
+            (LUMINANCE, [0.5, 0.3, -0.996], down()),
+        ] {
+            let what = format!("{field:?} {start:?} {input:?}");
+            assert_eq!(
+                field_input(start, field.0, field.1, input),
+                (start, None),
+                "{what}"
+            );
+        }
     }
 }

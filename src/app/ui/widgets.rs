@@ -1569,6 +1569,10 @@ pub(in crate::app) struct SliderStyle<'a> {
     pub scale: params::Scale,
     /// What dragging snaps to, as Exposure's 0.05 EV; typed values stay exact.
     pub drag_step: Option<f32>,
+    /// What the number beside the rail steps by, in shown units: per arrow key
+    /// while it is being typed in, per screen-reader step, and per point it is
+    /// dragged. A 500th of the rail when `None`.
+    pub number_step: Option<f32>,
     /// A hue wheel of 0–360° as the rail.
     pub hue_rail: bool,
     /// What a typed value may be, `(low, high)`, when wider than the rail: a
@@ -1678,6 +1682,7 @@ fn descriptor_slider<Id>(
         gradient,
         scale: d.scale(),
         drag_step: d.drag_step,
+        number_step: None,
         hue_rail: false,
         typed: Some((*d.valid.start(), *d.valid.end())),
         selected,
@@ -1732,6 +1737,7 @@ pub(in crate::app) fn slider_styled(
         gradient,
         scale: rail_scale,
         drag_step: snap,
+        number_step,
         hue_rail,
         typed,
         selected,
@@ -1910,9 +1916,16 @@ pub(in crate::app) fn slider_styled(
                             egui::DragValue::new(&mut displayed)
                                 .range(typed_low * scale..=typed_high * scale)
                                 .clamp_existing_to_range(false)
-                                .speed(span * scale / 500.)
+                                .speed(number_step.unwrap_or(span * scale / 500.))
                                 .custom_formatter(move |v, _| format_value(v, decimals, signed))
-                                .custom_parser(|s| s.trim().trim_start_matches('+').parse().ok()),
+                                // NaN parses, but egui's limits would make it a range end.
+                                .custom_parser(|s| {
+                                    s.trim()
+                                        .trim_start_matches('+')
+                                        .parse()
+                                        .ok()
+                                        .filter(|n: &f64| !n.is_nan())
+                                }),
                         ),
                         name.unwrap_or(label),
                     )
@@ -3390,6 +3403,15 @@ mod slider_tests {
         assert_eq!(type_into_exposure(0., "-7.5"), -7.5);
         assert_eq!(type_into_exposure(0., "9"), 8.);
         assert_eq!(type_into_exposure(0., "1.25"), 1.25);
+    }
+
+    #[test]
+    fn typed_nan_changes_nothing() {
+        // NaN parses as a number, which egui's limits would make a range end.
+        for typed in ["nan", "NaN", "+nan", "-nan", "inf"] {
+            let expected = if typed == "inf" { 8. } else { 1.5 };
+            assert_eq!(type_into_exposure(1.5, typed), expected, "{typed}");
+        }
     }
 
     /// Exposure's number field dragged by `dx` points from `start`.
