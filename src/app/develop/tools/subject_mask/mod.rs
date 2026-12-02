@@ -280,6 +280,10 @@ struct Pending {
     /// not, nor one of an aiming that has since been replaced
     /// ([`Selection::begin_prompting`]).
     aimed: bool,
+    /// The clicks and box it carried, if aiming made it, whether or not
+    /// that aiming is still open: a request made by hand is never run
+    /// without them ([`Resume::Aim`]).
+    input: Option<ViewerInput>,
     /// From its input rendered until its answer is kept.
     call: Call,
 }
@@ -327,12 +331,15 @@ pub(in crate::app) enum Prompt {
     },
 }
 
-/// What a request that waited for its generator's setup does once set up.
+/// What a request that waited for its generator's setup does once set up,
+/// as the request was made: whether it carried clicks, not whether aiming
+/// was open when it needed the setup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum Resume {
     /// Runs again, automatic as it was.
     Select,
-    /// Goes back to aiming, as it was being aimed.
+    /// Goes back to aiming at what it was aimed at: it carried clicks, so a
+    /// raster refined by hand is never found again by itself.
     Aim,
     /// Nothing: it was being aimed, and the user has left the Mask tool
     /// since. The generator is ready the next time they aim.
@@ -789,6 +796,7 @@ impl Editor {
         self.selection.pending = Some(Pending {
             guard: Guard::of(&self.document.edit, request.target),
             aimed: input.is_some(),
+            input: input.clone(),
             request,
             call: Call {
                 load,
@@ -1118,7 +1126,7 @@ impl Editor {
             Ok(generated) => generated,
             Err(Failure::Cancelled) => return,
             Err(Failure::NeedsSetup(setup)) => {
-                let then = if self.selection.prompting.is_some() {
+                let then = if pending.input.is_some() {
                     Resume::Aim
                 } else {
                     Resume::Select

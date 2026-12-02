@@ -274,6 +274,7 @@ fn start(editor: &mut Editor, request: Request, aimed: bool) -> u64 {
         request,
         guard,
         aimed,
+        input: aimed.then(|| Collector::default().input()),
         call: Call {
             load: editor.document.load_id(),
             generation,
@@ -1055,6 +1056,65 @@ fn a_new_aiming_takes_up_nothing_of_an_earlier_aimings_result() {
     let p = e.selection.prompting.as_ref().expect("still aiming");
     assert_eq!(p.applied, None);
     assert_eq!(p.target(), Target::NewMask);
+}
+
+/// A setup resumes as its request was made, not as aiming is when the
+/// download was asked for: a click whose aiming ended while it ran (Done)
+/// goes back to aiming once set up, so the raster B was being refined by
+/// hand is never found again by itself; an automatic request made while
+/// aiming at something else runs again by itself.
+#[test]
+fn a_setup_resumes_as_its_request_was_made() {
+    use crate::app::develop::state::Tool;
+    let setup = || {
+        Failure::NeedsSetup(NeedsSetup {
+            what: "the selection models".into(),
+            bytes: 270_000_000,
+        })
+    };
+    let mut f = fixture(0.29);
+    let e = &mut f.editor;
+    three_masks(e, [true, true]);
+    e.view.set_tool(Tool::Mask);
+    e.begin_refining(1, 0);
+    let refining = e
+        .selection
+        .prompting
+        .as_ref()
+        .expect("aiming")
+        .request
+        .clone();
+    let g = begin_aimed(e, refining.clone());
+    // Done while the click runs.
+    e.selection.end_prompting();
+    finish(e, g, Err(setup()));
+    let Some(Prompt::Setup { then, .. }) = &e.selection.prompt else {
+        panic!("a setup card")
+    };
+    assert_eq!(*then, Resume::Aim);
+    let before = e.document.edit.recipe().masks.clone();
+    e.mask_setup_done(
+        &refining.generator.extension,
+        &refining.generator.generator,
+        Ok(serde_json::Value::Null),
+    );
+    assert!(e.selection.pending.is_none(), "nothing found by itself");
+    assert_eq!(e.document.edit.recipe().masks, before);
+    let p = e.selection.prompting.as_ref().expect("aiming at B again");
+    assert_eq!(p.request.target, refining.target);
+
+    // Sky from C's Add menu while aiming at a new mask: it runs again.
+    let mut f = fixture(0.29);
+    let e = &mut f.editor;
+    three_masks(e, [true, true]);
+    e.view.set_tool(Tool::Mask);
+    aim(e, subject(e));
+    let g = begin(e, sky(e));
+    finish(e, g, Err(setup()));
+    let Some(Prompt::Setup { then, .. }) = &e.selection.prompt else {
+        panic!("a setup card")
+    };
+    assert_eq!(*then, Resume::Select);
 }
 
 /// A setup that finishes while another selection runs (one started from a
