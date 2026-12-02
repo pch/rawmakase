@@ -1260,13 +1260,46 @@ fn shots_of_export() {
     }
     crate::app::ui::shots::shot(
         "export-dialog",
-        egui::vec2(800., 760.),
+        egui::vec2(960., 760.),
         |e, _| {
             draft(e);
             e.exports.dialog = true;
         },
         |e, ctx| e.export_windows(ctx),
     );
+    // The presets' pane: listed, one chosen and two ticked (a long name cut
+    // short), and Add's name being typed.
+    let folder = tempfile::tempdir().unwrap();
+    let presets = folder.path().join("Export Presets");
+    for (name, adding) in [("export-presets", false), ("export-presets-add", true)] {
+        let presets = presets.clone();
+        crate::app::ui::shots::shot(
+            name,
+            egui::vec2(960., 760.),
+            move |e, _| {
+                draft(e);
+                e.exports.presets.open(presets.clone());
+                for name in [
+                    "Full size TIFF",
+                    "Web 2048",
+                    "A contact sheet for the client, small",
+                ] {
+                    e.exports
+                        .presets
+                        .save(name, &e.exports.draft.clone())
+                        .unwrap();
+                }
+                e.exports.presets.chosen = Some("Web 2048".into());
+                e.exports.presets.ticked =
+                    ["Full size TIFF".to_string(), "Web 2048".to_string()].into();
+                if adding {
+                    e.exports.presets.naming = Some("Instagram".into());
+                }
+                e.exports.dialog = true;
+            },
+            |e, ctx| e.export_windows(ctx),
+        );
+    }
     crate::app::ui::shots::shot(
         "export-sections",
         egui::vec2(700., 1190.),
@@ -2144,17 +2177,36 @@ fn export_presets_save_list_and_remove_the_settings_shown() -> anyhow::Result<()
     presets.remove("archive")?;
     assert_eq!(presets.names, ["Web"]);
     assert!(presets.ticked.is_empty() && presets.chosen.is_none());
-    // Listed whatever its extension's case; a file Add couldn't have named
-    // (`..` would export to the folder's parent) is not.
+    // Listed whatever its extension's case, and read, updated and removed
+    // as that file; a file Add couldn't have named (`..` would export to the
+    // folder's parent) and a folder are not listed.
     let folder = dir.path().join("Export Presets");
     std::fs::rename(folder.join("Web.json"), folder.join("Web.JSON"))?;
     std::fs::copy(folder.join("Web.JSON"), folder.join("...json"))?;
-    presets.open(folder);
+    std::fs::create_dir(folder.join("Folder.json"))?;
+    presets.open(folder.clone());
     assert_eq!(presets.names, ["Web"]);
+    assert_eq!(presets.load("Web").and_then(|s| s.folder), web.folder);
+    presets.save("Web", &settings(&dir.path().join("elsewhere")))?;
+    assert_eq!(listing(&folder), ["...json", "Folder.json", "Web.JSON"]);
+    assert_eq!(
+        presets.load("Web").and_then(|s| s.folder),
+        Some(dir.path().join("elsewhere"))
+    );
+    presets.remove("Web")?;
+    assert_eq!(listing(&folder), ["...json", "Folder.json"]);
+    assert!(presets.names.is_empty());
     assert_eq!(presets::valid_name("  Web 2048 "), Ok("Web 2048"));
-    for bad in ["", "  ", ".hidden", "a/b", "a\\b", "a:b"] {
+    for bad in [
+        "", "  ", ".hidden", "end.", "a/b", "a\\b", "a:b", "a*b", "a?b", "a\"b", "a<b", "a>b",
+        "a|b", "a\tb", "CON", "nul", "com1", "LPT9", "aux.web",
+    ] {
         assert!(presets::valid_name(bad).is_err(), "{bad:?}");
     }
+    assert!(presets::valid_name(&"a".repeat(121)).is_err());
+    assert!(presets::valid_name(&"a".repeat(120)).is_ok());
+    // Characters, not bytes.
+    assert!(presets::valid_name(&"猫".repeat(60)).is_ok());
     Ok(())
 }
 

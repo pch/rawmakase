@@ -1135,7 +1135,7 @@ fn name_part(text: &str) -> String {
 }
 
 /// Whether `name` is one of Windows' device names (CON, NUL, COM1…), in any case.
-fn reserved(name: &str) -> bool {
+pub fn reserved(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
     matches!(name.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || ["COM", "LPT"].iter().any(|device| {

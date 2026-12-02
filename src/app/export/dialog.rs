@@ -191,21 +191,22 @@ impl Editor {
                         .layout(egui::Layout::right_to_left(egui::Align::Center)),
                 );
                 bar.spacing_mut().button_padding = button::DIALOG;
+                // Ticked presets export with their own settings, so the names
+                // shown here, and their files, aren't waited for.
+                let ticked = self.exports.presets.ticked.len();
                 let export = match &read {
+                    _ if ticked > 0 => format!(
+                        "Export with {}",
+                        crate::app::ui::widgets::plural(ticked, "Preset", "Presets")
+                    ),
                     Some(Status::Reading { done, total }) => {
                         format!("Reading photo info… {done} of {total}")
                     }
                     Some(Status::Failed(_)) => "Export without them".into(),
-                    _ => match self.exports.presets.ticked.len() {
-                        0 => "Export".into(),
-                        n => format!(
-                            "Export with {}",
-                            crate::app::ui::widgets::plural(n, "Preset", "Presets")
-                        ),
-                    },
+                    _ => "Export".into(),
                 };
                 if bar
-                    .add_enabled_ui(!reading, |ui| primary_button(ui, &export))
+                    .add_enabled_ui(!reading || ticked > 0, |ui| primary_button(ui, &export))
                     .inner
                     .clicked()
                 {
@@ -217,7 +218,21 @@ impl Editor {
                 {
                     confirmed = Some(false);
                 }
-                if let Some((target, _)) = self.exports.draft.target_for(
+                if ticked > 0 {
+                    bar.add_space(space::L);
+                    bar.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(
+                                    "Each ticked preset saves to its own folder, in a folder named after it",
+                                )
+                                .size(text::LABEL)
+                                .color(palette.tone(Tone::MUTED)),
+                            )
+                            .truncate(),
+                        );
+                    });
+                } else if let Some((target, _)) = self.exports.draft.target_for(
                     &source,
                     &at,
                     &Self::user_folders(self.exports.draft.destination),
@@ -244,8 +259,6 @@ impl Editor {
             && self.exports.presets.naming.is_none()
             && response.should_close();
         match confirmed.or(close.then_some(false)) {
-            // Return too waits for the names' files.
-            Some(true) if reading => {}
             Some(true) if !self.exports.presets.ticked.is_empty() => {
                 // Closed first: the presets' exports wait while it is open.
                 self.exports.dialog = false;
@@ -257,6 +270,8 @@ impl Editor {
                     }
                 }
             }
+            // Return too waits for the names' files.
+            Some(true) if reading => {}
             Some(true)
                 if self
                     .exports
@@ -278,8 +293,10 @@ impl Editor {
                 self.export(self.exports.draft.clone());
             }
             Some(false) => {
-                // Nothing typed outlives a cancelled dialog.
+                // Nothing typed outlives a cancelled dialog, nor a ticked
+                // preset's settings waiting to be saved as the last export's.
                 self.exports.option_form = Default::default();
+                self.exports.save_as = None;
                 self.exports.dialog = false;
                 self.exports.read.cancel();
             }
@@ -782,7 +799,7 @@ impl Editor {
     /// The text being typed into the chosen destination's options, taken
     /// into the draft before it exports, as a field losing focus would; or
     /// dropped when the dialog is cancelled.
-    fn take_send_to_drafts(&mut self, key: &str, keep: bool) {
+    pub(super) fn take_send_to_drafts(&mut self, key: &str, keep: bool) {
         let drafts = self.exports.option_form.take_drafts(key);
         if !keep {
             return;

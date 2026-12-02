@@ -520,12 +520,14 @@ impl Editor {
                 self.messages.warn(format!(
                     "Photo info could not be read for the file names: {why}"
                 ));
-                self.exports.draft = settings;
+                // A ticked preset's own settings, not with the folder its
+                // batch named after it, so Update and Export with Previous
+                // keep the preset as it was.
+                self.exports.draft = self.exports.save_as.take().unwrap_or(settings);
                 self.exports.watermarks = self.watermarks().presets();
-                // Its Export exports this one; ticked presets still to come
-                // follow once it is closed.
-                self.exports.presets.ticked.clear();
-                self.exports.save_as = None;
+                // Ticked presets still to come follow once it is closed.
+                // Opened this way, it lists the presets too.
+                self.exports.presets.open(presets::folder());
                 self.exports.dialog = true;
             }
         }
@@ -613,6 +615,8 @@ impl Editor {
             self.exports.read.cancel();
             self.exports.waiting = None;
             self.exports.scope = Scope::default();
+            // A ticked preset's, saved as the last export's only if it runs.
+            self.exports.save_as = None;
             self.messages.note("Export cancelled");
         }
     }
