@@ -53,22 +53,49 @@ const MAX_CUSTOM_FUNCTIONS: usize = 16384;
 const MAX_LENS: usize = 256;
 const MAX_WB_INFO: usize = 96;
 
+/// Canon Picture Style codes (Processing 0x00A0, word 10; ExifTool's Canon tag
+/// documentation). Emitted names are stable persisted keys.
+const PICTURE_STYLES: &[(u32, &str)] = &[
+    (0x87, "Auto"),
+    (0x81, "Standard"),
+    (0x82, "Portrait"),
+    (0x83, "Landscape"),
+    (0x88, "Fine Detail"),
+    (0x84, "Neutral"),
+    (0x85, "Faithful"),
+    (0x86, "Monochrome"),
+    (0x21, "User Defined 1"),
+    (0x22, "User Defined 2"),
+    (0x23, "User Defined 3"),
+    (0x41, "Picture Style File 1"),
+    (0x42, "Picture Style File 2"),
+    (0x43, "Picture Style File 3"),
+];
+
+/// Canon Picture Style names offered as suggestions for picture-style defaults.
+pub(crate) const KNOWN_LOOKS: &[&str] = &[
+    "Auto",
+    "Standard",
+    "Portrait",
+    "Landscape",
+    "Fine Detail",
+    "Neutral",
+    "Faithful",
+    "Monochrome",
+    "User Defined 1",
+    "User Defined 2",
+    "User Defined 3",
+    "Picture Style File 1",
+    "Picture Style File 2",
+    "Picture Style File 3",
+];
+
 /// The Picture Style of the maker notes' Processing record (0x00A0, its 11th value).
 pub(crate) fn picture_style(t: &TiffFile, note: &Ifd) -> Option<String> {
     let v = *t.ints_upto(note, 0x00a0, 11)?.get(10)?;
-    Some(match v {
-        0x81 => "Standard".into(),
-        0x82 => "Portrait".into(),
-        0x83 => "Landscape".into(),
-        0x84 => "Neutral".into(),
-        0x85 => "Faithful".into(),
-        0x86 => "Monochrome".into(),
-        0x87 => "Auto".into(),
-        0x88 => "Fine Detail".into(),
-        0x21..=0x23 => format!("User Defined {}", v - 0x20),
-        0x41..=0x43 => format!("Picture Style File {}", v - 0x40),
-        _ => return None,
-    })
+    PICTURE_STYLES
+        .iter()
+        .find_map(|&(code, name)| (code == v).then(|| name.to_owned()))
 }
 
 /// Reads the maker note directory `note` of the TIFF `t`.
@@ -644,6 +671,31 @@ pub(crate) fn crop_mode(code: u32) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picture_style_names_are_pinned_and_listed() {
+        let names: Vec<&str> = PICTURE_STYLES.iter().map(|&(_, name)| name).collect();
+        assert_eq!(names.as_slice(), KNOWN_LOOKS);
+        assert_eq!(
+            KNOWN_LOOKS,
+            &[
+                "Auto",
+                "Standard",
+                "Portrait",
+                "Landscape",
+                "Fine Detail",
+                "Neutral",
+                "Faithful",
+                "Monochrome",
+                "User Defined 1",
+                "User Defined 2",
+                "User Defined 3",
+                "Picture Style File 1",
+                "Picture Style File 2",
+                "Picture Style File 3",
+            ]
+        );
+    }
 
     #[test]
     fn lens_names_get_a_space_after_the_mount() {

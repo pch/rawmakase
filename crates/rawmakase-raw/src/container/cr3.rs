@@ -390,13 +390,21 @@ fn first_timed_note<T>(
 }
 
 /// Where a CR3 keeps what [`open`] reads beyond its `moov` box, as offset and
-/// length in the file, for a file read in pieces (`partial`): the first
-/// sample of each timed metadata track, megabytes in, whose maker notes hold
-/// the white balance and the levels ([`first_timed_note`]). Empty until the
-/// `moov` box is read.
+/// length in the file, for a file read in pieces (`partial`): the `moov` box
+/// itself when it extends past `HEAD` (holding `CMT3` and the Picture Style),
+/// and the first sample of each timed metadata track, megabytes in, whose
+/// maker notes hold the white balance and the levels ([`first_timed_note`]).
 pub(crate) fn header_parts(bytes: &[u8]) -> Vec<(u64, u64)> {
+    let mut parts = Vec::new();
+    let mut budget = MAX_BOXES;
+    for b in boxes(bytes, 0, bytes.len(), &mut budget) {
+        if &b.kind == b"moov" {
+            parts.push((b.body as u64, (b.end - b.body) as u64));
+        }
+    }
     let timed = |t: &Track| (&t.entry == b"CTMD").then_some(t.sample).flatten();
-    parse(bytes).tracks.iter().filter_map(timed).collect()
+    parts.extend(parse(bytes).tracks.iter().filter_map(timed));
+    parts
 }
 
 /// Reads a CR3's header facts.

@@ -917,3 +917,168 @@ fn a_render_adds_no_decode_to_the_desktops_cache() {
     let decoded = std::fs::read_dir(cache.join("decoded")).map_or(0, |d| d.count());
     assert_eq!(decoded, 0, "no decode kept");
 }
+
+/// A minimal 16×16 uncompressed Fujifilm DNG carrying an `Adobe\0MakN`
+/// `FUJIFILM` maker note with FilmMode `0x1401 = 0x0600` ("Classic Chrome").
+fn fujifilm_classic_chrome_dng() -> Vec<u8> {
+    let le16 = |v: u16| v.to_le_bytes().to_vec();
+    let le32 = |v: u32| v.to_le_bytes().to_vec();
+    let srational = |n: i32, d: i32| [n.to_le_bytes(), d.to_le_bytes()].concat();
+    let rational = |n: u32, d: u32| [n.to_le_bytes(), d.to_le_bytes()].concat();
+
+    // FUJIFILM maker note: 8-byte signature + u32 offset (12) + 1-entry IFD (0x1401 = 0x0600, SHORT).
+    let mut makn_body = b"FUJIFILM".to_vec();
+    makn_body.extend(le32(12));
+    makn_body.extend(le16(1));
+    makn_body.extend(le16(0x1401));
+    makn_body.extend(le16(3)); // SHORT
+    makn_body.extend(le32(1));
+    makn_body.extend(le16(0x0600)); // Classic Chrome
+    makn_body.extend(le16(0));
+    makn_body.extend(le32(0));
+
+    // Adobe DNGPrivateData record: "Adobe\0" + "MakN" + big-endian length +
+    // 6-byte Adobe MakN header ("II\0\0\0\0") + FUJIFILM maker note body.
+    let mut private = b"Adobe\0MakN".to_vec();
+    private.extend((makn_body.len() as u32 + 6).to_be_bytes());
+    private.extend(b"II\0\0\0\0");
+    private.extend(makn_body);
+
+    let (width, height) = (16u32, 16u32);
+    let strip = width * height * 2;
+    let color_matrix: Vec<u8> = [
+        10000, 0, 0, //
+        0, 10000, 0, //
+        0, 0, 10000,
+    ]
+    .into_iter()
+    .flat_map(|n| srational(n, 10000))
+    .collect();
+    let as_shot_neutral: Vec<u8> = [rational(1, 1), rational(1, 1), rational(1, 1)].concat();
+
+    let mut entries: Vec<(u16, u16, u32, Vec<u8>)> = vec![
+        (254, 4, 1, le32(0)),
+        (256, 4, 1, le32(width)),
+        (257, 4, 1, le32(height)),
+        (258, 3, 1, le16(16)),
+        (259, 3, 1, le16(1)),
+        (262, 3, 1, le16(32803)),
+        (271, 2, 9, b"FUJIFILM\0".to_vec()),
+        (272, 2, 5, b"X-T5\0".to_vec()),
+        (277, 3, 1, le16(1)),
+        (278, 4, 1, le32(height)),
+        (279, 4, 1, le32(strip)),
+        (33421, 3, 2, [le16(2), le16(2)].concat()),
+        (33422, 1, 4, vec![0, 1, 1, 2]),
+        (50706, 1, 4, vec![1, 4, 0, 0]),
+        (50721, 10, 9, color_matrix),
+        (50728, 5, 3, as_shot_neutral),
+        (50740, 1, private.len() as u32, private),
+        (50778, 3, 1, le16(21)),
+    ];
+    entries.sort_by_key(|e| e.0);
+    let ifd_at = 8u32;
+    let ifd_len = 2 + 12 * (entries.len() as u32 + 1) + 4;
+    let image_at = ifd_at + ifd_len;
+    let mut values_at = image_at + strip;
+    let mut f = b"II*\0".to_vec();
+    f.extend(le32(ifd_at));
+    f.extend(le16(entries.len() as u16 + 1));
+    let mut values: Vec<u8> = Vec::new();
+    let mut put = |f: &mut Vec<u8>, tag: u16, kind: u16, count: u32, v: &[u8]| {
+        f.extend(le16(tag));
+        f.extend(le16(kind));
+        f.extend(le32(count));
+        if v.len() <= 4 {
+            f.extend(v.iter().copied().chain([0; 4]).take(4));
+        } else {
+            f.extend(le32(values_at));
+            values.extend(v);
+            values_at += v.len() as u32;
+        }
+    };
+    for (tag, kind, count, v) in &entries {
+        if *tag == 279 {
+            put(&mut f, 273, 4, 1, &le32(image_at));
+        }
+        put(&mut f, *tag, *kind, *count, v);
+    }
+    f.extend(le32(0));
+    // Mid-grey pixels so the decoded image is non-degenerate.
+    for _ in 0..(width * height) {
+        f.extend(le16(8192));
+    }
+    f.extend(values);
+    f
+}
+
+/// `rawmakase render` maps desktop picture-style raw defaults through
+/// [`library_raw_defaults`] and applies a matching `(camera, style)` rule.
+#[test]
+fn render_applies_a_picture_style_raw_default_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = dir.path().join("xt5.dng");
+    std::fs::write(&photo, fujifilm_classic_chrome_dng()).unwrap();
+    let preset = exposure_xmp(dir.path(), "Classic Chrome Boost.xmp", "+1.25");
+
+    let mut desktop = crate::raw_defaults::RawDefaults {
+        master: crate::raw_defaults::DefaultChoice::Adobe,
+        camera_overrides: false,
+        cameras: vec![],
+        styles: vec![],
+    };
+    desktop.set_style(
+        "Fujifilm X-T5",
+        "Classic Chrome",
+        crate::raw_defaults::DefaultChoice::Preset {
+            id: preset.to_string_lossy().into_owned(),
+            name: "Classic Chrome Boost".into(),
+        },
+    );
+    let mapped = library_raw_defaults(&desktop);
+    assert_eq!(mapped.styles.len(), 1);
+    assert_eq!(mapped.styles[0].style, "Classic Chrome");
+
+    let (exposure, first_run) = exposure_rendered(&photo, &mapped, |_| {});
+    assert!(first_run.err.is_empty(), "{}", first_run.err);
+    assert!((exposure - 1.25).abs() < 1e-4, "got {exposure}");
+
+    // Also check a DefaultChoice::Profile style rule maps and resolves.
+    let mut profile_desktop = crate::raw_defaults::RawDefaults::default();
+    profile_desktop.set_style(
+        "Fujifilm X-T5",
+        "Classic Chrome",
+        crate::raw_defaults::DefaultChoice::Profile {
+            name: crate::camera_profiles::open::STANDARD.into(),
+            uuid: None,
+        },
+    );
+    let profile_mapped = library_raw_defaults(&profile_desktop);
+    let recipe_path = dir.path().join("profile-recipe.json");
+    let options = Render {
+        input: photo,
+        output: dir.path().join("profile-out.tif"),
+        save_recipe: Some(recipe_path.clone()),
+        max_edge: 64,
+        ..Default::default()
+    };
+    let run = run(|console| {
+        render(
+            &options,
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &|| profile_mapped.clone(),
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(run.result.is_ok(), "{:?}: {}", run.result, run.err);
+    assert!(run.err.is_empty(), "{}", run.err);
+    let saved = crate::presets::load_preset(&recipe_path).unwrap();
+    assert_eq!(
+        saved.recipe.profile.as_ref().map(|p| p.name.as_str()),
+        Some(crate::camera_profiles::open::STANDARD)
+    );
+}

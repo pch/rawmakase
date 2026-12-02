@@ -145,8 +145,12 @@ pub struct RawInfo {
     /// file's writer say it.
     pub preview_space: Option<PreviewSpace>,
     /// The look the camera's JPEGs were made with, by the maker's name for it: a
-    /// Fujifilm film simulation, Sony Creative Style, Nikon Picture Control or Canon
-    /// Picture Style.
+    /// Fujifilm film simulation, Sony Creative Style or Color Mode, Nikon Picture
+    /// Control, Canon Picture Style, Olympus / OM System Picture Mode, or
+    /// Pentax / Ricoh Image Tone.
+    ///
+    /// Emitted names are stable persisted keys matched by picture-style raw
+    /// defaults; do not rename them casually.
     pub camera_look: Option<String>,
     /// Camera to sRGB primaries (rows sum to one).
     pub rgb_cam: [[f32; 3]; 3],

@@ -162,7 +162,7 @@ field is written by name, with its default stated, not as a serialised internal
 struct. It holds:
 
 - the original's full size, and the copy's;
-- the RAW's own lens corrections, camera white balance presets, camera look,
+- the RAW's own lens corrections, camera white balance presets, camera look (note: pre-existing editable previews built before picture-style extraction was added for a format, such as Olympus ORF, Pentax/Ricoh PEF/DNG, Nikon/Fujifilm DNG or Sony ColorMode fallback, carry no `camera_look` and fall back to non-style raw defaults until rebuilt),
   baseline exposure, and Fujifilm's dynamic range and exposure shift;
 - the Auto CA measured on the original;
 - for a camera RAWmakase has no color data for, the default Camera Look fit;

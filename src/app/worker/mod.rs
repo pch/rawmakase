@@ -206,6 +206,8 @@ pub(crate) enum Event {
     Imported(Box<crate::import::Summary>),
     /// A Manage Profiles change, or listing, finished.
     ProfilesManaged(Box<crate::app::presets::profile_manager::Managed>),
+    /// Compatible camera profiles listed for Preferences > Raw Defaults.
+    RawDefaultProfiles(Box<crate::app::preferences::raw_defaults::ListedCameraProfiles>),
     /// A Sync Settings finished.
     Synced(Box<crate::app::library::sync::SyncResult>),
     Profiles {

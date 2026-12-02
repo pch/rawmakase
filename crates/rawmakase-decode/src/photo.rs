@@ -322,15 +322,20 @@ mod tests {
                 counts[2] += 1;
                 continue;
             };
-            let (header, whole) = (
+            let (header_info, whole_info) = (
                 PhotoInfo::from_metadata(&header),
                 PhotoInfo::from_metadata(&whole.metadata),
             );
-            if header == whole {
+            if header_info == whole_info && header.camera_look == whole.metadata.camera_look {
                 counts[0] += 1;
             } else {
                 counts[1] += 1;
-                eprintln!("another: {}\n  {header:?}\n  {whole:?}", path.display());
+                eprintln!(
+                    "another: {}\n  info: {header_info:?} vs {whole_info:?}\n  camera_look: {:?} vs {:?}",
+                    path.display(),
+                    header.camera_look,
+                    whole.metadata.camera_look
+                );
                 differ.push(path.display().to_string());
             }
         }
