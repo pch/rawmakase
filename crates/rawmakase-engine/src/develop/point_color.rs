@@ -30,6 +30,10 @@ pub enum SampleRefusal {
     AlreadySampled,
     /// Eight swatches already.
     Full,
+    /// The sample is not a color Point Color can select: a value that isn't a
+    /// finite number, whose swatch would be one Camera Raw drops or, for the hue,
+    /// one of a hue that was never sampled.
+    NotAColor,
 }
 
 impl SampleRefusal {
@@ -40,6 +44,7 @@ impl SampleRefusal {
             Self::TooDark => "Too dark to sample: click a brighter area",
             Self::AlreadySampled => "That color already has a swatch",
             Self::Full => "Point Color holds up to 8 swatches",
+            Self::NotAColor => "That spot has no color to sample: click another area",
         }
     }
 }
@@ -50,6 +55,14 @@ pub fn add_sample(list: &mut Vec<PointColor>, source: [f32; 3]) -> Result<usize,
     let [h, s, v] = source;
     if list.len() >= MAX_SWATCHES {
         return Err(SampleRefusal::Full);
+    }
+    // Hue 6 is red again, kept below 6 as Camera Raw requires.
+    let swatch = PointColor::sampled([h.rem_euclid(6.).min(5.9999), s, v]);
+    // A NaN passes the comparisons below, and a recipe holding the swatch it makes
+    // would fail every render's validation. A hue that isn't finite comes out of
+    // the line above as 5.9999, a valid swatch of a hue nobody sampled.
+    if !h.is_finite() || !swatch.is_valid() {
+        return Err(SampleRefusal::NotAColor);
     }
     if s < fit::NEUTRAL {
         return Err(SampleRefusal::TooNeutral);
@@ -66,7 +79,7 @@ pub fn add_sample(list: &mut Vec<PointColor>, source: [f32; 3]) -> Result<usize,
     if list.iter().any(close) {
         return Err(SampleRefusal::AlreadySampled);
     }
-    list.push(PointColor::sampled([h.rem_euclid(6.).min(5.9999), s, v]));
+    list.push(swatch);
     Ok(list.len() - 1)
 }
 

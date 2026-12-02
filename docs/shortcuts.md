@@ -275,7 +275,7 @@ names where they have one. Fixed commands keep their keys.
 | `panels:left` | Left panel |
 | `panels:right` | Right panel |
 | `panels:filmstrip` | Filmstrip |
-| `panels:presets` | Fold / open Presets and History |
+| `panels:presets` | Fold / open Presets, Looks and History |
 | `chrome` | Hide all but the photo |
 | `messages:dismiss_all` | Dismiss the messages in the top bar |
 | `chrome:show` | Leave Lights Out, or else the whole-window mode |

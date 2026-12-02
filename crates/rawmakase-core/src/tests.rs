@@ -462,7 +462,7 @@ fn a_presets_upright_is_measured_on_a_full_decode() {
     assert_ne!(measured.mode, UprightMode::Off);
     assert!(!measured.needs_analysis());
     let settings = photo.apply_settings(&recipe, &preset, Some(&full)).unwrap();
-    assert!(!settings.0.upright.needs_analysis());
+    assert!(!settings.recipe.0.upright.needs_analysis());
     // A Guided Upright whose guides can't be solved is left for the export,
     // which says why.
     let mut guided = recipe.clone();
@@ -541,8 +541,123 @@ fn a_presets_upright_is_measured_on_a_full_decode() {
         let exported = photo
             .export(&applied, &ExportRequest::new(&out), Cancel::NEVER, |_| {})
             .unwrap();
-        assert_eq!(exported.notices.len(), 1, "{:?}", exported.notices);
+        assert_eq!(
+            exported.notices,
+            [Notice::GuidedUpright(UprightIssue::TooShort)]
+        );
     }
+}
+
+/// A preset applied with the full decode says why the edit's Guided Upright
+/// corrects less than its guides might, as one of the reasons Develop gives,
+/// in Develop's words: corrected as nearly as the guides allow, or not at all
+/// and left for the export. Guides that solve say nothing, and so does an
+/// Upright left unmeasured on a half-size draft.
+#[test]
+fn a_guided_uprights_reason_comes_with_the_preset_applied() {
+    use rawmakase_engine::develop::guided::Issue;
+    use rawmakase_model::model::transform::{UprightGuide, UprightMode};
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
+    let exposure = dir.path().join("exposure.xmp");
+    std::fs::write(
+        &exposure,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:PresetType="Normal" crs:Version="15.0" crs:Exposure2012="+0.50"><crs:Name><rdf:Alt><rdf:li xml:lang="x-default">Brighter</rdf:li></rdf:Alt></crs:Name></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+    )
+    .unwrap();
+    let brighter = ctx.load_preset(&exposure).unwrap();
+    let full = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
+    let guide = |a, b| UprightGuide { a, b };
+    let applied = |guides: Vec<UprightGuide>, image: &Image| {
+        let mut guided = recipe.clone();
+        guided.0.upright.mode = UprightMode::Guided;
+        guided.0.upright.guides = guides;
+        let preset = photo.apply_preset(&guided, &brighter, Some(image)).unwrap();
+        let settings = photo
+            .apply_settings(&guided, &brighter, Some(image))
+            .unwrap();
+        assert_eq!(settings.upright, preset.upright);
+        assert_eq!(
+            settings.recipe.0.upright.needs_analysis(),
+            preset.recipe.0.upright.needs_analysis()
+        );
+        preset
+    };
+    let not_applied = |guides, issue| {
+        let applied = applied(guides, &full);
+        assert_eq!(applied.upright, Some(GuidedUpright::NotApplied(issue)));
+        assert!(applied.recipe.0.upright.needs_analysis());
+    };
+    let partial = |guides, issue| {
+        let applied = applied(guides, &full);
+        assert_eq!(applied.upright, Some(GuidedUpright::Partial(issue)));
+        assert!(!applied.recipe.0.upright.needs_analysis());
+    };
+    let vertical = guide([0.2, 0.1], [0.2, 0.9]);
+    let short = guide([0.5, 0.5], [0.5, 0.505]);
+    let converging = || {
+        vec![
+            guide([0.2, 0.1], [0.27, 0.9]),
+            guide([0.8, 0.1], [0.73, 0.9]),
+        ]
+    };
+    not_applied(vec![vertical], UprightIssue::TooFew);
+    not_applied(vec![vertical, short], UprightIssue::TooShort);
+    not_applied(vec![vertical, vertical], UprightIssue::SameLine);
+    not_applied(
+        vec![
+            guide([0.1, 0.1], [0.45, 0.9]),
+            guide([0.9, 0.1], [0.55, 0.9]),
+        ],
+        UprightIssue::TooSteep,
+    );
+    partial([converging(), vec![short]].concat(), UprightIssue::TooShort);
+    let leaning = guide([0.2, 0.1], [0.25, 0.9]);
+    partial(
+        vec![leaning, leaning, guide([0.1, 0.5], [0.9, 0.55])],
+        UprightIssue::SameLine,
+    );
+    partial(
+        [
+            converging(),
+            vec![
+                guide([0.1, 0.4], [0.9, 0.3]),
+                guide([0.1, 0.6], [0.9, 0.75]),
+            ],
+        ]
+        .concat(),
+        UprightIssue::Disagree,
+    );
+    // Guides that solve say nothing; nor does a draft, on which nothing is
+    // measured.
+    assert_eq!(applied(converging(), &full).upright, None);
+    let half = photo.decode(Decode::Half, Cancel::NEVER).unwrap();
+    let draft = applied(vec![vertical], &half);
+    assert_eq!(draft.upright, None);
+    assert!(draft.recipe.0.upright.needs_analysis());
+    // Every reason Develop gives, in its words, and shown as them.
+    for (issue, engine) in [
+        (UprightIssue::TooFew, Issue::TooFew),
+        (UprightIssue::TooShort, Issue::TooShort),
+        (UprightIssue::SameLine, Issue::SameLine),
+        (UprightIssue::TooSteep, Issue::TooSteep),
+        (UprightIssue::Disagree, Issue::Disagree),
+    ] {
+        assert_eq!(UprightIssue::of(engine), issue);
+        assert_eq!(issue.message(), engine.message());
+        assert_eq!(issue.to_string(), engine.message());
+        assert_eq!(GuidedUpright::Partial(issue).issue(), issue);
+        assert_eq!(
+            GuidedUpright::NotApplied(issue).to_string(),
+            engine.message()
+        );
+    }
+    assert_eq!(
+        UprightIssue::TooFew.message(),
+        "Guided Upright: draw two or more guides along verticals or horizontals"
+    );
 }
 
 /// A profile is chosen from the photo's own, as the Profile menu chooses it:
@@ -636,6 +751,70 @@ fn a_rendered_file_has_its_embedded_profile() {
     let start = rendered.starting_recipe(&adobe()).unwrap().recipe;
     assert_eq!(start.profile(), Some("Embedded"));
     assert!(rendered.profiles().iter().any(|p| p.name() == "Embedded"));
+}
+
+/// Settings applied whole to a rendered file still leave out the Kelvin white
+/// balance they carry, which applies to RAW files only, and say so as
+/// `apply_preset` does.
+#[cfg(feature = "export")]
+#[test]
+fn settings_applied_to_a_rendered_file_say_they_left_its_kelvin_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
+    let jpeg = dir.path().join("photo.jpg");
+    photo
+        .export(
+            &recipe,
+            &request(&jpeg, &ExportSettings::default(), false),
+            Cancel::NEVER,
+            |_| {},
+        )
+        .unwrap();
+    let rendered = ctx.open(&jpeg, Cancel::NEVER).unwrap();
+    let start = rendered.starting_recipe(&adobe()).unwrap().recipe;
+    let warm = dir.path().join("warm.xmp");
+    std::fs::write(
+        &warm,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:PresetType="Normal" crs:Version="15.0" crs:WhiteBalance="Custom" crs:Temperature="5000" crs:Tint="10" crs:Exposure2012="+0.50"><crs:Name><rdf:Alt><rdf:li xml:lang="x-default">Warm</rdf:li></rdf:Alt></crs:Name></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+    )
+    .unwrap();
+    let warm = ctx.load_preset(&warm).unwrap();
+    let settings = rendered.apply_settings(&start, &warm, None).unwrap();
+    assert_eq!(
+        settings.skipped,
+        ["Temperature in Kelvin applies to RAW files only"]
+    );
+    assert_eq!(rendered.value(&settings.recipe, Parameter::Exposure), 0.5);
+    let preset = rendered.apply_preset(&start, &warm, None).unwrap();
+    assert_eq!(settings.skipped, preset.skipped);
+    // A RAW takes it, and skips nothing.
+    let raw = photo.apply_settings(&recipe, &warm, None).unwrap();
+    assert!(raw.skipped.is_empty(), "{:?}", raw.skipped);
+}
+
+/// A photo's own settings naming an Adobe profile this camera lacks render
+/// with RAWmakase's stand-in, which `apply_settings` names as `apply_preset`
+/// does.
+#[test]
+fn settings_name_the_profile_they_stand_in_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
+    let sidecar = dir.path().join("chart.xmp");
+    std::fs::write(
+        &sidecar,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:SidecarForExtension="DNG" crs:Version="15.0" crs:ProcessVersion="15.4" crs:CameraProfile="Adobe Color" crs:Exposure2012="+0.50" crs:HasSettings="True"/></rdf:RDF></x:xmpmeta>"#,
+    )
+    .unwrap();
+    let settings = ctx.load_preset(&sidecar).unwrap();
+    let applied = photo.apply_settings(&recipe, &settings, None).unwrap();
+    let preset = photo.apply_preset(&recipe, &settings, None).unwrap();
+    assert!(preset.substitute.is_some());
+    assert_eq!(applied.substitute, preset.substitute);
+    assert_eq!(applied.recipe.profile(), preset.recipe.profile());
 }
 
 /// A change to a switched-off panel turns it back on, as Lightroom does, so
@@ -1146,9 +1325,7 @@ mod export {
             .unwrap();
         assert_eq!(
             exported.notices,
-            [Notice::GuidedUpright(
-                rawmakase_engine::develop::guided::Issue::TooFew.message()
-            )]
+            [Notice::GuidedUpright(UprightIssue::TooFew)]
         );
         assert_eq!(
             exported.notices[0].to_string(),
@@ -1450,10 +1627,8 @@ mod ai_denoise {
         let ai = ctx.ai_denoise();
         assert!(!ai.is_installed());
         let out = dir.path().join("out.jpg");
-        let request = ExportRequest {
-            ai_denoise: Some(ai.clone()),
-            ..ExportRequest::new(&out)
-        };
+        let mut request = ExportRequest::new(&out);
+        request.set_ai_denoise(Some(ai.clone()));
         let e = photo
             .export(&denoised(&photo), &request, Cancel::NEVER, |_| {})
             .unwrap_err();
@@ -1509,10 +1684,8 @@ mod ai_denoise {
         }
         ai.ready(&ctx).unwrap();
         let export = |name: &str| {
-            let request = ExportRequest {
-                ai_denoise: Some(ai.clone()),
-                ..ExportRequest::new(dir.path().join(name))
-            };
+            let mut request = ExportRequest::new(dir.path().join(name));
+            request.set_ai_denoise(Some(ai.clone()));
             photo
                 .export(&denoised(&photo), &request, Cancel::NEVER, |_| {})
                 .unwrap_err()
@@ -1579,10 +1752,8 @@ fn an_export_refuses_a_service_it_cannot_run() {
     recipe.set_ai_denoise(true);
     let export = |ai: &AiDenoise| {
         let out = dir.path().join("out.jpg");
-        let request = ExportRequest {
-            ai_denoise: Some(ai.clone()),
-            ..ExportRequest::new(&out)
-        };
+        let mut request = ExportRequest::new(&out);
+        request.set_ai_denoise(Some(ai.clone()));
         let e = photo
             .export(&recipe, &request, Cancel::NEVER, |_| {})
             .unwrap_err();
@@ -1602,16 +1773,10 @@ fn an_export_refuses_a_service_it_cannot_run() {
     );
     let unplaced = Context::builder().build().unwrap();
     let theirs_photo = unplaced.open(chart(), Cancel::NEVER).unwrap();
+    let mut unplaced_request = ExportRequest::new(dir.path().join("unplaced.jpg"));
+    unplaced_request.set_ai_denoise(Some(unplaced.ai_denoise()));
     let e = theirs_photo
-        .export(
-            &recipe,
-            &ExportRequest {
-                ai_denoise: Some(unplaced.ai_denoise()),
-                ..ExportRequest::new(dir.path().join("unplaced.jpg"))
-            },
-            Cancel::NEVER,
-            |_| {},
-        )
+        .export(&recipe, &unplaced_request, Cancel::NEVER, |_| {})
         .unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Invalid, "no local data folder: {e:#}");
     assert!(e.to_string().contains("local data folder"), "{e}");
@@ -1631,16 +1796,10 @@ fn an_export_refuses_a_service_it_cannot_run() {
         .unwrap();
     let given_photo = given.open(chart(), Cancel::NEVER).unwrap();
     let given_ai = given.ai_denoise();
+    let mut given_request = ExportRequest::new(dir.path().join("given.jpg"));
+    given_request.set_ai_denoise(Some(given_ai.clone()));
     let e = given_photo
-        .export(
-            &recipe,
-            &ExportRequest {
-                ai_denoise: Some(given_ai.clone()),
-                ..ExportRequest::new(dir.path().join("given.jpg"))
-            },
-            Cancel::NEVER,
-            |_| {},
-        )
+        .export(&recipe, &given_request, Cancel::NEVER, |_| {})
         .unwrap_err();
     assert_eq!(
         e.kind(),
@@ -1658,4 +1817,49 @@ fn an_export_refuses_a_service_it_cannot_run() {
     let e = export(&ai);
     assert_eq!(e.kind(), ErrorKind::Other, "stopped: {e:#}");
     assert!(e.to_string().contains("stopped"), "{e}");
+}
+
+#[test]
+fn profile_and_style_raw_defaults_round_trip_and_match_set_profile() {
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    // Metadata exposes camera_look (None on the synthetic DNG chart).
+    assert_eq!(photo.metadata().camera_look, None);
+
+    // Camera Look (fitted) is refused by DefaultChoice::profile.
+    let mut fitted_profile = (*photo.profiles()[0].0).clone();
+    fitted_profile.name = rawmakase_model::camera_profiles::fitted::LOOK.into();
+    let fitted = Profile(Arc::new(fitted_profile));
+    assert_eq!(DefaultChoice::profile(&fitted), None);
+
+    // Every listed profile can be chosen as a DefaultChoice::Profile, round-trips
+    // through Defaults::choices, and resolves identically to applying the profile
+    // with Photo::set_profile over Adobe Default (for a normal color RAW with
+    // unclamped white balance).
+    assert!(!photo.profiles().is_empty());
+    let base = photo.starting_recipe(&adobe()).unwrap().recipe;
+    for p in photo.profiles() {
+        let Some(choice) = DefaultChoice::profile(p) else {
+            continue;
+        };
+        let raw_defaults = RawDefaults {
+            master: choice.clone(),
+            camera_overrides: false,
+            cameras: vec![],
+            styles: vec![StyleDefault {
+                camera: format!("{} {}", photo.metadata().make, photo.metadata().model),
+                style: "Monochrome".into(),
+                choice,
+            }],
+        };
+        let loaded = ctx.raw_defaults(&raw_defaults);
+        assert_eq!(loaded.choices(), raw_defaults);
+
+        let started = photo.starting_recipe(&loaded).unwrap();
+        assert_eq!(started.note, None, "profile {}", p.name());
+
+        let mut via_set = base.clone();
+        photo.set_profile(&mut via_set, p).unwrap();
+        assert_eq!(started.recipe, via_set, "profile {}", p.name());
+    }
 }

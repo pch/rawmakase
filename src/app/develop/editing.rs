@@ -58,11 +58,13 @@ impl Editor {
         frame
     }
     /// [`Self::begin_edit_frame`] for a frame that draws Develop: a mask's pin or row
-    /// is found hovered again as it is drawn, after the frame took the overlay it
-    /// showed. A command's frame, which draws nothing, keeps the hover.
+    /// is found hovered again as it is drawn, and a Sharpening slider held with Alt
+    /// sets its view again, after the frame took the overlay it showed. A command's
+    /// frame, which draws nothing, keeps both.
     pub(in crate::app) fn begin_develop_frame(&mut self) -> EditFrame {
         let frame = self.begin_edit_frame();
         self.view.masking.leave();
+        self.view.sharpening_preview = None;
         self.settle_mask_selection();
         frame
     }
@@ -167,12 +169,21 @@ impl Editor {
             || self.view.wheel.active()
             || self.automation.turning()
             || self.view.slider_keys.held();
-        let gesture = if held {
+        // A slider drag Escape cancelled is still held as the frame ends, even
+        // if the button was let go in it, so its change is not recorded before
+        // `cancel_gesture` takes it back.
+        let cancelled = crate::app::ui::widgets::slider_drag_cancelled(ctx);
+        let gesture = if held || cancelled {
             crate::edit_session::Gesture::Held
         } else {
             crate::edit_session::Gesture::Released
         };
-        let edited = self.document.edit.finish(frame.edit, gesture) == FrameOutcome::Edited;
+        let mut edited = self.document.edit.finish(frame.edit, gesture) == FrameOutcome::Edited;
+        // Escape during a slider drag: the slider put its own value back, and
+        // the session puts back what else the drag set.
+        if cancelled && self.document.edit.cancel_gesture() {
+            edited = true;
+        }
         // Any change but the Amount's own ends the preset Amount, whether or not the
         // Presets panel is open.
         self.end_stale_preset_amount();
@@ -244,6 +255,15 @@ impl Editor {
         self.sync_command_revision();
         // A conversion waiting for the photo lapses with any other edit.
         self.document.pending_treatment = None;
+        // A hover preview computed against the previous edit is now stale.
+        self.clear_hover_preview();
+    }
+    /// Drops any preset or look hover preview without scheduling a render on
+    /// its own (the caller renders the new edit).
+    pub(in crate::app) fn clear_hover_preview(&mut self) {
+        self.presets.preview = None;
+        self.presets.hover = None;
+        self.looks.hover = None;
     }
 }
 

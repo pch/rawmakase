@@ -316,6 +316,8 @@ pub(crate) struct Library {
     keyword_done: Vec<KeywordCommand>,
     /// Auto-Stack by Capture Time's window, while it is open.
     auto_stack: Option<stacks::AutoStack>,
+    /// Edit Capture Time's window, while it is open.
+    capture_time: Option<capture_time::CaptureTimeEdit>,
     /// Stack Camera Bursts for photos added: what was read of batches still
     /// to be stacked, until they can be.
     import_bursts: Option<crate::catalog_session::BurstsRead>,
@@ -445,6 +447,7 @@ impl Library {
             stack_done: Vec::new(),
             keyword_done: Vec::new(),
             auto_stack: None,
+            capture_time: None,
             import_bursts: None,
             loupe,
             compare: Default::default(),
@@ -809,7 +812,9 @@ impl Library {
         // A custom order is read again each time: a drag or Undo changes it.
         if sort == sort::Sort::Custom || self.sort_keys.as_ref().is_none_or(|(of, _)| *of != sort) {
             let collection = self.filters.collection;
-            self.sort_keys = Some((sort, sort.keys(self.session.catalog(), collection)));
+            // Keys that can't be read leave the photos alike, in capture order.
+            let keys = sort.keys(self.session.catalog(), collection);
+            self.sort_keys = Some((sort, keys.unwrap_or_default()));
         }
 
         if self.filters.needs_facets() {
@@ -2036,6 +2041,9 @@ fn edit_source(catalog: &Catalog, id: PhotoId) -> Option<previews::EditSource> {
 
 mod availability;
 mod capture;
+mod capture_time;
+#[cfg(test)]
+mod capture_time_tests;
 /// Lightroom-style grid cells: the label tints the cell, while selection uses
 /// a lighter surround instead of the app's blue button fill.
 mod cell;

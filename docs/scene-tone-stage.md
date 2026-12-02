@@ -65,7 +65,7 @@ XMP RGB-table look.
 | Clarity | S3 | before | before | luminance gain |
 | Dehaze | S3 | before | before | per channel (from/toward the airlight) |
 | Texture | before the profile curve (full-resolution detail) | before | before | per channel |
-| Contrast | S5, after the profile curve and looks | after | — | RGBTone |
+| Contrast | S5, after the profile curve and looks | after | — | PV2012 C1-smooth secant (SDR), RGBTone (HDR) |
 
 ### What the default render does in S3
 

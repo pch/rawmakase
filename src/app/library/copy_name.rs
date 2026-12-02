@@ -92,8 +92,12 @@ impl CopyNames {
         let response = crate::app::ui::widgets::named(
             ui.put(
                 field,
-                panel_edit(&palette, egui::TextEdit::singleline(text))
-                    .vertical_align(egui::Align::Center),
+                panel_edit(
+                    &palette,
+                    egui::TextEdit::singleline(text),
+                    ui.is_enabled() && ui.rect_contains_pointer(field),
+                )
+                .vertical_align(egui::Align::Center),
             ),
             "Copy Name",
         );

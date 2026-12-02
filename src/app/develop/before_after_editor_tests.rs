@@ -68,12 +68,12 @@ fn before_asks_for_its_own_hdr_master() {
     let mut before = e.document.edit.recipe().clone();
     e.document.before = Some(before.clone());
     e.view.compare = Compare::SideBySide(Axis::LeftRight);
-    e.schedule_before();
+    e.schedule_sides();
     let asked = e.preview.before.submitted.as_ref().unwrap().hdr;
     assert!(asked.is_some_and(|h| (h - 4.).abs() < 0.1), "{asked:?}");
     let id = e.preview.before.task.id();
     e.view.hdr_display.headroom = 8.;
-    e.schedule_before();
+    e.schedule_sides();
     assert_ne!(
         e.preview.before.task.id(),
         id,
@@ -81,6 +81,6 @@ fn before_asks_for_its_own_hdr_master() {
     );
     before.hdr.enabled = false;
     e.document.before = Some(before);
-    e.schedule_before();
+    e.schedule_sides();
     assert_eq!(e.preview.before.submitted.as_ref().unwrap().hdr, None);
 }

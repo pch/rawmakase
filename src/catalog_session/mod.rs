@@ -307,9 +307,7 @@ impl CatalogSession {
     /// Orders the photos by capture time, then file name and id, as the
     /// catalog lists them, after capture times were filled in or read again.
     pub(crate) fn sort_photos_by_capture_time(&mut self) {
-        self.photos.sort_by(|a, b| {
-            (&a.captured, &a.filename, a.id).cmp(&(&b.captured, &b.filename, b.id))
-        });
+        self.photos.sort_by(crate::catalog::sort::capture_order);
     }
     /// Forgets the photos, folders, roots, collection members and Previous
     /// Import when the catalog could not be read again after a change made

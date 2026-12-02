@@ -3,13 +3,15 @@
 //! (docs/lightroom-profiles.md#fuji-ish-film-looks).
 //!
 //! Each is a look XMP in `assets/looks/fuji-ish`: an HSV table and a tone curve fitted
-//! to a Fujifilm X100F's film simulations as the camera's own RAW converter renders them
-//! (`scripts/film-looks`). The camera maps white-balanced camera RGB the same way under
-//! every light, so the looks go over [`base`], RAWmakase Standard with forward matrices
+//! to film simulations rendered by the X100F and X100VI in-camera RAW converters
+//! (`scripts/film-looks`). The X100F measurements support using the same mapping for
+//! different illuminants. Both bodies' looks go over [`base`], RAWmakase Standard with
+//! forward matrices
 //! of its own, not over RAWmakase Standard itself, whose matrix adapts the chosen white
 //! by Bradford. Fujifilm's bodies also differ in how far their JPEGs lift the raw data,
-//! which [`EXPOSURE`] makes up for.
-use super::{CameraProfile, enhanced::LookFile, open};
+//! which [`EXPOSURE`] makes up for. Other makes' color matrices place saturated colors
+//! differently from a Fujifilm's; [`MATRIX`] corrects the bodies measured against one.
+use super::{CameraProfile, enhanced::LookFile, matmul, open};
 use crate::camera_data::Metadata;
 use std::sync::OnceLock;
 
@@ -38,6 +40,11 @@ const FILES: &[(&str, &str)] = files![
     "Acros +R-ish" => "acros-plus-r-ish.xmp",
     "Acros +G-ish" => "acros-plus-g-ish.xmp",
     "Sepia-ish" => "sepia-ish.xmp",
+    "Classic Neg-ish" => "classic-neg-ish.xmp",
+    "Eterna-ish" => "eterna-ish.xmp",
+    "Eterna Bleach Bypass-ish" => "eterna-bleach-bypass-ish.xmp",
+    "Nostalgic Neg-ish" => "nostalgic-neg-ish.xmp",
+    "Reala Ace-ish" => "reala-ace-ish.xmp",
 ];
 
 /// Stops a Fujifilm body's JPEGs sit above the X100F's, the looks' reference, for the
@@ -66,6 +73,27 @@ const EXPOSURE: &[(&str, f32)] = &[
     ("X70", 0.2),
 ];
 
+/// Corrections to a body's forward matrix, in XYZ (D50), that bring its colors to where
+/// a Fujifilm body's land before the look, for bodies measured against one: each was
+/// fitted on a chart shot by both under the same light, as the X-Trans body's colors
+/// in linear ProPhoto RGB at the look's input (`render --tap scene-input`) from the
+/// other's, keeping D50 white. Bodies not listed take none.
+///
+/// The Nikon Z f was measured against an X100VI on a 30 × 30 Magic Palette chart
+/// (869 patches) in daylight, at five exposures from −1 to +1/3 EV (2026-12-02): the
+/// correction takes it from 1.3 to 0.55 ΔE00 (median) of the X100VI there, and to the
+/// same on each exposure when fitted without it. It was fitted over the decoder's
+/// matrix for the body.
+const MATRIX: &[(&str, &str, [[f32; 3]; 3])] = &[(
+    "Nikon",
+    "Z f",
+    [
+        [1.0951, -0.0908, -0.0011],
+        [0.144, 0.8539, 0.0088],
+        [0.0548, -0.021, 0.9614],
+    ],
+)];
+
 /// The looks' names, which no imported profile may take.
 pub fn names() -> impl Iterator<Item = &'static str> {
     FILES.iter().map(|(name, _)| *name)
@@ -87,16 +115,29 @@ fn parsed() -> &'static [LookFile] {
 
 /// What the looks go over: RAWmakase Standard for the photo with its D65 forward
 /// matrix kept for both illuminants, so white-balanced camera RGB maps the same way at
-/// every white (Temp and Tint still read through its color matrix), and the body's
-/// exposure offset. `None` without a usable color matrix. The fit uses it too
+/// every white (Temp and Tint still read through its color matrix), the body's
+/// [`MATRIX`] correction and its exposure offset. `None` without a usable color matrix. The fit uses it too
 /// (`rawmakase_decode`'s `film_looks_fit`).
 pub fn base(m: &Metadata) -> Option<CameraProfile> {
     let mut p = open::standard(m)?;
     p.color2 = p.color1;
     p.kelvin2 = p.kelvin1;
+    if let Some(c) = correction(m) {
+        p.forward1 = matmul(c, p.forward1);
+        p.forward2 = matmul(c, p.forward2);
+    }
     p.exposure += exposure(m);
     p.validate().ok()?;
     Some(p)
+}
+
+fn correction(m: &Metadata) -> Option<[[f32; 3]; 3]> {
+    MATRIX
+        .iter()
+        .find(|(make, model, _)| {
+            make.eq_ignore_ascii_case(m.make.trim()) && model.eq_ignore_ascii_case(m.model.trim())
+        })
+        .map(|(_, _, c)| *c)
 }
 
 /// The body's offset. It was measured on raw files, over the camera table's baseline
@@ -155,6 +196,11 @@ mod tests {
             let look = p.enhanced.as_ref().unwrap();
             assert_eq!(look.base_name, open::STANDARD);
             assert!(!look.uuid.is_empty());
+            let tinted = matches!(
+                p.name.as_str(),
+                "Classic Neg-ish" | "Nostalgic Neg-ish" | "Sepia-ish"
+            );
+            assert_eq!(look.channels().is_some(), tinted, "{}", p.name);
         }
     }
 
@@ -222,5 +268,28 @@ mod tests {
             base(&raw).unwrap().exposure
         );
         assert!(base(&merged).unwrap().exposure > standard);
+    }
+
+    /// A measured body's correction keeps neutrals neutral and changes only its
+    /// forward matrix; others keep RAWmakase Standard's.
+    #[test]
+    fn measured_bodies_take_their_matrix_correction() {
+        let d50 = [0.9642, 1., 0.8249];
+        for (make, model, c) in MATRIX {
+            let white = crate::color::mul(*c, d50);
+            assert!(
+                white.iter().zip(d50).all(|(a, b)| (a - b).abs() < 1e-3),
+                "{model}: {white:?}"
+            );
+            let m = camera(make, model);
+            let (fixed, standard) = (base(&m).unwrap(), open::standard(&m).unwrap());
+            assert_eq!(fixed.forward1, matmul(*c, standard.forward1));
+            assert_eq!(fixed.color1, standard.color1);
+        }
+        let other = camera("Nikon", "Z 6");
+        assert_eq!(
+            base(&other).unwrap().forward1,
+            open::standard(&other).unwrap().forward1
+        );
     }
 }

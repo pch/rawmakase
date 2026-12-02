@@ -165,6 +165,8 @@ impl Editor {
             .full()
             .map(|im| crate::model::image_frame::ImageFrame::new(im).size());
         let mut label = LABEL.to_owned();
+        // Where the thumbnail is drawn, for its caption: the whole view until it is.
+        let mut drawn = area;
         match &mut self.document.camera_thumbnail {
             Some(Ok(thumbnail)) => {
                 thumbnail.follow(ui.ctx(), monitor);
@@ -176,6 +178,7 @@ impl Editor {
                 let rect = Rect::from_center_size(area.center(), size * k);
                 ui.painter().image(texture.id(), rect, uv, Color32::WHITE);
                 crate::app::shell::lights::light(ui.ctx(), rect);
+                drawn = rect;
             }
             state => {
                 crate::app::shell::lights::light(ui.ctx(), area);
@@ -192,7 +195,8 @@ impl Editor {
                 );
             }
         }
-        crate::app::develop::before_after::badge(ui, area, &label);
+        let pane = crate::app::develop::before_after::Pane { area, clip: area };
+        crate::app::develop::before_after::caption(ui, self.view.backdrop, drawn, pane, &label);
     }
 
     /// The view on or off: what its key and menu items do.
@@ -238,7 +242,7 @@ mod tests {
             *e.document.edit.recipe(),
             "the photo is still the edit, not Before"
         );
-        assert!(!e.view.compare.two_up());
+        assert!(!e.two_up());
         e.toggle_camera_thumbnail();
         assert_eq!(e.view.compare, Compare::Off);
         e.toggle_camera_thumbnail();

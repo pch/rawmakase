@@ -88,6 +88,18 @@ impl<'a> TiffFile<'a> {
         let len = u64::from(e.count).checked_mul(e.type_size()? as u64)?;
         (len > 4).then(|| u64::from(self.u32(&e.value)))
     }
+    /// Where an entry's out-of-line value bytes sit in the file, as `(offset,
+    /// len)`. `None` when stored inline in the directory entry.
+    pub(crate) fn entry_range(&self, e: &Entry) -> Option<(u64, u64)> {
+        let len = u64::from(e.count).checked_mul(e.type_size()? as u64)?;
+        (len > 4).then(|| (self.base.saturating_add(u64::from(self.u32(&e.value))), len))
+    }
+    /// Where the first `max` bytes of an entry's out-of-line value sit in the
+    /// file, as `(offset, len)`. `None` when stored inline.
+    pub(crate) fn entry_range_upto(&self, e: &Entry, max: u64) -> Option<(u64, u64)> {
+        let (at, len) = self.entry_range(e)?;
+        Some((at, len.min(max)))
+    }
     /// Where the values `ifd` keeps outside its entries are, as offset and
     /// length in the file (see [`parts`]): for a directory outside the chain,
     /// as a maker note's.
@@ -326,7 +338,7 @@ fn follow(file: &[u8], base: u64) -> Option<Followed<'_>> {
 
 /// What is read of a directory that doesn't read, for [`parts`]: in a file
 /// read in pieces, one not read yet. Its values usually follow it.
-const UNREAD_DIRECTORY: u64 = 64 << 10;
+pub(crate) const UNREAD_DIRECTORY: u64 = 64 << 10;
 
 /// Where the TIFF at `base` in `file` keeps what [`TiffFile::parse`] reads of
 /// it and its readers read through its entries, as offset and length in

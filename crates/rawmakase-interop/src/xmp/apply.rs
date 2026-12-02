@@ -2,6 +2,7 @@ use super::PhotoMeasures;
 use super::Preset;
 use crate::lens::lensfun::installed::Handle;
 use crate::model::camera_raw as crs;
+use crate::model::color_grading::Region;
 use crate::model::recipe::Recipe;
 use crate::{camera_data::Metadata, camera_profiles::CameraProfile};
 use anyhow::{Context, Result, ensure};
@@ -131,6 +132,47 @@ const METADATA: &[&str] = &[
     "RAWmakaseMarkers",
     "RAWmakaseWhiteBalanceModel",
 ];
+/// The profile named `name` that fits `m` (DCP, embedded DNG profile,
+/// built-in, or enhanced look), without any Adobe fallback.
+pub(crate) fn profile_named(
+    name: &str,
+    m: &Metadata,
+    profiles: &[Arc<CameraProfile>],
+) -> Option<Arc<CameraProfile>> {
+    profiles
+        .iter()
+        .find(|p| p.name == name && p.ensure_camera(m).is_ok())
+        .cloned()
+}
+
+/// The enhanced look named `name` (with optional `uuid`) that fits `m`,
+/// without any Adobe fallback: prefers an exact `(name, uuid)` match, then
+/// `uuid` alone (so a renamed look still resolves), or `name` alone when
+/// `uuid` is `None`. Never matches a non-enhanced DCP.
+pub(crate) fn look_named(
+    name: &str,
+    uuid: Option<&str>,
+    m: &Metadata,
+    profiles: &[Arc<CameraProfile>],
+) -> Option<Arc<CameraProfile>> {
+    let looks = || {
+        profiles
+            .iter()
+            .filter(|p| p.ensure_camera(m).is_ok())
+            .filter_map(|p| Some((p, p.enhanced.as_ref()?)))
+    };
+    looks()
+        .find(|(p, look)| {
+            p.name == name && uuid.is_none_or(|uuid| look.uuid.eq_ignore_ascii_case(uuid))
+        })
+        .or_else(|| {
+            let uuid = uuid?;
+            looks().find(|(_, look)| look.uuid.eq_ignore_ascii_case(uuid))
+        })
+        .map(|(p, _)| p)
+        .cloned()
+}
+
 impl Preset {
     /// Apply to a private recipe, publishing only after every stage validates. A
     /// Lensfun lens the settings name resolves against `lensfun`.
@@ -297,20 +339,14 @@ impl Preset {
         m: &Metadata,
         profiles: &[Arc<CameraProfile>],
     ) -> Option<Arc<CameraProfile>> {
-        let find = |name: &str| {
-            profiles
-                .iter()
-                .find(|p| p.name == name && p.ensure_camera(m).is_ok())
-                .cloned()
-        };
-        find(name).or_else(|| {
+        profile_named(name, m, profiles).or_else(|| {
             if !self.falls_back() {
                 return None;
             }
             match name {
                 "Adobe Standard" => crate::camera_profiles::builtin(m)
-                    .or_else(|| find(crate::camera_profiles::open::STANDARD)),
-                "Adobe Color" => find(crate::camera_profiles::open::COLOR),
+                    .or_else(|| profile_named(crate::camera_profiles::open::STANDARD, m, profiles)),
+                "Adobe Color" => profile_named(crate::camera_profiles::open::COLOR, m, profiles),
                 _ => None,
             }
         })
@@ -324,36 +360,11 @@ impl Preset {
         m: &Metadata,
         profiles: &[Arc<CameraProfile>],
     ) -> Option<Arc<CameraProfile>> {
-        let uuid = self.look_uuid();
-        let looks = || {
-            profiles
-                .iter()
-                .filter(|p| p.ensure_camera(m).is_ok())
-                .filter_map(|p| Some((p, p.enhanced.as_ref()?)))
-        };
-        looks()
-            .find(|(p, look)| {
-                p.name == self.look && uuid.is_none_or(|uuid| look.uuid.eq_ignore_ascii_case(uuid))
-            })
-            .or_else(|| {
-                let uuid = uuid?;
-                looks().find(|(_, look)| look.uuid.eq_ignore_ascii_case(uuid))
-            })
-            .map(|(p, _)| p)
-            .cloned()
-            .or_else(|| {
-                (self.falls_back() && self.look == "Adobe Color")
-                    .then(|| {
-                        profiles
-                            .iter()
-                            .find(|p| {
-                                p.name == crate::camera_profiles::open::COLOR
-                                    && p.ensure_camera(m).is_ok()
-                            })
-                            .cloned()
-                    })
-                    .flatten()
-            })
+        look_named(&self.look, self.look_uuid(), m, profiles).or_else(|| {
+            (self.falls_back() && self.look == "Adobe Color")
+                .then(|| profile_named(crate::camera_profiles::open::COLOR, m, profiles))
+                .flatten()
+        })
     }
     /// The fitted camera look these settings carry (`rawmakase:FittedProfile`), for
     /// a look that names one: an error when it is missing, damaged, altered or for
@@ -625,8 +636,9 @@ impl Preset {
 
     /// The note for white balance these settings carry that photo `m` ignores:
     /// Kelvin Temperature and Tint, and the named modes they stand for, apply to RAW
-    /// files only, as in Lightroom.
-    pub(crate) fn ignored_white_balance(&self, m: &Metadata) -> Option<String> {
+    /// files only, as in Lightroom. [`Preset::apply`] leaves it out without
+    /// saying so; [`Preset::apply_lenient`] says so.
+    pub fn ignored_white_balance(&self, m: &Metadata) -> Option<String> {
         let v = &self.settings;
         let kelvin = v.contains_key("Temperature")
             || v.contains_key("Tint")
@@ -762,20 +774,19 @@ impl Preset {
 
     fn apply_grading(&self, settings: &mut Settings<'_>, r: &mut Recipe) -> Result<()> {
         let v = settings.values;
-        // The shadows are grading[0], the highlights grading[2].
-        for (n, i) in [0, 2].into_iter().enumerate() {
-            settings.assign(crs::SPLIT_TONING_HUE[n], &mut r.grading[i][0], 0., 1.)?;
-            settings.assign(
-                crs::SPLIT_TONING_SATURATION[n],
-                &mut r.grading[i][1],
-                0.,
-                1.,
-            )?;
-            settings.assign(crs::COLOR_GRADE_LUM[n], &mut r.grading[i][2], -1., 1.)?;
+        for (n, region) in [Region::Shadows, Region::Highlights]
+            .into_iter()
+            .enumerate()
+        {
+            let [hue, saturation, luminance] = region.grade_mut(r);
+            settings.assign(crs::SPLIT_TONING_HUE[n], hue, 0., 1.)?;
+            settings.assign(crs::SPLIT_TONING_SATURATION[n], saturation, 0., 1.)?;
+            settings.assign(crs::COLOR_GRADE_LUM[n], luminance, -1., 1.)?;
         }
-        settings.assign(crs::COLOR_GRADE_MIDTONE_HUE, &mut r.grading[1][0], 0., 1.)?;
-        settings.assign(crs::COLOR_GRADE_MIDTONE_SAT, &mut r.grading[1][1], 0., 1.)?;
-        settings.assign(crs::COLOR_GRADE_MIDTONE_LUM, &mut r.grading[1][2], -1., 1.)?;
+        let [hue, saturation, luminance] = Region::Midtones.grade_mut(r);
+        settings.assign(crs::COLOR_GRADE_MIDTONE_HUE, hue, 0., 1.)?;
+        settings.assign(crs::COLOR_GRADE_MIDTONE_SAT, saturation, 0., 1.)?;
+        settings.assign(crs::COLOR_GRADE_MIDTONE_LUM, luminance, -1., 1.)?;
         settings.assign(crs::SPLIT_TONING_BALANCE, &mut r.effects.balance, -1., 1.)?;
         // Adobe's pre-Color-Grading split toning used full tonal overlap.
         // Only split-tone records without any modern grading keys imply that mode.
@@ -783,15 +794,15 @@ impl Preset {
             && !v.keys().any(|key| key.starts_with("ColorGrade"))
         {
             r.effects.blending = 1.;
-            r.grading[1] = [0.; 3];
-            r.grading[0][2] = 0.;
-            r.grading[2][2] = 0.;
-            r.effects.global_grade = [0.; 3];
+            *Region::Midtones.grade_mut(r) = [0.; 3];
+            Region::Shadows.grade_mut(r)[2] = 0.;
+            Region::Highlights.grade_mut(r)[2] = 0.;
+            *Region::Global.grade_mut(r) = [0.; 3];
         }
         settings.assign(crs::COLOR_GRADE_BLENDING, &mut r.effects.blending, 0., 1.)?;
         let global = crs::COLOR_GRADE_GLOBAL
             .iter()
-            .zip(&mut r.effects.global_grade);
+            .zip(Region::Global.grade_mut(r));
         for (i, (slider, value)) in global.enumerate() {
             settings.assign(*slider, value, if i == 2 { -1. } else { 0. }, 1.)?;
         }

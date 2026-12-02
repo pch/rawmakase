@@ -114,6 +114,11 @@ impl Editor {
         if profiles > 0 {
             self.list_profiles_after_import();
         }
+        if matches!(summary.kind, ImportKind::LensProfiles) {
+            // Drop any settled folder-mtime fast path so the immediate reopen
+            // below sees newly imported profiles even under clock skew.
+            self.libraries.lenses.invalidate();
+        }
         if summary.imported > 0 {
             match summary.kind {
                 ImportKind::CameraProfiles | ImportKind::Luts(_) => {}

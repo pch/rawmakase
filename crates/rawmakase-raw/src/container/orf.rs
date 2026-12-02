@@ -136,6 +136,7 @@ pub(crate) fn open(t: TiffFile) -> Result<RawInfo> {
     info.uncompressed_preview = t.has_uncompressed_thumbnail();
     let notes = olympus::read(&t).unwrap_or_default();
     info.preview_space = notes.color_space;
+    info.camera_look = notes.picture_mode;
     info.cam_mul = notes.cam_mul;
     info.presets = notes.presets;
     if info.lens.is_empty()
@@ -271,23 +272,23 @@ fn trailing_jpeg(
 /// say whether it is there. Empty for other files, and until the directories
 /// read say where the sensor data is.
 pub(crate) fn header_parts(t: TiffFile) -> Vec<(u64, u64)> {
+    let mut parts = olympus::header_parts(&t);
     let base = t.base;
     let Ok(info) = open(t) else {
-        return Vec::new();
+        return parts;
     };
-    match info.plan {
-        Plan::Orf(OrfPlan {
-            offset,
-            coding: Coding::Fields(p),
-            width,
-            height,
-            ..
-        }) => {
-            // The three bytes `preview::is_jpeg` reads.
-            vec![(base + trailing_jpeg_at(offset - base, p, width, height), 3)]
-        }
-        _ => Vec::new(),
+    if let Plan::Orf(OrfPlan {
+        offset,
+        coding: Coding::Fields(p),
+        width,
+        height,
+        ..
+    }) = info.plan
+    {
+        // The three bytes `preview::is_jpeg` reads.
+        parts.push((base + trailing_jpeg_at(offset - base, p, width, height), 3));
     }
+    parts
 }
 
 /// The color filter from EXIF's CFAPattern at the sensor's corner,
@@ -409,6 +410,20 @@ pub(crate) mod tests {
         let info = crate::open(file)?;
         let sensor = crate::decode(&info, file, Cancel::NEVER)?;
         Ok((info, sensor))
+    }
+
+    #[test]
+    fn olympus_picture_mode_becomes_camera_look() {
+        let strip = crate::codec::olympus::tests::row_of_four();
+        let mut mn = b"OLYMPUS\0II\x03\0".to_vec();
+        let main_len = dir(&[E(0x2020, 13, vec![0; 4])], 12, LE).len() as u32;
+        let main = [E(0x2020, 13, (12 + main_len).to_le_bytes().to_vec())];
+        mn.extend(dir(&main, 12, LE));
+        let settings = [short(LE, 0x0520, &[12, 2])];
+        mn.extend(dir(&settings, 12 + main_len, LE));
+        let file = orf([4, 4], 16, &strip, vec![], Some(mn));
+        let info = crate::open(&file).unwrap();
+        assert_eq!(info.camera_look.as_deref(), Some("Monochrome Profile 1"));
     }
 
     #[test]

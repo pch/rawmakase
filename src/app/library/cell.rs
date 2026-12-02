@@ -537,6 +537,8 @@ pub(in crate::app) enum PhotoAction {
     Copy(super::CopyAction),
     /// Read Metadata from Files.
     ReadMetadata,
+    /// Edit Capture Time….
+    EditCaptureTime,
     /// Remove from Catalog.
     Remove,
     /// Move to Trash.
@@ -959,6 +961,17 @@ pub(in crate::app) fn photo_menu(
         menu_separator(ui);
         if menu_item(ui, "Read Metadata from Files…", "", true, false) {
             action = Some(PhotoAction::ReadMetadata);
+            ui.close();
+        }
+        // Its window is the Library's.
+        if menu_item(
+            ui,
+            "Edit Capture Time…",
+            "",
+            module == super::Module::Library,
+            false,
+        ) {
+            action = Some(PhotoAction::EditCaptureTime);
             ui.close();
         }
         if menu_item(ui, "Rename…", "F2", true, false) {

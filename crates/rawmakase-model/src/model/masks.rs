@@ -14,10 +14,39 @@ pub const MAX_NAME_BYTES: usize = 256;
 pub const MAX_STROKES: usize = 2000;
 pub const MAX_POINTS: usize = 4096;
 
+/// A mask's identity while its photo is edited, given by the edit session
+/// (`rawmakase_editing::EditSession`). It stays with the mask through Undo,
+/// Redo, History, a rename and edits to its components, as the states History
+/// keeps are copies of the settings, masks and identities alike. It is never
+/// saved: XMP, the catalog, presets and saved History leave it out, so a mask
+/// read back has none until a session gives it one, and it means nothing
+/// outside the session that gave it, which it names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MaskId {
+    session: u64,
+    n: std::num::NonZeroU64,
+}
+impl MaskId {
+    /// The identity numbered `n` given by edit session `session`, for the
+    /// edit session, which gives each mask one of its own.
+    pub fn new(session: u64, n: std::num::NonZeroU64) -> Self {
+        Self { session, n }
+    }
+    /// The edit session that gave it.
+    pub fn session(self) -> u64 {
+        self.session
+    }
+}
+
 /// A named mask with its adjustment.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MaskGroup {
+    /// Its identity while the photo is edited ([`MaskId`]), or `None` until
+    /// the edit session gives it one. Not part of what the mask is: masks
+    /// alike but for it are equal, and it is never saved.
+    #[serde(skip)]
+    pub id: Option<MaskId>,
     pub name: String,
     pub components: Vec<MaskComponent>,
     pub invert: bool,
@@ -27,9 +56,30 @@ pub struct MaskGroup {
     /// Hidden masks are kept but not rendered (the eye icon in Lightroom's mask list).
     pub hidden: bool,
 }
+impl PartialEq for MaskGroup {
+    /// Equal in everything saved, whatever their identities ([`MaskId`]).
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            id: _,
+            name,
+            components,
+            invert,
+            amount,
+            adjust,
+            hidden,
+        } = self;
+        *name == other.name
+            && *components == other.components
+            && *invert == other.invert
+            && *amount == other.amount
+            && *adjust == other.adjust
+            && *hidden == other.hidden
+    }
+}
 impl Default for MaskGroup {
     fn default() -> Self {
         Self {
+            id: None,
             name: String::new(),
             components: Vec::new(),
             invert: false,
@@ -439,6 +489,8 @@ pub fn duplicate(groups: &mut Vec<MaskGroup>, index: usize) -> Result<usize, Mas
     );
     room_for_another(groups)?;
     let mut copy = groups[index].clone();
+    // Another mask: the edit session gives it an identity of its own.
+    copy.id = None;
     if !copy.name.is_empty() {
         const SUFFIX: &str = " copy";
         copy.name
@@ -553,6 +605,20 @@ mod tests {
         assert_eq!(groups, full, "nothing changed");
         assert_eq!(MasksFull.to_string(), "A photo holds up to 16 masks");
         validate(&groups).unwrap();
+    }
+    /// A mask's identity in the edit session is never saved, and masks
+    /// alike but for it are equal; a copy is another mask, with none.
+    #[test]
+    fn a_masks_identity_is_neither_saved_nor_compared() {
+        let mut a = named("A");
+        a.id = Some(MaskId::new(1, std::num::NonZeroU64::new(7).unwrap()));
+        assert_eq!(a, named("A"));
+        let saved = serde_json::to_value(&a).unwrap();
+        assert_eq!(saved, serde_json::to_value(named("A")).unwrap());
+        assert_eq!(serde_json::from_value::<MaskGroup>(saved).unwrap().id, None);
+        let mut groups = vec![a.clone()];
+        duplicate(&mut groups, 0).unwrap();
+        assert_eq!((groups[0].id, groups[1].id), (a.id, None));
     }
     #[test]
     fn a_mask_is_added_last_up_to_the_limit() {

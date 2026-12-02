@@ -32,6 +32,22 @@ That is the only RAWmakase crate an app names. The crates under it
 (`rawmakase-model`, `rawmakase-decode` and the others) are how it is built;
 their own public items promise nothing.
 
+Its features (`edit`, `export`, `ai-denoise` and the `gpu-*` ones) are
+additive: turning one on adds items, and code that compiles without it
+still compiles with it, since another crate in an app's build may turn it
+on. A type whose fields or variants a feature changes is
+`#[non_exhaustive]`, what a feature adds to a type every build has is a
+method, never a public field, and a type that is `Send`, `Sync`,
+`UnwindSafe` or `RefUnwindSafe` stays so. So an `ExportRequest` is made by
+`ExportRequest::new` and changed in place, and a match on a `GpuBackend`
+has a `_` arm. Two features change what runs:
+
+- With a `gpu-*` feature, a context never given a `Gpu` opens a device of
+  its own and renders on it (`Gpu::Open`, the default).
+- With `ai-denoise`, an export of an edit with AI Denoise on and no service
+  in its request is `Invalid` ("give the export an AI Denoise service"),
+  where it was `Unsupported`.
+
 It builds for Linux, Windows, macOS, and iOS and iPadOS (`aarch64-apple-ios`,
 and `aarch64-apple-ios-sim` for the simulator). On Apple's systems a HEIC is
 decoded by ImageIO, and the library links ImageIO's name for an ISO gain map,
@@ -84,8 +100,9 @@ value is offered only once the library reads it from the context.
 
 What a photo without an edit starts from is not the context's, since an
 app's preferences change it while photos are open: `Context::raw_defaults`
-reads the raw defaults the app's preferences choose (Adobe Default or a
-preset, for every camera or for each), and each photo is given them. An app
+reads the raw defaults the app's preferences choose (Adobe Default, a camera
+profile, look or LUT, or a preset, for every camera, for each camera, or for
+a camera's in-camera picture style), and each photo is given them. An app
 makes new ones when its preferences change; a photo started from the old
 ones keeps what it started from.
 
@@ -224,10 +241,8 @@ fn main() -> rawmakase_core::Result<()> {
     let frame = ctx.render(&image, &recipe, View::Fit(1024), Cancel::NEVER)?;
     println!("{}x{} on screen", frame.width(), frame.height());
 
-    let request = ExportRequest {
-        existing: Existing::Replace, // without it, a file already there is `Exists`
-        ..ExportRequest::new("photo.jpg")
-    };
+    let mut request = ExportRequest::new("photo.jpg");
+    request.existing = Existing::Replace; // without it, a file already there is `Exists`
     let exported = photo.export(&recipe, &request, Cancel::NEVER, |_| {})?;
     for notice in &exported.notices {
         eprintln!("photo.jpg: {notice}");
@@ -255,8 +270,13 @@ fn main() -> rawmakase_core::Result<()> {
   HDR and AI Denoise are switches on the recipe itself (`set_hdr`,
   `set_ai_denoise`), which need nothing of the photo. Presets apply with
   `Photo::apply_preset`, measuring their Auto settings on a decode and
-  their Upright on a full one, and `Photo::auto_tone` and `auto_white_balance` are the Basic
-  panel's Auto.
+  their Upright on a full one. Its `Applied` says why a Guided Upright's
+  guides correct less than they might (`Applied::upright`): a
+  `GuidedUpright`, `Partial` when they corrected as nearly as they allow or
+  `NotApplied` when they corrected nothing, with an `UprightIssue` to match
+  on (`TooFew`, `TooShort`, `SameLine`, `TooSteep`, `Disagree`) and
+  show, in Develop's words, with `message` or `{}`. `Photo::auto_tone` and
+  `auto_white_balance` are the Basic panel's Auto.
 - **An edit session** (`EditSession`, the `edit` feature, on by default)
   holds the recipe while it is edited, with its History and whether it has
   changes not yet saved. Each change is `EditSession::edit` with the same
@@ -311,7 +331,7 @@ With the `ai-denoise` feature, an export of an edit with AI Denoise on runs
 it, as the desktop's export does. Its service is the app's:
 `Context::ai_denoise` makes one, with one worker thread that loads the model
 once and runs one photo at a time, and the app keeps it, gives it to each
-export that needs it (`ExportRequest::ai_denoise`), and stops it when it is
+export that needs it (`ExportRequest::set_ai_denoise`), and stops it when it is
 done (`AiDenoise::stop`, which waits until the deadline it is given and no
 longer). Its results are kept in the context's cache, so an export of the
 same file again, with any setting changed, reuses the result.
@@ -331,7 +351,8 @@ let ctx = Context::builder()
     .cache(&app.cache_dir, CacheLimits::default(), app.build_id())
     .build()?;
 let ai = ctx.ai_denoise();
-let request = ExportRequest { ai_denoise: Some(ai.clone()), ..ExportRequest::new(out) };
+let mut request = ExportRequest::new(out);
+request.set_ai_denoise(Some(ai.clone()));
 photo.export(&recipe, &request, cancel, |_| {})?;
 ai.stop(Duration::from_secs(3));
 ```
@@ -391,7 +412,9 @@ Without one, there is no GPU to configure and every renderer is the CPU's.
 With one, the context opens a device of its own when its first renderer is
 made, unless told not to (`Gpu::Off`). Its backends are tried in the
 order `GpuOptions::backends` gives, by default DirectX 12 before Vulkan as
-the desktop tries them (#623). Nothing is read from the
+the desktop tries them (#623); `GpuBackend` is `#[non_exhaustive]`, since
+another crate in the build may turn on a backend the app doesn't name.
+Nothing is read from the
 environment: DirectX 12's shader compiler is loaded from the folder
 `GpuOptions::dxc_dir` names, never from beside the executable, which in an
 Electron app is Electron's, and FXC compiles without it.
@@ -730,3 +753,30 @@ change to the listing comes with a line here.
   `release`, `undo`, `redo`, `read`, `read_shown`, `snapshot` and `save`;
   `Closed::save`, `Snapshot::image`; `ErrorKind::NotOpen` and
   `Error::came_too_late`.
+- **Picture-style & profile raw defaults** (#1423): `DefaultChoice::Profile`
+  and `DefaultChoice::profile(&Profile) -> Option<Self>` (refusing
+  `Camera Look (fitted)`), `StyleDefault`, `RawDefaults::styles`, and
+  `Metadata::camera_look`.
+- **A Guided Upright says why**: `Applied::upright`, a `GuidedUpright`
+  (`Partial` or `NotApplied`) with its `UprightIssue`, for guides that
+  can't be solved as drawn when `apply_preset` or `apply_settings` measures
+  them on a full decode; guides corrected as nearly as they allow were
+  measured without saying why. `apply_settings` returns `Applied` where it
+  returned the `Recipe`. Its `substitute` names the profile it stood in
+  for one the settings name that the camera lacks, and its `skipped` lists
+  a Kelvin white balance it left out of a rendered file, both of which it
+  used to leave unsaid, and
+  `Notice::GuidedUpright` holds the `UprightIssue` where it held its
+  message, which `{}` still prints.
+- **Additive features**: `ExportRequest` and `GpuBackend` are
+  `#[non_exhaustive]`, as their fields and variants change with the
+  features, so turning one on never stops an app built without it from
+  compiling. An
+  `ExportRequest` is no longer written as a literal (`..ExportRequest::new`
+  included): it is made by `ExportRequest::new` and its fields set in
+  place. Its `ai_denoise` field, which only the `ai-denoise` feature had, is
+  `ExportRequest::set_ai_denoise`, a method with the feature on a type
+  every build with `export` has. A match on a `GpuBackend` has a `_` arm.
+  `Context`, `Photo`, the editor's handles and `ExportRequest` stay
+  `UnwindSafe` and `RefUnwindSafe` with a `gpu-*` feature or `ai-denoise`,
+  where they had lost them.

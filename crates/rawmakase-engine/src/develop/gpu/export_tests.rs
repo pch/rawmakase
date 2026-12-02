@@ -2048,6 +2048,41 @@ fn gpu_pyramid_matches_cpu_for_chroma_luma_texture_and_box_reduce() -> Result<()
         );
         let rms = rms_f32_diff(&gpu_meas.pixels, &cpu_meas.pixels);
         assert!(rms <= 1e-6, "{label} box_reduce: RMS {rms} > 1e-6");
+
+        // 5. Signed crop-clamped box reduction (keeps below-black noise unclipped)
+        let cpu_signed = pipeline::signed_measurement_source(Source::new(&im_crop), 96, true);
+        let gpu_signed = ctx
+            .scoped(|ctx| {
+                let bytes = im_crop.pixels.len() as u64 * 12;
+                let buf = GpuExportContext::ensure_buffer(
+                    &ctx.device,
+                    &mut ctx.buffers.photo,
+                    "Test box_reduce_signed photo",
+                    bytes,
+                    wgpu::BufferUsages::STORAGE
+                        | wgpu::BufferUsages::COPY_DST
+                        | wgpu::BufferUsages::COPY_SRC,
+                );
+                ctx.queue
+                    .write_buffer(&buf, 0, bytemuck::cast_slice(&im_crop.pixels));
+                ctx.pyramid.box_reduce_signed(
+                    ctx,
+                    &buf,
+                    im_crop.width,
+                    im_crop.height,
+                    crop,
+                    mw,
+                    mh,
+                    Cancel::NEVER,
+                )
+            })
+            .unwrap_or_else(|_| panic!("GPU box_reduce_signed failed for {label}"));
+        let gpu_signed = pipeline::finish_measurement_source(
+            reduced_camera_image(&im_crop, mw, mh, gpu_signed),
+            true,
+        );
+        let rms = rms_f32_diff(&gpu_signed.pixels, &cpu_signed.pixels);
+        assert!(rms <= 1e-6, "{label} box_reduce_signed: RMS {rms} > 1e-6");
     }
     Ok(())
 }
@@ -2979,4 +3014,146 @@ fn build_pass_plan_bails_early_on_rotated_unfit_strip() {
         Ok(_) => panic!("expected ExceedsLimits for rotated unfit strip"),
         Err(_) => panic!("expected PerPhoto(ExceedsLimits)"),
     }
+}
+
+/// Hardware GPU regression test: when AI Denoise is active on a raw photo with signed
+/// below-black shadow read noise, both full-photo and source-strip GPU exports must
+/// measure the Contrast pivot on the pre-AI `recovered` image (matching CPU export and
+/// preview) rather than on the AI-blended image whose shadow floor is clamped to `>= 0`.
+#[test]
+#[ignore = "requires a hardware GPU compute adapter"]
+fn gpu_export_with_ai_denoise_matches_cpu_contrast_pivot() -> Result<()> {
+    let (w, h) = (256u32, 256u32);
+    let mut pixels = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let p = if x < 128 && y < 128 {
+                // Dark quadrant with strong zero-mean signed shadow read noise around 0.0005.
+                let noise = if (x ^ y) & 1 == 0 { 0.025 } else { -0.025 };
+                [0.0005 + noise; 3]
+            } else if x >= 224 && y >= 224 {
+                // Bright highlight corner.
+                [0.85; 3]
+            } else {
+                // Midtone body where a shifted Contrast pivot visibly moves output brightness.
+                [0.14, 0.16, 0.12]
+            };
+            pixels.push(p);
+        }
+    }
+    let metadata = Metadata {
+        width: w,
+        height: h,
+        wb: [1.0, 1.0, 1.0],
+        daylight_wb: [1.0, 1.0, 1.0],
+        matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        ..Default::default()
+    };
+    let raw = CameraImage {
+        width: w,
+        height: h,
+        recovered: Default::default(),
+        pixels: pixels.clone().into(),
+        metadata,
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    };
+    // Simulate AI Denoise output whose deep shadows are non-negative (like AiBlend::apply).
+    let ai_pixels: Vec<[f32; 3]> = pixels.iter().map(|p| p.map(|v| v.max(0.0))).collect();
+    let ai_img = CameraImage {
+        pixels: ai_pixels.into(),
+        ..raw.clone()
+    };
+    let ai = crate::develop::AiSource::recover(ai_img, Cancel::NEVER)?;
+
+    let mut r = profiled_recipe(&raw);
+    r.contrast = 0.75;
+    r.ai_denoise.enabled = true;
+    r.ai_denoise.amount = 1.0;
+    let valid = r.checked()?;
+
+    // Confirm the fixture actually triggers a large (> 0.03) pivot bias if measured on the
+    // AI-clamped image instead of pre-AI `recovered`.
+    let raw_signed = crate::develop::pipeline::signed_measurement_source(
+        (&raw).into(),
+        crate::develop::scene_tone::MAX_EDGE,
+        true,
+    );
+    let ai_signed = crate::develop::pipeline::signed_measurement_source(
+        ai.image().as_ref().into(),
+        crate::develop::scene_tone::MAX_EDGE,
+        true,
+    );
+    let raw_luma: Vec<f32> = raw_signed
+        .pixels
+        .iter()
+        .map(|&p| crate::develop::basic_tone::scene_luminance(p))
+        .collect();
+    let ai_luma: Vec<f32> = ai_signed
+        .pixels
+        .iter()
+        .map(|&p| crate::develop::basic_tone::scene_luminance(p))
+        .collect();
+    let pivot_raw = crate::develop::basic_tone::scene_pivot(&raw_luma);
+    let pivot_ai = crate::develop::basic_tone::scene_pivot(&ai_luma);
+    assert!(
+        (pivot_ai - pivot_raw).abs() > 0.03,
+        "fixture must separate raw ({pivot_raw:.4}) and clamped-AI ({pivot_ai:.4}) pivots"
+    );
+
+    let cpu = crate::develop::render_export(
+        &raw,
+        &valid,
+        Some(&ai),
+        0,
+        OutputSpace::Srgb,
+        Cancel::NEVER,
+    )?;
+
+    let backend = ExportBackend::auto();
+    // 1. Full-photo GPU export mode.
+    backend.reset_stats();
+    let gpu_full = backend.render_export(
+        &raw,
+        &valid,
+        Some(&ai),
+        0,
+        OutputSpace::Srgb,
+        ExportFormat::Rgb8,
+        Cancel::NEVER,
+    )?;
+    assert_eq!(backend.status().gpu_renders, 1);
+    assert_eq!(backend.status().cpu_renders, 0);
+    let (max8, diff_px) = max_u8_diff(gpu_full.as_rgb8().unwrap(), &cpu.rgb8());
+    let exact = 1.0 - diff_px as f64 / (w * h) as f64;
+    assert!(
+        max8 <= 1 && exact >= 0.995,
+        "AI Denoise full-photo GPU export drifted from CPU: max8={max8}, exact={exact:.5}"
+    );
+
+    // 2. Source-strip GPU export mode (256 * 256 * 12 = 786,432 B > 350,000 B cap).
+    backend.reset_stats();
+    backend.set_max_binding_override(Some(350_000));
+    let gpu_strip = backend.render_export(
+        &raw,
+        &valid,
+        Some(&ai),
+        0,
+        OutputSpace::Srgb,
+        ExportFormat::Rgb8,
+        Cancel::NEVER,
+    )?;
+    backend.set_max_binding_override(None);
+    assert_eq!(backend.status().gpu_renders, 1);
+    assert_eq!(backend.status().cpu_renders, 0);
+    let (strip_max8, strip_diff) = max_u8_diff(gpu_strip.as_rgb8().unwrap(), &cpu.rgb8());
+    let strip_exact = 1.0 - strip_diff as f64 / (w * h) as f64;
+    assert!(
+        strip_max8 <= 1 && strip_exact >= 0.995,
+        "AI Denoise strip-mode GPU export drifted from CPU: max8={strip_max8}, exact={strip_exact:.5}"
+    );
+    Ok(())
 }

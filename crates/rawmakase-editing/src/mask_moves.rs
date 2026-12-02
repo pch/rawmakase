@@ -1,6 +1,12 @@
-//! Where each mask of a list is once the settings are set as a whole (an
-//! Undo, a History click, a preset): masks have no identity of their own, so
-//! one is known by what it holds and by its neighbours.
+//! Which mask of a list a mask without an identity of the session's
+//! replaces: in each state of a History read back with the edit, step by
+//! step from the settings shown, as the photo opens; and in settings set as
+//! a whole that bring such masks (a preset, a stored snapshot, a paste, the
+//! program's undo log's copy from an earlier opening of the photo). A mask
+//! read from where its identity isn't saved
+//! ([`MaskId`](rawmakase_model::model::masks::MaskId)) is known by what it
+//! holds and by its neighbours, and takes the identity of the mask it is
+//! found to be. Masks the session gave an identity keep it.
 use rawmakase_model::model::masks::MaskGroup;
 use std::ops::Range;
 
@@ -20,6 +26,23 @@ pub(crate) enum Source {
     Elsewhere,
 }
 
+/// Gives each mask of `after` without an identity the one of the mask of
+/// `before` that [`moves`] places there, unless `after` holds that identity
+/// already.
+pub(crate) fn inherit(before: &[MaskGroup], after: &mut [MaskGroup], source: Source) {
+    if after.iter().all(|m| m.id.is_some()) {
+        return;
+    }
+    for (i, j) in moves(before, after, source).into_iter().enumerate() {
+        let (Some(j), Some(id)) = (j, before[i].id) else {
+            continue;
+        };
+        if after[j].id.is_none() && !after.iter().any(|m| m.id == Some(id)) {
+            after[j].id = Some(id);
+        }
+    }
+}
+
 /// Where each mask of `before` is in `after`, by index, or `None` for a mask
 /// that is gone or can't be told apart.
 ///
@@ -33,23 +56,16 @@ pub(crate) enum Source {
 /// up in order where a pair passes [`one_change_apart`]. Anything else is
 /// gone, even when its place holds a mask.
 ///
-/// So a step that changes one mask (a stroke, a slider, its name, a
-/// component added or removed) follows it; a step that renames it and
-/// changes its components at once leaves none. Settings set across several
-/// changes of the list at once (a History click or its Undo, steps that
-/// Auto Sync joined, the program's Undo of a step History no longer has)
-/// are compared only at their two ends, and can pair masks of the same
-/// kinds at the same place that are not the same mask, named or not: a
-/// "Sky" brush mask deleted and a new brush mask named "Person" and edited
-/// in its place, a click back to before the deletion selects "Sky" for
-/// "Person". Such a jump can also leave none for a mask still at its place,
-/// when it edited that mask and changed the list's length. Undo and Redo of a preset or a paste replay it as History, and
-/// can pair its masks with look-alikes of the photo's the same way.
-pub(crate) fn moves(
-    before: &[MaskGroup],
-    after: &[MaskGroup],
-    source: Source,
-) -> Vec<Option<usize>> {
+/// So, step by step through a History read back, a step that changes one
+/// mask (a stroke, a slider, its name, a component added or removed) keeps
+/// its identity; a step that renames it and changes its components at once
+/// gives it a new one. Settings several changes of the list apart (the
+/// program's Undo of steps Auto Sync joined, from an earlier opening) are
+/// compared only at their two ends, and can pair masks of the same kinds at
+/// the same place that are not the same mask, named or not, or give a new
+/// identity to a mask still at its place when the list's length changed
+/// too.
+fn moves(before: &[MaskGroup], after: &[MaskGroup], source: Source) -> Vec<Option<usize>> {
     let head = before.iter().zip(after).take_while(|(b, a)| b == a).count();
     let tail = before[head..]
         .iter()

@@ -193,7 +193,8 @@ pub struct Metadata {
     /// Where `cam_xyz` comes from; read again on open, not saved.
     #[serde(skip)]
     pub matrix_source: MatrixSource,
-    /// The look the camera's JPEGs were made with, by the maker's name for it; read
+    /// The look the camera's JPEGs were made with, by the maker's name for it
+    /// (a stable persisted key matched by picture-style raw defaults); read
     /// again on open, not saved.
     #[serde(skip)]
     pub camera_look: Option<String>,

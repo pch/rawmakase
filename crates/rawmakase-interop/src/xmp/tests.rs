@@ -8,6 +8,50 @@ fn xml(attrs: &str, body: &str) -> String {
         r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><r:RDF xmlns:r="{RDF}"><r:Description xmlns:c="{CRS}" {attrs}>{body}</r:Description></r:RDF></x:xmpmeta>"#
     )
 }
+/// A Look without a UUID resolves only enhanced profiles, never a same-named
+/// non-enhanced DCP.
+#[test]
+#[allow(clippy::approx_constant)] // Exact camera matrix coefficients, not mathematical constants.
+fn look_without_uuid_does_not_match_same_named_dcp() -> Result<()> {
+    let m = Metadata {
+        make: "Fujifilm".into(),
+        model: "X100F".into(),
+        wb: [2., 1., 1.5],
+        cam_xyz: [
+            [1.1434, -0.4948, -0.121],
+            [-0.3746, 1.2042, 0.1903],
+            [-0.0666, 0.1479, 0.5235],
+        ],
+        ..Default::default()
+    };
+    let mut dcp = crate::camera_profiles::open::standard(&m).unwrap();
+    dcp.name = "Same Name".into();
+    assert!(dcp.enhanced.is_none());
+    let profiles = vec![std::sync::Arc::new(dcp)];
+    let xmp_text = xml(
+        r#"c:PresetType="Normal" c:Version="15.0""#,
+        r#"<c:Look><r:Description c:Name="Same Name"/></c:Look>"#,
+    );
+    let preset = parse(Path::new("look-only.xmp"), &xmp_text)?;
+    assert_eq!(preset.look, "Same Name");
+    assert!(!preset.look_available(&m, &profiles));
+    assert!(
+        preset
+            .apply(
+                &Recipe::with_profiles(&m, &profiles),
+                &m,
+                &profiles,
+                None,
+                &crate::lens::lensfun::installed::Handle::none(),
+            )
+            .is_err()
+    );
+    // By contrast, profile_named finds the DCP directly.
+    assert!(profile_named("Same Name", &m, &profiles).is_some());
+    assert!(look_named("Same Name", None, &m, &profiles).is_none());
+    Ok(())
+}
+
 /// Packets and presets of earlier releases named the operators and white balance a
 /// recipe kept from before they were measured. One engine renders every edit now:
 /// those markers are ignored, whatever they say, and no longer written.

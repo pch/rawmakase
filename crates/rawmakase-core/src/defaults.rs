@@ -1,6 +1,6 @@
 //! What a photo without an edit starts from: the raw defaults, as the
 //! desktop's Preferences choose them, and read, ready for each photo.
-use crate::{Context, Preset};
+use crate::{Context, Preset, Profile};
 use rawmakase_interop::raw_defaults::{self as desktop, DevelopDefaults};
 use std::sync::Arc;
 
@@ -17,6 +17,9 @@ pub struct RawDefaults {
     pub camera_overrides: bool,
     /// Each camera's own choice.
     pub cameras: Vec<CameraDefault>,
+    /// Per-(camera, in-camera picture style) choices. Checked before per-camera
+    /// overrides and the global master, regardless of `camera_overrides`.
+    pub styles: Vec<StyleDefault>,
 }
 
 /// What a photo starts from.
@@ -39,6 +42,14 @@ pub enum DefaultChoice {
         /// Its name, for showing the choice.
         name: String,
     },
+    /// A compatible camera profile, look or LUT applied over Adobe Default.
+    Profile {
+        /// The profile's [`Profile::name`].
+        name: String,
+        /// The look's UUID when it is an enhanced look or LUT, so renaming it
+        /// keeps the match.
+        uuid: Option<String>,
+    },
 }
 
 impl DefaultChoice {
@@ -50,7 +61,15 @@ impl DefaultChoice {
         }
     }
 
-    /// The choice as the desktop names it: "Adobe Default", a preset's name.
+    /// Choosing `profile`: a camera profile, look or LUT that fits a camera.
+    /// Returns `None` for `Camera Look (fitted)`, which is fitted to a single
+    /// photo rather than a reusable library profile.
+    pub fn profile(profile: &Profile) -> Option<Self> {
+        desktop::DefaultChoice::profile(&profile.0).map(from_desktop_choice)
+    }
+
+    /// The choice as the desktop names it: "Adobe Default", a profile's or
+    /// preset's name.
     pub fn label(&self) -> String {
         self.desktop().label()
     }
@@ -64,7 +83,21 @@ impl DefaultChoice {
                 id: id.clone(),
                 name: name.clone(),
             },
+            Self::Profile { name, uuid } => desktop::DefaultChoice::Profile {
+                name: name.clone(),
+                uuid: uuid.clone(),
+            },
         }
+    }
+}
+
+fn from_desktop_choice(c: desktop::DefaultChoice) -> DefaultChoice {
+    match c {
+        desktop::DefaultChoice::Adobe => DefaultChoice::Adobe,
+        desktop::DefaultChoice::Rawmakase => DefaultChoice::Rawmakase,
+        desktop::DefaultChoice::CameraSettings => DefaultChoice::CameraSettings,
+        desktop::DefaultChoice::Preset { id, name } => DefaultChoice::Preset { id, name },
+        desktop::DefaultChoice::Profile { name, uuid } => DefaultChoice::Profile { name, uuid },
     }
 }
 
@@ -75,6 +108,18 @@ pub struct CameraDefault {
     /// ILCE-7CR", or the model alone.
     pub camera: String,
     /// What its photos start from.
+    pub choice: DefaultChoice,
+}
+
+/// A camera and in-camera picture style's own choice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StyleDefault {
+    /// The camera, matched by [`CameraDefault::camera`] rules.
+    pub camera: String,
+    /// The in-camera picture style name, matched case-insensitively after
+    /// trimming against [`Metadata::camera_look`](crate::Metadata::camera_look).
+    pub style: String,
+    /// What photos matching both camera and picture style start from.
     pub choice: DefaultChoice,
 }
 
@@ -89,6 +134,15 @@ impl RawDefaults {
                 .map(|c| desktop::CameraDefault {
                     camera: c.camera.clone(),
                     choice: c.choice.desktop(),
+                })
+                .collect(),
+            styles: self
+                .styles
+                .iter()
+                .map(|s| desktop::StyleDefault {
+                    camera: s.camera.clone(),
+                    style: s.style.clone(),
+                    choice: s.choice.desktop(),
                 })
                 .collect(),
         }
@@ -109,24 +163,24 @@ impl Defaults {
     /// The choices these were made from.
     pub fn choices(&self) -> RawDefaults {
         let settings = self.0.settings();
-        let choice = |c: &desktop::DefaultChoice| match c {
-            desktop::DefaultChoice::Adobe => DefaultChoice::Adobe,
-            desktop::DefaultChoice::Rawmakase => DefaultChoice::Rawmakase,
-            desktop::DefaultChoice::CameraSettings => DefaultChoice::CameraSettings,
-            desktop::DefaultChoice::Preset { id, name } => DefaultChoice::Preset {
-                id: id.clone(),
-                name: name.clone(),
-            },
-        };
         RawDefaults {
-            master: choice(&settings.master),
+            master: from_desktop_choice(settings.master.clone()),
             camera_overrides: settings.camera_overrides,
             cameras: settings
                 .cameras
                 .iter()
                 .map(|c| CameraDefault {
                     camera: c.camera.clone(),
-                    choice: choice(&c.choice),
+                    choice: from_desktop_choice(c.choice.clone()),
+                })
+                .collect(),
+            styles: settings
+                .styles
+                .iter()
+                .map(|s| StyleDefault {
+                    camera: s.camera.clone(),
+                    style: s.style.clone(),
+                    choice: from_desktop_choice(s.choice.clone()),
                 })
                 .collect(),
         }

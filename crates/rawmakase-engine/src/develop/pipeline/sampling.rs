@@ -20,6 +20,11 @@ pub(crate) struct Source<'a> {
     pub(crate) measured: Option<&'a std::sync::Arc<CameraImage>>,
     /// Its copy without retouching (see [`Toned::unretouched`]).
     pub(crate) unretouched: Option<&'a std::sync::Arc<CameraImage>>,
+    /// The full-resolution photo box-reduced to `scene_tone::MAX_EDGE` (128 px) without
+    /// `clip_at_black` and before noise reduction or retouching, so high-ISO zero-mean
+    /// shadow read noise averages cleanly instead of rectifying upward when measuring
+    /// Camera Raw's Contrast pivot.
+    pub(crate) signed_measured: Option<&'a std::sync::Arc<CameraImage>>,
     /// Where the measures of that copy are kept (see [`Toned::measures`]).
     pub(crate) measures: Option<&'a crate::develop::stage_cache::MeasuresCache>,
     /// Crop override for negative measurements while displaying the uncropped frame.
@@ -32,6 +37,7 @@ impl<'a> Source<'a> {
             untextured: None,
             measured: None,
             unretouched: None,
+            signed_measured: None,
             measures: None,
             measure_crop: None,
         }
@@ -65,6 +71,9 @@ pub(crate) struct Toned {
     /// `measured` without red eye corrections and spot removal (the same copy without
     /// them), for the photo's darkest level (`PhotoMeasures::dark`).
     pub(crate) unretouched: Option<std::sync::Arc<CameraImage>>,
+    /// The signed (unclipped) `MAX_EDGE` measurement copy for Contrast pivot measurement
+    /// (see [`Source::signed_measured`]).
+    pub(crate) signed_measured: Option<std::sync::Arc<CameraImage>>,
     /// The stage cache's measures of `measured`, so slider edits that do not change
     /// them reuse them; without it each render measures the photo.
     pub(crate) measures: Option<std::sync::Arc<crate::develop::stage_cache::MeasuresCache>>,
@@ -77,6 +86,7 @@ impl Toned {
             untextured: self.untextured.as_deref(),
             measured: self.measured.as_ref(),
             unretouched: self.unretouched.as_ref(),
+            signed_measured: self.signed_measured.as_ref(),
             measures: self.measures.as_deref(),
             measure_crop: self.measure_crop,
             ..Source::new(&self.image)
@@ -136,6 +146,16 @@ pub fn preview(im: &CameraImage, max: u32) -> CameraImage {
 /// would leave out of frame.
 pub(crate) fn measurement_source(im: Source, max: u32, file_correction: bool) -> CameraImage {
     finish_measurement_source(crop_clamped_preview(im, max), file_correction)
+}
+/// As [`measurement_source`], but integrates signed below-black demosaiced noise samples
+/// without `clip_at_black` so zero-mean shadow noise averages out before measuring
+/// Camera Raw's Contrast pivot.
+pub(crate) fn signed_measurement_source(
+    im: Source,
+    max: u32,
+    file_correction: bool,
+) -> CameraImage {
+    finish_measurement_source(crop_clamped_preview_mode(im, max, false), file_correction)
 }
 /// Dimensions of [`crop_clamped_preview`] for a `width` × `height` image reduced to `max`.
 pub(crate) fn measurement_size(width: u32, height: u32, max: u32) -> (u32, u32) {
@@ -230,12 +250,15 @@ pub(crate) fn finish_measurement_source(
 /// to the nearest active pixel before box integration so out-of-crop borders do not
 /// bleed black into the copy or drag down `PhotoMeasures::dark` and the tone histogram.
 fn crop_clamped_preview(im: Source, max: u32) -> CameraImage {
+    crop_clamped_preview_mode(im, max, true)
+}
+fn crop_clamped_preview_mode(im: Source, max: u32, clip_black: bool) -> CameraImage {
     let crop = crate::develop::local_tone::inner_crop_rect(im.image)
         .map(|[x0, y0, x1, y1]| (x0 as u32, y0 as u32, x1 as u32, y1 as u32));
-    // Clip negative demosaiced noise samples with `clip_at_black` before box
-    // reduction so `PhotoMeasures::dark`, `default_black`, and the local-tone
-    // measurement copy stay calibrated to non-negative shadow levels without
-    // introducing color bias.
+    // When `clip_black` is true, clip negative demosaiced noise samples with
+    // `clip_at_black` before box reduction so `PhotoMeasures::dark`, `default_black`,
+    // and the local-tone measurement copy stay calibrated to non-negative shadow levels
+    // without introducing color bias.
     let read = |i: usize| {
         let p = match crop {
             Some((x0, y0, x1, y1)) => {
@@ -245,7 +268,11 @@ fn crop_clamped_preview(im: Source, max: u32) -> CameraImage {
             }
             None => im.px(i),
         };
-        crate::develop::color_noise::clip_at_black(p)
+        if clip_black {
+            crate::develop::color_noise::clip_at_black(p)
+        } else {
+            p
+        }
     };
     let (w, h) = measurement_size(im.width, im.height, max);
     let pixels = if (w, h) == (im.width, im.height) {

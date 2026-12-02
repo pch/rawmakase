@@ -116,6 +116,12 @@ pub fn file_camera_names(path: &Path) -> Result<FileNames> {
 pub fn maker_name(file_make: &str) -> String {
     rawmakase_raw::maker_name(file_make)
 }
+/// Curated in-camera picture style names for `make`, drawn from the RAW
+/// decoder's vendor tables so UI suggestions match emitted
+/// `Metadata::camera_look` keys.
+pub fn known_camera_looks(make: &str) -> &'static [&'static str] {
+    rawmakase_raw::known_camera_looks(make)
+}
 /// When the CR3, CRW, MRW or X3F at `path` was taken, in the form and by
 /// the fallbacks of `exif::capture_time`, which can't read these files'
 /// dates: read from the few parts of the file that hold them, nothing

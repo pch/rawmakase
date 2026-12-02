@@ -500,3 +500,37 @@ fn shift_cmd_c_and_v_reach_develop_though_winit_reads_them_as_the_clipboard() {
     frame(&mut editor, egui::Event::Copy, egui::Modifiers::COMMAND);
     assert!(editor.modal.is_none());
 }
+
+/// The reference card over Develop, searched for its slider rows:
+/// `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]).
+#[test]
+fn shots_of_the_reference_card_in_develop() {
+    use crate::app::testing::blue_image;
+    crate::app::ui::shots::shot(
+        "reference-card-develop-slider",
+        egui::vec2(1300., 1000.),
+        |e, ctx| {
+            e.module = Module::Develop;
+            e.onboarding.visible = false;
+            e.document.metadata = Some(blue_image().metadata.clone());
+            e.document.set_image(blue_image());
+            e.view.shortcuts = true;
+            ctx.data_mut(|d| {
+                d.insert_temp(
+                    egui::Id::new("keyboard-shortcuts-query"),
+                    "slider".to_string(),
+                )
+            });
+        },
+        |e, ctx| {
+            let mut ui = egui::Ui::new(
+                ctx.clone(),
+                egui::Id::new("reference-card-shot"),
+                egui::UiBuilder::new()
+                    .layer_id(egui::LayerId::background())
+                    .max_rect(ctx.content_rect()),
+            );
+            e.draw(&mut ui);
+        },
+    );
+}

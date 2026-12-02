@@ -1,5 +1,5 @@
-//! Develop's tab panel beside the adjustments: Presets, and Snapshots over
-//! History, one at a time. A slim rail at the window's right edge first
+//! Develop's tab panel beside the adjustments: Presets, Looks, and Snapshots
+//! over History, one at a time. A slim rail at the window's right edge first
 //! switches the adjustments panel between Edit and the Crop, Remove, Red Eye
 //! and Masking drawers, then, under them, switches the tab; the open tab's
 //! button folds the panel and any brings it back. A window too narrow for it
@@ -21,8 +21,9 @@ const PANEL_WIDTH: f32 = 245.;
 /// The photo's narrowest width before the tab panel folds by itself.
 const PHOTO_MIN: f32 = 400.;
 /// The tabs, top to bottom on the rail, with their icons and names.
-const TABS: [(DevelopTab, Icon, &str); 2] = [
+const TABS: [(DevelopTab, Icon, &str); 3] = [
     (DevelopTab::Presets, Icon::Presets, "Presets"),
+    (DevelopTab::Looks, Icon::Looks, "Looks"),
     (DevelopTab::History, Icon::History, "History"),
 ];
 
@@ -142,7 +143,7 @@ impl Editor {
     }
     /// Opens the tab panel on its tab, in a narrow window too; false if the
     /// layout could not be saved.
-    pub(super) fn open_develop_tabs(&mut self) -> bool {
+    pub(in crate::app) fn open_develop_tabs(&mut self) -> bool {
         let room = self
             .context
             .data(|d| d.get_temp::<bool>(room_id()).unwrap_or(true));
@@ -181,11 +182,14 @@ impl Editor {
     /// The tab panel between the adjustments and the photo, if `open`.
     pub(in crate::app) fn develop_tab_panel(&mut self, ui: &mut egui::Ui, open: bool) {
         // A tab not drawn this frame (folded or too narrow) lets go of what
-        // it was doing: Presets ends a preview it was showing, History saves
-        // a snapshot name being typed.
+        // it was doing: Presets and Looks end a preview they were showing,
+        // History saves a snapshot name being typed.
         let drawn = open.then_some(self.panels.develop_tab);
         if drawn != Some(DevelopTab::Presets) && self.presets.hover.is_some() {
             self.end_preset_hover();
+        }
+        if drawn != Some(DevelopTab::Looks) && self.looks.hover.is_some() {
+            self.end_look_hover();
         }
         if drawn != Some(DevelopTab::History) {
             self.commit_snapshot_rename();
@@ -205,6 +209,7 @@ impl Editor {
                 let _side = SectionSide::enter(ui, SectionGroup::DevelopLeft);
                 match self.panels.develop_tab {
                     DevelopTab::Presets => self.presets_ui(ui),
+                    DevelopTab::Looks => self.looks_ui(ui),
                     DevelopTab::History => self.history_tab(ui),
                 }
             });

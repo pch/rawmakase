@@ -1068,13 +1068,15 @@ fn clicking_the_selected_mask_again_selects_none() {
     harness.run_steps(10);
     let e = harness.state().as_ref().unwrap();
     assert_eq!(e.selected_mask(), Some(0), "a double-click keeps it");
-    assert_eq!(e.view.masking.renaming.as_ref().map(|r| r.mask), Some(0));
+    assert_eq!(
+        e.view.masking.renaming.as_ref().map(|r| r.mask),
+        e.document.edit.recipe().masks[0].id
+    );
 }
 
 /// A gradient chosen from a mask's Subtract menu and still waiting to be
-/// drawn is dropped once Undo brings other masks: the selected place may name
-/// another mask by then (one put back before it), or none (the mask's own
-/// creation undone), and the drag adds nothing.
+/// drawn is dropped once Undo takes that mask away (its own creation
+/// undone): the drag adds nothing, and makes no new mask of it.
 #[test]
 fn a_waiting_gradient_with_an_operation_does_not_outlive_undo() {
     use crate::app::develop::tools::mask_tool::Kind;
@@ -1160,35 +1162,8 @@ fn a_waiting_gradient_with_an_operation_does_not_outlive_undo() {
     editor.view.set_tool(crate::app::develop::state::Tool::Mask);
     frame(&mut editor, vec![]);
 
-    // Delete A, so B is first; Subtract a gradient from B; Undo brings A
-    // back where B was.
-    editor.select_mask(Some(0), None);
-    frame(
-        &mut editor,
-        vec![egui::Event::Key {
-            key: egui::Key::Delete,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        }],
-    );
-    assert_eq!(editor.document.edit.recipe().masks.len(), 2);
-    // B's row, clicked, selects it with its first component, a brush.
-    editor.select_mask(Some(0), Some(0));
-    subtract_linear(&mut editor);
-    editor.undo();
     let restored = editor.document.edit.recipe().masks.clone();
     assert_eq!(restored, [mask("A"), mask("B"), mask("C")]);
-    // With the gradient dropped, the drag paints no stroke on A's brush
-    // either: the selection, which named B by place, goes with it.
-    drag(&mut editor, Pos2::new(100., 40.), Pos2::new(100., 160.));
-    assert_eq!(
-        editor.document.edit.recipe().masks,
-        restored,
-        "A is left as it was"
-    );
-    assert_eq!(editor.selected_mask(), None, "B's row is deselected");
 
     // Make a mask, Subtract a gradient from it, then undo its making.
     in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Brush, None));
@@ -1203,6 +1178,7 @@ fn a_waiting_gradient_with_an_operation_does_not_outlive_undo() {
         restored,
         "no new mask is made of it"
     );
+    assert_eq!(editor.selected_mask(), None);
 }
 
 /// An editor in Masking on a 400×400 photo shown at 200×200, with `masks`.
@@ -1300,68 +1276,56 @@ fn delete_key() -> egui::Event {
     }
 }
 
-/// The press that starts a gradient waiting for B's Subtract, followed by
-/// Undo and the pointer's first move in one frame: the drag that starts in
-/// the frame the gradient is dropped moves nothing, neither the handle of the
-/// mask Undo put where B was nor that mask's pin.
+/// The press that starts a gradient waiting for a new mask's Subtract,
+/// followed by the Undo that takes that mask away and the pointer's first
+/// move in one frame: the drag that starts in the frame the gradient is
+/// dropped moves nothing, not A's pin.
+///
+/// A handle shows only on the selected mask, and a gradient waiting with an
+/// operation waits on the selected mask, so once Undo takes that mask away
+/// (dropping the gradient) no mask's handles show under the press: only a
+/// pin can be reached.
 #[test]
 fn no_drag_starts_in_the_frame_a_waiting_gradient_is_dropped() {
     use crate::app::develop::tools::mask_tool::Kind;
-    use crate::model::masks::{MaskComponent, MaskGroup, MaskOp, MaskShape};
-    // A is a gradient: its start handle is at (60, 100) on screen, its pin
-    // and middle handle at the photo's centre.
-    let a = MaskGroup {
-        name: "A".into(),
-        components: vec![MaskComponent::new(MaskShape::Linear {
-            from: [0.3, 0.5],
-            to: [0.7, 0.5],
-        })],
-        ..Default::default()
-    };
-    for (what, press) in [
-        ("handle", Pos2::new(60., 100.)),
-        ("pin", Pos2::new(100., 100.)),
-    ] {
-        let ctx = egui::Context::default();
-        let mut editor = masking_on_photo(&ctx, vec![a.clone(), brush_mask("B"), brush_mask("C")]);
-        // Control: with A selected, or with none, a drag from there moves A.
-        if what == "handle" {
-            editor.select_mask(Some(0), Some(0));
-        }
-        photo_frame(
-            &mut editor,
-            vec![egui::Event::PointerMoved(press), primary(press, true)],
-        );
-        drag_on_from(&mut editor, press);
-        assert_ne!(editor.document.edit.recipe().masks[0], a, "control: {what}");
-        editor.undo();
-        assert_eq!(editor.document.edit.recipe().masks[0], a);
+    use crate::model::masks::MaskOp;
+    // A is a gradient: its pin at the photo's centre.
+    let a = gradient_a();
+    let pin = Pos2::new(100., 100.);
+    let ctx = egui::Context::default();
+    let mut editor = masking_on_photo(&ctx, vec![a.clone(), brush_mask("B"), brush_mask("C")]);
+    // Control: with none selected, a drag from there moves A.
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(pin), primary(pin, true)],
+    );
+    drag_on_from(&mut editor, pin);
+    assert_ne!(editor.document.edit.recipe().masks[0], a, "control");
+    editor.undo();
+    assert_eq!(editor.document.edit.recipe().masks[0], a);
 
-        // Delete A; B's row; Subtract ▸ Linear.
-        editor.select_mask(Some(0), Some(0));
-        photo_frame(&mut editor, vec![delete_key()]);
-        assert_eq!(editor.document.edit.recipe().masks.len(), 2);
-        editor.select_mask(Some(0), Some(0));
-        in_edit_frame(&ctx, &mut editor, |e| {
-            e.create_mask(Kind::Linear, Some(MaskOp::Subtract))
-        });
-        // The button goes down to draw the gradient; Undo comes before the
-        // pointer's first move.
-        photo_frame(
-            &mut editor,
-            vec![egui::Event::PointerMoved(press), primary(press, true)],
-        );
-        editor.undo();
-        let restored = editor.document.edit.recipe().masks.clone();
-        assert_eq!(restored, [a.clone(), brush_mask("B"), brush_mask("C")]);
-        drag_on_from(&mut editor, press);
-        assert_eq!(editor.selected_mask(), None, "{what}: deselected");
-        assert_eq!(
-            editor.document.edit.recipe().masks,
-            restored,
-            "{what}: A is left as it was"
-        );
-    }
+    // A new mask, then Subtract ▸ Linear on it.
+    in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Brush, None));
+    assert_eq!(editor.document.edit.recipe().masks.len(), 4);
+    in_edit_frame(&ctx, &mut editor, |e| {
+        e.create_mask(Kind::Linear, Some(MaskOp::Subtract))
+    });
+    // The button goes down to draw the gradient; Undo comes before the
+    // pointer's first move.
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(pin), primary(pin, true)],
+    );
+    editor.undo();
+    let restored = editor.document.edit.recipe().masks.clone();
+    assert_eq!(restored, [a, brush_mask("B"), brush_mask("C")]);
+    drag_on_from(&mut editor, pin);
+    assert_eq!(editor.selected_mask(), None, "deselected");
+    assert_eq!(
+        editor.document.edit.recipe().masks,
+        restored,
+        "A is left as it was"
+    );
 }
 
 /// One frame of Develop's shortcuts, then the photo in Masking, as the
@@ -1384,31 +1348,18 @@ fn shortcut_frame(editor: &mut Editor, events: Vec<egui::Event>) {
     output.textures_delta.clear();
 }
 
-/// The press that starts a gradient waiting for B's Subtract, held through
-/// Cmd+Z in a frame of its own, then moved in a later one: the press was
-/// made to draw the dropped gradient, so the drag it starts moves no pin of
-/// the mask Undo put where B was, however many frames later it starts.
+/// The press that starts a gradient waiting for a new mask's Subtract, held
+/// through the Cmd+Z that takes that mask away, in a frame of its own, then
+/// moved in a later one: the press was made to draw the dropped gradient, so
+/// the drag it starts moves no pin of A's, however many frames later it
+/// starts.
 #[test]
 fn a_press_held_through_the_undo_that_drops_its_gradient_drags_nothing() {
-    use crate::app::develop::tools::mask_tool::Kind;
-    use crate::model::masks::{MaskComponent, MaskGroup, MaskOp, MaskShape};
-    let a = MaskGroup {
-        name: "A".into(),
-        components: vec![MaskComponent::new(MaskShape::Linear {
-            from: [0.3, 0.5],
-            to: [0.7, 0.5],
-        })],
-        ..Default::default()
-    };
+    let a = gradient_a();
     let ctx = egui::Context::default();
-    let mut editor = masking_on_photo(&ctx, vec![a.clone(), brush_mask("B"), brush_mask("C")]);
-    editor.select_mask(Some(0), Some(0));
-    photo_frame(&mut editor, vec![delete_key()]);
-    editor.select_mask(Some(0), Some(0));
-    in_edit_frame(&ctx, &mut editor, |e| {
-        e.create_mask(Kind::Linear, Some(MaskOp::Subtract))
-    });
-    // Pressed where A's pin was, held.
+    let mut editor = subtract_waiting_on_a_new_mask(&ctx);
+    assert_eq!(editor.document.edit.recipe().masks[0], a);
+    // Pressed on A's pin, held.
     let pin = Pos2::new(100., 100.);
     photo_frame(
         &mut editor,
@@ -1518,21 +1469,21 @@ fn escape_key() -> egui::Event {
         modifiers: egui::Modifiers::NONE,
     }
 }
-/// Masks B and C, A deleted before them, and a Subtract gradient waiting
-/// on B, selected with its first component (a brush).
-fn subtract_waiting_after_delete(ctx: &egui::Context) -> Editor {
+/// Masks A (a gradient), B and C, then a brush mask made after them as a
+/// step of its own, selected, with a Subtract gradient waiting on it: Undo
+/// takes the new mask away, and the gradient with it.
+fn subtract_waiting_on_a_new_mask(ctx: &egui::Context) -> Editor {
     use crate::app::develop::tools::mask_tool::Kind;
     use crate::model::masks::MaskOp;
     let mut editor = masking_on_photo(ctx, vec![gradient_a(), brush_mask("B"), brush_mask("C")]);
-    editor.select_mask(Some(0), Some(0));
-    photo_frame(&mut editor, vec![delete_key()]);
-    editor.select_mask(Some(0), Some(0));
+    in_edit_frame(ctx, &mut editor, |e| e.create_mask(Kind::Brush, None));
+    assert_eq!(editor.selected_mask(), Some(3), "the new mask");
     in_edit_frame(ctx, &mut editor, |e| {
         e.create_mask(Kind::Linear, Some(MaskOp::Subtract))
     });
     editor
 }
-/// Where A's pin is once Undo puts A back.
+/// Where A's pin is.
 const PIN: Pos2 = Pos2::new(100., 100.);
 
 /// The press held through the Undo that drops its gradient is spent
@@ -1540,7 +1491,7 @@ const PIN: Pos2 = Pos2::new(100., 100.);
 #[test]
 fn a_secondary_press_held_through_the_undo_drags_nothing() {
     let ctx = egui::Context::default();
-    let mut editor = subtract_waiting_after_delete(&ctx);
+    let mut editor = subtract_waiting_on_a_new_mask(&ctx);
     let right = egui::PointerButton::Secondary;
     photo_frame(
         &mut editor,
@@ -1631,7 +1582,7 @@ fn the_release_of_a_press_held_through_escape_paints_nothing() {
 #[test]
 fn the_release_of_a_press_held_through_the_undo_does_not_zoom() {
     let ctx = egui::Context::default();
-    let mut editor = subtract_waiting_after_delete(&ctx);
+    let mut editor = subtract_waiting_on_a_new_mask(&ctx);
     let away = Pos2::new(40., 160.);
     photo_frame(
         &mut editor,
@@ -1655,7 +1606,7 @@ fn the_release_of_a_press_held_through_the_undo_does_not_zoom() {
 #[test]
 fn the_press_after_a_spent_one_drags_even_in_the_same_frame() {
     let ctx = egui::Context::default();
-    let mut editor = subtract_waiting_after_delete(&ctx);
+    let mut editor = subtract_waiting_on_a_new_mask(&ctx);
     photo_frame(
         &mut editor,
         vec![egui::Event::PointerMoved(PIN), primary(PIN, true)],
@@ -1682,7 +1633,7 @@ fn the_press_after_a_spent_one_drags_even_in_the_same_frame() {
 fn the_press_after_a_spent_one_let_go_outside_masking_drags() {
     use crate::app::develop::state::Tool;
     let ctx = egui::Context::default();
-    let mut editor = subtract_waiting_after_delete(&ctx);
+    let mut editor = subtract_waiting_on_a_new_mask(&ctx);
     photo_frame(
         &mut editor,
         vec![egui::Event::PointerMoved(PIN), primary(PIN, true)],
@@ -1715,6 +1666,40 @@ fn the_press_after_a_spent_one_let_go_outside_masking_drags() {
     );
 }
 
+/// A gradient chosen from B's Subtract menu waits on B wherever an Undo
+/// moves it: A deleted, Subtract ▸ Linear on B, then Undo puts A back before
+/// B, and the drag subtracts the gradient from B, leaving A as it was.
+#[test]
+fn a_waiting_gradient_goes_to_its_mask_wherever_undo_moved_it() {
+    use crate::app::develop::tools::mask_tool::Kind;
+    use crate::model::masks::MaskOp;
+    let ctx = egui::Context::default();
+    let mut editor = masking_on_photo(&ctx, vec![gradient_a(), brush_mask("B"), brush_mask("C")]);
+    editor.select_mask(Some(0), Some(0));
+    photo_frame(&mut editor, vec![delete_key()]);
+    editor.select_mask(Some(0), Some(0));
+    in_edit_frame(&ctx, &mut editor, |e| {
+        e.create_mask(Kind::Linear, Some(MaskOp::Subtract))
+    });
+    shortcut_frame(&mut editor, undo_keys());
+    assert_eq!(
+        editor.document.edit.recipe().masks,
+        [gradient_a(), brush_mask("B"), brush_mask("C")],
+        "undone"
+    );
+    assert_eq!(editor.selected_mask(), Some(1), "B stays selected");
+    let at = Pos2::new(40., 150.);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(at), primary(at, true)],
+    );
+    drag_on_from(&mut editor, at);
+    let masks = &editor.document.edit.recipe().masks;
+    assert_eq!(masks[0], gradient_a(), "A is left as it was");
+    let ops: Vec<_> = masks[1].components.iter().map(|c| c.op).collect();
+    assert_eq!(ops, [MaskOp::Add, MaskOp::Subtract], "subtracted from B");
+}
+
 /// Shift+W pressed and let go.
 fn shift_w() -> Vec<egui::Event> {
     let w = |pressed| egui::Event::Key {
@@ -1739,7 +1724,7 @@ fn the_release_of_a_spent_press_once_masking_is_closed_does_not_zoom() {
     use crate::app::develop::state::Tool;
     for (closer, keys) in [("Escape", vec![escape_key()]), ("Shift+W", shift_w())] {
         let ctx = egui::Context::default();
-        let mut editor = subtract_waiting_after_delete(&ctx);
+        let mut editor = subtract_waiting_on_a_new_mask(&ctx);
         let away = Pos2::new(40., 160.);
         photo_frame(
             &mut editor,
@@ -1799,7 +1784,7 @@ fn a_press_in_the_frame_of_the_key_that_drops_its_gradient_drags_nothing() {
 #[test]
 fn a_click_right_after_a_spent_release_zooms() {
     let ctx = egui::Context::default();
-    let mut editor = subtract_waiting_after_delete(&ctx);
+    let mut editor = subtract_waiting_on_a_new_mask(&ctx);
     let away = Pos2::new(40., 160.);
     photo_frame(
         &mut editor,
@@ -1818,7 +1803,7 @@ fn a_click_right_after_a_spent_release_zooms() {
 #[test]
 fn a_second_button_pressed_during_a_spent_press_drags_nothing() {
     let ctx = egui::Context::default();
-    let mut editor = subtract_waiting_after_delete(&ctx);
+    let mut editor = subtract_waiting_on_a_new_mask(&ctx);
     let right = egui::PointerButton::Secondary;
     photo_frame(
         &mut editor,
@@ -1933,7 +1918,7 @@ fn a_gradient_replaced_while_drawn_is_not_made_on_release() {
 fn another_tools_key_drops_a_waiting_gradient() {
     use crate::app::develop::state::Tool;
     let ctx = egui::Context::default();
-    let mut editor = subtract_waiting_after_delete(&ctx);
+    let mut editor = subtract_waiting_on_a_new_mask(&ctx);
     assert!(editor.view.masking.is_placing());
     let w = |pressed| egui::Event::Key {
         key: egui::Key::W,
@@ -2006,6 +1991,7 @@ fn photo_frame_at(editor: &mut Editor, time: f64, events: Vec<egui::Event>) {
     );
     output.textures_delta.clear();
 }
+
 /// A press at `at` and `time`, held through the Undo that drops the
 /// gradient it was made to draw, let go without moving 0.1 s later: egui
 /// counts that release as a click.
@@ -2020,6 +2006,7 @@ fn spent_click_at(editor: &mut Editor, at: Pos2, time: f64) {
     photo_frame_at(editor, time + 0.1, vec![primary(at, false)]);
     assert!(!editor.view.zoom.on, "the spent release zooms nothing");
 }
+
 fn click_at(editor: &mut Editor, at: Pos2, time: f64) {
     photo_frame_at(editor, time, vec![primary(at, true)]);
     photo_frame_at(editor, time + 0.05, vec![primary(at, false)]);
@@ -2031,7 +2018,7 @@ fn click_at(editor: &mut Editor, at: Pos2, time: f64) {
 #[test]
 fn a_click_after_another_and_a_spent_release_zooms() {
     let ctx = egui::Context::default();
-    let mut editor = subtract_waiting_after_delete(&ctx);
+    let mut editor = subtract_waiting_on_a_new_mask(&ctx);
     let away = Pos2::new(40., 160.);
     // On the photo far from it, while the gradient waits: it does nothing.
     let elsewhere = Pos2::new(160., 40.);
@@ -2048,7 +2035,7 @@ fn a_click_after_another_and_a_spent_release_zooms() {
 #[test]
 fn a_click_after_a_spent_two_button_release_zooms() {
     let ctx = egui::Context::default();
-    let mut editor = subtract_waiting_after_delete(&ctx);
+    let mut editor = subtract_waiting_on_a_new_mask(&ctx);
     let away = Pos2::new(40., 160.);
     let middle = egui::PointerButton::Middle;
     photo_frame(
@@ -2072,7 +2059,7 @@ fn a_click_after_a_spent_two_button_release_zooms() {
 #[test]
 fn clicks_after_a_spent_release_past_the_double_click_time_each_zoom() {
     let ctx = egui::Context::default();
-    let mut editor = subtract_waiting_after_delete(&ctx);
+    let mut editor = subtract_waiting_on_a_new_mask(&ctx);
     let away = Pos2::new(40., 160.);
     spent_click_at(&mut editor, away, 10.);
     click_at(&mut editor, away, 10.2);
@@ -2087,7 +2074,7 @@ fn clicks_after_a_spent_release_past_the_double_click_time_each_zoom() {
 #[test]
 fn a_click_is_where_it_was_let_go() {
     let ctx = egui::Context::default();
-    let mut editor = subtract_waiting_after_delete(&ctx);
+    let mut editor = subtract_waiting_on_a_new_mask(&ctx);
     let away = Pos2::new(40., 160.);
     spent_click_at(&mut editor, away, 10.);
     photo_frame_at(&mut editor, 10.2, vec![primary(away, true)]);
@@ -2110,7 +2097,7 @@ fn a_click_is_where_it_was_let_go() {
 #[test]
 fn a_double_click_after_a_spent_release_zooms_once() {
     let ctx = egui::Context::default();
-    let mut editor = subtract_waiting_after_delete(&ctx);
+    let mut editor = subtract_waiting_on_a_new_mask(&ctx);
     let away = Pos2::new(40., 160.);
     spent_click_at(&mut editor, away, 10.);
     click_at(&mut editor, away, 10.2);
@@ -2258,6 +2245,42 @@ fn a_history_click_back_one_step_keeps_the_mask_selected() {
         let at = steps[applied - 2].at();
         assert!(e.document.edit.jump(at));
     });
+}
+
+/// A step that renames B and adds a component to it at once, undone: B
+/// stays selected, as the session knows it by its identity, not by what it
+/// holds.
+#[test]
+fn undoing_a_rename_with_a_new_component_keeps_the_mask_selected() {
+    let e = b_stays_selected_through(
+        brush_mask("B"),
+        |e| {
+            subtract_a_range(e);
+            e.document.edit.recipe_mut().masks[1].name = "Sky".into();
+        },
+        undo_key_frame,
+    );
+    assert_eq!(e.document.edit.recipe().masks[1], brush_mask("B"));
+}
+
+/// A History click back over a rename of B and, in a later step, a
+/// component added to it: B stays selected.
+#[test]
+fn a_history_click_back_over_a_rename_and_a_new_component_keeps_the_mask_selected() {
+    let ctx = egui::Context::default();
+    let mut editor = masking_on_photo(&ctx, vec![brush_mask("A"), brush_mask("B")]);
+    editor.select_mask(Some(1), Some(0));
+    let start = editor.document.edit.history().steps().1;
+    in_edit_frame(&ctx, &mut editor, |e| {
+        e.document.edit.recipe_mut().masks[1].name = "Sky".into()
+    });
+    in_edit_frame(&ctx, &mut editor, subtract_a_range);
+    assert_eq!(editor.document.edit.history().steps().1, start + 2);
+    let at = editor.document.edit.history().steps().0[start - 1].at();
+    assert!(editor.document.edit.jump(at));
+    photo_frame(&mut editor, vec![]);
+    assert_eq!(editor.document.edit.recipe().masks[1], brush_mask("B"));
+    assert_eq!(editor.selected_mask(), Some(1), "B stays selected");
 }
 
 /// Two masks just alike, made from the same button and not yet painted,

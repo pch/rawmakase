@@ -209,6 +209,7 @@ fn a100(t: &TiffFile) -> Result<RawInfo> {
     }));
     info.cam_mul = mrw.cam_mul;
     info.presets = mrw.presets;
+    info.camera_look = sony::camera_look(t);
     info.plan = Plan::Arw(ArwPlan {
         width,
         height,

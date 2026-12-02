@@ -399,6 +399,14 @@ impl History {
             self.record(before, current);
         }
     }
+    /// Abandons a pointer gesture still in progress: returns the settings it
+    /// began from, for the caller to go back to, and drops the name given for
+    /// its step. Nothing is recorded. `None` when no gesture is under way.
+    pub fn cancel_gesture(&mut self) -> Option<Recipe> {
+        let before = self.gesture.take()?;
+        self.label = None;
+        Some(before)
+    }
     /// Undo, redo or a History click changed the recipe this frame, not an edit.
     pub fn is_replaying(&self) -> bool {
         self.replaying
@@ -464,6 +472,19 @@ impl History {
         self.undo
             .push_back((std::mem::replace(current, next), step));
         true
+    }
+    /// The states before the one shown, nearest first, and the states
+    /// undone after it, nearest first.
+    pub(crate) fn neighbours_mut(
+        &mut self,
+    ) -> (
+        impl Iterator<Item = &mut Recipe>,
+        impl Iterator<Item = &mut Recipe>,
+    ) {
+        (
+            self.undo.iter_mut().rev().map(|(r, _)| r),
+            self.redo.iter_mut().rev().map(|(r, _)| r),
+        )
     }
     /// Every recorded state, to update what is derived from the photo rather than
     /// edited, such as Upright's analysis.
@@ -645,8 +666,12 @@ fn red_eye_step(before: &Recipe, after: &Recipe) -> String {
         std::cmp::Ordering::Less => ("Delete", kind(b)),
         std::cmp::Ordering::Equal => ("Update", kind(a)),
     };
-    let name = kind.unwrap_or_default().name();
-    format!("{verb} {name} Correction")
+    red_eye_step_name(verb, kind.unwrap_or_default())
+}
+/// Lightroom's name for a red eye edit: `verb` ("Add", "Update", "Delete")
+/// and the correction's type, as "Update Pet Eye Correction".
+pub(crate) fn red_eye_step_name(verb: &str, kind: model::red_eye::EyeKind) -> String {
+    format!("{verb} {} Correction", kind.name())
 }
 /// Lightroom names spot edits by mode: "Spot Removal", "Clone", "Delete Spot".
 fn retouch_step(before: &Recipe, after: &Recipe) -> &'static str {
