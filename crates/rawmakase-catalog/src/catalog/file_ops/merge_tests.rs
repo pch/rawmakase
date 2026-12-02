@@ -741,3 +741,26 @@ fn a_photo_kept_as_well_passes_over_a_name_arriving_in_another_case() {
     let plan = planned(&fx, moving(&fx, "a/d1", "b"), &Faulty::default(), KEEP_BOTH);
     assert_eq!(kept_as(&plan), "IMG_001-3.RAF");
 }
+
+/// On a drive with no Trash (an SMB share, a USB stick on Windows), a
+/// duplicate stays where it is, and the question counts it so.
+#[test]
+fn a_duplicate_on_a_drive_with_no_trash_stays() -> Result<()> {
+    let fx = duplicate();
+    let mut trash = FakeTrash::new(&fx);
+    trash.support = TrashSupport::No;
+    let mut plan = plan::plan_as(
+        &fx.cat,
+        moving(&fx, "a/d1", "b"),
+        &Faulty::default(),
+        Some(&trash),
+        plan::new_batch()?,
+        merge::Watch::NONE,
+    )?;
+    plan.choose(Some(TRASH));
+    let [m] = &plan.summary().merges[..] else {
+        panic!("{:?}", plan.summary())
+    };
+    assert_eq!((m.duplicates, m.duplicates_kept), (1, 1), "{m:?}");
+    Ok(())
+}

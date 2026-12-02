@@ -276,6 +276,9 @@ const UNKNOWN: &str = "The catalog doesn't know it.";
 const WORK: &str = "It has work in the catalog (virtual copies, an edit, a rotation, a rating, a flag, a label, keywords, metadata, collections or a stack) that the Trash would lose.";
 /// Why a duplicate whose copy there isn't in the catalog stays.
 const NOT_IN_CATALOG: &str = "The copy there isn't a photo of the catalog.";
+/// Why a duplicate stays on a drive with no Trash (an SMB share, a USB
+/// stick on Windows): nothing is ever deleted outright.
+const NO_TRASH: &str = "Its drive has no Trash.";
 /// Why a folder isn't merged with the folder of its name there that is the
 /// same directory by another path (a firmlink, a bind mount): comparing it
 /// with itself, every photo would be a duplicate of itself.
@@ -549,6 +552,9 @@ pub(super) fn adopted(merges: &mut [MergeMove], added: &[(RootId, PathBuf)]) {
 struct Cx<'a> {
     catalog: &'a Catalog,
     disk: &'a dyn Disk,
+    /// The Trash duplicates go to, asked which drives have none, when
+    /// given.
+    trash: Option<&'a dyn super::Trash>,
     files: Files<'a>,
     located: &'a HashMap<FolderId, Located>,
     photos: &'a [PhotoRow],
@@ -590,7 +596,7 @@ struct Pending {
 /// that stops the plan (a catalog that can't be read, Stop) is an error.
 pub(super) fn plan(
     catalog: &Catalog,
-    disk: &dyn Disk,
+    (disk, trash): (&dyn Disk, Option<&dyn super::Trash>),
     clashes: Vec<Clash>,
     batch: &BatchId,
     index: &mut usize,
@@ -611,6 +617,7 @@ pub(super) fn plan(
     let mut cx = Cx {
         catalog,
         disk,
+        trash,
         files: Files::new(catalog, &located, disk),
         located: &located,
         photos: &photos,
@@ -1144,9 +1151,19 @@ fn trash_item(
     if there.is_none() {
         return Err(NOT_IN_CATALOG.into());
     }
-    cx.files
+    let item = cx
+        .files
         .family(family, &cx.by_id, None)
-        .map_err(|(_, reason)| reason.to_string())
+        .map_err(|(_, reason)| reason.to_string())?;
+    let no_trash = |trash| {
+        item.members.first().is_some_and(|m| {
+            super::plan::without_trash(cx.disk, trash, super::disk::parent(&m.source), &m.source)
+        })
+    };
+    if cx.trash.is_some_and(no_trash) {
+        return Err(NO_TRASH.into());
+    }
+    Ok(item)
 }
 
 /// Whether master `master` has work of its own in the catalog the Trash

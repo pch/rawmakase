@@ -218,7 +218,7 @@ pub(super) fn plan_as(
             };
             let plan = merging_plan(
                 catalog,
-                disk,
+                (disk, trash),
                 (Vec::new(), Vec::new(), vec![clash]),
                 Kind::MoveFolder,
                 (batch, watch),
@@ -239,7 +239,7 @@ pub(super) fn plan_as(
             let planned = super::tree::relocate_several(catalog, disk, &folders, to)?;
             return merging_plan(
                 catalog,
-                disk,
+                (disk, trash),
                 planned,
                 Kind::MoveFolder,
                 (batch, watch),
@@ -251,7 +251,7 @@ pub(super) fn plan_as(
             let planned = super::tree::relocate_several(catalog, disk, &folders, to)?;
             return merging_plan(
                 catalog,
-                disk,
+                (disk, trash),
                 planned,
                 Kind::NewRoot,
                 (batch, watch),
@@ -425,7 +425,12 @@ fn by_trash(
 /// ([`super::proof::no_trash`]), or one `trash` says can't take it. One
 /// that can't be told has one: its photos stay out of a permanent
 /// deletion, and the Trash still fails closed when it runs.
-fn without_trash(disk: &dyn Disk, trash: &dyn super::Trash, dir: &Path, file: &Path) -> bool {
+pub(super) fn without_trash(
+    disk: &dyn Disk,
+    trash: &dyn super::Trash,
+    dir: &Path,
+    file: &Path,
+) -> bool {
     disk.volume_facts(dir)
         .is_ok_and(|f| super::proof::no_trash(&f))
         || trash.supports(file) == super::TrashSupport::No
@@ -573,7 +578,7 @@ pub(super) fn combine(across: &mut Option<super::Across>, more: super::Across) {
 /// copy must fit there with the folders that move whole.
 fn merging_plan(
     catalog: &Catalog,
-    disk: &dyn Disk,
+    (disk, trash): (&dyn Disk, Option<&dyn super::Trash>),
     planned: super::tree::Several,
     kind: Kind,
     (batch, watch): (BatchId, Watch<'_>),
@@ -582,7 +587,7 @@ fn merging_plan(
     let (trees, stays, clashes) = planned;
     let mut index = trees.len();
     let (merges, merge_stays) =
-        super::merge::plan(catalog, disk, clashes, &batch, &mut index, watch)?;
+        super::merge::plan(catalog, (disk, trash), clashes, &batch, &mut index, watch)?;
     let name = |folder: &str| names(folder).last().unwrap_or_default().to_string();
     let stays: Vec<(String, String)> = stays
         .into_iter()
