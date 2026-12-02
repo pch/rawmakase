@@ -1036,7 +1036,7 @@ mod tests {
         for (start, tabs, input, named) in [
             ([0.5, 0.3, 0.], 1, up.clone(), Some(("Shadow Hue", "181"))),
             ([0., 0.3, 0.], 1, down, None),
-            ([1., 0.3, 0.], 1, up.clone(), None),
+            ([359. / 360., 0.3, 0.], 1, up.clone(), None),
             ([0.5, 0.31, 0.], 2, up, Some(("Shadow Saturation", "32"))),
             ([0.5, 0.3, 0.], 1, typed(), None),
             ([0.5, 0.3, 0.], 2, typed(), None),
@@ -1162,5 +1162,23 @@ mod tests {
                 assert_eq!((grade, given), (start, None), "{typed:?} {field:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_hue_field_stops_short_of_360_where_the_wheel_shows_0() {
+        // Typed 360 or more is held to 359: 360 is the wheel's 0.
+        for typed in ["360", "400", "inf"] {
+            let (grade, given) =
+                field_input([0.5, 0.3, 0.], HUE.0, HUE.1, egui::Event::Text(typed.into()));
+            assert_eq!(grade[0], 359. / 360., "{typed}");
+            assert_eq!(given, Some(("Shadow Hue".into(), "359".into())), "{typed}");
+        }
+        // A hue of a whole turn, as a file may hold, shows 0 as the wheel does, and
+        // the arrows step on from there.
+        assert_eq!(values::hue_degrees(1.), 0.);
+        assert_eq!(values::hue_degrees(359.7 / 360.), 0.);
+        let (grade, given) = field_input([1., 0.3, 0.], HUE.0, HUE.1, key(egui::Key::ArrowUp));
+        assert_eq!(grade[0], 1. / 360.);
+        assert_eq!(given, Some(("Shadow Hue".into(), "1".into())));
     }
 }

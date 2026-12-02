@@ -6,16 +6,18 @@ use crate::model::recipe::Recipe;
 use std::ops::RangeInclusive;
 
 /// A wheel's hue in degrees, as Lightroom shows it. The recipe keeps it as a
-/// fraction of a turn, 0 to 1; 360° is red, as 0° is.
-pub const HUE_DEGREES: RangeInclusive<f32> = 0. ..=360.;
+/// fraction of a turn, 0 to 1. A whole turn, 360°, is red, as 0° is, so the
+/// numbers stop at 359° and show a whole turn as 0°.
+pub const HUE_DEGREES: RangeInclusive<f32> = 0. ..=359.;
 /// A wheel's saturation in percent. The recipe keeps it 0 to 1.
 pub const SATURATION_PERCENT: RangeInclusive<f32> = 0. ..=100.;
 /// A wheel's luminance in percent. The recipe keeps it −1 to 1.
 pub const LUMINANCE_PERCENT: RangeInclusive<f32> = -100. ..=100.;
 
-/// A hue as the field beside a wheel shows it: whole degrees.
+/// A hue as the field beside a wheel shows it: whole degrees, with a hue that
+/// rounds to a whole turn shown as 0°, where the wheel shows it.
 pub fn hue_degrees(hue: f32) -> f32 {
-    (hue * 360.).round()
+    (hue * 360.).round().rem_euclid(360.)
 }
 /// The hue a number of degrees typed in the field beside a wheel sets, held to
 /// [`HUE_DEGREES`]; none for NaN, which changes nothing.
@@ -138,7 +140,9 @@ mod tests {
     #[test]
     fn typed_numbers_are_held_to_the_settings_limits() {
         assert_eq!(hue_from_degrees(210.), Some(210. / 360.));
-        assert_eq!(hue_from_degrees(400.), Some(1.));
+        assert_eq!(hue_from_degrees(359.), Some(359. / 360.));
+        assert_eq!(hue_from_degrees(360.), Some(359. / 360.));
+        assert_eq!(hue_from_degrees(400.), Some(359. / 360.));
         assert_eq!(hue_from_degrees(-5.), Some(0.));
         assert_eq!(saturation_from_percent(40.), Some(0.4));
         assert_eq!(saturation_from_percent(150.), Some(1.));
@@ -148,7 +152,7 @@ mod tests {
         assert_eq!(luminance_from_percent(101.), Some(1.));
         // An infinity goes to the end it points at; NaN changes nothing.
         for (from, low, high) in [
-            (hue_from_degrees as fn(f32) -> Option<f32>, 0., 1.),
+            (hue_from_degrees as fn(f32) -> Option<f32>, 0., 359. / 360.),
             (saturation_from_percent, 0., 1.),
             (luminance_from_percent, -1., 1.),
         ] {
@@ -158,6 +162,10 @@ mod tests {
         }
         assert_eq!(whole_percent(0.426), 43.);
         assert_eq!(hue_degrees(0.5), 180.);
+        // A whole turn, as a file may hold, shows 0°, as the wheel does.
+        assert_eq!(hue_degrees(1.), 0.);
+        assert_eq!(hue_degrees(359.7 / 360.), 0.);
+        assert_eq!(hue_degrees(359.4 / 360.), 359.);
         // Whatever is typed, the recipe stays one that loads.
         let mut r = Recipe::default();
         for region in Region::ALL {

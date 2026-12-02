@@ -521,7 +521,7 @@ mod tests {
         };
         let value = |s: Step| s.value;
         // Whole numbers read as they did when steps formatted the value itself.
-        for d in 0..=360 {
+        for d in 0..=359 {
             let hue = hue_from_degrees(d as f32).unwrap();
             let before = format!("{:.0}", hue * 360.);
             assert_eq!(value(hue_step(Region::Shadows, hue)), before);
