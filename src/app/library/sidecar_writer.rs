@@ -585,8 +585,8 @@ impl Drop for SidecarWriter {
 
 #[derive(Default)]
 struct Deferred {
-    offline: HashMap<PhotoId, i64>,
-    missing: HashMap<PhotoId, i64>,
+    /// Offline or missing photos; cleared together when volume availability changes.
+    unavailable: HashMap<PhotoId, i64>,
     failed: HashMap<PhotoId, i64>,
 }
 
@@ -594,44 +594,78 @@ impl Deferred {
     fn clear(&mut self, which: ClearDeferred) {
         match which {
             ClearDeferred::None => {}
-            ClearDeferred::OfflineOnly => {
-                // Also clear `missing` on volume changes so drives behind an
-                // existing empty mount-point directory retry automatically.
-                self.offline.clear();
-                self.missing.clear();
-            }
+            ClearDeferred::OfflineOnly => self.unavailable.clear(),
             ClearDeferred::All => {
-                self.offline.clear();
-                self.missing.clear();
+                self.unavailable.clear();
                 self.failed.clear();
             }
         }
     }
 
     fn forget(&mut self, id: PhotoId) {
-        self.offline.remove(&id);
-        self.missing.remove(&id);
+        self.unavailable.remove(&id);
         self.failed.remove(&id);
     }
 
     fn is_deferred_at(&self, id: PhotoId, listed_seq: i64) -> bool {
-        self.offline.get(&id).is_some_and(|&s| listed_seq <= s)
-            || self.missing.get(&id).is_some_and(|&s| listed_seq <= s)
+        self.unavailable.get(&id).is_some_and(|&s| listed_seq <= s)
             || self.failed.get(&id).is_some_and(|&s| listed_seq <= s)
     }
 
     fn prune_against(&mut self, pending: &HashSet<PhotoId>) {
-        self.offline.retain(|id, _| pending.contains(id));
-        self.missing.retain(|id, _| pending.contains(id));
+        self.unavailable.retain(|id, _| pending.contains(id));
         self.failed.retain(|id, _| pending.contains(id));
     }
 
     fn count(&self) -> usize {
         let mut ids: HashSet<PhotoId> = HashSet::new();
-        ids.extend(self.offline.keys().copied());
-        ids.extend(self.missing.keys().copied());
+        ids.extend(self.unavailable.keys().copied());
         ids.extend(self.failed.keys().copied());
         ids.len()
+    }
+}
+
+fn record_write_outcome(
+    catalog: &mut Catalog,
+    deferred: &mut Deferred,
+    report: &mut SidecarWriteReport,
+    id: PhotoId,
+    path: &Path,
+    pending_seq: Option<i64>,
+    outcome: anyhow::Result<SidecarWriteOutcome>,
+) {
+    deferred.forget(id);
+    match outcome {
+        Ok(SidecarWriteOutcome::Written(_)) => {
+            if let Some(seq) = pending_seq {
+                let _ = catalog.complete_sidecar_write(id, seq);
+            }
+            report.written += 1;
+        }
+        Ok(SidecarWriteOutcome::Unchanged(_)) => {
+            if let Some(seq) = pending_seq {
+                let _ = catalog.complete_sidecar_write(id, seq);
+            }
+            report.unchanged += 1;
+        }
+        Ok(SidecarWriteOutcome::Offline(p)) => {
+            if let Some(seq) = pending_seq {
+                deferred.unavailable.insert(id, seq);
+            }
+            report.offline.push(p);
+        }
+        Ok(SidecarWriteOutcome::Missing(p)) => {
+            if let Some(seq) = pending_seq {
+                deferred.unavailable.insert(id, seq);
+            }
+            report.missing.push(p);
+        }
+        Err(e) => {
+            if let Some(seq) = pending_seq {
+                deferred.failed.insert(id, seq);
+            }
+            report.failed.push((path.to_path_buf(), format!("{e:#}")));
+        }
     }
 }
 
@@ -947,34 +981,17 @@ fn run_auto_flush(
                             continue;
                         };
                         let online = volume_online_for(&snap.path, &roots);
-                        match write_fn(&snap.path, online, settings.naming, &snap.data, snap_fields)
-                        {
-                            Ok(SidecarWriteOutcome::Written(_)) => {
-                                let _ = catalog.complete_sidecar_write(id, snap_seq);
-                                deferred.forget(id);
-                                report.written += 1;
-                            }
-                            Ok(SidecarWriteOutcome::Unchanged(_)) => {
-                                let _ = catalog.complete_sidecar_write(id, snap_seq);
-                                deferred.forget(id);
-                                report.unchanged += 1;
-                            }
-                            Ok(SidecarWriteOutcome::Offline(p)) => {
-                                deferred.forget(id);
-                                deferred.offline.insert(id, snap_seq);
-                                report.offline.push(p);
-                            }
-                            Ok(SidecarWriteOutcome::Missing(p)) => {
-                                deferred.forget(id);
-                                deferred.missing.insert(id, snap_seq);
-                                report.missing.push(p);
-                            }
-                            Err(e) => {
-                                deferred.forget(id);
-                                deferred.failed.insert(id, snap_seq);
-                                report.failed.push((snap.path, format!("{e:#}")));
-                            }
-                        }
+                        let outcome =
+                            write_fn(&snap.path, online, settings.naming, &snap.data, snap_fields);
+                        record_write_outcome(
+                            catalog,
+                            deferred,
+                            &mut report,
+                            id,
+                            &snap.path,
+                            Some(snap_seq),
+                            outcome,
+                        );
                     }
                 }
             }
@@ -1050,38 +1067,16 @@ fn run_manual_save(
                     let online = volume_online_for(&snap.path, &roots);
                     let fields =
                         SidecarFields::ALL | snap.pending.map_or(SidecarFields::EMPTY, |(_, f)| f);
-                    match write_fn(&snap.path, online, settings.naming, &snap.data, fields) {
-                        Ok(SidecarWriteOutcome::Written(_)) => {
-                            if let Some((snap_seq, _)) = snap.pending {
-                                let _ = catalog.complete_sidecar_write(id, snap_seq);
-                            }
-                            report.written += 1;
-                        }
-                        Ok(SidecarWriteOutcome::Unchanged(_)) => {
-                            if let Some((snap_seq, _)) = snap.pending {
-                                let _ = catalog.complete_sidecar_write(id, snap_seq);
-                            }
-                            report.unchanged += 1;
-                        }
-                        Ok(SidecarWriteOutcome::Offline(p)) => {
-                            if let Some((snap_seq, _)) = snap.pending {
-                                deferred.offline.insert(id, snap_seq);
-                            }
-                            report.offline.push(p);
-                        }
-                        Ok(SidecarWriteOutcome::Missing(p)) => {
-                            if let Some((snap_seq, _)) = snap.pending {
-                                deferred.missing.insert(id, snap_seq);
-                            }
-                            report.missing.push(p);
-                        }
-                        Err(e) => {
-                            if let Some((snap_seq, _)) = snap.pending {
-                                deferred.failed.insert(id, snap_seq);
-                            }
-                            report.failed.push((snap.path, format!("{e:#}")));
-                        }
-                    }
+                    let outcome = write_fn(&snap.path, online, settings.naming, &snap.data, fields);
+                    record_write_outcome(
+                        catalog,
+                        deferred,
+                        &mut report,
+                        id,
+                        &snap.path,
+                        snap.pending.map(|(seq, _)| seq),
+                        outcome,
+                    );
                 }
             }
         }

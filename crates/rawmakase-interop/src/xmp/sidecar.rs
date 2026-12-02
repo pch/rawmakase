@@ -8,7 +8,7 @@
 //! skip rewriting the file and leave its modification time intact.
 use crate::metadata::{Capture, DEFAULT_LANG, Descriptive, LangAlt, Location, Value};
 use crate::xml::{
-    self, escape_attribute, escape_text,
+    escape_attribute, escape_text,
     ns::{ACDSEE, DC, DIGIKAM, EXIF, LR, MEDIA_PRO, MICROSOFT_PHOTO, PHOTOSHOP, RDF, XML, XMP},
 };
 use crate::xmp::{
@@ -327,27 +327,55 @@ impl ChildProp {
     }
 }
 
+fn normalize_lang_alt(value: &Value<LangAlt>) -> Value<LangAlt> {
+    match value {
+        Value::Cleared => Value::Cleared,
+        Value::Set(langs) => {
+            let kept: Vec<(String, String)> = langs
+                .0
+                .iter()
+                .map(|(lang, text)| (lang.clone(), text.trim().to_string()))
+                .filter(|(_, text)| !text.is_empty())
+                .collect();
+            if kept.is_empty() {
+                Value::Cleared
+            } else {
+                Value::Set(LangAlt(kept))
+            }
+        }
+    }
+}
+
 fn lang_alt_prop(ns: &'static str, local: &'static str, value: &Value<LangAlt>) -> ChildProp {
     let langs = match value {
         Value::Cleared => Vec::new(),
-        Value::Set(langs) => langs
-            .0
-            .iter()
-            .filter(|(_, text)| !text.trim().is_empty())
-            .cloned()
-            .collect(),
+        Value::Set(langs) => langs.0.clone(),
     };
     ChildProp::LangAlt { ns, local, langs }
+}
+
+fn normalize_creators(value: &Value<Vec<String>>) -> Value<Vec<String>> {
+    match value {
+        Value::Cleared => Value::Cleared,
+        Value::Set(names) => {
+            let kept: Vec<String> = names
+                .iter()
+                .map(|n| n.trim().to_string())
+                .filter(|n| !n.is_empty())
+                .collect();
+            if kept.is_empty() {
+                Value::Cleared
+            } else {
+                Value::Set(kept)
+            }
+        }
+    }
 }
 
 fn creator_prop(value: &Value<Vec<String>>) -> ChildProp {
     let items = match value {
         Value::Cleared => Vec::new(),
-        Value::Set(names) => names
-            .iter()
-            .map(|n| n.trim().to_string())
-            .filter(|n| !n.is_empty())
-            .collect(),
+        Value::Set(names) => names.clone(),
     };
     ChildProp::List {
         ns: DC,
@@ -357,113 +385,21 @@ fn creator_prop(value: &Value<Vec<String>>) -> ChildProp {
     }
 }
 
+/// Minimal empty XMP packet that [`write_new`] merges into so fresh and merged
+/// sidecars share one serialization path.
+const EMPTY_SIDECAR: &str = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n \
+ <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n  \
+  <rdf:Description rdf:about=\"\"/>\n \
+ </rdf:RDF>\n\
+</x:xmpmeta>\n";
+
 /// Writes a brand-new XMP sidecar packet from `data`, omitting `None`
 /// descriptive overrides.
 pub fn write_new(data: &SidecarMetadata) -> String {
-    let mut attrs: Vec<(&'static str, &'static str, String)> = Vec::new();
-    let mut children: Vec<ChildProp> = Vec::new();
-
-    if !data.creator_tool.is_empty() {
-        attrs.push((XMP, "CreatorTool", data.creator_tool.clone()));
+    match merge(EMPTY_SIDECAR, data, SidecarFields::ALL) {
+        Ok(MergeOutcome::Written(xml)) => xml,
+        _ => unreachable!("merging ALL into an empty sidecar always writes"),
     }
-    if !data.now.is_empty() {
-        attrs.push((XMP, "MetadataDate", data.now.clone()));
-    }
-    attrs.push((XMP, "Rating", data.rating.clamp(0, 5).to_string()));
-    attrs.push((DIGIKAM, "PickLabel", pick_label_code(data.flag).into()));
-    attrs.push((
-        DIGIKAM,
-        "ColorLabel",
-        color_label_code(&data.label).to_string(),
-    ));
-    attrs.push((XMP, "Label", data.label.trim().to_string()));
-
-    let mut need_exif = false;
-    let mut need_photoshop = false;
-    if let Some(capture) = &data.descriptive.capture {
-        let formatted = format_capture(capture);
-        attrs.push((EXIF, "DateTimeOriginal", formatted.clone()));
-        attrs.push((PHOTOSHOP, "DateCreated", formatted.clone()));
-        attrs.push((XMP, "CreateDate", formatted));
-        need_exif = true;
-        need_photoshop = true;
-    }
-    if let Some(location) = &data.descriptive.location {
-        need_exif = true;
-        match location {
-            Location::Cleared => {
-                attrs.push((EXIF, "GPSLatitude", String::new()));
-                attrs.push((EXIF, "GPSLongitude", String::new()));
-            }
-            Location::At { lat, lon, alt } => {
-                attrs.push((EXIF, "GPSLatitude", format_coord(*lat, 'N', 'S')));
-                attrs.push((EXIF, "GPSLongitude", format_coord(*lon, 'E', 'W')));
-                if let Some(a) = alt {
-                    let (rational, r) = format_altitude(*a);
-                    attrs.push((EXIF, "GPSAltitude", rational));
-                    attrs.push((EXIF, "GPSAltitudeRef", r.into()));
-                }
-            }
-        }
-    }
-
-    let (subject, hierarchical) = keyword_lists(&data.keywords);
-    let digikam_tags = digikam_tag_list(&data.keywords);
-    children.push(ChildProp::List {
-        ns: DIGIKAM,
-        local: "TagsList",
-        kind: "Seq",
-        items: digikam_tags,
-    });
-    children.push(ChildProp::List {
-        ns: LR,
-        local: "hierarchicalSubject",
-        kind: "Bag",
-        items: hierarchical,
-    });
-    children.push(ChildProp::List {
-        ns: DC,
-        local: "subject",
-        kind: "Bag",
-        items: subject,
-    });
-
-    if let Some(title) = &data.descriptive.title {
-        children.push(lang_alt_prop(DC, "title", title));
-    }
-    if let Some(caption) = &data.descriptive.caption {
-        children.push(lang_alt_prop(DC, "description", caption));
-    }
-    if let Some(copyright) = &data.descriptive.copyright {
-        children.push(lang_alt_prop(DC, "rights", copyright));
-    }
-    if let Some(creator) = &data.descriptive.creator {
-        children.push(creator_prop(creator));
-    }
-
-    let mut desc = format!(
-        "  <rdf:Description rdf:about=\"\"\n    \
-         xmlns:xmp=\"{XMP}\"\n    \
-         xmlns:digiKam=\"{DIGIKAM}\"\n    \
-         xmlns:dc=\"{DC}\"\n    \
-         xmlns:lr=\"{LR}\""
-    );
-    if need_exif {
-        let _ = write!(desc, "\n    xmlns:exif=\"{EXIF}\"");
-    }
-    if need_photoshop {
-        let _ = write!(desc, "\n    xmlns:photoshop=\"{PHOTOSHOP}\"");
-    }
-    for (ns, local, value) in &attrs {
-        let prefix = canonical_prefix(ns);
-        let _ = write!(desc, "\n    {prefix}:{local}=\"{}\"", escape_attr(value));
-    }
-    desc.push_str(">\n");
-    for child in &children {
-        child.write_xml(&mut desc, "   ", canonical_prefix(child.ns()), "rdf");
-    }
-    desc.push_str("  </rdf:Description>\n");
-    xml::packet(&desc)
 }
 
 /// Merges `data`'s `fields` into `existing_xml`, preserving all untouched
@@ -490,10 +426,6 @@ pub fn merge(
         .collect();
     ensure!(!descriptions.is_empty(), "No XMP description");
     let primary = descriptions[0];
-
-    // Normalize target through the exact same reader semantics so trailing
-    // whitespace or equivalent encodings never trigger spurious rewrites.
-    let target = descriptive::read(&write_new(data))?;
 
     let mut strip_props: HashSet<(&'static str, &'static str)> = HashSet::new();
     let mut new_attrs: Vec<(&'static str, &'static str, String)> = Vec::new();
@@ -560,11 +492,12 @@ pub fn merge(
     }
 
     if fields.contains(SidecarFields::LABEL) {
-        let mapped_color = color_label_code(&data.label);
+        let label_text = data.label.trim().to_string();
+        let mapped_color = color_label_code(&label_text);
         let raw_color =
             raw_text(&descriptions, DIGIKAM, "ColorLabel").and_then(|s| s.parse::<u8>().ok());
-        if existing.label != target.label || raw_color != Some(mapped_color) {
-            let label_text = target.label.clone().unwrap_or_default();
+        if existing.label.as_deref() != Some(label_text.as_str()) || raw_color != Some(mapped_color)
+        {
             strip_props.insert((XMP, "Label"));
             strip_props.insert((DIGIKAM, "ColorLabel"));
             new_attrs.push((XMP, "Label", label_text));
@@ -625,50 +558,49 @@ pub fn merge(
         }
     }
 
-    if fields.contains(SidecarFields::TITLE) {
-        if let Some(title) = &data.descriptive.title {
-            if existing.title != target.title {
-                strip_props.insert((DC, "title"));
-                new_children.push(lang_alt_prop(DC, "title", title));
-            }
-        } else if fields.contains(SidecarFields::REVERT_TITLE)
-            && has_prop(&descriptions, DC, "title")
-        {
-            strip_props.insert((DC, "title"));
+    for (bit, revert_bit, local, wanted, current) in [
+        (
+            SidecarFields::TITLE,
+            SidecarFields::REVERT_TITLE,
+            "title",
+            &data.descriptive.title,
+            &existing.title,
+        ),
+        (
+            SidecarFields::CAPTION,
+            SidecarFields::REVERT_CAPTION,
+            "description",
+            &data.descriptive.caption,
+            &existing.caption,
+        ),
+        (
+            SidecarFields::COPYRIGHT,
+            SidecarFields::REVERT_COPYRIGHT,
+            "rights",
+            &data.descriptive.copyright,
+            &existing.copyright,
+        ),
+    ] {
+        if !fields.contains(bit) {
+            continue;
         }
-    }
-
-    if fields.contains(SidecarFields::CAPTION) {
-        if let Some(caption) = &data.descriptive.caption {
-            if existing.caption != target.caption {
-                strip_props.insert((DC, "description"));
-                new_children.push(lang_alt_prop(DC, "description", caption));
+        if let Some(value) = wanted {
+            let normalized = normalize_lang_alt(value);
+            if current.as_ref() != Some(&normalized) {
+                strip_props.insert((DC, local));
+                new_children.push(lang_alt_prop(DC, local, &normalized));
             }
-        } else if fields.contains(SidecarFields::REVERT_CAPTION)
-            && has_prop(&descriptions, DC, "description")
-        {
-            strip_props.insert((DC, "description"));
-        }
-    }
-
-    if fields.contains(SidecarFields::COPYRIGHT) {
-        if let Some(copyright) = &data.descriptive.copyright {
-            if existing.copyright != target.copyright {
-                strip_props.insert((DC, "rights"));
-                new_children.push(lang_alt_prop(DC, "rights", copyright));
-            }
-        } else if fields.contains(SidecarFields::REVERT_COPYRIGHT)
-            && has_prop(&descriptions, DC, "rights")
-        {
-            strip_props.insert((DC, "rights"));
+        } else if fields.contains(revert_bit) && has_prop(&descriptions, DC, local) {
+            strip_props.insert((DC, local));
         }
     }
 
     if fields.contains(SidecarFields::CREATOR) {
         if let Some(creator) = &data.descriptive.creator {
-            if existing.creator != target.creator {
+            let normalized = normalize_creators(creator);
+            if existing.creator.as_ref() != Some(&normalized) {
                 strip_props.insert((DC, "creator"));
-                new_children.push(creator_prop(creator));
+                new_children.push(creator_prop(&normalized));
             }
         } else if fields.contains(SidecarFields::REVERT_CREATOR)
             && has_prop(&descriptions, DC, "creator")
@@ -679,8 +611,9 @@ pub fn merge(
 
     if fields.contains(SidecarFields::CAPTURE) {
         if let Some(capture) = &data.descriptive.capture {
-            if target.capture.is_some() && existing.capture != target.capture {
-                let formatted = format_capture(capture);
+            let formatted = format_capture(capture);
+            let normalized = descriptive::capture(&formatted);
+            if normalized.is_some() && existing.capture != normalized {
                 let old_dto_raw = raw_text(&descriptions, EXIF, "DateTimeOriginal");
                 let old_dto_parsed = old_dto_raw.as_deref().and_then(descriptive::capture);
                 let old_ref = old_dto_parsed.as_ref().or(existing.capture.as_ref());
