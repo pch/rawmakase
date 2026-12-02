@@ -85,7 +85,7 @@ pub(crate) fn retouched(
     cancel: Cancel<'_>,
     cache: Option<&mut develop::retouch::RetouchCache>,
 ) -> Result<Retouched> {
-    retouched_with_backend(im, r, ai, cancel, cache, None)
+    retouched_with_backend(im, r, ai, cancel, cache, None, false)
 }
 /// As [`retouched`], using `backend`'s shared GPU pyramid runner for Color and luminance
 /// noise reduction when available and within device limits.
@@ -96,13 +96,20 @@ pub(crate) fn retouched_with_backend(
     cancel: Cancel<'_>,
     cache: Option<&mut develop::retouch::RetouchCache>,
     backend: Option<&mut develop::preview_renderer::Backend>,
+    keep_resident: bool,
 ) -> Result<Retouched> {
     let recovered = recovered(im, cancel)?;
     let ops = develop::retouch::Retouching::of(r);
     let denoise = r.denoise_with(ai.filter(|a| a.fits(im)));
     let (base, image) = match cache {
         Some(cache) => {
-            let base = cache.denoised_with(&recovered, denoise, cancel, backend)?;
+            let base = cache.denoised_with(
+                &recovered,
+                denoise,
+                keep_resident && ops.is_empty(),
+                cancel,
+                backend,
+            )?;
             let image = cache.get(&base, ops, cancel)?;
             (base, image)
         }

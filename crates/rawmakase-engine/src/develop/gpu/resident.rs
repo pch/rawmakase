@@ -5,7 +5,7 @@ use super::sampling;
 use super::{Processor, develop::DeviceSamples};
 use crate::{
     camera_data::{CameraImage, Coverage},
-    develop::stage_cache::SampleKey,
+    develop::stage_cache::{ImageKey, Keyed as _, Same, SampleKey},
 };
 use anyhow::{Result, ensure};
 use rawmakase_cancel::Cancel;
@@ -15,20 +15,49 @@ use wgpu::util::DeviceExt;
 /// Device samples kept, as the stage cache keeps CPU samples.
 const SAMPLES: usize = 4;
 
+/// A photo (or pyramid level) supplied to the resident GPU sampling path: either a CPU
+/// image to upload on demand, or an already-resident GPU buffer (for example the
+/// GPU-only noise-reduced photo) paired with its metadata and weak cache key.
+pub(crate) enum ResidentPhoto<'a> {
+    Cpu(&'a Arc<CameraImage>),
+    Gpu {
+        meta: &'a CameraImage,
+        key: ImageKey,
+        buffer: wgpu::Buffer,
+    },
+}
+
+impl<'a> ResidentPhoto<'a> {
+    pub(crate) fn meta(&self) -> &'a CameraImage {
+        match self {
+            Self::Cpu(image) => image,
+            Self::Gpu { meta, .. } => meta,
+        }
+    }
+    pub(crate) fn key(&self) -> ImageKey {
+        match self {
+            Self::Cpu(image) => ImageKey::cpu(image),
+            Self::Gpu { key, .. } => key.clone(),
+        }
+    }
+}
+
 pub(super) struct Resident {
     /// sample_region, with its layout.
     pipelines: Vec<(wgpu::BindGroupLayout, wgpu::ComputePipeline)>,
-    pub(super) photo: Option<(Arc<CameraImage>, wgpu::Buffer)>,
+    /// Current photo on the device, keyed weakly so the GPU cache never keeps the
+    /// CPU image alive after the caller drops it.
+    pub(super) photo: Option<(ImageKey, wgpu::Buffer)>,
     /// The photo's transparency mask, four values to a `u32`, kept by the mask
-    /// it was made of: a pyramid level shares the photo's.
-    coverage: Option<(Arc<Coverage>, wgpu::Buffer)>,
+    /// it was made of (weakly): a pyramid level shares the photo's.
+    coverage: Option<(Same<Coverage>, wgpu::Buffer)>,
     pub(super) samples: Vec<(SampleKey, Arc<DeviceSamples>)>,
     /// The other image's state (Fit renders a pyramid level, 100% the photo), so
     /// switching views does not upload again.
     parked: Option<Parked>,
 }
 struct Parked {
-    photo: (Arc<CameraImage>, wgpu::Buffer),
+    photo: (ImageKey, wgpu::Buffer),
     samples: Vec<(SampleKey, Arc<DeviceSamples>)>,
 }
 const SAMPLE: usize = 0;
@@ -90,21 +119,21 @@ impl Resident {
             parked: None,
         }
     }
-    pub(super) fn photo_buffer(&self, image: &Arc<CameraImage>) -> Option<wgpu::Buffer> {
+    pub(super) fn photo_buffer(&self, key: &ImageKey) -> Option<wgpu::Buffer> {
         if let Some((kept, buf)) = &self.photo
-            && Arc::ptr_eq(kept, image)
+            && kept == key
         {
             return Some(buf.clone());
         }
         if let Some(parked) = &self.parked
-            && Arc::ptr_eq(&parked.photo.0, image)
+            && parked.photo.0 == *key
         {
             return Some(parked.photo.1.clone());
         }
         None
     }
     #[cfg(test)]
-    pub(super) fn parked_photo(&self) -> Option<(&Arc<CameraImage>, &wgpu::Buffer)> {
+    pub(super) fn parked_photo(&self) -> Option<(&ImageKey, &wgpu::Buffer)> {
         self.parked.as_ref().map(|p| (&p.photo.0, &p.photo.1))
     }
     pub(super) fn has_sample_buffers(
@@ -133,9 +162,9 @@ impl Resident {
     /// Makes `image` current if it is parked, parking the current one. On a miss with
     /// no current photo (for example after a cancelled upload or `forget_resident`),
     /// leaves `parked` alone so a retry does not evict a live parked photo.
-    fn switch_to(&mut self, image: &Arc<CameraImage>) -> Switch {
+    fn switch_to(&mut self, key: &ImageKey) -> Switch {
         if let Some(p) = self.parked.take() {
-            if Arc::ptr_eq(&p.photo.0, image) {
+            if p.photo.0 == *key {
                 self.parked = self.photo.take().map(|photo| Parked {
                     photo,
                     samples: std::mem::take(&mut self.samples),
@@ -246,7 +275,7 @@ impl Processor {
             }));
         };
         if let Some((kept, buffer)) = &resident.coverage
-            && Arc::ptr_eq(kept, mask)
+            && kept.is(mask)
         {
             return Ok(buffer.clone());
         }
@@ -268,41 +297,118 @@ impl Processor {
             wgpu::BufferUsages::STORAGE,
             cancel,
         )?;
-        self.resident().coverage = Some((mask.clone(), buffer.clone()));
+        self.resident().coverage = Some((Same::of(mask), buffer.clone()));
         Ok(buffer)
     }
-    /// The photo's buffer, uploaded once while it stays the current photo.
-    pub(super) fn photo(
+    /// The photo's buffer, uploaded once while it stays the current photo, or adopted
+    /// directly when the caller already produced it on the GPU.
+    fn photo_for(
         &mut self,
-        image: &Arc<CameraImage>,
+        source: &ResidentPhoto<'_>,
         cancel: Cancel<'_>,
     ) -> Result<wgpu::Buffer> {
+        let key = source.key();
         let resident = self.resident();
         if let Some((kept, buffer)) = &resident.photo
-            && Arc::ptr_eq(kept, image)
+            && *kept == key
         {
             return Ok(buffer.clone());
         }
-        let mut released = match resident.switch_to(image) {
+        let mut released = match resident.switch_to(&key) {
             Switch::Hit => return Ok(resident.photo.as_ref().unwrap().1.clone()),
             Switch::Miss { evicted } => evicted,
         };
         // A photo nothing else holds any more (another photo was opened) is not kept.
-        if resident
-            .parked
-            .as_ref()
-            .is_some_and(|p| Arc::strong_count(&p.photo.0) == 1)
-        {
+        if resident.parked.as_ref().is_some_and(|p| p.photo.0.gone()) {
             resident.parked = None;
             released = true;
         }
         if released {
             self.poll_release();
         }
-        let buffer =
-            self.upload_pixels("Photo", &image.pixels, wgpu::BufferUsages::STORAGE, cancel)?;
-        self.resident().photo = Some((image.clone(), buffer.clone()));
+        let buffer = match source {
+            ResidentPhoto::Cpu(image) => {
+                self.upload_pixels("Photo", &image.pixels, wgpu::BufferUsages::STORAGE, cancel)?
+            }
+            ResidentPhoto::Gpu { buffer, .. } => buffer.clone(),
+        };
+        self.resident().photo = Some((key, buffer.clone()));
         Ok(buffer)
+    }
+    #[cfg(test)]
+    pub(super) fn photo(
+        &mut self,
+        image: &Arc<CameraImage>,
+        cancel: Cancel<'_>,
+    ) -> Result<wgpu::Buffer> {
+        self.photo_for(&ResidentPhoto::Cpu(image), cancel)
+    }
+    /// Places an already-populated device `buffer` into the resident cache under `key`
+    /// without re-uploading (for example a GPU-halved Fit level). Returns `true` when
+    /// releasing an evicted buffer already polled the device.
+    pub(super) fn seed_resident_photo(&mut self, key: ImageKey, buffer: wgpu::Buffer) -> bool {
+        let resident = self.resident();
+        if let Some((kept, _)) = &resident.photo
+            && *kept == key
+        {
+            return false;
+        }
+        let mut released = match resident.switch_to(&key) {
+            Switch::Hit => return false,
+            Switch::Miss { evicted } => evicted,
+        };
+        if resident.parked.as_ref().is_some_and(|p| p.photo.0.gone()) {
+            resident.parked = None;
+            released = true;
+        }
+        resident.photo = Some((key, buffer));
+        if released {
+            self.forget_gone_develop();
+            self.poll_release();
+        }
+        released
+    }
+    /// Replaces an existing resident entry keyed by `old` with `new` (or seeds `new`
+    /// with `buffer` if `old` was not resident), reusing the same GPU buffer without
+    /// uploading it again when a GPU-only denoised photo is materialized on the CPU.
+    /// Returns `true` when this call already polled the device after dropping buffers.
+    pub(super) fn rekey_resident(
+        &mut self,
+        old: &ImageKey,
+        new: ImageKey,
+        buffer: wgpu::Buffer,
+    ) -> bool {
+        let mut rekeyed = false;
+        let mut dropped_samples = false;
+        if let Some(r) = &mut self.resident {
+            if r.photo.as_ref().is_some_and(|(kept, _)| kept == old) {
+                r.photo = Some((new.clone(), buffer.clone()));
+                if !r.samples.is_empty() {
+                    r.samples.clear();
+                    dropped_samples = true;
+                }
+                rekeyed = true;
+            } else if let Some(p) = &mut r.parked
+                && p.photo.0 == *old
+            {
+                p.photo = (new.clone(), buffer.clone());
+                if !p.samples.is_empty() {
+                    p.samples.clear();
+                    dropped_samples = true;
+                }
+                rekeyed = true;
+            }
+        }
+        if rekeyed {
+            if dropped_samples {
+                self.forget_gone_develop();
+                self.poll_release();
+                return true;
+            }
+            false
+        } else {
+            self.seed_resident_photo(new, buffer)
+        }
     }
     fn buffer(&self, label: &str, bytes: u64) -> wgpu::Buffer {
         self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -319,19 +425,20 @@ impl Processor {
     /// on (see `local.wgsl`).
     pub(crate) fn sample(
         &mut self,
-        image: &Arc<CameraImage>,
+        source: &ResidentPhoto<'_>,
         mut params: Vec<f32>,
         (width, height): (u32, u32),
         key: SampleKey,
         cancel: Cancel<'_>,
     ) -> Result<Arc<DeviceSamples>> {
-        ensure!(self.fits_resident(image), "Photo exceeds GPU buffer limits");
+        let meta = source.meta();
+        ensure!(self.fits_resident(meta), "Photo exceeds GPU buffer limits");
         let n = width as u64 * height as u64;
         ensure!(
             n > 0 && n * 12 <= self.device.limits().max_storage_buffer_binding_size,
             "Region exceeds GPU buffer limits"
         );
-        let photo = self.photo(image, cancel)?;
+        let photo = self.photo_for(source, cancel)?;
         let resident = self.resident();
         if let Some(i) = resident.samples.iter().position(|(k, _)| *k == key) {
             let entry = resident.samples.remove(i);
@@ -339,11 +446,11 @@ impl Processor {
             resident.samples.insert(0, entry);
             return Ok(samples);
         }
-        let coverage = self.coverage(image, cancel)?;
+        let coverage = self.coverage(meta, cancel)?;
         let device = self.device.clone();
-        params[sampling::WIDTH.start] = image.width as f32;
-        params[sampling::HEIGHT.start] = image.height as f32;
-        if let Some(c) = &image.metadata.coverage {
+        params[sampling::WIDTH.start] = meta.width as f32;
+        params[sampling::HEIGHT.start] = meta.height as f32;
+        if let Some(c) = &meta.metadata.coverage {
             params[sampling::COVERAGE.start] = c.width as f32;
             params[sampling::COVERAGE.start + 1] = c.height as f32;
         }
@@ -386,22 +493,17 @@ impl Processor {
     }
     /// Lets go of `image` and its buffer if the resident path keeps it (current or
     /// parked): an image about to be replaced (an AI Denoise blend at another Amount)
-    /// need not stay alive while its successor is made.
-    pub(crate) fn forget_resident(&mut self, image: &Arc<CameraImage>) {
+    /// need not stay alive while its successor is made. Returns `true` when anything
+    /// was dropped and the device was polled.
+    pub(crate) fn forget_resident(&mut self, image: &ImageKey) -> bool {
         let mut released = false;
         if let Some(r) = &mut self.resident {
-            if r.photo
-                .as_ref()
-                .is_some_and(|(kept, _)| Arc::ptr_eq(kept, image))
-            {
+            if r.photo.as_ref().is_some_and(|(kept, _)| kept == image) {
                 r.photo = None;
                 r.samples.clear();
                 released = true;
             }
-            if r.parked
-                .as_ref()
-                .is_some_and(|p| Arc::ptr_eq(&p.photo.0, image))
-            {
+            if r.parked.as_ref().is_some_and(|p| p.photo.0 == *image) {
                 r.parked = None;
                 released = true;
             }
@@ -410,10 +512,11 @@ impl Processor {
             self.forget_gone_develop();
             self.poll_release();
         }
+        released
     }
-    /// Lets go of what the device keeps of images that are gone: the current and
-    /// the parked image when nothing else holds them (the photo left, whose pyramid
-    /// went with it), with their buffers, a transparency mask only this holds, and
+    /// Lets go of what the device keeps of images that are gone: any GPU-only denoised
+    /// buffer whose source decode is gone, the current and parked images when nothing
+    /// else holds them, with their buffers, a transparency mask only this holds, and
     /// the samples made from an image that is gone. Nothing else can name such an
     /// image again, so none of it could be reused.
     ///
@@ -422,28 +525,22 @@ impl Processor {
     /// recipe the device doesn't render; any after this path failed) uploads none,
     /// and the photo before it would stay, its cached stages with it.
     pub(crate) fn forget_gone(&mut self) {
-        use crate::develop::stage_cache::Keyed as _;
         let mut released = false;
+        if self.denoised.as_ref().is_some_and(|d| d.source.gone()) {
+            self.denoised = None;
+            released = true;
+        }
         if let Some(r) = &mut self.resident {
-            if r.photo
-                .as_ref()
-                .is_some_and(|(kept, _)| Arc::strong_count(kept) == 1)
-            {
+            if r.photo.as_ref().is_some_and(|(kept, _)| kept.gone()) {
                 r.photo = None;
                 r.samples.clear();
                 released = true;
             }
-            if r.parked
-                .as_ref()
-                .is_some_and(|p| Arc::strong_count(&p.photo.0) == 1)
-            {
+            if r.parked.as_ref().is_some_and(|p| p.photo.0.gone()) {
                 r.parked = None;
                 released = true;
             }
-            if r.coverage
-                .as_ref()
-                .is_some_and(|(kept, _)| Arc::strong_count(kept) == 1)
-            {
+            if r.coverage.as_ref().is_some_and(|(kept, _)| kept.gone()) {
                 r.coverage = None;
                 released = true;
             }

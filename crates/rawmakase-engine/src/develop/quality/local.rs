@@ -87,7 +87,7 @@ fn measurement_copy(
     match cache {
         Some(cache) => cache.measured.get_or_try(
             crate::develop::stage_cache::MeasuredKey {
-                image: crate::develop::stage_cache::Same::of(full),
+                image: crate::develop::stage_cache::ImageKey::cpu(full),
                 file_correction,
             },
             |im: &CameraImage| im.pixels.len() * 12,
@@ -116,13 +116,39 @@ fn signed_measurement_copy(
     match cache {
         Some(cache) => cache.signed_measured.get_or_try(
             crate::develop::stage_cache::MeasuredKey {
-                image: crate::develop::stage_cache::Same::of(full),
+                image: crate::develop::stage_cache::ImageKey::cpu(full),
                 file_correction,
             },
             |im: &CameraImage| im.pixels.len() * 12,
             make,
         ),
         None => make().map(Arc::new),
+    }
+}
+/// Full-resolution source identity for measurement copies and pyramid scaling: either a
+/// CPU [`Retouched`] set or a GPU-only denoised photo (whose unretouched pixels live in
+/// the device buffer keyed by `tag`, while `recovered` provides metadata and the signed
+/// Contrast-pivot copy).
+#[derive(Clone, Copy)]
+pub(crate) enum FullPhoto<'a> {
+    Cpu(&'a Retouched),
+    GpuDenoised {
+        recovered: &'a Arc<CameraImage>,
+        tag: &'a Arc<develop::stage_cache::GpuImageTag>,
+    },
+}
+impl FullPhoto<'_> {
+    pub(crate) fn dims(&self) -> (u32, u32) {
+        match self {
+            Self::Cpu(full) => (full.image.width, full.image.height),
+            Self::GpuDenoised { recovered, .. } => (recovered.width, recovered.height),
+        }
+    }
+    pub(crate) fn photo_scale(&self) -> f32 {
+        match self {
+            Self::Cpu(full) => full.image.photo_scale(),
+            Self::GpuDenoised { recovered, .. } => recovered.photo_scale(),
+        }
     }
 }
 /// Measurement copies derived from [`Retouched`] for a photo's tone and local-tone stages.
@@ -166,6 +192,59 @@ pub(crate) fn measurement_copies(
         signed_measured,
     })
 }
+/// As [`measurement_copies`], building the denoised measurement copy on the GPU when
+/// `full` is [`FullPhoto::GpuDenoised`]. Returns `Ok(None)` when the GPU measurement
+/// call fails so the caller can fall back to the CPU copy.
+pub(crate) fn measurement_copies_for(
+    full: FullPhoto<'_>,
+    r: &Recipe,
+    mut cache: Option<&mut StageCache>,
+    backend: Option<&mut develop::preview_renderer::Backend>,
+    cancel: Cancel<'_>,
+) -> Result<Option<MeasurementCopies>> {
+    match full {
+        FullPhoto::Cpu(retouched) => Ok(Some(measurement_copies(retouched, r, cache, cancel)?)),
+        FullPhoto::GpuDenoised { recovered, tag } => {
+            let file = !r.file_lens_correction_left_out(&recovered.metadata);
+            let key = crate::develop::stage_cache::MeasuredKey {
+                image: crate::develop::stage_cache::ImageKey::gpu(tag),
+                file_correction: file,
+            };
+            let measured =
+                if let Some(hit) = cache.as_deref_mut().and_then(|c| c.measured.get(&key)) {
+                    hit
+                } else {
+                    let Some(b) = backend else {
+                        return Ok(None);
+                    };
+                    let Some(copy) = b
+                        .run_pyramid(cancel, |gpu| {
+                            gpu.denoised_measurement(recovered, tag, file, cancel)
+                        })
+                        .flatten()
+                    else {
+                        check_cancel(cancel)?;
+                        return Ok(None);
+                    };
+                    let copy = Arc::new(copy);
+                    if let Some(c) = cache.as_deref_mut() {
+                        c.measured.insert(key, copy.clone(), copy.pixels.len() * 12);
+                    }
+                    copy
+                };
+            let signed_measured = if recovered.metadata.is_rendered() {
+                None
+            } else {
+                Some(signed_measurement_copy(recovered, file, cache, cancel)?)
+            };
+            Ok(Some(MeasurementCopies {
+                unretouched: measured.clone(),
+                measured,
+                signed_measured,
+            }))
+        }
+    }
+}
 /// `im` (the full-resolution photo `full`, or a pyramid level of it at `scale`) with
 /// the measured Texture, its copy for measuring the photo, and the recipe the pixel
 /// stage renders it with.
@@ -178,20 +257,44 @@ pub(super) fn local_stage(
     cache: Option<&mut StageCache>,
     backend: Option<&mut develop::preview_renderer::Backend>,
 ) -> Result<(Toned, Recipe)> {
+    local_stage_for(im, FullPhoto::Cpu(full), r, scale, cancel, cache, backend)?
+        .ok_or_else(|| anyhow::anyhow!("CPU measurement copy unavailable"))
+}
+/// As [`local_stage`], accepting [`FullPhoto`] so a Fit level rendered on the CPU (for
+/// example `display: None` histogram or Fit Texture) can still share a GPU-only denoised
+/// measurement copy without materializing the full-resolution CPU denoised image.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn local_stage_for(
+    im: &Arc<CameraImage>,
+    full: FullPhoto<'_>,
+    r: &Recipe,
+    scale: f32,
+    cancel: Cancel<'_>,
+    mut cache: Option<&mut StageCache>,
+    mut backend: Option<&mut develop::preview_renderer::Backend>,
+) -> Result<Option<(Toned, Recipe)>> {
     // Shadows, Highlights and Clarity render in the pixel pipeline, from the photo's
     // map (local_tone.rs, clarity.rs).
     let tonal = r.clone();
-    let mut cache = cache;
     let measures = cache.as_ref().map(|c| c.measures.clone());
     // The measured Texture makes a new camera image, channel by channel (texture.rs).
     let texture = develop::texture::measured(r);
     let untextured = (texture != 0.).then(|| im.clone());
     let im = &if texture != 0. {
-        textured(im, texture, scale, cancel, cache.as_deref_mut(), backend)?
+        textured(
+            im,
+            texture,
+            scale,
+            cancel,
+            cache.as_deref_mut(),
+            backend.as_deref_mut(),
+        )?
     } else {
         im.clone()
     };
-    let copies = measurement_copies(full, r, cache, cancel)?;
+    let Some(copies) = measurement_copies_for(full, r, cache, backend, cancel)? else {
+        return Ok(None);
+    };
     let toned = Toned {
         image: im.clone(),
         scale,
@@ -202,5 +305,5 @@ pub(super) fn local_stage(
         measures,
         measure_crop: None,
     };
-    Ok((toned, tonal))
+    Ok(Some((toned, tonal)))
 }

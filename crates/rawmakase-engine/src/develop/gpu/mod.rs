@@ -72,20 +72,28 @@
 //!
 //! For the same recipes, the stages before the per-pixel stage also run on the
 //! device when the photo fits its buffer limits (`resident.rs`, `pyramid.rs`): the
-//! photo or pyramid level is kept there, and regions are sampled there through
+//! photo or pyramid level is kept there (keyed weakly by [`super::stage_cache::ImageKey`]
+//! so caches never keep a dropped decode alive), and regions are sampled there through
 //! geometry and lens correction. Color and luminance noise reduction run on the full
 //! camera image before retouching and before the preview pyramid is built
-//! (`develop::recipe::Denoise` captures their settings and execution together; the
-//! retouch cache keys that value and the source image identity), using the shared GPU
-//! Laplacian pyramid runner (`pyramid.rs`) when the photo fits device limits and
-//! falling back to the CPU reference otherwise. Measured Texture computes its
-//! [`crate::develop::texture::TextureDetail`] through the same shared GPU pyramid
-//! runner (reusing the resident GPU photo buffer when uploaded), cached in the stage
-//! cache across slider drags. The Shadows/Highlights map (with Clarity's gain) is
-//! built on the CPU from the photo's measurement copy, and the scene tone stage reads
-//! it in `develop.wgsl`. A mask's Clarity or Texture renders the whole preview on the
-//! CPU (while still sharing GPU-computed Texture detail when available). A failure in
-//! these stages turns off only this path for the session.
+//! (`develop::recipe::Denoise` captures their settings and execution together), using
+//! the shared GPU Laplacian pyramid runner (`pyramid.rs`) when the photo fits device
+//! limits and falling back to the CPU reference otherwise. When no CPU-only stage needs
+//! full-resolution denoised pixels (no retouching, Texture, Auto Mask, range masks,
+//! per-mask detail/finish, or unsupported recipe), the noise-reduced result stays in
+//! its device buffer (`GpuDenoised`) without being read back to the CPU: Fit pyramid
+//! levels (`halve_rgb`) and the `MAP_EDGE` measurement copy (`box_reduce`) are built
+//! straight from that device buffer, and 100% resident sampling binds it directly. If a
+//! later render needs CPU pixels, the processor reads the existing device buffer back
+//! in bounded 12 MiB slices and re-keys it under the new CPU image without uploading it
+//! again. Measured Texture computes its [`crate::develop::texture::TextureDetail`]
+//! through the same shared GPU pyramid runner (reusing the resident GPU photo buffer
+//! when uploaded), cached in the stage cache across slider drags. The
+//! Shadows/Highlights map (with Clarity's gain) is built on the CPU from the photo's
+//! measurement copy, and the scene tone stage reads it in `develop.wgsl`. A mask's
+//! Clarity or Texture renders the whole preview on the CPU (while still sharing
+//! GPU-computed Texture detail when available). A failure in these stages turns off
+//! only this path for the session.
 //!
 //! # Textures, buffers and failure
 //!
@@ -133,6 +141,7 @@ pub use export::{
 };
 pub(crate) use present::Finish;
 pub use present::{Display, Frame, HdrFrame, MonitorLut, Slot};
+pub(crate) use resident::ResidentPhoto;
 
 /// Held by previews while they submit work, and exclusively while the window's
 /// surface is reconfigured for a new size.
@@ -235,6 +244,22 @@ impl pyramid::PyramidHost for ProcessorHost<'_> {
     }
 }
 
+/// Full-resolution noise-reduced photo kept solely on the GPU so Fit, 100%,
+/// measurement copies and Fit↔100% switches avoid holding a duplicate 12 B/px CPU copy.
+pub(super) struct GpuDenoised {
+    /// Highlight-recovered source image, held weakly so dropping the caller's `Image`
+    /// frees the decode immediately.
+    pub(super) source: super::stage_cache::Same<crate::camera_data::CameraImage>,
+    denoise: super::recipe::Denoise,
+    width: u32,
+    height: u32,
+    /// Identity token keying `Resident`, `Pyramid`, `StageCache::measured`, and sample
+    /// caches. Dropped with this entry so caches invalidate automatically when replaced.
+    tag: std::sync::Arc<super::stage_cache::GpuImageTag>,
+    /// Full-resolution denoised camera RGB (`STORAGE | COPY_SRC | COPY_DST`).
+    buffer: wgpu::Buffer,
+}
+
 pub struct Processor {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -247,6 +272,8 @@ pub struct Processor {
     presenter: Option<present::Presenter>,
     /// The photo and its local-tone and sampling stages on the device.
     resident: Option<resident::Resident>,
+    /// Full-resolution GPU noise-reduced copy kept on the device without a CPU duplicate.
+    denoised: Option<GpuDenoised>,
     /// Shared GPU Laplacian pyramid pipelines, created on first use.
     pyramid: Option<pyramid::GpuPyramid>,
     /// The develop pass's camera color kept for its samples (see `develop::Kept`), most
@@ -508,6 +535,7 @@ impl Drop for Processor {
         self.buffers = None;
         self.developer = None;
         self.presenter = None;
+        self.denoised = None;
         self.resident = None;
         self.pyramid = None;
         self.kept.clear();
@@ -777,6 +805,7 @@ impl Processor {
             developer: None,
             presenter: None,
             resident: None,
+            denoised: None,
             pyramid: None,
             kept: Vec::new(),
             name: adapter.name.clone(),
@@ -800,6 +829,58 @@ impl Processor {
             && image.height.div_ceil(16) <= max_wg
     }
 
+    /// Runs Color and/or Luminance noise reduction into a fresh device buffer
+    /// (`STORAGE | COPY_SRC | COPY_DST`) without reading it back.
+    fn run_denoise_buffer(
+        &mut self,
+        label: &str,
+        base: &crate::camera_data::CameraImage,
+        chroma: Option<super::color_noise::ChromaDenoise>,
+        luminance: Option<super::luminance_noise::LuminanceDenoise>,
+        cancel: Cancel<'_>,
+    ) -> Result<wgpu::Buffer> {
+        let photo = self.upload_pixels(
+            label,
+            &base.pixels,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            cancel,
+        )?;
+        let device = &self.device;
+        let runner = self
+            .pyramid
+            .get_or_insert_with(|| pyramid::GpuPyramid::new(device));
+        let host = ProcessorHost {
+            device,
+            queue: &self.queue,
+        };
+        let photo_scale = base.photo_scale();
+        if let Some(d) = chroma {
+            runner.apply_chroma_denoise(
+                &host,
+                &photo,
+                base.width,
+                base.height,
+                base.metadata.wb,
+                photo_scale,
+                d,
+                cancel,
+            )?;
+        }
+        if let Some(d) = luminance {
+            runner.apply_luminance_denoise(
+                &host,
+                &photo,
+                base.width,
+                base.height,
+                base.metadata.wb,
+                photo_scale,
+                d,
+                cancel,
+            )?;
+        }
+        Ok(photo)
+    }
+
     /// Runs Color and/or Luminance noise reduction on `base` through the shared GPU
     /// Laplacian pyramid runner (`pyramid.rs`), returning a denoised camera image.
     pub(crate) fn denoise(
@@ -812,12 +893,116 @@ impl Processor {
         cancel.check("Render superseded")?;
         ensure!(self.fits_pyramid(base), "Photo exceeds GPU pyramid limits");
         let result = self.scoped_pyramid(|gpu| {
-            let photo = gpu.upload_pixels(
-                "Preview pyramid photo",
-                &base.pixels,
-                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            let photo =
+                gpu.run_denoise_buffer("Preview pyramid photo", base, chroma, luminance, cancel)?;
+            let host = ProcessorHost {
+                device: &gpu.device,
+                queue: &gpu.queue,
+            };
+            let pixels = pyramid::GpuPyramid::readback_photo(
+                &host,
+                &photo,
+                base.width,
+                base.height,
                 cancel,
             )?;
+            Ok(camera_image_with_pixels(
+                base,
+                base.width,
+                base.height,
+                pixels,
+            ))
+        });
+        self.poll_release();
+        result
+    }
+
+    /// The identity token of the currently kept GPU-only denoised photo, if any.
+    pub(crate) fn denoised_tag(&self) -> Option<std::sync::Arc<super::stage_cache::GpuImageTag>> {
+        self.denoised.as_ref().map(|kept| kept.tag.clone())
+    }
+
+    /// The identity token of the GPU-only denoised photo when it will be replaced by
+    /// `(source, denoise)` rather than reused.
+    pub(crate) fn replaced_denoised(
+        &self,
+        source: &std::sync::Arc<crate::camera_data::CameraImage>,
+        denoise: Option<&super::recipe::Denoise>,
+    ) -> Option<std::sync::Arc<super::stage_cache::GpuImageTag>> {
+        let kept = self.denoised.as_ref()?;
+        (!(kept.source.is(source) && Some(&kept.denoise) == denoise)).then(|| kept.tag.clone())
+    }
+
+    /// Drops the GPU-only denoised photo and forgets its resident entry and samples,
+    /// polling the device once so its buffer returns before a replacement is allocated.
+    pub(crate) fn forget_denoised(&mut self) {
+        let Some(old) = self.denoised.take() else {
+            return;
+        };
+        let key = super::stage_cache::ImageKey::gpu(&old.tag);
+        drop(old);
+        if !self.forget_resident(&key) {
+            self.poll_release();
+        }
+    }
+
+    /// Returns a cloned handle to the GPU-only denoised buffer matching `tag`, if still
+    /// resident on this processor.
+    pub(crate) fn denoised_buffer(
+        &self,
+        tag: &std::sync::Arc<super::stage_cache::GpuImageTag>,
+    ) -> Option<wgpu::Buffer> {
+        let kept = self.denoised.as_ref()?;
+        std::sync::Arc::ptr_eq(&kept.tag, tag).then(|| kept.buffer.clone())
+    }
+
+    /// Ensures `(source, denoise)` has its Color and/or Luminance noise-reduced result
+    /// kept in a device buffer without reading it back to the CPU, returning its weak
+    /// cache identity token.
+    pub(crate) fn ensure_denoised_resident(
+        &mut self,
+        source: &std::sync::Arc<crate::camera_data::CameraImage>,
+        denoise: &super::recipe::Denoise,
+        cancel: Cancel<'_>,
+    ) -> Result<std::sync::Arc<super::stage_cache::GpuImageTag>> {
+        cancel.check("Render superseded")?;
+        ensure!(
+            denoise.chroma.is_some() || denoise.luminance.is_some(),
+            "GPU-only denoise requires chroma or luminance noise reduction"
+        );
+        if let Some(kept) = &self.denoised
+            && kept.source.is(source)
+            && kept.denoise == *denoise
+        {
+            return Ok(kept.tag.clone());
+        }
+        // Release any superseded GPU denoised buffer before allocating the next one.
+        self.forget_denoised();
+        ensure!(
+            self.fits_pyramid(source),
+            "Photo exceeds GPU pyramid limits"
+        );
+        // Compute any AI Denoise blend only for the sliced upload, then drop the CPU
+        // blend before the Laplacian pyramid allocates working buffers.
+        let blended = denoise.ai.as_ref().map(|ai| ai.apply(source));
+        cancel.check("Render superseded")?;
+        let (width, height, wb, photo_scale) = (
+            source.width,
+            source.height,
+            source.metadata.wb,
+            source.photo_scale(),
+        );
+        let result = self.scoped_pyramid(|gpu| {
+            let photo = {
+                let upload_src = blended.as_deref().unwrap_or(source.as_ref());
+                gpu.upload_pixels(
+                    "Resident denoised photo",
+                    &upload_src.pixels,
+                    wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                    cancel,
+                )?
+            };
+            drop(blended);
             let device = &gpu.device;
             let runner = gpu
                 .pyramid
@@ -826,45 +1011,196 @@ impl Processor {
                 device,
                 queue: &gpu.queue,
             };
-            let photo_scale = base.photo_scale();
-            if let Some(d) = chroma {
+            if let Some(d) = denoise.chroma {
                 runner.apply_chroma_denoise(
                     &host,
                     &photo,
-                    base.width,
-                    base.height,
-                    base.metadata.wb,
+                    width,
+                    height,
+                    wb,
                     photo_scale,
                     d,
                     cancel,
                 )?;
             }
-            if let Some(d) = luminance {
+            if let Some(d) = denoise.luminance {
                 runner.apply_luminance_denoise(
                     &host,
                     &photo,
-                    base.width,
-                    base.height,
-                    base.metadata.wb,
+                    width,
+                    height,
+                    wb,
                     photo_scale,
                     d,
                     cancel,
                 )?;
             }
-            let pixels = pyramid::GpuPyramid::readback_photo(
-                &host,
-                &photo,
-                base.width,
-                base.height,
-                cancel,
-            )?;
-            let mut out = base.clone();
-            out.recovered = Default::default();
-            out.pixels = pixels.into();
-            Ok(out)
+            Ok(photo)
+        });
+        // Release temporary Laplacian pyramid working buffers promptly.
+        self.poll_release();
+        let buffer = result?;
+        let tag = std::sync::Arc::new(super::stage_cache::GpuImageTag);
+        self.denoised = Some(GpuDenoised {
+            source: super::stage_cache::Same::of(source),
+            denoise: denoise.clone(),
+            width,
+            height,
+            tag: tag.clone(),
+            buffer,
+        });
+        Ok(tag)
+    }
+
+    /// Builds pyramid level `steps` (`steps >= 1`) directly on the GPU from the
+    /// GPU-only denoised buffer matching `tag`, reads back only that reduced level, and
+    /// optionally seeds it into `Resident` so Fit renders without re-uploading it.
+    /// Returns `Ok(None)` if `tag` is no longer resident (for example after an earlier
+    /// transient OOM cleared device caches), so the caller can decline without tripping
+    /// `pyramid_fallback`.
+    pub(crate) fn denoised_level(
+        &mut self,
+        source: &std::sync::Arc<crate::camera_data::CameraImage>,
+        tag: &std::sync::Arc<super::stage_cache::GpuImageTag>,
+        steps: usize,
+        seed_resident: bool,
+        cancel: Cancel<'_>,
+    ) -> Result<Option<std::sync::Arc<crate::camera_data::CameraImage>>> {
+        cancel.check("Render superseded")?;
+        let Some((photo_buf, width, height)) = self
+            .denoised
+            .as_ref()
+            .filter(|d| std::sync::Arc::ptr_eq(&d.tag, tag))
+            .map(|kept| (kept.buffer.clone(), kept.width, kept.height))
+        else {
+            return Ok(None);
+        };
+        let result = self.scoped_pyramid(|gpu| {
+            let device = &gpu.device;
+            let runner = gpu
+                .pyramid
+                .get_or_insert_with(|| pyramid::GpuPyramid::new(device));
+            let host = ProcessorHost {
+                device,
+                queue: &gpu.queue,
+            };
+            let (lw, lh, level_buf) =
+                runner.halve_to_level(&host, &photo_buf, width, height, steps, cancel)?;
+            let pixels = pyramid::GpuPyramid::readback_photo(&host, &level_buf, lw, lh, cancel)?;
+            let level = std::sync::Arc::new(camera_image_with_pixels(source, lw, lh, pixels));
+            Ok((level, level_buf))
         });
         self.poll_release();
-        result
+        let (level, level_buf) = result?;
+        if seed_resident && self.fits_resident(&level) {
+            self.seed_resident_photo(super::stage_cache::ImageKey::cpu(&level), level_buf);
+        }
+        Ok(Some(level))
+    }
+
+    /// Builds the `local_tone::MAP_EDGE` measurement copy directly on the GPU from the
+    /// GPU-only denoised buffer matching `tag` (`box_reduce` + CPU lens tail). Returns
+    /// `Ok(None)` if `tag` is no longer resident, so a transient OOM on an earlier stage
+    /// does not escalate into a session-wide `pyramid_fallback`.
+    pub(crate) fn denoised_measurement(
+        &mut self,
+        source: &std::sync::Arc<crate::camera_data::CameraImage>,
+        tag: &std::sync::Arc<super::stage_cache::GpuImageTag>,
+        file_correction: bool,
+        cancel: Cancel<'_>,
+    ) -> Result<Option<crate::camera_data::CameraImage>> {
+        cancel.check("Render superseded")?;
+        let Some((photo_buf, width, height)) = self
+            .denoised
+            .as_ref()
+            .filter(|d| std::sync::Arc::ptr_eq(&d.tag, tag))
+            .map(|kept| (kept.buffer.clone(), kept.width, kept.height))
+        else {
+            return Ok(None);
+        };
+        let crop = super::local_tone::inner_crop_rect(source)
+            .map(|[x0, y0, x1, y1]| [x0 as u32, y0 as u32, x1 as u32, y1 as u32])
+            .unwrap_or([0, 0, width, height]);
+        let (meas_w, meas_h) =
+            super::pipeline::measurement_size(width, height, super::local_tone::MAP_EDGE);
+        let pixels = self.scoped_pyramid(|gpu| {
+            let device = &gpu.device;
+            let runner = gpu
+                .pyramid
+                .get_or_insert_with(|| pyramid::GpuPyramid::new(device));
+            let host = ProcessorHost {
+                device,
+                queue: &gpu.queue,
+            };
+            runner.box_reduce(
+                &host, &photo_buf, width, height, crop, meas_w, meas_h, cancel,
+            )
+        })?;
+        let reduced = camera_image_with_pixels(source, meas_w, meas_h, pixels);
+        Ok(Some(super::pipeline::finish_measurement_source(
+            reduced,
+            file_correction,
+        )))
+    }
+
+    /// Materializes the CPU copy of a matching GPU-only denoised photo when a CPU path
+    /// (retouching, Texture, Auto Mask, range masks, unsupported recipe) needs it.
+    /// When `keep_resident` is true and the image fits resident limits, re-keys the
+    /// existing device buffer under the new CPU `Arc` so downstream resident GPU sampling
+    /// reuses it without uploading again; otherwise drops the GPU buffer promptly so no
+    /// unused full-resolution buffer stays pinned in `Resident`. Returns `Ok(None)` when
+    /// no matching GPU-only denoised buffer is kept.
+    pub(crate) fn readback_denoised(
+        &mut self,
+        source: &std::sync::Arc<crate::camera_data::CameraImage>,
+        denoise: &super::recipe::Denoise,
+        keep_resident: bool,
+        cancel: Cancel<'_>,
+    ) -> Result<Option<std::sync::Arc<crate::camera_data::CameraImage>>> {
+        cancel.check("Render superseded")?;
+        let (photo_buf, width, height) = match &self.denoised {
+            Some(kept) if kept.source.is(source) && kept.denoise == *denoise => {
+                (kept.buffer.clone(), kept.width, kept.height)
+            }
+            _ => return Ok(None),
+        };
+        let result = self.scoped_pyramid(|gpu| {
+            let host = ProcessorHost {
+                device: &gpu.device,
+                queue: &gpu.queue,
+            };
+            pyramid::GpuPyramid::readback_photo(&host, &photo_buf, width, height, cancel)
+        });
+        // Drop the local buffer handle before `forget_denoised` / `forget_resident` /
+        // `poll_release` so the buffer's last handle is released prior to polling.
+        drop(photo_buf);
+        let pixels = match result {
+            Ok(pixels) => pixels,
+            Err(error) => {
+                if !cancel.is_cancelled() {
+                    self.forget_denoised();
+                }
+                return Err(error);
+            }
+        };
+        let out = std::sync::Arc::new(camera_image_with_pixels(source, width, height, pixels));
+        let mut polled = false;
+        if let Some(old) = self.denoised.take() {
+            let old_key = super::stage_cache::ImageKey::gpu(&old.tag);
+            let buf = old.buffer;
+            drop(old.tag);
+            if keep_resident && self.fits_resident(&out) {
+                polled =
+                    self.rekey_resident(&old_key, super::stage_cache::ImageKey::cpu(&out), buf);
+            } else {
+                drop(buf);
+                polled = self.forget_resident(&old_key);
+            }
+        }
+        if !polled {
+            self.poll_release();
+        }
+        Ok(Some(out))
     }
 
     /// Computes measured [`super::texture::TextureDetail`] for `image` at `scale` through
@@ -880,7 +1216,8 @@ impl Processor {
         ensure!(self.fits_pyramid(image), "Photo exceeds GPU pyramid limits");
         let mut uploaded = false;
         let result = self.scoped_pyramid(|gpu| {
-            let existing = gpu.resident.as_ref().and_then(|r| r.photo_buffer(image));
+            let key = super::stage_cache::ImageKey::cpu(image);
+            let existing = gpu.resident.as_ref().and_then(|r| r.photo_buffer(&key));
             let photo = match existing {
                 Some(buf) => buf,
                 None => {
@@ -1154,6 +1491,27 @@ impl Processor {
             height: oh,
             pixels,
         })
+    }
+}
+
+/// Constructs a [`crate::camera_data::CameraImage`] inheriting `meta`'s metadata and decode flags
+/// with `pixels`, without cloning `meta.pixels`.
+fn camera_image_with_pixels(
+    meta: &crate::camera_data::CameraImage,
+    width: u32,
+    height: u32,
+    pixels: Vec<[f32; 3]>,
+) -> crate::camera_data::CameraImage {
+    crate::camera_data::CameraImage {
+        width,
+        height,
+        pixels: pixels.into(),
+        metadata: meta.metadata.clone(),
+        recovered: Default::default(),
+        fast: meta.fast,
+        scale_factor: meta.scale_factor,
+        scale_clipped: meta.scale_clipped,
+        hdr: Default::default(),
     }
 }
 
