@@ -577,7 +577,7 @@ master renders on the CPU.
 
 `model::hdr::check_recipe` refuses the master, not the edit, when the edit uses
 something without a measured HDR rendering: a negative conversion (its positive is a
-print, [negative conversion](negative-conversion.md#where-it-applies)), Highlights, Whites above
+print, [negative conversion](negative-conversion.md#limits)), Highlights, Whites above
 +50, Refine Saturation below 50%, a point curve (the master's or a
 channel's) whose last point is left of white and which, continued from it, passes 1.06
 at white in the curve's encoding (`hdr_curve::LEFT_END_MEASURED`), Clarity beyond ±50, Dehaze below −50, a darkening vignette's Highlights,

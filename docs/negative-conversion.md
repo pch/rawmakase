@@ -133,8 +133,9 @@ scene tone stages reads, on the CPU and the GPU alike):
   frame's highlights as found, as a photo's white point follows its sensor's white,
   so Highlights darkens or lifts them rather than moving the white with them.
 
-Everything that measures the render reads the print: Auto tone (its basis ramp has no
-black either), the histogram, the Targeted Adjustment Tool and Point Color's dropper,
+Everything that measures the render reads the print: the render Auto tone measures
+(its basis ramp has no black either; the sliders it sets from it are fitted to photos,
+see Limits), the histogram, the Targeted Adjustment Tool and Point Color's dropper,
 Library previews and exports. A camera scan's Contrast pivot is measured on the
 positive's scene values, before the scene tone stage, as a raw photo's is; a scanned
 TIFF or JPEG keeps a rendered file's pivot, measured through the scene tone and profile
@@ -254,10 +255,24 @@ Auto refuses a blank or flat frame.
   and a scene's darkest object (a chart's black patch, L* 20.7) is barely denser: it
   renders near black. A black point that keeps a scene's darkest reflectance is a later
   step; Blacks and Shadows lift it.
-- **The profile's look applies to the print.** The look the Profile menu shows applies
-  as chosen, the default one for a new photo included (RAWmakase Color or Adobe Color):
-  RAWmakase can't tell a look picked for the photo from the one it started with.
-  RAWmakase Standard gives the most neutral print.
+- **The profile's look applies to the print, its tone curve doesn't.** The look the
+  Profile menu shows applies as chosen, the default one for a new photo included
+  (RAWmakase Color or Adobe Color): RAWmakase can't tell a look picked for the photo
+  from the one it started with. A DCP's own tone curve is left out, but a look's curve
+  (RAWmakase Color's, Adobe Color's, a creative look's) still applies, though it was
+  made for levels after a tone curve; a look whose character lives in a DCP's tone
+  curve loses it. RAWmakase Standard gives the most neutral print.
+- **Basic's Auto is fitted to photos, not prints.** It measures the print, but the
+  sliders it sets were fitted to photos rendered through a tone curve that lifts the
+  upper tones again: on converted negatives it sets Highlights about −60 to −80 and
+  Shadows about +45 to +50, which leaves a print's highlights flat and grey (a B&W
+  camera scan's 99th-percentile lightness went from L* 89 to 81). On an uncropped
+  frame whose unlit border is in it, its Shadows can wash the frame out. Use the
+  Negative panel's Auto and Basic by hand for now.
+- **A flat frame starts dim in the highlights.** The print is linear up to white, with
+  no paper curve yet: on a short-range, flat or overcast scan the frame's brightest
+  parts land around 0.67 to 0.70 linear (L* 80 to 85). That is the intended starting
+  point; raise Exposure, Whites or Contrast.
 - **A very thin, flat negative comes out contrasty.** Its black point (the thin end)
   sits close below its midtones, and a black point is a subtraction: the few tenths of
   a stop between them become the whole range from black to middle grey. Picking the
