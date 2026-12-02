@@ -469,7 +469,8 @@ impl CurveSet {
                 local_tone,
             )
         });
-        let shift_dark = r.shadows != 0. || local_tone;
+        // The dark key moves only the default black, which a print hasn't.
+        let shift_dark = (r.shadows != 0. || local_tone) && !lut.print;
         // A print's shoulder keys on the frame's highlights as found, as a photo's white
         // point keys on its sensor's white: Highlights then darkens or lifts them.
         let shift_white =

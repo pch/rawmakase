@@ -204,7 +204,12 @@ pub(super) fn profile_stage(pro: [f32; 3], r: &Recipe, lut: &CurveSet) -> [f32; 
         Some(profile) if lut.print => profile.finish_without_tone(pro, vibrance),
         Some(profile) if lut.rendered_tone => profile.finish_rendered(pro),
         Some(profile) => profile.finish_with(pro, vibrance),
-        None if lut.print => mul(crate::camera_profiles::PRO_TO_RGB, vibrance(pro)),
+        // Held to 0–1 as `finish_without_tone` holds it, so a print renders as through
+        // the camera matrix's profile.
+        None if lut.print => mul(
+            crate::camera_profiles::PRO_TO_RGB,
+            vibrance(pro).map(|v| v.clamp(0., 1.)),
+        ),
         None => {
             let rgb = mul(crate::camera_profiles::PRO_TO_RGB, vibrance(pro));
             let y = crate::color::luminance(rgb).max(1e-8);

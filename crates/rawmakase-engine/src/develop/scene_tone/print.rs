@@ -63,8 +63,9 @@ impl Shoulder {
     /// chroma.
     pub(crate) fn render(&self, p: [f32; 3]) -> [f32; 3] {
         let toned = super::rgb_tone(p, |x| self.apply(x));
+        // `f32::max` passes over a NaN channel, so it counts as 0 here.
         let x = p.into_iter().fold(0f32, f32::max);
-        if x.is_nan() || x <= 1. {
+        if x <= 1. {
             return toned;
         }
         let (white, towards) = (self.apply(x), 1. - 1. / (x * x));

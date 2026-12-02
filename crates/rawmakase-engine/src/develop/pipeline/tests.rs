@@ -3916,6 +3916,64 @@ fn a_print_pushed_past_its_white_clips_to_neutral_white() {
         assert!(above > 0, "{name}");
     }
 }
+/// A print without a camera profile finishes as one through the camera matrix's
+/// profile does: its ProPhoto values held to 0–1 before they turn into display RGB,
+/// so a colour Whites, Saturation or Vibrance takes out of range lands where it does
+/// under a profile. (The GPU port renders only recipes with a profile.)
+#[test]
+fn a_print_without_a_profile_finishes_as_one_with_the_matrix_profile() {
+    use crate::develop::negative::synthetic::COLOUR;
+    use crate::model::negative::FilmType;
+    let im = grey_scale();
+    let [none, matrix] = profiles_of(&im);
+    let print = |profile| Recipe {
+        negative: Some(COLOUR.conversion(FilmType::Colour)),
+        profile,
+        ..Default::default()
+    };
+    let (bare, profiled) = (print(none), print(matrix));
+    let (a, b) = (CurveSet::new(&bare), CurveSet::new(&profiled));
+    assert!(a.print && b.print);
+    for pro in [
+        [1.4, -0.2, 0.5],
+        [0.3, 1.2, -0.05],
+        [-0.1, 0.2, 0.9],
+        [0.5; 3],
+    ] {
+        let (x, y) = (
+            profile_stage(pro, &bare, &a),
+            profile_stage(pro, &profiled, &b),
+        );
+        assert!(
+            (0..3).all(|c| (x[c] - y[c]).abs() < 1e-5),
+            "{pro:?}: {x:?} {y:?}"
+        );
+    }
+}
+/// A print has no default black, so Shadows, which moves the dark key the default
+/// black follows, leaves its white curves as the measures make them, globally and in
+/// masks; nothing is measured for it.
+#[test]
+fn shadows_leave_a_prints_white_curves_as_measured() {
+    use crate::develop::negative::synthetic::COLOUR;
+    use crate::model::negative::FilmType;
+    let positive = grey_scale();
+    let negative = COLOUR.scanned(&positive);
+    let [_, profile] = profiles_of(&positive);
+    let r = Recipe {
+        negative: Some(COLOUR.conversion(FilmType::Colour)),
+        profile,
+        shadows: 0.6,
+        ..Default::default()
+    };
+    let camera = camera_stage(&negative.metadata, &r);
+    for masked in [false, true] {
+        let lut = CurveSet::for_image((&negative).into(), &r, camera, masked);
+        let measured = crate::develop::scene_tone::SceneTone::new(&r, &lut.measures, None);
+        assert_eq!(lut.scene.global, measured.global, "masked {masked}");
+        assert!(lut.scene.global.shadow_black_samples().is_none());
+    }
+}
 /// A photo keeps its photographic rendition: the profile's tone curve lifts its
 /// midtones, and the scene tone stage keeps its default black.
 #[test]
@@ -4114,7 +4172,9 @@ fn the_neutral_picker_reads_the_converted_negative() {
 /// Auto white balance and Auto tone measure a scanned negative through its
 /// conversion: Auto white balance chooses for it what it chooses for its positive, and
 /// Auto tone measures the print it renders as, whose midtones stay where the scene has
-/// them, where the photo's rendition through the profile's tone curve lifts them.
+/// them, where the photo's rendition through the profile's tone curve lifts them. Only
+/// what Auto tone measures is checked: the sliders it sets from it are fitted to
+/// photos (docs/negative-conversion.md#limits).
 #[test]
 fn auto_reads_a_converted_negatives_positive() {
     let (mut positive, _, plain, converted) = scanned_scene(Recipe::default());
