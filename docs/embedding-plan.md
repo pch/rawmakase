@@ -1873,8 +1873,13 @@ follows each item.
     stroke, and Red Eye's Type menu and click circle the editing crate's
     (`steps`, `retouch`, `red_eye`); a Remove stroke's dab spacing is
     measured in `LongEdge` units, so the conversion has one owner
-    ([#1445](https://github.com/pch/rawmakase/pull/1445)). The two tools'
-    drag state, the add flows and the drawers' rules follow.
+    ([#1445](https://github.com/pch/rawmakase/pull/1445)). What the two
+    tools do with a press is the editing crate's too: the press and drag
+    state, both add flows with the engine's searches passed in, the sources
+    `/` tries, the drawers' rules and the "Update … Correction" step
+    ([#1457](https://github.com/pch/rawmakase/pull/1457)). That completes
+    the six Safelight asked for; hit precedence and each tool's spot scope
+    stay the front end's.
 24. The engine's CPU path apart from its GPU port: the types the CPU path
     shares with the port are separated (`render_preview` builds
     `develop::gpu::Finish`; `quality::Output` carries GPU frames) and the
@@ -2188,6 +2193,13 @@ Additions are left out unless they replace something.
   set_catchlight}` take a `LongEdge`, not an aspect; the steps, brush,
   stroke and click circle are `rawmakase_editing::{steps, retouch,
   red_eye}`.
+- [#1457](https://github.com/pch/rawmakase/pull/1457): a Remove press and
+  its drags are `retouch::{Target, press, Press, SpotDrag}`, a new spot's
+  source `retouch::spot_to_add`, `/` `retouch::TriedSources`, the drawer
+  `retouch::Brush::{shown_mode, choose_mode, shown, set}` and
+  `retouch::size_fixed`; Red Eye's are `red_eye::{Target, click,
+  CorrectionDrag, Search, set_type, switch_catchlight, finish_edit,
+  update_step}`, with `Search::correction` refusing as `InvalidCorrection`.
 
 **Outside the library's stages**, from the desktop's own work in the same
 weeks: `gpu::Display::scope` and `Frame::scope` (the vectorscope,

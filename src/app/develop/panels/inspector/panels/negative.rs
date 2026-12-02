@@ -1,16 +1,17 @@
 //! The Negative panel: a scanned film negative turned into a positive before
 //! everything else renders (`develop::negative`). The film type, the film base
 //! picker and Auto's levels; each is one History step, named "Negative".
-use super::super::{control_row, eyedropper_icon};
+use super::super::control_row;
 use super::Action;
 use crate::app::develop::negative::{STEP, refusal_text};
 use crate::app::develop::state::{Tool, ViewState};
 use crate::app::develop::step_name::StepName;
 use crate::app::ui::design::{Tone, radius, size, space, text};
+use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{collapsed_adjustment_section, segmented, toolbar_action_sized};
 use crate::app::worker::AutoKind;
-use crate::model::negative::{FilmType, NegativeConversion};
+use crate::model::negative::{FilmType, NegativeConversion, UNPICKED_BASE, grey_before};
 use crate::model::recipe::Recipe;
 use eframe::egui::{self, Sense, Vec2};
 
@@ -85,10 +86,9 @@ pub(in crate::app::develop::panels::inspector) fn show(
             });
             step.name(STEP.into(), film.label().into());
         }
-        let Some(n) = &r.negative else {
+        let Some(n) = r.negative.clone() else {
             return;
         };
-        let new = NegativeConversion::new(n.film);
         let soft = |ui: &mut egui::Ui, words: &str, tone: Tone| {
             ui.label(
                 egui::RichText::new(words)
@@ -96,56 +96,36 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     .color(palette.tone(tone)),
             );
         };
-        // The film base: what it is, and the picker at the row's end, as White
-        // Balance's selector sits at its caption's.
+        // The film base, which is the black point: picked, with a button beside it to
+        // clear it, or the frame's thin end as Auto measures it. The picker sits at the
+        // row's end, as White Balance's selector sits at its caption's.
         control_row(ui, "Film base", |ui| {
-            match n.base == new.base {
-                true => soft(ui, "Not picked", Tone::LABEL),
-                false => soft(ui, "Picked", Tone::TEXT),
+            match (n.base_picked(), n.levels_measured()) {
+                (true, _) => {
+                    soft(ui, "Picked", Tone::TEXT);
+                    let clear = icon_button(ui, Icon::Close, "Clear film base", true, None)
+                        .on_hover_text(
+                            "Clear the picked base: the frame's thinnest film is black again",
+                        );
+                    if clear.clicked() {
+                        r.negative =
+                            Some(n.with_base(UNPICKED_BASE, grey_before(r.camera_exposure)));
+                        step.name(STEP.into(), "Film Base".into());
+                    }
+                }
+                (false, true) => soft(ui, "From Auto", Tone::TEXT),
+                (false, false) => soft(ui, "Not picked", Tone::LABEL),
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let picking = view.is(Tool::FilmBase);
-                let (rect, response) = ui.allocate_exact_size(
-                    Vec2::new(26., 20.),
-                    if facts.decoded {
-                        Sense::click()
-                    } else {
-                        Sense::hover()
-                    },
+                let picker = icon_button(
+                    ui,
+                    Icon::Eyedropper,
+                    "Film base picker",
+                    facts.decoded,
+                    Some(picking),
                 );
-                if picking || (facts.decoded && response.hovered()) {
-                    ui.painter().rect_filled(
-                        rect,
-                        radius::CONTROL,
-                        palette.tone(if picking {
-                            Tone::PRESSED
-                        } else {
-                            Tone::OUTLINE
-                        }),
-                    );
-                }
-                if facts.decoded {
-                    eyedropper_icon(ui.painter(), rect.center(), picking || response.hovered());
-                } else {
-                    // Dimmed as a disabled button's label is.
-                    crate::app::ui::icons::paint_at(
-                        ui.painter(),
-                        crate::app::ui::icons::Icon::Eyedropper,
-                        rect.center(),
-                        14.,
-                        palette.tone(Tone::OUTLINE_STRONG),
-                    );
-                }
-                // A button to screen readers, pressed while the picker is out.
-                response.widget_info(|| {
-                    egui::WidgetInfo::selected(
-                        egui::WidgetType::Button,
-                        facts.decoded,
-                        picking,
-                        "Film base picker",
-                    )
-                });
-                if response
+                if picker
                     .on_hover_text("Film base picker: click the clear film edge, beside the frame")
                     .clicked()
                 {
@@ -161,9 +141,9 @@ pub(in crate::app::develop::panels::inspector) fn show(
         // The levels Auto measures, and Auto at the row's end, as Basic's sits at its
         // heading's.
         control_row(ui, "Levels", |ui| {
-            match (n.dmin, n.dmax) == (new.dmin, new.dmax) {
-                true => soft(ui, "Not measured", Tone::LABEL),
-                false => soft(ui, "Measured", Tone::TEXT),
+            match n.levels_measured() {
+                false => soft(ui, "Not measured", Tone::LABEL),
+                true => soft(ui, "Measured", Tone::TEXT),
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let auto = toolbar_action_sized(
@@ -176,7 +156,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 );
                 let auto = crate::app::ui::widgets::named(auto, "Auto levels");
                 if auto
-                    .on_hover_text("Level the frame inside the crop, leaving out its border")
+                    .on_hover_text(
+                        "Set the brightness from the frame's midtones inside the crop, \
+                         leaving out its border, and the black point from its thinnest film \
+                         unless a base is picked",
+                    )
                     .clicked()
                 {
                     actions.push(Action::Auto(AutoKind::Negative));
@@ -186,7 +170,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
         if facts.holder_in_crop {
             note(
                 ui,
-                "The crop holds part of the film holder, which makes Auto too dark: \
+                "The crop holds part of the film holder, which can throw Auto off: \
                  crop it out and press Auto again",
                 palette.warning(),
             );
@@ -223,6 +207,44 @@ pub(in crate::app::develop::panels::inspector) fn show(
         view.negative_holder = None;
     }
     actions
+}
+
+/// A small icon button, as the film base picker is drawn: `name` to screen readers,
+/// off unless `enabled`, and a toggle shown pressed when `pressed` is `Some(true)`.
+fn icon_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    name: &str,
+    enabled: bool,
+    pressed: Option<bool>,
+) -> egui::Response {
+    let palette = theme::palette(ui.ctx());
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(26., 20.), sense);
+    let down = pressed == Some(true);
+    let hovered = enabled && response.hovered();
+    if down || hovered {
+        let fill = if down { Tone::PRESSED } else { Tone::OUTLINE };
+        ui.painter()
+            .rect_filled(rect, radius::CONTROL, palette.tone(fill));
+    }
+    // Dimmed as a disabled button's label is.
+    let tone = match (enabled, down || hovered) {
+        (false, _) => Tone::OUTLINE_STRONG,
+        (true, true) => Tone::STRONG,
+        (true, false) => Tone::LABEL,
+    };
+    icons::paint_at(ui.painter(), icon, rect.center(), 14., palette.tone(tone));
+    // A button to screen readers; a toggle says whether it is pressed.
+    response.widget_info(|| match pressed {
+        Some(down) => egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, down, name),
+        None => egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name),
+    });
+    response
 }
 
 /// A line under the rows, at the controls' left edge, wrapped to their width.

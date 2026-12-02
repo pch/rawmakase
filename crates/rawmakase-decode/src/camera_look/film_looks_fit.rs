@@ -5,9 +5,9 @@
 //! `scripts/film-looks/prepare_fit.py` writes the work folder this reads: the lattice's
 //! white-balanced camera RGB (`camera_rgb.f32`), the camera's render of it per film
 //! simulation (`<sim>.f32`, sRGB-encoded), its white balance (`wb.f32`) and the looks to
-//! fit (`sims.txt`: name and `mono` or `colour` per line). It writes each look's table
-//! and curve beside them (`<sim>.table.f32`, `<sim>.curve.f32`), and Sepia's channel
-//! pairs (`sepia.channels.f32`), for `write_looks.py`.
+//! fit (`sims.txt`: name and `mono`, `colour` or `grey-tone` per line). It writes each look's table
+//! and curve beside them (`<sim>.table.f32`, `<sim>.curve.f32`), and optional
+//! channel curves (`<sim>.channels.f32`). Sepia writes its original channel pairs.
 //!
 //! The patches are laid out as flat blocks in an image of a raw file of the same camera
 //! (`RAWMAKASE_FILM_LOOKS_RAF`, for its matrix, size and exposure shift; the photo
@@ -20,6 +20,7 @@ use rawmakase_model::{
         RGB_TO_PRO, film_looks,
         fitted::{FittedLook, TABLE_DIMS},
     },
+    color::curve::CurveLut,
 };
 use std::{path::PathBuf, sync::atomic::AtomicBool};
 
@@ -273,12 +274,28 @@ fn copies(scene: Rgb) -> usize {
     }
 }
 
-fn median_de(profile: &CameraProfile, scene: &[Rgb], target: &[Rgb]) -> (f64, f64) {
+/// The SDR engine applies look RGB curves to encoded ProPhoto after the HSV table
+/// and the profile's shared tone curves. `finish` stops before those RGB curves.
+fn finish(profile: &CameraProfile, scene: Rgb, channels: Option<&[CurveLut; 3]>) -> Rgb {
+    let rgb = profile.finish(scene);
+    channels.map_or(rgb, |curves| {
+        let pro = mul(RGB_TO_PRO, rgb).map(|v| srgb_encode(v.clamp(0., 1.)));
+        let pro = std::array::from_fn(|c| srgb_decode(curves[c].evaluate_as_look(pro[c])));
+        mul(PRO_TO_RGB, pro)
+    })
+}
+
+fn median_de(
+    profile: &CameraProfile,
+    scene: &[Rgb],
+    target: &[Rgb],
+    channels: Option<&[CurveLut; 3]>,
+) -> (f64, f64) {
     let mut de: Vec<f64> = scene
         .iter()
         .zip(target)
         .map(|(s, t)| {
-            let a = profile.finish(*s).map(|v| f64::from(v.clamp(0., 1.)));
+            let a = finish(profile, *s, channels).map(|v| f64::from(v.clamp(0., 1.)));
             let b = t.map(f64::from);
             crate::color_difference::delta_e2000(
                 crate::color_difference::lab(a),
@@ -288,6 +305,54 @@ fn median_de(profile: &CameraProfile, scene: &[Rgb], target: &[Rgb]) -> (f64, f6
         .collect();
     de.sort_by(f64::total_cmp);
     (de[de.len() / 2], de[de.len() * 95 / 100])
+}
+
+/// Fit the three channels from the genuine grey ramp, before the lattice's
+/// near-neutral weighting can spread the tint into adjacent HSV cells.
+fn grey_curves(profile: &CameraProfile, scene: &[Rgb], target: &[Rgb]) -> [CurveLut; 3] {
+    let pairs: Vec<_> = scene
+        .iter()
+        .zip(target)
+        .map(|(s, t)| {
+            let input = mul(RGB_TO_PRO, profile.finish(*s)).map(|v| srgb_encode(v.clamp(0., 1.)));
+            let output = mul(RGB_TO_PRO, *t).map(|v| srgb_encode(v.clamp(0., 1.)));
+            (input, output)
+        })
+        .collect();
+    std::array::from_fn(|c| {
+        let mut pairs: Vec<_> = pairs
+            .iter()
+            .map(|(input, output)| (input[c], output[c]))
+            .filter(|(x, _)| *x > 0. && *x < 1.)
+            .collect();
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        pairs.dedup_by(|a, b| a.0 == b.0);
+        let mut points = vec![(0., 0.)];
+        for (x, y) in pairs {
+            points.push((x, y.max(points.last().unwrap().1)));
+        }
+        points.push((1., 1.));
+        CurveLut::from_fn(|i| {
+            let x = i as f32 / 4096.;
+            let upper = points.partition_point(|p| p.0 < x).max(1);
+            let (x0, y0) = points[upper - 1];
+            let (x1, y1) = points[upper];
+            y0 + (y1 - y0) * ((x - x0) / (x1 - x0))
+        })
+    })
+}
+
+fn inverse_curve(curve: &CurveLut, y: f32) -> f32 {
+    let samples = curve.values();
+    let upper = samples.partition_point(|v| *v < y).clamp(1, 4096);
+    let lo = samples[upper - 1];
+    let hi = samples[upper];
+    let fraction = if hi > lo {
+        ((y - lo) / (hi - lo)).clamp(0., 1.)
+    } else {
+        0.
+    };
+    (upper as f32 - 1. + fraction) / 4096.
 }
 
 #[test]
@@ -305,6 +370,14 @@ fn fit_film_looks() {
         [wb[0], wb[1], wb[2]],
     );
     let base = film_looks::base(&im.metadata).expect("The raw file has no colour matrix");
+    let standard = rawmakase_model::camera_profiles::open::standard(&im.metadata).unwrap();
+    eprintln!(
+        "{} Standard profile {:.5}, film base {:.5}, recipe camera exposure {:.5} EV",
+        im.metadata.model,
+        standard.exposure(),
+        base.exposure(),
+        pairing_recipe(&im.metadata, None).camera_exposure
+    );
     let camera = read_rgb(&work.join("camera_rgb.f32"));
     let scene = scene_of(&im, &camera, &base, cancel);
     let sims = std::fs::read_to_string(work.join("sims.txt")).unwrap();
@@ -324,7 +397,27 @@ fn fit_film_looks() {
                 t_linear.push(j.map(srgb_decode));
             }
         }
-        let look = if kind == "mono" {
+        let grey: Vec<_> = camera
+            .iter()
+            .zip(scene.iter().zip(&jpeg))
+            .filter(|(raw, _)| raw[0] == raw[1] && raw[1] == raw[2])
+            .map(|(_, (sc, jpg))| (*sc, *jpg))
+            .collect();
+        let (grey_scene, grey_target): (Vec<_>, Vec<_>) = grey
+            .iter()
+            .map(|(sc, jpg)| (*sc, jpg.map(srgb_decode)))
+            .unzip();
+        // A single outlying patch can be quantization or a local correction.
+        let tinted = kind == "colour"
+            && grey.windows(2).any(|pair| {
+                pair.iter().all(|(_, jpg)| {
+                    jpg[1] > 1. / 255.
+                        && jpg[1] < 254. / 255.
+                        && ((jpg[0] - jpg[1]).abs() > 1. / 255.
+                            || (jpg[2] - jpg[1]).abs() > 1. / 255.)
+                })
+            });
+        let mut look = if kind == "mono" {
             // The camera's grey; for Sepia, the mean of its channels.
             let grey: Vec<f32> = t_linear
                 .iter()
@@ -334,12 +427,85 @@ fn fit_film_looks() {
         } else {
             solve::colour_look(&base, &s, &t)
         };
-        let profile = fitted::with_look(&base, &look).unwrap();
-        let (median, p95) = median_de(&profile, &s, &t_linear);
+        let mut profile = fitted::with_look(&base, &look).unwrap();
+        let mut channels = None;
+        if tinted || kind == "grey-tone" {
+            let before = median_de(&profile, &s, &t_linear, None);
+            let grey_before = median_de(&profile, &grey_scene, &grey_target, None).0;
+            eprintln!(
+                "{name:15} before grey fit median {:.2} p95 {:.2} grey {:.2}",
+                before.0, before.1, grey_before
+            );
+            // The table leaves its neutral column fixed. Anchor the shared curve
+            // to the measured ramp so saturated patches cannot pull greys off tone.
+            let ramp = grey_curves(&base, &grey_scene, &grey_target);
+            let mut candidate = FittedLook {
+                curve: (0..=4096)
+                    .map(|i| ramp.iter().map(|c| c.values()[i]).sum::<f32>() / 3.)
+                    .collect(),
+                ..FittedLook::identity()
+            };
+            let master = fitted::with_look(&base, &candidate).unwrap();
+            let seed = tinted.then(|| grey_curves(&master, &grey_scene, &grey_target));
+            let untinted: Vec<Rgb> = t
+                .iter()
+                .map(|target| {
+                    seed.as_ref().map_or(*target, |curves| {
+                        std::array::from_fn(|c| {
+                            srgb_decode(inverse_curve(&curves[c], srgb_encode(target[c])))
+                        })
+                    })
+                })
+                .collect();
+            for _ in 0..6 {
+                solve::refine_table(&base, &mut candidate, &s, &untinted);
+            }
+            let trial = fitted::with_look(&base, &candidate).unwrap();
+            let mut best_channels = seed;
+            let mut best = median_de(&trial, &s, &t_linear, best_channels.as_ref());
+            if tinted {
+                let refined = grey_curves(&trial, &grey_scene, &grey_target);
+                let error = median_de(&trial, &s, &t_linear, Some(&refined));
+                if error.0 < best.0 {
+                    best = error;
+                    best_channels = Some(refined);
+                }
+            }
+            let grey_after = median_de(&trial, &grey_scene, &grey_target, best_channels.as_ref()).0;
+            if best.0 < before.0 && grey_after < grey_before {
+                look = candidate;
+                profile = trial;
+                channels = best_channels;
+            }
+        }
+        let channels_path = work.join(format!("{name}.channels.f32"));
+        let (median, p95) = median_de(&profile, &s, &t_linear, channels.as_ref());
         eprintln!(
             "{name:15} pairs {:6} fit dE00 median {median:.2} p95 {p95:.2}",
             s.len()
         );
+        if !grey.is_empty() {
+            let (median, _) = median_de(&profile, &grey_scene, &grey_target, channels.as_ref());
+            eprintln!("{name:15} grey ramp dE00 median {median:.2}");
+            let (mid_scene, mid_target): (Vec<_>, Vec<_>) = grey_scene
+                .iter()
+                .zip(&grey_target)
+                .filter(|(_, rgb)| (0.30..0.93).contains(&srgb_encode(rgb[1])))
+                .map(|(scene, target)| (*scene, *target))
+                .unzip();
+            if !mid_scene.is_empty() {
+                let (mid, tail) = median_de(&profile, &mid_scene, &mid_target, channels.as_ref());
+                eprintln!("{name:15} grey 30–93% dE00 median {mid:.2} p95 {tail:.2}");
+            }
+        }
+        if let Some(curves) = &channels {
+            write_f32(
+                &channels_path,
+                curves.iter().flat_map(|c| c.values().iter().copied()),
+            );
+        } else if name != "sepia" && channels_path.exists() {
+            std::fs::remove_file(&channels_path).unwrap();
+        }
         // The camera's render of the same lattice under tungsten, if captured: the
         // base must not move it.
         let tungsten = work.join(format!("{name}.tungsten.f32"));
@@ -358,7 +524,12 @@ fn fit_film_looks() {
                 .filter(|(_, j)| j.iter().all(|v| *v > 1e-4 && *v < 0.99))
                 .map(|(a, b)| (*a, *b))
                 .unzip();
-            let (median, p95) = median_de(&fitted::with_look(&base_t, &look).unwrap(), &st, &tt);
+            let (median, p95) = median_de(
+                &fitted::with_look(&base_t, &look).unwrap(),
+                &st,
+                &tt,
+                channels.as_ref(),
+            );
             eprintln!("{name:15} under tungsten: median {median:.2} p95 {p95:.2}");
         }
         if name == "sepia" {

@@ -10,7 +10,7 @@ use crate::app::ui::theme;
 use crate::app::ui::widgets::{segmented, slider_with};
 use crate::develop::red_eye::PupilGlow;
 use crate::develop::{ViewMapping, red_eye};
-use crate::edit_session::red_eye as edit_red_eye;
+use crate::edit_session::red_eye::{self as edit_red_eye, Click, CorrectionDrag, Search, Target};
 use crate::edit_session::steps::Steps;
 use crate::model::image_frame::LongEdge;
 use crate::model::red_eye::{self as red_eye_model, EyeKind, EyeType, RedEyeOp};
@@ -23,7 +23,7 @@ pub(in crate::app) struct RedEyeTool {
     pub(in crate::app) selected: Option<usize>,
     /// The last circle's radius, as a fraction of the long edge, for clicks.
     pub(in crate::app) size: f32,
-    drag: Drag,
+    drag: Option<CorrectionDrag>,
 }
 impl Default for RedEyeTool {
     fn default() -> Self {
@@ -31,21 +31,9 @@ impl Default for RedEyeTool {
             pet: EyeType::Red,
             selected: None,
             size: edit_red_eye::DEFAULT_CIRCLE,
-            drag: Drag::None,
+            drag: None,
         }
     }
-}
-#[derive(Default)]
-enum Drag {
-    #[default]
-    None,
-    /// A press off any correction, placing one there (image space) on release.
-    Place([f32; 2]),
-    /// Moving a correction; image-space pointer position at the start and the
-    /// correction then.
-    Move([f32; 2], RedEyeOp),
-    /// Placing the selected pet eye's catchlight.
-    Catchlight,
 }
 impl RedEyeTool {
     /// The click circle stepped by `[`, `]` or the wheel, within the sizes a
@@ -55,7 +43,7 @@ impl RedEyeTool {
     }
     pub(in crate::app) fn clear_document(&mut self) {
         self.selected = None;
-        self.drag = Drag::None;
+        self.drag = None;
     }
 }
 impl Editor {
@@ -87,12 +75,12 @@ impl Editor {
             )
         };
         let ops = self.document.edit.recipe().red_eye.clone();
-        let hit = |pos: Pos2| {
+        let hit_correction = |pos: Pos2| {
             let at = to_image(pos);
             (0..ops.len()).rev().find(|i| ops[*i].contains(at, units))
         };
         let pointer = response.hover_pos();
-        let hovered = pointer.and_then(hit);
+        let hovered = pointer.and_then(hit_correction);
 
         // The selected pet eye's catchlight handle, which can lie outside its ellipse.
         let selected = self.view.red_eye.selected;
@@ -102,56 +90,51 @@ impl Editor {
                 .and_then(|op| op.catchlight_at(units))
                 .is_some_and(|c| to_screen(c).distance(pos) < 7.)
         };
+        let hit = |pos: Pos2| {
+            if on_catchlight(pos) {
+                Some(Target::Catchlight)
+            } else {
+                hit_correction(pos).map(Target::Correction)
+            }
+        };
         if response.drag_started()
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
-            let at = to_image(origin);
-            self.view.red_eye.drag = match hit(origin) {
-                _ if on_catchlight(origin) => Drag::Catchlight,
-                Some(i) => {
-                    self.select_red_eye(Some(i));
-                    Drag::Move(at, ops[i].clone())
-                }
-                None => Drag::Place(at),
-            };
+            let target = hit(origin);
+            if let Some(Target::Correction(i)) = target {
+                self.select_red_eye(Some(i));
+            }
+            self.view.red_eye.drag = Some(CorrectionDrag::pressed(&ops, target, to_image(origin)));
         }
         if response.dragged()
             && let Some(pos) = response.interact_pointer_pos()
-            && let Drag::Move(start, original) = &self.view.red_eye.drag
+            && let Some(drag) = &self.view.red_eye.drag
+            && drag.placing().is_none()
             && let Some(i) = self.view.red_eye.selected
             && i < self.document.edit.recipe().red_eye.len()
         {
-            let at = to_image(pos);
-            let mut op = original.clone();
-            op.translate([at[0] - start[0], at[1] - start[1]]);
-            self.document.edit.recipe_mut().red_eye[i] = op;
+            drag.update(
+                to_image(pos),
+                units,
+                &mut self.document.edit.recipe_mut().red_eye[i],
+            );
             self.show_red_eye();
         }
-        if response.dragged()
-            && let Some(pos) = response.interact_pointer_pos()
-            && let Drag::Catchlight = self.view.red_eye.drag
-            && let Some(i) = self.view.red_eye.selected
-            && i < self.document.edit.recipe().red_eye.len()
-        {
-            self.document.edit.recipe_mut().red_eye[i].set_catchlight(to_image(pos), units);
-            self.show_red_eye();
-        }
-        // As in Lightroom, the size comes from the wheel or `[` `]`, not the drag: a
-        // drag that starts off a correction places one where it started.
+        // The circle's size comes from the wheel or `[` `]`, not the drag.
         if response.drag_stopped() {
-            if let Drag::Place(center) = std::mem::take(&mut self.view.red_eye.drag) {
+            if let Some(center) = self.view.red_eye.drag.take().and_then(|d| d.placing()) {
                 let size = self.view.red_eye.size;
                 self.add_red_eye(center, size);
             }
-            self.view.red_eye.drag = Drag::None;
+            self.view.red_eye.drag = None;
         }
         if response.clicked()
             && let Some(pos) = response.interact_pointer_pos()
         {
-            match hit(pos) {
-                _ if on_catchlight(pos) => {}
-                Some(i) => self.select_red_eye(Some(i)),
-                None => {
+            match edit_red_eye::click(hit(pos)) {
+                Click::Nothing => {}
+                Click::Select(i) => self.select_red_eye(Some(i)),
+                Click::Add => {
                     let size = self.view.red_eye.size;
                     self.add_red_eye(to_image(pos), size);
                 }
@@ -178,12 +161,12 @@ impl Editor {
                 }
             }
         }
-        if let Drag::Place(center) = &tool.drag
+        if let Some(center) = tool.drag.as_ref().and_then(CorrectionDrag::placing)
             && pointer.is_some()
         {
-            let circle = circle_points(*center, tool.size, units);
+            let circle = circle_points(center, tool.size, units);
             outline(&painter, circle.into_iter().map(to_screen).collect(), 1.);
-            crosshair(&painter, to_screen(*center));
+            crosshair(&painter, to_screen(center));
         } else if let Some(pos) = pointer
             && hovered.is_none()
             && rect.contains(pos)
@@ -198,41 +181,32 @@ impl Editor {
     /// Corrects the pupil (red, or glowing for Pet Eye) found within `size` (long-edge
     /// fraction) of image position `center`, or says none was found.
     pub(in crate::app) fn add_red_eye(&mut self, center: [f32; 2], size: f32) {
-        if let Err(full) = red_eye_model::room_for_another(&self.document.edit.recipe().red_eye) {
-            self.messages.warn(full.message());
-            return;
-        }
+        let tool = &self.view.red_eye;
+        let ops = &self.document.edit.recipe().red_eye;
+        let search = match Search::new(ops, tool.selected, tool.pet, center, size) {
+            Ok(search) => search,
+            Err(full) => {
+                self.messages.warn(full.message());
+                return;
+            }
+        };
         let Some(im) = self.document.full() else {
             return;
         };
-        let selected = self
-            .view
-            .red_eye
-            .selected
-            .and_then(|i| self.document.edit.recipe().red_eye.get(i));
-        let kind = edit_red_eye::shown_type(self.view.red_eye.pet, selected).new_kind();
-        match red_eye::find_pupil(im, center, edit_red_eye::search_radius(size), kind.glow()) {
+        match red_eye::find_pupil(im, search.center(), search.radius(), search.kind().glow()) {
             Ok(pupil) => {
-                let op = RedEyeOp::new(
-                    kind,
-                    pupil.center,
-                    pupil.radius,
-                    pupil.correlation,
-                    selected,
-                );
-                if let Err(e) = op.validate() {
-                    self.messages.fail(e.to_string());
-                    return;
-                }
+                let op = match search.correction(pupil.center, pupil.radius, pupil.correlation) {
+                    Ok(op) => op,
+                    Err(why) => {
+                        self.messages.fail(why.message());
+                        return;
+                    }
+                };
                 self.document.edit.recipe_mut().red_eye.push(op);
                 self.show_red_eye();
                 self.select_red_eye(Some(self.document.edit.recipe().red_eye.len() - 1));
             }
-            // Lightroom's warning.
-            Err(_) => self.messages.warn(format!(
-                "Unable to find {}. Be sure to use an area that includes the entire eye.",
-                kind.name().to_lowercase()
-            )),
+            Err(_) => self.messages.warn(search.not_found()),
         }
     }
     /// Selects correction `i`; its type becomes the one new corrections get, as the
@@ -299,9 +273,7 @@ impl Editor {
             ) {
                 self.view.red_eye.pet = pet;
                 if let Some(i) = selected {
-                    let op = &mut self.document.edit.recipe_mut().red_eye[i];
-                    op.kind = pet.new_kind();
-                    op.fit_catchlight();
+                    edit_red_eye::set_type(&mut self.document.edit.recipe_mut().red_eye[i], pet);
                     self.show_red_eye();
                 }
             }
@@ -320,6 +292,7 @@ impl Editor {
                     Some((100., 0)),
                     None,
                 );
+                let mut switched = None;
                 match &mut op.kind {
                     // Camera Raw's Pet Eye is black whatever Darken says.
                     EyeKind::Red => {
@@ -341,15 +314,16 @@ impl Editor {
                             .on_hover_text("Drag the catchlight to place it")
                             .changed()
                         {
-                            *catchlight = on.then_some(red_eye_model::DEFAULT_CATCHLIGHT);
+                            switched = Some(on);
                         }
                     }),
                 }
-                op.fit_catchlight();
-                if *op != before {
-                    let name = format!("Update {} Correction", op.kind.name());
+                if let Some(on) = switched {
+                    edit_red_eye::switch_catchlight(op, on);
+                }
+                if let Some(step) = edit_red_eye::finish_edit(op, &before) {
                     self.show_red_eye();
-                    self.step_name.name(name, String::new());
+                    self.step_name.name(step.name, step.value);
                 }
             }
             None => hint(ui, "Select a correction to change it"),

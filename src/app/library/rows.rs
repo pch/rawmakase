@@ -52,14 +52,22 @@ pub(super) fn field_rect(rect: egui::Rect) -> egui::Rect {
         egui::pos2(rect.right(), rect.bottom() - 1.),
     )
 }
-/// A text field styled as the panel's values.
+/// A text field styled as the panel's values, filled as a text field while
+/// the pointer is over it (`hovered`) so it shows it can be typed in.
 pub(super) fn panel_edit<'t>(
     palette: &theme::Palette,
     edit: egui::TextEdit<'t>,
+    hovered: bool,
 ) -> egui::TextEdit<'t> {
-    edit.font(font())
+    let edit = edit
+        .font(font())
         .text_color(palette.tone(VALUE_GRAY))
-        .margin(design::margin(space::XS, space::HAIR))
+        .margin(design::margin(space::XS, space::HAIR));
+    if hovered {
+        edit.background_color(palette.tone(Tone::FIELD))
+    } else {
+        edit
+    }
 }
 /// A field standing on its own in a panel, as the Keywording panel's entry
 /// and the Keyword List's filter: filled and inset, [`size::FIELD`] tall.

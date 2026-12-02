@@ -559,13 +559,14 @@ fn edit<'t>(
     text: &'t mut String,
     shared: &Shared<String>,
     multiline: bool,
+    hovered: bool,
 ) -> egui::TextEdit<'t> {
     let edit = if multiline {
         egui::TextEdit::multiline(text).desired_rows(3)
     } else {
         egui::TextEdit::singleline(text)
     };
-    panel_edit(palette, edit).hint_text(if *shared == Shared::Mixed { MIXED } else { "" })
+    panel_edit(palette, edit, hovered).hint_text(if *shared == Shared::Mixed { MIXED } else { "" })
 }
 /// What a text row's field did this frame.
 struct RowInput {
@@ -590,6 +591,7 @@ fn text_row(
     );
     caption_at(ui, rect, key);
     let field = field_rect(rect);
+    let hovered = ui.is_enabled() && ui.rect_contains_pointer(field);
     let response = crate::app::ui::widgets::named(
         if multiline {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field));
@@ -599,14 +601,14 @@ fn text_row(
                 .show(&mut child, |ui| {
                     ui.add_sized(
                         Vec2::new(field.width(), field.height()),
-                        edit(&palette, text, shared, true),
+                        edit(&palette, text, shared, true, hovered),
                     )
                 })
                 .inner
         } else {
             ui.put(
                 field,
-                edit(&palette, text, shared, false).vertical_align(egui::Align::Center),
+                edit(&palette, text, shared, false, hovered).vertical_align(egui::Align::Center),
             )
         },
         key,
@@ -667,9 +669,13 @@ fn creator_rows(
         let response = crate::app::ui::widgets::named(
             ui.put(
                 text,
-                panel_edit(&palette, egui::TextEdit::singleline(name))
-                    .hint_text(hint)
-                    .vertical_align(egui::Align::Center),
+                panel_edit(
+                    &palette,
+                    egui::TextEdit::singleline(name),
+                    ui.is_enabled() && ui.rect_contains_pointer(text),
+                )
+                .hint_text(hint)
+                .vertical_align(egui::Align::Center),
             ),
             "Creator",
         );

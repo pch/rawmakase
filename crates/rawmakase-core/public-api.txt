@@ -31,10 +31,14 @@ pub rawmakase_core::DefaultChoice::CameraSettings
 pub rawmakase_core::DefaultChoice::Preset
 pub rawmakase_core::DefaultChoice::Preset::id: alloc::string::String
 pub rawmakase_core::DefaultChoice::Preset::name: alloc::string::String
+pub rawmakase_core::DefaultChoice::Profile
+pub rawmakase_core::DefaultChoice::Profile::name: alloc::string::String
+pub rawmakase_core::DefaultChoice::Profile::uuid: core::option::Option<alloc::string::String>
 pub rawmakase_core::DefaultChoice::Rawmakase
 impl rawmakase_core::DefaultChoice
 pub fn rawmakase_core::DefaultChoice::label(&self) -> alloc::string::String
 pub fn rawmakase_core::DefaultChoice::preset(&rawmakase_core::Preset) -> Self
+pub fn rawmakase_core::DefaultChoice::profile(&rawmakase_core::Profile) -> core::option::Option<Self>
 impl core::clone::Clone for rawmakase_core::DefaultChoice
 pub fn rawmakase_core::DefaultChoice::clone(&self) -> Self
 impl core::cmp::Eq for rawmakase_core::DefaultChoice
@@ -533,6 +537,7 @@ impl core::fmt::Debug for rawmakase_core::Image
 pub fn rawmakase_core::Image::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct rawmakase_core::Metadata
 pub rawmakase_core::Metadata::aperture: f32
+pub rawmakase_core::Metadata::camera_look: core::option::Option<alloc::string::String>
 pub rawmakase_core::Metadata::focal: f32
 pub rawmakase_core::Metadata::height: u32
 pub rawmakase_core::Metadata::iso: f32
@@ -628,6 +633,7 @@ pub struct rawmakase_core::RawDefaults
 pub rawmakase_core::RawDefaults::camera_overrides: bool
 pub rawmakase_core::RawDefaults::cameras: alloc::vec::Vec<rawmakase_core::CameraDefault>
 pub rawmakase_core::RawDefaults::master: rawmakase_core::DefaultChoice
+pub rawmakase_core::RawDefaults::styles: alloc::vec::Vec<rawmakase_core::StyleDefault>
 impl core::clone::Clone for rawmakase_core::RawDefaults
 pub fn rawmakase_core::RawDefaults::clone(&self) -> Self
 impl core::cmp::Eq for rawmakase_core::RawDefaults
@@ -718,4 +724,16 @@ pub fn rawmakase_core::Started::eq(&self, &Self) -> bool
 impl core::fmt::Debug for rawmakase_core::Started
 pub fn rawmakase_core::Started::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for rawmakase_core::Started
+pub struct rawmakase_core::StyleDefault
+pub rawmakase_core::StyleDefault::camera: alloc::string::String
+pub rawmakase_core::StyleDefault::choice: rawmakase_core::DefaultChoice
+pub rawmakase_core::StyleDefault::style: alloc::string::String
+impl core::clone::Clone for rawmakase_core::StyleDefault
+pub fn rawmakase_core::StyleDefault::clone(&self) -> Self
+impl core::cmp::Eq for rawmakase_core::StyleDefault
+impl core::cmp::PartialEq for rawmakase_core::StyleDefault
+pub fn rawmakase_core::StyleDefault::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rawmakase_core::StyleDefault
+pub fn rawmakase_core::StyleDefault::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for rawmakase_core::StyleDefault
 pub type rawmakase_core::Result<T, E> = core::result::Result<T, E>

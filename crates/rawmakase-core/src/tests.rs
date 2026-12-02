@@ -1836,3 +1836,48 @@ fn an_export_refuses_a_service_it_cannot_run() {
     assert_eq!(e.kind(), ErrorKind::Other, "stopped: {e:#}");
     assert!(e.to_string().contains("stopped"), "{e}");
 }
+
+#[test]
+fn profile_and_style_raw_defaults_round_trip_and_match_set_profile() {
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    // Metadata exposes camera_look (None on the synthetic DNG chart).
+    assert_eq!(photo.metadata().camera_look, None);
+
+    // Camera Look (fitted) is refused by DefaultChoice::profile.
+    let mut fitted_profile = (*photo.profiles()[0].0).clone();
+    fitted_profile.name = rawmakase_model::camera_profiles::fitted::LOOK.into();
+    let fitted = Profile(Arc::new(fitted_profile));
+    assert_eq!(DefaultChoice::profile(&fitted), None);
+
+    // Every listed profile can be chosen as a DefaultChoice::Profile, round-trips
+    // through Defaults::choices, and resolves identically to applying the profile
+    // with Photo::set_profile over Adobe Default (for a normal color RAW with
+    // unclamped white balance).
+    assert!(!photo.profiles().is_empty());
+    let base = photo.starting_recipe(&adobe()).unwrap().recipe;
+    for p in photo.profiles() {
+        let Some(choice) = DefaultChoice::profile(p) else {
+            continue;
+        };
+        let raw_defaults = RawDefaults {
+            master: choice.clone(),
+            camera_overrides: false,
+            cameras: vec![],
+            styles: vec![StyleDefault {
+                camera: format!("{} {}", photo.metadata().make, photo.metadata().model),
+                style: "Monochrome".into(),
+                choice,
+            }],
+        };
+        let loaded = ctx.raw_defaults(&raw_defaults);
+        assert_eq!(loaded.choices(), raw_defaults);
+
+        let started = photo.starting_recipe(&loaded).unwrap();
+        assert_eq!(started.note, None, "profile {}", p.name());
+
+        let mut via_set = base.clone();
+        photo.set_profile(&mut via_set, p).unwrap();
+        assert_eq!(started.recipe, via_set, "profile {}", p.name());
+    }
+}

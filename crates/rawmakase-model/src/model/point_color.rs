@@ -11,29 +11,71 @@ pub const MAX_SWATCHES: usize = 8;
 
 /// One Point Color swatch, in Camera Raw's stored units (`crs:PointColors` and
 /// `crs:ColorVariance`).
+///
+/// Before [`crate::model::recipe::Recipe::validate`] refused them, a swatch could
+/// be saved holding NaN or infinity, which JSON writes as `null`. A stored `null`
+/// therefore reads as NaN, so the swatch reads and [`read_list`] drops it, rather
+/// than the whole edit failing to read.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PointColor {
     /// The sampled color: HSV hue in sixths of a turn (0–6), saturation (0–1) and
     /// value (linear, 0–1) of linear ProPhoto RGB.
+    #[serde(deserialize_with = "numbers")]
     pub source: [f32; 3],
     /// Hue, Saturation and Luminance shifts, −1 to 1 (Lightroom's −100 to 100).
+    #[serde(deserialize_with = "numbers")]
     pub shift: [f32; 3],
     /// Range, 0–1 (Lightroom's 0–100; 50 by default).
+    #[serde(deserialize_with = "number")]
     pub range: f32,
     /// Hue range: outer and inner points, 0–1 across the swatch's hue window with the
     /// swatch at 0.5.
+    #[serde(deserialize_with = "numbers")]
     pub hue_range: [f32; 4],
     /// Saturation range: outer and inner points on HSV saturation.
+    #[serde(deserialize_with = "numbers")]
     pub saturation_range: [f32; 4],
     /// Luminance range: outer and inner points on sRGB-encoded HSV value.
+    #[serde(deserialize_with = "numbers")]
     pub luminance_range: [f32; 4],
     /// Variance, −1 to 1 (Lightroom's −100 to 100).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "number")]
     pub variance: f32,
     /// How the swatch renders: its adjustment, or (while Visualize Range is on, never
     /// saved) its selection.
     #[serde(skip)]
     pub view: SwatchView,
+}
+
+/// A stored swatch value, NaN where it was saved as `null` (see [`PointColor`]).
+fn number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    Ok(Option::<f32>::deserialize(d)?.unwrap_or(f32::NAN))
+}
+
+/// Stored swatch values, NaN where one was saved as `null` (see [`PointColor`]).
+fn numbers<'de, D: serde::Deserializer<'de>, const N: usize>(d: D) -> Result<[f32; N], D::Error>
+where
+    [Option<f32>; N]: Deserialize<'de>,
+{
+    Ok(<[Option<f32>; N]>::deserialize(d)?.map(|v| v.unwrap_or(f32::NAN)))
+}
+
+/// Reads a recipe's stored swatches (`Recipe::point_colors`) as the renderer used
+/// them: the first [`MAX_SWATCHES`], then only those among them Camera Raw accepts
+/// ([`PointColor::is_valid`]). The validity rule is XMP's [`parse_list`]'s, but
+/// not the order: it keeps the first eight valid swatches, as each keeps what its
+/// own past render used. Earlier releases could save invalid swatches, which
+/// rendered as nothing, so leaving them out keeps the picture as it was and lets
+/// the edit save again.
+pub(crate) fn read_list<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<PointColor>, D::Error> {
+    let mut list = Vec::<PointColor>::deserialize(d)?;
+    // In the renderer's order: dropping an invalid swatch first would bring a
+    // ninth into the picture.
+    list.truncate(MAX_SWATCHES);
+    list.retain(PointColor::is_valid);
+    Ok(list)
 }
 
 /// Point Color's Visualize Range: the selected swatch shows which colors it selects,
@@ -84,7 +126,8 @@ impl PointColor {
     }
     /// Whether Camera Raw accepts the swatch. It drops a swatch whose values are out
     /// of range, whose hue range has no inner span, or whose saturation or luminance
-    /// range does not hold the sampled color between its inner points.
+    /// range does not hold the sampled color between its inner points. Every value
+    /// is range-checked, so NaN and infinity are refused too.
     pub fn is_valid(&self) -> bool {
         let [h, s, v] = self.source;
         let ordered = |r: &[f32; 4]| {
@@ -224,8 +267,9 @@ impl PointColor {
     /// The rest of the swatch may be invalid: a drag can put right a range that
     /// misses the sampled value, and moves one range while another is broken.
     pub fn move_handle(&mut self, range: Range, handle: Handle, t: f32) {
-        // A catalog's JSON, which nothing checks, can hold any points; the
-        // neighbours' limits below need them in order and finite.
+        // Stored edits are read without such swatches, but this takes any swatch a
+        // caller builds, and the neighbours' limits below need the points in order
+        // and finite.
         if !t.is_finite() || !movable(&self.range_points(range)) {
             return;
         }
@@ -369,6 +413,65 @@ pub fn format_list(list: &[PointColor]) -> ListText {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #1426: a value that is not a finite number, in any of a swatch's
+    /// fields, makes it one Camera Raw drops; one saved as `null` reads as NaN.
+    /// A value of another type still fails to read, as before.
+    #[test]
+    fn a_value_that_is_not_a_finite_number_makes_the_swatch_invalid() {
+        let mut p = PointColor::sampled([1.5, 0.6, 0.3]);
+        p.shift = [0.25, -0.5, 0.];
+        assert!(p.is_valid());
+        let stored = serde_json::to_value(p).unwrap();
+        let mut places = Vec::new();
+        for (key, value) in stored.as_object().unwrap() {
+            match value.as_array() {
+                Some(list) => places.extend((0..list.len()).map(|i| (key.clone(), Some(i)))),
+                None => places.push((key.clone(), None)),
+            }
+        }
+        assert_eq!(places.len(), 20);
+        let set = |value: &mut serde_json::Value, (key, i): &(String, Option<usize>), to| match i {
+            Some(i) => value[key][*i] = to,
+            None => value[key] = to,
+        };
+        for place in &places {
+            let mut saved = stored.clone();
+            set(&mut saved, place, serde_json::Value::Null);
+            let read: PointColor = serde_json::from_value(saved).unwrap();
+            assert!(!read.is_valid(), "{place:?}");
+            let json = serde_json::to_value(read).unwrap();
+            let nans: Vec<_> = places
+                .iter()
+                .filter(|(key, i)| match i {
+                    Some(i) => json[key][*i].is_null(),
+                    None => json[key].is_null(),
+                })
+                .collect();
+            assert_eq!(nans, [place]);
+            for to in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut q = read;
+                let fields: [&mut [f32]; 7] = [
+                    &mut q.source,
+                    &mut q.shift,
+                    std::slice::from_mut(&mut q.range),
+                    &mut q.hue_range,
+                    &mut q.saturation_range,
+                    &mut q.luminance_range,
+                    std::slice::from_mut(&mut q.variance),
+                ];
+                for v in fields.into_iter().flatten() {
+                    if v.is_nan() {
+                        *v = to;
+                    }
+                }
+                assert!(!q.is_valid(), "{place:?} {to}");
+            }
+            let mut text = stored.clone();
+            set(&mut text, place, serde_json::json!("0.5"));
+            assert!(serde_json::from_value::<PointColor>(text).is_err());
+        }
+    }
 
     #[test]
     fn swatches_keep_their_stored_form() {

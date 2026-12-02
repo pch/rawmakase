@@ -202,6 +202,30 @@ fn the_dropper_adds_up_to_eight_distinct_colorful_swatches() {
     );
 }
 
+/// A sample that is not a number, as an infinite pixel's is, would make a swatch
+/// Camera Raw drops, which every render would then refuse, or one of a hue it
+/// never sampled: the dropper refuses it instead.
+#[test]
+fn the_dropper_refuses_a_sample_that_is_not_a_number() {
+    let mut list = Vec::new();
+    for source in [
+        [1., f32::NAN, 0.3],
+        [1., 0.6, f32::NAN],
+        [f32::NAN, 0.6, 0.3],
+        [f32::INFINITY, 0.6, 0.3],
+        [f32::NEG_INFINITY, 0.6, 0.3],
+        [f32::NAN; 3],
+    ] {
+        assert_eq!(
+            add_sample(&mut list, source),
+            Err(SampleRefusal::NotAColor),
+            "{source:?}"
+        );
+    }
+    assert!(list.is_empty());
+    assert_eq!(add_sample(&mut list, [1., 0.6, 0.3]), Ok(0));
+}
+
 #[test]
 fn visualize_range_shows_the_selection_in_color_and_the_rest_gray() {
     let mut first = PointColor::sampled([3.5, 0.5, 0.3]);

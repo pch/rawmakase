@@ -1385,14 +1385,25 @@ fn a_turn_in_the_frame_that_moves_on_edits_no_photo_left_behind() {
 
 #[test]
 fn develop_keys_change_the_view() {
+    // As in Lightroom, Y shows Before side by side left and right, and Alt+Y
+    // top and bottom.
+    let side_by_side = |m| {
+        let o = tap(Place::Develop, Key::Y, m);
+        o.get("compare").map(str::to_owned).unwrap_or_default()
+    };
+    assert_eq!(side_by_side(NONE), "SideBySide(LeftRight)");
+    assert_eq!(side_by_side(ALT), "SideBySide(TopBottom)");
+    // Shift+R opens Reference View, laid out to fit.
+    let o = tap(Place::Develop, Key::R, SHIFT);
+    assert!(
+        matches!(o.get("reference view"), Some("LeftRight" | "TopBottom")),
+        "{o:?}"
+    );
     for (key, m, field, value) in [
-        (Key::Y, NONE, "compare", "SideBySide(LeftRight)"),
-        (Key::Y, ALT, "compare", "SideBySide(TopBottom)"),
         (Key::Y, SHIFT, "compare", "Split(LeftRight)"),
         (Key::Backslash, NONE, "compare", "BeforeOnly"),
         (Key::Backslash, SHIFT, "compare", "CameraThumbnail"),
         (Key::Pipe, NONE, "compare", "CameraThumbnail"),
-        (Key::R, SHIFT, "compare", "Reference(LeftRight)"),
         (Key::I, NONE, "info", "Info1"),
         (Key::J, NONE, "clipping", "shadows true highlights true"),
         (Key::C, NONE, "tool", "Crop"),

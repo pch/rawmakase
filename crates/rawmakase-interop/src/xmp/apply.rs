@@ -131,6 +131,47 @@ const METADATA: &[&str] = &[
     "RAWmakaseMarkers",
     "RAWmakaseWhiteBalanceModel",
 ];
+/// The profile named `name` that fits `m` (DCP, embedded DNG profile,
+/// built-in, or enhanced look), without any Adobe fallback.
+pub(crate) fn profile_named(
+    name: &str,
+    m: &Metadata,
+    profiles: &[Arc<CameraProfile>],
+) -> Option<Arc<CameraProfile>> {
+    profiles
+        .iter()
+        .find(|p| p.name == name && p.ensure_camera(m).is_ok())
+        .cloned()
+}
+
+/// The enhanced look named `name` (with optional `uuid`) that fits `m`,
+/// without any Adobe fallback: prefers an exact `(name, uuid)` match, then
+/// `uuid` alone (so a renamed look still resolves), or `name` alone when
+/// `uuid` is `None`. Never matches a non-enhanced DCP.
+pub(crate) fn look_named(
+    name: &str,
+    uuid: Option<&str>,
+    m: &Metadata,
+    profiles: &[Arc<CameraProfile>],
+) -> Option<Arc<CameraProfile>> {
+    let looks = || {
+        profiles
+            .iter()
+            .filter(|p| p.ensure_camera(m).is_ok())
+            .filter_map(|p| Some((p, p.enhanced.as_ref()?)))
+    };
+    looks()
+        .find(|(p, look)| {
+            p.name == name && uuid.is_none_or(|uuid| look.uuid.eq_ignore_ascii_case(uuid))
+        })
+        .or_else(|| {
+            let uuid = uuid?;
+            looks().find(|(_, look)| look.uuid.eq_ignore_ascii_case(uuid))
+        })
+        .map(|(p, _)| p)
+        .cloned()
+}
+
 impl Preset {
     /// Apply to a private recipe, publishing only after every stage validates. A
     /// Lensfun lens the settings name resolves against `lensfun`.
@@ -297,20 +338,14 @@ impl Preset {
         m: &Metadata,
         profiles: &[Arc<CameraProfile>],
     ) -> Option<Arc<CameraProfile>> {
-        let find = |name: &str| {
-            profiles
-                .iter()
-                .find(|p| p.name == name && p.ensure_camera(m).is_ok())
-                .cloned()
-        };
-        find(name).or_else(|| {
+        profile_named(name, m, profiles).or_else(|| {
             if !self.falls_back() {
                 return None;
             }
             match name {
                 "Adobe Standard" => crate::camera_profiles::builtin(m)
-                    .or_else(|| find(crate::camera_profiles::open::STANDARD)),
-                "Adobe Color" => find(crate::camera_profiles::open::COLOR),
+                    .or_else(|| profile_named(crate::camera_profiles::open::STANDARD, m, profiles)),
+                "Adobe Color" => profile_named(crate::camera_profiles::open::COLOR, m, profiles),
                 _ => None,
             }
         })
@@ -324,36 +359,11 @@ impl Preset {
         m: &Metadata,
         profiles: &[Arc<CameraProfile>],
     ) -> Option<Arc<CameraProfile>> {
-        let uuid = self.look_uuid();
-        let looks = || {
-            profiles
-                .iter()
-                .filter(|p| p.ensure_camera(m).is_ok())
-                .filter_map(|p| Some((p, p.enhanced.as_ref()?)))
-        };
-        looks()
-            .find(|(p, look)| {
-                p.name == self.look && uuid.is_none_or(|uuid| look.uuid.eq_ignore_ascii_case(uuid))
-            })
-            .or_else(|| {
-                let uuid = uuid?;
-                looks().find(|(_, look)| look.uuid.eq_ignore_ascii_case(uuid))
-            })
-            .map(|(p, _)| p)
-            .cloned()
-            .or_else(|| {
-                (self.falls_back() && self.look == "Adobe Color")
-                    .then(|| {
-                        profiles
-                            .iter()
-                            .find(|p| {
-                                p.name == crate::camera_profiles::open::COLOR
-                                    && p.ensure_camera(m).is_ok()
-                            })
-                            .cloned()
-                    })
-                    .flatten()
-            })
+        look_named(&self.look, self.look_uuid(), m, profiles).or_else(|| {
+            (self.falls_back() && self.look == "Adobe Color")
+                .then(|| profile_named(crate::camera_profiles::open::COLOR, m, profiles))
+                .flatten()
+        })
     }
     /// The fitted camera look these settings carry (`rawmakase:FittedProfile`), for
     /// a look that names one: an error when it is missing, damaged, altered or for
