@@ -429,8 +429,11 @@ fn hue_saturation_fields(
         size,
     );
     let right = left.translate(Vec2::new(size.x + gap, 0.));
-    let mut degrees = values::hue_degrees(grade[0]);
-    let mut percent = values::whole_percent(grade[1]);
+    let shown = [
+        values::hue_degrees(grade[0]),
+        values::whole_percent(grade[1]),
+    ];
+    let [mut degrees, mut percent] = shown;
     let caption = rules::step(region);
     let (hue_name, saturation_name) = (format!("{caption} Hue"), format!("{caption} Saturation"));
     let hue = crate::app::ui::widgets::named(
@@ -457,24 +460,25 @@ fn hue_saturation_fields(
         &saturation_name,
     )
     .on_hover_text(saturation_name);
-    // An arrow key past a field's end reports a change the limits undo: only
-    // a value that moved names a step.
-    let before = *grade;
+    // A field reports a change for text that isn't a number, and for an arrow
+    // key past its end, which the limits undo. Only a number the field moved,
+    // and that moves the value, sets it: neither names a step, and neither snaps
+    // a fractional value the field shows rounded.
     if hue.changed()
+        && degrees != shown[0]
         && let Some(hue) = values::hue_from_degrees(degrees)
+        && hue != grade[0]
     {
         grade[0] = hue;
-        if hue != before[0] {
-            name_step(step, rules::hue_step(region, hue));
-        }
+        name_step(step, rules::hue_step(region, hue));
     }
     if saturation.changed()
+        && percent != shown[1]
         && let Some(saturation) = values::saturation_from_percent(percent)
+        && saturation != grade[1]
     {
         grade[1] = saturation;
-        if saturation != before[1] {
-            name_step(step, rules::saturation_step(region, saturation));
-        }
+        name_step(step, rules::saturation_step(region, saturation));
     }
 }
 
@@ -566,7 +570,9 @@ fn luminance_rail(
             ui.data_mut(|d| d.insert_temp(memory, pending));
         }
     }
-    let mut percent = values::whole_percent(*value);
+    let shown = values::whole_percent(*value);
+    let mut percent = shown;
+    // As beside the wheel, only a number the field moved sets the value.
     if crate::app::ui::widgets::named(
         ui.put(
             field,
@@ -578,6 +584,7 @@ fn luminance_rail(
         &format!("{} Luminance", region.title()),
     )
     .changed()
+        && percent != shown
         && let Some(typed) = values::luminance_from_percent(percent)
     {
         *value = typed;
@@ -1106,7 +1113,9 @@ mod tests {
         (grade, h.step.given())
     }
 
-    /// Tab presses that focus the saturation field and the Luminance field.
+    /// Tab presses that focus the hue field, the saturation field and the
+    /// Luminance field.
+    const HUE: (bool, usize) = (false, 1);
     const SATURATION: (bool, usize) = (false, 2);
     const LUMINANCE: (bool, usize) = (true, 2);
 
@@ -1123,6 +1132,19 @@ mod tests {
             let slot = if field.0 { 2 } else { 1 };
             assert_eq!(given, Some((name.into(), value.into())), "{start:?}");
             assert_eq!(grade[slot], stored, "{start:?}");
+        }
+    }
+
+    #[test]
+    fn junk_typed_over_a_field_changes_nothing() {
+        // Fractional values, as the single-wheel view or a typed half leaves them.
+        let start = [12.3 / 360., 0.303, -0.303];
+        for typed in ["x", "-", "e"] {
+            for field in [HUE, SATURATION, LUMINANCE] {
+                let (grade, given) =
+                    field_input(start, field.0, field.1, egui::Event::Text(typed.into()));
+                assert_eq!((grade, given), (start, None), "{typed:?} {field:?}");
+            }
         }
     }
 }
