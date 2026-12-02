@@ -445,6 +445,7 @@ fn an_input_a_mask_generator_doesnt_take_is_refused_before_it_is_sent() {
             x1: 0.3,
             y1: 0.4,
         }),
+        false,
     );
     pump(e, "the refusal", settled);
     assert!(

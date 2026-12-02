@@ -143,9 +143,14 @@ pub(crate) struct Done {
 pub(in crate::app) struct Failed {
     pub(in crate::app) request: Request,
     pub(in crate::app) failure: Failure,
-    /// The masks as they were when it started, which the request's indices
-    /// name.
+    /// What it found when it started, which must still hold for it to name
+    /// the same mask.
     guard: Guard,
+    /// The clicks and box it carried, which Try again sends again
+    /// ([`Pending::input`]).
+    input: Option<ViewerInput>,
+    /// It was the open aiming's ([`Pending::aimed`]).
+    aimed: bool,
 }
 
 /// What a selection, aiming, a failed selection's card or a setup found:
@@ -491,21 +496,7 @@ impl Editor {
     pub(in crate::app) fn request_selection(&mut self, request: Request) {
         // The frame that shows what a click did comes after it: ask for one.
         self.context.request_repaint();
-        // A second click on a tile while its selection runs is not another request.
-        if self.selection.pending.is_some() {
-            return;
-        }
-        if let Some(why) = self.selection_unavailable() {
-            self.messages.warn(why);
-            return;
-        }
-        // Asked before aiming too, so a full photo is not aimed at.
-        if let Err(why) = self.room_for(&request) {
-            self.messages.warn(why);
-            return;
-        }
-        if let Err(why) = self.extensions.mask_ready(&request.generator) {
-            self.messages.warn(why);
+        if self.refused(&request) {
             return;
         }
         // A generator that only aims is aimed with.
@@ -516,7 +507,31 @@ impl Editor {
         self.selection.prompt = None;
         self.selection.failure = None;
         // The models find the subject and the sky by themselves; clicks only refine.
-        self.start_selection(request, None);
+        self.start_selection(request, None, false);
+    }
+    /// Whether `request` can't run now, saying why: one is running, the
+    /// photo can't take a selection, the masks have no room for it (asked
+    /// before aiming too, so a full photo is not aimed at) or its extension
+    /// can't run.
+    fn refused(&mut self, request: &Request) -> bool {
+        // A second click on a tile while its selection runs is not another request.
+        if self.selection.pending.is_some() {
+            return true;
+        }
+        let why = match self.selection_unavailable() {
+            Some(why) => Some(why.to_owned()),
+            None => self
+                .room_for(request)
+                .and_then(|()| self.extensions.mask_ready(&request.generator))
+                .err(),
+        };
+        match why {
+            Some(why) => {
+                self.messages.warn(why);
+                true
+            }
+            None => false,
+        }
     }
     /// Whether the masks have room for what `request` adds (another mask, or
     /// another component of the mask it names) and still have the mask or
@@ -555,21 +570,39 @@ impl Editor {
             .still_names(&self.document.edit, request.target)
         {
             let why = masks_changed(&request.generator);
+            // The open aiming's own request names what aiming does: every
+            // click would be refused the same way.
+            if failed.aimed {
+                self.selection.end_prompting();
+            }
             self.selection.failure = None;
             self.messages.warn(why);
             return None;
         }
         Some(request.clone())
     }
-    /// The card's Try again. A failed click is retried with its clicks, not
-    /// as an automatic selection.
+    /// Try again, on the drawer's card and on the aiming card alike: runs
+    /// the request that failed again, as it was made. An automatic one runs
+    /// by itself; one that carried clicks runs with them, as the open
+    /// aiming's own when it was that aiming's (its result is what aiming
+    /// refines next), so a raster refined by hand is never found again by
+    /// itself.
     pub(in crate::app) fn retry_failed_selection(&mut self) {
-        if self.selection.prompting.is_some() {
-            self.selection.failure = None;
-            self.run_prompt();
-        } else if let Some(request) = self.take_failed_request() {
-            self.selection.failure = None;
-            self.request_selection(request);
+        let Some(request) = self.take_failed_request() else {
+            return;
+        };
+        let Some(Failed { input, aimed, .. }) = self.selection.failure.take() else {
+            return;
+        };
+        match input {
+            None => self.request_selection(request),
+            Some(input) => {
+                self.context.request_repaint();
+                if !self.refused(&request) {
+                    let aimed = aimed && self.selection.prompting.is_some();
+                    self.start_selection(request, Some(input), aimed);
+                }
+            }
         }
     }
     /// Whether `generator` can be aimed with now: it takes clicks, and its
@@ -735,10 +768,13 @@ impl Editor {
         }
     }
     /// Forgets the clicks and box, so the next click starts the selection over (the
-    /// mask made so far is replaced by it).
+    /// mask made so far is replaced by it), and the failure they ended in.
     pub(in crate::app) fn clear_prompt(&mut self) {
         if let Some(p) = &mut self.selection.prompting {
             p.input.clear();
+            // What the clicks ended in goes with them: Try again would send
+            // them again.
+            self.selection.failure = None;
         }
     }
     /// Runs the model on the clicks and box so far.
@@ -760,14 +796,15 @@ impl Editor {
         }
         let input = p.input.input();
         self.selection.failure = None;
-        self.start_selection(request, Some(input));
+        self.start_selection(request, Some(input), true);
     }
-    /// Starts `request`, automatic or with the clicks and box of `input`: the
-    /// worker thread renders its input, which is then handed back to be sent.
+    /// Starts `request`, automatic or with the clicks and box of `input`, as
+    /// the open aiming's own when `aimed` ([`Pending::aimed`]): the worker
+    /// thread renders its input, which is then handed back to be sent.
     /// Every start is checked against the limits, as the masks can change
     /// while aiming; the result then applies only to the masks as they were
     /// here ([`Guard`]).
-    fn start_selection(&mut self, request: Request, input: Option<ViewerInput>) {
+    fn start_selection(&mut self, request: Request, input: Option<ViewerInput>, aimed: bool) {
         if let Err(why) = self.room_for(&request) {
             self.messages.warn(why);
             return;
@@ -795,7 +832,7 @@ impl Editor {
         let recipe = self.document.edit.recipe().clone();
         self.selection.pending = Some(Pending {
             guard: Guard::of(&self.document.edit, request.target),
-            aimed: input.is_some(),
+            aimed,
             input: input.clone(),
             request,
             call: Call {
@@ -1146,6 +1183,8 @@ impl Editor {
                     request,
                     failure,
                     guard: pending.guard,
+                    input: pending.input,
+                    aimed,
                 });
                 return;
             }

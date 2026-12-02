@@ -914,6 +914,8 @@ fn a_selections_status_is_said_once_with_a_generated_component_selected() {
         request: subject(e),
         failure: Failure::NoSubject,
         guard: Guard::of(&e.document.edit, Target::NewMask),
+        input: None,
+        aimed: false,
     });
     assert_eq!(said(e, "No person or animal found"), 1);
     assert_eq!(said(e, "Try again"), 1);
@@ -924,6 +926,8 @@ fn a_selections_status_is_said_once_with_a_generated_component_selected() {
         request: tile(e, "Subject", refine(e)),
         failure: Failure::Failed("boom".into()),
         guard: Guard::of(&e.document.edit, refine(e)),
+        input: None,
+        aimed: false,
     });
     assert_eq!(said(e, "Selection failed: boom"), 1);
     assert_eq!(said(e, "Try again"), 1);
@@ -968,6 +972,8 @@ fn a_selections_status_is_said_once_with_a_generated_component_selected() {
         request: tile(e, "Subject", refine(e)),
         failure: Failure::NothingThere,
         guard: Guard::of(&e.document.edit, refine(e)),
+        input: None,
+        aimed: false,
     });
     assert_eq!(
         said(e, "Nothing selected there; click on the subject itself"),
@@ -990,6 +996,8 @@ fn the_drawer_draws_in_every_state_a_selection_can_be_in() {
         request: subject(e),
         failure: Failure::NoSubject,
         guard,
+        input: None,
+        aimed: false,
     });
     draw_masking_panel(e);
     e.selection.failure = None;
@@ -1115,6 +1123,159 @@ fn a_setup_resumes_as_its_request_was_made() {
         panic!("a setup card")
     };
     assert_eq!(*then, Resume::Select);
+}
+
+/// One frame of the Masking panel with `events`, as its accessibility tree.
+fn masking_panel_tree(e: &mut Editor, events: Vec<egui::Event>) -> egui::accesskit::TreeUpdate {
+    let ctx = e.context.clone();
+    ctx.enable_accesskit();
+    let frame = e.begin_edit_frame();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400., 900.),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ui| e.mask_panel(ui),
+    );
+    output.textures_delta.clear();
+    e.finish_edit_frame(frame, &ctx);
+    output
+        .platform_output
+        .accesskit_update
+        .expect("accessibility is on")
+}
+/// Clicks the Masking panel's button `label`.
+fn click_in_masking_panel(e: &mut Editor, label: &str) {
+    let tree = masking_panel_tree(e, vec![]);
+    let node = crate::app::testing::labelled(&tree, label).unwrap_or_else(|| panic!("no {label}"));
+    let at = crate::app::testing::centre(node);
+    for events in crate::app::testing::press_and_release(at) {
+        masking_panel_tree(e, events);
+    }
+}
+
+/// Try again on the aiming card retries the request that failed: Sky from
+/// C's Add menu, which found nothing while aiming at a new mask, runs again
+/// as it was asked, not as aiming's clicks.
+#[test]
+fn the_aiming_cards_try_again_retries_the_request_that_failed() {
+    use crate::app::develop::state::Tool;
+    let mut f = fixture(0.33);
+    let e = &mut f.editor;
+    three_masks(e, [true, true]);
+    e.view.set_tool(Tool::Mask);
+    aim(e, subject(e));
+    let sky = tile(
+        e,
+        "Sky",
+        Target::Component {
+            mask: id(e, 2),
+            op: MaskOp::Add,
+        },
+    );
+    let g = begin(e, sky.clone());
+    finish(e, g, Err(Failure::NoSky));
+    assert!(e.selection.prompting.is_some(), "still aiming");
+    click_in_masking_panel(e, "Try again");
+    assert_eq!(e.selection.running(), Some(&sky));
+    assert!(e.selection.failure.is_none());
+    answered(e);
+}
+
+/// Aiming at B with a click that found nothing there: `then` runs on the
+/// aiming card with the failure shown.
+fn aimed_click_failed_on_b(e: &mut Editor) {
+    use crate::app::develop::state::Tool;
+    three_masks(e, [false, false]);
+    e.view.set_tool(Tool::Mask);
+    let request = tile(
+        e,
+        "Subject",
+        Target::Component {
+            mask: id(e, 1),
+            op: MaskOp::Subtract,
+        },
+    );
+    aim(e, request);
+    let p = e.selection.prompting.as_mut().expect("aiming");
+    p.input = collector(vec![at(0.5, 0.5, true)], None);
+    e.run_prompt();
+    let g = e
+        .selection
+        .pending
+        .as_ref()
+        .expect("the click")
+        .call
+        .generation;
+    finish(e, g, Err(Failure::NothingThere));
+    assert!(e.selection.failure.is_some());
+}
+
+/// The aiming card's Try again once the mask aimed at was deleted says the
+/// masks changed and ends that aiming too, which could only refuse every
+/// click after.
+#[test]
+fn trying_again_once_the_mask_aimed_at_is_gone_ends_the_aiming() {
+    let mut f = fixture(0.36);
+    let e = &mut f.editor;
+    aimed_click_failed_on_b(e);
+    e.change_edit(None, |r| {
+        r.masks.remove(1);
+    });
+    click_in_masking_panel(e, "Try again");
+    assert!(e.selection.pending.is_none());
+    assert!(e.selection.failure.is_none());
+    assert!(e.selection.prompting.is_none(), "aiming ended");
+    assert_eq!(
+        e.messages.line(),
+        "The masks changed. Start Subject again from the mask you want."
+    );
+}
+
+/// Start over forgets the clicks and the failure they ended in: no Try
+/// again is left to send the clicks forgotten.
+#[test]
+fn start_over_forgets_the_failure_with_the_clicks() {
+    let mut f = fixture(0.37);
+    let e = &mut f.editor;
+    aimed_click_failed_on_b(e);
+    assert_eq!(said(e, "Try again"), 1);
+    click_in_masking_panel(e, "Start over");
+    assert!(e.selection.failure.is_none());
+    assert_eq!(said(e, "Try again"), 0);
+    let p = e.selection.prompting.as_ref().expect("still aiming");
+    assert!(p.input.clicks.is_empty());
+}
+
+/// Try again on the drawer's card, for a click that failed after its
+/// aiming ended (Done while it ran), sends that click again: B's raster,
+/// refined by hand, is not found again by itself.
+#[test]
+fn the_cards_try_again_retries_a_click_with_its_clicks() {
+    use crate::app::develop::state::Tool;
+    let mut f = fixture(0.34);
+    let e = &mut f.editor;
+    three_masks(e, [true, true]);
+    e.view.set_tool(Tool::Mask);
+    e.begin_refining(1, 0);
+    let p = e.selection.prompting.as_mut().expect("aiming");
+    p.input = collector(vec![at(0.5, 0.5, true)], None);
+    let clicked = p.input.input();
+    e.run_prompt();
+    let refining = e.selection.running().cloned().expect("the click runs");
+    let g = e.selection.pending.as_ref().unwrap().call.generation;
+    e.selection.end_prompting();
+    finish(e, g, Err(Failure::NothingThere));
+    click_in_masking_panel(e, "Try again");
+    assert_eq!(e.selection.running(), Some(&refining));
+    let pending = e.selection.pending.as_ref().unwrap();
+    assert_eq!(pending.input.as_ref(), Some(&clicked), "with its click");
+    assert!(!pending.aimed, "no aiming refines its result");
+    answered(e);
 }
 
 /// A setup that finishes while another selection runs (one started from a
@@ -1897,8 +2058,14 @@ fn trying_a_refine_again_after_the_masks_moved_refines_its_own_mask() {
     e.begin_refining(1, 0);
     let p = e.selection.prompting.as_mut().expect("aiming");
     p.input = collector(vec![at(0.5, 0.5, true)], None);
-    let request = p.request.clone();
-    let g = begin(e, request);
+    e.run_prompt();
+    let g = e
+        .selection
+        .pending
+        .as_ref()
+        .expect("the click")
+        .call
+        .generation;
     finish(e, g, Err(Failure::NothingThere));
     assert!(e.selection.failure.is_some(), "a card");
     e.change_edit(None, |r| {
