@@ -112,3 +112,64 @@ fn set_photo_metadata_refuses_a_missing_photo_or_no_field() {
     }
     assert_eq!(note(&e, ids[0]), "");
 }
+
+#[test]
+fn set_photo_metadata_commits_a_focused_panel_draft_before_applying() {
+    let (_dir, data, mut e, ids) = editor();
+    let ctx = e.context.clone();
+    let library = e.library.as_mut().unwrap();
+    library.select(Some(ids[0]));
+    library.type_note_for_tests("User draft");
+
+    let reply = ask(
+        &mut e,
+        data.path(),
+        json!({"cmd":"set_photo_metadata","photo_id":ids[0].0,"note":"From MCP"}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["result"]["photo"]["note"], "From MCP", "{reply}");
+
+    // The next frame reloads the panel and must not overwrite the command with
+    // the draft that was focused before it ran.
+    e.library
+        .as_mut()
+        .unwrap()
+        .draw_metadata_fields_for_tests(&ctx);
+    assert_eq!(note(&e, ids[0]), "From MCP");
+
+    // Undo steps back through the command, then the user's draft.
+    e.sync_undo();
+    e.undo();
+    assert_eq!(note(&e, ids[0]), "User draft");
+    e.undo();
+    assert_eq!(note(&e, ids[0]), "");
+}
+
+#[test]
+fn set_photo_metadata_refuses_when_an_unsaved_panel_draft_cannot_be_saved() {
+    let (_dir, data, mut e, ids) = editor();
+    let copy = e
+        .library
+        .as_mut()
+        .unwrap()
+        .session
+        .create_virtual_copy(ids[0], None)
+        .unwrap()
+        .value;
+    let library = e.library.as_mut().unwrap();
+    library
+        .session
+        .catalog_mut_for_tests()
+        .remove_virtual_copy(copy)
+        .unwrap();
+    library.set_copy_name_draft(copy, "Unsaved name");
+
+    let reply = ask(
+        &mut e,
+        data.path(),
+        json!({"cmd":"set_photo_metadata","photo_id":ids[0].0,"note":"From MCP"}),
+    );
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["code"], "save_failed", "{reply}");
+    assert_eq!(note(&e, ids[0]), "");
+}

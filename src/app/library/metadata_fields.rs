@@ -116,6 +116,10 @@ impl Fields {
     pub(super) fn mark_title_edited_for_tests(&mut self) {
         self.edited.title = true;
     }
+    #[cfg(test)]
+    pub(super) fn mark_note_edited_for_tests(&mut self) {
+        self.edited.note = true;
+    }
     pub(super) fn clear(&mut self) {
         *self = Self::default();
     }

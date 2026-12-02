@@ -32,6 +32,11 @@ impl Editor {
         note: Option<String>,
     ) -> Result<Outcome> {
         let photos = self.catalog_change_allowed(vec![photo])?;
+        // A field still being typed in the Library panel saves first, or the
+        // next frame's reload would commit the draft over this change.
+        if !self.commit_library_drafts() {
+            return Err(Error::new("save_failed", self.messages.line().to_string()));
+        }
         let asked = (title.is_some(), caption.is_some(), note.is_some());
         let library = self.library.as_mut().expect("checked above");
         let trimmed = |text: String| text.trim_end().to_string();
