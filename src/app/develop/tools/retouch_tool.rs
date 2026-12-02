@@ -19,15 +19,16 @@ use crate::app::ui::design::{Tone, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{segmented, slider_with};
 use crate::develop::{ViewMapping, retouch};
-use crate::model::retouch::{RetouchMode, RetouchOp, RetouchShape};
+use crate::edit_session::retouch::{
+    self as edit_retouch, Brush, Press, SpotDrag, Stroke, Target, TriedSources,
+};
+use crate::edit_session::steps::{Adjust, Steps};
+use crate::model::retouch::{self as retouch_model, RetouchMode, RetouchOp, RetouchShape};
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 
 pub(in crate::app) struct RetouchTool {
-    pub(in crate::app) mode: RetouchMode,
-    /// Brush size for new spots, as a fraction of the long edge.
-    pub(in crate::app) size: f32,
-    pub(in crate::app) feather: f32,
-    pub(in crate::app) opacity: f32,
+    /// The brush new spots are made with.
+    pub(in crate::app) brush: Brush,
     /// Index into the recipe's retouch operations.
     pub(in crate::app) selected: Option<usize>,
     /// Hide the pins (H).
@@ -37,7 +38,7 @@ pub(in crate::app) struct RetouchTool {
     pub(in crate::app) threshold: f32,
     drag: Drag,
     /// Sources already offered for the selected spot, so `/` moves on to new ones.
-    tried: Vec<[f32; 2]>,
+    tried: TriedSources,
     /// The retouch generator new AI spots go to, by provenance
     /// (`<extension>/<generator>`); the first one offered when none or gone.
     pub(in crate::app) generator: Option<String>,
@@ -45,16 +46,13 @@ pub(in crate::app) struct RetouchTool {
 impl Default for RetouchTool {
     fn default() -> Self {
         Self {
-            mode: RetouchMode::Heal,
-            size: 0.012,
-            feather: 0.5,
-            opacity: 1.,
+            brush: Brush::default(),
             selected: None,
             hide_pins: false,
             visualize: false,
             threshold: 0.5,
             drag: Drag::None,
-            tried: Vec::new(),
+            tried: TriedSources::default(),
             generator: None,
         }
     }
@@ -63,13 +61,10 @@ impl Default for RetouchTool {
 enum Drag {
     #[default]
     None,
-    /// Moving a spot; image-space pointer position at the start and the spot then.
-    Dest([f32; 2], RetouchOp),
-    Source([f32; 2], RetouchOp),
-    /// Painting a brushed area (image-space dab centres).
-    Stroke(Vec<[f32; 2]>),
-    /// A spot whose source follows the pointer (Cmd/Ctrl-drag).
-    Manual,
+    /// Moving the selected spot or its source.
+    Spot(SpotDrag),
+    /// Painting a brushed area.
+    Stroke(Stroke),
 }
 impl RetouchTool {
     /// Whether a spot, its source or a brush stroke is being dragged.
@@ -79,7 +74,12 @@ impl RetouchTool {
     /// Starts moving `op` from `at`, as a drag on its pin does, for tests.
     #[cfg(test)]
     pub(in crate::app) fn drag_spot_for_tests(&mut self, at: [f32; 2], op: RetouchOp) {
-        self.drag = Drag::Dest(at, op);
+        let Press::Select(_, Some(drag)) =
+            edit_retouch::press(&[op], Some(Target::Spot(0)), at, false)
+        else {
+            panic!("a Heal or Clone spot moves");
+        };
+        self.drag = Drag::Spot(drag);
     }
     /// Forgets a drag of a spot or its source under way, which writes into
     /// the selected spot: its next frames change nothing. A stroke being
@@ -101,13 +101,6 @@ impl RetouchTool {
         self.selected = i;
     }
 }
-/// What the pointer is over.
-#[derive(Clone, Copy, PartialEq)]
-enum Hit {
-    Dest(usize),
-    Source(usize),
-}
-
 impl Editor {
     /// Handles the pointer on the photo and draws the spots. The tool owns the pointer.
     pub(in crate::app) fn retouch_overlay(
@@ -145,13 +138,13 @@ impl Editor {
         let source_of = |op: &RetouchOp, p: [f32; 2]| [p[0] + op.offset[0], p[1] + op.offset[1]];
         let ops = self.document.edit.recipe().retouch.clone();
         let selected = self.view.retouch.selected.filter(|i| *i < ops.len());
-        let hit = |pos: Pos2| -> Option<Hit> {
+        let hit = |pos: Pos2| -> Option<Target> {
             // The selected spot's source first, then pins and shapes, newest on top.
             // A Generate spot has no source to drag.
             if let Some(i) = selected.filter(|i| !ops[*i].is_generated()) {
                 let op = &ops[i];
                 if covers(op, pos, |p| to_screen(source_of(op, p)), &radius_on_screen) {
-                    return Some(Hit::Source(i));
+                    return Some(Target::Source(i));
                 }
             }
             (0..ops.len()).rev().find_map(|i| {
@@ -161,7 +154,7 @@ impl Editor {
                 }
                 let pin = to_screen(op.pin());
                 (pin.distance(pos) < 9. || covers(op, pos, to_screen, &radius_on_screen))
-                    .then_some(Hit::Dest(i))
+                    .then_some(Target::Spot(i))
             })
         };
         let pointer = response.hover_pos();
@@ -183,65 +176,35 @@ impl Editor {
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             let at = to_image(origin);
-            self.view.retouch.drag = match hit(origin) {
-                _ if command && !generating => {
-                    self.add_spot(at, [0., 0.]);
-                    Drag::Manual
-                }
-                // Fixed where its patch was made: selected, never moved.
-                Some(Hit::Dest(i)) if ops[i].is_generated() => {
-                    self.view.retouch.select(Some(i));
-                    Drag::None
-                }
-                Some(Hit::Dest(i)) => {
-                    self.view.retouch.select(Some(i));
-                    Drag::Dest(at, ops[i].clone())
-                }
-                Some(Hit::Source(i)) => Drag::Source(at, ops[i].clone()),
-                None => Drag::Stroke(vec![at]),
-            };
+            self.view.retouch.drag =
+                match edit_retouch::press(&ops, hit(origin), at, command && !generating) {
+                    Press::Place(drag) => {
+                        self.add_spot(at, [0., 0.]);
+                        Drag::Spot(drag)
+                    }
+                    Press::Select(i, drag) => {
+                        self.view.retouch.select(Some(i));
+                        drag.map_or(Drag::None, Drag::Spot)
+                    }
+                    Press::Source(drag) => Drag::Spot(drag),
+                    Press::Paint(stroke) => Drag::Stroke(stroke),
+                };
         }
         if response.dragged()
             && let Some(pos) = response.interact_pointer_pos()
         {
             let at = to_image(pos);
             let selected = self.view.retouch.selected;
-            let spacing = self.view.retouch.size * 0.25;
-            let aspect = map.frame().aspect();
+            let size = self.view.retouch.brush.size;
+            let units = map.frame().long_edges();
             let moved = match &mut self.view.retouch.drag {
-                Drag::Dest(start, original) => {
-                    let mut op = original.clone();
-                    op.translate([at[0] - start[0], at[1] - start[1]]);
-                    Some(op)
-                }
-                Drag::Source(start, original) => {
-                    let mut op = original.clone();
-                    op.offset[0] += at[0] - start[0];
-                    op.offset[1] += at[1] - start[1];
-                    Some(op)
-                }
-                Drag::Stroke(points) => {
-                    let last = points[points.len() - 1];
-                    // Spacing in long-edge units, whatever the photo's aspect.
-                    let (dx, dy) = if aspect >= 1. {
-                        (at[0] - last[0], (at[1] - last[1]) / aspect)
-                    } else {
-                        ((at[0] - last[0]) * aspect, at[1] - last[1])
-                    };
-                    if dx.hypot(dy) >= spacing && points.len() < crate::model::retouch::MAX_POINTS {
-                        points.push(at);
-                    }
+                Drag::Spot(drag) => selected
+                    .and_then(|i| self.document.edit.recipe().retouch.get(i))
+                    .map(|op| drag.update(at, op)),
+                Drag::Stroke(stroke) => {
+                    stroke.drag_to(at, size, units);
                     None
                 }
-                Drag::Manual => selected
-                    .and_then(|i| self.document.edit.recipe().retouch.get(i))
-                    .map(|op| {
-                        let pin = op.pin();
-                        RetouchOp {
-                            offset: [at[0] - pin[0], at[1] - pin[1]],
-                            ..op.clone()
-                        }
-                    }),
                 Drag::None => None,
             };
             if let (Some(op), Some(i)) = (moved, selected)
@@ -251,12 +214,12 @@ impl Editor {
             }
         }
         if response.drag_stopped() {
-            if let Drag::Stroke(points) = std::mem::take(&mut self.view.retouch.drag) {
+            if let Drag::Stroke(stroke) = std::mem::take(&mut self.view.retouch.drag) {
                 // AI Retouch gathers strokes; sending is the user's.
                 if generating {
-                    self.add_ai_stroke(points);
+                    self.add_ai_stroke(stroke.into_dabs());
                 } else {
-                    self.add_brush(points);
+                    self.add_brush(stroke);
                 }
             }
             self.view.retouch.drag = Drag::None;
@@ -265,7 +228,7 @@ impl Editor {
             && let Some(pos) = response.interact_pointer_pos()
         {
             match hit(pos) {
-                Some(Hit::Dest(i) | Hit::Source(i)) => self.view.retouch.select(Some(i)),
+                Some(Target::Spot(i) | Target::Source(i)) => self.view.retouch.select(Some(i)),
                 // A click in AI Retouch is a stroke of one dab.
                 None if generating => self.add_ai_stroke(vec![to_image(pos)]),
                 None => self.add_spot(to_image(pos), [f32::NAN; 2]),
@@ -279,7 +242,7 @@ impl Editor {
                 continue;
             }
             let selected = tool.selected == Some(i);
-            if selected || hovered == Some(Hit::Dest(i)) {
+            if selected || hovered == Some(Target::Spot(i)) {
                 draw_shape(&painter, op, to_screen, &radius_on_screen, true);
             }
             if selected && !op.is_generated() {
@@ -297,17 +260,18 @@ impl Editor {
                 overlay::pin(&painter, to_screen(op.pin()), selected);
             }
         }
-        if let Drag::Stroke(points) = &tool.drag {
-            let screen: Vec<Pos2> = points.iter().map(|p| to_screen(*p)).collect();
-            let r = radius_on_screen(points[0], tool.size);
+        if let Drag::Stroke(stroke) = &tool.drag {
+            let dabs = stroke.dabs();
+            let screen: Vec<Pos2> = dabs.iter().map(|p| to_screen(*p)).collect();
+            let r = radius_on_screen(dabs[0], tool.brush.size);
             overlay::stroke_outline(&painter, &screen, r.x.max(r.y), 1.5);
         }
         if let Some(pos) = pointer
             && hovered.is_none()
             && rect.contains(pos)
         {
-            let r = radius_on_screen(to_image(pos), tool.size);
-            overlay::brush_cursor(&painter, pos, r.x.max(r.y), tool.feather);
+            let r = radius_on_screen(to_image(pos), tool.brush.size);
+            overlay::brush_cursor(&painter, pos, r.x.max(r.y), tool.brush.feather);
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         } else if hovered.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
@@ -333,7 +297,7 @@ impl Editor {
             if let Some(tint) = self.draft_tint(ui.ctx(), &im, &to_screen) {
                 painter.add(tint);
             }
-            let size = self.view.retouch.size;
+            let size = self.view.retouch.brush.size;
             for stroke in &self.ai_remove.draft {
                 let screen: Vec<Pos2> = stroke.iter().map(|p| to_screen(*p)).collect();
                 let r = radius_on_screen(stroke[0], size);
@@ -407,7 +371,7 @@ impl Editor {
         to_screen: &impl Fn([f32; 2]) -> Pos2,
     ) -> Option<egui::Shape> {
         use std::hash::{Hash, Hasher};
-        let t = &self.view.retouch;
+        let t = &self.view.retouch.brush;
         let op = RetouchOp {
             mode: RetouchMode::Generate,
             shape: RetouchShape::Strokes {
@@ -497,54 +461,25 @@ impl Editor {
         mesh.indices.extend([0, 1, 2, 0, 2, 3]);
         Some(egui::Shape::mesh(mesh))
     }
-    /// A spot at image position `at` with the tool's settings.
-    fn spot_op(&self, at: [f32; 2], offset: [f32; 2]) -> RetouchOp {
-        let t = &self.view.retouch;
-        RetouchOp {
-            mode: t.mode,
-            shape: RetouchShape::Spot {
-                center: at,
-                radius: t.size,
-            },
-            feather: t.feather,
-            opacity: t.opacity,
-            offset,
-            patch: None,
-        }
-    }
-    /// A brushed area along `points` with the tool's settings.
-    fn brush_op(&self, points: Vec<[f32; 2]>) -> RetouchOp {
-        let t = &self.view.retouch;
-        RetouchOp {
-            mode: t.mode,
-            shape: RetouchShape::Brush {
-                points: points.into(),
-                radius: t.size,
-            },
-            feather: t.feather,
-            opacity: t.opacity,
-            offset: [f32::NAN; 2],
-            patch: None,
-        }
-    }
-    /// A new spot at image position `at` with the tool's settings. A NaN offset asks
+    /// A new spot at image position `at` with the tool's brush. A NaN offset asks
     /// for an automatic source.
     fn add_spot(&mut self, at: [f32; 2], offset: [f32; 2]) {
-        self.push_op(self.spot_op(at, offset));
+        self.push_op(self.view.retouch.brush.spot(at, offset));
     }
-    fn add_brush(&mut self, points: Vec<[f32; 2]>) {
-        self.push_op(self.brush_op(points));
+    /// A brushed area along `stroke` with the tool's brush, its source found
+    /// automatically.
+    fn add_brush(&mut self, stroke: Stroke) {
+        self.push_op(self.view.retouch.brush.brushed(stroke, [f32::NAN; 2]));
     }
-    fn push_op(&mut self, mut op: RetouchOp) {
-        if self.document.edit.recipe().retouch.len() >= crate::model::retouch::MAX_OPS {
-            self.messages.warn("Too many spots on this photo");
-            return;
-        }
-        if op.offset[0].is_nan() {
-            op.offset = self
-                .automatic_source(&op, &[])
-                .unwrap_or([op.radius() * 3., 0.]);
-        }
+    fn push_op(&mut self, op: RetouchOp) {
+        let ops = &self.document.edit.recipe().retouch;
+        let op = match edit_retouch::spot_to_add(ops, op, |op| self.automatic_source(op, &[])) {
+            Ok(op) => op,
+            Err(full) => {
+                self.messages.warn(full.message());
+                return;
+            }
+        };
         self.document.edit.recipe_mut().add_retouch(op);
         let i = self.document.edit.recipe().retouch.len() - 1;
         self.view.retouch.select(Some(i));
@@ -585,20 +520,13 @@ impl Editor {
     /// spot's, which Heal and Clone trade places on. A Generate spot, AI
     /// Retouch's, never becomes Heal or Clone.
     pub(in crate::app) fn choose_retouch_mode(&mut self, mode: RetouchMode) {
-        if mode == RetouchMode::Generate {
-            return;
-        }
-        self.view.retouch.mode = mode;
         let selected = self
             .view
             .retouch
             .selected
-            .filter(|i| *i < self.document.edit.recipe().retouch.len());
-        if let Some(i) = selected
-            && !self.document.edit.recipe().retouch[i].is_generated()
-        {
-            self.document.edit.recipe_mut().retouch[i].mode = mode;
-        }
+            .filter(|i| *i < self.document.edit.recipe().retouch.len())
+            .map(|i| &mut self.document.edit.recipe_mut().retouch[i]);
+        self.view.retouch.brush.choose_mode(mode, selected);
     }
     /// Whether AI Retouch is the open tool: new spots go to a generator, and
     /// only generated spots are shown and taken.
@@ -670,15 +598,10 @@ impl Editor {
         let Some(op) = self.document.edit.recipe().retouch.get(i).cloned() else {
             return;
         };
-        // A Generate spot's source is its patch.
-        if op.is_generated() {
+        let Some(avoid) = self.view.retouch.tried.next(&op) else {
             return;
-        }
-        let tool = &mut self.view.retouch;
-        if !tool.tried.contains(&op.offset) {
-            tool.tried.push(op.offset);
-        }
-        let avoid = self.view.retouch.tried.clone();
+        };
+        let avoid = avoid.to_vec();
         if let Some(offset) = self.automatic_source(&op, &avoid) {
             self.document.edit.recipe_mut().retouch[i].offset = offset;
         }
@@ -698,20 +621,8 @@ impl Editor {
         let op = tool
             .selected
             .and_then(|i| self.document.edit.recipe_mut().retouch.get_mut(i));
-        if feather {
-            let step = if grow { 0.1 } else { -0.1 };
-            tool.feather = (tool.feather + step).clamp(0., 1.);
-            if let Some(op) = op {
-                op.feather = (op.feather + step).clamp(0., 1.);
-            }
-        } else {
-            let k = if grow { 1.15 } else { 1. / 1.15 };
-            tool.size = (tool.size * k).clamp(0.001, 0.25);
-            // A Generate spot keeps the size its patch was made for.
-            if let Some(op) = op.filter(|op| !op.is_generated()) {
-                op.set_radius((op.radius() * k).clamp(0.001, 0.25));
-            }
-        }
+        let steps = if grow { Steps::Larger } else { Steps::Smaller };
+        tool.brush.step(Adjust::with_shift(feather), steps, op);
     }
     /// Spot Removal's and AI Retouch's drawer below the tool strip: the same
     /// brush and pins, each with its own modes and spots.
@@ -728,7 +639,8 @@ impl Editor {
         crate::app::ui::widgets::set_edit_context(ui, "Spot");
         let generating = self.ai_retouching();
         let selected = selected.filter(|i| self.spot_in_tool(*i));
-        let selected_generated = generating && selected.is_some();
+        let size_fixed = selected
+            .is_some_and(|i| edit_retouch::size_fixed(&self.document.edit.recipe().retouch[i]));
         if generating {
             // An extension's generators share one rail tool, a tab each;
             // a generator's panel holds any modes it has.
@@ -740,10 +652,11 @@ impl Editor {
             control_label(ui, "Mode", |ui| {
                 // What a stroke now makes, or the selected spot's mode, which
                 // Mode changes.
-                let mut mode = match selected {
-                    Some(i) => self.document.edit.recipe().retouch[i].mode,
-                    None => self.view.retouch.mode,
-                };
+                let mut mode = self
+                    .view
+                    .retouch
+                    .brush
+                    .shown_mode(selected.map(|i| &self.document.edit.recipe().retouch[i]));
                 let w = ui.available_width();
                 let modes = [(RetouchMode::Heal, "Heal"), (RetouchMode::Clone, "Clone")];
                 if segmented(ui, &mut mode, &modes, w) {
@@ -762,29 +675,23 @@ impl Editor {
         } else {
             ui.add_space(space::S);
         }
-        let (mut size, mut feather, mut opacity) = match selected {
-            Some(i) => {
-                let op = &self.document.edit.recipe().retouch[i];
-                (op.radius(), op.feather, op.opacity)
-            }
-            None => {
-                let t = &self.view.retouch;
-                (t.size, t.feather, t.opacity)
-            }
-        };
+        let mut shown = self
+            .view
+            .retouch
+            .brush
+            .shown(selected.map(|i| &self.document.edit.recipe().retouch[i]));
         // Without a spot, these are the next one's: nothing to peek at.
         let no_peek = selected
             .is_none()
             .then(|| crate::app::ui::widgets::PeekScope::forbid(ui));
-        // A Generate spot keeps the size its patch was made for.
-        ui.add_enabled_ui(!selected_generated, |ui| {
+        ui.add_enabled_ui(!size_fixed, |ui| {
             slider_with(
                 ui,
                 &mut self.step_name,
                 "Size",
-                &mut size,
-                0.001..=0.25,
-                0.012,
+                &mut shown.size,
+                retouch_model::MIN_SIZE..=retouch_model::MAX_SIZE,
+                retouch_model::DEFAULT_SIZE,
                 Some((long, 0)),
                 None,
             );
@@ -793,9 +700,9 @@ impl Editor {
             ui,
             &mut self.step_name,
             "Feather",
-            &mut feather,
+            &mut shown.feather,
             0. ..=1.,
-            0.5,
+            retouch_model::DEFAULT_FEATHER,
             Some((100., 0)),
             None,
         );
@@ -803,29 +710,17 @@ impl Editor {
             ui,
             &mut self.step_name,
             "Opacity",
-            &mut opacity,
+            &mut shown.opacity,
             0. ..=1.,
-            1.,
+            retouch_model::DEFAULT_OPACITY,
             Some((100., 0)),
             None,
         );
         drop(no_peek);
         // The next spot takes the settings, but not those only peeked at.
-        if !crate::app::ui::widgets::peeked(ui) {
-            let t = &mut self.view.retouch;
-            (t.feather, t.opacity) = (feather, opacity);
-            // A Generate spot keeps the size its patch was made for.
-            if !selected_generated {
-                t.size = size;
-            }
-        }
-        if let Some(i) = selected {
-            let op = &mut self.document.edit.recipe_mut().retouch[i];
-            if !op.is_generated() {
-                op.set_radius(size);
-            }
-            (op.feather, op.opacity) = (feather, opacity);
-        }
+        let follow = !crate::app::ui::widgets::peeked(ui);
+        let op = selected.map(|i| &mut self.document.edit.recipe_mut().retouch[i]);
+        self.view.retouch.brush.set(shown, op, follow);
         // Painting and sending: below the brush that paints.
         if generating && let Some((offer, _)) = self.ai_remove_offer() {
             ui.add_space(space::L);

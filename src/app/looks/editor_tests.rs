@@ -1,0 +1,548 @@
+//! Editor tests of the Looks tab: drawn through its frames inside an edit frame,
+//! as the app draws it, with the UI's clock given.
+use crate::app::*;
+use crate::camera_profiles::CameraProfile;
+use std::sync::Arc;
+
+/// An editor with a decoded photo and the built-in profiles and looks, the Looks
+/// tab chosen and its tiles never rendering: the worker is stopped.
+fn editor() -> (egui::Context, Editor) {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    let (mut editor, image) =
+        crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+    let _ = editor.look_thumbnails.stop();
+    let listed = crate::camera_profiles::listed_from(&[], &image.metadata);
+    editor.document.profiles = listed.profiles;
+    editor.document.profile_groups = listed.groups;
+    editor.panels.develop_tab = crate::app::shell::panels::DevelopTab::Looks;
+    (ctx, editor)
+}
+
+/// One frame of the tab, 245 by 600 points, at `time` seconds, inside an edit
+/// frame as the app draws it; the tiles swept after.
+fn frame(
+    ctx: &egui::Context,
+    editor: &mut Editor,
+    time: f64,
+    events: Vec<egui::Event>,
+) -> egui::accesskit::TreeUpdate {
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(245., 600.),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            let edit = editor.begin_develop_frame();
+            ui.allocate_ui(egui::vec2(245., 600.), |ui| editor.looks_ui(ui));
+            editor.finish_edit_frame(edit, ui.ctx());
+        },
+    );
+    output.textures_delta.clear();
+    editor.look_thumbnails.sweep();
+    output
+        .platform_output
+        .accesskit_update
+        .expect("accessibility is on")
+}
+
+fn node(tree: &egui::accesskit::TreeUpdate, label: &str) -> egui::accesskit::Node {
+    crate::app::testing::labelled(tree, label)
+        .unwrap_or_else(|| panic!("no {label}"))
+        .clone()
+}
+
+/// Clicks the control named `label`.
+fn click(ctx: &egui::Context, editor: &mut Editor, time: f64, label: &str) {
+    let tree = frame(ctx, editor, time, vec![]);
+    let [down, up] =
+        crate::app::testing::press_and_release(crate::app::testing::centre(&node(&tree, label)));
+    frame(ctx, editor, time, down);
+    frame(ctx, editor, time, up);
+}
+
+/// The Fuji-ish group's looks as the tab titles them, in order.
+fn fuji(editor: &Editor) -> Vec<(String, Arc<CameraProfile>)> {
+    let layout = crate::app::develop::panels::inspector::profile_menu::layout(
+        &editor.document.profiles,
+        &editor.document.profile_groups,
+        &editor.profile_menu,
+    );
+    let (_, sections) = layout
+        .groups
+        .into_iter()
+        .find(|(g, _)| g == crate::camera_profiles::film_looks::GROUP)
+        .expect("the Fuji-ish group");
+    sections
+        .into_iter()
+        .flat_map(|(_, items)| items)
+        .map(|(title, p)| (title, p.clone()))
+        .collect()
+}
+
+/// A click on a tile chooses its profile as the Profile menu does: one History
+/// step named for the profile, at 100%.
+#[test]
+fn clicking_a_look_applies_it_as_one_step() {
+    let (ctx, mut editor) = editor();
+    let (title, look) = fuji(&editor).remove(1);
+    editor.document.edit.setup_mut().profile_amount = 0.5;
+    click(
+        &ctx,
+        &mut editor,
+        0.,
+        crate::camera_profiles::film_looks::GROUP,
+    );
+    click(&ctx, &mut editor, 0.1, &title);
+    let r = editor.document.edit.recipe();
+    assert_eq!(r.profile.as_ref(), Some(&look));
+    assert_eq!(r.profile_amount, 1.);
+    let (steps, applied) = editor.document.edit.history().steps();
+    assert_eq!(applied, 1);
+    assert_eq!(steps[0].name, "Profile");
+}
+
+/// Resting on a tile shows the photo with its profile; leaving shows the edit.
+#[test]
+fn hovering_a_look_previews_it_and_leaving_ends_it() {
+    let (ctx, mut editor) = editor();
+    let (title, look) = fuji(&editor).remove(0);
+    click(
+        &ctx,
+        &mut editor,
+        0.,
+        crate::camera_profiles::film_looks::GROUP,
+    );
+    let tree = frame(&ctx, &mut editor, 0.1, vec![]);
+    let at = crate::app::testing::centre(&node(&tree, &title));
+    frame(&ctx, &mut editor, 0.2, vec![egui::Event::PointerMoved(at)]);
+    std::thread::sleep(crate::app::presets::HOVER_PREVIEW);
+    frame(&ctx, &mut editor, 0.6, vec![]);
+    assert_eq!(editor.settings_on_screen().profile.as_ref(), Some(&look));
+    assert_ne!(editor.document.edit.recipe().profile.as_ref(), Some(&look));
+    // Onto the tab's caption, away from every tile.
+    let away = egui::pos2(40., 8.);
+    frame(
+        &ctx,
+        &mut editor,
+        0.7,
+        vec![egui::Event::PointerMoved(away)],
+    );
+    assert_eq!(
+        editor.settings_on_screen().profile,
+        editor.document.edit.recipe().profile
+    );
+}
+
+/// A tile's star keeps its profile as a favorite, as Manage Profiles' does.
+#[test]
+fn starring_a_look_saves_it_as_a_favorite() {
+    let (ctx, mut editor) = editor();
+    let (title, look) = fuji(&editor).remove(2);
+    click(
+        &ctx,
+        &mut editor,
+        0.,
+        crate::camera_profiles::film_looks::GROUP,
+    );
+    let tree = frame(&ctx, &mut editor, 0.1, vec![]);
+    let tile = node(&tree, &title).bounds().unwrap();
+    // The star sits in the tile's top right corner.
+    let star = egui::pos2(tile.x1 as f32 - 12., tile.y0 as f32 + 12.);
+    frame(
+        &ctx,
+        &mut editor,
+        0.2,
+        vec![egui::Event::PointerMoved(star)],
+    );
+    let [down, up] = crate::app::testing::press_and_release(star);
+    frame(&ctx, &mut editor, 0.3, down);
+    frame(&ctx, &mut editor, 0.3, up);
+    let key = crate::camera_profiles::manage::key(
+        &look.name,
+        look.enhanced.as_ref().map(|l| l.uuid.as_str()),
+    );
+    assert_eq!(
+        editor.profile_menu.favorites.iter().collect::<Vec<_>>(),
+        [&key]
+    );
+    assert!(
+        editor.document.edit.history().steps().0.is_empty(),
+        "a star is no edit"
+    );
+}
+
+/// The camera matrix is offered where the Profile menu offers it: not for a
+/// rendered photo, which has its Embedded profile only.
+#[test]
+fn a_rendered_photo_has_no_camera_matrix_tile() {
+    let (ctx, mut editor) = editor();
+    let tree = frame(&ctx, &mut editor, 0., vec![]);
+    assert!(crate::app::testing::labelled(&tree, super::MATRIX).is_some());
+    editor.document.metadata.as_mut().unwrap().source = crate::camera_data::Source::Rendered;
+    let tree = frame(&ctx, &mut editor, 0.1, vec![]);
+    assert!(crate::app::testing::labelled(&tree, super::MATRIX).is_none());
+}
+
+/// A search keeps the looks whose title or group it finds, every group open.
+#[test]
+fn a_search_shows_only_the_matching_looks() {
+    let (ctx, mut editor) = editor();
+    editor.looks.filter = "velvia".into();
+    let tree = frame(&ctx, &mut editor, 0., vec![]);
+    assert!(crate::app::testing::labelled(&tree, "Velvia-ish").is_some());
+    assert!(crate::app::testing::labelled(&tree, "Provia-ish").is_none());
+    editor.looks.filter = "no such look".into();
+    let tree = frame(&ctx, &mut editor, 0.1, vec![]);
+    assert!(crate::app::testing::labelled(&tree, "Clear Search").is_some());
+}
+
+/// Folding the tab, or another tab, ends a look's preview.
+#[test]
+fn leaving_the_tab_ends_a_look_preview() {
+    let (ctx, mut editor) = editor();
+    editor.looks.hover = Some(("look".into(), std::time::Instant::now()));
+    editor.presets.preview = Some(editor.document.edit.recipe().clone());
+    ctx.run_ui(Default::default(), |ui| editor.develop_tab_panel(ui, false))
+        .textures_delta
+        .clear();
+    assert!(editor.presets.preview.is_none());
+    assert!(editor.looks.hover.is_none());
+}
+
+/// The tab is saved by name, and a name this version doesn't know reads as
+/// Presets.
+#[test]
+fn the_looks_tab_is_saved_by_name() {
+    use crate::app::shell::panels::DevelopTab;
+    assert_eq!(
+        serde_json::to_value(DevelopTab::Looks).unwrap(),
+        serde_json::json!("looks")
+    );
+    assert_eq!(DevelopTab::from("looks".to_string()), DevelopTab::Looks);
+    assert_eq!(DevelopTab::from("later".to_string()), DevelopTab::Presets);
+}
+
+/// Two DCPs of one name for one camera are two tiles: the listing tells them
+/// apart by their titles. The camera matrix has a tile key of its own.
+#[test]
+fn profiles_of_one_name_have_tiles_of_their_own() {
+    let m = crate::camera_data::Metadata {
+        source: crate::camera_data::Source::Rendered,
+        ..Default::default()
+    };
+    let p = Arc::new(CameraProfile::embedded(&m));
+    let a = super::tile_key(Some(&p), "Camera Standard (a.dcp)");
+    let b = super::tile_key(Some(&p), "Camera Standard (b.dcp)");
+    assert_ne!(a, b);
+    assert_ne!(super::tile_key(None, super::MATRIX), a);
+}
+
+/// Basic's Browse looks button opens the Looks tab on the photo's look, its group
+/// opened again though it had been closed.
+#[test]
+fn browse_looks_opens_the_tab_on_the_current_group() {
+    use crate::app::shell::panels::DevelopTab;
+    use crate::app::testing::{centre, controls_frame, labelled, press_and_release};
+    let (ctx, mut editor) = editor();
+    editor.panels.develop_tab = DevelopTab::Presets;
+    let (title, look) = fuji(&editor).remove(3);
+    editor.document.edit.setup_mut().profile = Some(look);
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            super::group_open_id(crate::camera_profiles::film_looks::GROUP),
+            false,
+        )
+    });
+    controls_frame(&ctx, &mut editor, vec![]);
+    let tree = controls_frame(&ctx, &mut editor, vec![]);
+    let [down, up] = press_and_release(centre(&node(&tree, "Browse looks")));
+    controls_frame(&ctx, &mut editor, down);
+    controls_frame(&ctx, &mut editor, up);
+    assert_eq!(editor.panels.develop_tab, DevelopTab::Looks);
+    #[cfg(not(target_os = "windows"))]
+    assert!(editor.develop_tabs_shown());
+    let tree = frame(&ctx, &mut editor, 1., vec![]);
+    assert!(
+        labelled(&tree, &title).is_some(),
+        "the look's group is open"
+    );
+}
+
+/// The Looks tab of the test scene with the built-in profiles, in a `width`-point
+/// column: the photo decoded unless `photo` is false.
+fn with_scene(e: &mut Editor, photo: bool) {
+    let image = crate::app::presets::thumbnails_editor_tests::scene();
+    e.module = Module::Develop;
+    e.document.metadata = Some(image.metadata.clone());
+    let listed = crate::camera_profiles::listed_from(&[], &image.metadata);
+    e.document.profiles = listed.profiles;
+    e.document.profile_groups = listed.groups;
+    if photo {
+        e.document.set_image(image);
+        e.document.path = Some("scene.dng".into());
+    }
+    e.panels.develop_tab = crate::app::shell::panels::DevelopTab::Looks;
+}
+
+/// Renders the tiles of every open section as the worker does, except those
+/// titled in `failed` (which fail) and `missing` (left to come), and stops the
+/// worker.
+fn rendered(e: &mut Editor, ctx: &egui::Context, width: f32, failed: &[&str], missing: &[&str]) {
+    use crate::app::presets::thumbnails::{JobView, Render, Renderer, TileChange};
+    // The shot panel's 8 pt margins, then the grid's own inset on each side.
+    let inset = crate::app::ui::design::inset::ADJUSTMENT_CONTENT;
+    let side = ((width - 2. * (8. + inset) - 4.) / 2.).floor();
+    let edge = (side * 2.) as u32;
+    let Some(image) = e.document.full().cloned() else {
+        return;
+    };
+    let none = crate::lens::lensfun::installed::Handle::none();
+    let m = e.document.metadata.clone().unwrap();
+    let rendered = m.is_rendered();
+    let current = e.document.edit.recipe().profile.clone();
+    let sections = super::sections(
+        &e.document.profiles,
+        &e.document.profile_groups,
+        &e.profile_menu,
+        !rendered,
+        current.as_ref(),
+        &e.looks.filter,
+    );
+    let mut renderer = Renderer::default();
+    let job = JobView {
+        image: &image,
+        recipe: e.document.edit.recipe(),
+        metadata: &m,
+        profiles: &e.document.profiles,
+        lensfun: &none,
+        monitor: None,
+        edge,
+    };
+    let open = |s: &super::Section| {
+        !e.looks.filter.trim().is_empty()
+            || ctx
+                .data(|d| d.get_temp::<bool>(super::group_open_id(&s.name)))
+                .unwrap_or(s.open)
+    };
+    let tiles = (sections.iter())
+        .filter(|s| open(s))
+        .flat_map(|s| &s.tiles)
+        .filter(|t| !missing.contains(&t.title.as_str()))
+        .map(|t| {
+            let result = if failed.contains(&t.title.as_str()) {
+                Err("The look's table could not be read".to_string())
+            } else {
+                renderer
+                    .tile(
+                        &job,
+                        TileChange::Profile(t.profile.as_ref()),
+                        &std::sync::atomic::AtomicBool::new(false),
+                    )
+                    .map_err(|e| e.to_string())
+            };
+            (t.key.clone(), result)
+        })
+        .collect();
+    let inputs = super::look_inputs(&e.document, &none, e.view.display_profile());
+    e.look_thumbnails
+        .show_for_test(ctx, &inputs.unwrap(), edge, tiles);
+}
+
+fn tab(e: &mut Editor, ctx: &egui::Context, width: f32, height: f32) {
+    crate::app::ui::shots::panel(ctx, width, |ui| {
+        ui.allocate_ui(egui::vec2(width, height), |ui| {
+            let edit = e.begin_develop_frame();
+            e.looks_ui(ui);
+            e.finish_edit_frame(edit, ui.ctx());
+        });
+    });
+}
+
+fn look_named(e: &Editor, name: &str) -> Arc<CameraProfile> {
+    e.document
+        .profiles
+        .iter()
+        .find(|p| p.name == name)
+        .unwrap_or_else(|| panic!("{name}"))
+        .clone()
+}
+
+#[test]
+fn shots_of_the_looks_tab() {
+    use crate::app::ui::shots::shot;
+    let size = egui::vec2(261., 900.);
+    let typical = |e: &mut Editor| {
+        with_scene(e, true);
+        e.document.edit.setup_mut().profile = Some(look_named(e, "Classic Chrome-ish"));
+        let velvia = look_named(e, "Velvia-ish");
+        e.profile_menu
+            .favorites
+            .insert(super::favorite_key(&velvia));
+    };
+    shot(
+        "looks-grid-typical",
+        size,
+        |e, ctx| {
+            typical(e);
+            rendered(e, ctx, 245., &[], &[]);
+        },
+        |e, ctx| tab(e, ctx, 245., 880.),
+    );
+    shot(
+        "looks-grid-failed-and-waiting",
+        size,
+        |e, ctx| {
+            typical(e);
+            rendered(e, ctx, 245., &["Astia-ish"], &["Acros-ish", "Acros +G-ish"]);
+        },
+        |e, ctx| tab(e, ctx, 245., 880.),
+    );
+    shot(
+        "looks-grid-search",
+        egui::vec2(261., 520.),
+        |e, ctx| {
+            typical(e);
+            e.looks.filter = "acros".into();
+            rendered(e, ctx, 245., &[], &[]);
+        },
+        |e, ctx| tab(e, ctx, 245., 500.),
+    );
+    shot(
+        "looks-grid-search-no-match",
+        egui::vec2(261., 360.),
+        |e, _| {
+            typical(e);
+            e.looks.filter = "kodachrome".into();
+        },
+        |e, ctx| tab(e, ctx, 245., 340.),
+    );
+    shot(
+        "looks-list",
+        size,
+        |e, _| {
+            typical(e);
+            e.looks.view = crate::app::presets::PresetView::List;
+        },
+        |e, ctx| tab(e, ctx, 245., 880.),
+    );
+    shot(
+        "looks-no-photo",
+        egui::vec2(261., 520.),
+        |e, _| with_scene(e, false),
+        |e, ctx| tab(e, ctx, 245., 500.),
+    );
+    let narrow = crate::app::shell::workspace::PRESETS_MIN;
+    shot(
+        "looks-grid-narrow",
+        egui::vec2(narrow + 16., 640.),
+        move |e, ctx| {
+            typical(e);
+            rendered(e, ctx, narrow, &[], &[]);
+        },
+        move |e, ctx| tab(e, ctx, narrow, 620.),
+    );
+    shot(
+        "basic-profile-with-browse-looks",
+        egui::vec2(340., 200.),
+        |e, _| typical(e),
+        |e, ctx| {
+            crate::app::ui::shots::panel(ctx, 324., |ui| {
+                let frame = e.begin_edit_frame();
+                e.controls(ui);
+                e.finish_edit_frame(frame, ctx);
+            });
+        },
+    );
+}
+
+/// A black & white look clicked on a color photo converts it, in the same
+/// History step that chooses it, as the Profile menu does. (The Fuji-ish
+/// monochromes are color looks with no saturation: they don't convert.)
+#[test]
+fn clicking_a_black_and_white_look_converts_the_photo_in_one_step() {
+    use crate::model::recipe::Treatment;
+    let (ctx, mut editor) = editor();
+    let mut mono = (*fuji(&editor).remove(0).1).clone();
+    mono.name = "Test Monochrome".into();
+    mono.enhanced.as_mut().unwrap().monochrome = true;
+    editor.document.profiles.push(Arc::new(mono));
+    assert_eq!(editor.document.edit.recipe().treatment(), Treatment::Color);
+    // Searched for, so its tile is on screen; unlike the title, so the search
+    // field isn't found for it.
+    editor.looks.filter = "monochrom".into();
+    click(&ctx, &mut editor, 0.1, "Test Monochrome");
+    assert_eq!(
+        editor
+            .document
+            .edit
+            .recipe()
+            .profile
+            .as_ref()
+            .map(|p| p.name.as_str()),
+        Some("Test Monochrome")
+    );
+    // The photo's own Black & White setting is on, not only the profile's.
+    assert!(editor.document.edit.recipe().effects.monochrome);
+    assert_eq!(
+        editor.document.edit.recipe().treatment(),
+        Treatment::BlackWhite
+    );
+    assert_eq!(editor.document.edit.history().steps().1, 1);
+}
+
+/// Clicking the look the photo already has changes nothing, as choosing it again
+/// in the Profile menu does: its Amount stays.
+#[test]
+fn clicking_the_photos_own_look_keeps_its_amount() {
+    let (ctx, mut editor) = editor();
+    let (title, look) = fuji(&editor).remove(4);
+    let r = editor.document.edit.setup_mut();
+    r.profile = Some(look);
+    r.profile_amount = 0.4;
+    // Searched for, so its tile is on screen; unlike the title, so the search
+    // field isn't found for it.
+    editor.looks.filter = title.to_lowercase().replace("-ish", "");
+    click(&ctx, &mut editor, 0.1, &title);
+    assert_eq!(editor.document.edit.recipe().profile_amount, 0.4);
+    assert!(editor.document.edit.history().steps().0.is_empty());
+}
+
+/// A tile or a hover of the photo's own look shows the edit as it is, its Amount
+/// included, as a click on it changes nothing.
+#[test]
+fn the_photos_own_look_previews_as_it_is() {
+    let (_ctx, mut editor) = editor();
+    let (_, look) = fuji(&editor).remove(4);
+    let r = editor.document.edit.setup_mut();
+    r.profile = Some(look.clone());
+    r.profile_amount = 0.4;
+    let m = editor.document.metadata.clone().unwrap();
+    let recipe = editor.document.edit.recipe();
+    assert_eq!(super::chosen(recipe, Some(&look), &m).profile_amount, 0.4);
+    assert_eq!(super::chosen(recipe, None, &m).profile_amount, 1.);
+}
+
+/// Browse looks shows a favorite in its group, Favorites left as it was, and in
+/// Favorites once its group is hidden.
+#[test]
+fn browse_looks_finds_a_favorite_in_its_group_or_in_favorites() {
+    use crate::camera_profiles::film_looks::GROUP;
+    let (_ctx, mut editor) = editor();
+    let (_, look) = fuji(&editor).remove(3);
+    let key = super::favorite_key(&look);
+    editor.document.edit.setup_mut().profile = Some(look);
+    editor.profile_menu.favorites.insert(key);
+    let section = |e: &Editor| e.looks.reveal.as_ref().map(|(s, _)| s.clone());
+    editor.browse_looks();
+    assert_eq!(section(&editor).as_deref(), Some(GROUP));
+    editor.profile_menu.hidden_groups.insert(GROUP.into());
+    editor.browse_looks();
+    assert_eq!(section(&editor).as_deref(), Some("Favorites"));
+}

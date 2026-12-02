@@ -50,8 +50,8 @@ pub(in crate::app::develop::panels::inspector) struct View<'a> {
     pub fit_camera_look_unavailable: Option<&'static str>,
     /// What the viewport shows of an HDR edit.
     pub hdr: &'a crate::app::develop::hdr_preview::Presentation,
-    /// What it shows of the side beside the edit, named: Before or the reference.
-    pub hdr_second: Option<&'a (&'static str, crate::app::develop::hdr_preview::Presentation)>,
+    /// What it shows of each side beside the edit, named: Before or the reference.
+    pub hdr_second: &'a [(&'static str, crate::app::develop::hdr_preview::Presentation)],
 }
 
 /// Draws the panel.
@@ -147,8 +147,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
         // Without a profile the matrix path renders through the DNG default look.
         let matrix = "Default (camera matrix)";
         stacked_control(ui, "Profile", |ui| {
+            // Browse looks sits at the drop-down's right, as wide as it is tall.
+            let side = crate::app::ui::widgets::DROPDOWN_HEIGHT;
+            let browse = side + ui.spacing().item_spacing.x;
             crate::app::ui::widgets::named_menu(crate::app::ui::widgets::dropdown(ui, "camera-profile")
-                .width(ui.available_width())
+                .width(ui.available_width() - browse)
                 // Leave room for the import actions as well as the profiles.
                 .height(size::MENU * 12.)
                 .selected_text(r.profile.as_ref().map_or_else(
@@ -235,6 +238,12 @@ pub(in crate::app::develop::panels::inspector) fn show(
                         ui.close();
                     }
                 }), "Profile");
+            if browse_looks_button(ui, side)
+                .on_hover_text("Browse looks: every profile and look as a thumbnail of this photo")
+                .clicked()
+            {
+                actions.push(Action::BrowseLooks);
+            }
         });
         if let Some(offer) = community_offer
             && let Some(action) = profile_offer::card(ui, offer)
@@ -283,14 +292,13 @@ pub(in crate::app::develop::panels::inspector) fn show(
             }
         }
         if old_profile != r.profile {
-            // A newly chosen profile starts at 100%, as in Lightroom.
-            r.profile_amount = 1.;
-        }
-        if old_profile != r.profile
-            && let Some(m) = metadata
-        {
-            r.profile_changed(m);
-            actions.push(Action::ProfileChanged(old_profile));
+            // The menu chose into the settings; the choice is made again as every
+            // other place makes it.
+            let chosen = std::mem::replace(&mut r.profile, old_profile.clone());
+            r.choose_profile(chosen, metadata);
+            if metadata.is_some() {
+                actions.push(Action::ProfileChanged(old_profile));
+            }
         }
         // White balance is its own group below the profile, as in Lightroom.
         ui.add_space(space::L);
@@ -471,7 +479,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
             ParameterId::Blacks,
         ] {
             let moved = view.slider_keys.moved();
-            basic_control(
+            if let Some(slider) = basic_control(
                 ui,
                 step,
                 r,
@@ -480,7 +488,9 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 photo,
                 &mut view.selected_setting,
                 moved,
-            );
+            ) {
+                actions.push(Action::Auto(AutoKind::Slider(slider)));
+            }
         }
         subheading(ui, "Presence");
         for id in [
@@ -491,7 +501,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
             ParameterId::Saturation,
         ] {
             let moved = view.slider_keys.moved();
-            basic_control(
+            if let Some(slider) = basic_control(
                 ui,
                 step,
                 r,
@@ -500,7 +510,9 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 photo,
                 &mut view.selected_setting,
                 moved,
-            );
+            ) {
+                actions.push(Action::Auto(AutoKind::Slider(slider)));
+            }
         }
     }) {
         r.wb = [1.; 3];
@@ -545,7 +557,7 @@ fn hdr_options(
     visualize_hdr: &mut bool,
     metadata: &crate::camera_data::Metadata,
     shown: &crate::app::develop::hdr_preview::Presentation,
-    second: Option<&(&'static str, crate::app::develop::hdr_preview::Presentation)>,
+    second: &[(&'static str, crate::app::develop::hdr_preview::Presentation)],
 ) {
     if r.hdr.is_active() {
         ui.add_space(space::XS);
@@ -627,18 +639,18 @@ fn labelled_switch(
     response.clicked() || switch.clicked()
 }
 
-/// What the side beside the edit shows (`second`), named, unless neither side is in
-/// HDR: the edit (`edit_hdr`) or that side.
+/// What each side beside the edit shows (`second`), named, unless neither it nor
+/// the edit (`edit_hdr`) is in HDR.
 fn second_side_note(
     ui: &mut egui::Ui,
     edit_hdr: bool,
-    second: Option<&(&'static str, crate::app::develop::hdr_preview::Presentation)>,
+    second: &[(&'static str, crate::app::develop::hdr_preview::Presentation)],
 ) {
     use crate::app::develop::hdr_preview::Presentation;
-    if let Some((side, shown)) = second
-        && (edit_hdr || *shown != Presentation::Sdr(crate::app::develop::viewport::HDR_OFF))
-    {
-        hdr_note(ui, format!("{side}: {}", presentation_note(shown)));
+    for (side, shown) in second {
+        if edit_hdr || *shown != Presentation::Sdr(crate::app::develop::viewport::HDR_OFF) {
+            hdr_note(ui, format!("{side}: {}", presentation_note(shown)));
+        }
     }
 }
 
@@ -673,6 +685,29 @@ fn presentation_note(shown: &crate::app::develop::hdr_preview::Presentation) -> 
     }
 }
 
+/// The square button beside the Profile drop-down that opens the Looks tab,
+/// `side` points across: the drop-down's height.
+fn browse_looks_button(ui: &mut egui::Ui, side: f32) -> egui::Response {
+    use crate::app::ui::design::radius;
+    use crate::app::ui::icons::{Icon, paint_at};
+    let palette = theme::palette(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::click());
+    let hovered = response.hovered();
+    ui.painter().rect_filled(
+        rect,
+        radius::CONTROL,
+        palette.tone(if hovered { Tone::RAISED } else { Tone::CARD }),
+    );
+    let tint = palette.tone(if hovered {
+        Tone::STRONG
+    } else {
+        Tone::SECONDARY
+    });
+    paint_at(ui.painter(), Icon::Looks, rect.center(), 14., tint);
+    crate::app::ui::widgets::named(response, "Browse looks")
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -699,9 +734,9 @@ mod tests {
     /// beside a side showing `shown`.
     fn drawn(edit_hdr: bool, shown: Presentation) -> Vec<String> {
         let ctx = egui::Context::default();
-        let side = ("Reference", shown);
+        let side = [("Reference", shown)];
         let mut output = ctx.run_ui(Default::default(), |ui| {
-            second_side_note(ui, edit_hdr, Some(&side));
+            second_side_note(ui, edit_hdr, &side);
         });
         output.textures_delta.clear();
         fn walk(shape: &egui::Shape, out: &mut Vec<String>) {

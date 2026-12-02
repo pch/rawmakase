@@ -723,6 +723,14 @@ impl Fixture {
         );
         put("magnifier", view.magnifier.on.to_string());
         put("compare", format!("{:?}", view.compare));
+        put(
+            "reference view",
+            if e.reference_view() {
+                format!("{:?}", e.reference.layout.axis())
+            } else {
+                "closed".into()
+            },
+        );
         put("chrome", format!("{:?}", e.chrome).replace("Chrome ", ""));
         put("lights", format!("{:?}", e.lights));
         put("panels", panels(&e.panels));
@@ -748,8 +756,8 @@ impl Fixture {
             "remove",
             format!(
                 "size {} feather {} selected {:?} pins {} visualize {}",
-                r.size,
-                r.feather,
+                r.brush.size,
+                r.brush.feather,
                 r.selected,
                 if r.hide_pins { "hidden" } else { "shown" },
                 r.visualize

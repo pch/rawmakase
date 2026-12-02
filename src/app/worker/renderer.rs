@@ -221,9 +221,12 @@ impl Textures {
     }
 }
 
-/// The preview renderer: one thread, with a lane for the edit, one for Before and one
-/// for the magnifier, so each keeps its latest job and the edit's goes first.
+/// The preview renderer: one thread, with a lane for the edit, one for Before, one
+/// for the reference photo and one for the magnifier, so each keeps its latest job
+/// and the edit's goes first.
 pub(crate) struct Renderer(Latest<RenderJob>);
+/// The renderer's lanes: one per [`Pane`].
+const LANES: usize = 4;
 impl Renderer {
     /// Stops rendering once the current job is done.
     pub(in crate::app) fn stop(&mut self) -> crate::app::task::Stopping {
@@ -235,7 +238,8 @@ impl Renderer {
         let lane = match job.pane {
             Pane::After => 0,
             Pane::Before => 1,
-            Pane::Magnifier => 2,
+            Pane::Reference => 2,
+            Pane::Magnifier => 3,
         };
         self.0.submit_to(lane, job).map(|replaced| replaced.id)
     }
@@ -248,7 +252,7 @@ pub(in crate::app) fn holding(
     taken: Sender<u64>,
     release: std::sync::mpsc::Receiver<()>,
 ) -> Renderer {
-    Renderer(Latest::with_lanes(3, move |job: RenderJob| {
+    Renderer(Latest::with_lanes(LANES, move |job: RenderJob| {
         let _ = taken.send(job.id);
         let _ = release.recv();
     }))
@@ -265,7 +269,7 @@ pub(in crate::app) fn renderer_with_backend(
     backend: RenderBackend,
 ) -> Renderer {
     let mut state = RendererState::default();
-    Renderer(Latest::with_lanes(3, move |job: RenderJob| {
+    Renderer(Latest::with_lanes(LANES, move |job: RenderJob| {
         let pane = job.pane;
         let id = job.id;
         let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -305,9 +309,11 @@ struct RendererState {
     textures: Option<Textures>,
     /// The monitor profile as the GPU applies it, per profile path.
     lut: Option<(PathBuf, Result<Arc<gpu::MonitorLut>, String>)>,
-    /// What each pane last showed: the edit's, Before's and the magnifier's.
+    /// What each pane last showed: the edit's, Before's, the reference's and
+    /// the magnifier's.
     after: PaneState,
     before: PaneState,
+    reference: PaneState,
     magnifier: PaneState,
 }
 /// What the renderer keeps between one pane's jobs.
@@ -344,6 +350,7 @@ fn render(
         lut,
         after,
         before,
+        reference,
         magnifier,
     } = state;
     let PaneState {
@@ -356,11 +363,13 @@ fn render(
     } = match job.pane {
         Pane::After => after,
         Pane::Before => before,
+        Pane::Reference => reference,
         Pane::Magnifier => magnifier,
     };
     let (whole_slot, region_slot) = match job.pane {
         Pane::After => (gpu::Slot::Whole, gpu::Slot::Region),
         Pane::Before => (gpu::Slot::BeforeWhole, gpu::Slot::BeforeRegion),
+        Pane::Reference => (gpu::Slot::ReferenceWhole, gpu::Slot::ReferenceRegion),
         Pane::Magnifier => (gpu::Slot::Magnifier, gpu::Slot::Magnifier),
     };
     {
@@ -1210,6 +1219,45 @@ mod tests {
             run_in(&worker, &rx, Pane::Before, 3, &image, &before, None),
             shown
         );
+    }
+    /// Before and the reference queue in lanes of their own: neither's job
+    /// replaces the other's, only a newer one of its own.
+    #[test]
+    fn before_and_the_reference_keep_their_own_jobs() {
+        let (taken, taking) = std::sync::mpsc::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let worker = holding(taken, held);
+        let image = image();
+        let job = |pane, id| RenderJob {
+            id,
+            pane,
+            image: image.clone(),
+            max_edge: 60,
+            cancel: Arc::new(AtomicBool::new(false)),
+            recipe: Recipe::default(),
+            region: None,
+            monitor: None,
+            clipping: crate::rendered::ClipOverlay::NONE,
+            navigator: false,
+            thumbnail: false,
+            samples: false,
+            scope: false,
+            overlay: Default::default(),
+            ai: None,
+            drawn: Vec::new(),
+            hdr: None,
+            measure_crop: None,
+        };
+        // The edit's job holds the thread, so the others wait in their lanes.
+        assert_eq!(worker.submit(job(Pane::After, 1)), None);
+        assert_eq!(taking.recv().unwrap(), 1);
+        assert_eq!(worker.submit(job(Pane::Before, 2)), None);
+        assert_eq!(worker.submit(job(Pane::Reference, 3)), None);
+        assert_eq!(worker.submit(job(Pane::Reference, 4)), Some(3));
+        drop(release);
+        let mut ran = [taking.recv().unwrap(), taking.recv().unwrap()];
+        ran.sort();
+        assert_eq!(ran, [2, 4]);
     }
     #[test]
     fn a_panicking_render_fails_and_the_next_one_succeeds() {

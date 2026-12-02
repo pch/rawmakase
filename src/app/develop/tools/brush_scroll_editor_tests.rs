@@ -65,9 +65,9 @@ fn scrolling_over_the_photo_resizes_the_brush_spot_and_red_eye_circle() {
     editor
         .view
         .set_tool(crate::app::develop::state::Tool::Remove);
-    let spot = editor.view.retouch.size;
+    let spot = editor.view.retouch.brush.size;
     editor.scroll_tool_size(size(1.));
-    assert!(editor.view.retouch.size > spot);
+    assert!(editor.view.retouch.brush.size > spot);
     editor
         .view
         .set_tool(crate::app::develop::state::Tool::RedEye);
@@ -105,9 +105,12 @@ fn scrolling_over_the_photo_resizes_the_brush_spot_and_red_eye_circle() {
     assert!(editor.view.masking.brushes[2].size > erase.size);
     // Other tools ignore it.
     editor.view.set_tool(crate::app::develop::state::Tool::Crop);
-    let before = (editor.view.retouch.size, editor.view.red_eye.size);
+    let before = (editor.view.retouch.brush.size, editor.view.red_eye.size);
     editor.scroll_tool_size(size(1.));
-    assert_eq!((editor.view.retouch.size, editor.view.red_eye.size), before);
+    assert_eq!(
+        (editor.view.retouch.brush.size, editor.view.red_eye.size),
+        before
+    );
 }
 
 #[test]

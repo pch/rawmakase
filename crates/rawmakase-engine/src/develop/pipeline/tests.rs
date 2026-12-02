@@ -2625,29 +2625,143 @@ fn hdr_rendered_contrast_pivots_where_its_sdr_rendition_does() {
     assert_eq!(hdr.photo, sdr.photo);
 }
 
-/// A rendered file's Contrast pivots higher than a raw photo's of the same scene, as
-/// Lightroom's does on JPEGs (`basic_tone::RENDERED_PIVOT_OFFSET`).
+/// A rendered file's Contrast pivot keeps its Lightroom-calibrated offset above the
+/// post-profile rendered block rule (`basic_tone::RENDERED_PIVOT_OFFSET`), while a raw
+/// photo's Contrast pivot is measured directly on the linear scene input and stays
+/// invariant to Exposure, Dehaze, Whites, Blacks, Shadows, Highlights, ProfileToneCurve
+/// and non-negative Crop.
 #[test]
-fn a_rendered_photos_contrast_pivots_higher_than_a_raws() {
+fn a_rendered_photos_contrast_keeps_its_rendered_pivot_offset() {
     use crate::develop::basic_tone::RENDERED_PIVOT_OFFSET;
-    // Dark with a few bright pixels, so neither pivot is at its bounds.
+    // Dark with a few bright pixels, so the rendered pivot stays away from its bounds.
     let srgb: Vec<[u8; 3]> = (0..96u8)
         .map(|i| if i % 9 == 0 { [240; 3] } else { [40 + i; 3] })
         .collect();
     let rendered = rendered_fixture(&srgb);
-    let mut raw = rendered.clone();
-    raw.metadata.source = rawmakase_model::camera_data::Source::Raw;
     let r = Recipe {
         contrast: 0.6,
         ..Recipe::for_rendered(&rendered.metadata)
     };
     let camera = camera_stage(&rendered.metadata, &r);
-    let measures = CurveSet::with_photo_measures((&rendered).into(), &r, camera).measures;
-    let pivot = |im: &CameraImage| tone::contrast_pivot(im.into(), &r, camera, &measures, None);
-    let (rendered, raw) = (pivot(&rendered), pivot(&raw));
+    let rendered_set = CurveSet::with_photo_measures((&rendered).into(), &r, camera);
+    let blocks = crate::develop::basic_tone::blocks(
+        &rendered
+            .pixels
+            .iter()
+            .map(|p| {
+                tone_stage(
+                    *p,
+                    &Recipe {
+                        exposure: 0.,
+                        whites: 0.,
+                        blacks: 0.,
+                        saturation: 0.,
+                        vibrance: 0.,
+                        ..r.clone()
+                    },
+                    &rendered_set,
+                    camera,
+                    [0., 0.],
+                    None,
+                )
+                .map(|v| srgb_encode(v.clamp(0., 1.)))
+            })
+            .collect::<Vec<_>>(),
+        rendered.width as usize,
+        rendered.height as usize,
+    );
+    let base_rendered = crate::develop::basic_tone::photo_pivot(&blocks);
     assert!(
-        (rendered - raw - RENDERED_PIVOT_OFFSET).abs() < 1e-6,
-        "rendered {rendered}, raw {raw}"
+        (rendered_set.photo.contrast_pivot - base_rendered - RENDERED_PIVOT_OFFSET).abs() < 1e-6,
+        "rendered {}, base {}",
+        rendered_set.photo.contrast_pivot,
+        base_rendered
+    );
+}
+
+/// Camera Raw 18.7 measures a raw photo's Contrast pivot on the linear ProPhoto scene
+/// input: scale-invariant across exposure, invariant to Dehaze, tone sliders, and user
+/// crop, and using signed below-black averages so high-ISO shadow read noise does not
+/// rectify upward and pull the pivot down.
+#[test]
+fn raw_contrast_pivot_is_scene_invariant_and_uses_signed_shadows() {
+    let mut im = fixture();
+    im.width = 256;
+    im.height = 256;
+    let mut pixels = Vec::with_capacity(256 * 256);
+    for y in 0..256 {
+        for x in 0..256 {
+            let v = if x < 64 && y < 64 {
+                // Dark shadow with zero-mean read noise crossing below zero.
+                let noise = if (x + y) % 2 == 0 { 0.008 } else { -0.008 };
+                0.0005 + noise
+            } else if x >= 192 && y >= 192 {
+                0.80
+            } else {
+                0.05
+            };
+            pixels.push([v; 3]);
+        }
+    }
+    im.pixels = pixels.into();
+    im.metadata.source = rawmakase_model::camera_data::Source::Raw;
+    im.metadata.wb = [1., 1., 1.];
+    im.metadata.matrix = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+
+    let base_r = Recipe {
+        contrast: 0.75,
+        ..Default::default()
+    };
+    let cam = camera_stage(&im.metadata, &base_r);
+    let base_p = CurveSet::with_photo_measures((&im).into(), &base_r, cam)
+        .photo
+        .contrast_pivot;
+
+    // Scale invariance: scaling the entire linear raw scene by 4× keeps the same pivot.
+    let mut bright = im.clone();
+    bright.pixels = im
+        .pixels
+        .iter()
+        .map(|p| p.map(|v| v * 4.))
+        .collect::<Vec<_>>()
+        .into();
+    let bright_p = CurveSet::with_photo_measures((&bright).into(), &base_r, cam)
+        .photo
+        .contrast_pivot;
+    assert!(
+        (base_p - bright_p).abs() < 1e-4,
+        "base={base_p} bright={bright_p}"
+    );
+
+    // Invariant to Exposure, Dehaze, Whites, Blacks, Shadows, Highlights, and user Crop.
+    let mut edited = base_r.clone();
+    edited.exposure = 1.5;
+    edited.effects.dehaze = 0.6;
+    edited.whites = 0.5;
+    edited.blacks = -0.5;
+    edited.shadows = 0.4;
+    edited.highlights = -0.4;
+    edited.crop = [0.25, 0.25, 0.75, 0.75];
+    let edited_p = CurveSet::with_photo_measures((&im).into(), &edited, cam)
+        .photo
+        .contrast_pivot;
+    assert_eq!(base_p, edited_p);
+
+    // Signed shadow preservation: clamping the negative noise to 0 rectifies the dark
+    // quadrant upward (~0.004 instead of 0.0005), which lowers `t` and the pivot.
+    let mut clamped = im.clone();
+    clamped.pixels = im
+        .pixels
+        .iter()
+        .map(|p| crate::develop::color_noise::clip_at_black(*p))
+        .collect::<Vec<_>>()
+        .into();
+    let clamped_p = CurveSet::with_photo_measures((&clamped).into(), &base_r, cam)
+        .photo
+        .contrast_pivot;
+    assert!(
+        base_p > clamped_p + 0.03,
+        "signed={base_p} should sit well above rectified={clamped_p}"
     );
 }
 

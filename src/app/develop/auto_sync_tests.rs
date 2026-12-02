@@ -401,6 +401,87 @@ fn auto_is_measured_on_each_photo() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Auto for one slider (a Shift-double-click) is measured on each photo, as Auto
+/// is, and each takes only that slider, though Synchronize chose the others too.
+/// The rest of each photo's settings stay exactly as they were: an AI Remove
+/// patch keeps its place among the spots.
+#[test]
+fn auto_for_one_slider_is_measured_on_each_photo_and_takes_only_it() -> anyhow::Result<()> {
+    use crate::model::retouch::{RetouchMode, RetouchOp, RetouchPatch, RetouchShape};
+    let (_d, mut e, photos) = auto_syncing()?;
+    let samples: Vec<f32> = (0..4 * 3 * 3).map(|i| i as f32 * 0.01).collect();
+    let patch = crate::storage::patches::encode(4, 3, &samples)?;
+    let patch = RetouchPatch {
+        id: crate::storage::mask_assets::register(patch)?,
+        width: 4,
+        height: 3,
+        rect: [0.45, 0.45, 0.55, 0.55],
+        generator: "test/remove".into(),
+        model: "test".into(),
+        ai_denoise: false,
+        summary: None,
+    };
+    let spot = |mode, patch| RetouchOp {
+        mode,
+        shape: RetouchShape::Spot {
+            center: [0.5, 0.5],
+            radius: 0.05,
+        },
+        feather: 0.5,
+        opacity: 1.,
+        offset: [0.; 2],
+        patch,
+    };
+    open(&mut e, &photos[1]);
+    edit(&mut e, |r| {
+        r.retouch = vec![
+            spot(RetouchMode::Generate, Some(patch.clone())),
+            spot(RetouchMode::Heal, None),
+        ]
+    });
+    assert!(e.flush(), "{}", e.messages.line());
+    open(&mut e, &photos[0]);
+    select(&mut e, &photos[0], &photos[2]);
+    let b_before = saved(&e, &photos[1]);
+    assert_eq!(b_before.retouch.len(), 2, "the spots were saved");
+    let mut chosen = e.sync_groups();
+    for group in [
+        SettingGroup::Contrast,
+        SettingGroup::Whites,
+        SettingGroup::Vibrance,
+    ] {
+        chosen.set(group, GroupInclusion::Included);
+    }
+    e.session.sync_groups = Some(chosen);
+    let exposure =
+        crate::app::develop::auto::AutoSlider::new(crate::model::params::ParameterId::Exposure)
+            .expect("Auto sets Exposure");
+    e.start_auto(crate::app::worker::AutoKind::Slider(exposure));
+    wait(&mut e, "Auto Exposure", |e| !e.document.auto.is_running());
+    panel_frame(&mut e, Vec::new(), FocusedButton::No);
+    settle(&mut e);
+    let own = e.document.edit.recipe().clone();
+    let b = saved(&e, &photos[1]);
+    let c = saved(&e, &photos[2]);
+    assert!(own.exposure > b.exposure && b.exposure > c.exposure && c.exposure != 0.);
+    for r in [&own, &b, &c] {
+        assert_eq!((r.whites, r.vibrance), (0., 0.), "only Exposure");
+    }
+    assert_eq!((own.contrast, b.contrast, c.contrast), (0., 0.3, 0.));
+    assert_eq!(
+        b,
+        Recipe {
+            exposure: b.exposure,
+            ..b_before
+        },
+        "Exposure alone"
+    );
+    e.undo();
+    assert_eq!(e.document.edit.recipe().exposure, 0.);
+    assert_eq!(saved(&e, &photos[1]).exposure, 0.);
+    Ok(())
+}
+
 /// The Negative panel's Auto is measured on each photo through its own conversion,
 /// as Auto is: a roll's frames share their film and base, not their levels. The
 /// conversion turned on goes to the others as it is.

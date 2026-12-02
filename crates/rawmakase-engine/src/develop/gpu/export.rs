@@ -656,11 +656,12 @@ impl ExportBackend {
         let denoise = r.denoise_with(ai.filter(|a| a.fits(image)));
         let ai_base = match denoise.as_ref().and_then(|d| d.ai.as_ref()) {
             Some(ai_blend) => ai_blend.apply(&recovered),
-            None => recovered,
+            None => recovered.clone(),
         };
         cancel.check("Render superseded")?;
 
         let job = PreparedExport {
+            recovered: &recovered,
             ai_base: &ai_base,
             denoise,
             base: &base,
@@ -816,11 +817,12 @@ impl ExportBackend {
         let denoise = r.denoise_with(effective_ai.filter(|a| a.fits(scene_img)));
         let ai_base = match denoise.as_ref().and_then(|d| d.ai.as_ref()) {
             Some(ai_blend) => ai_blend.apply(&recovered),
-            None => recovered,
+            None => recovered.clone(),
         };
         cancel.check("Render superseded")?;
 
         let job = PreparedHdrExport {
+            recovered: &recovered,
             ai_base: &ai_base,
             denoise,
             base: &base,
@@ -1005,11 +1007,12 @@ impl ExportBackend {
         cancel.check("Render superseded")?;
         let ai_base = match hdr_denoise.as_ref().and_then(|d| d.ai.as_ref()) {
             Some(ai_blend) => ai_blend.apply(&recovered),
-            None => recovered,
+            None => recovered.clone(),
         };
         cancel.check("Render superseded")?;
 
         let hdr_job = PreparedHdrExport {
+            recovered: &recovered,
             ai_base: &ai_base,
             denoise: hdr_denoise,
             base: &base_hdr,
@@ -1021,6 +1024,7 @@ impl ExportBackend {
             peak: r_hdr.hdr.peak(),
         };
         let sdr_job = PreparedExport {
+            recovered: &recovered,
             ai_base: &ai_base,
             denoise: sdr_denoise,
             base: &base_sdr,
@@ -1120,6 +1124,7 @@ fn unsupported_recipe_reason(r: &Recipe) -> Option<&'static str> {
 }
 
 struct PreparedExport<'a> {
+    recovered: &'a Arc<CameraImage>,
     ai_base: &'a Arc<CameraImage>,
     denoise: Option<Denoise>,
     base: &'a Recipe,
@@ -1133,6 +1138,7 @@ struct PreparedExport<'a> {
 }
 
 struct PreparedHdrExport<'a> {
+    recovered: &'a Arc<CameraImage>,
     ai_base: &'a Arc<CameraImage>,
     denoise: Option<Denoise>,
     base: &'a Recipe,
@@ -1943,6 +1949,7 @@ impl GpuExportContext {
         self.scoped(|ctx| {
             let prepared = prepare_source_on_gpu(
                 ctx,
+                job.recovered,
                 source_img,
                 job.denoise.as_ref(),
                 Retouching::of(job.recipe),
@@ -2004,6 +2011,7 @@ impl GpuExportContext {
         self.scoped(|ctx| {
             let prepared = prepare_source_on_gpu(
                 ctx,
+                job.recovered,
                 source_img,
                 job.denoise.as_ref(),
                 Retouching::of(job.recipe),
@@ -2084,6 +2092,7 @@ impl GpuExportContext {
         self.scoped(|ctx| {
             let prepared = prepare_source_on_gpu(
                 ctx,
+                hdr.recovered,
                 source_img,
                 hdr.denoise.as_ref(),
                 Retouching::of(hdr.recipe),
@@ -2374,12 +2383,14 @@ struct PreparedGpuSource {
     coverage_buf: wgpu::Buffer,
     measured: Arc<CameraImage>,
     unretouched_measured: Arc<CameraImage>,
+    signed_measured: Option<Arc<CameraImage>>,
     mask_guide: Option<Arc<CameraImage>>,
 }
 
 #[allow(clippy::too_many_arguments)]
 fn prepare_source_on_gpu(
     ctx: &mut GpuExportContext,
+    recovered: &Arc<CameraImage>,
     source_img: &Arc<CameraImage>,
     denoise: Option<&Denoise>,
     retouch_ops: Retouching<'_>,
@@ -2458,6 +2469,17 @@ fn prepare_source_on_gpu(
             return Err(GpuFailure::Cancelled);
         }
 
+        let signed_measured = (!recovered.metadata.is_rendered()).then(|| {
+            Arc::new(pipeline::signed_measurement_source(
+                recovered.as_ref().into(),
+                crate::develop::scene_tone::MAX_EDGE,
+                file_correction,
+            ))
+        });
+        if cancel.is_cancelled() {
+            return Err(GpuFailure::Cancelled);
+        }
+
         let unretouched_measured = Arc::new(pipeline::measurement_source(
             denoised.as_ref().into(),
             local_tone::MAP_EDGE,
@@ -2512,6 +2534,7 @@ fn prepare_source_on_gpu(
             coverage_buf,
             measured,
             unretouched_measured,
+            signed_measured,
             mask_guide: Some(strip_img),
         });
     }
@@ -2530,6 +2553,48 @@ fn prepare_source_on_gpu(
         ctx.queue
             .write_buffer(&photo_buf, 0, bytemuck::cast_slice(&source_img.pixels));
     }
+
+    let meas_crop = local_tone::inner_crop_rect(source_img)
+        .map(|[x0, y0, x1, y1]| [x0 as u32, y0 as u32, x1 as u32, y1 as u32])
+        .unwrap_or([0, 0, source_img.width, source_img.height]);
+    // Measure the signed 128 px Contrast-pivot copy on pre-AI `recovered` before any
+    // denoise clips negative read noise, matching the CPU preview and export paths
+    // (`quality::local::signed_measurement_copy`). When AI Denoise is off (`recovered`
+    // and `source_img` are the same image), reuse `photo_buf` on the GPU; when AI
+    // Denoise is active, measure `recovered` on CPU so AI output's non-negative floor
+    // never biases the pivot.
+    let signed_measured = if recovered.metadata.is_rendered() {
+        None
+    } else if Arc::ptr_eq(recovered, source_img) {
+        let (signed_w, signed_h) = pipeline::measurement_size(
+            source_img.width,
+            source_img.height,
+            crate::develop::scene_tone::MAX_EDGE,
+        );
+        let signed_pixels = ctx.pyramid.box_reduce_signed(
+            ctx,
+            &photo_buf,
+            source_img.width,
+            source_img.height,
+            meas_crop,
+            signed_w,
+            signed_h,
+            cancel,
+        )?;
+        Some(Arc::new(pipeline::finish_measurement_source(
+            reduced_camera_image(source_img, signed_w, signed_h, signed_pixels),
+            file_correction,
+        )))
+    } else {
+        if cancel.is_cancelled() {
+            return Err(GpuFailure::Cancelled);
+        }
+        Some(Arc::new(pipeline::signed_measurement_source(
+            recovered.as_ref().into(),
+            crate::develop::scene_tone::MAX_EDGE,
+            file_correction,
+        )))
+    };
 
     let photo_scale = source_img.photo_scale();
     if let Some(d) = chroma {
@@ -2559,9 +2624,6 @@ fn prepare_source_on_gpu(
 
     let (meas_w, meas_h) =
         pipeline::measurement_size(source_img.width, source_img.height, local_tone::MAP_EDGE);
-    let meas_crop = local_tone::inner_crop_rect(source_img)
-        .map(|[x0, y0, x1, y1]| [x0 as u32, y0 as u32, x1 as u32, y1 as u32])
-        .unwrap_or([0, 0, source_img.width, source_img.height]);
 
     let unretouched_pixels = ctx.pyramid.box_reduce(
         ctx,
@@ -2674,6 +2736,7 @@ fn prepare_source_on_gpu(
         coverage_buf,
         measured,
         unretouched_measured,
+        signed_measured,
         mask_guide,
     })
 }
@@ -2850,6 +2913,7 @@ fn run_banded_pass(
     let mut param_source = Source::new(source_img);
     param_source.measured = Some(&prepared.measured);
     param_source.unretouched = Some(&prepared.unretouched_measured);
+    param_source.signed_measured = prepared.signed_measured.as_ref();
     let maybe_params = match plan.target {
         ExportTarget::Sdr { .. } => pixel_params::pixel_params(param_source, &plan.base_no_tex),
         ExportTarget::Hdr { .. } => pixel_params::pixel_params_hdr(param_source, &plan.base_no_tex),

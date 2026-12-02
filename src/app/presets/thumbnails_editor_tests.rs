@@ -184,7 +184,7 @@ fn list_view_asks_for_no_tiles_and_is_remembered() {
 
 /// A 600 × 400 scene to apply presets to: a sky graded to the horizon, a sun,
 /// green and brown ground and a red roof.
-fn scene() -> Arc<crate::camera_data::CameraImage> {
+pub(in crate::app) fn scene() -> Arc<crate::camera_data::CameraImage> {
     let (width, height) = (600u32, 400u32);
     let mut image = (*crate::app::testing::blue_image()).clone();
     image.width = width;
@@ -265,7 +265,11 @@ fn rendered(
             let result = match failed.contains(&p.id.as_str()) {
                 true => Err("The look's profile isn't installed".to_string()),
                 false => renderer
-                    .tile(&job, p, &std::sync::atomic::AtomicBool::new(false))
+                    .tile(
+                        &job,
+                        crate::app::presets::thumbnails::TileChange::Preset(p),
+                        &std::sync::atomic::AtomicBool::new(false),
+                    )
                     .map_err(|e| e.to_string()),
             };
             (p.id.clone(), result)

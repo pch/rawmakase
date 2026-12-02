@@ -155,6 +155,7 @@ pub(in crate::app) static COMMANDS: &[Command] = &[
     command("edit_in", "Edit in the first external editor"),
     command("rotate_left", "Rotate left"),
     command("rotate_right", "Rotate right"),
+    command("reset_crop", "Reset the crop"),
     fixed("select_all", "Select all"),
     command("select_none", "Select none"),
     command("deselect_active", "Deselect the active photo"),
@@ -737,6 +738,8 @@ pub(in crate::app) mod bindings {
         DEVELOP_AUTO = b("auto_tone", Develop, &[d(&[Key::U], CMD_SHIFT)]);
         ROTATE_LEFT = b("rotate_left", Develop, &[d(OPEN_BRACKETS, CMD).once_per_press()]);
         ROTATE_RIGHT = b("rotate_right", Develop, &[d(CLOSE_BRACKETS, CMD).once_per_press()]);
+        // Lightroom's Reset Crop.
+        RESET_CROP = b("reset_crop", Develop, &[d(&[Key::R], CMD_ALT).once_per_press()]);
         DEVELOP_EXPORT = b("export_dialog", Develop, &[d(&[Key::E], CMD_SHIFT).once_per_press()]);
         DEVELOP_EXPORT_PREVIOUS = b("export_previous", Develop, &[
             d(&[Key::E], CMD_ALT_SHIFT).once_per_press(),

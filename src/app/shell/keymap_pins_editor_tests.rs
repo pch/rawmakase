@@ -1240,6 +1240,61 @@ fn rotate_keys_wait_for_the_pointer() {
     assert!(o.get("recipe").is_some(), "{o:?}");
 }
 
+/// Lightroom's Reset Crop: Cmd+Alt+R in Develop does what the Crop panel's Reset
+/// does, one History step that Undo takes back, in order with the rotate keys of
+/// its frame, and no step when there is nothing to reset.
+#[test]
+fn cmd_alt_r_resets_the_crop() {
+    use crate::model::orientation::{QuarterTurn, reset_crop, turn};
+    let mut f = Fixture::new(Place::Develop);
+    f.e.change_edit(None, |r| {
+        r.crop = [0.1, 0.2, 0.8, 0.9];
+        r.straighten = 3.;
+        r.rotation = 1;
+        r.flip_x = true;
+        r.exposure = 0.5;
+    });
+    let cropped = f.e.document.edit.recipe().clone();
+    let (_, applied) = f.e.document.edit.history().steps();
+    let o = tap_in(&mut f, Key::R, cmd_alt());
+    assert!(o.get("recipe").is_some(), "{o:?}");
+    let mut reset = cropped.clone();
+    reset_crop(&mut reset);
+    assert_eq!(*f.e.document.edit.recipe(), reset);
+    assert_eq!(reset.crop, [0., 0., 1., 1.]);
+    assert_eq!(
+        (reset.rotation, reset.flip_x, reset.exposure),
+        (0, false, 0.5)
+    );
+    let (steps, now) = f.e.document.edit.history().steps();
+    assert_eq!(now, applied + 1);
+    assert_eq!(steps[now - 1].name, "Crop");
+    // Nothing left to reset: no step.
+    tap_in(&mut f, Key::R, cmd_alt());
+    assert_eq!(f.e.document.edit.history().steps().1, now);
+    f.e.undo();
+    assert_eq!(*f.e.document.edit.recipe(), cropped);
+    // A turn then Reset in one frame ends reset; Reset then a turn ends turned.
+    f.taps(&[(Key::OpenBracket, cmd()), (Key::R, cmd_alt())]);
+    assert_eq!(*f.e.document.edit.recipe(), reset);
+    f.e.undo();
+    f.e.undo();
+    assert_eq!(*f.e.document.edit.recipe(), cropped);
+    f.taps(&[(Key::R, cmd_alt()), (Key::OpenBracket, cmd())]);
+    let mut turned = reset.clone();
+    turn(&mut turned, QuarterTurn::Left);
+    assert_eq!(*f.e.document.edit.recipe(), turned);
+    // In the Library it does nothing.
+    for place in [Place::Grid, Place::Loupe] {
+        let o = tap(place, Key::R, cmd_alt());
+        assert!(
+            o.get("recipe").is_none() && o.get("busy").is_none(),
+            "{place:?} {o:?}"
+        );
+    }
+    assert_inert_behind_a_window_and_while_typing(Key::R, cmd_alt(), "reset crop");
+}
+
 /// A turn in the frame that undoes is a History step of its own on top of what
 /// the Undo restored, not a change History never sees.
 #[test]
@@ -1330,14 +1385,25 @@ fn a_turn_in_the_frame_that_moves_on_edits_no_photo_left_behind() {
 
 #[test]
 fn develop_keys_change_the_view() {
+    // As in Lightroom, Y shows Before side by side left and right, and Alt+Y
+    // top and bottom.
+    let side_by_side = |m| {
+        let o = tap(Place::Develop, Key::Y, m);
+        o.get("compare").map(str::to_owned).unwrap_or_default()
+    };
+    assert_eq!(side_by_side(NONE), "SideBySide(LeftRight)");
+    assert_eq!(side_by_side(ALT), "SideBySide(TopBottom)");
+    // Shift+R opens Reference View, laid out to fit.
+    let o = tap(Place::Develop, Key::R, SHIFT);
+    assert!(
+        matches!(o.get("reference view"), Some("LeftRight" | "TopBottom")),
+        "{o:?}"
+    );
     for (key, m, field, value) in [
-        (Key::Y, NONE, "compare", "SideBySide(LeftRight)"),
-        (Key::Y, ALT, "compare", "SideBySide(TopBottom)"),
         (Key::Y, SHIFT, "compare", "Split(LeftRight)"),
         (Key::Backslash, NONE, "compare", "BeforeOnly"),
         (Key::Backslash, SHIFT, "compare", "CameraThumbnail"),
         (Key::Pipe, NONE, "compare", "CameraThumbnail"),
-        (Key::R, SHIFT, "compare", "Reference(LeftRight)"),
         (Key::I, NONE, "info", "Info1"),
         (Key::J, NONE, "clipping", "shadows true highlights true"),
         (Key::C, NONE, "tool", "Crop"),

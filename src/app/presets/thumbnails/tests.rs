@@ -20,15 +20,21 @@ impl Render for Stub {
     fn tile(
         &mut self,
         job: &JobView,
-        preset: &crate::xmp::Preset,
+        change: TileChange,
         cancel: &AtomicBool,
     ) -> anyhow::Result<egui::ColorImage> {
-        self.started.lock().unwrap().push(preset.id.clone());
-        if preset.id.starts_with("panic") {
+        let id = match change {
+            TileChange::Preset(preset) => preset.id.clone(),
+            TileChange::Profile(profile) => {
+                format!("profile {}", profile.map_or("none", |p| p.name.as_str()))
+            }
+        };
+        self.started.lock().unwrap().push(id.clone());
+        if id.starts_with("panic") {
             panic!("boom");
         }
-        anyhow::ensure!(!preset.id.starts_with("fail"), "no such profile");
-        if preset.id.starts_with("block") {
+        anyhow::ensure!(!id.starts_with("fail"), "no such profile");
+        if id.starts_with("block") {
             while !self.release.load(Ordering::Relaxed) {
                 anyhow::ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
                 std::thread::sleep(Duration::from_millis(1));
@@ -94,7 +100,7 @@ impl Photo {
             profiles: &[],
             lensfun: &NO_LENSFUN,
             monitor: None,
-            library: &self.library,
+            library: Some(&self.library),
             photo: (Some(self.path.clone()), None),
         }
     }
@@ -550,4 +556,92 @@ fn a_resize_cancels_the_batch_at_the_old_size() {
     p.frame_at(1.1, 80, &photo, &["block"], true);
     assert!(cancel.load(Ordering::Relaxed));
     assert!(p.t.batch.is_none(), "nothing new within the quiet period");
+}
+
+/// A look's tile is the edit with that profile chosen, or with none for the
+/// camera matrix, each under the key the panel gives it.
+#[test]
+fn a_profile_tile_renders_the_edit_with_that_profile() {
+    let photo = Photo::new(&[]);
+    let mut p = Panel::new();
+    let look = Arc::new(crate::camera_profiles::CameraProfile::creative_for_test(
+        &photo.image.metadata,
+    ));
+    let mut inputs = photo.inputs();
+    inputs.library = None;
+    let start = Instant::now();
+    let mut now = 5.;
+    loop {
+        // A second a frame, so the quiet period passes.
+        now += 1.;
+        p.t.begin(&p.ctx, now, 64, Some(&inputs));
+        p.t.want_profile(Some(&look), "look");
+        p.t.want_profile(None, "matrix");
+        let _ = p.t.tile("look");
+        let _ = p.t.tile("matrix");
+        p.t.end(&p.ctx, now, true, Some(&inputs));
+        p.t.sweep();
+        if !p.t.due("look") && !p.t.due("matrix") {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 10, "tiles never arrived");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(
+        p.stub.started(),
+        [format!("profile {}", look.name), "profile none".to_string()]
+    );
+    assert_eq!(p.shows("look"), "picture");
+}
+
+/// Looks' tiles have no preset library: the profiles still start a generation,
+/// and an absent library never does.
+#[test]
+fn looks_tiles_follow_the_profiles_without_a_library() {
+    let photo = Photo::new(&[]);
+    let profile = Arc::new(crate::camera_profiles::CameraProfile::creative_for_test(
+        &photo.image.metadata,
+    ));
+    let mut looks = photo.inputs();
+    looks.library = None;
+    let seen = Seen::of(&looks);
+    assert!(seen.same(&looks));
+    assert!(
+        !seen.same(&photo.inputs()),
+        "a library where there was none"
+    );
+    let mut more = photo.inputs();
+    more.library = None;
+    more.profiles = std::slice::from_ref(&profile);
+    assert!(!seen.same(&more), "the profiles changed");
+}
+
+/// A tile shown twice in one frame (a favorite, in Favorites and in its group)
+/// is rendered once.
+#[test]
+fn a_tile_shown_twice_renders_once() {
+    let photo = Photo::new(&[]);
+    let mut p = Panel::new();
+    let look = Arc::new(crate::camera_profiles::CameraProfile::creative_for_test(
+        &photo.image.metadata,
+    ));
+    let mut inputs = photo.inputs();
+    inputs.library = None;
+    let start = Instant::now();
+    let mut now = 5.;
+    loop {
+        now += 1.;
+        p.t.begin(&p.ctx, now, 64, Some(&inputs));
+        p.t.want_profile(Some(&look), "look");
+        p.t.want_profile(Some(&look), "look");
+        let _ = p.t.tile("look");
+        p.t.end(&p.ctx, now, true, Some(&inputs));
+        p.t.sweep();
+        if !p.t.due("look") {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 10, "the tile never arrived");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(p.stub.started().len(), 1, "{:?}", p.stub.started());
 }

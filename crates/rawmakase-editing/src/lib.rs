@@ -5,18 +5,23 @@
 //!
 //! It also owns what the tools do with a pointer, a key or a command, whatever
 //! draws them, one module per tool ([`before_after`], [`color_grading`],
-//! [`crop`], [`crop_guides`], [`straighten`]). Rules about a setting's values
-//! stay beside the setting in `rawmakase-model`. The tools' positions and sizes
-//! are plain `[f32; 2]` points, `[x, y]` with y down, and `[f32; 4]` rectangles
-//! where one is needed; each function says which frame and units its own are
-//! in. A front end converts to its toolkit's types at its own edge.
+//! [`crop`], [`crop_guides`], [`red_eye`], [`retouch`], [`straighten`]), with
+//! [`steps`] for how `[`, `]` and the mouse wheel step a tool's size and
+//! feather. Rules about a setting's values stay beside the setting in
+//! `rawmakase-model`. The tools' positions and sizes are plain `[f32; 2]`
+//! points, `[x, y]` with y down, and `[f32; 4]` rectangles where one is needed;
+//! each function says which frame and units its own are in. A front end
+//! converts to its toolkit's types at its own edge.
 #![forbid(unsafe_code)]
 pub mod before_after;
 pub mod color_grading;
 pub mod crop;
 pub mod crop_guides;
 pub mod history;
+pub mod red_eye;
+pub mod retouch;
 pub mod save_state;
+pub mod steps;
 pub mod straighten;
 
 use history::{History, Step};

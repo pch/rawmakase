@@ -1,3 +1,4 @@
+use crate::app::develop::auto::AutoSlider;
 use crate::app::develop::clipping::{self, ClipSide};
 use crate::app::develop::hdr_histogram::{HdrHighlights, Source};
 use crate::app::develop::panels::tone_drag::tone_drag_ui;
@@ -32,7 +33,7 @@ pub(in crate::app) fn profile_offer_available() -> &'static str {
 }
 /// Lensfun's terms, for Preferences.
 pub(in crate::app) use lensfun::terms as lensfun_terms;
-mod profile_menu;
+pub(in crate::app) mod profile_menu;
 
 /// A histogram corner's clipping triangle: its corner point, which way it
 /// points (1 right, -1 left) and the area that takes its clicks.
@@ -600,13 +601,7 @@ impl Editor {
                     .on_hover_text("Remove the crop, straightening, rotation and flips")
                     .clicked()
                 {
-                    r.crop = [0., 0., 1., 1.];
-                    // An angle Reset sets is not Auto's, even when Auto's was 0.
-                    r.straighten = 0.;
-                    r.straighten_auto = None;
-                    r.rotation = 0;
-                    r.flip_x = false;
-                    r.flip_y = false;
+                    crate::model::orientation::reset_crop(r);
                 }
                 if ui
                     .add_sized(
@@ -710,7 +705,7 @@ impl Editor {
         let can_fit_camera_look = self.can_fit_camera_look();
         let fit_camera_look_unavailable = self.camera_look_unavailable();
         let hdr = self.hdr_presentation();
-        let hdr_second = self.hdr_second_side_presentation();
+        let hdr_second = self.hdr_side_presentations();
         // A conversion to black & white waiting for the photo to decode.
         let pending_treatment = self
             .document
@@ -737,7 +732,7 @@ impl Editor {
             can_fit_camera_look,
             fit_camera_look_unavailable,
             hdr: &hdr,
-            hdr_second: hdr_second.as_ref(),
+            hdr_second: &hdr_second,
         };
         let negative_view = panels::negative::View {
             decoded: self.document.full().is_some(),
@@ -846,6 +841,7 @@ impl Editor {
             import_luts,
             import_adobe,
             manage_profiles,
+            browse_looks,
         } = requests;
         if let Some(kind) = auto_request {
             self.start_auto(kind);
@@ -927,6 +923,9 @@ impl Editor {
         }
         if manage_profiles {
             self.open_profile_manager(&ui.ctx().clone());
+        }
+        if browse_looks {
+            self.browse_looks();
         }
         // Manage Profiles may be changing the library the profiles are copied into.
         if import_adobe && self.managing_profiles() {
@@ -1376,7 +1375,8 @@ fn rail_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 /// [`setting_control`] for a Basic slider, which the `.` and `,` keys select for
 /// `+` and `-` to step (`basic_keys`): its label lights up while it is the
 /// `selected` one, and a click on the label selects it. While Slider Keys
-/// moves a slider (`moved`), that one alone is lit.
+/// moves a slider (`moved`), that one alone is lit. A slider Auto sets returns
+/// itself when Shift-double-clicked, for its Auto value alone.
 #[expect(clippy::too_many_arguments)]
 fn basic_control(
     ui: &mut egui::Ui,
@@ -1387,16 +1387,18 @@ fn basic_control(
     photo: Option<&crate::camera_data::Metadata>,
     selected: &mut Option<ParameterId>,
     moved: Option<ParameterId>,
-) {
+) -> Option<AutoSlider> {
     let canonical = basic_keys::canonical(id);
     let lit = moved.or(*selected) == Some(canonical) && basic_keys::enabled(id, photo);
+    let auto = AutoSlider::new(id);
     let event = crate::model::edit::change_setting(r, id, photo, |r| {
-        keyed_setting_slider(ui, step, id, id.value_mut(r), default, lit)
+        keyed_setting_slider(ui, step, id, id.value_mut(r), default, lit, auto.is_some())
     });
     if event == SliderEvent::LabelClicked {
         *selected = Some(canonical);
         ui.ctx().request_repaint();
     }
+    auto.filter(|_| event == SliderEvent::Auto)
 }
 /// The slider for develop setting `id`, and what changing it implies for the rest
 /// of the recipe (`model::edit`).

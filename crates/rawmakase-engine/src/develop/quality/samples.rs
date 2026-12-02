@@ -71,6 +71,9 @@ pub(crate) struct Retouched {
     /// level is measured on (`PhotoMeasures::dark`): a local repair does not move the
     /// whole photo's black. The same image when the recipe has none.
     pub(crate) unretouched: Arc<CameraImage>,
+    /// Highlight-recovered image before noise reduction and retouching, keeping signed
+    /// below-black demosaiced noise intact for Contrast pivot measurement.
+    pub(crate) recovered: Arc<CameraImage>,
 }
 /// The recovered image with Color and luminance noise reduction, then the recipe's red
 /// eye corrections and spot removal, so those stay within their shapes: from the
@@ -112,7 +115,7 @@ pub(crate) fn retouched_with_backend(
                     }
                     b.run_pyramid(cancel, |gpu| gpu.denoise(base, chroma, luminance, cancel))
                 })?,
-                None => recovered,
+                None => recovered.clone(),
             };
             let image = match ops.is_empty() {
                 true => base.clone(),
@@ -124,6 +127,7 @@ pub(crate) fn retouched_with_backend(
     Ok(Retouched {
         image,
         unretouched: base,
+        recovered,
     })
 }
 /// Point Color's dropper at (`u`, `v`) of the shown photo: the color Point Color sees

@@ -1,4 +1,4 @@
-//! Rotate and Flip as the Crop panel applies them: on the photo as shown, keeping the
+//! Rotate, Flip and Reset as the Crop panel applies them: on the photo as shown, keeping the
 //! crop and straightening on the same part of the photo (docs/transform.md#crop-and-straighten).
 //!
 //! [`turned_crop`] goes forward, clockwise, as the photo is shown turned; it is
@@ -72,6 +72,18 @@ pub fn mirror(r: &mut Recipe, mirror: Mirror) {
     r.straighten_auto = r.straighten_auto.map(|auto| auto.mirrored());
 }
 
+/// Removes the crop, the straightening, the quarter turns and the flips, as the Crop
+/// panel's Reset does.
+pub fn reset_crop(r: &mut Recipe) {
+    r.crop = [0., 0., 1., 1.];
+    // An angle Reset sets is not Auto's, even when Auto's was 0.
+    r.straighten = 0.;
+    r.straighten_auto = None;
+    r.rotation = 0;
+    r.flip_x = false;
+    r.flip_y = false;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,6 +100,30 @@ mod tests {
         turn(&mut r, QuarterTurn::Right);
         assert_eq!(turned_crop(crop, 2), r.crop);
         assert_eq!(turned_crop(crop, 4), crop);
+    }
+
+    /// Reset clears every part of the crop and orientation, Auto Straighten's marker
+    /// too, and leaves the rest of the edit.
+    #[test]
+    fn reset_crop_clears_the_crop_angle_turns_and_flips() {
+        use crate::model::transform::AutoStraighten;
+        let mut r = Recipe {
+            crop: [0.1, 0.2, 0.7, 0.9],
+            straighten: 2.,
+            straighten_auto: Some(AutoStraighten::Measured(2.)),
+            rotation: 3,
+            flip_x: true,
+            flip_y: true,
+            exposure: 0.5,
+            ..Default::default()
+        };
+        reset_crop(&mut r);
+        assert_eq!(r.crop, [0., 0., 1., 1.]);
+        assert_eq!(r.straighten, 0.);
+        assert_eq!(r.straighten_auto, None);
+        assert_eq!(r.rotation, 0);
+        assert!(!r.flip_x && !r.flip_y);
+        assert_eq!(r.exposure, 0.5);
     }
 
     fn cropped() -> Vec<Recipe> {

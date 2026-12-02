@@ -322,6 +322,7 @@ names where they have one. Fixed commands keep their keys.
 | `edit_in` | Edit in the first external editor (Cmd+E, in the Library and Develop) |
 | `rotate_left` | Rotate left |
 | `rotate_right` | Rotate right |
+| `reset_crop` | Reset the crop, straightening, rotation and flips (Cmd+Alt+R, in Develop) |
 | `select_all` | Select all (fixed) |
 | `select_none` | Select none |
 | `deselect_active` | Deselect the active photo |

@@ -125,6 +125,11 @@ impl CropDrag {
         }
     }
 
+    /// The handle the drag holds, or `None` when it moves the whole crop.
+    pub fn handle(&self) -> Option<Handle> {
+        self.handle
+    }
+
     /// Follows Alt as it is now, the pointer `moved` from the press with the crop at
     /// `crop`: when it changes, the next part of the drag starts here.
     pub fn follow_alt(&mut self, alt: bool, crop: [f32; 4], moved: [f32; 2]) {
@@ -272,7 +277,8 @@ fn drag_sides(start: [f32; 4], handle: Option<Handle>, d: [f32; 2]) -> [f32; 4] 
 /// The crop `start` locked to `ratio` ([`constraint`]) and resized by dragging
 /// `handle` by `d`, as Lightroom does: the opposite corner, or the opposite side,
 /// stays where it is. A side sets its own dimension and the other follows about its
-/// middle; a corner takes the size nearest the pointer, measured on the photo as
+/// middle, moving over to the room on the other side once it meets the photo's edge;
+/// a corner takes the size nearest the pointer, measured on the photo as
 /// shown, whose width over height is `photo_aspect`. The crop stops at the photo's
 /// edge and at its smallest size, and one with no locked size that fits is left as
 /// it is.
@@ -287,14 +293,12 @@ fn resize_locked(
     // part inside the photo.
     let inside = start.map(|v| v.clamp(0., 1.));
     // Along each axis, the fixed point the crop grows from and the room it has there: the
-    // opposite side, or the middle when the handle moves neither side of that axis.
+    // opposite side, or the middle when the handle moves neither side of that axis, which
+    // has the whole photo.
     let axis = |side: i8, min: f32, max: f32| match side {
         -1 => (max, max),
         1 => (min, 1. - min),
-        _ => {
-            let mid = (min + max) / 2.;
-            (mid, 2. * mid.min(1. - mid))
-        }
+        _ => ((min + max) / 2., 1.),
     };
     let (ax, room_w) = axis(handle.x, inside[0], inside[2]);
     let (ay, room_h) = axis(handle.y, inside[1], inside[3]);
@@ -325,7 +329,11 @@ fn resize_locked(
     let span = |side: i8, from: f32, size: f32| match side {
         -1 => ((from - size).max(0.), from),
         1 => (from, (from + size).min(1.)),
-        _ => ((from - size / 2.).max(0.), (from + size / 2.).min(1.)),
+        // About the middle, moved back inside where it meets the photo's edge.
+        _ => {
+            let low = (from - size / 2.).clamp(0., (1. - size).max(0.));
+            (low, (low + size).min(1.))
+        }
     };
     let (left, right) = span(handle.x, ax, w);
     let (top, bottom) = span(handle.y, ay, h);
@@ -637,6 +645,30 @@ mod tests {
         let c = resize_locked(start, Handle { x: 1, y: 1 }, [-0.9, -0.9], 1., 1.);
         assert_eq!([c[0], c[1]], [0.2, 0.2]);
         assert!(c[2] - c[0] >= 0.01 && c[3] - c[1] >= 0.01, "{c:?}");
+    }
+
+    /// A locked crop against the photo's top widens from its left side: the height it
+    /// needs grows down, where there is room, and its middle moves with it. Against the
+    /// right edge, its bottom side grows the width to the left. Either way it grows until
+    /// it fills the photo's height or width.
+    #[test]
+    fn a_locked_side_against_the_photos_edge_grows_into_the_room_left() {
+        let ratio = 2. / 3.;
+        // At its ratio, 0.8 high, against the top and right edges.
+        let start = [1. - 0.8 * ratio, 0., 1., 0.8];
+        let c = resize_locked(start, Handle { x: -1, y: 0 }, [-0.1, 0.], ratio, 1.);
+        assert_near(c[0], 1. - 0.8 * ratio - 0.1, "left");
+        assert_near(c[2], 1., "right");
+        assert_near(c[1], 0., "top");
+        assert_near(c[3], (0.8 * ratio + 0.1) / ratio, "bottom");
+        let c = resize_locked(start, Handle { x: 0, y: 1 }, [0., 0.15], ratio, 1.);
+        assert_near(c[1], 0., "top");
+        assert_near(c[3], 0.95, "bottom");
+        assert_near(c[2], 1., "right");
+        assert_near(c[0], 1. - 0.95 * ratio, "left");
+        let c = resize_locked(start, Handle { x: -1, y: 0 }, [-0.9, 0.], ratio, 1.);
+        assert_near(c[3] - c[1], 1., "the whole height");
+        assert_near(c[2] - c[0], ratio, "its width");
     }
 
     #[test]

@@ -183,7 +183,8 @@ const WORK: &[Row] = &[
         pauses_checksums: false,
         stop: Some(|e, _| vec![e.vectorscope.stop(), e.reference_scope.stop()]),
     },
-    // The Presets panel's tiles, on a worker of their own; they show as they land.
+    // The Presets and Looks tabs' tiles, each on a worker of its own; they show as
+    // they land.
     Row {
         kind: Kind::PresetThumbnails,
         running: None,
@@ -191,7 +192,7 @@ const WORK: &[Row] = &[
         status: None,
         slows_previews: false,
         pauses_checksums: false,
-        stop: Some(|e, _| vec![e.preset_thumbnails.stop()]),
+        stop: Some(|e, _| vec![e.preset_thumbnails.stop(), e.look_thumbnails.stop()]),
     },
     // Its progress in the bar. Queued exports count, not only the one running.
     Row {

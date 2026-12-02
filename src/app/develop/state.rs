@@ -343,7 +343,10 @@ pub(in crate::app) struct PreviewState {
     /// What a held slider label shows in place of the edit.
     pub(in crate::app) peek: crate::app::develop::peek::Peek,
     /// Before's render, while it shows beside the edit.
-    pub(in crate::app) before: crate::app::develop::before_after::BeforePreview,
+    pub(in crate::app) before: crate::app::develop::before_after::SidePreview,
+    /// The reference photo's render, while its panel shows. Kept from photo to
+    /// photo, as the reference stays.
+    pub(in crate::app) reference: crate::app::develop::before_after::SidePreview,
     /// The magnifier's render, while it is shown.
     pub(in crate::app) magnifier: crate::app::view::magnifier::MagnifierPreview,
     /// The photo's stored Standard preview, shown while it opens until the
@@ -380,6 +383,7 @@ impl Default for PreviewState {
             library_thumbnail: None,
             peek: Default::default(),
             before: Default::default(),
+            reference: Default::default(),
             magnifier: Default::default(),
             stand_in: None,
             embedded: false,
@@ -528,6 +532,15 @@ pub(in crate::app) struct ViewState {
     pub(in crate::app) compare: crate::app::develop::before_after::Compare,
     /// Whether Develop shows the histogram above its panels.
     pub(in crate::app) histogram_shown: bool,
+    /// The view Before was last shown in, alone, side by side or split, which
+    /// the toolbar's Before shows it in again; Before alone at first.
+    pub(in crate::app) before_view: crate::app::develop::before_after::Compare,
+    /// Before shown while the toolbar's Before button is held: what showed
+    /// before the press, and when it was pressed, in egui's seconds.
+    pub(in crate::app) before_peek: Option<(crate::app::develop::before_after::Compare, f64)>,
+    /// Whether the Before button was drawn this frame, so a peek ends when it
+    /// isn't (`Editor::end_before_peek_not_drawn`).
+    pub(in crate::app) before_peek_drawn: bool,
     /// The histogram's clipping warnings.
     pub(in crate::app) clipping: crate::app::develop::clipping::ClippingView,
     /// The vectorscope under the histogram: whether it shows, and how.
@@ -643,6 +656,9 @@ impl Default for ViewState {
             viewport: Vec2::ZERO,
             compare: Default::default(),
             histogram_shown: true,
+            before_view: crate::app::develop::before_after::Compare::BeforeOnly,
+            before_peek: None,
+            before_peek_drawn: false,
             clipping: Default::default(),
             vectorscope: Default::default(),
             sample_points: Default::default(),
@@ -723,6 +739,28 @@ pub(in crate::app) struct PresetBrowser {
     pub(in crate::app) amount: Option<crate::app::presets::AmountSession>,
     /// Grid or List, as last chosen.
     pub(in crate::app) view: crate::app::presets::PresetView,
+}
+
+/// The Looks tab's state (`app::looks`).
+#[derive(Default)]
+pub(in crate::app) struct LookBrowser {
+    pub(in crate::app) filter: String,
+    /// Grid or List, as last chosen.
+    pub(in crate::app) view: crate::app::presets::PresetView,
+    /// The tile under the pointer, by its key, and since when. Its preview is
+    /// the Presets tab's: one shows at a time.
+    pub(in crate::app) hover: Option<(String, Instant)>,
+    /// The tile "Browse looks" asked to show, by its section's name and its
+    /// key: that section opens, and the tile is scrolled into view once drawn.
+    pub(in crate::app) reveal: Option<(String, String)>,
+}
+
+impl LookBrowser {
+    /// Forgets the closed photo's hover and the tile it asked to show.
+    pub(in crate::app) fn clear_document(&mut self) {
+        self.hover = None;
+        self.reveal = None;
+    }
 }
 
 impl PresetBrowser {
@@ -908,6 +946,7 @@ impl PreviewState {
         self.peek = Default::default();
         self.before.clear();
         self.magnifier.clear();
+        // The reference's render stays: the reference does.
         // The pixels the readout and loupes read belong to the photo left.
         self.samples = None;
         self.region_samples = None;
@@ -948,6 +987,25 @@ impl PreviewState {
             self.samples = samples;
         }
     }
+    /// The render of `side`, beside the edit.
+    pub(in crate::app) fn side(
+        &self,
+        side: crate::app::develop::before_after::Side,
+    ) -> &crate::app::develop::before_after::SidePreview {
+        match side {
+            crate::app::develop::before_after::Side::Before => &self.before,
+            crate::app::develop::before_after::Side::Reference => &self.reference,
+        }
+    }
+    pub(in crate::app) fn side_mut(
+        &mut self,
+        side: crate::app::develop::before_after::Side,
+    ) -> &mut crate::app::develop::before_after::SidePreview {
+        match side {
+            crate::app::develop::before_after::Side::Before => &mut self.before,
+            crate::app::develop::before_after::Side::Reference => &mut self.reference,
+        }
+    }
     /// Whether a live render of the photo is shown.
     pub(crate) fn live(&self) -> bool {
         self.texture.is_some() && !self.embedded || self.region.is_some()
@@ -964,6 +1022,8 @@ impl PreviewState {
             &self.navigator,
             &self.before.texture,
             &self.before.region,
+            &self.reference.texture,
+            &self.reference.region,
             &self.magnifier.texture,
         ]
         .into_iter()
@@ -977,12 +1037,15 @@ impl PreviewState {
     /// Not rendering again at once: a render that keeps failing would repeat.
     pub(crate) fn forget_presented(&mut self) {
         let [before, before_region] = self.before.pictures();
+        let [reference, reference_region] = self.reference.pictures();
         for slot in [
             &mut self.texture,
             &mut self.region,
             &mut self.navigator,
             before,
             before_region,
+            reference,
+            reference_region,
             &mut self.magnifier.texture,
         ] {
             if slot.as_ref().is_some_and(Picture::is_presented) {

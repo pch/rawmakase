@@ -115,6 +115,7 @@ pub(super) const DEVELOP: &[Shortcut] = &[
     ("O / Shift+O", "Next crop overlay / turn it"),
     ("Cmd+drag", "Straighten along a line"),
     ("Cmd+[ / Cmd+]", "Rotate left / right"),
+    ("Cmd+Alt+R", "Reset the crop"),
     ("Shift+T", "Guided Upright: draw guides"),
     ("Delete", "Delete the selected spot, guide or red eye"),
     ("Q", "Spot removal"),

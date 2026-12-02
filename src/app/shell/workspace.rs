@@ -476,12 +476,16 @@ impl Editor {
                 self.follow_edit_frame(&mut frame);
             }
             // The panels on the right run up to the bar; the toolbar sits
-            // over the photo alone.
+            // under the photos.
             self.develop_side_panels(ui);
             self.follow_edit_frame(&mut frame);
             if self.chrome.shown(self.module) {
                 self.toolbar(ui);
             }
+            // Reference View's panel docks inside the room above the
+            // toolbar, beside the photo's view, so the toolbar runs under
+            // both photos and they line up.
+            self.reference_panel(ui);
             self.follow_edit_frame(&mut frame);
             self.develop_photo(ui);
             // Last in the frame's edit: the steps move the photo the frame ends on.
@@ -491,6 +495,8 @@ impl Editor {
         }
         // The sliders went (the Library, the panel hidden) with a label held.
         self.end_peek_not_drawn();
+        // As the toolbar's Before button, held.
+        self.end_before_peek_not_drawn();
         if self.chrome.hidden(self.module) {
             title_bar_pad(ui);
         }
@@ -1264,6 +1270,7 @@ impl Editor {
             self.view.compare = Default::default();
             self.view.clipping.clear();
             self.presets.preview = None;
+            self.looks.hover = None;
             self.schedule();
         }
         // On the photo's backdrop with Develop's margin, under the toolbar.
@@ -1785,21 +1792,23 @@ impl Editor {
                     self.navigate(-1);
                 }
             }
-            // Y: Before/After left and right, Option+Y top and bottom, Shift+Y
-            // split. By what the key types: egui-winit gives the key's place when
-            // Option types a character it can't name (`key_match`).
+            // As in Lightroom, Y: Before/After left and right; Option+Y top
+            // and bottom; Shift+Y split. By what the key types:
+            // egui-winit gives the key's place when Option types a character it
+            // can't name (`key_match`).
             if let Some((i, _)) = self.keys(ctx).take_first(&[
                 &b::BEFORE_AFTER_LEFT_RIGHT,
                 &b::BEFORE_AFTER_TOP_BOTTOM,
                 &b::BEFORE_AFTER_SPLIT,
             ]) {
                 use crate::app::develop::before_after::{Axis, Compare};
-                let view = [
-                    Compare::SideBySide(Axis::LeftRight),
-                    Compare::SideBySide(Axis::TopBottom),
-                    Compare::Split(Axis::LeftRight),
-                ][i];
-                self.set_compare(self.view.compare.toggled(view));
+                match i {
+                    0 => self.toggle_side_by_side(Axis::LeftRight),
+                    1 => self.toggle_side_by_side(Axis::TopBottom),
+                    _ => {
+                        self.set_compare(self.view.compare.toggled(Compare::Split(Axis::LeftRight)))
+                    }
+                }
             }
             copy = self.keys(ctx).take(&b::COPY_SETTINGS).is_some();
             paste = self.keys(ctx).take(&b::PASTE_SETTINGS).is_some();
@@ -2512,21 +2521,40 @@ impl Editor {
 }
 
 impl Editor {
-    /// Lightroom's Rotate Left and Rotate Right in Develop: the Crop panel's
-    /// buttons, each press in order a History step of its own. Run as
+    /// Lightroom's Rotate Left, Rotate Right and Reset Crop in Develop: the Crop
+    /// panel's buttons, each press in order a History step of its own. Run as
     /// [`Editor::develop_key_steps`] runs, last in the frame and outside its edit
     /// frame, on the photo the frame ends on once it is ready. Not while a drag,
     /// wheel scroll or dial turn is under way: a crop drag sets the crop from
     /// where it started.
     fn develop_rotate_keys(&mut self, ctx: &egui::Context) {
+        use crate::model::orientation::QuarterTurn;
         use bindings as b;
         let held = ctx.input(|i| i.pointer.any_down()) || self.document.edit.history().in_gesture();
         if held || !self.basic_keys_ready(ctx) {
             return;
         }
         let keys = self.keys(ctx);
-        for turn in quarter_turns(&keys, &b::ROTATE_LEFT, &b::ROTATE_RIGHT) {
-            self.change_edit(None, |r| crate::model::orientation::turn(r, turn));
+        // A turn, or `None` for a Reset.
+        let mut edits = Vec::new();
+        for press in keys.presses() {
+            let edit = if keys.is(&press, &b::ROTATE_LEFT) {
+                Some(QuarterTurn::Left)
+            } else if keys.is(&press, &b::ROTATE_RIGHT) {
+                Some(QuarterTurn::Right)
+            } else if keys.is(&press, &b::RESET_CROP) {
+                None
+            } else {
+                continue;
+            };
+            keys.take_press(&press);
+            edits.push(edit);
+        }
+        for edit in edits {
+            self.change_edit(None, |r| match edit {
+                Some(turn) => crate::model::orientation::turn(r, turn),
+                None => crate::model::orientation::reset_crop(r),
+            });
         }
     }
 }

@@ -103,13 +103,9 @@ impl Editor {
         let profile = Arc::new(*profile);
         let metadata = self.document.metadata.clone();
         self.change_edit(Some(Step::new("Fit Camera Look", "")), |r| {
-            let old = r.profile.replace(profile);
-            r.profile_amount = 1.;
             // Temp and Tint described the old profile's white: as a menu choice does,
             // they follow the new one, the white balance unchanged.
-            if let Some(m) = &metadata {
-                r.profile_changed(m);
-            }
+            let old = r.choose_profile(Some(profile), metadata.as_ref());
             // Treatment follows the profile in the same step, as a menu choice's does.
             r.follow_profile_treatment(old.as_deref(), None);
         });

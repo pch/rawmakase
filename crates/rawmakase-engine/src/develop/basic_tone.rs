@@ -14,8 +14,57 @@ pub(crate) struct PhotoTone {
 /// The pivot of a photo whose own isn't measured: about the middle of the photos'.
 pub(crate) const TYPICAL_PIVOT: f32 = 0.5;
 
-/// Camera Raw's Contrast pivot for a photo, from its default rendering (encoded sRGB)
-/// reduced to blocks: it rises with the mean luminance and falls with the middle of
+/// Rec.601-weighted luminance of linear ProPhoto RGB, which Camera Raw 18.7 uses to
+/// measure a raw photo's Contrast pivot (its blue weight is ~0.11 rather than ProPhoto
+/// Y's 0.000086).
+pub(crate) fn scene_luminance(p: [f32; 3]) -> f32 {
+    0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]
+}
+
+/// Camera Raw 18.7's Contrast pivot (encoded sRGB level) for a raw photo from its
+/// `MAX_EDGE`-reduced linear ProPhoto scene luminances (`scene_luminance`, at Exposure 0,
+/// before the scene tone stage and profile curve).
+///
+/// The normalized log position `t = clamp((gm - lo) / (hi - lo), 0, 1)` of the geometric
+/// mean `gm = mean(log2(max(Y, 1e-5)))` between the positive minimum `lo = log2(min(Y > 1e-7))`
+/// and maximum `hi = log2(max(Y))` maps to linear `0.18 * 2^(4 * (t - 0.5))` (±2 stops
+/// around 18% middle gray) and is then sRGB-encoded. Scale-invariant across scene
+/// exposure; independent of ProfileToneCurve, DefaultBlackRender, Exposure, Whites,
+/// Blacks, Shadows, Highlights, Dehaze and non-negative user Crop.
+pub(crate) fn scene_pivot(luminances: &[f32]) -> f32 {
+    const MIN_POS: f32 = 1e-7;
+    const GM_FLOOR: f32 = 1e-5;
+    if luminances.is_empty() {
+        return TYPICAL_PIVOT;
+    }
+    let mut lo = f32::INFINITY;
+    let mut hi = f32::NEG_INFINITY;
+    let mut sum_log = 0f64;
+    for &y in luminances {
+        if y > MIN_POS {
+            lo = lo.min(y);
+        }
+        hi = hi.max(y);
+        sum_log += (y.max(GM_FLOOR) as f64).log2();
+    }
+    if !lo.is_finite() || hi <= MIN_POS {
+        return TYPICAL_PIVOT;
+    }
+    let lo_log = (lo as f64).log2();
+    let hi_log = (hi as f64).log2();
+    let span = hi_log - lo_log;
+    let t = if span > 1e-6 {
+        let gm = sum_log / luminances.len() as f64;
+        ((gm - lo_log) / span).clamp(0., 1.)
+    } else {
+        0.5
+    };
+    let linear = 0.18 * (4.0 * (t - 0.5)).exp2();
+    srgb_encode(linear as f32)
+}
+
+/// Camera Raw's Contrast pivot for a rendered file, from its default rendering (encoded
+/// sRGB) reduced to blocks: it rises with the mean luminance and falls with the middle of
 /// its range (the 1st and 99th percentiles), fitted on 33 photos and the chart.
 pub(crate) fn photo_pivot(blocks: &[[f32; 3]]) -> f32 {
     let mut lum: Vec<f32> = blocks
@@ -453,5 +502,39 @@ mod tests {
         assert!((rendered_pivot(0.5) - 0.535).abs() < 1e-6);
         assert_eq!(rendered_pivot(0.74), 0.75);
         assert!((rendered_pivot(0.3) - 0.335).abs() < 1e-6);
+    }
+
+    #[test]
+    fn scene_pivot_matches_camera_raw_geometric_mean_rule() {
+        // Equal halves at lo and hi: geometric mean sits at t = 0.5 -> 18% gray.
+        let half = [vec![0.01f32; 50], vec![0.64f32; 50]].concat();
+        assert!((scene_pivot(&half) - srgb_encode(0.18)).abs() < 1e-4);
+
+        // Scale invariance: multiplying every positive sample by 4× keeps the same pivot.
+        let skewed: Vec<f32> = (0..100)
+            .map(|i| match i {
+                0..=9 => 0.002,
+                10..=19 => 0.90,
+                _ => 0.04,
+            })
+            .collect();
+        let scaled: Vec<f32> = skewed.iter().map(|&v| v * 4.).collect();
+        assert!((scene_pivot(&skewed) - scene_pivot(&scaled)).abs() < 1e-5);
+
+        // Dark-skewed scene (gm near lo -> t near 0) approaches srgb_encode(0.045);
+        // bright-skewed scene (gm near hi -> t near 1) approaches srgb_encode(0.72).
+        let mut dark = vec![0.01f32; 999];
+        dark.push(1.0);
+        assert!((scene_pivot(&dark) - srgb_encode(0.045)).abs() < 0.01);
+        let mut bright = vec![1.0f32; 999];
+        bright.push(0.01);
+        assert!((scene_pivot(&bright) - srgb_encode(0.72)).abs() < 0.01);
+
+        // Degenerate / empty / all-zero inputs fall back smoothly without NaN.
+        assert_eq!(scene_pivot(&[]), TYPICAL_PIVOT);
+        assert_eq!(scene_pivot(&[0.; 16]), TYPICAL_PIVOT);
+        assert!((scene_pivot(&[0.25; 16]) - srgb_encode(0.18)).abs() < 1e-5);
+        // Rec.601 blue weight (~0.11) is non-negligible unlike ProPhoto Y (0.000086).
+        assert!((scene_luminance([0., 0., 1.]) - 0.114).abs() < 1e-6);
     }
 }

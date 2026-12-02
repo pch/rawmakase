@@ -3,7 +3,10 @@ use super::*;
 use crate::model::red_eye::{
     DEFAULT_CATCHLIGHT, DEFAULT_DARKEN, DEFAULT_PUPIL_SIZE, RedEyeList, RedEyeOp,
 };
-use crate::{camera_data::CameraImage, model::image_frame::ImageFrame};
+use crate::{
+    camera_data::CameraImage,
+    model::image_frame::{ImageFrame, LongEdge},
+};
 
 const SKIN: [f32; 3] = [0.55, 0.35, 0.25];
 const RED_PUPIL: [f32; 3] = [0.6, 0.03, 0.03];
@@ -300,7 +303,7 @@ fn outline_lies_on_the_ellipse() {
         pupil_size: 0.5,
         darken: 0.5,
     };
-    for p in op.outline(1.5, 36) {
+    for p in op.outline(LongEdge::new(1.5), 36) {
         let inward = [
             op.center[0] + (p[0] - op.center[0]) * 0.99,
             op.center[1] + (p[1] - op.center[1]) * 0.99,
@@ -309,7 +312,9 @@ fn outline_lies_on_the_ellipse() {
             op.center[0] + (p[0] - op.center[0]) * 1.01,
             op.center[1] + (p[1] - op.center[1]) * 1.01,
         ];
-        assert!(op.contains(inward, 1.5) && !op.contains(outward, 1.5));
+        assert!(
+            op.contains(inward, LongEdge::new(1.5)) && !op.contains(outward, LongEdge::new(1.5))
+        );
     }
 }
 #[test]
@@ -429,10 +434,13 @@ fn pet_pupils_turn_black_with_a_catchlight_where_it_is_put() {
     assert!(light.iter().all(|v| *v > 0.2), "catchlight: {light:?}");
     let mirrored = pixel(&out, (2. * c[0] - at[0]).round(), at[1].round());
     assert!(mirrored.iter().all(|v| *v < 0.02), "{mirrored:?}");
-    assert!(lit.catchlight_at(300. / 280.).is_some());
+    assert!(lit.catchlight_at(LongEdge::new(300. / 280.)).is_some());
     // Placed outside the pupil, it is kept on its edge.
     let mut moved = lit.clone();
-    moved.set_catchlight([lit.center[0] + 0.5, lit.center[1]], 300. / 280.);
+    moved.set_catchlight(
+        [lit.center[0] + 0.5, lit.center[1]],
+        LongEdge::new(300. / 280.),
+    );
     let EyeKind::Pet {
         catchlight: Some(m),
     } = moved.kind
@@ -457,7 +465,7 @@ fn catchlights_turn_with_the_camera() {
         let half = (0.585 + 0.975 * 0.5) * 0.953;
         let target = frame.to_image(150. + 0.6 * 20. * half, 100. - 0.3 * 20. * half);
         let mut op = op;
-        op.set_catchlight(target, frame.aspect());
+        op.set_catchlight(target, frame.long_edges());
         results.push(rendered(&im, &[op]).pixels);
     }
     for r in &results[1..] {
@@ -522,7 +530,7 @@ fn catchlights_stay_inside_tilted_pupils() {
         darken: 0.5,
     };
     // Dragged far out along x: kept on the tilted ellipse, not the unit circle.
-    op.set_catchlight([0.9, 0.5], 1.);
+    op.set_catchlight([0.9, 0.5], LongEdge::new(1.));
     let EyeKind::Pet {
         catchlight: Some(c),
     } = op.kind

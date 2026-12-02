@@ -3276,7 +3276,7 @@ mod tests {
                         vibrance: 0.3,
                         ..recipe
                     };
-                    e.preview.before.texture = Some(texture("reference", &render(&warmer)));
+                    e.preview.reference.texture = Some(texture("reference", &render(&warmer)));
                     let reference = crate::catalog::PhotoId(9);
                     e.show_reference(reference, image.clone(), warmer);
                     e.view.sample_points = crate::app::develop::sample_points::SamplePoints::placed(
