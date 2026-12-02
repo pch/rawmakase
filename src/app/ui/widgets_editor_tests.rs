@@ -1023,15 +1023,20 @@ struct SliderHarness {
     row: Rect,
     /// Whether the last frame's Escape was left for the rest of the window.
     escape_left: bool,
+    /// The number field's shown value in the last frame.
+    shown: Option<f64>,
 }
 impl SliderHarness {
     fn new() -> Self {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
         let mut harness = Self {
-            ctx: egui::Context::default(),
+            ctx,
             value: 0.,
             time: 0.,
             row: Rect::NOTHING,
             escape_left: false,
+            shown: None,
         };
         harness.frame(vec![], egui::Modifiers::NONE);
         harness
@@ -1042,24 +1047,44 @@ impl SliderHarness {
         let value = &mut self.value;
         let row = std::cell::Cell::new(Rect::NOTHING);
         let escape_left = std::cell::Cell::new(false);
-        widget_frame(&self.ctx, self.time, events, |ui| {
-            // As the workspace does, before any of the frame's keys are read.
-            crate::app::ui::widgets::take_slider_escape(ui.ctx());
-            escape_left.set(ui.input(|i| i.key_pressed(egui::Key::Escape)));
-            let top = ui.cursor().min;
-            crate::app::ui::widgets::slider(
-                ui,
-                &mut Default::default(),
-                "Contrast",
-                value,
-                -1. ..=1.,
-                0.,
-            );
-            row.set(Rect::from_min_max(
-                top,
-                Pos2::new(ui.max_rect().right(), ui.cursor().top()),
-            ));
-        });
+        let mut output = self.ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(360., 600.))),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                // As the workspace does, before any of the frame's keys are read.
+                crate::app::ui::widgets::take_slider_escape(ui.ctx());
+                escape_left.set(ui.input(|i| i.key_pressed(egui::Key::Escape)));
+                let top = ui.cursor().min;
+                crate::app::ui::widgets::slider(
+                    ui,
+                    &mut Default::default(),
+                    "Contrast",
+                    value,
+                    -1. ..=1.,
+                    0.,
+                );
+                row.set(Rect::from_min_max(
+                    top,
+                    Pos2::new(ui.max_rect().right(), ui.cursor().top()),
+                ));
+            },
+        );
+        output.textures_delta.clear();
+        self.shown = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .and_then(|tree| {
+                tree.nodes
+                    .iter()
+                    .map(|(_, n)| n)
+                    .find(|n| n.role() == egui::accesskit::Role::SpinButton)
+                    .and_then(|n| n.numeric_value())
+            });
         self.row = row.get();
         self.escape_left = escape_left.get();
     }
@@ -1213,6 +1238,11 @@ fn escape_during_a_slider_drag_puts_it_back_until_released() {
         assert_ne!(h.value, 0.);
         h.escape(modifiers);
         assert_eq!(h.value, 0., "{modifiers:?} from the knob: {from_knob}");
+        assert_eq!(
+            h.shown,
+            Some(0.),
+            "number field shows restored value in the Escape frame"
+        );
         assert!(!h.escape_left, "the slider takes it");
         h.frame(
             vec![egui::Event::PointerMoved(from + Vec2::new(90., 0.))],
@@ -1330,13 +1360,25 @@ fn escape_during_a_temp_drag(released_with_escape: bool) {
             },
         ]
     };
-    if released_with_escape {
+    let tree = if released_with_escape {
         let mut events = escape();
         events.extend(button(rail - Vec2::new(80., 0.), false));
-        frame(&mut e, events);
+        frame(&mut e, events)
     } else {
-        frame(&mut e, escape());
-    }
+        frame(&mut e, escape())
+    };
+    let shown_temp = tree
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.role() == egui::accesskit::Role::SpinButton && n.label() == Some("Temp"))
+        .and_then(|n| n.numeric_value())
+        .expect("Temp's shown number");
+    assert!(
+        (shown_temp - f64::from(start.temperature)).abs() < 1.,
+        "Temp's number should already show {} on the Escape frame, got {shown_temp}",
+        start.temperature
+    );
     assert_eq!(*e.document.edit.recipe(), start);
     assert!(e.view.is(Tool::WhiteBalance), "the slider took the Escape");
     if !released_with_escape {
@@ -1419,6 +1461,11 @@ fn escape_during_a_drag_of_the_number_puts_it_back() {
     assert_ne!(h.value, 0., "the number was dragged");
     h.escape(none);
     assert_eq!(h.value, 0.);
+    assert_eq!(
+        h.shown,
+        Some(0.),
+        "number field shows restored value in the Escape frame"
+    );
     assert!(!h.escape_left, "the slider takes it");
     h.button(number + Vec2::new(80., 0.), false, none);
     assert_eq!(h.value, 0.);

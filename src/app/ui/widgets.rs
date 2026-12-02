@@ -1880,6 +1880,31 @@ pub(in crate::app) fn slider_styled(
     // Put back by Escape this frame: no History step is named for it.
     let mut cancelled = false;
     ui.push_id(label, |ui| {
+        let pass = ui.ctx().cumulative_pass_nr();
+        let drag = ui
+            .data(|d| d.get_temp::<SliderDrag>(slider_drag_id()))
+            .filter(|d| d.slider == ui.id());
+        // Escaped: back where the drag began, and still until let go. Handled
+        // before the number field draws so it shows the restored value in the
+        // same frame as the knob. Only in the pass Escape came in, so a slider
+        // drawn again later never puts back a stale value.
+        let mut drag_cancelled = false;
+        if let Some(mut drag) = drag
+            && drag.cancel != DragCancel::No
+        {
+            if drag.cancel == DragCancel::Asked && drag.pass + 1 == pass {
+                *value = drag.from;
+                cancelled = true;
+                ui.data_mut(|d| d.insert_temp(slider_cancelled_id(), pass));
+            }
+            drag.cancel = DragCancel::Done;
+            if ui.input(|i| i.pointer.primary_down()) {
+                ui.data_mut(|d| d.insert_temp(slider_drag_id(), drag));
+            } else {
+                ui.data_mut(|d| d.remove::<SliderDrag>(slider_drag_id()));
+            }
+            drag_cancelled = true;
+        }
         ui.add_space(SLIDER_GAP);
         let (row, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), SLIDER_ROW), Sense::hover());
@@ -1918,12 +1943,14 @@ pub(in crate::app) fn slider_styled(
                 palette.tone(Tone::SOFT),
             );
         }
-        event = label_event(ui, &label_response);
-        if event == SliderEvent::Reset && auto && shift {
-            event = SliderEvent::Auto;
-        }
-        if matches!(event, SliderEvent::Reset | SliderEvent::Peeked) {
-            *value = default.clamp(start, end);
+        if !drag_cancelled {
+            event = label_event(ui, &label_response);
+            if event == SliderEvent::Reset && auto && shift {
+                event = SliderEvent::Auto;
+            }
+            if matches!(event, SliderEvent::Reset | SliderEvent::Peeked) {
+                *value = default.clamp(start, end);
+            }
         }
         let value_rect = Rect::from_min_max(
             Pos2::new(row.right() - SLIDER_VALUE_WIDTH, row.top()),
@@ -2019,7 +2046,7 @@ pub(in crate::app) fn slider_styled(
                 },
             )
             .inner;
-        if value_response.changed() {
+        if !drag_cancelled && value_response.changed() {
             // Dragging the number, the arrow keys stepping it while it has focus, or a
             // screen reader stepping it, move it relative to where it was; anything
             // else was typed.
@@ -2038,7 +2065,7 @@ pub(in crate::app) fn slider_styled(
             );
         }
         // Dragging the number is a drag Escape puts back, as one of the rail is.
-        if value_response.dragged() {
+        if !drag_cancelled && value_response.dragged() {
             let started = value_response.drag_started();
             let mut drag = ui
                 .data(|d| d.get_temp::<SliderDrag>(slider_drag_id()))
@@ -2124,27 +2151,8 @@ pub(in crate::app) fn slider_styled(
                 Stroke::new(1., palette.tone(Tone::DISABLED)),
             );
         }
-        let pass = ui.ctx().cumulative_pass_nr();
-        let drag = ui
-            .data(|d| d.get_temp::<SliderDrag>(slider_drag_id()))
-            .filter(|d| d.slider == ui.id());
-        if let Some(mut drag) = drag
-            && drag.cancel != DragCancel::No
-        {
-            // Escaped: back where the drag began, and still until let go. Only
-            // in the pass Escape came in, so a slider drawn again later never
-            // puts back a stale value.
-            if drag.cancel == DragCancel::Asked && drag.pass + 1 == pass {
-                *value = drag.from;
-                cancelled = true;
-                ui.data_mut(|d| d.insert_temp(slider_cancelled_id(), pass));
-            }
-            drag.cancel = DragCancel::Done;
-            if ui.input(|i| i.pointer.primary_down()) {
-                ui.data_mut(|d| d.insert_temp(slider_drag_id(), drag));
-            } else {
-                ui.data_mut(|d| d.remove::<SliderDrag>(slider_drag_id()));
-            }
+        if drag_cancelled {
+            // Handled above before the number field drew.
         } else if response.double_clicked() && auto && shift {
             event = SliderEvent::Auto;
         } else if response.double_clicked() {
