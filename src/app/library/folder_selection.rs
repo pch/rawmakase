@@ -56,6 +56,7 @@ impl FolderSelection {
                 *key = format!("{to}{rest}");
             }
         }
+        self.dedupe();
     }
     /// Gives each key `name` has another name for that name.
     pub(super) fn rename(&mut self, name: impl Fn(&str) -> Option<String>) {
@@ -68,6 +69,13 @@ impl FolderSelection {
                 *key = named;
             }
         }
+        self.dedupe();
+    }
+    /// Keeps the first of keys that became one: a folder merged into the
+    /// folder of its name brings the folders in it onto those there.
+    fn dedupe(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.keys.retain(|key| seen.insert(key.clone()));
     }
     pub(super) fn clear(&mut self) {
         *self = Self::default();
@@ -199,5 +207,21 @@ mod tests {
         // A plain click goes back to one folder.
         selection.click("root:1/b", Click::Replace, &ROWS);
         assert_eq!(selection.single(), Some("root:1/b"));
+    }
+
+    /// A folder merged into one of its name may bring a chosen folder in it
+    /// onto a chosen folder there: the two are one folder now, chosen once.
+    #[test]
+    fn a_folder_rekeyed_onto_one_chosen_is_chosen_once() {
+        let mut selection = FolderSelection::one("root:1/a/x/sub");
+        selection.click("root:2/x/sub", Click::Toggle, &ROWS);
+        selection.rekey("root:1/a/x", "root:2/x");
+        assert_eq!(selection.keys(), ["root:2/x/sub"]);
+        assert_eq!(selection.single(), Some("root:2/x/sub"));
+        assert_eq!(selection.anchor(), "root:2/x/sub");
+        let mut selection = FolderSelection::one("root:1/a");
+        selection.click("root:1/b", Click::Toggle, &ROWS);
+        selection.rename(|key| (key == "root:1/a").then(|| "root:1/b".to_string()));
+        assert_eq!(selection, FolderSelection::one("root:1/b"));
     }
 }
