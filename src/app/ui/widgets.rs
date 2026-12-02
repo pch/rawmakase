@@ -1337,11 +1337,18 @@ pub(in crate::app) const SLIDER_ROW: f32 = 42.;
 pub(in crate::app) const SLIDER_LABEL: f32 = 18.;
 /// Width of a slider's number field above its rail.
 const SLIDER_VALUE_WIDTH: f32 = 52.;
-/// A drag along a slider's rail. The knob follows the pointer's movement
-/// rather than its position, so Shift can slow it mid-drag without a jump.
+/// A drag of a slider, along its rail or on its number. Along the rail the
+/// knob follows the pointer's movement rather than its position, so Shift can
+/// slow it mid-drag without a jump. One slider is dragged at a time, so the
+/// window keeps one, under [`slider_drag_id`].
 #[derive(Clone, Copy)]
 struct SliderDrag {
-    /// Where on screen the knob would be without the rail's ends holding it.
+    /// The slider, as the id of its row's `Ui`.
+    slider: egui::Id,
+    /// The value when the drag began, which Escape puts back.
+    from: f32,
+    /// Where on screen the knob would be without the rail's ends holding it;
+    /// unused while the number is dragged.
     /// Kept unclamped during normal drags, so dragging past an end and back
     /// returns the knob to the pointer; re-anchored when Shift is pressed, so
     /// pulling back doesn't cross 10× the overshoot.
@@ -1350,6 +1357,81 @@ struct SliderDrag {
     pointer: f32,
     /// Whether Shift was held in the frame before.
     fine: bool,
+    /// The pass the slider last drew the drag in.
+    pass: u64,
+    cancel: DragCancel,
+}
+/// How far Escape has gone in cancelling a [`SliderDrag`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DragCancel {
+    /// The drag goes on.
+    No,
+    /// Escape was pressed this pass, for the slider to put its value back.
+    Asked,
+    /// The value is back; the slider ignores the pointer until it is let go.
+    Done,
+}
+fn slider_drag_id() -> egui::Id {
+    egui::Id::new("rawmakase-slider-drag")
+}
+fn slider_cancelled_id() -> egui::Id {
+    egui::Id::new("rawmakase-slider-drag-cancelled")
+}
+/// Takes an Escape pressed during a slider drag, before the frame's keys are
+/// read, so that it cancels the drag and doesn't also close a tool, Masking
+/// or the whole-window mode. egui itself drops the drag on Escape; the slider
+/// puts its value back as it is drawn.
+pub(in crate::app) fn take_slider_escape(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    let Some(mut drag) = ctx.data(|d| d.get_temp::<SliderDrag>(slider_drag_id())) else {
+        return;
+    };
+    // Escape before the button is let go: the release may come in the same
+    // frame, after it.
+    let before_release = ctx.input(|i| {
+        let escape = i.events.iter().position(|e| {
+            matches!(
+                e,
+                egui::Event::Key {
+                    key: egui::Key::Escape,
+                    pressed: true,
+                    ..
+                }
+            )
+        });
+        let release = i.events.iter().position(|e| {
+            matches!(
+                e,
+                egui::Event::PointerButton {
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    ..
+                }
+            )
+        });
+        match (escape, release) {
+            (Some(escape), Some(release)) => escape < release,
+            (Some(_), None) => i.pointer.primary_down(),
+            (None, _) => false,
+        }
+    });
+    // A drag the slider drew in the pass before: one whose slider is no longer
+    // drawn holds nothing.
+    if drag.cancel == DragCancel::No
+        && drag.pass + 1 == pass
+        && before_release
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        drag.cancel = DragCancel::Asked;
+        ctx.data_mut(|d| d.insert_temp(slider_drag_id(), drag));
+    }
+}
+/// Whether a slider drag was cancelled with Escape in this pass, for the edit
+/// frame to put back what else the drag changed with
+/// [`crate::edit_session::EditSession::cancel_gesture`].
+pub(in crate::app) fn slider_drag_cancelled(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<u64>(slider_cancelled_id())) == Some(pass)
 }
 /// How much of the pointer's movement a Shift-dragged slider follows.
 const SLIDER_FINE_DRAG: f32 = 0.1;
@@ -1795,6 +1877,8 @@ pub(in crate::app) fn slider_styled(
         rail_scale.value_at(t, &(start..=end))
     };
     let before = *value;
+    // Put back by Escape this frame: no History step is named for it.
+    let mut cancelled = false;
     ui.push_id(label, |ui| {
         ui.add_space(SLIDER_GAP);
         let (row, _) =
@@ -1953,6 +2037,26 @@ pub(in crate::app) fn slider_styled(
                 (typed_low, typed_high),
             );
         }
+        // Dragging the number is a drag Escape puts back, as one of the rail is.
+        if value_response.dragged() {
+            let started = value_response.drag_started();
+            let mut drag = ui
+                .data(|d| d.get_temp::<SliderDrag>(slider_drag_id()))
+                .filter(|d| d.slider == ui.id() && !started)
+                .unwrap_or(SliderDrag {
+                    slider: ui.id(),
+                    from: before,
+                    at: 0.,
+                    pointer: 0.,
+                    fine: false,
+                    pass: 0,
+                    cancel: DragCancel::No,
+                });
+            if drag.cancel == DragCancel::No {
+                drag.pass = ui.ctx().cumulative_pass_nr();
+                ui.data_mut(|d| d.insert_temp(slider_drag_id(), drag));
+            }
+        }
         let area = Rect::from_min_max(Pos2::new(row.left(), row.top() + SLIDER_LABEL), row.max);
         let response = ui.interact(area, ui.id().with("rail"), Sense::click_and_drag());
         let rail = Rect::from_min_max(
@@ -2020,7 +2124,28 @@ pub(in crate::app) fn slider_styled(
                 Stroke::new(1., palette.tone(Tone::DISABLED)),
             );
         }
-        if response.double_clicked() && auto && shift {
+        let pass = ui.ctx().cumulative_pass_nr();
+        let drag = ui
+            .data(|d| d.get_temp::<SliderDrag>(slider_drag_id()))
+            .filter(|d| d.slider == ui.id());
+        if let Some(mut drag) = drag
+            && drag.cancel != DragCancel::No
+        {
+            // Escaped: back where the drag began, and still until let go. Only
+            // in the pass Escape came in, so a slider drawn again later never
+            // puts back a stale value.
+            if drag.cancel == DragCancel::Asked && drag.pass + 1 == pass {
+                *value = drag.from;
+                cancelled = true;
+                ui.data_mut(|d| d.insert_temp(slider_cancelled_id(), pass));
+            }
+            drag.cancel = DragCancel::Done;
+            if ui.input(|i| i.pointer.primary_down()) {
+                ui.data_mut(|d| d.insert_temp(slider_drag_id(), drag));
+            } else {
+                ui.data_mut(|d| d.remove::<SliderDrag>(slider_drag_id()));
+            }
+        } else if response.double_clicked() && auto && shift {
             event = SliderEvent::Auto;
         } else if response.double_clicked() {
             *value = default.clamp(start, end);
@@ -2032,7 +2157,6 @@ pub(in crate::app) fn slider_styled(
             && let Some(p) = response.interact_pointer_pos()
         {
             let fine = ui.input(|i| i.modifiers.shift);
-            let drag_id = response.id.with("drag");
             let knob = to_rail(*value, travel);
             // A press on the knob holds it where it is; one beside it jumps it there.
             let grab = |x: f32| {
@@ -2043,21 +2167,25 @@ pub(in crate::app) fn slider_styled(
                 }
             };
             let at = if response.dragged() {
-                let mut drag = ui
-                    .data(|d| d.get_temp::<SliderDrag>(drag_id))
+                let mut drag = drag
                     .filter(|_| !response.drag_started())
                     .unwrap_or_else(|| {
                         let origin = ui.input(|i| i.pointer.press_origin()).map_or(p.x, |o| o.x);
                         SliderDrag {
+                            slider: ui.id(),
+                            from: before,
                             at: grab(origin),
                             pointer: origin,
                             fine: false,
+                            pass,
+                            cancel: DragCancel::No,
                         }
                     });
                 if fine && !drag.fine {
                     drag.at = drag.at.clamp(travel.left(), travel.right());
                 }
                 drag.fine = fine;
+                drag.pass = pass;
                 let delta = p.x - drag.pointer;
                 drag.pointer = p.x;
                 drag.at += if fine {
@@ -2065,7 +2193,7 @@ pub(in crate::app) fn slider_styled(
                 } else {
                     delta
                 };
-                ui.data_mut(|d| d.insert_temp(drag_id, drag));
+                ui.data_mut(|d| d.insert_temp(slider_drag_id(), drag));
                 drag.at
             } else {
                 grab(p.x)
@@ -2080,6 +2208,12 @@ pub(in crate::app) fn slider_styled(
             // smallest shown step, ten with Shift.
             let unit = snap.unwrap_or(10f32.powi(-(decimals as i32)) / scale);
             *value = crate::model::params::nudged(*value, nudge * unit, start..=end);
+        }
+        if drag.is_some_and(|d| d.cancel == DragCancel::No)
+            && !response.dragged()
+            && !value_response.dragged()
+        {
+            ui.data_mut(|d| d.remove::<SliderDrag>(slider_drag_id()));
         }
         let x = to_rail(*value, travel);
         if gradient.is_none() {
@@ -2120,17 +2254,18 @@ pub(in crate::app) fn slider_styled(
         };
         response.on_hover_text(if peek_allowed(ui) {
             format!(
-                "Drag to adjust (Shift: finely) · double-click to reset{auto_tip} · hold the name \
-                 to see it at its default. Drag or type the number for precise edits."
+                "Drag to adjust (Shift: finely, Esc: cancel) · double-click to reset{auto_tip} · \
+                 hold the name to see it at its default. Drag or type the number for precise \
+                 edits."
             )
         } else {
             format!(
-                "Drag to adjust (Shift: finely) · double-click to reset{auto_tip}. Drag or type \
-                 the number for precise edits."
+                "Drag to adjust (Shift: finely, Esc: cancel) · double-click to reset{auto_tip}. \
+                 Drag or type the number for precise edits."
             )
         });
     });
-    if *value != before {
+    if *value != before && !cancelled {
         let context = edit_context(ui);
         let name = if label.is_empty() {
             context

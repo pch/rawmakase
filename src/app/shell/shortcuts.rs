@@ -537,6 +537,8 @@ static DEVELOP: &[Row] = &[
     row(&[Keys(&b::DEVELOP_EXPORT)], "Export…"),
     row(&[Keys(&b::DEVELOP_EXPORT_PREVIOUS)], "Export with previous"),
     row(&[Text("double-click")], "Reset a slider or grading wheel"),
+    row(&[Text("Shift+drag")], "Slider: fine adjustment"),
+    row(&[Text("Esc")], "Slider: cancel the drag under way"),
     row(
         &[Text("Shift+drag")],
         "Grading wheel: hue or saturation only",

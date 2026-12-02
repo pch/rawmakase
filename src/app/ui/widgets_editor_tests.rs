@@ -1021,6 +1021,8 @@ struct SliderHarness {
     time: f64,
     /// The slider's row, from the gap above it to its rail's bottom.
     row: Rect,
+    /// Whether the last frame's Escape was left for the rest of the window.
+    escape_left: bool,
 }
 impl SliderHarness {
     fn new() -> Self {
@@ -1029,6 +1031,7 @@ impl SliderHarness {
             value: 0.,
             time: 0.,
             row: Rect::NOTHING,
+            escape_left: false,
         };
         harness.frame(vec![], egui::Modifiers::NONE);
         harness
@@ -1038,7 +1041,11 @@ impl SliderHarness {
         self.time += 0.05;
         let value = &mut self.value;
         let row = std::cell::Cell::new(Rect::NOTHING);
+        let escape_left = std::cell::Cell::new(false);
         widget_frame(&self.ctx, self.time, events, |ui| {
+            // As the workspace does, before any of the frame's keys are read.
+            crate::app::ui::widgets::take_slider_escape(ui.ctx());
+            escape_left.set(ui.input(|i| i.key_pressed(egui::Key::Escape)));
             let top = ui.cursor().min;
             crate::app::ui::widgets::slider(
                 ui,
@@ -1054,6 +1061,19 @@ impl SliderHarness {
             ));
         });
         self.row = row.get();
+        self.escape_left = escape_left.get();
+    }
+    fn escape(&mut self, modifiers: egui::Modifiers) {
+        self.frame(
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+            modifiers,
+        );
     }
     /// The knob's centre at `value`'s rail position for 0, the rail's middle.
     fn centre(&self) -> Pos2 {
@@ -1172,4 +1192,234 @@ fn shift_after_dragging_past_a_sliders_end_responds_immediately() {
         ],
     );
     assert!(h.value < 1. && h.value > 0.9, "{}", h.value);
+}
+
+/// Escape during a drag puts the slider back where the drag began, takes the
+/// key from the rest of the window, and leaves the slider still until the
+/// button is let go.
+#[test]
+fn escape_during_a_slider_drag_puts_it_back_until_released() {
+    let none = egui::Modifiers::NONE;
+    for (modifiers, from_knob) in [(none, true), (SHIFT, true), (none, false)] {
+        let mut h = SliderHarness::new();
+        let c = h.centre();
+        // Off the knob, the press jumps the slider before it moves.
+        let from = if from_knob { c } else { c - Vec2::new(80., 0.) };
+        h.button(from, true, modifiers);
+        h.frame(
+            vec![egui::Event::PointerMoved(from + Vec2::new(50., 0.))],
+            modifiers,
+        );
+        assert_ne!(h.value, 0.);
+        h.escape(modifiers);
+        assert_eq!(h.value, 0., "{modifiers:?} from the knob: {from_knob}");
+        assert!(!h.escape_left, "the slider takes it");
+        h.frame(
+            vec![egui::Event::PointerMoved(from + Vec2::new(90., 0.))],
+            modifiers,
+        );
+        h.button(from + Vec2::new(90., 0.), false, modifiers);
+        assert_eq!(h.value, 0.);
+        // The next drag moves it again.
+        h.drag(c, &[(c + Vec2::new(30., 0.), none)]);
+        assert!(h.value > 0.);
+    }
+}
+
+/// With no drag under way, Escape is the rest of the window's: a tool or the
+/// whole-window mode still closes.
+#[test]
+fn escape_without_a_slider_drag_is_left_to_the_window() {
+    let mut h = SliderHarness::new();
+    h.escape(egui::Modifiers::NONE);
+    assert!(h.escape_left);
+    let c = h.centre();
+    h.drag(c, &[(c + Vec2::new(30., 0.), egui::Modifiers::NONE)]);
+    let dragged = h.value;
+    h.escape(egui::Modifiers::NONE);
+    assert!(h.escape_left, "the drag ended");
+    assert_eq!(h.value, dragged);
+    // Held still on the rail, no drag has begun yet.
+    h.button(c, true, egui::Modifiers::NONE);
+    h.escape(egui::Modifiers::NONE);
+    assert!(h.escape_left);
+    h.button(c, false, egui::Modifiers::NONE);
+}
+
+/// Through the whole window: Escape during a Temp drag with the White Balance
+/// tool open puts the edit back, white balance mode and all, records no step,
+/// and leaves the tool open; the next Escape closes it.
+#[test]
+fn escape_during_a_temp_drag_puts_the_edit_back_and_keeps_the_tool_open() {
+    escape_during_a_temp_drag(false);
+    // Escape and the release in one frame.
+    escape_during_a_temp_drag(true);
+}
+fn escape_during_a_temp_drag(released_with_escape: bool) {
+    use crate::app::develop::state::Tool;
+    use crate::app::testing::*;
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    let (mut e, _) = editor_with_blue_photo(&ctx, Default::default(), true);
+    e.onboarding.visible = false;
+    let mut time = 0.;
+    let mut frame = |e: &mut Editor, events: Vec<egui::Event>| {
+        time += 0.05;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200., 4000.))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| e.draw(ui),
+        );
+        output.textures_delta.clear();
+        output.platform_output.accesskit_update.unwrap()
+    };
+    frame(&mut e, vec![]);
+    e.view.set_tool(Tool::WhiteBalance);
+    let tree = frame(&mut e, vec![]);
+    let temp = tree
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.role() == egui::accesskit::Role::SpinButton && n.label() == Some("Temp"))
+        .expect("the Temp slider");
+    let b = temp.bounds().unwrap();
+    // The rail runs under the label line the number sits on, to its right end.
+    let rail = Pos2::new(b.x1 as f32 - 60., (b.y0 + b.y1) as f32 / 2. + 21.);
+    let start = e.document.edit.recipe().clone();
+    let button = |at: Pos2, pressed| {
+        vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    frame(&mut e, button(rail, true));
+    frame(
+        &mut e,
+        vec![egui::Event::PointerMoved(rail - Vec2::new(40., 0.))],
+    );
+    frame(
+        &mut e,
+        vec![egui::Event::PointerMoved(rail - Vec2::new(80., 0.))],
+    );
+    assert_ne!(*e.document.edit.recipe(), start, "the drag moved Temp");
+    let escape = || {
+        vec![
+            egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: Some(egui::Key::Escape),
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    if released_with_escape {
+        let mut events = escape();
+        events.extend(button(rail - Vec2::new(80., 0.), false));
+        frame(&mut e, events);
+    } else {
+        frame(&mut e, escape());
+    }
+    assert_eq!(*e.document.edit.recipe(), start);
+    assert!(e.view.is(Tool::WhiteBalance), "the slider took the Escape");
+    if !released_with_escape {
+        frame(
+            &mut e,
+            vec![egui::Event::PointerMoved(rail - Vec2::new(120., 0.))],
+        );
+        frame(&mut e, button(rail - Vec2::new(120., 0.), false));
+    }
+    frame(&mut e, vec![]);
+    assert_eq!(*e.document.edit.recipe(), start);
+    assert!(!e.document.edit.history().can_undo());
+    assert!(!e.document.edit.history().in_gesture());
+    frame(&mut e, escape());
+    assert!(!e.view.is(Tool::WhiteBalance));
+}
+
+/// Escape and the button's release can reach one frame together: Escape
+/// first still cancels the drag, and a release first ends it before Escape.
+#[test]
+fn escape_and_a_release_in_one_frame_cancel_only_in_that_order() {
+    let none = egui::Modifiers::NONE;
+    let escape = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: Some(egui::Key::Escape),
+        pressed: true,
+        repeat: false,
+        modifiers: none,
+    };
+    for escape_first in [true, false] {
+        let mut h = SliderHarness::new();
+        let c = h.centre();
+        let to = c + Vec2::new(50., 0.);
+        h.button(c, true, none);
+        h.frame(vec![egui::Event::PointerMoved(to)], none);
+        let dragged = h.value;
+        assert_ne!(dragged, 0.);
+        let release = egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: none,
+        };
+        let events = if escape_first {
+            vec![escape.clone(), release]
+        } else {
+            vec![release, escape.clone()]
+        };
+        h.frame(events, none);
+        if escape_first {
+            assert_eq!(h.value, 0.);
+            assert!(!h.escape_left);
+        } else {
+            assert_eq!(h.value, dragged);
+            assert!(h.escape_left);
+        }
+        h.frame(vec![], none);
+        let after = h.value;
+        h.drag(c, &[(c + Vec2::new(30., 0.), none)]);
+        assert_ne!(h.value, after, "the next drag moves it");
+    }
+}
+
+/// Dragging the slider's number, as its rail, is put back by Escape.
+#[test]
+fn escape_during_a_drag_of_the_number_puts_it_back() {
+    let none = egui::Modifiers::NONE;
+    let mut h = SliderHarness::new();
+    // The number sits at the right of the label line, above the rail's end.
+    let number = Pos2::new(h.row.right() - 3., h.centre().y - 21.);
+    h.button(number, true, none);
+    h.frame(
+        vec![egui::Event::PointerMoved(number + Vec2::new(40., 0.))],
+        none,
+    );
+    h.frame(
+        vec![egui::Event::PointerMoved(number + Vec2::new(80., 0.))],
+        none,
+    );
+    assert_ne!(h.value, 0., "the number was dragged");
+    h.escape(none);
+    assert_eq!(h.value, 0.);
+    assert!(!h.escape_left, "the slider takes it");
+    h.button(number + Vec2::new(80., 0.), false, none);
+    assert_eq!(h.value, 0.);
 }

@@ -166,12 +166,21 @@ impl Editor {
             || self.view.wheel.active()
             || self.automation.turning()
             || self.view.slider_keys.held();
-        let gesture = if held {
+        // A slider drag Escape cancelled is still held as the frame ends, even
+        // if the button was let go in it, so its change is not recorded before
+        // `cancel_gesture` takes it back.
+        let cancelled = crate::app::ui::widgets::slider_drag_cancelled(ctx);
+        let gesture = if held || cancelled {
             crate::edit_session::Gesture::Held
         } else {
             crate::edit_session::Gesture::Released
         };
-        let edited = self.document.edit.finish(frame.edit, gesture) == FrameOutcome::Edited;
+        let mut edited = self.document.edit.finish(frame.edit, gesture) == FrameOutcome::Edited;
+        // Escape during a slider drag: the slider put its own value back, and
+        // the session puts back what else the drag set.
+        if cancelled && self.document.edit.cancel_gesture() {
+            edited = true;
+        }
         // Any change but the Amount's own ends the preset Amount, whether or not the
         // Presets panel is open.
         self.end_stale_preset_amount();
