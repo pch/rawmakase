@@ -104,6 +104,16 @@ pub enum SharpeningPreview {
 /// views has not been measured.)
 const EDGE_VIEW_AMOUNT: f32 = 1.;
 
+/// The pixels a view's blur reaches past the region it is drawn for, at the
+/// largest Radius, in pixels of an image decoded at `photo_scale`
+/// ([`CameraImage::photo_scale`](crate::camera_data::CameraImage::photo_scale)).
+/// A region rendered with this margin around it gives the view the whole
+/// photo's would have there.
+pub fn margin(photo_scale: f32) -> u32 {
+    let sigma = RADIUS_SIGMA[RADIUS_SIGMA.len() - 1];
+    crate::develop::quality::gaussian(sigma * photo_scale).0 as u32
+}
+
 /// Draws `view` of `image`, a render without sharpening, for recipe `r`, at
 /// `scale` output pixels per pixel of the photo. Returns 8-bit RGB, gray.
 ///

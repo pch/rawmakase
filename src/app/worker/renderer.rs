@@ -349,8 +349,22 @@ fn render(
     // render leaves every Sharpening setting at its default, so moving one
     // finds the render made already and only draws the view again, at full
     // resolution: a reduced preview would be sharpened at another scale and
-    // flash a different view while the slider moves.
+    // flash a different view while the slider moves. Nor is a thumbnail made
+    // of it: it is not the edit. A 100% region is rendered with a margin for
+    // the view's blur and cropped back once the view is drawn
+    // (`inner`), so its edges are as in the whole photo's view.
+    let mut inner = None;
     let sharpened = matches!(job.overlay, super::Overlay::Sharpening(_)).then(|| {
+        job.thumbnail = false;
+        if let Some([x, y, w, h]) = job.region {
+            let g = develop::Geometry::new(&job.image, &job.recipe, 0);
+            let m = develop::sharpening::margin(job.image.photo_scale());
+            let (left, top) = (x.saturating_sub(m), y.saturating_sub(m));
+            let right = (x + w + m).min(g.width);
+            let bottom = (y + h + m).min(g.height);
+            job.region = Some([left, top, right - left, bottom - top]);
+            inner = Some([x - left, y - top, w, h]);
+        }
         let edit = job.recipe.clone();
         let plain = Recipe::default();
         let r = &mut job.recipe;
@@ -469,6 +483,26 @@ fn render(
             if job.cancel.load(Ordering::Relaxed) {
                 return;
             }
+            // A sharpening view is drawn before anything else reads the pixels,
+            // from the render with its margin, then both are cropped to the region.
+            let (out, view) = match (job.overlay, sharpened.as_ref()) {
+                (super::Overlay::Sharpening(view), Some(edit)) => {
+                    // Output pixels per pixel of the photo: a region is at 100%
+                    // of the decoded image, a Fit reduced from it.
+                    let decoded = develop::Geometry::new(&job.image, &job.recipe, 0).width;
+                    let reduced = match job.region {
+                        Some(_) => 1.,
+                        None => out.width as f32 / decoded.max(1) as f32,
+                    };
+                    let scale = job.image.photo_scale() * reduced;
+                    let rgb = develop::sharpening::preview(&out, edit, view, scale);
+                    match inner {
+                        Some(area) => (crop(&out, area), Some(crop_rgb(&rgb, out.width, area))),
+                        None => (out, Some(rgb)),
+                    }
+                }
+                _ => (out, None),
+            };
             let mut rgb = out.rgb8();
             let samples = job
                 .samples
@@ -523,17 +557,10 @@ fn render(
                         }
                     }
                 }
-                super::Overlay::Sharpening(view) => {
-                    // Output pixels per pixel of the photo: a region is at 100%
-                    // of the decoded image, a Fit reduced from it.
-                    let decoded = develop::Geometry::new(&job.image, &job.recipe, 0).width;
-                    let reduced = match job.region {
-                        Some(_) => 1.,
-                        None => out.width as f32 / decoded.max(1) as f32,
-                    };
-                    let scale = job.image.photo_scale() * reduced;
-                    let edit = sharpened.as_ref().unwrap_or(&job.recipe);
-                    rgb = develop::sharpening::preview(&out, edit, view, scale);
+                super::Overlay::Sharpening(_) => {
+                    if let Some(view) = view {
+                        rgb = view;
+                    }
                 }
             }
             // The clipping warnings are of the photo, not of a sharpening view.
@@ -939,6 +966,32 @@ fn whole_histogram(
         );
     }
     Ok(())
+}
+
+/// The `[x, y, w, h]` area of `image`.
+fn crop(image: &crate::rendered::Rendered, [x, y, w, h]: [u32; 4]) -> crate::rendered::Rendered {
+    let width = image.width as usize;
+    let pixels = (y as usize..(y + h) as usize)
+        .flat_map(|row| {
+            let start = row * width + x as usize;
+            image.pixels[start..start + w as usize].iter().copied()
+        })
+        .collect();
+    crate::rendered::Rendered {
+        width: w,
+        height: h,
+        pixels,
+    }
+}
+/// The `[x, y, w, h]` area of 8-bit RGB `rgb`, `width` pixels wide.
+fn crop_rgb(rgb: &[u8], width: u32, [x, y, w, h]: [u32; 4]) -> Vec<u8> {
+    let width = width as usize;
+    (y as usize..(y + h) as usize)
+        .flat_map(|row| {
+            let start = 3 * (row * width + x as usize);
+            rgb[start..start + 3 * w as usize].iter().copied()
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1477,6 +1530,117 @@ mod tests {
             SharpeningPreview::Masking,
         ));
         assert!(masking.iter().all(|v| *v == 255));
+    }
+    /// A sharpening view is rendered without the edit's sharpening, grain and
+    /// vignette, so it makes no Library thumbnail of the edit.
+    #[test]
+    fn a_sharpening_view_makes_no_thumbnail() {
+        use crate::develop::sharpening::SharpeningPreview;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = renderer(tx, egui::Context::default());
+        let image = image();
+        let mut id = 0;
+        let mut thumbnail = |overlay: crate::app::worker::Overlay| {
+            id += 1;
+            worker.submit(RenderJob {
+                id,
+                pane: Pane::After,
+                image: image.clone(),
+                max_edge: 60,
+                cancel: Arc::new(AtomicBool::new(false)),
+                recipe: Recipe::default(),
+                region: None,
+                monitor: None,
+                clipping: crate::rendered::ClipOverlay::NONE,
+                navigator: true,
+                thumbnail: true,
+                samples: false,
+                scope: false,
+                overlay,
+                ai: None,
+                drawn: Vec::new(),
+                hdr: None,
+                measure_crop: None,
+            });
+            loop {
+                match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+                    Event::Rendered {
+                        thumbnail,
+                        stage,
+                        id: i,
+                        ..
+                    } if i == id && stage != RenderStage::Draft => return thumbnail.is_some(),
+                    Event::Failed { error, .. } => panic!("{error}"),
+                    _ => {}
+                }
+            }
+        };
+        assert!(thumbnail(crate::app::worker::Overlay::None));
+        assert!(!thumbnail(crate::app::worker::Overlay::Sharpening(
+            SharpeningPreview::Amount
+        )));
+    }
+    /// At 100% a sharpening view's blur reaches past the region as the
+    /// sharpening's does: its edges are as in the view of the whole photo.
+    #[test]
+    fn a_sharpening_view_of_a_region_matches_the_whole_photos() {
+        use crate::develop::sharpening::SharpeningPreview;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = renderer(tx, egui::Context::default());
+        let image = image();
+        let recipe = Recipe {
+            sharpening: 0.8,
+            sharpening_radius: 3.,
+            sharpening_masking: 0.5,
+            ..Default::default()
+        };
+        let mut id = 0;
+        let mut view = |region: Option<[u32; 4]>| {
+            id += 1;
+            worker.submit(RenderJob {
+                id,
+                pane: Pane::After,
+                image: image.clone(),
+                max_edge: 240,
+                cancel: Arc::new(AtomicBool::new(false)),
+                recipe: recipe.clone(),
+                region,
+                monitor: None,
+                clipping: crate::rendered::ClipOverlay::NONE,
+                navigator: false,
+                thumbnail: false,
+                samples: false,
+                scope: false,
+                overlay: crate::app::worker::Overlay::Sharpening(SharpeningPreview::Radius),
+                ai: None,
+                drawn: Vec::new(),
+                hdr: None,
+                measure_crop: None,
+            });
+            loop {
+                match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+                    Event::Rendered {
+                        preview: Preview::Pixels { display_rgb, .. },
+                        stage,
+                        id: i,
+                        ..
+                    } if i == id && stage != RenderStage::Draft => return display_rgb,
+                    Event::Failed { error, .. } => panic!("{error}"),
+                    _ => {}
+                }
+            }
+        };
+        let whole = view(None);
+        assert_eq!(whole.len(), 240 * 160 * 3, "the whole photo, unreduced");
+        let [x, y, w, h] = [40, 30, 100, 80];
+        let region = view(Some([x, y, w, h]));
+        let cropped: Vec<u8> = (y..y + h)
+            .flat_map(|row| {
+                let start = 3 * (row * 240 + x) as usize;
+                whole[start..start + 3 * w as usize].to_vec()
+            })
+            .collect();
+        assert_eq!(region, cropped);
     }
     /// While a Sharpening slider is held with Alt, its view comes at full
     /// resolution only: a reduced preview, sharpened at another scale, would

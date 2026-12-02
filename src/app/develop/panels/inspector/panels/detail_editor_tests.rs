@@ -90,3 +90,32 @@ fn a_sharpening_slider_held_with_alt_shows_its_view_while_held() {
     assert_eq!(e.overlay(), Overlay::None, "no view without Alt");
     frame(&ctx, &mut e, none, button(masking, false, none));
 }
+
+/// The Library's Loupe draws a RAW through Develop's viewport, without the
+/// Detail panel: a Sharpening view still held when Develop was left (E
+/// pressed as Alt was let go, say) ends there, as Develop's other views do.
+#[test]
+fn the_loupe_never_shows_a_sharpening_view() -> anyhow::Result<()> {
+    let (_d, mut e, ids) = crate::app::testing::editor_with_catalog(&["a.RAF"])?;
+    e.library.as_mut().unwrap().select(Some(ids[0]));
+    e.library.as_mut().unwrap().open_loupe();
+    e.document.catalog_photo = Some(ids[0]);
+    e.loupe_tried = Some(ids[0]);
+    e.module = Module::Library;
+    e.view.sharpening_preview = Some(SharpeningPreview::Masking);
+    let ctx = e.context.clone();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1200., 800.),
+            )),
+            ..Default::default()
+        },
+        |ui| e.draw(ui),
+    );
+    output.textures_delta.clear();
+    assert_eq!(e.view.sharpening_preview, None);
+    assert_eq!(e.overlay(), Overlay::None);
+    Ok(())
+}
