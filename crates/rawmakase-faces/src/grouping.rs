@@ -162,6 +162,15 @@ impl Grouper {
         (!cancel.is_cancelled()).then_some(grouper)
     }
 
+    /// [`Grouper::remove`] `gone`, then [`Grouper::insert`] `faces`, unless `cancel` is
+    /// raised before it is done: then `None`, as for [`Grouper::load`]. Taking the
+    /// grouper keeps one that stopped part way from being used.
+    pub fn update(mut self, gone: &[i64], faces: &[FaceEntry], cancel: Cancel<'_>) -> Option<Self> {
+        self.remove_until(gone, cancel);
+        self.insert_until(faces, cancel);
+        (!cancel.is_cancelled()).then_some(self)
+    }
+
     /// Adds faces, or replaces those it has by their id: their vectors, sizes and
     /// confirmations as they are now. A face listed twice counts as its last. A face
     /// smaller than [`GroupingParams::min_group_px`], or whose vector isn't a unit one
@@ -174,7 +183,7 @@ impl Grouper {
     /// the grouper is then to be dropped ([`Grouper::load`]).
     fn insert_until(&mut self, faces: &[FaceEntry], cancel: Cancel<'_>) {
         let ids: Vec<i64> = faces.iter().map(|f| f.id).collect();
-        self.remove(&ids);
+        self.remove_until(&ids, cancel);
         let mut last: BTreeMap<i64, &FaceEntry> = BTreeMap::new();
         for face in faces {
             last.insert(face.id, face);
@@ -242,6 +251,13 @@ impl Grouper {
     /// Takes faces out: deleted, or about to be inserted again as they now are. The
     /// faces that had one among their nearest look for their nearest again.
     pub fn remove(&mut self, ids: &[i64]) {
+        self.remove_until(ids, Cancel::NEVER);
+    }
+
+    /// [`Grouper::remove`], the faces that had a removed one among their nearest left
+    /// without once `cancel` is raised: the grouper is then to be dropped, as after
+    /// [`Grouper::insert_until`].
+    fn remove_until(&mut self, ids: &[i64], cancel: Cancel<'_>) {
         // Only unnamed faces are among anyone's nearest.
         let mut gone = BTreeSet::new();
         for id in ids {
@@ -277,6 +293,9 @@ impl Grouper {
             .collect();
         let unnamed = &self.unnamed;
         let lists = parallel_map(affected.len(), all.len(), |k| {
+            if cancel.is_cancelled() {
+                return Vec::new();
+            }
             let id = affected[k];
             nearest(
                 all.iter().filter(|(o, _)| *o != id).copied(),
@@ -304,9 +323,21 @@ impl Grouper {
     /// The groups and suggestions of the faces as they are now. Group ids are kept from
     /// the last call where the faces still hold them.
     pub fn grouping(&mut self) -> Grouping {
+        self.grouping_of(Cancel::NEVER)
+    }
+
+    /// [`Grouper::grouping`], with the grouper, unless `cancel` is raised before the
+    /// faces are ranked against the people: then `None`, a grouper with only some
+    /// faces ranked being of no use.
+    pub fn grouping_until(mut self, cancel: Cancel<'_>) -> Option<(Self, Grouping)> {
+        let grouping = self.grouping_of(cancel);
+        (!cancel.is_cancelled()).then_some((self, grouping))
+    }
+
+    fn grouping_of(&mut self, cancel: Cancel<'_>) -> Grouping {
         let groups = self.label(self.components());
         self.groups = groups.clone();
-        self.rank();
+        self.rank(cancel);
         let suggestions = self
             .ranks
             .iter()
@@ -443,8 +474,9 @@ impl Grouper {
 
     /// Works out again the two nearest people of the faces that may have changed: the
     /// faces added or rejected for someone against every person, and every face against
-    /// each person whose confirmed faces changed.
-    fn rank(&mut self) {
+    /// each person whose confirmed faces changed. Once `cancel` is raised the faces
+    /// left are given no ranks, and the grouper is to be dropped.
+    fn rank(&mut self, cancel: Cancel<'_>) {
         let stale: Vec<i64> = std::mem::take(&mut self.stale)
             .into_iter()
             .filter(|f| self.unnamed.contains_key(f))
@@ -465,6 +497,9 @@ impl Grouper {
         };
         let stale_set: BTreeSet<i64> = stale.iter().copied().collect();
         let ranked = parallel_map(stale.len(), people.len() * EXEMPLARS, |k| {
+            if cancel.is_cancelled() {
+                return Vec::new();
+            }
             full(self, stale[k])
         });
         for (face, ranked) in stale.into_iter().zip(ranked) {
@@ -480,6 +515,9 @@ impl Grouper {
             .filter(|f| !stale_set.contains(f))
             .collect();
         let updated = parallel_map(faces.len(), dirty.len() * EXEMPLARS, |k| {
+            if cancel.is_cancelled() {
+                return Vec::new();
+            }
             let face = faces[k];
             let vector = &self.unnamed[&face];
             let mut ranked = self.ranks.get(&face).cloned().unwrap_or_default();

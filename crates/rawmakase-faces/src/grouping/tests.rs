@@ -519,3 +519,55 @@ fn a_cancelled_load_gives_no_grouper() {
     assert_eq!(loaded.near, inserted.near);
     assert_eq!(loaded.grouping(), inserted.grouping());
 }
+
+/// Changes and the grouping after them stop part way once cancelled and give no
+/// grouper, as a load does: one with only some faces' neighbours or ranks is of no
+/// use. Not cancelled, they do what removing, inserting and grouping do.
+#[test]
+fn cancelled_changes_and_grouping_give_no_grouper() {
+    use std::sync::atomic::AtomicBool;
+    let faces = crowd();
+    let (first, more) = faces.split_at(faces.len() / 2);
+    let gone: Vec<i64> = first.iter().take(3).map(|f| f.id).collect();
+    let raised = AtomicBool::new(true);
+    let lowered = AtomicBool::new(false);
+    let loaded = || Grouper::load(PARAMS, BTreeMap::new(), first, Cancel::NEVER).unwrap();
+    assert!(loaded().update(&gone, more, Cancel::new(&raised)).is_none());
+    assert!(loaded().grouping_until(Cancel::new(&raised)).is_none());
+    let mut by_hand = loaded();
+    by_hand.remove(&gone);
+    by_hand.insert(more);
+    let updated = loaded().update(&gone, more, Cancel::new(&lowered)).unwrap();
+    assert_eq!(updated.near, by_hand.near);
+    let (_, grouping) = updated.grouping_until(Cancel::new(&lowered)).unwrap();
+    assert_eq!(grouping, by_hand.grouping());
+}
+
+/// A removal once cancelled looks for no face's nearest again: the faces that had a
+/// removed one among theirs are left without, the grouper being of no use then.
+/// Not cancelled, they find their nearest again.
+#[test]
+fn a_cancelled_removal_looks_for_no_nearest() {
+    use std::sync::atomic::AtomicBool;
+    let faces = crowd();
+    // Three of the last person's 13 faces: the others still have near ones.
+    let gone: Vec<i64> = vec![73, 74, 75];
+    let loaded = || Grouper::load(PARAMS, BTreeMap::new(), &faces, Cancel::NEVER).unwrap();
+    let had: Vec<i64> = loaded()
+        .near
+        .iter()
+        .filter(|(id, list)| !gone.contains(id) && list.iter().any(|(_, o)| gone.contains(o)))
+        .map(|(id, _)| *id)
+        .collect();
+    assert!(!had.is_empty(), "a removed face was someone's nearest");
+    let raised = AtomicBool::new(true);
+    let mut stopped = loaded();
+    stopped.remove_until(&gone, Cancel::new(&raised));
+    assert!(had.iter().all(|id| stopped.near[id].is_empty()));
+    let mut done = loaded();
+    done.remove_until(&gone, Cancel::NEVER);
+    assert!(had.iter().any(|id| !done.near[id].is_empty()));
+    let mut removed = loaded();
+    removed.remove(&gone);
+    assert_eq!(done.near, removed.near);
+}
