@@ -5,7 +5,7 @@ use super::sampling;
 use super::{Processor, develop::DeviceSamples};
 use crate::{
     camera_data::{CameraImage, Coverage},
-    develop::stage_cache::SampleKey,
+    develop::stage_cache::{Keyed as _, Same, SampleKey},
 };
 use anyhow::{Result, ensure};
 use rawmakase_cancel::Cancel;
@@ -18,17 +18,19 @@ const SAMPLES: usize = 4;
 pub(super) struct Resident {
     /// sample_region, with its layout.
     pipelines: Vec<(wgpu::BindGroupLayout, wgpu::ComputePipeline)>,
-    pub(super) photo: Option<(Arc<CameraImage>, wgpu::Buffer)>,
+    /// Current photo on the device, keyed weakly so the GPU cache never keeps the
+    /// CPU image alive after the caller drops it.
+    pub(super) photo: Option<(Same<CameraImage>, wgpu::Buffer)>,
     /// The photo's transparency mask, four values to a `u32`, kept by the mask
-    /// it was made of: a pyramid level shares the photo's.
-    coverage: Option<(Arc<Coverage>, wgpu::Buffer)>,
+    /// it was made of (weakly): a pyramid level shares the photo's.
+    coverage: Option<(Same<Coverage>, wgpu::Buffer)>,
     pub(super) samples: Vec<(SampleKey, Arc<DeviceSamples>)>,
     /// The other image's state (Fit renders a pyramid level, 100% the photo), so
     /// switching views does not upload again.
     parked: Option<Parked>,
 }
 struct Parked {
-    photo: (Arc<CameraImage>, wgpu::Buffer),
+    photo: (Same<CameraImage>, wgpu::Buffer),
     samples: Vec<(SampleKey, Arc<DeviceSamples>)>,
 }
 const SAMPLE: usize = 0;
@@ -92,19 +94,19 @@ impl Resident {
     }
     pub(super) fn photo_buffer(&self, image: &Arc<CameraImage>) -> Option<wgpu::Buffer> {
         if let Some((kept, buf)) = &self.photo
-            && Arc::ptr_eq(kept, image)
+            && kept.is(image)
         {
             return Some(buf.clone());
         }
         if let Some(parked) = &self.parked
-            && Arc::ptr_eq(&parked.photo.0, image)
+            && parked.photo.0.is(image)
         {
             return Some(parked.photo.1.clone());
         }
         None
     }
     #[cfg(test)]
-    pub(super) fn parked_photo(&self) -> Option<(&Arc<CameraImage>, &wgpu::Buffer)> {
+    pub(super) fn parked_photo(&self) -> Option<(&Same<CameraImage>, &wgpu::Buffer)> {
         self.parked.as_ref().map(|p| (&p.photo.0, &p.photo.1))
     }
     pub(super) fn has_sample_buffers(
@@ -133,9 +135,9 @@ impl Resident {
     /// Makes `image` current if it is parked, parking the current one. On a miss with
     /// no current photo (for example after a cancelled upload or `forget_resident`),
     /// leaves `parked` alone so a retry does not evict a live parked photo.
-    fn switch_to(&mut self, image: &Arc<CameraImage>) -> Switch {
+    fn switch_to(&mut self, key: &Same<CameraImage>) -> Switch {
         if let Some(p) = self.parked.take() {
-            if Arc::ptr_eq(&p.photo.0, image) {
+            if p.photo.0 == *key {
                 self.parked = self.photo.take().map(|photo| Parked {
                     photo,
                     samples: std::mem::take(&mut self.samples),
@@ -246,7 +248,7 @@ impl Processor {
             }));
         };
         if let Some((kept, buffer)) = &resident.coverage
-            && Arc::ptr_eq(kept, mask)
+            && kept.is(mask)
         {
             return Ok(buffer.clone());
         }
@@ -268,7 +270,7 @@ impl Processor {
             wgpu::BufferUsages::STORAGE,
             cancel,
         )?;
-        self.resident().coverage = Some((mask.clone(), buffer.clone()));
+        self.resident().coverage = Some((Same::of(mask), buffer.clone()));
         Ok(buffer)
     }
     /// The photo's buffer, uploaded once while it stays the current photo.
@@ -277,22 +279,19 @@ impl Processor {
         image: &Arc<CameraImage>,
         cancel: Cancel<'_>,
     ) -> Result<wgpu::Buffer> {
+        let key = Same::of(image);
         let resident = self.resident();
         if let Some((kept, buffer)) = &resident.photo
-            && Arc::ptr_eq(kept, image)
+            && *kept == key
         {
             return Ok(buffer.clone());
         }
-        let mut released = match resident.switch_to(image) {
+        let mut released = match resident.switch_to(&key) {
             Switch::Hit => return Ok(resident.photo.as_ref().unwrap().1.clone()),
             Switch::Miss { evicted } => evicted,
         };
         // A photo nothing else holds any more (another photo was opened) is not kept.
-        if resident
-            .parked
-            .as_ref()
-            .is_some_and(|p| Arc::strong_count(&p.photo.0) == 1)
-        {
+        if resident.parked.as_ref().is_some_and(|p| p.photo.0.gone()) {
             resident.parked = None;
             released = true;
         }
@@ -301,7 +300,7 @@ impl Processor {
         }
         let buffer =
             self.upload_pixels("Photo", &image.pixels, wgpu::BufferUsages::STORAGE, cancel)?;
-        self.resident().photo = Some((image.clone(), buffer.clone()));
+        self.resident().photo = Some((key, buffer.clone()));
         Ok(buffer)
     }
     fn buffer(&self, label: &str, bytes: u64) -> wgpu::Buffer {
@@ -387,21 +386,15 @@ impl Processor {
     /// Lets go of `image` and its buffer if the resident path keeps it (current or
     /// parked): an image about to be replaced (an AI Denoise blend at another Amount)
     /// need not stay alive while its successor is made.
-    pub(crate) fn forget_resident(&mut self, image: &Arc<CameraImage>) {
+    pub(crate) fn forget_resident(&mut self, image: &Same<CameraImage>) {
         let mut released = false;
         if let Some(r) = &mut self.resident {
-            if r.photo
-                .as_ref()
-                .is_some_and(|(kept, _)| Arc::ptr_eq(kept, image))
-            {
+            if r.photo.as_ref().is_some_and(|(kept, _)| kept == image) {
                 r.photo = None;
                 r.samples.clear();
                 released = true;
             }
-            if r.parked
-                .as_ref()
-                .is_some_and(|p| Arc::ptr_eq(&p.photo.0, image))
-            {
+            if r.parked.as_ref().is_some_and(|p| p.photo.0 == *image) {
                 r.parked = None;
                 released = true;
             }
@@ -422,28 +415,18 @@ impl Processor {
     /// recipe the device doesn't render; any after this path failed) uploads none,
     /// and the photo before it would stay, its cached stages with it.
     pub(crate) fn forget_gone(&mut self) {
-        use crate::develop::stage_cache::Keyed as _;
         let mut released = false;
         if let Some(r) = &mut self.resident {
-            if r.photo
-                .as_ref()
-                .is_some_and(|(kept, _)| Arc::strong_count(kept) == 1)
-            {
+            if r.photo.as_ref().is_some_and(|(kept, _)| kept.gone()) {
                 r.photo = None;
                 r.samples.clear();
                 released = true;
             }
-            if r.parked
-                .as_ref()
-                .is_some_and(|p| Arc::strong_count(&p.photo.0) == 1)
-            {
+            if r.parked.as_ref().is_some_and(|p| p.photo.0.gone()) {
                 r.parked = None;
                 released = true;
             }
-            if r.coverage
-                .as_ref()
-                .is_some_and(|(kept, _)| Arc::strong_count(kept) == 1)
-            {
+            if r.coverage.as_ref().is_some_and(|(kept, _)| kept.gone()) {
                 r.coverage = None;
                 released = true;
             }

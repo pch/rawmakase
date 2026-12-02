@@ -249,7 +249,9 @@ fn incremental_tiles_match_a_full_rebuild() {
     ops.push(spot(RetouchMode::Clone, &im, [650., 60.], 10., [-40., 0.]));
     let after = cache.get(&base, heals(&ops), Cancel::new(&cancel)).unwrap();
     // Only tiles near the new spot changed.
-    let rects = cache.changed_from(&before).unwrap();
+    let rects = cache
+        .changed_from(&crate::develop::stage_cache::Same::of(&before))
+        .unwrap();
     assert!(rects.iter().all(|r| r[0] >= 512 && r[3] <= 256));
     for (i, (a, b)) in before.pixels.iter().zip(&after.pixels).enumerate() {
         if a != b {
@@ -430,10 +432,19 @@ fn the_photo_without_spots_offers_no_change_to_lay_over_it() {
     cache
         .get(&base, heals(&both), Cancel::new(&cancel))
         .unwrap();
-    assert!(cache.changed_from(&with_a).is_some(), "A to A and B");
+    assert!(
+        cache
+            .changed_from(&crate::develop::stage_cache::Same::of(&with_a))
+            .is_some(),
+        "A to A and B"
+    );
     let none = cache
         .get(&base, Retouching::default(), Cancel::new(&cancel))
         .unwrap();
     assert!(std::sync::Arc::ptr_eq(&none, &base));
-    assert!(cache.changed_from(&with_a).is_none());
+    assert!(
+        cache
+            .changed_from(&crate::develop::stage_cache::Same::of(&with_a))
+            .is_none()
+    );
 }

@@ -161,6 +161,12 @@ impl<T> Same<T> {
     pub(crate) fn of(value: &Arc<T>) -> Self {
         Self(Arc::downgrade(value))
     }
+    pub(crate) fn is(&self, value: &Arc<T>) -> bool {
+        std::ptr::eq(self.0.as_ptr(), Arc::as_ptr(value))
+    }
+    pub(crate) fn as_ptr(&self) -> *const T {
+        self.0.as_ptr()
+    }
 }
 impl<T> Keyed for Same<T> {
     fn gone(&self) -> bool {

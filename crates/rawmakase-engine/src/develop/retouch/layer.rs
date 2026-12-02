@@ -205,15 +205,21 @@ fn tile_rects(tiles: &BTreeSet<(i32, i32)>, width: u32, height: u32) -> Vec<Pixe
 /// The preview's retouched image, updated incrementally.
 #[derive(Default)]
 pub(crate) struct RetouchCache {
-    base: Option<Arc<CameraImage>>,
+    /// Source image the retouched result was built from, held weakly so the cache
+    /// never keeps the decode alive after the caller drops it.
+    base: Option<crate::develop::stage_cache::Same<CameraImage>>,
     ops: Vec<RetouchOp>,
     red_eye: Vec<RedEyeOp>,
     image: Option<Arc<CameraImage>>,
     /// The previous image (weakly, so its pixels are freed) and the rectangles where
     /// the current one differs from it.
     change: Option<(Weak<CameraImage>, Vec<PixelRect>)>,
-    /// The last Color and luminance noise reduction: its source, settings and result.
-    denoised: Option<(Arc<CameraImage>, Denoise, Arc<CameraImage>)>,
+    /// The last Color and luminance noise reduction: its source (weakly), settings and result.
+    denoised: Option<(
+        crate::develop::stage_cache::Same<CameraImage>,
+        Denoise,
+        Arc<CameraImage>,
+    )>,
 }
 impl RetouchCache {
     /// `base` with `ops` applied. The previous result is reused where no change
@@ -227,7 +233,7 @@ impl RetouchCache {
         // No spots (Before, or a recipe without any) is the photo itself, and
         // leaves what was built: going back to the spots costs nothing, where
         // rebuilding them all (an AI spot's matching at full size) takes long.
-        let same_base = self.base.as_ref().is_some_and(|b| Arc::ptr_eq(b, base));
+        let same_base = self.base.as_ref().is_some_and(|b| b.is(base));
         if ops.is_empty() {
             // The photo itself isn't what the last change made, so that change
             // can't be laid over it. Another photo's retouched image is let go
@@ -283,7 +289,7 @@ impl RetouchCache {
         };
         // Another photo's image shares nothing with this one.
         self.change = same_base.then(|| (Arc::downgrade(&previous), rects));
-        self.base = Some(base.clone());
+        self.base = Some(crate::develop::stage_cache::Same::of(base));
         self.ops = ops.retouch.to_vec();
         self.red_eye = ops.red_eye.to_vec();
         self.image = Some(image.clone());
@@ -315,7 +321,7 @@ impl RetouchCache {
             return Ok(source.clone());
         };
         if let Some((s, last, out)) = &self.denoised
-            && Arc::ptr_eq(s, source)
+            && s.is(source)
             && *last == d
         {
             return Ok(out.clone());
@@ -333,7 +339,11 @@ impl RetouchCache {
             }
             b.run_pyramid(cancel, |gpu| gpu.denoise(base, chroma, luminance, cancel))
         })?;
-        self.denoised = Some((source.clone(), d, out.clone()));
+        self.denoised = Some((
+            crate::develop::stage_cache::Same::of(source),
+            d,
+            out.clone(),
+        ));
         Ok(out)
     }
     /// The last noise-reduced image, when the next [`Self::denoised_with`] of `source` with
@@ -344,11 +354,25 @@ impl RetouchCache {
         d: Option<&Denoise>,
     ) -> Option<Arc<CameraImage>> {
         let (s, last, out) = self.denoised.as_ref()?;
-        (!(Arc::ptr_eq(s, source) && Some(last) == d)).then(|| out.clone())
+        (!(s.is(source) && Some(last) == d)).then(|| out.clone())
     }
     /// Whether `image` is the retouched image this cache holds.
-    pub(crate) fn holds(&self, image: &Arc<CameraImage>) -> bool {
-        self.image.as_ref().is_some_and(|i| Arc::ptr_eq(i, image))
+    pub(crate) fn holds(&self, image: &crate::develop::stage_cache::Same<CameraImage>) -> bool {
+        self.image.as_ref().is_some_and(|i| image.is(i))
+    }
+    /// Lets go of cached results whose source image is gone.
+    pub(crate) fn forget_gone(&mut self) {
+        use crate::develop::stage_cache::Keyed as _;
+        if self.denoised.as_ref().is_some_and(|(s, ..)| s.gone()) {
+            self.denoised = None;
+        }
+        if self.base.as_ref().is_some_and(|b| b.gone()) {
+            self.base = None;
+            self.image = None;
+            self.change = None;
+            self.ops.clear();
+            self.red_eye.clear();
+        }
     }
     /// Lets go of the noise-reduced image and everything built on it.
     pub(crate) fn forget_denoised(&mut self) {
@@ -359,8 +383,11 @@ impl RetouchCache {
     }
     /// Whether `image` is what the last change replaced; then the current image
     /// differs from it only in the returned rectangles.
-    pub(crate) fn changed_from(&self, image: &Arc<CameraImage>) -> Option<&[PixelRect]> {
+    pub(crate) fn changed_from(
+        &self,
+        image: &crate::develop::stage_cache::Same<CameraImage>,
+    ) -> Option<&[PixelRect]> {
         let (previous, rects) = self.change.as_ref()?;
-        std::ptr::eq(previous.as_ptr(), Arc::as_ptr(image)).then_some(rects.as_slice())
+        std::ptr::eq(previous.as_ptr(), image.as_ptr()).then_some(rects.as_slice())
     }
 }

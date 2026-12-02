@@ -14,8 +14,9 @@ use std::sync::Arc;
 #[derive(Default)]
 pub struct PreviewRenderer {
     backend: Backend,
-    /// Resolution pyramid of the current photo's recovered image, for Fit and
-    /// zoomed-out renders. Holding the recovered image keeps its identity unique.
+    /// Resolution pyramid of the current photo's recovered (or denoised/retouched) image,
+    /// for Fit and zoomed-out renders. Keyed weakly so the pyramid never keeps the
+    /// full-resolution decode alive once the caller drops it.
     pyramid: Option<Pyramid>,
     /// Stage results reused while only color and tone change.
     cache: StageCache,
@@ -176,16 +177,17 @@ impl PreviewRenderer {
         let Some(old) = self.retouch.replaced_by(&recovered, d.as_ref()) else {
             return Ok(());
         };
+        let old_key = super::stage_cache::Same::of(&old);
         if self
             .pyramid
             .as_ref()
-            .is_some_and(|p| Arc::ptr_eq(p.source(), &old) || self.retouch.holds(p.source()))
+            .is_some_and(|p| *p.source() == old_key || self.retouch.holds(p.source()))
         {
             self.pyramid = None;
         }
         self.retouch.forget_denoised();
         if let Some(gpu) = &mut self.backend.gpu {
-            gpu.forget_resident(&old);
+            gpu.forget_resident(&old_key);
         }
         Ok(())
     }
@@ -278,6 +280,17 @@ impl PreviewRenderer {
     /// be told and goes ([`StageCache::forget_gone`]), with what the device still
     /// holds of it, whether or not this render uploaded anything.
     fn forget_gone(&mut self) {
+        self.retouch.forget_gone();
+        // Keep a pyramid whose source was just replaced by an incremental retouch edit on
+        // the same live photo so the next Fit or histogram render patches only the changed
+        // tiles (`Pyramid::update`) instead of rebuilding the whole pyramid.
+        if self
+            .pyramid
+            .as_ref()
+            .is_some_and(|p| p.source_gone() && self.retouch.changed_from(p.source()).is_none())
+        {
+            self.pyramid = None;
+        }
         self.cache.forget_gone();
         if let Some(gpu) = &mut self.backend.gpu {
             // An image the device held may be one a cache entry just let go of, and
@@ -600,20 +613,16 @@ impl PreviewRenderer {
             Some(&mut self.backend),
         )?;
         match &mut self.pyramid {
-            Some(p) if Arc::ptr_eq(p.source(), &source.image) => {}
+            Some(p) if p.source().is(&source.image) => {}
             Some(p) if self.retouch.changed_from(p.source()).is_some() => {
                 let rects = self.retouch.changed_from(p.source()).unwrap().to_vec();
-                p.update(source.image.clone(), &rects);
+                p.update(&source.image, &rects);
             }
-            _ => self.pyramid = Some(Pyramid::new(source.image.clone())),
+            _ => self.pyramid = Some(Pyramid::new(&source.image)),
         }
         let pyramid = self.pyramid.as_mut().unwrap();
-        let full = quality::Retouched {
-            image: pyramid.source().clone(),
-            unretouched: source.unretouched,
-            recovered: source.recovered,
-        };
-        Ok((pyramid.level_for(needed), full))
+        let level = pyramid.level_for(&source.image, needed);
+        Ok((level, source))
     }
     #[cfg(test)]
     pub(crate) fn finish(
@@ -985,6 +994,96 @@ mod tests {
         assert_eq!(again.pixels, first.pixels);
         assert_eq!(kept(&p), kept(&fresh));
     }
+    /// Dropping a photo frees its highlight-recovered image immediately without waiting
+    /// for another render: neither the pyramid nor the stage or retouch caches keep a
+    /// strong reference to the level-0 decode.
+    #[test]
+    fn dropping_a_photo_releases_its_recovered_image_immediately() {
+        let mut p = PreviewRenderer::default();
+        let mut r = Recipe {
+            shadows: 0.25,
+            ..Default::default()
+        };
+        r.noise_chroma = 0.;
+        r.noise_luma = 0.;
+        let a = image(400, 300, 0.25);
+        p.render(&a, &r, 60, None, Cancel::NEVER).unwrap();
+        p.render(&a, &r, 0, Some([0, 0, 100, 80]), Cancel::NEVER)
+            .unwrap();
+        let weak = Arc::downgrade(a.recovered.get().unwrap());
+        assert_eq!(
+            weak.strong_count(),
+            1,
+            "only the photo itself should hold recovered strongly"
+        );
+        drop(a);
+        assert_eq!(
+            weak.strong_count(),
+            0,
+            "caches must not hold recovered alive after drop(photo)"
+        );
+        assert!(p.pyramid.as_ref().unwrap().source_gone());
+    }
+    /// Editing a retouch spot at 100% keeps the existing pyramid alive across `forget_gone`
+    /// so the subsequent Fit / whole-photo histogram render updates only the changed tiles
+    /// (`Pyramid::update`) instead of rebuilding the whole pyramid from scratch.
+    #[test]
+    fn retouch_edit_at_100_keeps_pyramid_for_incremental_update() {
+        use crate::model::retouch::{RetouchMode, RetouchOp, RetouchShape};
+        let mut p = PreviewRenderer::default();
+        let a = image(400, 300, 0.25);
+        let mut r = Recipe::default();
+        r.retouch.push(RetouchOp {
+            mode: RetouchMode::Clone,
+            shape: RetouchShape::Spot {
+                center: [0.25, 0.25],
+                radius: 0.04,
+            },
+            feather: 0.5,
+            opacity: 1.,
+            offset: [0.1, 0.05],
+            patch: None,
+        });
+        // Initial Fit builds `self.pyramid` on retouched image R1.
+        p.render(&a, &r, 100, None, Cancel::NEVER).unwrap();
+        let r1_source = p.pyramid.as_ref().unwrap().source().clone();
+        // Adding a second spot at 100% replaces R1 with R2; `forget_gone` must keep the
+        // pyramid because `retouch.changed_from(R1)` can update it incrementally.
+        r.retouch.push(RetouchOp {
+            mode: RetouchMode::Clone,
+            shape: RetouchShape::Spot {
+                center: [0.7, 0.6],
+                radius: 0.04,
+            },
+            feather: 0.5,
+            opacity: 1.,
+            offset: [-0.1, -0.05],
+            patch: None,
+        });
+        p.render(&a, &r, 0, Some([0, 0, 100, 80]), Cancel::NEVER)
+            .unwrap();
+        let kept = p
+            .pyramid
+            .as_ref()
+            .expect("100% retouch edit must not evict pyramid needed for incremental update");
+        assert!(*kept.source() == r1_source);
+        assert!(p.retouch.changed_from(kept.source()).is_some());
+        // The next Fit render patches the existing pyramid and matches a fresh renderer.
+        let fit = p.render(&a, &r, 100, None, Cancel::NEVER).unwrap();
+        let fresh = PreviewRenderer::default()
+            .render(&a, &r, 100, None, Cancel::NEVER)
+            .unwrap();
+        assert_eq!(fit.pixels, fresh.pixels);
+        assert!(*p.pyramid.as_ref().unwrap().source() != r1_source);
+        // Dropping `a` still releases everything cleanly on the next render.
+        let weak = Arc::downgrade(a.recovered.get().unwrap());
+        drop(a);
+        assert_eq!(weak.strong_count(), 0);
+        let b = image(200, 150, 0.4);
+        p.render(&b, &Recipe::default(), 100, None, Cancel::NEVER)
+            .unwrap();
+        assert!(!p.pyramid.as_ref().unwrap().source_gone());
+    }
     /// A decode that holds one buffer with its recovered image, as the app opens
     /// one, previews as a decode with a buffer of its own does: Fit from the
     /// pyramid of its recovered image, by identity, and regions from that image.
@@ -1019,10 +1118,7 @@ mod tests {
                 .unwrap();
             assert_eq!(own.pixels, shared.pixels, "{edge} {region:?}");
         }
-        assert!(Arc::ptr_eq(
-            q.pyramid.as_ref().unwrap().source(),
-            &recovered
-        ));
+        assert!(q.pyramid.as_ref().unwrap().source().is(&recovered));
         assert!(
             one.pixels.shares_buffer(&recovered.pixels),
             "rendering copied the decode out"
@@ -1037,12 +1133,19 @@ mod tests {
         let fit = p.render(&a, &r, 60, None, Cancel::new(&cancel)).unwrap();
         assert_eq!((fit.width, fit.height), (60, 45));
         let source = p.pyramid.as_ref().unwrap().source().clone();
-        assert!(Arc::ptr_eq(&source, a.recovered.get().unwrap()));
-        assert_eq!(p.pyramid.as_mut().unwrap().level_for(60.).width, 100);
+        assert!(source.is(a.recovered.get().unwrap()));
+        assert_eq!(
+            p.pyramid
+                .as_mut()
+                .unwrap()
+                .level_for(a.recovered.get().unwrap(), 60.)
+                .width,
+            100
+        );
         let b = image(400, 300, 0.6);
         let other = p.render(&b, &r, 60, None, Cancel::new(&cancel)).unwrap();
         assert_ne!(fit.pixels, other.pixels);
-        assert!(!Arc::ptr_eq(p.pyramid.as_ref().unwrap().source(), &source));
+        assert!(*p.pyramid.as_ref().unwrap().source() != source);
         // Regions and full-size views always use the full image.
         let region = p
             .render(&a, &r, 0, Some([0, 0, 10, 10]), Cancel::new(&cancel))

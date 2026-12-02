@@ -4395,7 +4395,7 @@ fn sliced_upload_cancellation_and_prompt_release_lifecycle() -> Result<()> {
         .unwrap()
         .parked_photo()
         .expect("previous photo must remain parked after cancelled upload");
-    assert!(Arc::ptr_eq(parked_img, &img_a));
+    assert!(parked_img.is(&img_a));
     assert_eq!(*parked_buf, buf_a);
     // Retrying img_b uploads it while keeping img_a parked with the same buffer.
     let _buf_b = reuse_gpu.photo(&img_b, Cancel::NEVER)?;
@@ -4405,7 +4405,7 @@ fn sliced_upload_cancellation_and_prompt_release_lifecycle() -> Result<()> {
         .unwrap()
         .parked_photo()
         .expect("parked photo must survive retry of cancelled upload");
-    assert!(Arc::ptr_eq(parked_img, &img_a));
+    assert!(parked_img.is(&img_a));
     assert_eq!(*parked_buf, buf_a);
     // Switching back to img_a hits the parked buffer without re-uploading.
     assert_eq!(reuse_gpu.photo(&img_a, Cancel::NEVER)?, buf_a);
