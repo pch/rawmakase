@@ -999,7 +999,8 @@ impl Editor {
             }
         };
         let label = if let Some(index) = target.mask {
-            format!("Mask {} {}", index + 1, param.label(channel))
+            let mask = &self.document.edit.recipe().masks[index];
+            format!("{} {}", mask.display_name(index), param.label(channel))
         } else {
             param.label(channel)
         };
