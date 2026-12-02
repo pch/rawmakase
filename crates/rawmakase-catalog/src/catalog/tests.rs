@@ -1688,14 +1688,16 @@ fn raw_paths_for_camera_filters_jpegs_before_capping_and_includes_alias_fallback
     // Add a virtual copy of the RAW master; copies must not be duplicated in the list.
     cat.create_virtual_copy(raw_id.unwrap())?;
 
+    let resolved_folder = cat.folders()?[0].path.clone();
     let paths = cat.raw_paths_for_camera("ILCE-7M4")?;
-    assert_eq!(paths[0], folder.join("z_raw.ARW"));
+    assert!(paths.iter().all(|p| p.is_file()), "got {paths:?}");
+    assert_eq!(paths[0], resolved_folder.join("z_raw.ARW"));
     // Matched RAW first, then 1 per distinct remaining RAW camera (2 other bodies).
     assert_eq!(paths.len(), 3, "got {paths:?}");
     assert!(paths.iter().all(|p| p.extension() != Some("JPG".as_ref())));
-    assert!(paths.contains(&folder.join("other_1.CR3")));
-    assert!(!paths.contains(&folder.join("other_2.CR3")));
-    assert!(paths.contains(&folder.join("third.NEF")));
+    assert!(paths.contains(&resolved_folder.join("other_1.CR3")));
+    assert!(!paths.contains(&resolved_folder.join("other_2.CR3")));
+    assert!(paths.contains(&resolved_folder.join("third.NEF")));
     assert!(cat.raw_paths_for_camera("   ")?.is_empty());
     Ok(())
 }
