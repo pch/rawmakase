@@ -1624,3 +1624,40 @@ fn the_vectorscope_follows_the_previews_frames() {
     e.events(&ctx);
     assert!(e.vectorscope_due().is_none());
 }
+
+/// A frame that both moves a slider and changes what the render shows over the
+/// photo, as letting go of Alt mid-drag ends the threshold view, cancels the
+/// running render: it would show the threshold view again after it was let go.
+#[test]
+fn a_render_of_a_view_left_mid_drag_never_shows() {
+    use crate::app::develop::clipping::ClipSide;
+    let ctx = egui::Context::default();
+    let (mut e, _) = editor_with_blue_photo(
+        &ctx,
+        crate::app::preferences::session::Session::default(),
+        true,
+    );
+    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    let (taken_tx, taken) = std::sync::mpsc::channel();
+    let (_release, release) = std::sync::mpsc::channel();
+    e.renderer = worker::holding(taken_tx, release);
+    e.view.viewport = Vec2::new(40., 40.);
+    // Alt held on Whites: its render of the threshold view is taken and runs.
+    in_edit_frame(&ctx, &mut e, |e| {
+        e.view.clipping.set_threshold(Some(ClipSide::Highlights));
+        e.document.edit.recipe_mut().whites = 0.2;
+    });
+    let threshold = e.preview.task.id();
+    assert_eq!(
+        taken.recv_timeout(std::time::Duration::from_secs(5)),
+        Ok(threshold)
+    );
+    // Alt let go while the slider moves on, in one frame.
+    in_edit_frame(&ctx, &mut e, |e| e.document.edit.recipe_mut().whites = 0.3);
+    assert_eq!(e.view.clipping.overlay().threshold, None);
+    assert!(e.preview.task.id() > threshold);
+    assert!(
+        e.preview.request(threshold).is_none(),
+        "the threshold render is dropped"
+    );
+}
