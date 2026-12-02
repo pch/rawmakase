@@ -801,6 +801,7 @@ impl Editor {
             step,
             r,
             view,
+            metadata,
             &negative_view,
             &palette,
         ));
