@@ -203,6 +203,7 @@ pub(super) fn delete_photo(w: &mut Write<'_>, id: PhotoId) -> Result<()> {
         sql!("DELETE FROM photo_import_facts WHERE photo=?"),
         sql!("DELETE FROM photo_imports WHERE photo=?"),
         sql!("DELETE FROM stack_photos WHERE photo=?"),
+        sql!("DELETE FROM photo_notes WHERE photo=?"),
     ]
     .into_iter()
     .chain(super::descriptive::DELETE_ROWS)

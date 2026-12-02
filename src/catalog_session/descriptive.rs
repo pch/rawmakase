@@ -1,4 +1,4 @@
-//! Title, caption, creator, copyright, location and keywords, and virtual
+//! Title, caption, note, creator, copyright, location and keywords, and virtual
 //! copies with their Copy Names: changes to the catalog
 //! that the session's lists must follow.
 use super::CatalogSession;
@@ -22,6 +22,13 @@ pub(crate) enum DescriptiveEdit {
     RemoveKeyword(i64),
     /// Moves the capture time by seconds (Edit Capture Time).
     ShiftCapture(i64),
+    /// The note, kept in the catalog only; empty takes it away.
+    Note(String),
+    /// Default-language texts and the note together, as one change.
+    Fields {
+        texts: Vec<(TextField, String)>,
+        note: Option<String>,
+    },
 }
 
 /// A change to the Keyword List itself, as its panel makes them.
@@ -82,6 +89,10 @@ impl CatalogSession {
             DescriptiveEdit::RemoveKeyword(keyword) => self.catalog.remove_keyword(ids, keyword),
             DescriptiveEdit::ShiftCapture(seconds) => {
                 self.catalog.shift_capture(ids, seconds).map(drop)
+            }
+            DescriptiveEdit::Note(text) => self.catalog.set_note(ids, &text),
+            DescriptiveEdit::Fields { texts, note } => {
+                self.catalog.set_fields(ids, &texts, note.as_deref())
             }
         }?;
         let after = self.catalog.metadata_snapshot(ids)?;

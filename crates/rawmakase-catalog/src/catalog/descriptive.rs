@@ -32,6 +32,8 @@ pub struct MetadataSnapshot {
     /// The capture time it sorts by (`photos.captured`), which a capture
     /// override changes.
     pub captured: String,
+    /// Its note; empty for none.
+    pub note: String,
 }
 
 impl Catalog {
@@ -49,19 +51,30 @@ impl Catalog {
     /// its other languages; empty text clears the field, every language.
     /// One transaction.
     pub fn set_text(&mut self, ids: &[PhotoId], field: TextField, text: &str) -> Result<()> {
-        self.update_descriptive(ids, |d| {
-            let slot = d.text_mut(field);
-            *slot = Some(if text.is_empty() {
-                Value::Cleared
-            } else {
-                let mut langs = match slot.take() {
-                    Some(Value::Set(langs)) => langs,
-                    _ => LangAlt::default(),
-                };
-                langs.0.retain(|(lang, _)| lang != DEFAULT_LANG);
-                langs.0.insert(0, (DEFAULT_LANG.into(), text.into()));
-                Value::Set(langs)
-            });
+        self.update_descriptive(ids, |d| set_default_text(d, field, text))
+    }
+    /// `set_text` for each of `texts`, and `set_note` with `note` when given,
+    /// on every photo given, in one transaction.
+    pub fn set_fields(
+        &mut self,
+        ids: &[PhotoId],
+        texts: &[(TextField, String)],
+        note: Option<&str>,
+    ) -> Result<()> {
+        self.db.write(|w| {
+            for &id in ids {
+                if !texts.is_empty() {
+                    let mut d = read(w, id)?;
+                    for (field, text) in texts {
+                        set_default_text(&mut d, *field, text);
+                    }
+                    write(w, id, &d)?;
+                }
+                if let Some(note) = note {
+                    write_note(w, id, note)?;
+                }
+            }
+            Ok(())
         })
     }
     /// Sets the creators of every photo given, in order; none clears the field.
@@ -82,6 +95,25 @@ impl Catalog {
     /// Leaves the location of every photo given out, its file's included.
     pub fn clear_location(&mut self, ids: &[PhotoId]) -> Result<()> {
         self.update_descriptive(ids, |d| d.location = Some(Location::Cleared))
+    }
+    /// A photo's note, kept in the catalog only; empty when it has none.
+    pub fn note(&self, id: PhotoId) -> Result<String> {
+        note(&self.db, id)
+    }
+    /// The notes of several photos, by photo, read from one catalog state.
+    pub fn notes_of(&self, ids: &[PhotoId]) -> Result<HashMap<PhotoId, String>> {
+        self.db
+            .snapshot(|s| ids.iter().map(|id| Ok((*id, note(s, *id)?))).collect())
+    }
+    /// Gives every photo given `text` as its note; empty text takes it away.
+    /// One transaction.
+    pub fn set_note(&mut self, ids: &[PhotoId], text: &str) -> Result<()> {
+        self.db.write(|w| {
+            for id in ids {
+                write_note(w, *id, text)?;
+            }
+            Ok(())
+        })
     }
     /// Records a capture time from elsewhere than the file, and sorts the
     /// photo by it.
@@ -175,11 +207,12 @@ impl Catalog {
                         .db
                         .read_optional(sql!("SELECT captured FROM photos WHERE id=?"), &[id])?
                         .context("Unknown photo")?,
+                    note: note(&self.db, *id)?,
                 })
             })
             .collect()
     }
-    /// Puts photos' descriptive metadata and keywords back as snapshotted,
+    /// Puts photos' descriptive metadata, notes and keywords back as snapshotted,
     /// rows that were absent included, in one transaction: Undo and Redo of
     /// a change, `other` being the change's other side (none: everything goes
     /// back). A location the change left alone stays as it is now, so one the
@@ -204,6 +237,15 @@ impl Catalog {
                     restored.location = now.location;
                 }
                 write(w, s.photo, &restored)?;
+                // As the location: a note the change left alone stays as it
+                // is now, so one written elsewhere since isn't undone.
+                let note_kept = other
+                    .iter()
+                    .find(|o| o.photo == s.photo)
+                    .is_some_and(|o| o.note == s.note);
+                if !note_kept {
+                    write_note(w, s.photo, &s.note)?;
+                }
                 if capture_changed {
                     w.execute(
                         sql!("UPDATE photos SET captured=? WHERE id=?"),
@@ -444,6 +486,46 @@ fn keyword(db: &impl Reads, id: i64) -> Result<Keyword> {
     })
 }
 
+/// Replaces the default language of `field`, keeping its other languages;
+/// empty text clears the field, every language.
+fn set_default_text(d: &mut Descriptive, field: TextField, text: &str) {
+    let slot = d.text_mut(field);
+    *slot = Some(if text.is_empty() {
+        Value::Cleared
+    } else {
+        let mut langs = match slot.take() {
+            Some(Value::Set(langs)) => langs,
+            _ => LangAlt::default(),
+        };
+        langs.0.retain(|(lang, _)| lang != DEFAULT_LANG);
+        langs.0.insert(0, (DEFAULT_LANG.into(), text.into()));
+        Value::Set(langs)
+    });
+}
+
+/// A photo's note; empty when it has none.
+fn note(db: &impl Reads, id: PhotoId) -> Result<String> {
+    Ok(db
+        .read_optional(sql!("SELECT text FROM photo_notes WHERE photo=?"), &[&id])?
+        .unwrap_or_default())
+}
+
+/// Gives photo `id` `text` as its note, or takes it away when empty.
+fn write_note(w: &mut Write<'_>, id: PhotoId, text: &str) -> Result<()> {
+    if text.is_empty() {
+        w.execute(sql!("DELETE FROM photo_notes WHERE photo=?"), &[&id])?;
+    } else {
+        w.execute(
+            sql!(
+                "INSERT INTO photo_notes(photo, text) VALUES (?, ?)
+                 ON CONFLICT(photo) DO UPDATE SET text=excluded.text"
+            ),
+            &[&id, &text],
+        )?;
+    }
+    Ok(())
+}
+
 pub(super) fn read(db: &impl Reads, id: PhotoId) -> Result<Descriptive> {
     row! {
         struct State {
@@ -609,7 +691,7 @@ pub(super) fn write(w: &mut Write<'_>, id: PhotoId, d: &Descriptive) -> Result<(
     Ok(())
 }
 
-/// Gives `copy` its own copies of `photo`'s descriptive rows.
+/// Gives `copy` its own copies of `photo`'s descriptive rows and note.
 pub(super) fn copy_rows(w: &mut Write<'_>, photo: PhotoId, copy: PhotoId) -> Result<()> {
     for statement in [
         sql!(
@@ -632,6 +714,7 @@ pub(super) fn copy_rows(w: &mut Write<'_>, photo: PhotoId, copy: PhotoId) -> Res
             "INSERT INTO photo_location(photo, lat, lon, alt, cleared)
              SELECT ?, lat, lon, alt, cleared FROM photo_location WHERE photo=?"
         ),
+        sql!("INSERT INTO photo_notes(photo, text) SELECT ?, text FROM photo_notes WHERE photo=?"),
     ] {
         w.execute(statement, &[&copy, &photo])?;
     }

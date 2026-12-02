@@ -40,6 +40,9 @@ pub struct Entry<'a> {
     pub keyword_terms: &'a str,
     pub title: &'a str,
     pub caption: &'a str,
+    /// Its note, which Any Searchable Text and Metadata search too, except in
+    /// rules imported from Lightroom (the session leaves it empty there).
+    pub note: &'a str,
     pub copyright: &'a str,
     /// Its creators, one per line.
     pub creator: &'a str,

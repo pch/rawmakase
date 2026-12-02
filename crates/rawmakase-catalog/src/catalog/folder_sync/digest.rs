@@ -15,7 +15,7 @@ use std::collections::HashMap;
 /// photo's rows and every row keyed by its photo, written out whole so the
 /// portable-SQL check reads them.
 /// `family_tables_cover_the_schema` checks it against `schema.sql`.
-pub(super) const PHOTO_TABLES: [(&str, Sql, Sql); 19] = [
+pub(super) const PHOTO_TABLES: [(&str, Sql, Sql); 20] = [
     (
         "photo_keywords",
         sql!("SELECT * FROM photo_keywords WHERE photo=?"),
@@ -111,6 +111,11 @@ pub(super) const PHOTO_TABLES: [(&str, Sql, Sql); 19] = [
         sql!("SELECT * FROM photo_uuids WHERE photo=?"),
         sql!("SELECT photo, * FROM photo_uuids"),
     ),
+    (
+        "photo_notes",
+        sql!("SELECT * FROM photo_notes WHERE photo=?"),
+        sql!("SELECT photo, * FROM photo_notes"),
+    ),
 ];
 
 /// SHA-256 of a family's photos and their rows.
@@ -193,7 +198,7 @@ impl PhotoRows {
         for ((name, ..), mut rows) in PHOTO_TABLES.iter().zip(self.tables) {
             // Not even its name when it has no rows, as [`user_state`] gives
             // it: the digest stays the one releases before it journalled.
-            if *name == FILLED_IN_ON_OPEN && rows.is_empty() {
+            if (*name == FILLED_IN_ON_OPEN || *name == ADDED_SINCE) && rows.is_empty() {
                 continue;
             }
             rows.sort();
@@ -237,6 +242,10 @@ pub(in crate::catalog) const BACKGROUND_TABLES: [&str; 5] = [
 /// computed. A photo replaced by another under its id is told by its
 /// `photos` row.
 pub(in crate::catalog) const FILLED_IN_ON_OPEN: &str = "photo_uuids";
+
+/// A table added since releases journalled digests: a photo without rows in
+/// it leaves out its name too, so its digest is the one they computed.
+const ADDED_SINCE: &str = "photo_notes";
 
 /// The `photos` columns [`user_state`] covers: all but where the photo is
 /// (`folder`, `filename`, which [`placement`] covers) and `captured`, the

@@ -122,6 +122,35 @@ pub enum Request {
         #[serde(deserialize_with = "some_photo_ids")]
         photo_ids: Vec<i64>,
     },
+    /// Sets a catalog photo's Title, Caption and Note (kept in the catalog
+    /// only, never exported), at least one, as one undoable step. Empty text
+    /// clears a field; one left out stays as it is.
+    SetPhotoMetadata {
+        /// The photo's catalog id, as `photos` lists it.
+        #[serde(deserialize_with = "photo_id")]
+        photo_id: i64,
+        /// The title; empty clears it.
+        #[serde(
+            default,
+            deserialize_with = "title",
+            skip_serializing_if = "Option::is_none"
+        )]
+        title: Option<String>,
+        /// The caption; empty clears it.
+        #[serde(
+            default,
+            deserialize_with = "caption",
+            skip_serializing_if = "Option::is_none"
+        )]
+        caption: Option<String>,
+        /// The note; empty takes it away.
+        #[serde(
+            default,
+            deserialize_with = "note_text",
+            skip_serializing_if = "Option::is_none"
+        )]
+        note: Option<String>,
+    },
     /// The develop presets, of one group or all.
     Presets {
         /// Only the presets of this group, by its name as the Presets panel shows it.
@@ -479,6 +508,15 @@ fn job_id<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
 }
 fn photo_id<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
     integer(d, "photo_id", 1, i64::MAX)
+}
+fn title<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    string(d, "title").map(Some)
+}
+fn caption<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    string(d, "caption").map(Some)
+}
+fn note_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    string(d, "note").map(Some)
 }
 fn collection_id<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
     integer(d, "collection_id", 1, i64::MAX)
@@ -889,6 +927,16 @@ mod tests {
             }
         );
         assert_eq!(
+            parse(json!({"cmd":"set_photo_metadata","photo_id":7,"caption":"","note":"Ask"}))
+                .unwrap(),
+            Request::SetPhotoMetadata {
+                photo_id: 7,
+                title: None,
+                caption: Some(String::new()),
+                note: Some("Ask".into()),
+            }
+        );
+        assert_eq!(
             parse(json!({"cmd":"remove_from_collection","collection_id":3,"photo_ids":[9]}))
                 .unwrap(),
             Request::RemoveFromCollection {
@@ -917,6 +965,18 @@ mod tests {
             (
                 json!({"cmd":"add_to_collection","photo_ids":[1]}),
                 "missing field `collection_id`",
+            ),
+            (
+                json!({"cmd":"set_photo_metadata","title":"a"}),
+                "missing field `photo_id`",
+            ),
+            (
+                json!({"cmd":"set_photo_metadata","photo_id":0,"title":"a"}),
+                "photo_id must be an integer",
+            ),
+            (
+                json!({"cmd":"set_photo_metadata","photo_id":1,"note":5}),
+                "note must be a string",
             ),
             (
                 json!({"cmd":"photos","captured":"25/09/2026"}),

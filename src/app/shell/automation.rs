@@ -461,4 +461,6 @@ mod collection_tests;
 #[cfg(test)]
 mod mcp_tests;
 #[cfg(test)]
+mod photo_text_tests;
+#[cfg(test)]
 mod tests;

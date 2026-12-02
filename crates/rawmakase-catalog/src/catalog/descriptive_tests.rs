@@ -409,6 +409,7 @@ fn a_photo_removed_by_an_older_release_takes_its_rows_and_a_reused_id_has_none()
     cat.set_text(&[copy], TextField::Title, "Copy title")?;
     cat.set_creators(&[copy], &["Someone".into()])?;
     cat.clear_location(&[copy])?;
+    cat.set_note(&[copy], "Copy note")?;
     let CatalogLocation::File(path) = cat.location().clone();
     drop(cat);
     {
@@ -434,6 +435,7 @@ fn a_photo_removed_by_an_older_release_takes_its_rows_and_a_reused_id_has_none()
     }
     let cat = Catalog::open(&path)?;
     assert_eq!(cat.descriptive(copy)?, Descriptive::default());
+    assert_eq!(cat.note(copy)?, "");
     Ok(())
 }
 
@@ -456,5 +458,100 @@ fn several_photos_overrides_are_each_photos_own() -> Result<()> {
     assert_eq!(all[&missing], Descriptive::default());
     // The read ends its snapshot: nothing is left open.
     assert!(cat.db_for_tests().is_autocommit());
+    Ok(())
+}
+
+#[test]
+fn a_note_outlives_other_fields_edits_and_undo_puts_it_back() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog(2)?;
+    let (a, b) = (ids[0], ids[1]);
+    assert_eq!(cat.note(a)?, "");
+    let before = cat.metadata_snapshot(&[a, b])?;
+    cat.set_note(&[a, b], "Ask the couple which one goes on the cover")?;
+    let noted = cat.metadata_snapshot(&[a, b])?;
+    // A Title edit rewrites the photo's descriptive rows; the note is not one.
+    cat.set_text(&[a], TextField::Title, "Cover")?;
+    cat.set_capture(
+        a,
+        &Capture {
+            captured: "2024-05-01T12:30:15".into(),
+            subsec: None,
+            offset: None,
+        },
+    )?;
+    assert_eq!(cat.note(a)?, "Ask the couple which one goes on the cover");
+    assert_eq!(cat.notes_of(&[a, b])?[&b], cat.note(a)?);
+    // Undo and Redo of the note.
+    cat.restore_metadata(&before, &noted)?;
+    assert_eq!(cat.note(a)?, "");
+    assert_eq!(cat.note(b)?, "");
+    cat.restore_metadata(&noted, &before)?;
+    assert_eq!(cat.note(b)?, "Ask the couple which one goes on the cover");
+    // Empty takes it away, row and all.
+    cat.set_note(&[a, b], "")?;
+    let left: i64 = cat
+        .db_for_tests()
+        .query_row("SELECT count(*) FROM photo_notes", [], |r| r.get(0))?;
+    assert_eq!(left, 0);
+    Ok(())
+}
+
+#[test]
+fn fields_and_note_are_set_together() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog(1)?;
+    let id = ids[0];
+    cat.set_text(&ids, TextField::Caption, "Kept")?;
+    cat.set_fields(
+        &ids,
+        &[(TextField::Title, "Pier".into())],
+        Some("Crop tighter"),
+    )?;
+    assert_eq!(cat.descriptive(id)?.title, set("Pier"));
+    assert_eq!(cat.descriptive(id)?.caption, set("Kept"));
+    assert_eq!(cat.note(id)?, "Crop tighter");
+    // What export and extensions read of a photo has no note.
+    let records = format!("{:?}", cat.photo_records(&ids)?);
+    assert!(records.contains("Pier") && !records.contains("Crop tighter"));
+    // No note given leaves it; empty texts clear.
+    cat.set_fields(&ids, &[(TextField::Caption, String::new())], None)?;
+    assert_eq!(cat.descriptive(id)?.caption, Some(Value::Cleared));
+    assert_eq!(cat.note(id)?, "Crop tighter");
+    Ok(())
+}
+
+#[test]
+fn a_virtual_copy_starts_with_its_masters_note_and_keeps_its_own() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog(1)?;
+    let master = ids[0];
+    cat.set_note(&[master], "Retouch the sky")?;
+    let copy = cat.create_virtual_copy(master)?;
+    assert_eq!(cat.note(copy)?, "Retouch the sky");
+    cat.set_note(&[copy], "Black and white version")?;
+    assert_eq!(cat.note(master)?, "Retouch the sky");
+    cat.set_note(&[master], "")?;
+    assert_eq!(cat.note(copy)?, "Black and white version");
+    cat.remove_virtual_copy(copy)?;
+    let left: i64 = cat.db_for_tests().query_row(
+        "SELECT count(*) FROM photo_notes WHERE photo=?",
+        [copy.0],
+        |r| r.get(0),
+    )?;
+    assert_eq!(left, 0);
+    Ok(())
+}
+
+#[test]
+fn undoing_another_field_keeps_a_note_written_since() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog(1)?;
+    let before = cat.metadata_snapshot(&ids)?;
+    cat.set_text(&ids, TextField::Caption, "Harbour")?;
+    let after = cat.metadata_snapshot(&ids)?;
+    // Another window adds a note meanwhile.
+    cat.set_note(&ids, "Written elsewhere")?;
+    cat.restore_metadata(&before, &after)?;
+    assert_eq!(cat.descriptive(ids[0])?.caption, None);
+    assert_eq!(cat.note(ids[0])?, "Written elsewhere");
+    cat.restore_metadata(&after, &before)?;
+    assert_eq!(cat.note(ids[0])?, "Written elsewhere");
     Ok(())
 }

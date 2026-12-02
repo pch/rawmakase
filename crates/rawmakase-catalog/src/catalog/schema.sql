@@ -318,6 +318,14 @@ CREATE TABLE IF NOT EXISTS photo_location (
     cleared INTEGER NOT NULL DEFAULT 0
 );
 
+-- A photo's note: text for the photographer, kept in the catalog only and
+-- never written to an exported file or a sidecar. A virtual copy has its own.
+-- No row when there is none.
+CREATE TABLE IF NOT EXISTS photo_notes (
+    photo INTEGER PRIMARY KEY REFERENCES photos(id) ON DELETE CASCADE,
+    text TEXT NOT NULL
+);
+
 -- Keywords are looked up by parent and name; not unique, as Lightroom
 -- catalogs can hold duplicates.
 CREATE INDEX IF NOT EXISTS keywords_parent_name ON keywords(parent, name);
