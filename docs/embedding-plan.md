@@ -1950,8 +1950,8 @@ stages 5 and 6.
   `render` and `render-batch` print. Guides that correct nothing are left
   for the export to measure and report; guides that correct as nearly as
   they allow are measured when the preset is applied, so the frame matches
-  the export, and their reason is not reported (`Applied` could carry it,
-  when an app asks).
+  the export. Both say why in `Applied::upright`, a typed `UprightIssue`
+  that `Notice::GuidedUpright` holds too.
 - *Explicit, two ways* (stage 4). The RAW decoders' file readers reach a
   catalog by one route, its opener: `NewPhotoDefaults` is what Preferences
   give, and nothing else. Imports go where the libraries look first
