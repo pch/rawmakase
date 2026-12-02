@@ -1262,7 +1262,10 @@ fn renamed(
         Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), format!(".{ext}")),
         _ => (text.clone(), String::new()),
     };
-    let composed = target.proof == Some(super::proof::Proof::Names);
+    // Named composed only when copied to such a drive, as `plan` names
+    // what it makes there; a rename within a drive keeps the spelling the
+    // drive lists.
+    let composed = item.copy.is_some() && target.proof == Some(super::proof::Proof::Names);
     for n in 2..10_000u32 {
         let new = OsString::from(format!("{stem}-{n}{extension}"));
         let mut all = vec![new.clone()];

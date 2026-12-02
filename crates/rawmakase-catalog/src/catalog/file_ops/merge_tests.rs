@@ -660,3 +660,27 @@ fn a_duplicate_on_a_drive_proven_by_names_goes_to_the_trash_when_chosen() -> Res
     }
     Ok(())
 }
+
+/// Within one drive proven by names, a photo kept as well under the next
+/// free name keeps its name's spelling (decomposed here), as a photo moved
+/// within a drive does; only what is copied to such a drive is named
+/// composed.
+#[test]
+fn keeping_both_within_a_drive_proven_by_names_keeps_the_names_spelling() {
+    let fx = fixture(&["far/a/d1/Cafe\u{301}.NEF", "far/b/d1/Cafe\u{301}.NEF"]);
+    let mut disk = Faulty::default();
+    disk.names_only = vec![fx.root.join("far")];
+    disk.renumber_on_close = true;
+    disk.renumber_on_rename = true;
+    disk.lists_decomposed = true;
+    let plan = planned(&fx, moving(&fx, "far/a/d1", "far/b"), &disk, KEEP_BOTH);
+    let [m] = &plan.merges.moves[..] else {
+        panic!("{:?}", plan.summary())
+    };
+    let [c] = &m.collisions[..] else {
+        panic!("{m:?}")
+    };
+    let item = c.item.as_ref().expect("a free name");
+    let name = item.members[0].destination.as_deref().and_then(std::path::Path::file_name);
+    assert_eq!(name, Some(std::ffi::OsStr::new("Cafe\u{301}-2.NEF")));
+}
