@@ -661,3 +661,76 @@ fn shift_capture_and_restore_metadata_enqueue_exact_field_masks() -> Result<()> 
     );
     Ok(())
 }
+
+#[test]
+fn set_note_never_enqueues_and_set_fields_enqueues_only_changed_texts() -> Result<()> {
+    let (_dir, _photos, mut cat) = test_catalog()?;
+    let a = photo_id(&cat, "a.ARW");
+    cat.set_sidecar_settings(SidecarSettings {
+        auto_write: true,
+        naming: SidecarNaming::FullExtension,
+    })?;
+
+    // Private notes stay in the catalog only and never enqueue a sidecar write.
+    let before_note = cat.metadata_snapshot(&[a])?;
+    cat.set_note(&[a], "Client asked for warmer shadows")?;
+    assert_eq!(cat.pending_sidecar_count()?, 0);
+
+    // Undoing a note-only edit also enqueues nothing.
+    let after_note = cat.metadata_snapshot(&[a])?;
+    cat.restore_metadata(&before_note, &after_note)?;
+    assert_eq!(cat.pending_sidecar_count()?, 0);
+
+    // set_fields with note only enqueues nothing.
+    cat.set_fields(&[a], &[], Some("Private note via set_fields"))?;
+    assert_eq!(cat.pending_sidecar_count()?, 0);
+
+    // set_fields with Title + Note enqueues ONLY TITLE, and the written sidecar
+    // contains the title and never the private note.
+    cat.set_fields(
+        &[a],
+        &[(TextField::Title, "Sunset".into())],
+        Some("Secret client note"),
+    )?;
+    let snap = cat
+        .sidecar_snapshot(a, "RAWmakase", "2026-12-02T12:00:00Z")?
+        .unwrap();
+    let (seq, fields) = snap.pending.expect("Title change must enqueue");
+    assert_eq!(fields, SidecarFields::TITLE);
+    write_file(
+        &snap.path,
+        true,
+        SidecarNaming::FullExtension,
+        &snap.data,
+        fields,
+    )?;
+    assert!(cat.complete_sidecar_write(a, seq)?);
+    let written = std::fs::read_to_string(format!("{}.xmp", snap.path.display()))?;
+    assert!(written.contains("Sunset"));
+    assert!(!written.contains("Secret client note"));
+
+    // Calling set_fields with the same Title and a new Caption enqueues ONLY CAPTION.
+    cat.set_fields(
+        &[a],
+        &[
+            (TextField::Title, "Sunset".into()),
+            (TextField::Caption, "At the pier".into()),
+        ],
+        Some("Updated private note"),
+    )?;
+    let snap = cat
+        .sidecar_snapshot(a, "RAWmakase", "2026-12-02T12:01:00Z")?
+        .unwrap();
+    let (seq, fields) = snap.pending.expect("Caption change must enqueue");
+    assert_eq!(fields, SidecarFields::CAPTION);
+    assert!(cat.complete_sidecar_write(a, seq)?);
+
+    // Unchanged Title + changed Note enqueues nothing.
+    cat.set_fields(
+        &[a],
+        &[(TextField::Title, "Sunset".into())],
+        Some("Another private note"),
+    )?;
+    assert_eq!(cat.pending_sidecar_count()?, 0);
+    Ok(())
+}
