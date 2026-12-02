@@ -92,7 +92,9 @@ its white is the photo's own brightest instead (the stage's 128-pixel maximum), 
 lower than 1.0: highlights Auto leaves above 1 roll off into the white point, as a
 photo's do below its sensor's clip, and Highlights works on them as on any photo. A
 scanned TIFF or JPEG is measured the same way: its converted light is the
-conversion's, not the file's, so a rendered file's own white doesn't apply to it.
+conversion's, not the file's, so a rendered file's own white doesn't apply to it, and
+Highlights and Shadows work on it as on a RAW scan (its white re-measured after
+Highlights, and none of a rendered file's adjustments for a white pinned at 1).
 
 ## The film base and Auto
 
@@ -122,10 +124,15 @@ and isolated speculars don't count:
   point, unless a base is picked. The dense end, the frame's white, is the 99.5th
   percentile; a colour negative's is its densest near-neutral tones where it has them
   (else the dense percentile), so greys render grey and a coloured highlight, denser
-  in one layer than any white, isn't taken for a cast or for the white. Both ends
-  leave out blocks with an unlit sample (at most 2<sup>−8</sup> of the sensor's white),
-  so a sliver of the film holder doesn't become the white; a scene's own film that
-  dense (a sky on a dark base) then renders above 1.0.
+  in one layer than any white, isn't taken for a cast or for the white. A neutral
+  denser than the percentiles (a small neutral specular) gives the white's colour
+  only: it is brought back to the percentiles' level. A neutral so near the thin end
+  that a channel's range would fall below the narrowest Auto levels is passed over
+  for the percentiles. Both ends leave out blocks with an unlit sample (at most
+  2<sup>−8</sup> of the sensor's white), so a sliver of the film holder doesn't
+  become the white; a scene's own film that dense (a sky on a dark base) then renders
+  above 1.0. A frame of which fewer than a tenth of the blocks let more light through
+  (a dark scan, a pinhole in it) is measured from all of them.
 - Middle grey (0.18) sits at 0.57 of the frame's range of log exposure, from the black
   point to the white. A normal frame, from a hundredth of its white to its white, puts
   its middle grey there on film with a toe (0.574 on the synthetic film the tests
@@ -232,6 +239,10 @@ edit at all. The fields keep their meaning where they can:
 - **This release's edits in 0.10.0.** 0.10.0 reads, renders and saves the same fields:
   the same edit without its black point (the thin end at a dark grey, as 0.10.0 renders
   its own), and the photo's highlights pinned at 1.0. Nothing is refused or lost.
+
+The Library's previews of a converted negative made by 0.10.0 are made again (their
+tag includes the conversion's rendering, `develop::negatives_rendered`); other
+photos keep theirs.
 
 Picking the base after Auto in 0.10.0 moved every density but not the levels, so an
 edit saved that way rendered stops too dark in 0.10.0, and renders so here too; press

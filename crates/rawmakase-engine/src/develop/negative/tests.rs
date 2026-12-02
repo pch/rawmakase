@@ -1231,3 +1231,107 @@ fn color_spread_respects_switched_off_transform_panel() {
         "switched-off Transform panel must match the untransformed frame"
     );
 }
+
+/// A small neutral specular on a colour negative, denser than the frame's dense
+/// percentile, isn't the frame's white: the dense end's neutral is brought back to the
+/// percentile's level, so it leaves the midtones as it does on black & white film. The
+/// review's case: a 0.4% specular among warm and cool highlights set the dense end
+/// half again as dense and took the colour frame's midtones down 1.65 stops.
+#[test]
+fn a_neutral_specular_is_not_a_colour_negatives_white() {
+    let lo = [0.1f32, 0.2, 0.3];
+    let at = |t: [f32; 3]| -> [f32; 3] { std::array::from_fn(|c| lo[c] + t[c]) };
+    let mut blocks = Vec::new();
+    blocks.extend(std::iter::repeat_n(at([0.; 3]), 300));
+    blocks.extend(std::iter::repeat_n(at([0.6; 3]), 600));
+    for i in 0..96 {
+        blocks.push(at(match i % 2 {
+            0 => [1.03, 1., 0.97],
+            _ => [0.97, 1., 1.03],
+        }));
+    }
+    blocks.extend(std::iter::repeat_n(at([1.6; 3]), 4));
+    let (thin, dense) = colour_ends(&blocks);
+    let hi = percentiles(&blocks, 1. - AUTO_PERCENTILE);
+    assert!((0..3).all(|c| (thin[c] - lo[c]).abs() < 1e-6), "{thin:?}");
+    // Its level between the thin end and the percentiles, on average over the
+    // channels: 1 at the percentiles' own.
+    let level = (0..3)
+        .map(|c| (dense[c] - lo[c]) / (hi[c] - lo[c]))
+        .sum::<f32>()
+        / 3.;
+    assert!(
+        (0.95..=1.001).contains(&level),
+        "{dense:?} against {hi:?}: {level}"
+    );
+}
+
+/// A thin colour frame whose near-neutral highlights sit only a little above its thin
+/// end, thinner than its coloured ones, keeps the narrowest range in every channel, so
+/// Auto levels it as it levels the same frame on black & white film. The review's case:
+/// the neutral, 0.044 above the thin end, was taken as the dense end, and the frame
+/// refused as too flat.
+#[test]
+fn a_thin_colour_frames_neutral_keeps_the_narrowest_range() {
+    let mut blocks = Vec::new();
+    blocks.extend(std::iter::repeat_n([0.5f32; 3], 470));
+    blocks.extend(std::iter::repeat_n([0.544f32; 3], 500));
+    for c in 0..3 {
+        let mut coloured = [0.5f32; 3];
+        coloured[c] = 0.58;
+        blocks.extend(std::iter::repeat_n(coloured, 10));
+    }
+    let (thin, dense) = colour_ends(&blocks);
+    assert!(
+        (0..3).all(|c| dense[c] - thin[c] >= MIN_DENSITY_RANGE),
+        "{thin:?} {dense:?}"
+    );
+}
+
+/// Auto's levels at the narrowest range are valid with or without a base picked: a
+/// channel whose range only just reaches it rounded under it as `f32`s, and Auto
+/// failed with "Invalid film density range" unless a base was picked first.
+#[test]
+fn auto_levels_at_the_narrowest_range_are_valid_without_a_base() {
+    let frame = image(300, 200, |x, _| match x < 150 {
+        true => [10f32.powf(-1.), 10f32.powf(-0.2), 10f32.powf(-0.2)],
+        false => [10f32.powf(-1.051), 10f32.powf(-2.2), 10f32.powf(-2.2)],
+    });
+    let r = unlevelled(&COLOUR, FilmType::Colour, false);
+    auto(&frame, &r).conversion.validate().unwrap();
+    let dark = image(300, 200, |x, _| match x < 150 {
+        true => [10f32.powf(-0.2); 3],
+        false => [10f32.powf(-0.2501); 3],
+    });
+    let r = Recipe {
+        camera_exposure: -2.,
+        ..unlevelled(&BLACK_WHITE, FilmType::BlackWhite, false)
+    };
+    auto(&dark, &r).conversion.validate().unwrap();
+}
+
+/// A dark scan whose film all sits below the unlit floor is levelled from all of it,
+/// a pinhole letting more light through or not: one lit block isn't the frame. The
+/// review's case: an 8 × 8 pinhole left Auto one block, and it refused the frame as
+/// too flat.
+#[test]
+fn a_pinhole_in_a_dark_scan_leaves_auto_its_frame() {
+    let ramp = |x: u32| [0.0002 * 10f32.powf(1.2 * x as f32 / 299.); 3];
+    let r = unlevelled(&BLACK_WHITE, FilmType::BlackWhite, false);
+    let plain = auto(&image(300, 200, |x, _| ramp(x)), &r).conversion;
+    let pinhole = image(300, 200, |x, y| {
+        match (100..108).contains(&x) && (100..108).contains(&y) {
+            true => [0.005; 3],
+            false => ramp(x),
+        }
+    });
+    let pierced = auto(&pinhole, &r).conversion;
+    assert!(
+        close_levels(&plain, &pierced),
+        "{pierced:?} against {plain:?}"
+    );
+}
+
+fn close_levels(a: &NegativeConversion, b: &NegativeConversion) -> bool {
+    (0..3).all(|c| (a.dmin[c] - b.dmin[c]).abs() < 0.02 && (a.dmax[c] - b.dmax[c]).abs() < 0.02)
+}

@@ -117,8 +117,14 @@ impl Levels {
     /// balance.
     pub fn render(&self, d: [f32; 3]) -> [f32; 3] {
         std::array::from_fn(|c| {
-            let at = |d: f32| 10f64.powf(f64::from((d - self.black[c]) * self.slope[c])) - 1.;
-            (at(d[c]).max(0.) / at(self.white[c])) as f32
+            // Relative to the white, `(10^(x − white) − 10^−white) / (1 − 10^−white)`,
+            // so a white hundreds of decades above the black point stays finite. The
+            // white is above the black point in a valid conversion.
+            let slope = f64::from(self.slope[c]);
+            let white = f64::from(self.white[c] - self.black[c]) * slope;
+            let x = f64::from(d[c] - self.black[c]) * slope;
+            let floor = 10f64.powf(-white);
+            ((10f64.powf(x - white) - floor).max(0.) / (1. - floor)) as f32
         })
     }
 }
@@ -160,7 +166,19 @@ fn decades(range: [f32; 3]) -> f32 {
 /// Decades of scene exposure above a frame's black point at which levels spanning
 /// `decades` render `grey`.
 fn above_black(decades: f64, grey: f64) -> f64 {
-    (1. + grey * (10f64.powf(decades) - 1.)).log10()
+    scaled_exposure(decades, grey)
+}
+
+/// `log10(1 + k · (10^x − 1))`: the decades above a black point at which a value `k`
+/// times that of `x` decades lies. For `x` past 16 decades the 1s are below a `f64`'s
+/// precision against `10^x`, so it is `x + log10(k)`, which stays finite where `10^x`
+/// overflows (a narrow channel's slope beside wide ones takes `x` past 308).
+fn scaled_exposure(x: f64, k: f64) -> f64 {
+    if x > 16. {
+        x + k.log10()
+    } else {
+        (1. + k * (10f64.powf(x) - 1.)).log10()
+    }
 }
 
 impl NegativeConversion {
@@ -177,6 +195,14 @@ impl NegativeConversion {
             dmin: [0.; 3],
             dmax: [1.5; 3],
         }
+    }
+
+    /// A conversion of `film` with no base picked and levels `dmin` and `dmax`, as
+    /// measured, kept valid as a recipe holds them: each channel's range at least
+    /// [`MIN_DENSITY_RANGE`] as `f32`s, however `dmax` rounded, and within
+    /// [`MAX_DENSITY`].
+    pub fn from_levels(film: FilmType, dmin: [f32; 3], dmax: [f32; 3]) -> Self {
+        Self::new(film).stored(dmin.map(f64::from), dmax.map(f64::from))
     }
 
     /// Whether a film base was picked, which is then the black point.
@@ -198,9 +224,11 @@ impl NegativeConversion {
         if !self.levels_measured() {
             return Self::new(film).shifted(self.base);
         }
+        // The channels' mean can round a range at the minimum under it.
+        let n = self.averaged_for(film);
         Self {
             film,
-            ..self.averaged_for(film)
+            ..n.stored(n.dmin.map(f64::from), n.dmax.map(f64::from))
         }
     }
 
@@ -296,7 +324,7 @@ impl NegativeConversion {
         for c in 0..3 {
             let slope = decades / f64::from(range[c]);
             let white = (f64::from(n.dmax[c]) * slope).max(f64::from(MIN_WHITE));
-            let mid = (1. + grey * (10f64.powf(white) - 1.)).log10();
+            let mid = scaled_exposure(white, grey);
             dmin[c] = (mid - above) / slope;
             dmax[c] = dmin[c] + f64::from(range[c]);
         }
@@ -313,8 +341,15 @@ impl NegativeConversion {
         let (mut dmin, mut dmax) = ([0f64; 3], [0f64; 3]);
         for c in 0..3 {
             let slope = decades / f64::from(range[c]);
-            let mid = (f64::from(self.dmin[c]) * slope + above).max(f64::from(MIN_WHITE));
-            let white = (1. + (10f64.powf(mid) - 1.) / grey).log10();
+            // The floor is on the white, as the levels' and [`Self::frame`]'s are: on
+            // the middle grey's exposure it would move the white of a frame whose grey
+            // sits barely above the new black point, and the midtones with it.
+            let mid = f64::from(self.dmin[c]) * slope + above;
+            let white = match mid > 0. {
+                true => scaled_exposure(mid, 1. / grey),
+                false => 0.,
+            }
+            .max(f64::from(MIN_WHITE));
             dmax[c] = white / slope;
             dmin[c] = dmax[c] - f64::from(range[c]);
         }
@@ -941,5 +976,105 @@ mod tests {
             let cleared = picked.with_base(UNPICKED_BASE, MID_GREY);
             assert_eq!(cleared, NegativeConversion::new(film));
         }
+    }
+
+    /// A colour conversion with one narrow channel beside two wide ones, which
+    /// `validate` accepts, picks, clears and renders finitely: that channel's
+    /// exponents pass 308 decades, where `10^x` overflows a `f64`. The review's cases:
+    /// the channel collapsed to `[9.9, 10]`, black, and rendered NaN at its white.
+    #[test]
+    fn a_narrow_channel_beside_wide_ones_picks_clears_and_renders() {
+        let picked = NegativeConversion {
+            film: FilmType::Colour,
+            base: [0.5; 3],
+            dmin: [2., -5., -5.],
+            dmax: [2.06, 5., 5.],
+        };
+        picked.validate().unwrap();
+        let levels = picked.levels();
+        let white = levels.render(levels.white);
+        assert!(close(white, [1.; 3], 1e-5), "{white:?}");
+        let cleared = picked.with_base(UNPICKED_BASE, MID_GREY);
+        cleared.validate().unwrap();
+        assert!(cleared.dmax[0] < 9., "{cleared:?}");
+        assert!(
+            (cleared.dmax[0] - cleared.dmin[0] - 0.06).abs() < 1e-4,
+            "{cleared:?}"
+        );
+        let unpicked = NegativeConversion {
+            film: FilmType::Colour,
+            base: UNPICKED_BASE,
+            dmin: [3.5, 0., 0.],
+            dmax: [3.56, 5.5, 5.5],
+        };
+        let picked = unpicked.with_base([0.5; 3], MID_GREY);
+        picked.validate().unwrap();
+        assert!(picked.dmax[0] < 9., "{picked:?}");
+        let back = picked.with_base(UNPICKED_BASE, MID_GREY);
+        for c in 0..3 {
+            assert!((back.dmin[c] - unpicked.dmin[c]).abs() < 1e-4, "{back:?}");
+            assert!((back.dmax[c] - unpicked.dmax[c]).abs() < 1e-4, "{back:?}");
+        }
+    }
+
+    /// On a frame at nearly the narrowest range, a base picked at the frame's thin end,
+    /// or a hair denser, keeps the middle grey as any other pick does, and clearing it
+    /// gives back the levels. The review's cases: the floor that keeps a channel's
+    /// white above its black point was put on the middle grey's exposure instead, and
+    /// darkened the midtones by up to 1.3 stops.
+    #[test]
+    fn a_base_at_a_thin_frames_thin_end_keeps_its_midtones() {
+        for (exposure, dmin, dmax, base) in [
+            (1f32, 0.3f32, 0.355f32, 0.3f32),
+            (0.5, 0.3, 0.36, 0.306),
+            (0., 0.3, 0.36, 0.308),
+        ] {
+            let grey = grey_before(exposure);
+            let measured = NegativeConversion {
+                film: FilmType::BlackWhite,
+                base: UNPICKED_BASE,
+                dmin: [dmin; 3],
+                dmax: [dmax; 3],
+            };
+            let picked = measured.with_base([10f32.powf(-base); 3], grey);
+            picked.validate().unwrap();
+            let mid = density_at(&measured.levels(), grey);
+            let moved = mid.map(|d| d - base);
+            assert!(
+                close(picked.levels().render(moved), [grey; 3], 0.01),
+                "{exposure}: {:?} against {grey}",
+                picked.levels().render(moved)
+            );
+            let cleared = picked.with_base(UNPICKED_BASE, grey);
+            assert!(close(cleared.dmin, measured.dmin, 1e-4), "{cleared:?}");
+            assert!(close(cleared.dmax, measured.dmax, 1e-4), "{cleared:?}");
+        }
+    }
+
+    /// Levels measured at exactly the narrowest range stay valid as `f32`s, however
+    /// their sums round: set directly ([`NegativeConversion::from_levels`]), or averaged
+    /// to black & white film. The review's cases: Auto's `thin + scale · range` came
+    /// out 0.04999995 wide, and a colour conversion switched to black & white
+    /// 0.049999997.
+    #[test]
+    fn levels_at_the_narrowest_range_stay_valid() {
+        let thin = 1.2218487f32;
+        let range = 1.2740488f32 - thin;
+        let scale = MIN_DENSITY_RANGE / range;
+        let n = NegativeConversion::from_levels(
+            FilmType::Colour,
+            [thin, 0.2, 0.2],
+            [thin + scale * range, 2.2, 2.2],
+        );
+        n.validate().unwrap();
+        assert_eq!(n.base, UNPICKED_BASE);
+        let colour = NegativeConversion {
+            film: FilmType::Colour,
+            base: UNPICKED_BASE,
+            dmin: [0.1, 0.1, 0.4],
+            dmax: [0.15, 0.15, 0.45],
+        };
+        colour.validate().unwrap();
+        colour.with_film(FilmType::BlackWhite).validate().unwrap();
     }
 }
