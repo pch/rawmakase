@@ -125,8 +125,9 @@ scene tone stages reads, on the CPU and the GPU alike):
   so Highlights darkens or lifts them rather than moving the white with them.
 
 Everything that measures the render reads the print: Auto tone (its basis ramp has no
-black either), Contrast's pivot, the histogram, the Targeted Adjustment Tool and Point
-Color's dropper, Library previews and exports. A scanned TIFF or JPEG is measured as a
+black either), the histogram, the Targeted Adjustment Tool and Point Color's dropper,
+Library previews and exports. Contrast's pivot is measured on the positive's scene
+values, before the scene tone stage, as a raw photo's is. A scanned TIFF or JPEG is measured as a
 RAW is: its converted light is the conversion's, not the file's, so a rendered file's
 own white doesn't apply to it, and Highlights and Shadows work on it as on a RAW scan
 (none of a rendered file's adjustments for a white pinned at 1).
@@ -261,11 +262,13 @@ Auto refuses a blank or flat frame.
   Straighten and the brush's Auto Mask find edges in the camera values, which a
   negative keeps where they are; AI Remove sends the model the negative around the
   area, and turns its answer back the same way.
-- **An HDR file's HDR master** (an HDR TIFF, AVIF or gain-map JPEG with HDR on)
-  doesn't render a conversion: it applies Exposure to the file's light before
-  anything reads it, so a conversion after it would run Exposure backwards. The
-  master is refused by name, as other settings it doesn't render are, and the photo
-  shows its SDR rendition, which converts; the Negative panel says so.
+- **An HDR master** doesn't render a conversion, a raw's or an HDR file's. A raw's
+  converted positive is a print, which renders in SDR only (what a print renders
+  above white isn't designed yet); an HDR file's master (an HDR TIFF, AVIF or
+  gain-map JPEG with HDR on) applies Exposure to the file's light before anything
+  reads it, so a conversion after it would run Exposure backwards. The master is
+  refused by name, as other settings it doesn't render are, and the photo shows its
+  SDR rendition, which converts; the Negative panel says so.
 
 ## Older releases
 
@@ -295,9 +298,10 @@ edit at all. The fields keep their meaning where they can:
   its own), rendered as a photo (brighter midtones, through the profile's tone curve),
   and the photo's highlights pinned at 1.0. Nothing is refused or lost.
 
-The Library's previews of a converted negative made by 0.10.0 are made again (their
-tag includes the conversion's rendering, `develop::negatives_rendered`); other
-photos keep theirs.
+The Library's previews of a converted negative made by an earlier rendering (0.10.0's,
+or this release's before the print) are made again: their thumbnails' tag and their
+Standard and 1:1 previews' identity include the conversion's rendering,
+`develop::negatives_rendered`. Other photos keep theirs.
 
 Picking the base after Auto in 0.10.0 moved every density but not the levels, so an
 edit saved that way rendered stops too dark in 0.10.0, and renders so here too; press
