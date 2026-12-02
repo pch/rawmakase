@@ -1026,8 +1026,12 @@ impl ViewState {
     }
     /// Opens `tool`, or none. Any tool counts as taken up
     /// ([`ViewState::tools_taken`]), even one put away again in the same
-    /// frame.
+    /// frame. Leaving Masking, however it is left, drops the shape waiting
+    /// to be drawn ([`MaskTool::left`](crate::app::develop::tools::mask_tool::MaskTool::left)).
     pub(in crate::app) fn set_tool(&mut self, tool: Tool) {
+        if self.tool_slot.tool == Tool::Mask && tool != Tool::Mask {
+            self.masking.left();
+        }
         if tool != Tool::None {
             self.tool_slot.taken += 1;
         }

@@ -208,6 +208,17 @@ impl MaskTool {
             self.renaming = None;
         }
     }
+    /// Masking was left, by Done or any other way (the rail, another tool's
+    /// key): the shape waiting to be drawn goes, and a gradient being drawn
+    /// for it, so neither waits outside Masking to be dropped later. No press
+    /// is spent here; [`Editor::close_masking`] spends the one made for it,
+    /// and a tool changed by a click elsewhere had none.
+    pub(in crate::app) fn left(&mut self) {
+        self.pending = None;
+        if matches!(self.drag, Drag::Create(_)) {
+            self.drag = Drag::None;
+        }
+    }
     pub(in crate::app) fn clear_document(&mut self) {
         self.selected = None;
         self.component = None;

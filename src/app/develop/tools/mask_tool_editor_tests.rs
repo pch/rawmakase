@@ -1862,6 +1862,26 @@ fn shift_w_drops_the_gradient_waiting_to_be_drawn() {
     assert_eq!(editor.document.edit.recipe().masks, [brush_mask("A")]);
 }
 
+/// Another tool's key leaves Masking as Done does: the gradient waiting
+/// for the selected mask's Subtract goes with it.
+#[test]
+fn another_tools_key_drops_a_waiting_gradient() {
+    use crate::app::develop::state::Tool;
+    let ctx = egui::Context::default();
+    let mut editor = subtract_waiting_after_delete(&ctx);
+    assert!(editor.view.masking.is_placing());
+    let w = |pressed| egui::Event::Key {
+        key: egui::Key::W,
+        physical_key: Some(egui::Key::W),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    shortcut_frame(&mut editor, vec![w(true), w(false)]);
+    assert!(editor.view.is(Tool::WhiteBalance), "White Balance open");
+    assert!(!editor.view.masking.is_placing(), "the gradient is dropped");
+}
+
 /// A gradient being drawn for the selected mask's Subtract when Delete
 /// takes that mask, and so the gradient, is drawn no further: a gradient
 /// chosen again before the button is let go is not made from the first
