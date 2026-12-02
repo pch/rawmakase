@@ -941,7 +941,7 @@ def aligned(ph, images, coarse=False):
     best = None
     for rot in range(4):
         c = np.rot90(images[0], rot)
-        if (c.shape[0] > c.shape[1]) != (h > w):
+        if abs(c.shape[0] / c.shape[1] - h / w) > 0.02:
             continue
         small = np.asarray(Image.fromarray(c.astype(np.float32), 'F').resize((w, h), Image.BOX), dtype=np.float64)
         corr = np.corrcoef(ph.logs.ravel(), np.log2(np.maximum(small, FLOOR)).ravel())[0, 1]
@@ -1026,7 +1026,21 @@ def white_curve_for(sensor, top, black_point=True):
     fw = float(np.clip((wp - (-1.0)) / 0.25, 0.0, 24.0))
     wi = min(int(fw), 23)
     tw = fw - wi
-    tail = white[wi, 8] * (1.0 - tw) + white[wi + 1, 8] * tw
+
+    def eval_neg_white(log_vals):
+        if tw == 0.0:
+            return _eval_log_lut(white[wi, 8], -16.0, 0.125, np.exp2(log_vals))
+        wp0 = -1.0 + wi * 0.25
+        wp1 = wp0 + 0.25
+        u = log_vals - wp
+        y0 = _eval_log_lut(white[wi, 8], -16.0, 0.125, np.exp2(wp0 + u))
+        y1 = _eval_log_lut(white[wi + 1, 8], -16.0, 0.125, np.exp2(wp1 + u))
+        return np.where((y0 > 0.0) & (y1 > 0.0), (y0 ** (1.0 - tw)) * (y1 ** tw), y0 * (1.0 - tw) + y1 * tw)
+
+    if wp < 0.0:
+        tail = eval_neg_white(-16.0 + 0.125 * np.arange(177))
+    else:
+        tail = white[wi, 8] * (1.0 - tw) + white[wi + 1, 8] * tw
     fi = float(np.clip((sensor - (-3.0)) / 0.5, 0.0, 14.0))
     ii = min(int(fi), 13)
     ti = fi - ii
@@ -1048,8 +1062,11 @@ def white_curve_for(sensor, top, black_point=True):
         inside = white3[i, j, 8, n] * (1.0 - frac) + white3[i, j, 8, n + 1] * frac
         return np.where(u > 112.0, above, inside)
 
-    row = ((corner_curve(ii, jj) * (1.0 - tj) + corner_curve(ii, jj + 1) * tj) * (1.0 - ti)
-           + (corner_curve(ii + 1, jj) * (1.0 - tj) + corner_curve(ii + 1, jj + 1) * tj) * ti)
+    if sensor < 0.0:
+        row = eval_neg_white(logs)
+    else:
+        row = ((corner_curve(ii, jj) * (1.0 - tj) + corner_curve(ii, jj + 1) * tj) * (1.0 - ti)
+               + (corner_curve(ii + 1, jj) * (1.0 - tj) + corner_curve(ii + 1, jj + 1) * tj) * ti)
     toe = None if black_point else white[4, 8]
     linear_below = 0.0
     if toe is not None:
@@ -1358,7 +1375,8 @@ def sample_job(job):
         # A scene's renders show its gain as a mosaic's do (no default black, grey), so
         # its brightest channel is its luminance. Kept as float32: there are thousands.
         z = np.load(renders[0])
-        images = [z[n].astype(np.float64) for n in SETTINGS]
+        keys = list(SETTINGS) if ext else list(SETTINGS)[:3]
+        images = [z[n].astype(np.float64) for n in keys]
         par = json.loads(str(z['par']))
         if ext:
             smp = samples_ext(key, root, images, [], list(images), rng, n=SCENE_SAMPLES, par=par)
@@ -1440,7 +1458,8 @@ def load(root, ext, photos_dir=None):
         white=[hashlib.sha256(WHITE_BIN.read_bytes()).hexdigest(), hashlib.sha256(WHITE3_BIN.read_bytes()).hexdigest()],
         constants=dict(BOTTOM_GAP=BOTTOM_GAP, WHITE=WHITE, CLIP_HIGH=CLIP_HIGH, CLIP_LOW=CLIP_LOW,
                        CLIP_MARGIN=CLIP_MARGIN, STAT_BLUR=STAT_BLUR, SCENE_SAMPLES=SCENE_SAMPLES,
-                       dual_pix=True, post_h_white=True, sensor_digest=sensor_digest),
+                       dual_pix=True, post_h_white=True, neg_white_geo=True, aspect_align=True,
+                       sensor_digest=sensor_digest),
         inputs=[[key, stamp(root / 'maps' / f'{key}.npz')] + [stamp(r) for r in renders + halves]
                 for _, key, _, renders, halves, _, _, _ in jobs])
     if cache.exists():
@@ -1522,13 +1541,14 @@ def report(predict, ds, label, outputs=OUTPUTS):
 
 def train(args):
     out = args.out or args.root / 'global_rule.json'
-    # The second ensemble fits only EXT_OUTPUTS (S-100, H+100) so its hidden units
-    # are not diluted across the first ensemble's outputs.
-    ext_rows = [OUTPUTS.index(o) for o in EXT_OUTPUTS]
-    ext_data = [dict(d, Y=d['Y'][:, ext_rows], C=d['C'][:, ext_rows])
-                for d in load(args.root, True, args.histograms)]
-    ensemble(ext_data, EXT_OUTPUTS, args.cv, out.with_name(out.stem + '_ext.json'), DATA_EXT, EXT_OUTPUTS, FEAT_EXT)
-    if args.first:
+    if not args.first_only:
+        # The second ensemble fits only EXT_OUTPUTS (S-100, H+100) so its hidden units
+        # are not diluted across the first ensemble's outputs.
+        ext_rows = [OUTPUTS.index(o) for o in EXT_OUTPUTS]
+        ext_data = [dict(d, Y=d['Y'][:, ext_rows], C=d['C'][:, ext_rows])
+                    for d in load(args.root, True, args.histograms)]
+        ensemble(ext_data, EXT_OUTPUTS, args.cv, out.with_name(out.stem + '_ext.json'), DATA_EXT, EXT_OUTPUTS, FEAT_EXT)
+    if args.first or args.first_only:
         ensemble(load(args.root, False, args.histograms), OUTPUTS[:2], args.cv, out, DATA, OUTPUTS[:2], FEAT)
 
 
@@ -1834,6 +1854,7 @@ def main():
     s.add_argument('--cv', action='store_true')
     s.add_argument('--out', type=Path)
     s.add_argument('--first', action='store_true', help='refit the first ensemble (S+100, H-100) too')
+    s.add_argument('--first-only', action='store_true', help='refit only the first ensemble (S+100, H-100)')
     s.add_argument('--histograms', **photo_set)
     s = sub.add_parser('pair')
     s.add_argument('root', type=Path)

@@ -33,15 +33,15 @@ const SRGB_ICC: &str = "d68baed8428c7b500c33a60da52a08a845b4bf4ae4745cbda046811e
 const RECORDED: &[(&str, &str)] = &[
     (
         "plain.jpg",
-        "e468a0b28c16b38c043a2fbc47f4e0076254e52ef0c5f4db69444faa281014b9",
+        "b56a3ce76edb0427788efd6e5b0acb99d36377eccee6b497c5727041b06e393b",
     ),
     (
         "plain.tif",
-        "ac0d7e6429b895d493ae3f91a741185debf4bd89a4a17c9a2ce0b16b99457a38",
+        "af9d561d11c4a15c7540c3b22db71df1f3e1b10a4543b4e048062767857060d7",
     ),
     (
         "plain.png",
-        "4260d7075e713f6313635c9bd2c232c3b90ea4f0cb38e0f72aa659dc5df894e7",
+        "225cf051d056158e8380208e0d963b381444caba36335a9098e4acbec603854f",
     ),
     (
         "resized.jpg",
@@ -49,7 +49,7 @@ const RECORDED: &[(&str, &str)] = &[
     ),
     (
         "resized.tif",
-        "cdc48210bfbc6fd3e7bc375d2d14718868bdd4d207f85019ea1c1e6591abb2b7",
+        "8f0bb747b66e998947892e93a312d147e582312b264e8ababf8918936f78c020",
     ),
     (
         "resized.png",
@@ -57,87 +57,87 @@ const RECORDED: &[(&str, &str)] = &[
     ),
     (
         "sharpened.jpg",
-        "fbd282edc9710cc028130a1735187bf384081f25f0b96baeb7199412c5e9dad2",
+        "a58c9f4efbee8fd047c50e53bd5a7a465ffab8386dc413c41733038defdae3d8",
     ),
     (
         "sharpened.tif",
-        "bfe3fd1a011ed397ec3b34145d44d93637800ca55c63a406ffb49c3726b59653",
+        "873b61e13bfed25406ac5cc91b4e7d55363c353e43cde4eccbecbf005967af83",
     ),
     (
         "sharpened.png",
-        "4c2f3d4c4ee5af94994b5392fdfcb37883657166674fa0f7cf9b4e903f59a916",
+        "e0cc1c86438631cb729d9b682e2f98a9f275dfcd0124d811f321dcf2df4efda8",
     ),
     (
         "local-detail.jpg",
-        "d4ed1c8aae85a41c9d8b5e00990443cf1408aeb0f1996dfb749625a7f9d85231",
+        "4c89122d71976ff355b2940d22280f95199577d0f98a513eb4f7a6a4fc604159",
     ),
     (
         "local-detail.tif",
-        "77c34130a6da5dddd7b1e0835ce3df74192653a3a34b263f1bf30724383ca462",
+        "bab6cf825b57bb93f218903063f911a0169af7c24b4c20e77321ca82160526db",
     ),
     (
         "local-detail.png",
-        "b3ec5b9844e31542f2bda940a908bd9ef6a2e8efe273b272410e76a0e23d67f3",
+        "f5cf8bb3aaa38b582d82960c72a144bfa26d76237747542c1c0329a57029ca78",
     ),
     (
         "grain.jpg",
-        "d11081ad73e58962a7cdc106a3cb68d4404535177ef5a983f2ea12999a07254e",
+        "71597575277287b25a48fdd170ddb519912d4deb7df626b6b93fb73d3f8993cf",
     ),
     (
         "grain.tif",
-        "6a9d1ac1cd8adf99215c07c3229e8eef153675071c442fab1943bdaf522dcc01",
+        "2575c33edb6e0acdadeac573d79d66160aa21e49134888bced700b05adb5ff38",
     ),
     (
         "grain.png",
-        "4485a381378e687e972efb6393346bcc3bcb155ed5947742e5649f7969ca808b",
+        "b1573f8af6d871bd5b492ac09bb49f748b7b2dd0bcc4670f826537ce9382c211",
     ),
     (
         "vignette-highlight.jpg",
-        "f624ed1544c450968b243d0d3b9370b39c3f7d801de3590b5f4ece4a913ce6a5",
+        "7d11b0230c5cabb8efd1c710c634405242767f4cb98a3175d541eabde78e11f0",
     ),
     (
         "vignette-highlight.tif",
-        "57c56f0f0f4fb4c40b267c4448dc1ee082e67760609bde32355a1b9aba5b6d4d",
+        "e2d9f67e835a3e0e6eadade0e7867bf8e8e1fd8e38b005db140dc80feea6d380",
     ),
     (
         "vignette-highlight.png",
-        "75cb2ad9763a33eff4ac08da5714c3613868639c65c063898488203ff69af348",
+        "2ee1a3aab4468087b10219be692c8ff77328ed0f31f37df8f56be097daa2b327",
     ),
     (
         "vignette-color.jpg",
-        "e667900b2096574e5f114d1c191d4b0fc570f39735bb80c06699b8287d0e787c",
+        "6138102eb75c780a3353eec3942456076067fb5e963950e8789184c5bef96a8e",
     ),
     (
         "vignette-color.tif",
-        "4f1356e8254beacf22dff31377290b063894f0e8baf391a208aa174306d480ec",
+        "d1aab8f8ad371a2bcd2236dc79ffa5bebc05ad8462fdddc6cf9c313393221379",
     ),
     (
         "vignette-color.png",
-        "ea2b7791cb675888d4c1a37563c22d0b5d3dd17c24b5ae809dc276bdd0aa8d6d",
+        "10659af532db744f03a7cdbbeeda2dc275f979186d64e5c23381778d04b9a807",
     ),
     (
         "vignette-paint.jpg",
-        "177af70d67e790b9023c88d1493cd8dfcc678845cd983a18a288a033f3984845",
+        "3f5668f7e1d4dce9033e6ee524ee8bb3f10ce8a873a1bb4dc104e8718eac403d",
     ),
     (
         "vignette-paint.tif",
-        "7da553eaff05544be2c430805f7ac65d55bd857c6d932250deec7f585940776a",
+        "9e22fd0755c9242497c9c0839f9a40e320305ad5bb83f7b2fa53a9ff30771660",
     ),
     (
         "vignette-paint.png",
-        "8f86ef19ad72586b9ba812d66b635606905769f6bb045a649c9440238003b27a",
+        "9c93b892448bd024a4cca91a90749314fde3696c420d73b47b1211fe5d882b19",
     ),
     (
         "watermark.jpg",
-        "42376dd0a42edf699f36c174f8109028da6628fb04a2f1bbabbfa32136d1a2aa",
+        "348836374cd6f939d33749ab5ec630d59686080872dfe32db937316bbe97a56f",
     ),
     (
         "watermark.tif",
-        "af191b6f19dbea143bf178250e4c900291a2ec97cc516cb6e1f1a7b0cda39aa7",
+        "bf889f6f005b461ad21b98432f26cd2172dc6e6528cc8854a228346c9f202ffc",
     ),
     (
         "watermark.png",
-        "416b045ef92e43e266e0401be24bf4fa6d9ae964203f7ef05f015253793fa9f1",
+        "f4f05d81bb9f29fa6ae89e614f35b80ce7e27d3588ece81956ddccacd9c984fe",
     ),
     (
         "chart.jpg",
@@ -475,14 +475,14 @@ fn a_graphic_watermark_over_an_srgb_export_matches_its_fixture() -> Result<()> {
 const RECORDED_GRAPHIC: &[(&str, &str)] = &[
     (
         "graphic.jpg",
-        "30c8b42e8c1dde691430e48b167ececedae642d29b99acf7dc30cff87d747ddd",
+        "e792a20f0be347baaf79456719a9a71db1b238ca8d0b03d7761c59aa8a02ea89",
     ),
     (
         "graphic.tif",
-        "64b5980d6a3abdb9dfd1d0c8f9e4c021e5ae31f7e5aa8899195dc29515936c94",
+        "8c97d6a516cbab7b4f38eb3e53639c232a4a754207806a5f52869e1763a8969d",
     ),
     (
         "graphic.png",
-        "4ce87b552c999fc5bae9f03936e8844fb26154b7704f2202a484f73eb3c3d177",
+        "0a90549dafefd4cc006499a6b0ffa06deb3c1cd2d12b3c104ad6c73cffe4bb51",
     ),
 ];

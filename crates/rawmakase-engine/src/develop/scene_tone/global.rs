@@ -7,8 +7,9 @@
 //!   Positive Whites stretches toward the photo's maximum, so the curve needs both; on
 //!   photos that level is `PhotoMeasures::whites_top`.
 //! - `white.bin`: output per white point W* (log2, −1 to 5 in quarter stops) and Whites,
-//!   at log2 scene values −16 to 6 in eighth stops, f32. Here only Whites 0: the shoulder
-//!   above a photo's maximum (specks brighter than it), and the toe at W* = 1.
+//!   at log2 scene values −16 to 6 in eighth stops, f32. Used at Whites 0 for the shoulder
+//!   above a photo's maximum (specks brighter than it) and the toe at W* = 1, and across
+//!   all Whites ≤ 0 rows when `sensor < 0` (`W* ∈ [−1, 0)`).
 //! - `blacks.bin`: the default render's output to the Blacks render's, per black key
 //!   (log2 of the photo's darkest level: −8, then −6.5 to −2 in half stops) and Blacks,
 //!   at log2 outputs −16 to 0 in eighth stops, f32.
@@ -34,7 +35,8 @@
 //!   curves, the same at every white point.
 //!
 //! All include Camera Raw's black point (its toe). Values between the measured ones are
-//! interpolated linearly.
+//! interpolated linearly, except `white.bin` at negative white points (`W* ∈ [−1, 0)`),
+//! which interpolates geometrically at fixed `u = log2(x) − W*`.
 
 static WHITE3: &[u8] = include_bytes!("white3.bin");
 static WHITE: &[u8] = include_bytes!("white.bin");
@@ -242,10 +244,40 @@ impl GlobalTone {
         let sensor = sensor.clamp(SENSOR_FIRST, last);
         let within = |t: f32| sensor - (sensor - t).clamp(0., max_below);
         let top = within(top);
-        let row = |w: usize, k: usize| value(WHITE, (w * SLIDERS + SLIDERS / 2) * T_SAMPLES + k);
-        let white_row = |wp: f32| -> [f32; T_SAMPLES] {
+        let row_at = |w: usize, s: usize, k: usize| value(WHITE, (w * SLIDERS + s) * T_SAMPLES + k);
+        let row = |w: usize, k: usize| row_at(w, SLIDERS / 2, k);
+        // For negative white points (`W* ∈ [-1, 0)`), the curve expands steeply to 1 at
+        // `x = 2^W*`. Interpolating two bracketing `white.bin` rows geometrically at fixed
+        // `u = log2(x) - W*` keeps `y(2^W*) = 1` and exact identity in the linear region,
+        // avoiding the ~0.23 EV white-ceiling dip of fixed-`log` blending.
+        let neg_white_at = |wp: f32, s: usize| {
             let (w, tw) = bracket(wp, WHITE_FIRST, WHITE_STEP, WHITE_POINTS);
-            std::array::from_fn(|k| row(w, k) * (1. - tw) + row(w + 1, k) * tw)
+            let wp0 = WHITE_FIRST + w as f32 * WHITE_STEP;
+            let wp1 = wp0 + WHITE_STEP;
+            let r0: [f32; T_SAMPLES] = std::array::from_fn(|k| row_at(w, s, k));
+            let r1: [f32; T_SAMPLES] = std::array::from_fn(|k| row_at(w + 1, s, k));
+            move |log: f32| -> f32 {
+                if tw == 0. {
+                    return evaluate(&r0, T_FIRST, T_STEP, log.exp2());
+                }
+                let u = log - wp;
+                let y0 = evaluate(&r0, T_FIRST, T_STEP, (wp0 + u).exp2());
+                let y1 = evaluate(&r1, T_FIRST, T_STEP, (wp1 + u).exp2());
+                if y0 > 0. && y1 > 0. {
+                    y0.powf(1. - tw) * y1.powf(tw)
+                } else {
+                    y0 * (1. - tw) + y1 * tw
+                }
+            }
+        };
+        let white_row = |wp: f32| -> [f32; T_SAMPLES] {
+            if wp < 0. {
+                let eval = neg_white_at(wp, SLIDERS / 2);
+                std::array::from_fn(|k| eval(T_FIRST + k as f32 * T_STEP))
+            } else {
+                let (w, tw) = bracket(wp, WHITE_FIRST, WHITE_STEP, WHITE_POINTS);
+                std::array::from_fn(|k| row(w, k) * (1. - tw) + row(w + 1, k) * tw)
+            }
         };
         let tail: Box<[f32; T_SAMPLES]> = Box::new(white_row(white_point));
         let tail_at = |log: f32| evaluate(&tail[..], T_FIRST, T_STEP, log.exp2());
@@ -310,9 +342,17 @@ impl GlobalTone {
         });
         let zero = SLIDERS / 2;
         let rows: Box<[[f32; U_SAMPLES]; SLIDERS]> = Box::new(std::array::from_fn(|s| {
+            // For `sensor < 0` and `Whites <= 0`, Camera Raw's white curve depends only on
+            // `W* = sensor.max(-1)` and `Whites` (independent of `below`), so reading the
+            // quarter-stop `white.bin` rows aligned to `W*` avoids `white3.bin`'s half-stop
+            // fixed-`log` blending artifact across the expansion knee.
+            let neg_eval = (w_neg < 0.).then(|| neg_white_at(w_neg, s.min(zero)));
             let mut row: [f32; U_SAMPLES] = std::array::from_fn(|k| {
                 let log = top + U_FIRST + k as f32 * U_STEP;
-                let default = curve_at(sensor, top, s.min(zero), log, &tail_at);
+                let default = match &neg_eval {
+                    Some(eval) => eval(log),
+                    None => curve_at(sensor, top, s.min(zero), log, &tail_at),
+                };
                 if s <= zero {
                     default
                 } else if rendered {
@@ -1564,5 +1604,44 @@ mod tests {
             (wratios[0] - wratios[1]).abs() < 1e-5 && (wratios[1] - wratios[2]).abs() < 1e-5,
             "RAW None neg whites ratios diverged: {wratios:?}"
         );
+    }
+
+    /// For negative sensor white (`sensor ∈ (-1, 0)`), Camera Raw expands `x = 2^sensor`
+    /// to `1.0` smoothly without the fixed-`log` blending dip of half-stop `white3.bin`
+    /// rows. Matches the measured Camera Raw 19.0 neutral ramp at `sensor = -0.62 EV`.
+    #[test]
+    fn negative_sensor_white_expands_cleanly_to_one_between_grid_points() {
+        for s in [-0.25f32, -0.62, -0.75] {
+            let tone = GlobalTone::new([s, s, s, s], 0., 0., -8., -8., true, false);
+            let at_white = tone.white_curve(s.exp2());
+            assert!(
+                (at_white - 1.0).abs() < 1e-4,
+                "sensor={s}: white_curve(2^s) = {at_white}, expected 1.0"
+            );
+        }
+        // Measured CR 19.0 ramp_sw088 at Exposure -1.5 (sensor = -0.62 EV):
+        // x = 0.402 -> 0.4382, x = 0.511 -> 0.6106, x = 0.651 -> 1.0000.
+        let tone = GlobalTone::new([-0.62; 4], 0., 0., -8., -8., true, false);
+        for (x, cr) in [(0.402f32, 0.4382f32), (0.511, 0.6106), (0.651, 1.0)] {
+            let got = tone.white_curve(x);
+            assert!((got - cr).abs() < 0.005, "x={x}: got={got}, CR19={cr}");
+        }
+        // Continuous across sensor = 0 and sensor = -1 for Whites -100, 0, +100.
+        for whites in [-1.0f32, 0., 1.] {
+            for boundary in [-1.0f32, 0.0] {
+                let lo = boundary - 0.002;
+                let hi = boundary + 0.002;
+                let a =
+                    GlobalTone::new([lo, lo, lo, lo.max(-1.)], whites, 0., -8., -8., true, false)
+                        .apply([0.3; 3])[1];
+                let b =
+                    GlobalTone::new([hi, hi, hi, hi.max(-1.)], whites, 0., -8., -8., true, false)
+                        .apply([0.3; 3])[1];
+                assert!(
+                    (a - b).abs() < 0.005,
+                    "whites={whites} boundary={boundary}: lo={a} hi={b}"
+                );
+            }
+        }
     }
 }

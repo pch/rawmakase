@@ -96,7 +96,13 @@ alone (identity when W* = 1), with the toe of its black point below about 0.02:
 - The curve family is measured on neutral ramps at quarter stops of W*; above W* = 4
   it repeats in two-stop steps. Predicted from the table and this rule, 60 probes with
   different sensor whites, image maxima, sizes of bright areas and Exposure settings
-  are within 0.00026 mean (0.0015 worst) encoded.
+  are within 0.00026 mean (0.0015 worst) encoded. For negative sensor whites
+  (`sensor < 0`, `W* ∈ [−1, 0)`), `GlobalTone::new` interpolates bracketing quarter-stop
+  `white.bin` rows geometrically at fixed `u = log2(x) − W*` (`y0^(1 − t) · y1^t`, for
+  `Whites ≤ 0` and the `tail` curve) rather than linearly blending half-stop `white3.bin`
+  rows at fixed `log`, keeping `y(2^W*) = 1` and exact identity in the linear region
+  between grid points (cutting neutral-ramp 24-patch max encoded error at `sensor = −0.62`
+  from `0.0749` to `0.0025` and `scene4/default` max error from `0.0157` to `0.0043`).
 - Before applying the white curve or masked Whites in RGBTone, `scene_tone::rgb_tone`
   (and the GPU `scene_global`/`scene_mask` paths) clamps negative linear ProPhoto
   channels to `0` for both RAW and rendered files, matching Camera Raw 18.7 so a
