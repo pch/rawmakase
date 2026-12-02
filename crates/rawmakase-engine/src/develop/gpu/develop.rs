@@ -601,12 +601,54 @@ impl Processor {
         }
         result
     }
-    fn clear_device_caches(&mut self) {
+    /// Drops uploaded CPU sample sets that nothing outside the GPU holds any longer
+    /// and any kept camera-color buffers whose samples are no longer cached on the
+    /// device. Returns whether anything was released.
+    pub(super) fn forget_gone_develop(&mut self) -> bool {
+        let mut released = false;
         if let Some(d) = &mut self.developer {
-            d.samples.clear();
+            let before = d.samples.len();
+            d.samples.retain(|u| Arc::strong_count(&u.source) > 1);
+            if d.samples.len() < before {
+                released = true;
+            }
         }
-        self.kept.clear();
-        self.release_resident();
+        let resident = self.resident.as_ref();
+        let developer = self.developer.as_ref();
+        let before = self.kept.len();
+        self.kept.retain(|k| {
+            let in_resident =
+                resident.is_some_and(|r| r.has_sample_buffers(&k.pixels, &k.positions));
+            let in_developer = developer.is_some_and(|d| {
+                d.samples
+                    .iter()
+                    .any(|u| u.pixels == k.pixels && u.positions == k.positions)
+            });
+            in_resident || in_developer
+        });
+        if self.kept.len() < before {
+            released = true;
+        }
+        released
+    }
+    fn clear_device_caches(&mut self) {
+        let mut released = false;
+        if let Some(d) = &mut self.developer
+            && !d.samples.is_empty()
+        {
+            d.samples.clear();
+            released = true;
+        }
+        if !self.kept.is_empty() {
+            self.kept.clear();
+            released = true;
+        }
+        if self.release_resident() {
+            released = true;
+        }
+        if released {
+            self.poll_release();
+        }
     }
     fn develop_inner(
         &mut self,

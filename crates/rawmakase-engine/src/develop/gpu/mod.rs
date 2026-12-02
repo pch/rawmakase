@@ -96,11 +96,20 @@
 //! switching views only while its texture still holds it.
 //!
 //! Buffers are reused by dimensions, limited by the adapter and a 1 GiB aggregate
-//! buffer budget. No compatible adapter, oversized buffers, allocation or validation
-//! errors and readback failures fall back to the CPU. After a GPU failure the preview
-//! renderer releases the backend and does not retry it for every edit; restarting
-//! creates a new backend. GPU work already submitted cannot be interrupted: obsolete
-//! results are discarded before they are published.
+//! buffer budget. Whole photos and transparency masks are uploaded in bounded 12 MiB
+//! slices (`create_buffer` + `queue.write_buffer`, waiting between slices) rather than
+//! `create_buffer_init`, so uploading a large photo does not allocate a photo-sized
+//! staging buffer. Whenever a photo's device buffers are dropped or [`Processor`] is
+//! dropped, the processor briefly polls the device in short slices (matching [`wait`]
+//! so a shared UI device stays responsive) and—unless a window surface
+//! reconfiguration is active—submits an empty batch inside error scopes so pending
+//! staging writes flush, completed backend command buffers drop, and wgpu deferred
+//! destructions release GPU memory promptly without an unbounded wait. No compatible
+//! adapter, oversized buffers, allocation or validation errors and readback failures
+//! fall back to the CPU. After a GPU failure the preview renderer releases the backend
+//! and does not retry it for every edit; restarting creates a new backend. GPU work
+//! already submitted cannot be interrupted: obsolete results are discarded before they
+//! are published.
 use crate::model::recipe::Recipe;
 use crate::rendered::Rendered;
 use anyhow::{Context, Result, ensure};
@@ -485,7 +494,202 @@ pub fn required_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
         ..wgpu::Limits::default().or_worse_values_from(&limits)
     }
 }
+/// Maximum pixels uploaded in one `queue.write_buffer` staging slice (12 MiB), so
+/// uploading a full-resolution photo never allocates a photo-sized staging buffer.
+const UPLOAD_SLICE_PIXELS: usize = 1 << 20;
+/// Maximum bytes uploaded in one `queue.write_buffer` staging slice (12 MiB),
+/// divisible by `wgpu::COPY_BUFFER_ALIGNMENT` (4).
+const UPLOAD_SLICE_BYTES: usize = UPLOAD_SLICE_PIXELS * 12;
+
+impl Drop for Processor {
+    /// Drops every cached GPU buffer and texture before polling the device so
+    /// released memory returns promptly while the shared device stays alive.
+    fn drop(&mut self) {
+        self.buffers = None;
+        self.developer = None;
+        self.presenter = None;
+        self.resident = None;
+        self.pyramid = None;
+        self.kept.clear();
+        self.poll_release();
+    }
+}
+
 impl Processor {
+    /// Releases dropped GPU buffers promptly rather than waiting for the next render.
+    ///
+    /// Waits briefly in short slices (matching [`wait`] so the UI thread can keep
+    /// presenting on a shared device) for in-flight submissions to complete. Unless a
+    /// window surface reconfiguration is already in progress (`SURFACE.try_read()`),
+    /// submits an empty batch inside error scopes to flush any pending staging writes
+    /// and let the backend queue drop completed command buffers, then polls wgpu's
+    /// deferred destruction queues. Never waits unboundedly, cannot deadlock on
+    /// `SURFACE`, never leaks errors to an uncaptured error handler, and skips work
+    /// while unwinding so `Drop` cannot double-panic.
+    pub(super) fn poll_release(&self) {
+        if std::thread::panicking() {
+            return;
+        }
+        const SLICE: Duration = Duration::from_millis(2);
+        const BUDGET: Duration = Duration::from_millis(50);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let deadline = std::time::Instant::now() + BUDGET;
+            let poll_until = |target: Option<wgpu::SubmissionIndex>| loop {
+                match self.device.poll(wgpu::PollType::Wait {
+                    submission_index: target.clone(),
+                    timeout: Some(SLICE),
+                }) {
+                    Err(wgpu::PollError::Timeout) if std::time::Instant::now() < deadline => {}
+                    _ => break,
+                }
+            };
+            poll_until(None);
+            let sub = if let Ok(_surface) = SURFACE.try_read() {
+                let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
+                let allocation = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+                let sub = self.queue.submit([]);
+                let _ = pollster::block_on(allocation.pop());
+                let _ = pollster::block_on(internal.pop());
+                let _ = pollster::block_on(validation.pop());
+                Some(sub)
+            } else {
+                None
+            };
+            if sub.is_some() {
+                poll_until(sub);
+            }
+        }));
+    }
+
+    fn upload_sliced(
+        &self,
+        label: &str,
+        total_bytes: usize,
+        slice_bytes: usize,
+        usage: wgpu::BufferUsages,
+        cancel: Cancel<'_>,
+        mut write_slice: impl FnMut(&wgpu::Queue, &wgpu::Buffer, usize, usize),
+    ) -> Result<wgpu::Buffer> {
+        cancel.check("Render superseded")?;
+        ensure!(
+            slice_bytes > 0 && slice_bytes.is_multiple_of(4),
+            "GPU upload slice size must be a positive multiple of 4"
+        );
+        ensure!(
+            total_bytes.is_multiple_of(4),
+            "GPU buffer upload length must be a multiple of 4"
+        );
+        let size = (total_bytes as u64).max(16);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage: usage | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        if total_bytes == 0 {
+            return Ok(buffer);
+        }
+        if total_bytes <= slice_bytes {
+            write_slice(&self.queue, &buffer, 0, total_bytes);
+            return Ok(buffer);
+        }
+        let mut submitted = false;
+        for start in (0..total_bytes).step_by(slice_bytes) {
+            if let Err(err) = cancel.check("Render superseded") {
+                drop(buffer);
+                if submitted {
+                    self.poll_release();
+                }
+                return Err(err.into());
+            }
+            let end = (start + slice_bytes).min(total_bytes);
+            write_slice(&self.queue, &buffer, start, end);
+            let submission = submitting(|| self.queue.submit([]));
+            submitted = true;
+            if let Err(err) = wait_cancellable(&self.device, submission, cancel) {
+                drop(buffer);
+                self.poll_release();
+                return Err(err);
+            }
+        }
+        Ok(buffer)
+    }
+
+    /// Uploads `bytes` (whose length must be a multiple of 4) into a new GPU buffer
+    /// in bounded slices so large uploads do not allocate a matching full-size
+    /// staging buffer.
+    pub(super) fn upload_buffer(
+        &self,
+        label: &str,
+        bytes: &[u8],
+        usage: wgpu::BufferUsages,
+        cancel: Cancel<'_>,
+    ) -> Result<wgpu::Buffer> {
+        self.upload_buffer_sliced(label, bytes, usage, UPLOAD_SLICE_BYTES, cancel)
+    }
+
+    fn upload_buffer_sliced(
+        &self,
+        label: &str,
+        bytes: &[u8],
+        usage: wgpu::BufferUsages,
+        slice_bytes: usize,
+        cancel: Cancel<'_>,
+    ) -> Result<wgpu::Buffer> {
+        self.upload_sliced(
+            label,
+            bytes.len(),
+            slice_bytes,
+            usage,
+            cancel,
+            |queue, buffer, start, end| {
+                queue.write_buffer(buffer, start as u64, &bytes[start..end]);
+            },
+        )
+    }
+
+    /// Uploads camera `pixels` into a new GPU storage buffer in bounded slices
+    /// without forcing a patched decode (`Pixels::range`) to materialize a whole copy.
+    pub(super) fn upload_pixels(
+        &self,
+        label: &str,
+        pixels: &crate::camera_data::Pixels,
+        usage: wgpu::BufferUsages,
+        cancel: Cancel<'_>,
+    ) -> Result<wgpu::Buffer> {
+        self.upload_pixels_sliced(label, pixels, usage, UPLOAD_SLICE_PIXELS, cancel)
+    }
+
+    fn upload_pixels_sliced(
+        &self,
+        label: &str,
+        pixels: &crate::camera_data::Pixels,
+        usage: wgpu::BufferUsages,
+        slice_pixels: usize,
+        cancel: Cancel<'_>,
+    ) -> Result<wgpu::Buffer> {
+        ensure!(slice_pixels > 0, "GPU pixel upload slice must be non-empty");
+        let total_bytes = pixels
+            .len()
+            .checked_mul(12)
+            .context("GPU pixel upload length overflow")?;
+        let slice_bytes = slice_pixels
+            .checked_mul(12)
+            .context("GPU pixel upload slice size overflow")?;
+        self.upload_sliced(
+            label,
+            total_bytes,
+            slice_bytes,
+            usage,
+            cancel,
+            |queue, buffer, start, end| {
+                let slice = pixels.range(start / 12..end / 12);
+                queue.write_buffer(buffer, start as u64, bytemuck::cast_slice(&slice));
+            },
+        )
+    }
+
     /// A device of its own, opened as `options` say ([`open`]). Fails cleanly if no
     /// hardware compute adapter is available.
     pub fn new(options: &Options) -> Result<Self> {
@@ -607,7 +811,13 @@ impl Processor {
     ) -> Result<crate::camera_data::CameraImage> {
         cancel.check("Render superseded")?;
         ensure!(self.fits_pyramid(base), "Photo exceeds GPU pyramid limits");
-        self.scoped_pyramid(|gpu| {
+        let result = self.scoped_pyramid(|gpu| {
+            let photo = gpu.upload_pixels(
+                "Preview pyramid photo",
+                &base.pixels,
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                cancel,
+            )?;
             let device = &gpu.device;
             let runner = gpu
                 .pyramid
@@ -616,13 +826,6 @@ impl Processor {
                 device,
                 queue: &gpu.queue,
             };
-            let photo = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Preview pyramid photo"),
-                contents: bytemuck::cast_slice(&base.pixels),
-                usage: wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::COPY_DST
-                    | wgpu::BufferUsages::COPY_SRC,
-            });
             let photo_scale = base.photo_scale();
             if let Some(d) = chroma {
                 runner.apply_chroma_denoise(
@@ -659,7 +862,9 @@ impl Processor {
             out.recovered = Default::default();
             out.pixels = pixels.into();
             Ok(out)
-        })
+        });
+        self.poll_release();
+        result
     }
 
     /// Computes measured [`super::texture::TextureDetail`] for `image` at `scale` through
@@ -673,16 +878,22 @@ impl Processor {
     ) -> Result<super::texture::TextureDetail> {
         cancel.check("Render superseded")?;
         ensure!(self.fits_pyramid(image), "Photo exceeds GPU pyramid limits");
-        self.scoped_pyramid(|gpu| {
+        let mut uploaded = false;
+        let result = self.scoped_pyramid(|gpu| {
             let existing = gpu.resident.as_ref().and_then(|r| r.photo_buffer(image));
+            let photo = match existing {
+                Some(buf) => buf,
+                None => {
+                    uploaded = true;
+                    gpu.upload_pixels(
+                        "Preview texture photo",
+                        &image.pixels,
+                        wgpu::BufferUsages::STORAGE,
+                        cancel,
+                    )?
+                }
+            };
             let device = &gpu.device;
-            let photo = existing.unwrap_or_else(|| {
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Preview texture photo"),
-                    contents: bytemuck::cast_slice(&image.pixels),
-                    usage: wgpu::BufferUsages::STORAGE,
-                })
-            });
             let runner = gpu
                 .pyramid
                 .get_or_insert_with(|| pyramid::GpuPyramid::new(device));
@@ -692,7 +903,11 @@ impl Processor {
             };
             let offset = super::texture::level_offset(image, scale);
             runner.compute_texture_detail(&host, &photo, image.width, image.height, offset, cancel)
-        })
+        });
+        if uploaded {
+            self.poll_release();
+        }
+        result
     }
 
     /// Sharpen with a blur of `sigma` (the recipe's, scaled to the image's pixels),
@@ -732,7 +947,9 @@ impl Processor {
         let internal_error = pollster::block_on(internal.pop());
         let validation_error = pollster::block_on(validation.pop());
         if let Some(error) = memory_error.or(internal_error).or(validation_error) {
-            self.buffers = None;
+            if self.buffers.take().is_some() {
+                self.poll_release();
+            }
             anyhow::bail!("{error}");
         }
         result

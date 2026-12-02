@@ -4091,3 +4091,364 @@ fn gpu_rendered_exposure_matches_cpu_and_identity() -> Result<()> {
     }
     Ok(())
 }
+
+/// Reads `len` bytes back from a GPU buffer with `COPY_SRC`.
+fn read_buffer(gpu: &Processor, buffer: &wgpu::Buffer, len: usize) -> Result<Vec<u8>> {
+    let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Test readback"),
+        size: (len as u64).max(16),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    if len > 0 {
+        encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, len as u64);
+    }
+    gpu.queue.submit([encoder.finish()]);
+    staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+    let bytes = staging.slice(..len as u64).get_mapped_range()?;
+    let out = bytes.to_vec();
+    drop(bytes);
+    staging.unmap();
+    Ok(out)
+}
+
+/// Sliced buffer and pixel uploads write identical bytes across slice boundaries for
+/// both owned and patched pixel storage, handle empty and single-slice inputs, and
+/// reject misaligned lengths.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn sliced_uploads_match_exact_bytes_and_pixels_across_slice_boundaries() -> Result<()> {
+    use crate::camera_data::Pixels;
+
+    let gpu = Processor::new(&Default::default())?;
+    let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
+
+    // Multi-slice raw byte upload whose length is not a multiple of the slice size.
+    let bytes: Vec<u8> = (0u32..53)
+        .flat_map(|i| (i.wrapping_mul(0x9e37_79b9)).to_le_bytes())
+        .collect();
+    let multi = gpu.upload_buffer_sliced("multi bytes", &bytes, usage, 64, Cancel::NEVER)?;
+    assert_eq!(read_buffer(&gpu, &multi, bytes.len())?, bytes);
+
+    // Single-slice byte upload (flushed when the readback copy submits).
+    let single = gpu.upload_buffer_sliced("single bytes", &bytes, usage, 512, Cancel::NEVER)?;
+    assert_eq!(read_buffer(&gpu, &single, bytes.len())?, bytes);
+
+    // Empty byte upload and invalid alignments/slice sizes.
+    let empty = gpu.upload_buffer_sliced("empty bytes", &[], usage, 64, Cancel::NEVER)?;
+    assert_eq!(empty.size(), 16);
+    assert!(
+        gpu.upload_buffer_sliced("unaligned", &[1, 2, 3], usage, 64, Cancel::NEVER)
+            .is_err()
+    );
+    assert!(
+        gpu.upload_buffer_sliced("zero slice", &bytes, usage, 0, Cancel::NEVER)
+            .is_err()
+    );
+
+    // Owned pixel upload across multiple slices (237 pixels, 64 pixels per slice).
+    let base: Vec<[f32; 3]> = (0..237)
+        .map(|i| [i as f32 * 0.25, (i as f32).sin(), -0.5 + i as f32 * 0.01])
+        .collect();
+    let own_pixels = Pixels::from(base.clone());
+    let own_buf = gpu.upload_pixels_sliced("own pixels", &own_pixels, usage, 64, Cancel::NEVER)?;
+    let own_read = read_buffer(&gpu, &own_buf, base.len() * 12)?;
+    assert_eq!(own_read, bytemuck::cast_slice::<[f32; 3], u8>(&base));
+
+    // Patched pixel upload across slice boundaries (Pixels::pair keeps a Patch).
+    // Slice 128..192 has no changes so Pixels::range exercises both the Borrowed
+    // and Owned paths, and `shares_buffer` verifies `whole` was never materialized.
+    let mut modified = base.clone();
+    let changes: Vec<(usize, [f32; 3])> = [0, 1, 63, 64, 65, 127, 236]
+        .into_iter()
+        .map(|i| {
+            let v = [10.0 + i as f32, -2.5, 0.125 * i as f32];
+            modified[i] = v;
+            (i, v)
+        })
+        .collect();
+    let (patched, shared_base) = Pixels::pair(base, changes).expect("valid patch pair");
+    assert!(patched.shares_buffer(&shared_base));
+    let patch_buf = gpu.upload_pixels_sliced("patch pixels", &patched, usage, 64, Cancel::NEVER)?;
+    assert!(
+        patched.shares_buffer(&shared_base),
+        "sliced upload must not materialize Pixels::Patch::whole"
+    );
+    let patch_read = read_buffer(&gpu, &patch_buf, modified.len() * 12)?;
+    assert_eq!(patch_read, bytemuck::cast_slice::<[f32; 3], u8>(&modified));
+
+    // Empty pixel upload.
+    let empty_px = gpu.upload_pixels_sliced(
+        "empty pixels",
+        &Pixels::from(Vec::new()),
+        usage,
+        64,
+        Cancel::NEVER,
+    )?;
+    assert_eq!(empty_px.size(), 16);
+    Ok(())
+}
+
+/// Lifecycle checks for sliced uploads and prompt GPU release: cancellation leaves the
+/// device usable, `forget_resident` prunes unreachable kept color entries, dropping a
+/// `Processor` on a shared device succeeds without affecting subsequent processors, and
+/// releasing or unwinding after device destruction never panics.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+#[allow(clippy::approx_constant)]
+fn sliced_upload_cancellation_and_prompt_release_lifecycle() -> Result<()> {
+    use crate::{
+        camera_data::{CameraImage, Metadata, Pixels},
+        camera_profiles::CameraProfile,
+        develop::{PreviewRenderer, quality::Output},
+    };
+    use std::sync::Arc;
+
+    let (device, queue, info) = open(&Default::default(), "Test shared device")?;
+    let gpu = Processor::with_device(device.clone(), queue.clone(), &info)?;
+
+    // Pre-cancelled uploads report Cancelled without poisoning the shared device.
+    let cancelled = AtomicBool::new(true);
+    let err = gpu
+        .upload_buffer_sliced(
+            "cancelled bytes",
+            &[0u8; 256],
+            wgpu::BufferUsages::STORAGE,
+            64,
+            Cancel::new(&cancelled),
+        )
+        .unwrap_err();
+    assert!(err.downcast_ref::<rawmakase_cancel::Cancelled>().is_some());
+    let err = gpu
+        .upload_pixels_sliced(
+            "cancelled pixels",
+            &Pixels::from(vec![[0.5; 3]; 128]),
+            wgpu::BufferUsages::STORAGE,
+            64,
+            Cancel::new(&cancelled),
+        )
+        .unwrap_err();
+    assert!(err.downcast_ref::<rawmakase_cancel::Cancelled>().is_some());
+    // Mid-upload cancellation after the first slice submits must drop the partial
+    // buffer, poll cleanly, return Cancelled, and leave the device usable.
+    let mid_cancel = AtomicBool::new(false);
+    let bytes = vec![7u8; 256];
+    let mut slices_written = 0usize;
+    let err = gpu
+        .upload_sliced(
+            "mid-cancelled bytes",
+            bytes.len(),
+            64,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            Cancel::new(&mid_cancel),
+            |queue, buffer, start, end| {
+                queue.write_buffer(buffer, start as u64, &bytes[start..end]);
+                slices_written += 1;
+                if slices_written == 1 {
+                    mid_cancel.store(true, Ordering::Relaxed);
+                }
+            },
+        )
+        .unwrap_err();
+    assert_eq!(slices_written, 1);
+    assert!(err.downcast_ref::<rawmakase_cancel::Cancelled>().is_some());
+    // A subsequent upload on the same Processor succeeds with exact bytes.
+    let ok_buf = gpu.upload_buffer_sliced(
+        "after cancel",
+        &bytes,
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        64,
+        Cancel::NEVER,
+    )?;
+    assert_eq!(read_buffer(&gpu, &ok_buf, bytes.len())?, bytes);
+    drop(ok_buf);
+    drop(gpu);
+
+    // Render Fit + 100% on a shared-device PreviewRenderer so resident photo, parked
+    // photo, samples, and kept color buffers are all populated.
+    let (w, h) = (160, 120);
+    let metadata = Metadata {
+        width: w,
+        height: h,
+        wb: [2.02, 1., 1.89],
+        cam_xyz: [
+            [1.1434, -0.4948, -0.121],
+            [-0.3746, 1.2042, 0.1903],
+            [-0.0666, 0.1479, 0.5235],
+        ],
+        ..Default::default()
+    };
+    let photo = CameraImage {
+        width: w,
+        height: h,
+        pixels: (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as f32, (i / w) as f32);
+                let v = 0.25 + 0.2 * (x * 0.13).sin() * (y * 0.11).cos();
+                [v * 1.2, v, v * 0.85]
+            })
+            .collect(),
+        metadata: metadata.clone(),
+        recovered: Default::default(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    };
+    let profile = CameraProfile::camera_matrix_default(&metadata)
+        .unwrap()
+        .with_test_tables();
+    let mut recipe = Recipe {
+        profile: Some(Arc::new(profile)),
+        contrast: 0.2,
+        ..Default::default()
+    };
+    let display = super::Display {
+        slot: super::Slot::Whole,
+        clipping: crate::rendered::ClipOverlay::NONE,
+        monitor: None,
+        navigator: None,
+        thumbnail: None,
+        scope: None,
+        samples: false,
+        pixels: false,
+        drawn: Vec::new(),
+    };
+
+    let mut renderer = PreviewRenderer::with_processor(Processor::with_device(
+        device.clone(),
+        queue.clone(),
+        &info,
+    ));
+    // Two renders at Fit and two at 100% so `kept` entries are populated for both.
+    for exposure in [0.0, 0.3] {
+        recipe.exposure = exposure;
+        let Output::Frame(_) =
+            renderer.render_to(&photo, &recipe, 80, None, Cancel::NEVER, Some(&display))?
+        else {
+            panic!("Fit failed: {:?}", renderer.fallback_reason());
+        };
+        let Output::Frame(_) = renderer.render_to(
+            &photo,
+            &recipe,
+            0,
+            Some([0, 0, 80, 60]),
+            Cancel::NEVER,
+            Some(&display),
+        )?
+        else {
+            panic!("100% failed: {:?}", renderer.fallback_reason());
+        };
+    }
+
+    // Forgetting the current photo drops its samples and prunes its unreachable `kept` entry.
+    let current = renderer
+        .gpu()
+        .unwrap()
+        .resident
+        .as_ref()
+        .unwrap()
+        .photo
+        .as_ref()
+        .unwrap()
+        .0
+        .clone();
+    let kept_before = renderer.gpu().unwrap().kept.len();
+    assert!(kept_before >= 2);
+    renderer
+        .backend()
+        .gpu
+        .as_mut()
+        .unwrap()
+        .forget_resident(&current);
+    assert!(
+        renderer
+            .gpu()
+            .unwrap()
+            .resident
+            .as_ref()
+            .unwrap()
+            .photo
+            .is_none()
+    );
+    assert!(renderer.gpu().unwrap().kept.len() < kept_before);
+
+    // Dropping the renderer polls and releases while the shared device stays usable.
+    drop(renderer);
+
+    // A cancelled resident photo upload parks the previous image without evicting it on
+    // retry, so switching back reuses its original device buffer.
+    let mut reuse_gpu = Processor::with_device(device.clone(), queue.clone(), &info)?;
+    let img_a = Arc::new(photo.clone());
+    let img_b = Arc::new(photo.clone());
+    let buf_a = reuse_gpu.photo(&img_a, Cancel::NEVER)?;
+    let err = reuse_gpu
+        .photo(&img_b, Cancel::new(&cancelled))
+        .unwrap_err();
+    assert!(err.downcast_ref::<rawmakase_cancel::Cancelled>().is_some());
+    assert!(reuse_gpu.resident.as_ref().unwrap().photo.is_none());
+    let (parked_img, parked_buf) = reuse_gpu
+        .resident
+        .as_ref()
+        .unwrap()
+        .parked_photo()
+        .expect("previous photo must remain parked after cancelled upload");
+    assert!(Arc::ptr_eq(parked_img, &img_a));
+    assert_eq!(*parked_buf, buf_a);
+    // Retrying img_b uploads it while keeping img_a parked with the same buffer.
+    let _buf_b = reuse_gpu.photo(&img_b, Cancel::NEVER)?;
+    let (parked_img, parked_buf) = reuse_gpu
+        .resident
+        .as_ref()
+        .unwrap()
+        .parked_photo()
+        .expect("parked photo must survive retry of cancelled upload");
+    assert!(Arc::ptr_eq(parked_img, &img_a));
+    assert_eq!(*parked_buf, buf_a);
+    // Switching back to img_a hits the parked buffer without re-uploading.
+    assert_eq!(reuse_gpu.photo(&img_a, Cancel::NEVER)?, buf_a);
+    // Dropping a Processor while reconfiguring_surface() is held on the same thread
+    // must not deadlock on SURFACE.
+    {
+        let _reconfiguring = reconfiguring_surface();
+        drop(reuse_gpu);
+    }
+
+    let mut second = PreviewRenderer::with_processor(Processor::with_device(device, queue, &info));
+    let Output::Frame(_) =
+        second.render_to(&photo, &recipe, 80, None, Cancel::NEVER, Some(&display))?
+    else {
+        panic!(
+            "Second renderer on shared device failed: {:?}",
+            second.fallback_reason()
+        );
+    };
+    drop(second);
+
+    // Dropping, polling, or unwinding a Processor after its device is destroyed must never panic.
+    let (dev2, queue2, info2) = open(&Default::default(), "Test destroyed device")?;
+    let mut doomed = Processor::with_device(dev2.clone(), queue2, &info2)?;
+    let _buf = doomed.upload_pixels_sliced(
+        "doomed",
+        &Pixels::from(vec![[0.25; 3]; 128]),
+        wgpu::BufferUsages::STORAGE,
+        64,
+        Cancel::NEVER,
+    )?;
+    dev2.destroy();
+    doomed.forget_gone();
+    doomed.poll_release();
+    drop(doomed);
+
+    let (dev3, queue3, info3) = open(&Default::default(), "Test unwind device")?;
+    let doomed_unwind = Processor::with_device(dev3.clone(), queue3, &info3)?;
+    dev3.destroy();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _hold = doomed_unwind;
+        panic!("simulated render panic");
+    }));
+    assert!(unwound.is_err());
+    Ok(())
+}
