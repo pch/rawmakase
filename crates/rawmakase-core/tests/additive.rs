@@ -47,6 +47,7 @@ fn the_base_is_the_same_with_every_feature() {
         DefaultChoice::CameraSettings => 1,
         DefaultChoice::Rawmakase => 2,
         DefaultChoice::Preset { id, name } => id.len() + name.len(),
+        DefaultChoice::Profile { name, uuid } => name.len() + uuid.as_ref().map_or(0, String::len),
     };
     let _rendered = |r: Rendered| match r {
         Rendered::Frame { tag, frame, took } => (tag, frame.width(), took),
