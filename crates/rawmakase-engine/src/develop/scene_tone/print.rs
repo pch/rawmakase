@@ -133,12 +133,32 @@ mod tests {
 
     /// Up to white a colour renders through the shoulder alone, its hue and chroma
     /// kept; above it the colour goes towards neutral white, the further the brighter,
-    /// so channels far above white by different amounts end at white together.
+    /// so channels far above white by different amounts end at white together. The
+    /// shoulder alone keeps a colour's spread above white: only the roll-off narrows
+    /// it.
     #[test]
     fn above_white_a_colour_goes_towards_neutral_white() {
         let s = Shoulder::reaching(3.);
         for p in [[0.3, 0.1, 0.05], [0.95, 0.5, 0.2], [0.1, 0.99, 0.4]] {
             assert_eq!(s.render(p), super::super::rgb_tone(p, |x| s.apply(x)));
+        }
+        let width = |q: [f32; 3]| {
+            q.iter().copied().fold(0f32, f32::max) - q.iter().copied().fold(f32::INFINITY, f32::min)
+        };
+        let mut last = f32::INFINITY;
+        for x in [1.1f32, 1.5, 2., 4., 8.] {
+            let p = [x, 0.5 * x, 0.25 * x];
+            let (rolled, shouldered) = (
+                width(s.render(p)),
+                width(super::super::rgb_tone(p, |v| s.apply(v))),
+            );
+            let left = 1. / (x * x);
+            assert!(
+                (rolled - left * shouldered).abs() < 1e-5,
+                "{x}: {rolled} {shouldered}"
+            );
+            assert!(rolled < last, "{x}");
+            last = rolled;
         }
         let spread = |p: [f32; 3]| {
             let q = s.render(p);
