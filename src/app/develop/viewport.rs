@@ -1399,6 +1399,11 @@ impl crate::app::Editor {
             self.view.compare == before_after::Compare::CameraThumbnail,
             "the camera's thumbnail is shown",
         )?;
+        // Its colors would cover the gray view a held Sharpening slider shows.
+        refuse(
+            self.view.sharpening_preview.is_some(),
+            "a Sharpening view is shown",
+        )?;
         let image = self.document.full().ok_or("the photo is still opening")?;
         if self.preview.last_fit_edge == 0 {
             return Err("the photo is still opening");

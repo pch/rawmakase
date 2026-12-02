@@ -1363,6 +1363,9 @@ pub(in crate::app) enum SliderEvent {
     /// Its label held: the value is its default for this frame, for
     /// [`PeekScope`]'s owner to show and put back.
     Peeked,
+    /// Its rail held down with Alt (Option), clicked or dragged: what Lightroom
+    /// shows a slider's Alt view for, each frame it stays held.
+    AltHeld,
 }
 /// A press on a slider's label released within this many seconds is a click, and
 /// held longer is none. Only a press held longer peeks.
@@ -2036,6 +2039,12 @@ pub(in crate::app) fn slider_styled(
             // smallest shown step, ten with Shift.
             let unit = snap.unwrap_or(10f32.powi(-(decimals as i32)) / scale);
             *value = crate::model::params::nudged(*value, nudge * unit, start..=end);
+        }
+        if event == SliderEvent::None
+            && response.is_pointer_button_down_on()
+            && ui.input(|i| i.focused && i.pointer.primary_down() && i.modifiers.alt)
+        {
+            event = SliderEvent::AltHeld;
         }
         let x = to_rail(*value, travel);
         if gradient.is_none() {

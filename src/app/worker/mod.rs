@@ -517,6 +517,9 @@ pub(crate) enum Overlay {
         color: [u8; 3],
         opacity: f32,
     },
+    /// A Sharpening slider's grayscale view while it is held with Alt, in place
+    /// of the photo.
+    Sharpening(crate::develop::sharpening::SharpeningPreview),
 }
 pub(crate) struct RenderJob {
     pub id: u64,
