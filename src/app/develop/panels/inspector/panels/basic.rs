@@ -692,20 +692,27 @@ fn browse_looks_button(ui: &mut egui::Ui, side: f32) -> egui::Response {
     use crate::app::ui::icons::{Icon, paint_at};
     let palette = theme::palette(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::click());
-    let hovered = response.hovered();
+    let enabled = ui.is_enabled();
+    let hovered = enabled && response.hovered();
     ui.painter().rect_filled(
         rect,
         radius::CONTROL,
         palette.tone(if hovered { Tone::RAISED } else { Tone::CARD }),
     );
-    let tint = palette.tone(if hovered {
+    let tint = palette.tone(if !enabled {
+        Tone::DISABLED
+    } else if hovered {
         Tone::STRONG
     } else {
         Tone::SECONDARY
     });
     paint_at(ui.painter(), Icon::Looks, rect.center(), 14., tint);
-    crate::app::ui::widgets::named(response, "Browse looks")
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+    let response = crate::app::ui::widgets::named(response, "Browse looks");
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
 }
 
 #[cfg(test)]

@@ -97,7 +97,7 @@ pub(in crate::app) static COMMANDS: &[Command] = &[
     command("panels:left", "Left panel"),
     command("panels:right", "Right panel"),
     command("panels:filmstrip", "Filmstrip"),
-    command("panels:presets", "Fold / open Presets and History"),
+    command("panels:presets", "Fold / open Presets, Looks and History"),
     command("chrome", "Hide all but the photo"),
     // Only its key runs it: the messages bar's cross dismisses the messages
     // without it.

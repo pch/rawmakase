@@ -256,7 +256,9 @@ fn browse_looks_opens_the_tab_on_the_current_group() {
     editor.document.edit.setup_mut().profile = Some(look);
     ctx.data_mut(|d| {
         d.insert_temp(
-            super::group_open_id(crate::camera_profiles::film_looks::GROUP),
+            super::group_open_id(&super::SectionId::Group(
+                crate::camera_profiles::film_looks::GROUP.into(),
+            )),
             false,
         )
     });
@@ -328,7 +330,7 @@ fn rendered(e: &mut Editor, ctx: &egui::Context, width: f32, failed: &[&str], mi
     let open = |s: &super::Section| {
         !e.looks.filter.trim().is_empty()
             || ctx
-                .data(|d| d.get_temp::<bool>(super::group_open_id(&s.name)))
+                .data(|d| d.get_temp::<bool>(super::group_open_id(&s.id)))
                 .unwrap_or(s.open)
     };
     let tiles = (sections.iter())
@@ -541,8 +543,202 @@ fn browse_looks_finds_a_favorite_in_its_group_or_in_favorites() {
     editor.profile_menu.favorites.insert(key);
     let section = |e: &Editor| e.looks.reveal.as_ref().map(|(s, _)| s.clone());
     editor.browse_looks();
-    assert_eq!(section(&editor).as_deref(), Some(GROUP));
+    assert_eq!(
+        section(&editor),
+        Some(super::SectionId::Group(GROUP.into()))
+    );
     editor.profile_menu.hidden_groups.insert(GROUP.into());
     editor.browse_looks();
-    assert_eq!(section(&editor).as_deref(), Some("Favorites"));
+    assert_eq!(section(&editor), Some(super::SectionId::Favorites));
+}
+
+/// Hovering the photo's own active look (including leaving the pointer on a
+/// tile after clicking it) never activates a redundant preview.
+#[test]
+fn hovering_the_photos_own_look_sets_no_preview() {
+    let (ctx, mut editor) = editor();
+    let (title, look) = fuji(&editor).remove(1);
+    let other_title = fuji(&editor).remove(0).0;
+    click(
+        &ctx,
+        &mut editor,
+        0.,
+        crate::camera_profiles::film_looks::GROUP,
+    );
+    // Hover another look first so a preview is active.
+    let tree = frame(&ctx, &mut editor, 0.1, vec![]);
+    let other_at = crate::app::testing::centre(&node(&tree, &other_title));
+    frame(
+        &ctx,
+        &mut editor,
+        0.2,
+        vec![egui::Event::PointerMoved(other_at)],
+    );
+    std::thread::sleep(crate::app::presets::HOVER_PREVIEW);
+    frame(&ctx, &mut editor, 0.6, vec![]);
+    assert!(editor.presets.preview.is_some());
+
+    // Click the target look and leave the pointer resting on it past HOVER_PREVIEW.
+    click(&ctx, &mut editor, 0.7, &title);
+    assert_eq!(editor.document.edit.recipe().profile.as_ref(), Some(&look));
+    assert!(editor.presets.preview.is_none());
+    let tree = frame(&ctx, &mut editor, 0.8, vec![]);
+    let at = crate::app::testing::centre(&node(&tree, &title));
+    frame(&ctx, &mut editor, 0.9, vec![egui::Event::PointerMoved(at)]);
+    std::thread::sleep(crate::app::presets::HOVER_PREVIEW);
+    frame(&ctx, &mut editor, 1.3, vec![]);
+    assert!(
+        editor.presets.preview.is_none(),
+        "active look should not set a hover preview"
+    );
+    assert!(editor.looks.hover.is_none());
+}
+
+/// A user profile group named "Favorites" keeps its own open state, widget ids
+/// and Browse looks reveal target apart from the built-in Favorites section.
+#[test]
+fn a_group_named_favorites_stays_separate_from_the_favorites_section() {
+    let (ctx, mut editor) = editor();
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("library");
+    let dir = temp.path().join("Favorites");
+    std::fs::create_dir_all(&dir).unwrap();
+    let cube = dir.join("Warm.cube");
+    let mut text = String::from("LUT_3D_SIZE 2\n");
+    for b in [0., 1.] {
+        for g in [0., 1.] {
+            for r in [0f32, 1.] {
+                text += &format!("{} {g} {b}\n", (r + 0.1).min(1.));
+            }
+        }
+    }
+    std::fs::write(&cube, text).unwrap();
+    let m = editor.document.metadata.clone().unwrap();
+    crate::camera_profiles::import_into_dir(&[cube], &library, Default::default()).unwrap();
+    let listed = crate::camera_profiles::listed_from(&[library], &m);
+    let warm = listed
+        .profiles
+        .iter()
+        .find(|p| p.name == "Warm")
+        .expect("imported Warm look")
+        .clone();
+    editor.document.profiles = listed.profiles;
+    editor.document.profile_groups = listed.groups;
+    editor
+        .profile_menu
+        .favorites
+        .insert(super::favorite_key(&warm));
+    editor.document.edit.setup_mut().profile = Some(warm);
+
+    assert_ne!(
+        super::group_open_id(&super::SectionId::Favorites),
+        super::group_open_id(&super::SectionId::Group("Favorites".into()))
+    );
+
+    // Browse looks targets the user's "Favorites" group, not the built-in
+    // Favorites section, until that group is hidden.
+    editor.browse_looks();
+    assert_eq!(
+        editor.looks.reveal.as_ref().map(|(id, _)| id.clone()),
+        Some(super::SectionId::Group("Favorites".into()))
+    );
+    editor.profile_menu.hidden_groups.insert("Favorites".into());
+    editor.browse_looks();
+    assert_eq!(
+        editor.looks.reveal.as_ref().map(|(id, _)| id.clone()),
+        Some(super::SectionId::Favorites)
+    );
+    editor.profile_menu.hidden_groups.clear();
+
+    // Closing the built-in Favorites section leaves the user's "Favorites"
+    // group open, and both render cleanly with distinct widget ids.
+    ctx.data_mut(|d| {
+        d.insert_temp(super::group_open_id(&super::SectionId::Favorites), false);
+        d.insert_temp(
+            super::group_open_id(&super::SectionId::Group("Favorites".into())),
+            true,
+        );
+    });
+    let tree = frame(&ctx, &mut editor, 0., vec![]);
+    assert!(
+        crate::app::testing::labelled(&tree, "Warm").is_some(),
+        "user Favorites group stays open when built-in Favorites is closed"
+    );
+    ctx.data_mut(|d| {
+        d.insert_temp(super::group_open_id(&super::SectionId::Favorites), true);
+    });
+    let tree = frame(&ctx, &mut editor, 0.1, vec![]);
+    let warm_nodes = tree
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.label() == Some("Warm"))
+        .count();
+    assert_eq!(warm_nodes, 2, "both sections draw distinct Warm tiles");
+}
+
+/// With no photo open, the Looks tab does not list Default (camera matrix).
+#[test]
+fn no_photo_open_lists_no_camera_matrix_tile() {
+    let (ctx, mut editor) = editor();
+    editor.document.close();
+    editor.looks.clear_document();
+    let tree = frame(&ctx, &mut editor, 0., vec![]);
+    assert!(crate::app::testing::labelled(&tree, super::MATRIX).is_none());
+}
+
+/// Editing the photo (e.g. via a shortcut or Undo) while hovering a look drops
+/// the stale hover preview so the edit shows at once.
+#[test]
+fn editing_while_hovering_a_look_ends_the_preview() {
+    let (ctx, mut editor) = editor();
+    let (title, look) = fuji(&editor).remove(0);
+    click(
+        &ctx,
+        &mut editor,
+        0.,
+        crate::camera_profiles::film_looks::GROUP,
+    );
+    let tree = frame(&ctx, &mut editor, 0.1, vec![]);
+    let at = crate::app::testing::centre(&node(&tree, &title));
+    frame(&ctx, &mut editor, 0.2, vec![egui::Event::PointerMoved(at)]);
+    std::thread::sleep(crate::app::presets::HOVER_PREVIEW);
+    frame(&ctx, &mut editor, 0.6, vec![]);
+    assert_eq!(editor.settings_on_screen().profile.as_ref(), Some(&look));
+
+    // Edit via change_edit (same path as shortcuts / commands) without moving pointer.
+    editor.change_edit(None, |r| r.exposure = 1.0);
+    assert!(editor.presets.preview.is_none());
+    assert!(editor.looks.hover.is_none());
+    assert_eq!(editor.settings_on_screen().exposure, 1.0);
+}
+
+/// The Looks tab caches its built sections and active tile key across frames
+/// (including for a deserialized `Arc<CameraProfile>` distinct from
+/// `document.profiles`) and invalidates when inputs change.
+#[test]
+fn section_cache_reuses_sections_and_invalidates_on_changes() {
+    let (ctx, mut editor) = editor();
+    let (title, look) = fuji(&editor).remove(2);
+    // Simulate a saved edit whose profile is a separate Arc with identical content.
+    let deserialized = Arc::new((*look).clone());
+    assert!(!Arc::ptr_eq(&look, &deserialized));
+    editor.document.edit.setup_mut().profile = Some(deserialized);
+
+    frame(&ctx, &mut editor, 0., vec![]);
+    let first_ptr = Arc::as_ptr(&editor.looks.cache.as_ref().unwrap().sections);
+    assert_eq!(
+        editor.looks.cache.as_ref().unwrap().selected_key.as_deref(),
+        Some(super::tile_key(Some(&look), &title).as_str())
+    );
+
+    // Next frame with unchanged inputs reuses the exact same Arc<Vec<Section>>.
+    frame(&ctx, &mut editor, 0.1, vec![]);
+    let second_ptr = Arc::as_ptr(&editor.looks.cache.as_ref().unwrap().sections);
+    assert_eq!(first_ptr, second_ptr);
+
+    // Changing the filter invalidates the cache.
+    editor.looks.filter = "velvia".into();
+    frame(&ctx, &mut editor, 0.2, vec![]);
+    let third_ptr = Arc::as_ptr(&editor.looks.cache.as_ref().unwrap().sections);
+    assert_ne!(first_ptr, third_ptr);
 }

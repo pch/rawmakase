@@ -124,7 +124,7 @@ impl Panel {
     fn new() -> Self {
         let ctx = egui::Context::default();
         let stub = Stub::default();
-        let t = Thumbnails::with_render(ctx.clone(), stub.clone());
+        let t = Thumbnails::with_render(ctx.clone(), Kind::Preset, stub.clone());
         Self {
             ctx,
             stub,

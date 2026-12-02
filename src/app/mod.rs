@@ -534,8 +534,14 @@ impl Editor {
             ),
             vectorscope: crate::app::develop::vectorscope::Vectorscopes::new(ctx.clone()),
             reference_scope: crate::app::develop::vectorscope::Vectorscopes::new(ctx.clone()),
-            preset_thumbnails: crate::app::presets::thumbnails::Thumbnails::new(ctx.clone()),
-            look_thumbnails: crate::app::presets::thumbnails::Thumbnails::new(ctx.clone()),
+            preset_thumbnails: crate::app::presets::thumbnails::Thumbnails::new(
+                ctx.clone(),
+                crate::app::presets::thumbnails::Kind::Preset,
+            ),
+            look_thumbnails: crate::app::presets::thumbnails::Thumbnails::new(
+                ctx.clone(),
+                crate::app::presets::thumbnails::Kind::Look,
+            ),
             looks: crate::app::develop::state::LookBrowser {
                 view: if session.look_list {
                     crate::app::presets::PresetView::List
