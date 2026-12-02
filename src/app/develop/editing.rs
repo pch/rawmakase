@@ -65,6 +65,7 @@ impl Editor {
         let frame = self.begin_edit_frame();
         self.view.masking.leave();
         self.view.sharpening_preview = None;
+        self.settle_mask_selection();
         frame
     }
     /// A dial turned on a control surface is one History step once it pauses. A

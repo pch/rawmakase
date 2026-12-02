@@ -480,11 +480,11 @@ impl Editor {
             }
             // It would cover what a held slider label shows.
             Tool::Mask if self.preview.peek.is_peeking() => Overlay::None,
-            Tool::Mask => match self.view.masking.hovered().or(self
+            Tool::Mask => match self
                 .view
                 .masking
-                .selected
-                .filter(|_| self.view.masking.overlay))
+                .hovered()
+                .or(self.selected_mask().filter(|_| self.view.masking.overlay))
             {
                 Some(index) if index < self.document.edit.recipe().masks.len() => Overlay::Mask {
                     index,
