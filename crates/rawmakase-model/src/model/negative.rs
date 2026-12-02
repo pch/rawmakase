@@ -130,6 +130,27 @@ pub fn grey_before(camera_exposure: f32) -> f32 {
     MID_GREY * (-camera_exposure).exp2()
 }
 
+/// `hi`, or the nearest value above it whose difference from `lo` is at least
+/// [`MIN_DENSITY_RANGE`] as `f32`s, which `validate` checks, whatever the sums before
+/// were. Set directly, then corrected by the larger value's ulp at most a few times:
+/// the subtraction rounds to within that, at any magnitude. `lo` is within
+/// [`MAX_DENSITY`] less twice the minimum, so the result is within [`MAX_DENSITY`].
+fn at_least_the_minimum_range(lo: f32, hi: f32) -> f32 {
+    let mut hi = hi.max(lo + MIN_DENSITY_RANGE);
+    for _ in 0..4 {
+        if hi - lo >= MIN_DENSITY_RANGE {
+            return hi;
+        }
+        let larger = lo.abs().max(hi.abs()).max(MIN_DENSITY_RANGE);
+        hi += larger.next_up() - larger;
+    }
+    debug_assert!(
+        false,
+        "{lo} {hi}: the range took more than four corrections"
+    );
+    lo + 2. * MIN_DENSITY_RANGE
+}
+
 /// Decades of scene exposure a frame with density ranges `range` spans: their mean
 /// through the film's gamma.
 fn decades(range: [f32; 3]) -> f32 {
@@ -331,10 +352,7 @@ impl NegativeConversion {
         for c in 0..3 {
             n.dmin[c] = dmin[c].clamp(-limit, limit) as f32;
             n.dmax[c] = dmax[c].clamp(-limit, f64::from(MAX_DENSITY)) as f32;
-            // The range as `f32`s, which `validate` checks, not as the sums were.
-            while n.dmax[c] - n.dmin[c] < MIN_DENSITY_RANGE {
-                n.dmax[c] = n.dmax[c].next_up();
-            }
+            n.dmax[c] = at_least_the_minimum_range(n.dmin[c], n.dmax[c]);
         }
         n
     }
@@ -764,6 +782,21 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{film:?} to {to:?}: {moved:?}: {e}"));
             }
         }
+        // The review's round-4 case: a range a hair under the minimum near 0.
+        let near_zero = NegativeConversion {
+            film: FilmType::BlackWhite,
+            base: [0.76070476; 3],
+            dmin: [-0.042828094; 3],
+            dmax: [0.0071719065; 3],
+        };
+        for to in [UNPICKED_BASE, [0.5; 3], [MAX_BASE; 3]] {
+            for baseline in [-5f32, 0., 5.] {
+                near_zero
+                    .with_base(to, grey_before(baseline))
+                    .validate()
+                    .unwrap();
+            }
+        }
         let mut checked = 0;
         let bases = [
             [1e-6; 3],
@@ -809,6 +842,93 @@ mod tests {
             }
         }
         assert!(checked > 1000, "{checked}");
+    }
+
+    /// Runs `f` and returns its result, failing the test if it takes over 5 seconds
+    /// (a correct run takes microseconds).
+    fn within_seconds<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(f()).unwrap());
+        result
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("took over 5 seconds")
+    }
+
+    /// Clearing a base returns at once, wherever the rounding leaves the range: the
+    /// panel clears on the frame it is drawn in. The review's case: a range rounded a
+    /// hair under the minimum with `dmax` near 0 was widened one ulp at a time, about
+    /// 9 seconds of steps.
+    #[test]
+    fn clearing_a_base_returns_at_once() {
+        let n = NegativeConversion {
+            film: FilmType::BlackWhite,
+            base: [0.76070476; 3],
+            dmin: [-0.042828094; 3],
+            dmax: [0.0071719065; 3],
+        };
+        n.validate().unwrap();
+        let (cleared, replaced) = within_seconds(move || {
+            (
+                n.with_base(UNPICKED_BASE, grey_before(-5.)),
+                n.with_base([0.5; 3], grey_before(-5.)),
+            )
+        });
+        cleared.validate().unwrap();
+        replaced.validate().unwrap();
+    }
+
+    /// Levels kept valid as `f32`s: whatever the sums were, each channel's range is at
+    /// least the minimum and within the densities a recipe holds, in a few steps
+    /// however large or small the values. Ranges a hair under the minimum near 0, near
+    /// the largest densities and beside subnormal numbers.
+    #[test]
+    fn stored_levels_keep_the_minimum_range_at_any_magnitude() {
+        let checked = within_seconds(|| {
+            let n = NegativeConversion::new(FilmType::Colour);
+            let short = |lo: f64| {
+                [
+                    lo + f64::from(MIN_DENSITY_RANGE) - 1e-12,
+                    lo + f64::from(MIN_DENSITY_RANGE) - 1e-9,
+                    lo + f64::from(MIN_DENSITY_RANGE) * (1. - f64::from(f32::EPSILON)),
+                    lo,
+                ]
+            };
+            let edge = f64::from(MAX_DENSITY - 2. * MIN_DENSITY_RANGE);
+            let mut checked = 0;
+            for lo in [
+                0.,
+                -0.,
+                1e-45,
+                -1e-45,
+                1e-40,
+                -1e-40,
+                f64::from(f32::MIN_POSITIVE),
+                -f64::from(MIN_DENSITY_RANGE),
+                -f64::from(MIN_DENSITY_RANGE) + 1e-12,
+                -0.042828094214200974,
+                -0.0499999,
+                1.,
+                -1.,
+                5.,
+                edge,
+                -edge,
+                edge - 1e-7,
+                -f64::from(MAX_DENSITY),
+                9.95,
+                -9.95,
+            ] {
+                for hi in short(lo) {
+                    let lo = [lo, lo.next_up(), lo.next_down()];
+                    let stored = n.stored(lo, [hi; 3]);
+                    stored
+                        .validate()
+                        .unwrap_or_else(|e| panic!("{lo:?} {hi}: {stored:?}: {e}"));
+                    checked += 1;
+                }
+            }
+            checked
+        });
+        assert!(checked >= 80, "{checked}");
     }
 
     /// Picked and cleared, a conversion nothing measured stays unmeasured: the panel
