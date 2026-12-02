@@ -1402,13 +1402,14 @@ fn a_refresh_that_queues_photos_wakes_the_interface() {
 /// conversion renders differently ([`crate::develop::negatives_rendered`]); an edit
 /// without one keeps its identity, so its previews aren't. The review's case:
 /// 0.10.0's Standard previews of a negative, without the black point, stood in for
-/// Develop's render and counted as built.
+/// Develop's render and counted as built; and those of the rendering before the
+/// print, through the profile's tone curve.
 #[test]
 fn a_converted_negatives_previews_follow_its_rendering() {
     let defaults = DevelopDefaults::default();
     // The identity of a saved edit as it was before the conversion's rendering was
-    // part of it.
-    let before = |record: &EditRecord| {
+    // part of it, and with an earlier rendering `rendered`.
+    let at = |record: &EditRecord, rendered: Option<&str>| {
         let mut h = DefaultHasher::new();
         "preview-identity-1".hash(&mut h);
         record.recipe.hash(&mut h);
@@ -1416,8 +1417,12 @@ fn a_converted_negatives_previews_follow_its_rendering() {
         record.lightroom().hash(&mut h);
         format!("{:?}", Demosaic::Rawmakase).hash(&mut h);
         crate::raw::developed().hash(&mut h);
+        if let Some(rendered) = rendered {
+            rendered.hash(&mut h);
+        }
         format!("{:016x}", h.finish())
     };
+    let before = |record: &EditRecord| at(record, None);
     let plain = EditRecord {
         recipe: Some("{\"exposure\":1,\"negative\":null}".into()),
         ..Default::default()
@@ -1433,4 +1438,10 @@ fn a_converted_negatives_previews_follow_its_rendering() {
     let now = |r: &EditRecord| identity(r, &defaults, "", Demosaic::Rawmakase);
     assert_eq!(now(&plain), before(&plain));
     assert_ne!(now(&negative), before(&negative));
+    // The rendering before the print (#1477's).
+    assert_ne!(now(&negative), at(&negative, Some("rawmakase-negative 2")));
+    assert_eq!(
+        now(&negative),
+        at(&negative, Some(crate::develop::negatives_rendered()))
+    );
 }

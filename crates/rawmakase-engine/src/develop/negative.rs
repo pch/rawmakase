@@ -40,8 +40,10 @@ use rawmakase_cancel::Cancel;
 ///
 /// 2: the black point at the frame's thin end or the picked base, highlights rolling
 /// off into the white point, and a converted rendered scan's Highlights as a RAW's.
+/// 3: a print ([`renders_as_print`]): without the profile's tone curve or the scene
+/// tone stage's default white point and black, with a shoulder above white.
 pub fn negatives_rendered() -> &'static str {
-    "rawmakase-negative 2"
+    "rawmakase-negative 3"
 }
 
 /// The smallest camera value the conversion reads, so the logarithm stays finite: a
