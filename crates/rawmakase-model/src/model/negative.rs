@@ -1072,7 +1072,7 @@ mod tests {
             film: FilmType::Colour,
             base: UNPICKED_BASE,
             dmin: [0.1, 0.1, 0.4],
-            dmax: [0.15, 0.15, 0.45],
+            dmax: [0.15, 0.15, 0.45f32.next_up()],
         };
         colour.validate().unwrap();
         colour.with_film(FilmType::BlackWhite).validate().unwrap();
