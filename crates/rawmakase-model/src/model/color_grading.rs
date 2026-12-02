@@ -93,6 +93,16 @@ impl Region {
     }
 }
 
+/// Puts the Color Grading panel's settings, its wheels, Blending and Balance,
+/// back to their values in `defaults`.
+pub fn set_defaults(r: &mut Recipe, defaults: &Recipe) {
+    for region in Region::ALL {
+        *region.grade_mut(r) = *region.grade(defaults);
+    }
+    r.effects.balance = defaults.effects.balance;
+    r.effects.blending = defaults.effects.blending;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
