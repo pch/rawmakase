@@ -16,9 +16,10 @@
 //!
 //! with each channel's black point, slope and white from the recipe's levels
 //! ([`NegativeConversion::levels`]): the black point (the picked base, or the frame's
-//! thin end) renders black, `dmax` at 1.0, and denser film above it, up to `2^16`. The
-//! slope reads density back through the film's contrast, so a thin (underexposed or
-//! flat) negative gives a short scene range rather than being stretched to a fixed one.
+//! thin end) renders black, `dmax` at 1.0, and denser film above it, up to 16 stops
+//! above `dmax` in scene exposure ([`Inversion::apply`]). The slope reads density back
+//! through the film's contrast, so a thin (underexposed or flat) negative gives a short
+//! scene range rather than being stretched to a fixed one.
 //! With a picked base, a gain on `v` before the conversion (the light, the scan's
 //! exposure) cancels, as `base` is measured in the same values and scales alike.
 //!
@@ -36,11 +37,11 @@ use rawmakase_cancel::Cancel;
 /// The smallest camera value the conversion reads, so the logarithm stays finite: a
 /// scan that recorded no light is the densest film there is.
 const EPS: f32 = 1e-6;
-/// Bounds on the base-2 exponent in [`Inversion::apply`], matching `develop.wgsl`: the
-/// output, as a multiple of the white's, is at most `2^16`, which keeps it finite on
-/// valid recipes with a narrow channel density range against an unlit sample without
-/// clipping normal film densities or HDR highlights; the lower bound keeps `2^-x`
-/// finite.
+/// Bounds on the base-2 exponent in [`Inversion::apply`], matching `develop.wgsl`:
+/// scene exposure counted from no light is at most `2^16` times the white's, which
+/// keeps the output finite on valid recipes with a narrow channel density range
+/// against an unlit sample without clipping normal film densities or HDR highlights;
+/// the lower bound keeps `2^-x` finite.
 const MIN_EXPONENT: f32 = -30.;
 const MAX_EXPONENT: f32 = 16.;
 /// The value a conversion's `dmax` renders at, in every channel, before white balance:
@@ -104,10 +105,11 @@ impl Inversion {
     }
 
     /// The positive of camera sample `v`: scene-linear values, 0 at the black point and
-    /// below it, 1 at the film's `dmax`, and denser film above it, at most `2^16` so
-    /// valid narrow-range recipes stay finite. Computed relative to the white,
-    /// `(2^(x − white) − 2^−white) · scale`, so the bound applies to the output as
-    /// rendered.
+    /// below it, 1 at the film's `dmax`, and denser film above it, up to 16 stops above
+    /// `dmax` in scene exposure counted from no light, so valid narrow-range recipes
+    /// stay finite: `(2^16 − 2^−white) · scale` at most, far above `2^16` only where the
+    /// white sits barely above the black point. Computed relative to the white,
+    /// `(2^(x − white) − 2^−white) · scale`, so the bound follows the levels.
     #[inline]
     pub(crate) fn apply(&self, v: [f32; 3]) -> [f32; 3] {
         let d = self.density_log2(v);

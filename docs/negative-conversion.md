@@ -71,8 +71,9 @@ out = max(E, 0) / E(dmax)
 The black point is the frame's thin end (`black = dmin`), or a picked film base
 (`black = 0`). With no base picked, `dmin` and `dmax` are the frame's levels: its thin
 end and its white. With one, they are set when the base is picked (see below), and
-`dmin` then only sets the range. The output is bounded at 2<sup>16</sup>, so a valid
-recipe stays finite against film that let no light through.
+`dmin` then only sets the range. Film more than 16 stops denser than the white renders
+as 16 stops denser (in scene exposure counted from no light, before the black point is
+subtracted), so a valid recipe stays finite against film that let no light through.
 
 The black point renders black, as a black point does anywhere else: a subtraction in
 linear light, so film thinner than it renders black too. A colour negative's channels
@@ -105,7 +106,12 @@ the lens's flare), so with the base picked they render a little above black, and
 colour a little differently per channel where the layers' fog differs: a softer print
 than Auto's, whose black point is the frame's thinnest film. **Clear film base** (the
 × beside "Picked") puts the black point back at the frame's thin end and gives back
-the levels the base was picked on.
+the levels the base was picked on, when it is cleared on the photo it was picked on.
+Clearing works from the photo's own middle grey, so a conversion pasted from a photo
+with a different baseline exposure clears to the levels that keep its middle grey on
+this photo, not to the other photo's thin end. A base picked in 0.10.0 denser than
+the frame, whose white sits at or below the base, clears to the levels that render
+its midtones as it does.
 
 **Auto sets the brightness from the frame's range.** It samples a reduced copy of the
 scan inside the crop, leaving out 5% at each side and any clipped sample, and measures
