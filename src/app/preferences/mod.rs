@@ -104,6 +104,8 @@ pub(in crate::app) struct Preferences {
     pub(in crate::app) locations: Option<crate::app::catalog::folder_locations::LocationsView>,
     /// The Shortcuts page's search and the key it waits for.
     shortcuts: shortcuts::Page,
+    #[cfg(test)]
+    catalog_scroll_for_tests: Option<f32>,
 }
 
 #[cfg(test)]
@@ -317,9 +319,14 @@ impl Editor {
                             .show(&mut content, |ui| cards(ui, |ui| self.general_page(ui)));
                     }
                     Tab::Catalog => {
-                        egui::ScrollArea::vertical()
-                            .auto_shrink(false)
-                            .show(&mut content, |ui| cards(ui, |ui| self.catalog_page(ui)));
+                        let scroll = egui::ScrollArea::vertical().auto_shrink(false);
+                        #[cfg(test)]
+                        let scroll = if let Some(y) = self.preferences.catalog_scroll_for_tests {
+                            scroll.vertical_scroll_offset(y)
+                        } else {
+                            scroll
+                        };
+                        scroll.show(&mut content, |ui| cards(ui, |ui| self.catalog_page(ui)));
                     }
                     Tab::Profiles => {
                         egui::ScrollArea::vertical()
@@ -631,6 +638,83 @@ impl Editor {
         if pause_changed {
             self.session.checksums_paused = paused;
             let _ = self.save_session();
+        }
+        if let Some(library) = &self.library {
+            let current = library.session.sidecar_settings();
+            let mut next = current;
+            let deferred = library.sidecar_deferred_count();
+            let mut retry_now = false;
+            gap(ui);
+            group(ui, "Metadata sidecars");
+            form_row(ui, "", |ui| {
+                ui.checkbox(
+                    &mut next.auto_write,
+                    "Automatically write metadata changes to XMP sidecars",
+                );
+            });
+            let naming_label = |naming| match naming {
+                crate::catalog::SidecarNaming::FullExtension => {
+                    "IMG_1234.ARW.xmp (digiKam, darktable)"
+                }
+                crate::catalog::SidecarNaming::StemForRaw => "IMG_1234.xmp (Lightroom)",
+            };
+            form_row(ui, "New sidecar names", |ui| {
+                crate::app::ui::widgets::named_menu(
+                    crate::app::ui::widgets::dropdown(ui, "sidecar-naming")
+                        .width(260.)
+                        .selected_text(naming_label(next.naming))
+                        .show_ui(ui, |ui| {
+                            for choice in [
+                                crate::catalog::SidecarNaming::FullExtension,
+                                crate::catalog::SidecarNaming::StemForRaw,
+                            ] {
+                                ui.selectable_value(&mut next.naming, choice, naming_label(choice));
+                            }
+                        }),
+                    "New sidecar names",
+                );
+            });
+            if next.auto_write && deferred > 0 {
+                form_row(ui, "Pending writes", |ui| {
+                    value(
+                        ui,
+                        &format!(
+                            "{} deferred (offline or failed)",
+                            crate::app::ui::widgets::plural(deferred, "photo", "photos")
+                        ),
+                    );
+                    ui.add_space(crate::app::ui::design::space::S);
+                    if ui.button("Retry Now").clicked() {
+                        retry_now = true;
+                    }
+                });
+            }
+            form_row(ui, "", |ui| {
+                hint(
+                    ui,
+                    "Writes rating, pick/reject flag, color label, keywords, title, caption, \
+                     creator, copyright, capture time, and location to sidecars beside master \
+                     photos without touching original image files.",
+                );
+            });
+            form_row(ui, "", |ui| {
+                hint(
+                    ui,
+                    "Existing sidecars are updated in place, patching only changed fields on \
+                     automatic writes and preserving tags written by other apps. Virtual copies \
+                     are skipped.",
+                );
+            });
+            if next != current
+                && let Some(library) = &mut self.library
+                && let Err(e) = library.set_sidecar_settings(next)
+            {
+                self.messages
+                    .fail(format!("Sidecar settings not saved: {e:#}"));
+            }
+            if retry_now && let Some(library) = &mut self.library {
+                library.retry_pending_sidecars();
+            }
         }
         gap(ui);
         group(ui, "Previews");
@@ -1773,6 +1857,137 @@ mod tests {
             });
             assert_eq!(shown, Vec::<String>::new(), "the example's {section:?}");
         }
+        // Catalog page with a catalog open (including Metadata sidecars and pending writes).
+        let catalog_dir = tempfile::tempdir().unwrap();
+        let catalog_path = catalog_dir.path().join("test.rawmakase");
+        crate::catalog::Catalog::create(&catalog_path).unwrap();
+        let shown = cut_off_in(Tab::Catalog, |e| {
+            let mut lib =
+                crate::app::library::Library::load(&catalog_path, e.context.clone()).unwrap();
+            lib.set_sidecar_settings(crate::catalog::SidecarSettings {
+                auto_write: true,
+                naming: crate::catalog::SidecarNaming::FullExtension,
+            })
+            .unwrap();
+            lib.sidecar_writer_mut_for_tests()
+                .set_deferred_count_for_tests(3);
+            e.library = Some(Box::new(lib));
+        });
+        assert_eq!(shown, Vec::<String>::new(), "Catalog with sidecars");
+    }
+
+    #[test]
+    fn preferences_catalog_sidecars_alignment() {
+        use egui::accesskit::Role;
+        let dir = tempfile::tempdir().unwrap();
+        let catalog_path = dir.path().join("test.rawmakase");
+        crate::catalog::Catalog::create(&catalog_path).unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|s| s.animation_time = 0.);
+        let mut e = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        let mut lib = crate::app::library::Library::load(&catalog_path, ctx.clone()).unwrap();
+        lib.set_sidecar_settings(crate::catalog::SidecarSettings {
+            auto_write: true,
+            naming: crate::catalog::SidecarNaming::FullExtension,
+        })
+        .unwrap();
+        lib.sidecar_writer_mut_for_tests()
+            .set_deferred_count_for_tests(3);
+        e.library = Some(Box::new(lib));
+        e.onboarding.visible = false;
+        e.preferences.open = true;
+        e.preferences.tab = Tab::Catalog;
+        e.preferences.catalog_scroll_for_tests = Some(360.);
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                Vec2::new(1100., 950.),
+            )),
+            ..Default::default()
+        };
+        let mut update = None;
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(input(), |ui| e.preferences_window(ui.ctx()));
+            out.textures_delta.clear();
+            update = out.platform_output.accesskit_update;
+            shapes = out.shapes;
+        }
+        let update = update.expect("accesskit enabled");
+        let find = |role: Option<Role>, text: &str| {
+            update
+                .nodes
+                .iter()
+                .map(|(_, n)| n)
+                .find(|n| {
+                    role.is_none_or(|r| n.role() == r)
+                        && (n.label() == Some(text) || n.value() == Some(text))
+                })
+                .cloned()
+                .unwrap_or_else(|| panic!("no node matching {role:?} {text:?}"))
+        };
+        let text_rect = |text: &str| {
+            shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => {
+                        Some(t.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no text shape {text:?}"))
+        };
+        let label_naming = text_rect("New sidecar names");
+        let combo_naming = find(Some(Role::ComboBox), "New sidecar names");
+        let label_pending = text_rect("Pending writes");
+        let pending_value = text_rect("3 photos deferred (offline or failed)");
+        let retry_btn = find(Some(Role::Button), "Retry Now");
+        let checkbox = find(
+            Some(Role::CheckBox),
+            "Automatically write metadata changes to XMP sidecars",
+        );
+
+        let mid_y = |n: &egui::accesskit::Node| {
+            let b = n.bounds().expect("bounds");
+            ((b.y0 + b.y1) / 2.) as f32
+        };
+        assert!(
+            (label_naming.center().y - mid_y(&combo_naming)).abs() < 2.0,
+            "New sidecar names label at {}, dropdown at {}",
+            label_naming.center().y,
+            mid_y(&combo_naming)
+        );
+        assert!(
+            (label_pending.center().y - mid_y(&retry_btn)).abs() < 2.0,
+            "Pending writes label at {}, Retry Now button at {}",
+            label_pending.center().y,
+            mid_y(&retry_btn)
+        );
+        assert!(
+            (pending_value.center().y - mid_y(&retry_btn)).abs() < 2.0,
+            "Pending writes value at {}, Retry Now button at {}",
+            pending_value.center().y,
+            mid_y(&retry_btn)
+        );
+        let x0 = |n: &egui::accesskit::Node| n.bounds().expect("bounds").x0 as f32;
+        assert!(
+            (x0(&checkbox) - x0(&combo_naming)).abs() < 2.0,
+            "checkbox left {} vs dropdown left {}",
+            x0(&checkbox),
+            x0(&combo_naming)
+        );
+        assert!(
+            (pending_value.left() - x0(&combo_naming)).abs() < 2.0,
+            "pending value left {} vs dropdown left {}",
+            pending_value.left(),
+            x0(&combo_naming)
+        );
     }
     /// The Preferences pages with drop-downs, for `RAWMAKASE_UI_SHOTS`
     /// ([`crate::app::ui::shots`]): Catalog's previews, Performance's
@@ -1819,6 +2034,46 @@ mod tests {
                     if tab == Tab::Shortcuts {
                         e.preferences.shortcuts.query = "space".into();
                     }
+                },
+                |e, ctx| e.preferences_window(ctx),
+            );
+        }
+        let sidecar_dir = tempfile::tempdir().unwrap();
+        let sidecar_catalog = sidecar_dir.path().join("My Photos.rawmakase");
+        crate::catalog::Catalog::create(&sidecar_catalog).unwrap();
+        for (name, auto_write, naming, deferred) in [
+            (
+                "preferences-catalog-sidecars",
+                false,
+                crate::catalog::SidecarNaming::FullExtension,
+                0usize,
+            ),
+            (
+                "preferences-catalog-sidecars-pending",
+                true,
+                crate::catalog::SidecarNaming::StemForRaw,
+                3usize,
+            ),
+        ] {
+            let catalog_path = sidecar_catalog.clone();
+            crate::app::ui::shots::shot(
+                name,
+                Vec2::new(1100., 950.),
+                move |e, ctx| {
+                    let mut lib =
+                        crate::app::library::Library::load(&catalog_path, ctx.clone()).unwrap();
+                    lib.set_sidecar_settings(crate::catalog::SidecarSettings {
+                        auto_write,
+                        naming,
+                    })
+                    .unwrap();
+                    lib.sidecar_writer_mut_for_tests()
+                        .set_deferred_count_for_tests(deferred);
+                    e.library = Some(Box::new(lib));
+                    e.onboarding.visible = false;
+                    e.preferences.open = true;
+                    e.preferences.tab = Tab::Catalog;
+                    e.preferences.catalog_scroll_for_tests = Some(360.);
                 },
                 |e, ctx| e.preferences_window(ctx),
             );

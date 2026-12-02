@@ -169,6 +169,14 @@ impl Library {
         ids.sort_unstable();
         ids
     }
+    #[cfg(test)]
+    pub(super) fn type_title_draft_for_tests(&mut self, text: &str) {
+        self.sync_fields();
+        self.fields.drafts.title = text.into();
+        self.fields.edited.title = true;
+        self.fields.saved = false;
+    }
+
     /// Saves what is being typed, for the photos it was typed for. The
     /// drafts are kept on failure.
     pub(super) fn commit_fields(&mut self) -> anyhow::Result<()> {

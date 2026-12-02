@@ -161,6 +161,13 @@ impl Catalog {
                 sql!("UPDATE photos SET master_id=NULL, copy_name='' WHERE id=?"),
                 &[&id],
             )?;
+            // The former master is now a virtual copy and must not retain a
+            // pending sidecar write; the promoted copy becomes the new master.
+            w.execute(
+                sql!("DELETE FROM sidecar_pending WHERE photo=?"),
+                &[&master],
+            )?;
+            super::sidecar::enqueue_if_auto(w, &[id], crate::xmp::sidecar::SidecarFields::ALL)?;
             Ok(())
         })
     }
@@ -204,6 +211,7 @@ pub(super) fn delete_photo(w: &mut Write<'_>, id: PhotoId) -> Result<()> {
         sql!("DELETE FROM photo_imports WHERE photo=?"),
         sql!("DELETE FROM stack_photos WHERE photo=?"),
         sql!("DELETE FROM photo_notes WHERE photo=?"),
+        sql!("DELETE FROM sidecar_pending WHERE photo=?"),
     ]
     .into_iter()
     .chain(super::descriptive::DELETE_ROWS)

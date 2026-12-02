@@ -577,6 +577,13 @@ impl Editor {
                 self.messages.absorb(&mut l.messages);
                 l.set_defaults(self.preview_defaults());
                 let selected = self.document.catalog_photo;
+                if self
+                    .library
+                    .as_ref()
+                    .is_some_and(|old| old.sidecar_manual_running())
+                {
+                    self.messages.warn("Save Metadata to Files was interrupted");
+                }
                 self.library = Some(l);
                 if let (Some(library), Some(id)) = (&mut self.library, selected) {
                     library.apply_layout(self.session.layout());
@@ -620,6 +627,13 @@ impl Editor {
                 // operations a crash left unfinished.
                 if !reloaded {
                     self.recover_files_later(l.session.catalog().location().clone());
+                }
+                if self
+                    .library
+                    .as_ref()
+                    .is_some_and(|old| old.sidecar_manual_running())
+                {
+                    self.messages.warn("Save Metadata to Files was interrupted");
                 }
                 self.library = Some(l);
                 self.module = Module::Library;

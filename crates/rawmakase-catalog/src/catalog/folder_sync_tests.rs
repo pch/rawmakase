@@ -1,6 +1,6 @@
 use super::digest::{
-    BACKGROUND_TABLES, FILLED_IN_ON_OPEN, PHOTO_TABLES, USER_COLUMNS, every_family, family,
-    placement, user_state,
+    BACKGROUND_TABLES, FILLED_IN_ON_OPEN, PHOTO_TABLES, UNHASHED_PHOTO_TABLES, USER_COLUMNS,
+    every_family, family, placement, user_state,
 };
 use crate::catalog::Catalog;
 use anyhow::Result;
@@ -24,10 +24,17 @@ fn family_tables_cover_the_schema() {
             tables.push(table.clone());
         }
     }
-    let mut listed: Vec<String> = PHOTO_TABLES.iter().map(|(t, ..)| t.to_string()).collect();
+    let mut listed: Vec<String> = PHOTO_TABLES
+        .iter()
+        .map(|(t, ..)| t.to_string())
+        .chain(UNHASHED_PHOTO_TABLES.iter().map(|t| (*t).to_string()))
+        .collect();
     tables.sort();
     listed.sort();
     assert_eq!(listed, tables);
+    for unhashed in UNHASHED_PHOTO_TABLES {
+        assert!(!PHOTO_TABLES.iter().any(|(t, ..)| *t == unhashed));
+    }
 }
 
 #[test]

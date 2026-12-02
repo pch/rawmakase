@@ -247,6 +247,12 @@ pub(in crate::catalog) const FILLED_IN_ON_OPEN: &str = "photo_uuids";
 /// it leaves out its name too, so its digest is the one they computed.
 const ADDED_SINCE: &str = "photo_notes";
 
+/// Transient per-photo tables that hold outbound work queues rather than photo
+/// state and are excluded completely from both [`family`] and [`user_state`]
+/// digests.
+#[cfg(test)]
+pub(in crate::catalog) const UNHASHED_PHOTO_TABLES: [&str; 1] = ["sidecar_pending"];
+
 /// The `photos` columns [`user_state`] covers: all but where the photo is
 /// (`folder`, `filename`, which [`placement`] covers) and `captured`, the
 /// sort key background reads fill in.
@@ -348,7 +354,7 @@ pub(in crate::catalog) fn user_state(
 /// The digest of the family of `master` as `db` has it now: its photos (the
 /// master and every row whose master it is), by id, and for each every row
 /// of every table that holds its rows. `None` when `master` is no photo.
-pub(super) fn family(db: &impl Reads, master: PhotoId) -> Result<Option<FamilyDigest>> {
+pub(in crate::catalog) fn family(db: &impl Reads, master: PhotoId) -> Result<Option<FamilyDigest>> {
     let members: Vec<PhotoId> = db.read(
         sql!("SELECT id FROM photos WHERE id=? OR master_id=?"),
         &[&master, &master],

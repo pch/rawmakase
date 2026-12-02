@@ -80,6 +80,8 @@ impl CatalogSession {
         let before = self.catalog.metadata_snapshot(ids)?;
         // A capture time is listed with the photo, not only its keywords.
         let times = matches!(edit, DescriptiveEdit::ShiftCapture(_));
+        let touches_sidecar = !matches!(&edit, DescriptiveEdit::Note(_))
+            && !matches!(&edit, DescriptiveEdit::Fields { texts, .. } if texts.is_empty());
         match edit {
             DescriptiveEdit::Text(field, text) => self.catalog.set_text(ids, field, &text),
             DescriptiveEdit::Creators(names) => self.catalog.set_creators(ids, &names),
@@ -95,6 +97,9 @@ impl CatalogSession {
                 self.catalog.set_fields(ids, &texts, note.as_deref())
             }
         }?;
+        if touches_sidecar {
+            self.note_sidecar_dirty();
+        }
         let after = self.catalog.metadata_snapshot(ids)?;
         let listed = if times {
             self.refresh_photos(ids)
@@ -121,6 +126,7 @@ impl CatalogSession {
     ) -> Result<()> {
         self.changed();
         self.catalog.restore_metadata(values, other)?;
+        self.note_sidecar_dirty();
         if !ratings.is_empty() {
             self.set_ratings(ratings)?;
         }
@@ -144,6 +150,7 @@ impl CatalogSession {
                 self.catalog.delete_keywords(&unused)?
             }
         };
+        self.note_sidecar_dirty();
         let listed = self.relist_keywords(&change.before, &change.after);
         Ok(Committed {
             value: change,
@@ -158,6 +165,7 @@ impl CatalogSession {
         other: &crate::catalog::KeywordRows,
     ) -> Result<()> {
         self.catalog.restore_keywords(rows)?;
+        self.note_sidecar_dirty();
         self.relist_keywords(rows, other)
     }
     fn relist_keywords(
@@ -222,6 +230,7 @@ impl CatalogSession {
         self.changed();
         self.stop_backfill();
         self.catalog.set_copy_as_master(id)?;
+        self.note_sidecar_dirty();
         Ok(Committed {
             value: (),
             listed: self.reload(),

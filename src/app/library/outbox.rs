@@ -41,6 +41,8 @@ pub(in crate::app) enum Request {
     EditIn(Vec<PhotoId>, usize),
     /// Edit In › Configure External Editors….
     ConfigureEditors,
+    /// Save Metadata to Files for these photos (non-destructive, no modal).
+    SaveMetadata(Vec<PhotoId>),
     /// Read Metadata from Files for these photos, once confirmed.
     Read(Vec<PhotoId>),
     /// Merge to HDR… of these photos, a bracket, once its window says how.
@@ -66,6 +68,7 @@ impl Request {
                 CopyAction::Create(id) | CopyAction::SetMaster(id) | CopyAction::Remove(id),
             ) if !listed(id) => return None,
             Self::Find(id) if !listed(id) => return None,
+            Self::SaveMetadata(ids) => Self::SaveMetadata(keep(ids)?),
             Self::Read(ids) => Self::Read(keep(ids)?),
             Self::ExportPhotos(ids, previous) => Self::ExportPhotos(keep(ids)?, previous),
             Self::MergeHdr(ids) => Self::MergeHdr(keep(ids)?),

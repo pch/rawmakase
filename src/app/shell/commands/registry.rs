@@ -153,6 +153,7 @@ pub(in crate::app) static COMMANDS: &[Command] = &[
     command("merge_hdr", "Merge the selected photos to HDR"),
     command("merge_panorama", "Merge the selected photos to a panorama"),
     command("edit_in", "Edit in the first external editor"),
+    command("metadata:save", "Save metadata to files"),
     command("rotate_left", "Rotate left"),
     command("rotate_right", "Rotate right"),
     command("reset_crop", "Reset the crop"),
@@ -594,6 +595,10 @@ pub(in crate::app) mod bindings {
         MERGE_PANO = b("merge_panorama", Everywhere, &[]);
         // Lightroom's Edit in Photoshop.
         EDIT_IN = b("edit_in", Everywhere, &[d(&[Key::E], CMD).once_per_press()]);
+        // Lightroom's Save Metadata to File (works while typing to flush first).
+        SAVE_METADATA = b("metadata:save", Everywhere, &[d(&[Key::S], CMD).once_per_press()])
+            .consuming()
+            .guarded(Guards::BUSY.with(Guards::MODAL));
         CHROME = b("chrome", Everywhere, &[d(&[Key::F], NONE).once_per_press()]).once();
         DEVELOP = b("develop", Everywhere, &[d(&[Key::D], NONE)]);
 

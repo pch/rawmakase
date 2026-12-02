@@ -359,6 +359,14 @@ impl Library {
                 let ids = self.menu_scope(photo.id);
                 self.edit_capture_time(ids);
             }
+            PhotoAction::SaveMetadata => {
+                let ids = if whole_selection && self.selection.selected.contains(&photo.id) {
+                    self.selected_ids()
+                } else {
+                    vec![photo.id]
+                };
+                self.ask(super::outbox::Request::SaveMetadata(ids));
+            }
             PhotoAction::ReadMetadata => {
                 let ids = if whole_selection && self.selection.selected.contains(&photo.id) {
                     self.selected_ids()
