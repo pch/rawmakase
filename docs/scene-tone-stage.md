@@ -89,7 +89,8 @@ alone (identity when W* = 1), with the toe of its black point below about 0.02:
   rolloff on the photo as global `Highlights` leaves it, not as it finds it (the
   highlight-side counterpart to `default_black` following post-`Shadows` `dark_key`).
   Masked `Highlights`, HDR masters and rendered files leave the global white point
-  unchanged.
+  unchanged, and so does a converted negative, whose print has no default white point
+  (below).
 - The black point's toe does not follow the camera's baseline exposure. Engine 4 scaled
   it with the baseline (0.0015 × 2^(baseline + Exposure)), which crushed the deep
   shadows of files with a large baseline.
@@ -105,6 +106,16 @@ alone (identity when W* = 1), with the toe of its black point below about 0.02:
 
 Engine 4 clipped at 1 instead: a probe whose sensor white is at scene 4 rendered
 scene 1.0 at 1.0, where Camera Raw renders 0.69.
+
+A converted film negative renders as a print and gets neither the default white
+point nor the default black (`scene_tone/print.rs`,
+[negative conversion](negative-conversion.md#how-the-positive-renders)): the stage
+runs as for a photo whose sensor white is 1 and whose profile's DefaultBlackRender is
+None, so its default curve is the identity up to white, and before it a shoulder from
+0.8 brings the frame's measured maximum to 1 (`GlobalTone`'s `shoulder`, on the CPU
+and the GPU's `scene_global`). Whites, Blacks and the masks' curves apply after it as
+on any photo; the shoulder follows the maximum as measured, not as global Highlights
+leaves it.
 
 ### Rendered files
 
