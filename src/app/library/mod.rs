@@ -1883,6 +1883,21 @@ impl Library {
         self.sync_fields();
         self.fields.keyword_entry.clone()
     }
+    /// Types `text` into the Metadata panel's Note field for the photos shown,
+    /// without leaving the field.
+    #[cfg(test)]
+    pub(in crate::app) fn type_note_for_tests(&mut self, text: &str) {
+        self.sync_fields();
+        self.fields.drafts.note = text.into();
+        self.fields.mark_note_edited_for_tests();
+    }
+    /// Draws the Metadata panel's editable fields for one frame, running the
+    /// same reload and draft-commit path the UI runs.
+    #[cfg(test)]
+    pub(in crate::app) fn draw_metadata_fields_for_tests(&mut self, ctx: &egui::Context) {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| self.metadata_fields(ui));
+        output.textures_delta.clear();
+    }
     #[cfg(test)]
     pub(in crate::app) fn set_copy_name_draft(&mut self, id: PhotoId, name: &str) {
         self.copy_names.draft = Some((id, name.into()));
