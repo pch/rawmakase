@@ -2080,8 +2080,8 @@ fn color_samples(editor: &Editor, m: usize) -> Vec<crate::model::masks::ColorSam
 }
 
 /// A Color Range waiting for its sample takes a box dragged over the photo as
-/// one area sample, as Lightroom does; a box over two colors spreads to take
-/// in both, as one History step.
+/// one area sample, as Lightroom does; a box over two colors keeps both, as
+/// one History step.
 #[test]
 fn dragging_a_box_makes_a_color_range_from_the_area() {
     use crate::app::develop::tools::mask_tool::Kind;
@@ -2098,7 +2098,7 @@ fn dragging_a_box_makes_a_color_range_from_the_area() {
     let samples = color_samples(&editor, 0);
     assert_eq!(samples.len(), 1);
     assert!(
-        samples[0].is_area() && samples[0].spread > 0.1,
+        samples[0].is_area() && samples[0].colors().len() >= 2,
         "{samples:?}"
     );
     assert!(editor.view.masking.pending.is_none());

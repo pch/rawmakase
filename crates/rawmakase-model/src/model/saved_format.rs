@@ -614,10 +614,10 @@ mod tests {
         r.masks
             .push(range(vec![ColorSample::point([0.5, 0.1, 0.])]));
         assert_eq!(super::schema_for(&r), super::SCHEMA);
-        r.masks.push(range(vec![ColorSample {
-            color: [0.5, 0.1, 0.],
-            spread: 0.05,
-        }]));
+        r.masks.push(range(vec![ColorSample::Area(vec![
+            [0.5, 0.1, 0.],
+            [0.4, 0.1, 0.],
+        ])]));
         assert_eq!(super::schema_for(&r), super::AREA_SAMPLES_SCHEMA);
         let saved = serde_json::json!({
             "schema": super::schema_for(&r),

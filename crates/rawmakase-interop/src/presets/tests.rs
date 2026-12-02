@@ -295,10 +295,7 @@ fn a_preset_with_an_area_sample_is_saved_as_its_schema() -> Result<()> {
     let mut recipe = Recipe::default();
     recipe.masks.push(MaskGroup {
         components: vec![MaskComponent::new(MaskShape::ColorRange {
-            samples: vec![ColorSample {
-                color: [0.6, 0.1, 0.05],
-                spread: 0.08,
-            }],
+            samples: vec![ColorSample::Area(vec![[0.6, 0.1, 0.05]])],
             amount: 0.5,
         })],
         ..Default::default()

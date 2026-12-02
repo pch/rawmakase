@@ -1,7 +1,7 @@
 //! Color Range and Luminance Range components: weights from the developed color of
 //! each pixel, before local adjustments, as Lightroom's range masks select.
 use crate::color::srgb_decode;
-use crate::model::masks::ColorSample;
+use crate::model::masks::{ColorSample, MAX_AREA_COLORS};
 use crate::rendered::Rendered;
 
 /// Developed display pixels (sRGB-encoded, 0–1) aligned with the region the weights
@@ -23,55 +23,118 @@ pub fn oklab(p: [f32; 3]) -> [f32; 3] {
         m([0.025904037, 0.78277177, -0.80867577], lms),
     ]
 }
-/// How close `lab` is to any sample: 1 near a sample, fading to 0. An area
-/// sample selects as far as its spread, then fades as a click's does.
-/// `amount` is Lightroom's Refine (0–1): higher selects a wider range.
+/// How close `lab` is to any sample's colors: 1 near one, fading to 0. An area
+/// sample's colors each select as a click on them would. `amount` is
+/// Lightroom's Refine (0–1): higher selects a wider range.
 pub(crate) fn color_weight(samples: &[ColorSample], amount: f32, lab: [f32; 3]) -> f32 {
     let tolerance = 0.04 + amount * 0.3;
     samples
         .iter()
-        .map(|s| {
-            let d = (color_distance(s.color, lab) - s.spread).max(0.);
-            1. - smoothstep(tolerance * 0.4, tolerance, d)
-        })
+        .flat_map(ColorSample::colors)
+        .map(|c| 1. - smoothstep(tolerance * 0.4, tolerance, color_distance(*c, lab)))
         .fold(0., f32::max)
 }
-/// How far apart two Oklab colors are for a Color Range. Chromaticity (Oklab a
-/// and b relative to lightness, which stay put when a color is darker) counts
-/// most and lightness a little, so a color selects in shadow and light alike.
+/// How far apart two Oklab colors are for a Color Range: the Euclidean distance
+/// between their [`range_features`].
 fn color_distance(sample: [f32; 3], lab: [f32; 3]) -> f32 {
-    let (c, t) = (chromaticity(lab), chromaticity(sample));
-    ((c[0] - t[0]).powi(2) + (c[1] - t[1]).powi(2) + 0.2 * (lab[0] - sample[0]).powi(2)).sqrt()
+    let (a, b) = (range_features(sample), range_features(lab));
+    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt()
 }
-fn chromaticity(p: [f32; 3]) -> [f32; 2] {
-    let l = p[0].max(0.05);
-    [p[1] / l, p[2] / l]
+/// A color as a Color Range compares it: chromaticity (Oklab a and b relative to
+/// lightness, which stay put when a color is darker) counts most, and lightness
+/// a little, so a color selects in shadow and light alike.
+fn range_features(p: [f32; 3]) -> [f32; 3] {
+    let l = p[0].max(LIGHTNESS_FLOOR);
+    [p[1] / l, p[2] / l, LIGHTNESS_WEIGHT * p[0]]
 }
+/// The Oklab color with `f` as its [`range_features`].
+fn from_range_features(f: [f32; 3]) -> [f32; 3] {
+    let lightness = f[2] / LIGHTNESS_WEIGHT;
+    let l = lightness.max(LIGHTNESS_FLOOR);
+    [lightness, f[0] * l, f[1] * l]
+}
+/// Lightness below this divides chromaticity as this, so near-black noise
+/// doesn't become strong color.
+const LIGHTNESS_FLOOR: f32 = 0.05;
+/// How much lightness counts against chromaticity: √0.2.
+const LIGHTNESS_WEIGHT: f32 = 0.447_213_6;
+/// The least share of an area a color needs to be kept: less is taken as
+/// background a box took in beside its object.
+const AREA_COLOR_SHARE: f32 = 0.15;
+/// The most pixels of an area its colors are found from, spread evenly over it.
+const AREA_PIXELS: usize = 4096;
 /// The sample for an area's Oklab colors, as Lightroom's dragged box makes one:
-/// their typical color (the median chromaticity and lightness, which an outlier at
-/// the box's edge doesn't pull), and as spread the distance that takes in nine
-/// in ten of them. `None` without colors.
+/// its main colors, up to [`MAX_AREA_COLORS`], found by k-means in the space
+/// colors are compared in, the most common first. A color with less than
+/// [`AREA_COLOR_SHARE`] of the area is left out as background. Deterministic.
+/// `None` without colors.
 pub fn area_sample(labs: &[[f32; 3]]) -> Option<ColorSample> {
     if labs.is_empty() {
         return None;
     }
-    let median = |f: &dyn Fn(&[f32; 3]) -> f32| {
-        let mut v: Vec<f32> = labs.iter().map(f).collect();
+    let step = labs.len().div_ceil(AREA_PIXELS);
+    let points: Vec<[f32; 3]> = labs
+        .iter()
+        .step_by(step)
+        .map(|p| range_features(*p))
+        .collect();
+    let distance = |a: &[f32; 3], b: &[f32; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>();
+    let nearest = |centers: &[[f32; 3]], p: &[f32; 3]| {
+        (0..centers.len())
+            .min_by(|i, j| distance(&centers[*i], p).total_cmp(&distance(&centers[*j], p)))
+            .expect("one center at least")
+    };
+    // The first center is the per-axis median; each next is the point farthest
+    // from those before.
+    let median = |i: usize| {
+        let mut v: Vec<f32> = points.iter().map(|p| p[i]).collect();
         v.sort_by(f32::total_cmp);
         v[v.len() / 2]
     };
-    let l = median(&|p| p[0]);
-    let a = median(&|p| chromaticity(*p)[0]);
-    let b = median(&|p| chromaticity(*p)[1]);
-    let color = [l, a * l.max(0.05), b * l.max(0.05)];
-    let mut d: Vec<f32> = labs.iter().map(|p| color_distance(color, *p)).collect();
-    d.sort_by(f32::total_cmp);
-    let spread = d[(d.len() - 1) * 9 / 10].clamp(0., 1.);
-    // A box of one color is still an area sample, so it saves as one.
-    Some(ColorSample {
-        color,
-        spread: spread.max(1e-4),
-    })
+    let mut centers = vec![[median(0), median(1), median(2)]];
+    while centers.len() < MAX_AREA_COLORS {
+        let far = points
+            .iter()
+            .max_by(|a, b| {
+                let d = |p| {
+                    centers
+                        .iter()
+                        .map(|c| distance(c, p))
+                        .fold(f32::MAX, f32::min)
+                };
+                d(*a).total_cmp(&d(*b))
+            })
+            .expect("points");
+        if centers.iter().any(|c| distance(c, far) < 1e-8) {
+            break;
+        }
+        centers.push(*far);
+    }
+    let mut counts = vec![0usize; centers.len()];
+    for _ in 0..12 {
+        let mut sums = vec![[0f32; 3]; centers.len()];
+        counts.iter_mut().for_each(|n| *n = 0);
+        for p in &points {
+            let k = nearest(&centers, p);
+            counts[k] += 1;
+            (0..3).for_each(|i| sums[k][i] += p[i]);
+        }
+        for (k, c) in centers.iter_mut().enumerate() {
+            if counts[k] > 0 {
+                *c = sums[k].map(|v| v / counts[k] as f32);
+            }
+        }
+    }
+    let mut kept: Vec<(usize, [f32; 3])> = counts.into_iter().zip(centers).collect();
+    kept.sort_by_key(|k| std::cmp::Reverse(k.0));
+    let least = (AREA_COLOR_SHARE * points.len() as f32).ceil() as usize;
+    let colors: Vec<[f32; 3]> = kept
+        .iter()
+        .enumerate()
+        .filter(|(i, (n, _))| *i == 0 || *n >= least)
+        .map(|(_, (_, c))| from_range_features(*c))
+        .collect();
+    Some(ColorSample::Area(colors))
 }
 /// The Luminance Range an area's Oklab colors make: from the lightness that one
 /// in twenty of them falls below to the one that one in twenty rises above.
@@ -132,26 +195,42 @@ mod tests {
     /// click on one of them leaves the others out; colors outside it stay out.
     #[test]
     fn an_area_sample_selects_the_colors_in_its_box() {
-        let shades: Vec<[f32; 3]> = (0..20)
+        let shades: Vec<[f32; 3]> = (0..200)
             .map(|i| {
-                let t = i as f32 / 19.;
+                let t = i as f32 / 199.;
                 oklab([0.9 - 0.3 * t, 0.15 + 0.35 * t, 0.1])
             })
             .collect();
         let area = [area_sample(&shades).unwrap()];
-        assert!(area[0].is_area());
-        let (first, last) = (shades[0], shades[19]);
+        assert!(area[0].is_area() && area[0].colors().len() > 1, "{area:?}");
+        let (first, last) = (shades[0], shades[199]);
         let click = [ColorSample::point(first)];
-        assert!(color_weight(&click, 0.1, last) < 0.5);
-        for s in &shades[1..19] {
-            assert_eq!(color_weight(&area, 0.1, *s), 1.);
+        assert!(color_weight(&click, 0.5, last) < 0.5);
+        for s in &shades {
+            assert!(color_weight(&area, 0.5, *s) > 0.99, "{s:?}");
         }
         let blue = oklab([0.2, 0.3, 0.8]);
         assert_eq!(color_weight(&area, 0.5, blue), 0.);
         assert!(area_sample(&[]).is_none());
-        // One color's box is still an area, close to a click on that color.
+        // One color's box is an area of that one color.
         let one = area_sample(&[first; 4]).unwrap();
-        assert!(one.is_area() && one.spread < 1e-3);
+        assert!(one.is_area() && one.colors().len() == 1);
+        assert!(
+            (0..3).all(|i| (one.colors()[0][i] - first[i]).abs() < 1e-5),
+            "{one:?}"
+        );
+    }
+    /// A box over two colors selects both, as a click on each would.
+    #[test]
+    fn an_area_sample_of_two_colors_selects_both() {
+        let (red, green) = (oklab([0.8, 0.2, 0.15]), oklab([0.2, 0.7, 0.15]));
+        let labs: Vec<[f32; 3]> = (0..100)
+            .map(|i| if i % 2 == 0 { red } else { green })
+            .collect();
+        let area = [area_sample(&labs).unwrap()];
+        assert_eq!(color_weight(&area, 0.5, red), 1.);
+        assert_eq!(color_weight(&area, 0.5, green), 1.);
+        assert_eq!(color_weight(&area, 0.5, oklab([0.2, 0.3, 0.8])), 0.);
     }
     /// A box's tones set the Luminance Range, leaving out the darkest and
     /// brightest twentieth.
@@ -167,5 +246,23 @@ mod tests {
             "{low} {high}"
         );
         assert!(area_luminance(&[]).is_none());
+    }
+    /// A box that takes in a little background beside its object (a tenth of
+    /// it here) still selects the object's shades and not the background.
+    #[test]
+    fn an_area_sample_leaves_out_the_background_a_box_takes_in() {
+        let mut labs: Vec<[f32; 3]> = (0..90)
+            .map(|i| {
+                let t = i as f32 / 89.;
+                oklab([0.9 - 0.3 * t, 0.15 + 0.2 * t, 0.1])
+            })
+            .collect();
+        let wall = oklab([0.55, 0.5, 0.42]);
+        labs.extend([wall; 10]);
+        let area = [area_sample(&labs).unwrap()];
+        assert_eq!(color_weight(&area, 0.5, wall), 0., "{area:?}");
+        for s in &labs[..90] {
+            assert!(color_weight(&area, 0.5, *s) > 0.99, "{s:?}");
+        }
     }
 }

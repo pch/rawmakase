@@ -170,12 +170,14 @@ model's; removing the sky model removes it.
   pixels per brush radius, up to 2048 on the long side, cached by the strokes), and
   ranges from the pixel's developed color without local adjustments (Oklab
   chromaticity for Color Range, Oklab lightness for Luminance Range).
-- A box's Color Range sample is one sample, as in Lightroom: the median
-  chromaticity and lightness of the box's pixels (from a rendering 768 pixels on
-  its long edge of the photo reduced to twice that, kept for the photo's next
-  box; on a 6 MP decode about 0.15 s, close to a click's sample), with a spread that takes in nine in ten of them. It selects
-  fully out to its spread, then fades as a click's sample does with Refine. A
-  box's Luminance Range runs from the 5th to the 95th percentile of its
+- A box's Color Range sample is one sample, as in Lightroom: the box's main
+  colors, up to four, each selecting as a click on it would with Refine. They
+  are found by k-means over the box's pixels in the space Color Range compares
+  colors in (from a rendering 768 pixels on its long edge of the photo reduced to
+  twice that, kept for the photo's next box; on a 6 MP decode about 0.15 s, close
+  to a click's sample). A color with less than 15% of the box is left out as
+  background the box took in beside its object. A box's Luminance Range runs
+  from the 5th to the 95th percentile of its
   lightness. A recipe with a box sample is saved as schema 16, so releases
   before it refuse the edit rather than drop the area; a catalog keeps catalog
   version 7, whose earlier readers fail to read such a mask and leave its rows

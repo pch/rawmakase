@@ -106,56 +106,61 @@ pub enum MaskShape {
     Bitmap(BitmapMask),
     // Later: Depth { low, high, falloff } from a depth map.
 }
-/// One Color Range sample: the Oklab color a click picked, or an area's typical
-/// color with how far its colors `spread` from it (in the distance
-/// `develop::masks` measures colors by), so the whole area selects.
+/// One Color Range sample: the Oklab color a click picked, or the main colors of
+/// an area (Lightroom's dragged box), each of which selects as a click on it
+/// would.
 ///
-/// A click's sample (no spread) is stored as a bare `[L, a, b]`, as every release
-/// has stored it; an area's as `{"color": [L, a, b], "spread": s}`, which releases
-/// before area samples can't read, so they refuse the edit rather than drop the
-/// area ([`MaskShape::has_area_samples`]).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// A click's sample is stored as a bare `[L, a, b]`, as every release has stored
+/// it; an area's as `{"area": [[L, a, b], ...]}`, which releases before area
+/// samples can't read, so they refuse the edit rather than drop the area
+/// ([`MaskShape::has_area_samples`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "StoredSample", into = "StoredSample")]
-pub struct ColorSample {
-    pub color: [f32; 3],
-    /// 0 for a click's sample.
-    pub spread: f32,
+pub enum ColorSample {
+    Point([f32; 3]),
+    /// Up to [`MAX_AREA_COLORS`] colors, the most common first.
+    Area(Vec<[f32; 3]>),
 }
 impl ColorSample {
     /// A click's sample.
     pub fn point(color: [f32; 3]) -> Self {
-        Self { color, spread: 0. }
+        Self::Point(color)
     }
     pub fn is_area(&self) -> bool {
-        self.spread > 0.
+        matches!(self, Self::Area(_))
+    }
+    /// The colors it selects near.
+    pub fn colors(&self) -> &[[f32; 3]] {
+        match self {
+            Self::Point(c) => std::slice::from_ref(c),
+            Self::Area(c) => c,
+        }
     }
 }
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum StoredSample {
     Point([f32; 3]),
-    Area { color: [f32; 3], spread: f32 },
+    Area { area: Vec<[f32; 3]> },
 }
 impl From<StoredSample> for ColorSample {
     fn from(s: StoredSample) -> Self {
         match s {
-            StoredSample::Point(color) => Self::point(color),
-            StoredSample::Area { color, spread } => Self { color, spread },
+            StoredSample::Point(color) => Self::Point(color),
+            StoredSample::Area { area } => Self::Area(area),
         }
     }
 }
 impl From<ColorSample> for StoredSample {
     fn from(s: ColorSample) -> Self {
-        if s.is_area() {
-            StoredSample::Area {
-                color: s.color,
-                spread: s.spread,
-            }
-        } else {
-            StoredSample::Point(s.color)
+        match s {
+            ColorSample::Point(color) => StoredSample::Point(color),
+            ColorSample::Area(area) => StoredSample::Area { area },
         }
     }
 }
+/// Most colors an area sample keeps.
+pub const MAX_AREA_COLORS: usize = 4;
 /// Most samples a Color Range holds, as in Lightroom.
 pub const MAX_COLOR_SAMPLES: usize = 5;
 /// The sampling contract of a [`BitmapMask`]: its raster covers exactly the
@@ -349,11 +354,13 @@ impl MaskShape {
             MaskShape::ColorRange { samples, amount } => ensure!(
                 !samples.is_empty()
                     && samples.len() <= MAX_COLOR_SAMPLES
-                    && samples.iter().all(|s| s
-                        .color
+                    && samples
                         .iter()
-                        .all(|v| v.is_finite() && v.abs() <= 2.)
-                        && unit(s.spread))
+                        .all(|s| (1..=MAX_AREA_COLORS).contains(&s.colors().len())
+                            && s.colors()
+                                .iter()
+                                .flatten()
+                                .all(|v| v.is_finite() && v.abs() <= 2.))
                     && unit(*amount),
                 "Invalid color range"
             ),
@@ -689,10 +696,7 @@ mod tests {
                 MaskShape::ColorRange {
                     samples: vec![
                         ColorSample::point([0.5, 0., 0.]),
-                        ColorSample {
-                            color: [0.5, 0.25, 0.],
-                            spread: 0.125,
-                        },
+                        ColorSample::Area(vec![[0.5, 0.25, 0.], [0.25, 0., 0.125]]),
                     ],
                     amount: 0.5,
                 },
@@ -729,7 +733,7 @@ mod tests {
                 }})),
                 component("Add", serde_json::json!({"ColorRange": {"samples": [
                     [0.5, 0.0, 0.0],
-                    {"color": [0.5, 0.25, 0.0], "spread": 0.125},
+                    {"area": [[0.5, 0.25, 0.0], [0.25, 0.0, 0.125]]},
                 ], "amount": 0.5}})),
                 component("Add", serde_json::json!({"LuminanceRange": {
                     "low": 0.0, "high": 0.5, "falloff": [0.0, 0.25],
