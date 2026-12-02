@@ -334,6 +334,8 @@ impl SidecarWriter {
             .is_err()
         {
             self.worker = None;
+            self.manual_cancel = None;
+            self.manual_waiting.store(false, Ordering::Release);
             self.auto_running = false;
             self.progress = None;
             if let Some(worker) = self.ensure_worker() {
@@ -479,6 +481,7 @@ impl SidecarWriter {
         }
         if lost {
             let was_manual = self.manual_cancel.take().is_some();
+            self.manual_waiting.store(false, Ordering::Release);
             self.auto_running = false;
             self.progress = None;
             self.worker = None;
@@ -556,6 +559,7 @@ impl SidecarWriter {
         let (tx, _) = mpsc::channel();
         let (_, rx) = mpsc::channel();
         self.manual_cancel = Some(Arc::new(AtomicBool::new(false)));
+        self.manual_waiting.store(true, Ordering::Release);
         self.auto_running = true;
         self.progress = Some((true, 0, 1));
         self.worker = Some(WorkerHandle {
