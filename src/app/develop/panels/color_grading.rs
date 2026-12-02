@@ -13,9 +13,7 @@
 use crate::app::develop::step_name::StepName;
 use crate::app::ui::design::{Tone, radius, size, space, text};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::{
-    SliderStyle, set_edit_context, setting_slider, slider_styled, slider_with,
-};
+use crate::app::ui::widgets::{SliderStyle, set_edit_context, setting_slider, slider_styled};
 use crate::edit_session::color_grading::{
     self as rules, Constraint, HueSat, Pickup, Precision, Region, WheelDrag,
 };
@@ -210,39 +208,75 @@ fn single(ui: &mut egui::Ui, step: &mut StepName, r: &mut Recipe, region: Region
         region,
     );
     ui.add_space(space::XS);
-    set_edit_context(ui, rules::step(region));
     ui.push_id(("grade", region), |ui| {
-        let mut degrees = grade[0] * 360.;
         let wheel = SliderStyle {
             hue_rail: true,
             ..SliderStyle::default()
         };
-        slider_styled(ui, step, "Hue", &mut degrees, HUE_DEGREES, 0., wheel);
-        if degrees != grade[0] * 360. {
-            grade[0] = degrees / 360.;
+        if let Some(hue) =
+            whole_slider(ui, "Hue", values::hue_degrees(grade[0]), HUE_DEGREES, wheel)
+                .and_then(values::hue_from_degrees)
+            && hue != grade[0]
+        {
+            grade[0] = hue;
+            name_step(step, rules::hue_step(region, hue));
         }
+        let rail = |gradient| SliderStyle {
+            gradient: Some(gradient),
+            ..SliderStyle::default()
+        };
         let tint = hue_color(grade[0], 1.);
-        slider_with(
+        if let Some(saturation) = whole_slider(
             ui,
-            step,
             "Saturation",
-            &mut grade[1],
-            0. ..=1.,
-            0.,
-            None,
-            Some((palette.tone(Tone::OUTLINE_STRONG), tint)),
-        );
-        slider_with(
+            values::whole_percent(grade[1]),
+            SATURATION_PERCENT,
+            rail((palette.tone(Tone::OUTLINE_STRONG), tint)),
+        )
+        .and_then(values::saturation_from_percent)
+            && saturation != grade[1]
+        {
+            grade[1] = saturation;
+            name_step(step, rules::saturation_step(region, saturation));
+        }
+        if let Some(luminance) = whole_slider(
             ui,
-            step,
             "Luminance",
-            &mut grade[2],
-            -1. ..=1.,
-            0.,
-            None,
-            Some((palette.tone(Tone::BAR), palette.tone(Tone::SOFT))),
-        );
+            values::whole_percent(grade[2]),
+            LUMINANCE_PERCENT,
+            rail((palette.tone(Tone::BAR), palette.tone(Tone::SOFT))),
+        )
+        .and_then(values::luminance_from_percent)
+            && luminance != grade[2]
+        {
+            grade[2] = luminance;
+            name_step(step, rules::luminance_step(region, luminance));
+        }
     });
+}
+
+/// A slider of the single-wheel view, over the whole degrees or percent the
+/// fields beside a small wheel show, `shown`, with 0 as its default. Returns
+/// the whole number it was moved to, if it was. The step is the caller's to
+/// name, from the value the number sets, as the fields name theirs.
+fn whole_slider(
+    ui: &mut egui::Ui,
+    label: &str,
+    shown: f32,
+    range: std::ops::RangeInclusive<f32>,
+    style: SliderStyle<'_>,
+) -> Option<f32> {
+    let mut number = shown;
+    slider_styled(
+        ui,
+        &mut StepName::default(),
+        label,
+        &mut number,
+        range,
+        0.,
+        style,
+    );
+    (number != shown).then(|| number.round())
 }
 
 /// A single click waits for egui's double-click window before changing the recipe.
@@ -691,6 +725,10 @@ mod tests {
         luminance: bool,
         /// Draws the hue and saturation fields in place of the wheel.
         fields: bool,
+        /// Draws the single-wheel view of Shadows in place of the wheel.
+        single: bool,
+        /// The text the last frame drew, and where.
+        texts: Vec<(String, Rect)>,
         step: StepName,
         /// A shortcut took this frame's keys before the wheel is drawn.
         keys_taken: bool,
@@ -705,6 +743,8 @@ mod tests {
                 time: 0.,
                 luminance: false,
                 fields: false,
+                single: false,
+                texts: Vec::new(),
                 step: StepName::default(),
                 keys_taken: false,
                 rect: Rect::from_min_size(corner + Vec2::splat(10.), Vec2::splat(200.)),
@@ -736,12 +776,27 @@ mod tests {
                         luminance_rail(ui, &mut self.step, rect, &mut grade[2], Region::Shadows);
                     } else if self.fields {
                         hue_saturation_fields(ui, &mut self.step, rect, grade, Region::Shadows);
+                    } else if self.single {
+                        let mut r = Recipe::default();
+                        *Region::Shadows.grade_mut(&mut r) = *grade;
+                        single(ui, &mut self.step, &mut r, Region::Shadows);
+                        *grade = *Region::Shadows.grade(&r);
                     } else {
                         wheel(ui, &mut self.step, rect, grade, Region::Shadows);
                     }
                 },
             );
             output.textures_delta.clear();
+            self.texts = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(t) => {
+                        Some((t.galley.text().to_owned(), t.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .collect();
         }
         fn at(&self, offset: Vec2) -> Pos2 {
             self.rect.center() + offset * (self.rect.width() / 2. - 3.)
@@ -1168,8 +1223,12 @@ mod tests {
     fn the_hue_field_stops_short_of_360_where_the_wheel_shows_0() {
         // Typed 360 or more is held to 359: 360 is the wheel's 0.
         for typed in ["360", "400", "inf"] {
-            let (grade, given) =
-                field_input([0.5, 0.3, 0.], HUE.0, HUE.1, egui::Event::Text(typed.into()));
+            let (grade, given) = field_input(
+                [0.5, 0.3, 0.],
+                HUE.0,
+                HUE.1,
+                egui::Event::Text(typed.into()),
+            );
             assert_eq!(grade[0], 359. / 360., "{typed}");
             assert_eq!(given, Some(("Shadow Hue".into(), "359".into())), "{typed}");
         }
@@ -1180,5 +1239,39 @@ mod tests {
         let (grade, given) = field_input([1., 0.3, 0.], HUE.0, HUE.1, key(egui::Key::ArrowUp));
         assert_eq!(grade[0], 1. / 360.);
         assert_eq!(given, Some(("Shadow Hue".into(), "1".into())));
+    }
+
+    #[test]
+    fn the_single_wheel_view_stores_whole_degrees_and_percent() {
+        // Up over a hovered slider steps it by one shown unit; from a fractional
+        // value it lands on a whole one, as the three-wheel fields store.
+        for (label, slot, stored, name, value) in [
+            ("Hue", 0, 13. / 360., "Shadow Hue", "13"),
+            ("Saturation", 1, 0.31, "Shadow Saturation", "31"),
+            ("Luminance", 2, -0.29, "Shadow Luminance", "-29"),
+        ] {
+            let mut h = Harness::new();
+            h.single = true;
+            let mut grade = [12.3 / 360., 0.303, -0.303];
+            h.frame(&mut grade, vec![], egui::Modifiers::NONE);
+            let at = h
+                .texts
+                .iter()
+                .find(|(t, _)| t == label)
+                .map(|(_, rect)| rect.center())
+                .unwrap_or_else(|| panic!("no {label} label in {:?}", h.texts));
+            h.frame(
+                &mut grade,
+                vec![egui::Event::PointerMoved(at)],
+                egui::Modifiers::NONE,
+            );
+            h.frame(
+                &mut grade,
+                vec![key(egui::Key::ArrowUp)],
+                egui::Modifiers::NONE,
+            );
+            assert_eq!(grade[slot], stored, "{label}: {grade:?}");
+            assert_eq!(h.step.given(), Some((name.into(), value.into())), "{label}");
+        }
     }
 }
