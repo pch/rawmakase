@@ -201,6 +201,32 @@ fn explicit_mask_has_local_units_and_rejects_stale_index() {
     );
     assert_eq!(*e.document.edit.recipe(), before);
 }
+/// A command's History step names its mask as the mask list does: by the
+/// name it was given, or by its place.
+#[test]
+fn a_mask_commands_step_names_the_mask_as_the_list_does() {
+    let (mut e, ctx) = editor();
+    let masks = &mut e.document.edit.setup_mut().masks;
+    masks.push(crate::model::masks::MaskGroup {
+        name: "Sky".into(),
+        ..Default::default()
+    });
+    masks.push(Default::default());
+    for mask in [0, 1] {
+        e.command_state();
+        let mut command = Command::new(Operation::Set(Param::Setting(ParameterId::Exposure), 1.));
+        command.target = Target {
+            mask: Some(mask),
+            generation: Some(e.document.load_id()),
+            revision: Some(e.automation.revision),
+            ..Default::default()
+        };
+        e.execute_command(command, &ctx).unwrap();
+    }
+    let (steps, applied) = e.document.edit.history().steps();
+    let names: Vec<&str> = steps[..applied].iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["Sky Exposure", "Mask 2 Exposure"]);
+}
 #[test]
 fn black_white_action_matches_existing_treatment_workflow() {
     let (mut e, ctx) = editor();

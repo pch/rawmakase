@@ -11,6 +11,7 @@
 use crate::model::image_frame::ImageFrame;
 use crate::model::masks::{
     BrushStroke, LocalAdjust, MAX_GROUPS, MaskComponent, MaskGroup, MaskOp, MaskShape, add_mask,
+    fit_name,
 };
 use crate::model::red_eye::{EyeKind, RedEyeOp};
 use crate::model::retouch::{RetouchMode, RetouchOp, RetouchShape};
@@ -476,12 +477,7 @@ fn dabs(mask: &Node) -> Result<(Vec<Vec<[f32; 2]>>, f32)> {
 /// One of Lightroom's local corrections as a mask, or `None` when it has no effect.
 fn correction(c: &Node, frame: &Frame) -> Result<Option<MaskGroup>> {
     let mut group = MaskGroup {
-        name: c
-            .text("CorrectionName")
-            .unwrap_or("")
-            .chars()
-            .take(64)
-            .collect(),
+        name: fit_name(c.text("CorrectionName").unwrap_or("")).into(),
         amount: c.num("CorrectionAmount").unwrap_or(1.).clamp(0., 2.),
         hidden: c.flag("CorrectionActive") == Some(false),
         adjust: adjustments(c)?,

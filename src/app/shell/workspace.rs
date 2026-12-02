@@ -1301,10 +1301,11 @@ impl Editor {
         }
         // As in Lightroom, a double-click goes back to the grid; its first
         // click's zoom is undone.
-        // egui counts a click soon after a double-click as a triple one.
+        // egui counts a click soon after a double-click as a triple one, and
+        // a spent press's release as a click, which this leaves out.
         // Use the viewport's response so modals, overlapping windows and
         // disabled UI keep their clicks instead of reaching the photo behind.
-        let double = response.double_clicked() || response.triple_clicked();
+        let double = self.view.masking.spent.repeated_click(&response);
         if double && let Some(before) = library.loupe_double_click() {
             self.view.zoom = before;
         }
@@ -1934,7 +1935,7 @@ impl Editor {
                 self.view.toggle(Tool::Remove);
             }
             if self.keys(ctx).take(&b::MASK).is_some() {
-                self.view.toggle(Tool::Mask);
+                self.toggle_masking();
             }
             if self.keys(ctx).take(&b::GUIDED_UPRIGHT).is_some() {
                 self.toggle_guided_tool();

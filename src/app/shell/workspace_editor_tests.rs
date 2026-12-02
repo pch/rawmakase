@@ -66,6 +66,52 @@ fn a_tools_drawer_takes_the_adjustments_place_beside_the_tabs() {
     assert_eq!(e.view.tool(), crate::app::develop::state::Tool::Mask);
 }
 
+/// Leaving Masking by the rail's Edit button drops the shape waiting to be
+/// drawn, as Done does.
+#[test]
+fn the_rails_edit_button_drops_a_waiting_gradient() {
+    use crate::app::develop::panels::side_tabs::edit_id;
+    use crate::app::develop::state::Tool;
+    use crate::app::develop::tools::mask_tool::Kind;
+    use crate::app::shell::panels::{PanelChange, WorkspacePanel};
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.module = Module::Develop;
+    e.onboarding.visible = false;
+    assert!(e.change_panels(PanelChange::Toggle(WorkspacePanel::Left)));
+    e.view.set_tool(Tool::Mask);
+    for _ in 0..3 {
+        panel_frame(&mut e, vec![], FocusedButton::No);
+    }
+    in_edit_frame(&ctx, &mut e, |e| e.create_mask(Kind::Linear, None));
+    assert!(e.view.masking.is_placing());
+    let at = ctx
+        .read_response(edit_id())
+        .expect("the rail's Edit button")
+        .rect
+        .center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    panel_frame(
+        &mut e,
+        vec![egui::Event::PointerMoved(at)],
+        FocusedButton::No,
+    );
+    panel_frame(&mut e, vec![button(true)], FocusedButton::No);
+    panel_frame(&mut e, vec![button(false)], FocusedButton::No);
+    assert_eq!(e.view.tool(), Tool::None, "Masking closed");
+    assert!(!e.view.masking.is_placing(), "the gradient is dropped");
+}
+
 #[test]
 fn a_narrow_window_folds_develops_tabs_until_one_is_asked_for() {
     use crate::app::develop::panels::side_tabs::rail_id;

@@ -1016,7 +1016,8 @@ impl Editor {
             }
         };
         let label = if let Some(index) = target.mask {
-            format!("Mask {} {}", index + 1, param.label(channel))
+            let mask = &self.document.edit.recipe().masks[index];
+            format!("{} {}", mask.display_name(index), param.label(channel))
         } else {
             param.label(channel)
         };
@@ -1197,7 +1198,7 @@ impl Editor {
                     Crop => self.view.toggle(Tool::Crop),
                     Remove => self.view.toggle(Tool::Remove),
                     WhiteBalance => self.view.toggle(Tool::WhiteBalance),
-                    Mask => self.view.toggle(Tool::Mask),
+                    Mask => self.toggle_masking(),
                     Mixer(c) => {
                         self.view.mixer_adjust = c;
                         self.view.mixer_color = false;
