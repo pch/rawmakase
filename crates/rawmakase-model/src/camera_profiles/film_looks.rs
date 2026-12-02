@@ -3,9 +3,10 @@
 //! (docs/lightroom-profiles.md#fuji-ish-film-looks).
 //!
 //! Each is a look XMP in `assets/looks/fuji-ish`: an HSV table and a tone curve fitted
-//! to a Fujifilm X100F's film simulations as the camera's own RAW converter renders them
-//! (`scripts/film-looks`). The camera maps white-balanced camera RGB the same way under
-//! every light, so the looks go over [`base`], RAWmakase Standard with forward matrices
+//! to film simulations rendered by the X100F and X100VI in-camera RAW converters
+//! (`scripts/film-looks`). The X100F measurements support using the same mapping for
+//! different illuminants. Both bodies' looks go over [`base`], RAWmakase Standard with
+//! forward matrices
 //! of its own, not over RAWmakase Standard itself, whose matrix adapts the chosen white
 //! by Bradford. Fujifilm's bodies also differ in how far their JPEGs lift the raw data,
 //! which [`EXPOSURE`] makes up for. Other makes' color matrices place saturated colors
@@ -39,6 +40,11 @@ const FILES: &[(&str, &str)] = files![
     "Acros +R-ish" => "acros-plus-r-ish.xmp",
     "Acros +G-ish" => "acros-plus-g-ish.xmp",
     "Sepia-ish" => "sepia-ish.xmp",
+    "Classic Neg-ish" => "classic-neg-ish.xmp",
+    "Eterna-ish" => "eterna-ish.xmp",
+    "Eterna Bleach Bypass-ish" => "eterna-bleach-bypass-ish.xmp",
+    "Nostalgic Neg-ish" => "nostalgic-neg-ish.xmp",
+    "Reala Ace-ish" => "reala-ace-ish.xmp",
 ];
 
 /// Stops a Fujifilm body's JPEGs sit above the X100F's, the looks' reference, for the
@@ -190,6 +196,11 @@ mod tests {
             let look = p.enhanced.as_ref().unwrap();
             assert_eq!(look.base_name, open::STANDARD);
             assert!(!look.uuid.is_empty());
+            let tinted = matches!(
+                p.name.as_str(),
+                "Classic Neg-ish" | "Nostalgic Neg-ish" | "Sepia-ish"
+            );
+            assert_eq!(look.channels().is_some(), tinted, "{}", p.name);
         }
     }
 
