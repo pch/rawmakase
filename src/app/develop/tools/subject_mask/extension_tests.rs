@@ -19,6 +19,12 @@ use std::time::{Duration, Instant};
 /// Set in the environment of the program the tests start.
 const PROGRAM: &str = "RAWMAKASE_EXAMPLE_MASKS";
 const ID: &str = "dev.rawmakase.masks";
+/// The identity of mask `n`, which the edit session has given it.
+fn id(e: &Editor, n: usize) -> crate::model::masks::MaskId {
+    e.document.edit.recipe().masks[n]
+        .id
+        .expect("an identified mask")
+}
 
 /// The masks extension's program, when this binary is started as it; a test
 /// that does nothing otherwise.
@@ -295,7 +301,7 @@ fn an_extensions_tiles_make_masks_as_select_subject_does() {
     // A generator's mask joins another as a component.
     let mut flat = tile(e, "Flat");
     flat.target = Target::Component {
-        mask: 0,
+        mask: id(e, 0),
         op: MaskOp::Subtract,
     };
     e.request_selection(flat);
@@ -316,7 +322,7 @@ fn an_extensions_tiles_make_masks_as_select_subject_does() {
     e.request_selection(Request {
         generator,
         target: Target::Regenerate {
-            mask: 1,
+            mask: id(e, 1),
             component: 0,
         },
     });
@@ -350,7 +356,7 @@ fn aiming_an_extensions_generator_sends_what_the_gestures_made() {
     assert_eq!(sent(e, 1), prompt(&[at(0.5, 0.5, true)], bounds));
     // Every result after the first refines the mask the first one made.
     let refine = Target::Regenerate {
-        mask: 0,
+        mask: id(e, 0),
         component: 0,
     };
     assert_eq!(e.selection.running().unwrap().target, refine);
@@ -505,11 +511,16 @@ fn an_extensions_failures_and_stale_answers_record_nothing() {
     pump(e, "the dropped answer", |e| leased(e) == 0);
     assert!(e.document.edit.recipe().masks.is_empty());
 
-    // Undo while it runs: the masks it was for are gone, so nothing is added.
+    // Undo while it runs: the mask it was for is gone, so nothing is added.
     e.request_selection(tile(e, "Blob"));
     pump(e, "Blob", settled);
     hold(&folder);
-    e.request_selection(tile(e, "Gate"));
+    let mut gate = tile(e, "Gate");
+    gate.target = Target::Component {
+        mask: id(e, 0),
+        op: MaskOp::Add,
+    };
+    e.request_selection(gate);
     started(e, &folder);
     assert!(e.document.edit.undo());
     release(&folder);
@@ -570,7 +581,7 @@ fn a_generator_set_up_then_disabled_keeps_its_saved_masks() {
     // `needs_setup` shows the card with what it needs.
     let setup = tile(e, "Setup");
     let offer = setup.generator.clone();
-    let guard = Guard::of(e.document.edit.recipe(), setup.target);
+    let guard = Guard::of(&e.document.edit, setup.target);
     e.request_selection(setup.clone());
     pump(e, "Setup", settled);
     assert_eq!(
@@ -831,7 +842,7 @@ fn a_setup_finished_after_its_mask_moved_doesnt_go_on() {
     // Asked for mask 0, which then goes: mask 1 takes its index.
     let mut setup = tile(e, "Setup");
     setup.target = Target::Component {
-        mask: 0,
+        mask: id(e, 0),
         op: MaskOp::Add,
     };
     e.request_selection(setup);
@@ -877,7 +888,7 @@ fn a_setup_finished_after_a_spot_was_added_goes_on() {
     pump(e, "Blob", settled);
     let mut setup = tile(e, "Setup");
     setup.target = Target::Component {
-        mask: 0,
+        mask: id(e, 0),
         op: MaskOp::Add,
     };
     e.request_selection(setup);

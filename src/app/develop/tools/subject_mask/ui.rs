@@ -471,7 +471,9 @@ impl Editor {
                 Some(why) => response.on_disabled_hover_text(why),
                 None => response,
             };
-            if response.clicked() {
+            if response.clicked()
+                && let Some(mask) = self.document.edit.mask_id(mask)
+            {
                 self.request_selection(Request {
                     generator,
                     target: Target::Component { mask, op },
@@ -517,6 +519,7 @@ impl Editor {
                 };
                 if regenerate.clicked()
                     && let Ok(generator) = &generator
+                    && let Some(mask) = self.document.edit.mask_id(mask)
                 {
                     self.request_selection(Request {
                         generator: generator.clone(),
