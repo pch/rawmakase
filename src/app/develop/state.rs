@@ -543,6 +543,10 @@ pub(in crate::app) struct ViewState {
     pub(in crate::app) before_peek_drawn: bool,
     /// The histogram's clipping warnings.
     pub(in crate::app) clipping: crate::app::develop::clipping::ClippingView,
+    /// The view of the Sharpening slider held with Alt, shown in place of the
+    /// photo only while it stays held: each edit frame clears it and the slider
+    /// sets it again.
+    pub(in crate::app) sharpening_preview: Option<crate::develop::sharpening::SharpeningPreview>,
     /// The vectorscope under the histogram: whether it shows, and how.
     pub(in crate::app) vectorscope: crate::app::develop::vectorscope::VectorscopeView,
     /// The open photo's and the reference's sample points, which the
@@ -660,6 +664,7 @@ impl Default for ViewState {
             before_peek: None,
             before_peek_drawn: false,
             clipping: Default::default(),
+            sharpening_preview: None,
             vectorscope: Default::default(),
             sample_points: Default::default(),
             readout: Default::default(),

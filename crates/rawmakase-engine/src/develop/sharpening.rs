@@ -9,6 +9,8 @@
 //! the strength (0.3× at 0, 2.1× at 100 against the default 25) and Masking leaves out
 //! the weakest detail. Radius maps to a slightly different blur than its value.
 use crate::model::recipe::Recipe;
+use crate::rendered::Rendered;
+use rayon::prelude::*;
 
 /// Radius: the slider's values, the Gaussian sigma and a strength factor.
 const RADIUS: [f32; 6] = [0.5, 0.8, 1., 1.5, 2., 3.];
@@ -63,12 +65,7 @@ impl Sharpener {
         if amount < 0. {
             return -d * (-amount).min(1.);
         }
-        let mask = if self.threshold == 0. {
-            1.
-        } else {
-            (d.abs() / self.threshold).clamp(0., 1.)
-        };
-        let k = amount * self.gain * mask;
+        let k = amount * self.gain * self.mask(d);
         let shaped = d / (1. + (d.abs() / self.halo).powi(3));
         k * if shaped < 0. {
             shaped * self.dark
@@ -76,6 +73,79 @@ impl Sharpener {
             shaped
         }
     }
+    /// How much of the sharpening Masking lets through for high-pass `d`: 1 where
+    /// it all applies, 0 where Masking holds it back.
+    fn mask(&self, d: f32) -> f32 {
+        if self.threshold == 0. {
+            1.
+        } else {
+            (d.abs() / self.threshold).clamp(0., 1.)
+        }
+    }
+}
+
+/// Lightroom's grayscale views while a Sharpening slider is dragged with Alt
+/// (Option). They show the sharpening alone, so judge them at 100%: at Fit the
+/// blur is scaled down with the photo, as the sharpening itself is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SharpeningPreview {
+    /// The photo's luminance as sharpened.
+    Amount,
+    /// The edges the sharpening adds, on mid gray, whose width Radius sets.
+    Radius,
+    /// The same edges, for how much fine detail Detail lets in.
+    Detail,
+    /// Masking's mask: white where sharpening applies, black where it is held
+    /// back.
+    Masking,
+}
+/// Radius and Detail's views show the edges at Amount 150, whatever Amount is,
+/// so they stay visible while Amount is low. (Lightroom's own gain for these
+/// views has not been measured.)
+const EDGE_VIEW_AMOUNT: f32 = 1.;
+
+/// Draws `view` of `image`, a render without sharpening, for recipe `r`, at
+/// `scale` output pixels per pixel of the photo. Returns 8-bit RGB, gray.
+///
+/// Masks' Sharpness is not shown: the view is of the Detail panel's sliders.
+pub fn preview(image: &Rendered, r: &Recipe, view: SharpeningPreview, scale: f32) -> Vec<u8> {
+    let sharpener = Sharpener::new(r);
+    let (radius, weights) = crate::develop::quality::gaussian(sharpener.sigma * scale);
+    let (w, h) = (image.width as usize, image.height as usize);
+    let space = crate::color::OutputSpace::Srgb;
+    let lum: Vec<f32> = image
+        .pixels
+        .par_iter()
+        .map(|p| space.luminance(*p))
+        .collect();
+    let tap = |i: usize, k: usize, n: usize| (i as i32 + k as i32 - radius).clamp(0, n as i32 - 1);
+    let mut horizontal = vec![0.; lum.len()];
+    horizontal.par_iter_mut().enumerate().for_each(|(i, p)| {
+        let (x, y) = (i % w, i / w);
+        for (k, weight) in weights.iter().enumerate() {
+            *p += lum[y * w + tap(x, k, w) as usize] * weight;
+        }
+    });
+    let value = |i: usize| {
+        let (x, y) = (i % w, i / w);
+        let blur: f32 = weights
+            .iter()
+            .enumerate()
+            .map(|(k, weight)| horizontal[tap(y, k, h) as usize * w + x] * weight)
+            .sum();
+        let d = lum[i] - blur;
+        match view {
+            SharpeningPreview::Amount => lum[i] + sharpener.delta(d, r.sharpening.max(0.)),
+            SharpeningPreview::Radius | SharpeningPreview::Detail => {
+                0.5 + sharpener.delta(d, EDGE_VIEW_AMOUNT)
+            }
+            SharpeningPreview::Masking => sharpener.mask(d),
+        }
+    };
+    (0..lum.len())
+        .into_par_iter()
+        .flat_map_iter(|i| [crate::rendered::unit_to_u8(value(i)); 3])
+        .collect()
 }
 
 #[cfg(test)]
@@ -120,5 +190,85 @@ mod tests {
         });
         assert_eq!(masked.delta(0., 0.5), 0.);
         assert!(masked.delta(0.02, 0.5) < Sharpener::new(&measured(80.)).delta(0.02, 0.5));
+    }
+
+    /// A 32×4 photo, tinted, dark on the left and light from column 16.
+    fn edge() -> Rendered {
+        let (w, h) = (32, 4);
+        Rendered {
+            width: w,
+            height: h,
+            pixels: (0..w * h)
+                .map(|i| {
+                    if i % w < 16 {
+                        [0.4, 0.3, 0.2]
+                    } else {
+                        [0.7, 0.6, 0.5]
+                    }
+                })
+                .collect(),
+        }
+    }
+    /// One row of a gray preview, by its red channel, after checking it is gray.
+    fn row(rgb: &[u8]) -> Vec<u8> {
+        let (pixels, _) = rgb.as_chunks::<3>();
+        assert!(pixels.iter().all(|[r, g, b]| r == g && g == b));
+        pixels[..32].iter().map(|p| p[0]).collect()
+    }
+
+    #[test]
+    fn amount_shows_the_sharpened_luminance_in_gray() {
+        let r = measured(100.);
+        let image = edge();
+        let shown = row(&preview(&image, &r, SharpeningPreview::Amount, 1.));
+        let plain = |x: usize| {
+            crate::rendered::unit_to_u8(crate::color::OutputSpace::Srgb.luminance(image.pixels[x]))
+        };
+        // Flat away from the edge, the luminance as it is; beside it, a dark and a
+        // light halo.
+        assert_eq!(shown[0], plain(0));
+        assert_eq!(shown[31], plain(31));
+        assert!(shown[15] < plain(15) && shown[16] > plain(16), "{shown:?}");
+    }
+
+    #[test]
+    fn radius_shows_the_edges_on_mid_gray_wider_as_it_grows() {
+        let halo = |radius: f32| {
+            let r = Recipe {
+                sharpening_radius: radius,
+                ..measured(40.)
+            };
+            row(&preview(&edge(), &r, SharpeningPreview::Radius, 1.))
+        };
+        let (narrow, wide) = (halo(0.5), halo(3.));
+        assert_eq!((narrow[0], narrow[31]), (128, 128));
+        assert!(narrow[15] < 128 && narrow[16] > 128, "{narrow:?}");
+        let width = |row: &[u8]| row.iter().filter(|v| **v != 128).count();
+        assert!(width(&wide) > width(&narrow), "{narrow:?} {wide:?}");
+        // Shown whatever Amount is.
+        let none = Recipe {
+            sharpening: 0.,
+            sharpening_radius: 0.5,
+            ..measured(40.)
+        };
+        assert_eq!(
+            row(&preview(&edge(), &none, SharpeningPreview::Radius, 1.)),
+            narrow
+        );
+    }
+
+    #[test]
+    fn masking_shows_white_where_sharpening_applies() {
+        let at = |masking: f32| {
+            let r = Recipe {
+                sharpening_masking: masking,
+                ..measured(40.)
+            };
+            row(&preview(&edge(), &r, SharpeningPreview::Masking, 1.))
+        };
+        assert!(at(0.).iter().all(|v| *v == 255));
+        let masked = at(0.5);
+        assert_eq!((masked[0], masked[31]), (0, 0));
+        assert_eq!((masked[15], masked[16]), (255, 255), "{masked:?}");
     }
 }
