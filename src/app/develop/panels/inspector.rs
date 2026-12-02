@@ -1381,7 +1381,7 @@ fn basic_control(
     photo: Option<&crate::camera_data::Metadata>,
     selected: &mut Option<ParameterId>,
     moved: Option<ParameterId>,
-) {
+) -> SliderEvent {
     let canonical = basic_keys::canonical(id);
     let lit = moved.or(*selected) == Some(canonical) && basic_keys::enabled(id, photo);
     let event = crate::model::edit::change_setting(r, id, photo, |r| {
@@ -1391,6 +1391,7 @@ fn basic_control(
         *selected = Some(canonical);
         ui.ctx().request_repaint();
     }
+    event
 }
 /// The slider for develop setting `id`, and what changing it implies for the rest
 /// of the recipe (`model::edit`).

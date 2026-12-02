@@ -5,6 +5,7 @@ use super::super::{
     stacked_control, subheading, switch_row,
 };
 use super::Action;
+use crate::app::develop::clipping;
 use crate::app::develop::panels::basic_keys;
 use crate::app::develop::profile_download::Offer;
 use crate::app::develop::state::{Tool, ViewState};
@@ -13,7 +14,7 @@ use crate::app::presets::profile_manager::MenuChoices;
 use crate::app::ui::design::{Tone, size, space};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{
-    adjustment_section, control_left, slider_with, toolbar_action_sized,
+    SliderEvent, adjustment_section, control_left, slider_with, toolbar_action_sized,
 };
 use crate::app::worker::AutoKind;
 use crate::camera_data::Metadata;
@@ -471,7 +472,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
             ParameterId::Blacks,
         ] {
             let moved = view.slider_keys.moved();
-            basic_control(
+            let event = basic_control(
                 ui,
                 step,
                 r,
@@ -481,6 +482,13 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 &mut view.selected_setting,
                 moved,
             );
+            // Lightroom's threshold view while the slider is held with Alt; each
+            // frame clears it (`Editor::begin_edit_frame`).
+            if event == SliderEvent::AltHeld
+                && let Some(side) = clipping::threshold_side(id)
+            {
+                view.clipping.set_threshold(Some(side));
+            }
         }
         subheading(ui, "Presence");
         for id in [

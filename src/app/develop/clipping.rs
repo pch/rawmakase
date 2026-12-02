@@ -1,19 +1,12 @@
 //! Develop's clipping warnings, as Lightroom's histogram triangles: shadows and
 //! highlights are shown independently, hovering a triangle shows its warning
-//! while the pointer stays there, and J turns both on or off. View state only,
+//! while the pointer stays there, and J turns both on or off. Alt-dragging a
+//! tone slider shows Lightroom's threshold view instead. View state only,
 //! never saved with the edit.
+use crate::model::params::ParameterId;
+pub(in crate::app) use crate::rendered::ClipSide;
 use crate::rendered::{ClipOverlay, Histogram};
 use eframe::egui::Color32;
-
-/// One end of the histogram.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum ClipSide {
-    Shadows,
-    Highlights,
-}
-impl ClipSide {
-    pub(in crate::app) const BOTH: [Self; 2] = [Self::Shadows, Self::Highlights];
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::app) struct ClippingView {
@@ -21,6 +14,21 @@ pub(in crate::app) struct ClippingView {
     on: ClipOverlay,
     /// The triangle under the pointer, shown only while it stays there.
     hover: Option<ClipSide>,
+    /// The threshold view of a tone slider held with Alt, shown only while it
+    /// stays held.
+    threshold: Option<ClipSide>,
+}
+/// The end of the range whose threshold view Alt-dragging `id` shows, as in
+/// Lightroom: Exposure, Highlights and Whites the highlights; Shadows and Blacks
+/// the shadows.
+pub(in crate::app) fn threshold_side(id: ParameterId) -> Option<ClipSide> {
+    match id {
+        ParameterId::Exposure | ParameterId::Highlights | ParameterId::Whites => {
+            Some(ClipSide::Highlights)
+        }
+        ParameterId::Shadows | ParameterId::Blacks => Some(ClipSide::Shadows),
+        _ => None,
+    }
 }
 impl ClippingView {
     pub(in crate::app) fn is_on(&self, side: ClipSide) -> bool {
@@ -47,21 +55,36 @@ impl ClippingView {
         self.on = ClipOverlay {
             shadows: on,
             highlights: on,
+            threshold: None,
         };
     }
     pub(in crate::app) fn set_hover(&mut self, side: Option<ClipSide>) {
         self.hover = side;
     }
+    /// Shows the threshold view of `side` this frame; a frame clears it.
+    pub(in crate::app) fn set_threshold(&mut self, side: Option<ClipSide>) {
+        self.threshold = side;
+    }
     /// Off, as leaving Develop leaves it.
     pub(in crate::app) fn clear(&mut self) {
         *self = Self::default();
     }
-    /// The warnings painted over the photo: those turned on and the hovered one.
+    /// The edit's view: the warnings turned on and the hovered one, or the
+    /// threshold view while a tone slider is held with Alt.
     pub(in crate::app) fn overlay(&self) -> ClipOverlay {
+        ClipOverlay {
+            threshold: self.threshold,
+            ..self.warnings()
+        }
+    }
+    /// The warnings alone, for the photos beside the edit: the threshold view
+    /// is of the slider being moved, which moves only the edit.
+    pub(in crate::app) fn warnings(&self) -> ClipOverlay {
         let hovered = |side| self.hover == Some(side);
         ClipOverlay {
             shadows: self.on.shadows || hovered(ClipSide::Shadows),
             highlights: self.on.highlights || hovered(ClipSide::Highlights),
+            threshold: None,
         }
     }
 }
@@ -101,7 +124,7 @@ mod tests {
             view.overlay(),
             ClipOverlay {
                 shadows: true,
-                highlights: false
+                ..ClipOverlay::NONE
             }
         );
         view.toggle(ClipSide::Highlights);
@@ -109,8 +132,8 @@ mod tests {
         assert_eq!(
             view.overlay(),
             ClipOverlay {
-                shadows: false,
-                highlights: true
+                highlights: true,
+                ..ClipOverlay::NONE
             }
         );
     }
@@ -135,8 +158,8 @@ mod tests {
         assert_eq!(
             view.overlay(),
             ClipOverlay {
-                shadows: false,
-                highlights: true
+                highlights: true,
+                ..ClipOverlay::NONE
             }
         );
         assert!(!view.is_on(ClipSide::Highlights));
@@ -147,6 +170,40 @@ mod tests {
         view.set_hover(Some(ClipSide::Shadows));
         view.set_hover(None);
         assert!(view.overlay().shadows);
+    }
+
+    #[test]
+    fn a_held_threshold_view_replaces_the_warnings_on_the_edit_alone() {
+        let mut view = ClippingView::default();
+        view.toggle(ClipSide::Shadows);
+        view.set_threshold(Some(ClipSide::Highlights));
+        assert_eq!(
+            view.overlay(),
+            ClipOverlay {
+                shadows: true,
+                ..ClipOverlay::threshold(ClipSide::Highlights)
+            }
+        );
+        assert_eq!(view.warnings().threshold, None);
+        assert!(view.warnings().shadows);
+        // Letting go keeps the warnings turned on.
+        view.set_threshold(None);
+        assert_eq!(view.overlay(), view.warnings());
+        assert!(view.overlay().shadows);
+    }
+
+    #[test]
+    fn exposure_highlights_and_whites_show_the_highlights_shadows_and_blacks_the_shadows() {
+        use ParameterId::*;
+        for id in [Exposure, Highlights, Whites] {
+            assert_eq!(threshold_side(id), Some(ClipSide::Highlights), "{id:?}");
+        }
+        for id in [Shadows, Blacks] {
+            assert_eq!(threshold_side(id), Some(ClipSide::Shadows), "{id:?}");
+        }
+        for id in [Contrast, Texture, Temperature] {
+            assert_eq!(threshold_side(id), None, "{id:?}");
+        }
     }
 
     #[test]

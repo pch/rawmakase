@@ -1380,6 +1380,7 @@ mod tests {
                 clipping: crate::rendered::ClipOverlay {
                     shadows: true,
                     highlights: true,
+                    threshold: None,
                 },
                 navigator: region.is_none(),
                 thumbnail: false,

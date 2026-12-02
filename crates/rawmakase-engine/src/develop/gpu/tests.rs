@@ -1299,8 +1299,13 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
         ClipOverlay {
             shadows: true,
             highlights: true,
+            threshold: None,
         },
     );
+    let threshold = |side| ClipOverlay {
+        highlights: true,
+        ..ClipOverlay::threshold(side)
+    };
     let shadows = ClipOverlay {
         shadows: true,
         ..none
@@ -1317,6 +1322,20 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
         (true, none, 0, (HighlightPriority, -0.3), false),
         (true, both, 0, (ColorPriority, -0.6), false),
         (true, highlights, 0, (PaintOverlay, -0.5), false),
+        (
+            true,
+            threshold(crate::rendered::ClipSide::Highlights),
+            0,
+            (HighlightPriority, 0.3),
+            false,
+        ),
+        (
+            true,
+            threshold(crate::rendered::ClipSide::Shadows),
+            0,
+            (ColorPriority, -0.4),
+            false,
+        ),
         (true, none, 1, (HighlightPriority, 0.5), false),
         (true, none, 2, (ColorPriority, 0.4), false),
         (true, none, 0, (PaintOverlay, 0.7), false),

@@ -155,6 +155,7 @@ Useful shortcuts:
 | Shift + rating, label or flag key | Apply and advance |
 | R or C | Crop |
 | J | Shadow and highlight clipping warnings (click a histogram triangle for one) |
+| Alt-drag Exposure, Highlights, Whites, Shadows or Blacks | Clipping alone: black with the clipping channels (white for Shadows and Blacks), while held |
 | Backslash | Before alone |
 | Shift+Backslash | Camera thumbnail: the embedded JPEG, labelled, in place of the photo |
 | Y / Option+Y / Shift+Y | Before and after: left and right / top and bottom / split |

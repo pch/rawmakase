@@ -429,6 +429,7 @@ static DEVELOP: &[Row] = &[
         "Photo info overlay: Info 1, Info 2, off",
     ),
     row(&[Keys(&b::CLIPPING)], "Show shadow and highlight clipping"),
+    row(&[Text("Option+drag")], "Tone sliders: show clipping alone"),
     row(&[Keys(&b::SLIDER_KEYS)], "Slider Keys on / off"),
     row(
         &[Keys(&b::SLIDER_EXPOSURE)],

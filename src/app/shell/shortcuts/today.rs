@@ -150,6 +150,7 @@ pub(super) const DEVELOP: &[Shortcut] = &[
     ("Shift+R", "Reference View"),
     ("I", "Photo info overlay: Info 1, Info 2, off"),
     ("J", "Show shadow and highlight clipping"),
+    ("Option+drag", "Tone sliders: show clipping alone"),
     ("Shift+K", "Slider Keys on / off"),
     ("E", "Slider Keys: hold for Exposure, press the arrows"),
     ("C", "Slider Keys: hold for Contrast, press the arrows"),

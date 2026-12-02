@@ -570,7 +570,7 @@ impl Editor {
             image,
             recipe,
             monitor: self.view.display_profile(),
-            clipping: self.view.clipping.overlay(),
+            clipping: self.view.clipping.warnings(),
             hdr,
         };
         if self.preview.side(side).submitted.as_ref() == Some(&job) {

@@ -55,6 +55,9 @@ impl Editor {
         // The histogram sets it again while a triangle stays hovered, so the
         // warning goes once the pointer leaves or the histogram is not drawn.
         self.view.clipping.set_hover(None);
+        // Likewise the threshold view, set again while a tone slider is held
+        // with Alt.
+        self.view.clipping.set_threshold(None);
         frame
     }
     /// [`Self::begin_edit_frame`] for a frame that draws Develop: a mask's pin or row

@@ -48,26 +48,60 @@ impl Default for Histogram {
     }
 }
 
+/// One end of the tonal range: the shadows, where channels clip at
+/// [`SHADOW_CLIP`], or the highlights, at [`HIGHLIGHT_CLIP`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipSide {
+    Shadows,
+    Highlights,
+}
+impl ClipSide {
+    pub const BOTH: [Self; 2] = [Self::Shadows, Self::Highlights];
+}
+
 /// Which clipping warnings are painted over the shown photo: clipped
 /// highlights red where any channel clips, clipped shadows blue where all
-/// three do.
+/// three do. A `threshold` view replaces the photo instead.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ClipOverlay {
     pub shadows: bool,
     pub highlights: bool,
+    /// Lightroom's threshold view, shown while a tone slider is Alt-dragged:
+    /// for the highlights, black where nothing clips and each clipping channel
+    /// at full strength (white where all three clip); for the shadows, white
+    /// where nothing clips and each clipping channel at zero (black where all
+    /// three clip). It takes the place of the warnings.
+    pub threshold: Option<ClipSide>,
 }
 impl ClipOverlay {
     pub const NONE: Self = Self {
         shadows: false,
         highlights: false,
+        threshold: None,
     };
     pub const HIGHLIGHT_COLOR: [u8; 3] = [255, 40, 40];
     pub const SHADOW_COLOR: [u8; 3] = [40, 80, 255];
-    pub fn any(self) -> bool {
-        self.shadows || self.highlights
+    /// Only the threshold view of `side`.
+    pub const fn threshold(side: ClipSide) -> Self {
+        Self {
+            threshold: Some(side),
+            ..Self::NONE
+        }
     }
-    /// The warning color shown instead of this rendered pixel, if any.
+    pub fn any(self) -> bool {
+        self.shadows || self.highlights || self.threshold.is_some()
+    }
+    /// The color shown instead of this rendered pixel, if any.
     pub fn color(self, pixel: [f32; 3]) -> Option<[u8; 3]> {
+        match self.threshold {
+            Some(ClipSide::Highlights) => {
+                return Some(pixel.map(|v| if v >= HIGHLIGHT_CLIP { 255 } else { 0 }));
+            }
+            Some(ClipSide::Shadows) => {
+                return Some(pixel.map(|v| if v <= SHADOW_CLIP { 0 } else { 255 }));
+            }
+            None => {}
+        }
         if self.highlights && pixel.iter().any(|v| *v >= HIGHLIGHT_CLIP) {
             Some(Self::HIGHLIGHT_COLOR)
         } else if self.shadows && pixel.iter().all(|v| *v <= SHADOW_CLIP) {
@@ -87,9 +121,15 @@ impl ClipOverlay {
             }
         }
     }
-    /// As `present.wgsl` reads it: 1 highlights, 2 shadows.
+    /// As `present.wgsl` reads it: 1 highlights, 2 shadows, 4 the highlights'
+    /// threshold view, 8 the shadows'.
     pub fn shader_flags(self) -> u32 {
-        self.highlights as u32 | (self.shadows as u32) << 1
+        let threshold = match self.threshold {
+            None => 0,
+            Some(ClipSide::Highlights) => 4,
+            Some(ClipSide::Shadows) => 8,
+        };
+        self.highlights as u32 | (self.shadows as u32) << 1 | threshold
     }
 }
 
@@ -418,11 +458,47 @@ mod tests {
         assert_eq!(
             ClipOverlay {
                 shadows: true,
-                highlights: true
+                highlights: true,
+                threshold: None,
             }
             .shader_flags(),
             3
         );
+    }
+
+    /// Lightroom's threshold view: the highlights' on black, each clipping
+    /// channel lit; the shadows' on white, each crushed channel taken out. It
+    /// replaces the warnings, whichever are on.
+    #[test]
+    fn a_threshold_view_replaces_the_photo_with_its_clipping_channels() {
+        let pixels = [
+            [0.5, 0.5, 0.5],
+            [1.0, 0.5, 0.0],
+            [1.0, 1.2, 0.9995],
+            [0.0, 0.0, -0.1],
+        ];
+        let out = rendered(&pixels);
+        let painted = |overlay: ClipOverlay| {
+            let mut rgb = out.rgb8();
+            overlay.paint(&mut rgb, &out.pixels);
+            rgb
+        };
+        let highlights = ClipOverlay {
+            shadows: true,
+            highlights: true,
+            ..ClipOverlay::threshold(ClipSide::Highlights)
+        };
+        assert!(ClipOverlay::threshold(ClipSide::Shadows).any());
+        assert_eq!(
+            painted(highlights),
+            [0, 0, 0, 255, 0, 0, 255, 255, 255, 0, 0, 0]
+        );
+        assert_eq!(
+            painted(ClipOverlay::threshold(ClipSide::Shadows)),
+            [255, 255, 255, 255, 255, 0, 255, 255, 255, 0, 0, 0]
+        );
+        assert_eq!(highlights.shader_flags(), 3 | 4);
+        assert_eq!(ClipOverlay::threshold(ClipSide::Shadows).shader_flags(), 8);
     }
 
     /// Below white the master is binned as the SDR histogram bins its rendition; above

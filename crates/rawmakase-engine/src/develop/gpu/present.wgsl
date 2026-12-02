@@ -282,8 +282,14 @@ fn finish_pixel(x: u32, y: u32, counting: bool) {
     if p.lut_size > 1u {
         bytes = monitor(bytes);
     }
-    // `ClipOverlay`: 1 highlights, 2 shadows.
-    if (p.clipping & 1u) != 0u && any(color >= vec3(0.999)) {
+    // `ClipOverlay`: 1 highlights, 2 shadows; 4 and 8 their threshold views,
+    // which replace the photo: the highlights' black with each clipping channel
+    // lit, the shadows' white with each crushed channel taken out.
+    if (p.clipping & 4u) != 0u {
+        bytes = select(vec3(0.0), vec3(255.0), color >= vec3(0.999));
+    } else if (p.clipping & 8u) != 0u {
+        bytes = select(vec3(255.0), vec3(0.0), color <= vec3(0.001));
+    } else if (p.clipping & 1u) != 0u && any(color >= vec3(0.999)) {
         bytes = vec3(255.0, 40.0, 40.0);
     } else if (p.clipping & 2u) != 0u && all(color <= vec3(0.001)) {
         bytes = vec3(40.0, 80.0, 255.0);
