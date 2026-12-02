@@ -13,7 +13,9 @@
 use crate::app::develop::step_name::StepName;
 use crate::app::ui::design::{Tone, radius, size, space, text};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::{SliderStyle, set_edit_context, setting_slider, slider_styled};
+use crate::app::ui::widgets::{
+    SliderEvent, SliderStyle, set_edit_context, setting_slider, slider_styled,
+};
 use crate::edit_session::color_grading::{
     self as rules, Constraint, HueSat, Pickup, Precision, Region, WheelDrag,
 };
@@ -256,9 +258,10 @@ fn single(ui: &mut egui::Ui, step: &mut StepName, r: &mut Recipe, region: Region
 }
 
 /// A slider of the single-wheel view, over the whole degrees or percent the
-/// fields beside a small wheel show, `shown`, with 0 as its default. Returns
-/// the whole number it was moved to, if it was. The step is the caller's to
-/// name, from the value the number sets, as the fields name theirs.
+/// fields beside a small wheel show, `shown`, with 0 as its default: its rail,
+/// arrows and number step by whole units. Returns the whole number it was moved
+/// or reset to, if it was. The step is the caller's to name, from the value the
+/// number sets, as the fields name theirs.
 fn whole_slider(
     ui: &mut egui::Ui,
     label: &str,
@@ -267,7 +270,12 @@ fn whole_slider(
     style: SliderStyle<'_>,
 ) -> Option<f32> {
     let mut number = shown;
-    slider_styled(
+    let style = SliderStyle {
+        drag_step: Some(1.),
+        number_step: Some(1.),
+        ..style
+    };
+    let event = slider_styled(
         ui,
         &mut StepName::default(),
         label,
@@ -276,7 +284,10 @@ fn whole_slider(
         0.,
         style,
     );
-    (number != shown).then(|| number.round())
+    // A reset sets 0 even where the number already shows 0: a whole turn of
+    // hue, or less than half a unit.
+    let reset = matches!(event, SliderEvent::Reset | SliderEvent::Peeked);
+    (number != shown || reset).then(|| number.round())
 }
 
 /// A single click waits for egui's double-click window before changing the recipe.
@@ -1272,6 +1283,105 @@ mod tests {
             );
             assert_eq!(grade[slot], stored, "{label}: {grade:?}");
             assert_eq!(h.step.given(), Some((name.into(), value.into())), "{label}");
+        }
+    }
+
+    /// Where the single-wheel view drew `label`, and the number beside it.
+    fn single_slider(h: &Harness, label: &str) -> (Rect, Pos2) {
+        let label_rect = h
+            .texts
+            .iter()
+            .find(|(t, _)| t == label)
+            .map(|(_, rect)| *rect)
+            .unwrap_or_else(|| panic!("no {label} label in {:?}", h.texts));
+        let number = h
+            .texts
+            .iter()
+            .filter(|(_, rect)| {
+                (rect.center().y - label_rect.center().y).abs() < 4.
+                    && rect.left() > label_rect.right() + 40.
+            })
+            .map(|(_, rect)| rect.center())
+            .next()
+            .unwrap_or_else(|| panic!("no number beside {label} in {:?}", h.texts));
+        (label_rect, number)
+    }
+
+    fn click(h: &mut Harness, grade: &mut [f32; 3], at: Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.frame(
+            grade,
+            vec![egui::Event::PointerMoved(at)],
+            egui::Modifiers::NONE,
+        );
+        h.frame(grade, vec![button(true)], egui::Modifiers::NONE);
+        h.time -= 0.45;
+        h.frame(grade, vec![button(false)], egui::Modifiers::NONE);
+    }
+
+    #[test]
+    fn the_single_wheel_numbers_step_by_one_with_the_arrows() {
+        // The number beside each slider, clicked to focus it, then an arrow.
+        for (label, slot, stored, value) in [
+            ("Hue", 0, 13. / 360., "13"),
+            ("Saturation", 1, 0.31, "31"),
+            ("Luminance", 2, 0.31, "31"),
+        ] {
+            let mut h = Harness::new();
+            h.single = true;
+            let mut grade = [12. / 360., 0.3, 0.3];
+            h.frame(&mut grade, vec![], egui::Modifiers::NONE);
+            let (_, number) = single_slider(&h, label);
+            click(&mut h, &mut grade, number);
+            h.frame(
+                &mut grade,
+                vec![key(egui::Key::ArrowUp)],
+                egui::Modifiers::NONE,
+            );
+            assert_eq!(grade[slot], stored, "{label}: {grade:?}");
+            assert_eq!(
+                h.step.given().map(|(_, v)| v),
+                Some(value.into()),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_single_wheel_reset_clears_a_value_that_shows_as_zero() {
+        // A whole turn of hue, or a value under half a unit, shows 0; a
+        // double-click on the slider's name still sets it to 0. (One on the
+        // rail moves the knob to the pointer with its first click.)
+        for (label, slot) in [("Hue", 0), ("Saturation", 1), ("Luminance", 2)] {
+            let mut h = Harness::new();
+            h.single = true;
+            let mut grade = [1., 0.004, -0.004];
+            h.frame(&mut grade, vec![], egui::Modifiers::NONE);
+            let (label_rect, _) = single_slider(&h, label);
+            let name = label_rect.center();
+            let button = |pressed| egui::Event::PointerButton {
+                pos: name,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            h.frame(
+                &mut grade,
+                vec![egui::Event::PointerMoved(name)],
+                egui::Modifiers::NONE,
+            );
+            // A twentieth of a second between the presses and releases.
+            for pressed in [true, false, true, false] {
+                h.time -= 0.45;
+                h.frame(&mut grade, vec![button(pressed)], egui::Modifiers::NONE);
+            }
+            assert_eq!(grade[slot], 0., "{label}: {grade:?}");
+            assert!(grade[slot].is_sign_positive(), "{label}: {grade:?}");
         }
     }
 
