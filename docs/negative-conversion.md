@@ -31,6 +31,8 @@ The original file is never changed: the conversion is part of the photo's edit.
 
 1. Open a frame, expand the **Negative** panel at the bottom of Develop (below
    **Calibration**, collapsed by default) and set **Film** to **Color** or **B&W**.
+   On a photo with the default look, RAWmakase Color, **Color** also sets the
+   profile to RAWmakase Standard ([The profile](#the-profile)).
 2. Click the **film base picker** (the eyedropper on the Film base row), then click
    the clear film edge beside the frame: the unexposed film, orange mask and all. It
    becomes the black point, and nothing else changes. The picker reads the photo as
@@ -51,12 +53,14 @@ The original file is never changed: the conversion is part of the photo's edit.
    Standard (or the camera matrix) gives the most neutral print, and RAWmakase Color
    or Adobe Color add their own contrast curve and colour to it.
 5. Sync the conversion to the rest of the roll: Copy Settings, Paste and Sync carry
-   it as its own group, **Negative Conversion**. With Auto Sync on, the panel's Auto
+   it as its own group, **Negative Conversion**, and the profile with **Treatment &
+   Profile**. With Auto Sync on, the panel's Auto
    is measured on each selected frame, through that frame's own conversion: a roll's
    frames share their film and base, not their levels.
 
 Each action (the film type, a picked or cleared base, Auto, Reset) is one History
-step, named "Negative".
+step, named "Negative". Color's step includes the profile it sets, so Undo takes
+back both.
 
 ## How it renders
 
@@ -152,6 +156,42 @@ L* 95.4, 85.2, 71.3, 53.2, 34.5 and 0.9 (reference 96.4, 81.7, 66.5, 50.7, 36.2 
 20.7). RAWmakase Color's look adds 0.8 to the mean, half of it its table and half its
 curve. The black stays crushed: a chart's black patch lies just above the frame's thin
 end, which Auto takes as the black point (see Limits).
+
+## The profile
+
+Setting **Film** to **Color**, from Off or from B&W, on a photo whose profile is
+RAWmakase Color at 100% sets the profile to RAWmakase Standard
+(`Recipe::set_negative_film`). RAWmakase Color is the default look, and its table and
+curve are colour enhancement made for digital captures: on a converted negative they
+added saturation and part of a cast. Standard is its base, the same camera matrix
+without them, so white balance keeps its gains, Temp and Tint. On the ColorChecker
+scan, a new conversion (Color, Auto, default Basic) measures a mean ΔE00 of 6.39,
+5.81 and 5.56 (as exported, with the exposure matched, and with the exposure and grey
+matched) where it measured 7.23, 6.41 and 6.24 with RAWmakase Color, the colour
+patches gaining most (7.67 to 6.71); on camera scans of scenes it takes away much of
+the look's extra saturation.
+
+- **Any other profile stays.** A DCP, Adobe's profiles, a creative look or `.cube`,
+  Embedded (a scanned TIFF or JPEG), Camera Matrix, and RAWmakase Color at another
+  Amount are a choice, made for the photo or by the default profile setting, and are
+  kept as they are. A DCP keeps its tables.
+- **Only turning a colour conversion on changes it.** RAWmakase Color chosen again
+  afterwards stays: Auto, the film base picker, B&W, Off and Reset Negative leave the
+  profile alone. Going from B&W back to Color turns a colour conversion on again, and
+  sets Standard again.
+- **B&W doesn't change it.** A B&W conversion renders grey either way: the look's
+  table leaves greys as they are, and its mild contrast curve moves tones by 1% on
+  average (2% at most).
+- **Off and Reset Negative keep it.** The profile is Basic's: turning the conversion
+  off or resetting the panel leaves the profile it has, Standard included. Choose
+  RAWmakase Color again in Basic for a positive.
+- **Presets, Paste and Sync carry the profile their source has**, as for any photo:
+  a conversion synced from a frame set to Standard brings Standard where Treatment &
+  Profile is synced too, and Auto Sync carries the step's profile with Treatment &
+  Profile among its groups. Nothing changes a profile on the photos they reach.
+
+The profile is the edit's own setting, so nothing new is saved: an edit made before
+keeps its profile and renders as it did.
 
 ## The film base and Auto
 
@@ -256,12 +296,13 @@ Auto refuses a blank or flat frame.
   renders near black. A black point that keeps a scene's darkest reflectance is a later
   step; Blacks and Shadows lift it.
 - **The profile's look applies to the print, its tone curve doesn't.** The look the
-  Profile menu shows applies as chosen, the default one for a new photo included
-  (RAWmakase Color or Adobe Color): RAWmakase can't tell a look picked for the photo
-  from the one it started with. A DCP's own tone curve is left out, but a look's curve
-  (RAWmakase Color's, Adobe Color's, a creative look's) still applies, though it was
-  made for levels after a tone curve; a look whose character lives in a DCP's tone
-  curve loses it. RAWmakase Standard gives the most neutral print.
+  Profile menu shows applies as chosen. Only RAWmakase Color is set aside for a colour
+  conversion ([The profile](#the-profile)); a photo that starts with Adobe Color, from
+  the default profile setting, keeps it, as RAWmakase can't tell it from a look picked
+  for the photo. A DCP's own tone curve is left out, but a look's curve (Adobe Color's,
+  a creative look's) still applies, though it was made for levels after a tone curve;
+  a look whose character lives in a DCP's tone curve loses it. RAWmakase Standard gives
+  the most neutral print.
 - **Basic's Auto is fitted to photos, not prints.** It measures the print, but the
   sliders it sets were fitted to photos rendered through a tone curve that lifts the
   upper tones again: on converted negatives it sets Highlights about −60 to −80 and
