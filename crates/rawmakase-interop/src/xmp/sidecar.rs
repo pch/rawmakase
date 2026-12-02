@@ -46,14 +46,32 @@ impl SidecarFields {
     pub const CREATOR: Self = Self(1 << 7);
     pub const CAPTURE: Self = Self(1 << 8);
     pub const LOCATION: Self = Self(1 << 9);
+    /// Strip a descriptive property when its catalog value reverted to `None`
+    /// (for example after undoing a title, capture shift, or Clear Location).
+    /// Excluded from [`Self::ALL`] so manual saves preserve untouched sidecar values.
+    pub const REVERT_TITLE: Self = Self(1 << 16);
+    pub const REVERT_CAPTION: Self = Self(1 << 17);
+    pub const REVERT_COPYRIGHT: Self = Self(1 << 18);
+    pub const REVERT_CREATOR: Self = Self(1 << 19);
+    pub const REVERT_CAPTURE: Self = Self(1 << 20);
+    pub const REVERT_LOCATION: Self = Self(1 << 21);
     pub const ALL: Self = Self((1 << 10) - 1);
+    const KNOWN: Self = Self(
+        Self::ALL.0
+            | Self::REVERT_TITLE.0
+            | Self::REVERT_CAPTION.0
+            | Self::REVERT_COPYRIGHT.0
+            | Self::REVERT_CREATOR.0
+            | Self::REVERT_CAPTURE.0
+            | Self::REVERT_LOCATION.0,
+    );
 
     pub const fn bits(self) -> u32 {
         self.0
     }
 
     pub const fn from_bits_truncate(bits: u32) -> Self {
-        Self(bits & Self::ALL.0)
+        Self(bits & Self::KNOWN.0)
     }
 
     pub const fn is_empty(self) -> bool {
@@ -507,9 +525,11 @@ pub fn merge(
             strip_props.insert((DIGIKAM, "PickLabel"));
             new_attrs.push((DIGIKAM, "PickLabel", pick_label_code(flag_val).into()));
             wrote_flag = true;
-        } else if fields.contains(SidecarFields::FLAG) && !has_pick_label {
-            // Keep Bridge/darktable's negative rating untouched while adding
-            // digiKam's PickLabel when absent so digiKam sees the rejection too.
+        } else if fields.contains(SidecarFields::FLAG)
+            && (!has_pick_label || existing.flag != Some(-1))
+        {
+            // Keep Bridge/darktable's negative rating untouched while setting
+            // digiKam's PickLabel to Rejected when absent or contradicting it.
             strip_props.insert((DIGIKAM, "PickLabel"));
             new_attrs.push((DIGIKAM, "PickLabel", pick_label_code(flag_val).into()));
             wrote_flag = true;
@@ -605,87 +625,130 @@ pub fn merge(
         }
     }
 
-    if fields.contains(SidecarFields::TITLE)
-        && let Some(title) = &data.descriptive.title
-        && existing.title != target.title
-    {
-        strip_props.insert((DC, "title"));
-        new_children.push(lang_alt_prop(DC, "title", title));
+    if fields.contains(SidecarFields::TITLE) {
+        if let Some(title) = &data.descriptive.title {
+            if existing.title != target.title {
+                strip_props.insert((DC, "title"));
+                new_children.push(lang_alt_prop(DC, "title", title));
+            }
+        } else if fields.contains(SidecarFields::REVERT_TITLE)
+            && has_prop(&descriptions, DC, "title")
+        {
+            strip_props.insert((DC, "title"));
+        }
     }
 
-    if fields.contains(SidecarFields::CAPTION)
-        && let Some(caption) = &data.descriptive.caption
-        && existing.caption != target.caption
-    {
-        strip_props.insert((DC, "description"));
-        new_children.push(lang_alt_prop(DC, "description", caption));
+    if fields.contains(SidecarFields::CAPTION) {
+        if let Some(caption) = &data.descriptive.caption {
+            if existing.caption != target.caption {
+                strip_props.insert((DC, "description"));
+                new_children.push(lang_alt_prop(DC, "description", caption));
+            }
+        } else if fields.contains(SidecarFields::REVERT_CAPTION)
+            && has_prop(&descriptions, DC, "description")
+        {
+            strip_props.insert((DC, "description"));
+        }
     }
 
-    if fields.contains(SidecarFields::COPYRIGHT)
-        && let Some(copyright) = &data.descriptive.copyright
-        && existing.copyright != target.copyright
-    {
-        strip_props.insert((DC, "rights"));
-        new_children.push(lang_alt_prop(DC, "rights", copyright));
+    if fields.contains(SidecarFields::COPYRIGHT) {
+        if let Some(copyright) = &data.descriptive.copyright {
+            if existing.copyright != target.copyright {
+                strip_props.insert((DC, "rights"));
+                new_children.push(lang_alt_prop(DC, "rights", copyright));
+            }
+        } else if fields.contains(SidecarFields::REVERT_COPYRIGHT)
+            && has_prop(&descriptions, DC, "rights")
+        {
+            strip_props.insert((DC, "rights"));
+        }
     }
 
-    if fields.contains(SidecarFields::CREATOR)
-        && let Some(creator) = &data.descriptive.creator
-        && existing.creator != target.creator
-    {
-        strip_props.insert((DC, "creator"));
-        new_children.push(creator_prop(creator));
+    if fields.contains(SidecarFields::CREATOR) {
+        if let Some(creator) = &data.descriptive.creator {
+            if existing.creator != target.creator {
+                strip_props.insert((DC, "creator"));
+                new_children.push(creator_prop(creator));
+            }
+        } else if fields.contains(SidecarFields::REVERT_CREATOR)
+            && has_prop(&descriptions, DC, "creator")
+        {
+            strip_props.insert((DC, "creator"));
+        }
     }
 
-    if fields.contains(SidecarFields::CAPTURE)
-        && let Some(capture) = &data.descriptive.capture
-        && target.capture.is_some()
-        && existing.capture != target.capture
-    {
-        let formatted = format_capture(capture);
-        let old_dto_raw = raw_text(&descriptions, EXIF, "DateTimeOriginal");
-        let old_dto_parsed = old_dto_raw.as_deref().and_then(descriptive::capture);
-        let old_ref = old_dto_parsed.as_ref().or(existing.capture.as_ref());
+    if fields.contains(SidecarFields::CAPTURE) {
+        if let Some(capture) = &data.descriptive.capture {
+            if target.capture.is_some() && existing.capture != target.capture {
+                let formatted = format_capture(capture);
+                let old_dto_raw = raw_text(&descriptions, EXIF, "DateTimeOriginal");
+                let old_dto_parsed = old_dto_raw.as_deref().and_then(descriptive::capture);
+                let old_ref = old_dto_parsed.as_ref().or(existing.capture.as_ref());
 
-        strip_props.insert((EXIF, "DateTimeOriginal"));
-        new_attrs.push((EXIF, "DateTimeOriginal", formatted.clone()));
+                strip_props.insert((EXIF, "DateTimeOriginal"));
+                new_attrs.push((EXIF, "DateTimeOriginal", formatted.clone()));
 
-        for (ns, name) in [(PHOTOSHOP, "DateCreated"), (XMP, "CreateDate")] {
-            let current = raw_text(&descriptions, ns, name);
-            let should_update = match current {
-                None => true,
-                Some(ref raw) => {
-                    old_dto_raw.as_deref() == Some(raw.as_str())
-                        || (old_ref.is_some() && descriptive::capture(raw).as_ref() == old_ref)
+                for (ns, name) in [(PHOTOSHOP, "DateCreated"), (XMP, "CreateDate")] {
+                    let current = raw_text(&descriptions, ns, name);
+                    let should_update = match current {
+                        None => true,
+                        Some(ref raw) => {
+                            old_dto_raw.as_deref() == Some(raw.as_str())
+                                || (old_ref.is_some()
+                                    && descriptive::capture(raw).as_ref() == old_ref)
+                        }
+                    };
+                    if should_update {
+                        strip_props.insert((ns, name));
+                        new_attrs.push((ns, name, formatted.clone()));
+                    }
                 }
-            };
-            if should_update {
-                strip_props.insert((ns, name));
-                new_attrs.push((ns, name, formatted.clone()));
+            }
+        } else if fields.contains(SidecarFields::REVERT_CAPTURE) {
+            for prop in [
+                (EXIF, "DateTimeOriginal"),
+                (PHOTOSHOP, "DateCreated"),
+                (XMP, "CreateDate"),
+            ] {
+                if has_prop(&descriptions, prop.0, prop.1) {
+                    strip_props.insert(prop);
+                }
             }
         }
     }
 
-    if fields.contains(SidecarFields::LOCATION)
-        && let Some(location) = &data.descriptive.location
-        && !location_matches(existing.location.as_ref(), Some(location))
-    {
-        strip_props.insert((EXIF, "GPSLatitude"));
-        strip_props.insert((EXIF, "GPSLongitude"));
-        strip_props.insert((EXIF, "GPSAltitude"));
-        strip_props.insert((EXIF, "GPSAltitudeRef"));
-        match location {
-            Location::Cleared => {
-                new_attrs.push((EXIF, "GPSLatitude", String::new()));
-                new_attrs.push((EXIF, "GPSLongitude", String::new()));
+    if fields.contains(SidecarFields::LOCATION) {
+        if let Some(location) = &data.descriptive.location {
+            if !location_matches(existing.location.as_ref(), Some(location)) {
+                strip_props.insert((EXIF, "GPSLatitude"));
+                strip_props.insert((EXIF, "GPSLongitude"));
+                strip_props.insert((EXIF, "GPSAltitude"));
+                strip_props.insert((EXIF, "GPSAltitudeRef"));
+                match location {
+                    Location::Cleared => {
+                        new_attrs.push((EXIF, "GPSLatitude", String::new()));
+                        new_attrs.push((EXIF, "GPSLongitude", String::new()));
+                    }
+                    Location::At { lat, lon, alt } => {
+                        new_attrs.push((EXIF, "GPSLatitude", format_coord(*lat, 'N', 'S')));
+                        new_attrs.push((EXIF, "GPSLongitude", format_coord(*lon, 'E', 'W')));
+                        if let Some(a) = alt {
+                            let (rational, r) = format_altitude(*a);
+                            new_attrs.push((EXIF, "GPSAltitude", rational));
+                            new_attrs.push((EXIF, "GPSAltitudeRef", r.into()));
+                        }
+                    }
+                }
             }
-            Location::At { lat, lon, alt } => {
-                new_attrs.push((EXIF, "GPSLatitude", format_coord(*lat, 'N', 'S')));
-                new_attrs.push((EXIF, "GPSLongitude", format_coord(*lon, 'E', 'W')));
-                if let Some(a) = alt {
-                    let (rational, r) = format_altitude(*a);
-                    new_attrs.push((EXIF, "GPSAltitude", rational));
-                    new_attrs.push((EXIF, "GPSAltitudeRef", r.into()));
+        } else if fields.contains(SidecarFields::REVERT_LOCATION) {
+            for prop in [
+                (EXIF, "GPSLatitude"),
+                (EXIF, "GPSLongitude"),
+                (EXIF, "GPSAltitude"),
+                (EXIF, "GPSAltitudeRef"),
+            ] {
+                if has_prop(&descriptions, prop.0, prop.1) {
+                    strip_props.insert(prop);
                 }
             }
         }
@@ -740,6 +803,18 @@ pub fn merge(
     Ok(MergeOutcome::Written(format!(
         "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n{body}\n<?xpacket end=\"w\"?>"
     )))
+}
+
+fn has_prop(descriptions: &[Node<'_, '_>], ns: &str, local: &str) -> bool {
+    descriptions.iter().any(|desc| {
+        desc.attributes()
+            .any(|a| a.namespace() == Some(ns) && a.name() == local)
+            || desc.children().any(|c| {
+                c.is_element()
+                    && c.tag_name().namespace() == Some(ns)
+                    && c.tag_name().name() == local
+            })
+    })
 }
 
 fn canonical_prefix(uri: &str) -> &'static str {

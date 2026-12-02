@@ -612,5 +612,52 @@ fn shift_capture_and_restore_metadata_enqueue_exact_field_masks() -> Result<()> 
         .sidecar_snapshot(a, "RAWmakase", "2026-12-02T12:00:00Z")?
         .unwrap();
     assert_eq!(snap.pending.unwrap().1, SidecarFields::CAPTURE);
+
+    // Undo back to None (no override): clear_location -> write -> undo -> write
+    // must strip the cleared GPS attributes from the sidecar.
+    let b = photo_id(&cat, "b.JPG");
+    let snap_b_before = cat.metadata_snapshot(&[b])?;
+    cat.clear_location(&[b])?;
+    let snap_b = cat
+        .sidecar_snapshot(b, "RAWmakase", "2026-12-02T12:00:00Z")?
+        .unwrap();
+    let (seq_b, fields_b) = snap_b.pending.unwrap();
+    assert_eq!(fields_b, SidecarFields::LOCATION);
+    write_file(
+        &snap_b.path,
+        true,
+        SidecarNaming::FullExtension,
+        &snap_b.data,
+        fields_b,
+    )?;
+    assert!(cat.complete_sidecar_write(b, seq_b)?);
+    let b_xmp = PathBuf::from(format!("{}.xmp", snap_b.path.display()));
+    assert_eq!(
+        crate::xmp::descriptive::read(&std::fs::read_to_string(&b_xmp)?)?.location,
+        Some(crate::metadata::Location::Cleared)
+    );
+
+    let snap_b_after = cat.metadata_snapshot(&[b])?;
+    cat.restore_metadata(&snap_b_before, &snap_b_after)?;
+    let snap_b_undo = cat
+        .sidecar_snapshot(b, "RAWmakase", "2026-12-02T12:01:00Z")?
+        .unwrap();
+    let (seq_b_undo, fields_b_undo) = snap_b_undo.pending.unwrap();
+    assert_eq!(
+        fields_b_undo,
+        SidecarFields::LOCATION | SidecarFields::REVERT_LOCATION
+    );
+    write_file(
+        &snap_b_undo.path,
+        true,
+        SidecarNaming::FullExtension,
+        &snap_b_undo.data,
+        fields_b_undo,
+    )?;
+    assert!(cat.complete_sidecar_write(b, seq_b_undo)?);
+    assert_eq!(
+        crate::xmp::descriptive::read(&std::fs::read_to_string(&b_xmp)?)?.location,
+        None
+    );
     Ok(())
 }

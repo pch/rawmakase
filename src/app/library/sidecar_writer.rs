@@ -64,6 +64,11 @@ impl PauseGate {
         self.changed.notify_all();
     }
 
+    fn notify_all(&self) {
+        let _s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.changed.notify_all();
+    }
+
     #[cfg(test)]
     pub(in crate::app) fn is_paused(&self) -> bool {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).paused
@@ -79,6 +84,32 @@ impl PauseGate {
         Some(InFlightGuard {
             gate: Arc::clone(self),
         })
+    }
+
+    /// Waits while paused until either unpaused (atomically acquiring the
+    /// in-flight guard) or `cancel`/`stop` is raised (returning `None`).
+    fn wait_begin_file(
+        self: &Arc<Self>,
+        cancel: &AtomicBool,
+        stop: &AtomicBool,
+    ) -> Option<InFlightGuard> {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if cancel.load(Ordering::Acquire) || stop.load(Ordering::Acquire) {
+                return None;
+            }
+            if !s.paused {
+                s.in_flight = true;
+                return Some(InFlightGuard {
+                    gate: Arc::clone(self),
+                });
+            }
+            let (guard, _) = self
+                .changed
+                .wait_timeout(s, Duration::from_millis(50))
+                .unwrap_or_else(|e| e.into_inner());
+            s = guard;
+        }
     }
 
     /// Waits off the UI thread for any in-flight sidecar write to finish.
@@ -236,6 +267,7 @@ pub(in crate::app) struct SidecarWriter {
     ctx: egui::Context,
     pause_gate: Arc<PauseGate>,
     stop_flag: Arc<AtomicBool>,
+    manual_waiting: Arc<AtomicBool>,
     worker: Option<WorkerHandle>,
     manual_cancel: Option<Arc<AtomicBool>>,
     auto_running: bool,
@@ -252,6 +284,7 @@ impl SidecarWriter {
             ctx,
             pause_gate: Arc::new(PauseGate::default()),
             stop_flag: Arc::new(AtomicBool::new(false)),
+            manual_waiting: Arc::new(AtomicBool::new(false)),
             worker: None,
             manual_cancel: None,
             auto_running: false,
@@ -322,6 +355,7 @@ impl SidecarWriter {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         let total = ids.len();
+        self.manual_waiting.store(true, Ordering::Release);
         let cmd = Command::ManualSave {
             ids,
             cancel: Arc::clone(&cancel),
@@ -329,6 +363,7 @@ impl SidecarWriter {
         let sent = if let Some(worker) = self.ensure_worker() {
             worker.tx.send(cmd)
         } else {
+            self.manual_waiting.store(false, Ordering::Release);
             return Err("Could not start sidecar writer");
         };
         if let Err(mpsc::SendError(cmd)) = sent {
@@ -337,9 +372,11 @@ impl SidecarWriter {
             if let Some(worker) = self.ensure_worker() {
                 if worker.tx.send(cmd).is_err() {
                     self.worker = None;
+                    self.manual_waiting.store(false, Ordering::Release);
                     return Err("Sidecar writer stopped unexpectedly");
                 }
             } else {
+                self.manual_waiting.store(false, Ordering::Release);
                 return Err("Could not start sidecar writer");
             }
         }
@@ -350,7 +387,8 @@ impl SidecarWriter {
 
     pub(in crate::app) fn cancel_manual(&mut self) {
         if let Some(cancel) = &self.manual_cancel {
-            cancel.store(true, Ordering::Relaxed);
+            cancel.store(true, Ordering::Release);
+            self.pause_gate.notify_all();
         }
     }
 
@@ -391,7 +429,9 @@ impl SidecarWriter {
                         if !manual {
                             self.auto_running = true;
                         }
-                        self.progress = Some((manual, 0, total));
+                        if manual || self.manual_cancel.is_none() {
+                            self.progress = Some((manual, 0, total));
+                        }
                     }
                     Ok(WorkerEvent::Progress {
                         manual,
@@ -401,7 +441,9 @@ impl SidecarWriter {
                         if !manual {
                             self.auto_running = true;
                         }
-                        self.progress = Some((manual, done, total));
+                        if manual || self.manual_cancel.is_none() {
+                            self.progress = Some((manual, done, total));
+                        }
                     }
                     Ok(WorkerEvent::AutoFinished { deferred, report }) => {
                         self.auto_running = false;
@@ -452,11 +494,12 @@ impl SidecarWriter {
     /// Stops the worker at exit or catalog switch; returns a [`crate::app::task::Stopping`]
     /// handle for bounded exit joining without blocking in `Drop`.
     pub(in crate::app) fn stop(&mut self) -> crate::app::task::Stopping {
-        self.stop_flag.store(true, Ordering::Relaxed);
-        self.pause_gate.set_paused(true);
+        self.stop_flag.store(true, Ordering::Release);
+        self.manual_waiting.store(false, Ordering::Release);
         if let Some(cancel) = &self.manual_cancel {
-            cancel.store(true, Ordering::Relaxed);
+            cancel.store(true, Ordering::Release);
         }
+        self.pause_gate.set_paused(true);
         self.manual_cancel = None;
         self.auto_running = false;
         self.progress = None;
@@ -472,10 +515,18 @@ impl SidecarWriter {
             let ctx = self.ctx.clone();
             let pause_gate = Arc::clone(&self.pause_gate);
             let stop_flag = Arc::clone(&self.stop_flag);
+            let manual_waiting = Arc::clone(&self.manual_waiting);
             let write_fn = self.write_fn;
             let thread = crate::raw::spawn_background(move || {
                 worker_loop(
-                    location, cmd_rx, evt_tx, ctx, pause_gate, stop_flag, write_fn,
+                    location,
+                    cmd_rx,
+                    evt_tx,
+                    ctx,
+                    pause_gate,
+                    stop_flag,
+                    manual_waiting,
+                    write_fn,
                 );
             });
             self.worker = Some(WorkerHandle {
@@ -518,11 +569,12 @@ impl SidecarWriter {
 impl Drop for SidecarWriter {
     fn drop(&mut self) {
         // Signal only; never join in Drop (docs/shutdown.md).
-        self.stop_flag.store(true, Ordering::Relaxed);
-        self.pause_gate.set_paused(true);
+        self.stop_flag.store(true, Ordering::Release);
+        self.manual_waiting.store(false, Ordering::Release);
         if let Some(cancel) = &self.manual_cancel {
-            cancel.store(true, Ordering::Relaxed);
+            cancel.store(true, Ordering::Release);
         }
+        self.pause_gate.set_paused(true);
         self.worker = None;
     }
 }
@@ -538,7 +590,12 @@ impl Deferred {
     fn clear(&mut self, which: ClearDeferred) {
         match which {
             ClearDeferred::None => {}
-            ClearDeferred::OfflineOnly => self.offline.clear(),
+            ClearDeferred::OfflineOnly => {
+                // Also clear `missing` on volume changes so drives behind an
+                // existing empty mount-point directory retry automatically.
+                self.offline.clear();
+                self.missing.clear();
+            }
             ClearDeferred::All => {
                 self.offline.clear();
                 self.missing.clear();
@@ -626,6 +683,15 @@ fn resolved_roots(catalog: &Catalog) -> Vec<PathBuf> {
     out
 }
 
+const BUSY_RETRY_DELAY: Duration = Duration::from_secs(3);
+
+enum AutoFlushNext {
+    Done,
+    YieldedForManual,
+    RetryBusy,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn worker_loop(
     location: CatalogLocation,
     rx: Receiver<Command>,
@@ -633,6 +699,7 @@ fn worker_loop(
     ctx: egui::Context,
     pause_gate: Arc<PauseGate>,
     stop_flag: Arc<AtomicBool>,
+    manual_waiting: Arc<AtomicBool>,
     write_fn: WriteFn,
 ) {
     let mut catalog: Option<Catalog> = None;
@@ -640,7 +707,7 @@ fn worker_loop(
     let mut auto_deadline: Option<Instant> = None;
 
     loop {
-        if stop_flag.load(Ordering::Relaxed) {
+        if stop_flag.load(Ordering::Acquire) {
             return;
         }
         let next = match auto_deadline {
@@ -661,7 +728,7 @@ fn worker_loop(
             },
         };
 
-        if stop_flag.load(Ordering::Relaxed) {
+        if stop_flag.load(Ordering::Acquire) {
             return;
         }
 
@@ -680,17 +747,19 @@ fn worker_loop(
                             &mut deferred,
                             &pause_gate,
                             &stop_flag,
+                            &manual_waiting,
                             &tx,
                             &ctx,
                             write_fn,
                         )
                     }));
-                    handle_panic_result(res, &mut catalog, &tx, &ctx);
+                    apply_auto_next(res, &mut catalog, &mut auto_deadline, &tx, &ctx);
                 } else {
                     auto_deadline = Some(Instant::now() + debounce);
                 }
             }
             Some(Command::ManualSave { ids, cancel }) => {
+                manual_waiting.store(false, Ordering::Release);
                 let res = panic::catch_unwind(AssertUnwindSafe(|| {
                     run_manual_save(
                         &mut catalog,
@@ -716,13 +785,46 @@ fn worker_loop(
                         &mut deferred,
                         &pause_gate,
                         &stop_flag,
+                        &manual_waiting,
                         &tx,
                         &ctx,
                         write_fn,
                     )
                 }));
-                handle_panic_result(res, &mut catalog, &tx, &ctx);
+                apply_auto_next(res, &mut catalog, &mut auto_deadline, &tx, &ctx);
             }
+        }
+    }
+}
+
+fn apply_auto_next(
+    res: std::thread::Result<anyhow::Result<AutoFlushNext>>,
+    catalog: &mut Option<Catalog>,
+    auto_deadline: &mut Option<Instant>,
+    tx: &Sender<WorkerEvent>,
+    ctx: &egui::Context,
+) {
+    match res {
+        Ok(Ok(AutoFlushNext::Done)) => {}
+        Ok(Ok(AutoFlushNext::YieldedForManual)) => {
+            *auto_deadline = Some(Instant::now());
+        }
+        Ok(Ok(AutoFlushNext::RetryBusy)) => {
+            *auto_deadline = Some(Instant::now() + BUSY_RETRY_DELAY);
+        }
+        Ok(Err(e)) => {
+            *catalog = None;
+            let _ = tx.send(WorkerEvent::Panicked(format!(
+                "Sidecar writer error: {e:#}"
+            )));
+            ctx.request_repaint();
+        }
+        Err(_) => {
+            *catalog = None;
+            let _ = tx.send(WorkerEvent::Panicked(
+                "Writing XMP sidecars stopped unexpectedly".into(),
+            ));
+            ctx.request_repaint();
         }
     }
 }
@@ -759,10 +861,11 @@ fn run_auto_flush(
     deferred: &mut Deferred,
     pause_gate: &Arc<PauseGate>,
     stop_flag: &AtomicBool,
+    manual_waiting: &AtomicBool,
     tx: &Sender<WorkerEvent>,
     ctx: &egui::Context,
     write_fn: WriteFn,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<AutoFlushNext> {
     let catalog = ensure_catalog(catalog_slot, location)?;
     let settings = catalog.sidecar_settings()?;
     if !settings.auto_write {
@@ -772,7 +875,7 @@ fn run_auto_flush(
             report: SidecarWriteReport::default(),
         });
         ctx.request_repaint();
-        return Ok(());
+        return Ok(AutoFlushNext::Done);
     }
 
     let pending = catalog.pending_sidecars()?;
@@ -790,7 +893,7 @@ fn run_auto_flush(
             report: SidecarWriteReport::default(),
         });
         ctx.request_repaint();
-        return Ok(());
+        return Ok(AutoFlushNext::Done);
     }
 
     let roots = resolved_roots(catalog);
@@ -802,10 +905,15 @@ fn run_auto_flush(
     ctx.request_repaint();
 
     let mut report = SidecarWriteReport::default();
+    let mut next = AutoFlushNext::Done;
     let creator_tool = format!("RAWmakase {}", env!("CARGO_PKG_VERSION"));
 
     for (index, (id, listed_seq)) in candidates.into_iter().enumerate() {
-        if stop_flag.load(Ordering::Relaxed) {
+        if stop_flag.load(Ordering::Acquire) {
+            break;
+        }
+        if manual_waiting.load(Ordering::Acquire) {
+            next = AutoFlushNext::YieldedForManual;
             break;
         }
         let Some(_in_flight) = pause_gate.try_begin_file() else {
@@ -813,8 +921,12 @@ fn run_auto_flush(
         };
 
         match catalog.acquire_sidecar_write()? {
-            SidecarAcquire::Busy | SidecarAcquire::Unresolved => {
-                // Defer until file operation or recovery completes.
+            SidecarAcquire::Busy => {
+                next = AutoFlushNext::RetryBusy;
+                break;
+            }
+            SidecarAcquire::Unresolved => {
+                // Defer until recovery completes.
                 break;
             }
             SidecarAcquire::Acquired(_guard) => {
@@ -877,7 +989,7 @@ fn run_auto_flush(
         report,
     });
     ctx.request_repaint();
-    Ok(())
+    Ok(next)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -907,11 +1019,7 @@ fn run_manual_save(
     let creator_tool = format!("RAWmakase {}", env!("CARGO_PKG_VERSION"));
 
     for (index, &id) in ids.iter().enumerate() {
-        if stop_flag.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed) {
-            report.cancelled = true;
-            break;
-        }
-        let Some(_in_flight) = pause_gate.try_begin_file() else {
+        let Some(_in_flight) = pause_gate.wait_begin_file(cancel, stop_flag) else {
             report.cancelled = true;
             break;
         };
@@ -936,13 +1044,9 @@ fn run_manual_save(
                 let now = crate::time::now_xmp();
                 if let Some(snap) = catalog.sidecar_snapshot(id, &creator_tool, &now)? {
                     let online = volume_online_for(&snap.path, &roots);
-                    match write_fn(
-                        &snap.path,
-                        online,
-                        settings.naming,
-                        &snap.data,
-                        SidecarFields::ALL,
-                    ) {
+                    let fields =
+                        SidecarFields::ALL | snap.pending.map_or(SidecarFields::EMPTY, |(_, f)| f);
+                    match write_fn(&snap.path, online, settings.naming, &snap.data, fields) {
                         Ok(SidecarWriteOutcome::Written(_)) => {
                             if let Some((snap_seq, _)) = snap.pending {
                                 let _ = catalog.complete_sidecar_write(id, snap_seq);

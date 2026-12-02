@@ -708,33 +708,36 @@ pub fn write_target(file: &Path, naming: SidecarNaming) -> WriteTarget {
     let full_key = full_path.file_name().map(caseless);
     let self_name = file.file_name();
 
-    // Check whether any other entry in the folder would read `<stem>.xmp`.
-    let stem_shared = if crate::storage::is_raw(file) {
-        match (std::fs::read_dir(parent), &stem_key) {
-            (Ok(entries), Some(stem_key)) => {
-                let mut shared = false;
-                for entry in entries.flatten() {
-                    let name = entry.file_name();
-                    if self_name.is_some_and(|own| own == name) {
-                        continue;
-                    }
-                    if caseless(&name) == *stem_key {
-                        continue;
-                    }
-                    if sidecar_names_caseless(Path::new(&name))
-                        .iter()
-                        .any(|candidate| candidate == stem_key)
-                    {
-                        shared = true;
-                        break;
-                    }
-                }
-                shared
-            }
-            // If the folder cannot be listed, err toward the unshared full name.
-            _ => true,
+    let is_raw = crate::storage::is_raw(file);
+    // Only scan the directory when a shared `<stem>.xmp` collision is possible
+    // (an existing stem sidecar, or creating a new sidecar under `StemForRaw`).
+    let is_stem_shared = || -> bool {
+        if !is_raw {
+            return false;
         }
-    } else {
+        let Some(stem_key) = stem_key.as_ref() else {
+            return true;
+        };
+        let Ok(entries) = std::fs::read_dir(parent) else {
+            // If the folder cannot be listed, err toward the unshared full name.
+            return true;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if self_name.is_some_and(|own| own == name) {
+                continue;
+            }
+            // Only another RAW file reads `<stem>.xmp`.
+            if !crate::storage::is_raw(Path::new(&name)) {
+                continue;
+            }
+            if sidecar_names_caseless(Path::new(&name))
+                .iter()
+                .any(|candidate| candidate == stem_key)
+            {
+                return true;
+            }
+        }
         false
     };
 
@@ -743,7 +746,7 @@ pub fn write_target(file: &Path, naming: SidecarNaming) -> WriteTarget {
             .file_name()
             .zip(full_key)
             .is_some_and(|(name, key)| caseless(name) == key);
-        if is_full || !stem_shared {
+        if is_full || !is_stem_shared() {
             return WriteTarget {
                 path: found,
                 seed_from: None,
@@ -755,7 +758,7 @@ pub fn write_target(file: &Path, naming: SidecarNaming) -> WriteTarget {
         };
     }
 
-    if naming == SidecarNaming::StemForRaw && crate::storage::is_raw(file) && !stem_shared {
+    if naming == SidecarNaming::StemForRaw && is_raw && !is_stem_shared() {
         WriteTarget {
             path: stem_path,
             seed_from: None,

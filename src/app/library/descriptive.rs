@@ -245,19 +245,20 @@ impl Library {
         // one in-flight sidecar write off the UI thread before reading files.
         self.sidecar_writer.set_paused(true);
         let pause_gate = self.sidecar_writer.pause_gate();
-        let waited = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let wait_result =
+            std::sync::Arc::new(std::sync::OnceLock::<Result<(), &'static str>>::new());
         self.reread = Some(Reread {
             paths: photos.iter().cloned().collect(),
             reader: crate::catalog_session::background::Reader::start(
                 photos,
                 self.wake(),
                 move |path| {
-                    if !waited.swap(true, std::sync::atomic::Ordering::AcqRel)
-                        && let Err(why) =
-                            pause_gate.wait_idle(super::sidecar_writer::PAUSE_WAIT_TIMEOUT)
-                    {
+                    let waited = wait_result.get_or_init(|| {
+                        pause_gate.wait_idle(super::sidecar_writer::PAUSE_WAIT_TIMEOUT)
+                    });
+                    if let Err(why) = waited {
                         let mut report = crate::catalog::SidecarReport::default();
-                        report.unreadable.push((path.to_path_buf(), why.into()));
+                        report.unreadable.push((path.to_path_buf(), (*why).into()));
                         return ((None, report), None);
                     }
                     let read = crate::catalog_session::read_file_metadata(path);

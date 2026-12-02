@@ -517,6 +517,69 @@ fn three_state_descriptive_and_capture_digitized_preservation() {
     assert!(xml.contains("photoshop:DateCreated=\"2020-01-01T12:00:00\""));
     assert!(xml.contains("xmp:CreateDate=\"2020-06-15T08:00:00\""));
     assert!(!xml.contains("GPSAltitude"));
+
+    // REVERT_* strips descriptive properties when reverted back to None, while
+    // SidecarFields::ALL without REVERT_* still preserves untouched values.
+    let reverted_data = SidecarMetadata {
+        now: "2026-12-02T12:05:00Z".into(),
+        ..Default::default()
+    };
+    let MergeOutcome::Written(reverted_xml) = merge(
+        &xml,
+        &reverted_data,
+        SidecarFields::CAPTURE
+            | SidecarFields::REVERT_CAPTURE
+            | SidecarFields::LOCATION
+            | SidecarFields::REVERT_LOCATION,
+    )
+    .unwrap() else {
+        panic!("expected Written on revert");
+    };
+    let read_reverted = descriptive::read(&reverted_xml).unwrap();
+    assert_eq!(read_reverted.capture, None);
+    assert_eq!(read_reverted.location, None);
+    assert_eq!(
+        read_reverted.title,
+        Some(Value::Set(LangAlt::new("Keep Title")))
+    );
+    // Reverting again when already absent is a no-op.
+    assert_eq!(
+        merge(
+            &reverted_xml,
+            &reverted_data,
+            SidecarFields::CAPTURE
+                | SidecarFields::REVERT_CAPTURE
+                | SidecarFields::LOCATION
+                | SidecarFields::REVERT_LOCATION,
+        )
+        .unwrap(),
+        MergeOutcome::Unchanged
+    );
+}
+
+#[test]
+fn bridge_negative_rating_with_contradicting_pick_label_updates_on_reject() {
+    let existing = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:digiKam="http://www.digikam.org/ns/1.0/"
+    xmp:Rating="-1"
+    digiKam:PickLabel="0"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    let reject = SidecarMetadata {
+        rating: 0,
+        flag: -1,
+        now: "2026-12-02T12:00:00Z".into(),
+        ..Default::default()
+    };
+    let MergeOutcome::Written(xml) = merge(existing, &reject, SidecarFields::FLAG).unwrap() else {
+        panic!("expected PickLabel rewrite when existing PickLabel contradicts rejection");
+    };
+    assert!(xml.contains("xmp:Rating=\"-1\""), "{xml}");
+    assert!(xml.contains("digiKam:PickLabel=\"1\""), "{xml}");
+    assert_eq!(descriptive::read(&xml).unwrap().flag, Some(-1));
 }
 
 #[test]

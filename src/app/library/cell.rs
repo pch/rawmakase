@@ -590,13 +590,14 @@ pub(in crate::app) const EXPORT_SHORTCUTS: (&str, &str) = if cfg!(target_os = "m
 } else {
     ("Ctrl+Shift+E", "Ctrl+Alt+Shift+E")
 };
-/// Edit In's shortcut for the first external editor, as Lightroom's Edit in
-/// Photoshop.
+/// Save Metadata to Files's shortcut, as Lightroom's Cmd+S / Ctrl+S.
 pub(in crate::app) const SAVE_METADATA_SHORTCUT: &str = if cfg!(target_os = "macos") {
     "⌘S"
 } else {
     "Ctrl+S"
 };
+/// Edit In's shortcut for the first external editor, as Lightroom's Edit in
+/// Photoshop.
 pub(in crate::app) const EDIT_IN_SHORTCUT: &str = if cfg!(target_os = "macos") {
     "⌘E"
 } else {

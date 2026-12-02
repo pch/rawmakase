@@ -504,3 +504,63 @@ fn bounded_shutdown_leaves_unwritten_auto_rows_persisted_in_sidecar_pending() ->
     assert_eq!(reopened.pending_sidecar_count()?, 1);
     Ok(())
 }
+
+#[test]
+fn manual_save_waits_across_pause_and_resumes_without_cancelling() -> Result<()> {
+    let (_d, mut e, ids) = editor_with_catalog(&["a.ARW"])?;
+    let a = ids[0];
+    let path = photo_path(&e, a);
+    let xmp = PathBuf::from(format!("{}.xmp", path.display()));
+
+    let lib = e.library.as_mut().unwrap();
+    lib.set_metadata(&[(a, 5, 0, String::new())])?;
+    lib.sidecar_writer_mut_for_tests().set_paused(true);
+    lib.save_metadata_to_files(&[a]);
+
+    // While paused, manual save waits rather than aborting as cancelled.
+    std::thread::sleep(Duration::from_millis(80));
+    lib.poll_sidecar_writer();
+    assert!(lib.sidecar_manual_running());
+    assert!(!xmp.exists());
+
+    // Unpausing lets the manual save complete cleanly.
+    lib.sidecar_writer_mut_for_tests().set_paused(false);
+    wait_until(
+        || {
+            let lib = e.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            !lib.sidecar_manual_running()
+        },
+        "paused manual save did not resume and finish",
+    );
+    assert!(xmp.is_file());
+    assert_eq!(
+        descriptive::read(&std::fs::read_to_string(&xmp)?)?.rating,
+        Some(5)
+    );
+    Ok(())
+}
+
+#[test]
+fn paused_manual_save_cancels_immediately_on_stop() -> Result<()> {
+    let (_d, mut e, ids) = editor_with_catalog(&["a.ARW"])?;
+    let a = ids[0];
+    let path = photo_path(&e, a);
+    let xmp = PathBuf::from(format!("{}.xmp", path.display()));
+
+    let lib = e.library.as_mut().unwrap();
+    lib.sidecar_writer_mut_for_tests().set_paused(true);
+    lib.save_metadata_to_files(&[a]);
+    std::thread::sleep(Duration::from_millis(40));
+    lib.cancel_sidecar_save();
+    wait_until(
+        || {
+            let lib = e.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            !lib.sidecar_manual_running()
+        },
+        "paused manual save did not cancel on Stop",
+    );
+    assert!(!xmp.exists());
+    Ok(())
+}

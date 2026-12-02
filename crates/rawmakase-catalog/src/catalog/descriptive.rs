@@ -270,21 +270,39 @@ impl Catalog {
                 let mut mask = SidecarFields::EMPTY;
                 if now.title != restored.title {
                     mask |= SidecarFields::TITLE;
+                    if restored.title.is_none() {
+                        mask |= SidecarFields::REVERT_TITLE;
+                    }
                 }
                 if now.caption != restored.caption {
                     mask |= SidecarFields::CAPTION;
+                    if restored.caption.is_none() {
+                        mask |= SidecarFields::REVERT_CAPTION;
+                    }
                 }
                 if now.copyright != restored.copyright {
                     mask |= SidecarFields::COPYRIGHT;
+                    if restored.copyright.is_none() {
+                        mask |= SidecarFields::REVERT_COPYRIGHT;
+                    }
                 }
                 if now.creator != restored.creator {
                     mask |= SidecarFields::CREATOR;
+                    if restored.creator.is_none() {
+                        mask |= SidecarFields::REVERT_CREATOR;
+                    }
                 }
                 if capture_changed {
                     mask |= SidecarFields::CAPTURE;
+                    if restored.capture.is_none() {
+                        mask |= SidecarFields::REVERT_CAPTURE;
+                    }
                 }
                 if now.location != restored.location {
                     mask |= SidecarFields::LOCATION;
+                    if restored.location.is_none() {
+                        mask |= SidecarFields::REVERT_LOCATION;
+                    }
                 }
                 if now_keywords != target_keywords {
                     mask |= SidecarFields::KEYWORDS;
