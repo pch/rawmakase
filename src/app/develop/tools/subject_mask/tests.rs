@@ -1434,10 +1434,48 @@ fn a_full_photo_is_not_aimed_at() {
     assert_eq!(e.messages.line(), "A photo holds up to 16 masks");
 }
 
-/// A failed selection's card offers to aim instead. A mask made since can
-/// fill the photo, and the click is refused for the mask limit.
+/// A setup that resumes aiming once its download finishes asks the limit
+/// as the tile does: masks made meanwhile that fill the photo start no
+/// aiming.
 #[test]
-fn aiming_from_a_failed_selections_card_never_passes_the_mask_limit() {
+fn a_setup_resumed_on_a_full_photo_starts_no_aiming() {
+    let mut f = fixture(0.22);
+    let e = &mut f.editor;
+    let waiting = subject(e);
+    e.selection.prompt = Some(Prompt::Setup {
+        request: waiting.clone(),
+        setup: NeedsSetup {
+            what: "the selection models".into(),
+            bytes: 270_000_000,
+        },
+        guard: Guard::of(e.document.edit.recipe(), Target::NewMask),
+        then: Resume::Aim,
+    });
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+    let one = MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.; 2],
+            to: [1.; 2],
+        })],
+        ..Default::default()
+    };
+    e.change_edit(None, |r| {
+        r.masks = vec![one; crate::model::masks::MAX_GROUPS]
+    });
+    e.mask_setup_done(
+        &waiting.generator.extension,
+        &waiting.generator.generator,
+        Ok(serde_json::Value::Null),
+    );
+    assert!(e.selection.prompting.is_none(), "no aiming");
+    assert_eq!(e.messages.line(), "A photo holds up to 16 masks");
+}
+
+/// A failed selection's card offers to aim instead. A mask made since can
+/// fill the photo: "Click the subject…" then starts no aiming, as the tile
+/// doesn't, rather than aiming that refuses each click.
+#[test]
+fn aiming_from_a_failed_selections_card_on_a_full_photo_starts_no_aiming() {
     let mut f = fixture(0.22);
     let e = &mut f.editor;
     let gradient = MaskComponent::new(MaskShape::Linear {
@@ -1457,13 +1495,12 @@ fn aiming_from_a_failed_selections_card_never_passes_the_mask_limit() {
     e.change_edit(None, |r| r.masks.push(one));
     let before = e.document.edit.recipe().masks.clone();
     // The card's "Click the subject…", then a click on the photo.
-    aim(e, request);
-    e.prompt_click([0.5, 0.5], true);
-    if e.selection.pending.is_some() {
-        answered(e);
-    }
-    assert_eq!(e.document.edit.recipe().masks, before);
+    e.begin_aiming(request);
+    assert!(e.selection.prompting.is_none(), "no aiming");
     assert_eq!(e.messages.line(), "A photo holds up to 16 masks");
+    e.prompt_click([0.5, 0.5], true);
+    assert!(e.selection.pending.is_none());
+    assert_eq!(e.document.edit.recipe().masks, before);
 }
 
 /// Aiming is checked against the limits at every click, not only when it
@@ -1523,15 +1560,15 @@ fn an_aimed_selection_never_passes_the_limits() {
         e.messages.line(),
         "The masks changed. Start Subject again from the mask you want."
     );
-    // Aiming that begins on a full mask, as a failed selection's card or a
-    // finished setup begins it, is refused for the limit.
-    aim(e, request);
-    e.prompt_click([0.5, 0.5], true);
-    if e.selection.pending.is_some() {
-        answered(e);
-    }
-    assert_eq!(e.document.edit.recipe().masks, before);
+    // Aiming that would begin on a full mask, as a failed selection's card
+    // or a finished setup begins it, is refused for the limit before it
+    // starts.
+    e.begin_aiming(request);
+    assert!(e.selection.prompting.is_none(), "no aiming");
     assert_eq!(e.messages.line(), "A mask holds up to 32 components");
+    e.prompt_click([0.5, 0.5], true);
+    assert!(e.selection.pending.is_none());
+    assert_eq!(e.document.edit.recipe().masks, before);
 }
 
 /// Pins of what each gesture asks the generator (#965): a box, then clicks

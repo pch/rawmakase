@@ -571,10 +571,17 @@ impl Editor {
     }
     /// Aims at the subject by hand, for what the models do not know (a sign, a car, a
     /// rocket): the clicks make the mask, a new one or the one `request` names.
+    /// A photo or a mask with no room for what `request` adds starts no
+    /// aiming, whether a tile, a failed selection's card or a finished setup
+    /// begins it: each click would be refused.
     pub(in crate::app) fn begin_aiming(&mut self, request: Request) {
         self.context.request_repaint();
         if self.selection_unavailable().is_some() || !self.can_aim(&request.generator) {
             self.request_selection(request);
+            return;
+        }
+        if let Err(why) = self.room_for(&request) {
+            self.messages.warn(why);
             return;
         }
         self.selection.failure = None;
