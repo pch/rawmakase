@@ -34,6 +34,16 @@ use crate::model::recipe::Recipe;
 use anyhow::{Result, bail, ensure};
 use rawmakase_cancel::Cancel;
 
+/// Names how a saved conversion renders, bumped when the same saved conversion renders
+/// differently, so previews kept of it (the Library's) are made again rather than
+/// shown beside Develop's new rendering. An edit without one keeps its previews.
+///
+/// 2: the black point at the frame's thin end or the picked base, highlights rolling
+/// off into the white point, and a converted rendered scan's Highlights as a RAW's.
+pub fn negatives_rendered() -> &'static str {
+    "rawmakase-negative 2"
+}
+
 /// The smallest camera value the conversion reads, so the logarithm stays finite: a
 /// scan that recorded no light is the densest film there is.
 const EPS: f32 = 1e-6;
@@ -417,7 +427,9 @@ pub struct AutoLevels {
 /// - The dense end is the 99.5th percentile of the blocks' densities (a colour
 ///   negative's, through its near-neutral tones), so specks and small speculars don't
 ///   set it. Both ends leave out blocks that let no light through
-///   ([`NO_LIGHT_FLOOR`]), so a holder's sliver doesn't become the white.
+///   ([`NO_LIGHT_FLOOR`]), so a holder's sliver doesn't become the white, unless
+///   fewer than a tenth of the blocks let light through: a dark scan is measured
+///   whole.
 /// - Middle grey sits at a fixed place, [`MID_ANCHOR`], in the frame's range of log
 ///   exposure from the black point to the dense end. The frame's texture
 ///   ([`TEXTURE`]), metered as the scene it renders ([`METER_TRIM`]), moves it only a
@@ -477,7 +489,13 @@ pub fn auto_negative(im: &CameraImage, base: &Recipe, cancel: Cancel<'_>) -> Res
     let lit: Vec<[f32; 3]> = (blocks.medians.iter().zip(&blocks.lit))
         .filter_map(|(m, lit)| m.filter(|_| *lit))
         .collect();
-    let ends = if lit.is_empty() { &medians } else { &lit };
+    // A frame that is mostly unlit (a dark scan below the floor) is measured whole: a
+    // pinhole or a few thin specks letting more light through aren't the frame.
+    let ends = if lit.len() * 10 < medians.len() {
+        &medians
+    } else {
+        &lit
+    };
     let (thin, dense) = match n.film {
         // Every channel holds the same density already.
         FilmType::BlackWhite => (
@@ -529,12 +547,12 @@ fn levels(
     let white = (1. + (10f64.powf(above) - 1.) / f64::from(grey)).log10() as f32;
     let narrowest = range.iter().copied().fold(f32::INFINITY, f32::min);
     let scale = (white / decades).max(MIN_DENSITY_RANGE / narrowest);
-    NegativeConversion {
+    // Through the model, which widens a range `scale` rounded under the minimum.
+    NegativeConversion::from_levels(
         film,
-        base: UNPICKED_BASE,
-        dmin: thin,
-        dmax: std::array::from_fn(|c| thin[c] + scale * range[c]),
-    }
+        thin,
+        std::array::from_fn(|c| thin[c] + scale * range[c]),
+    )
 }
 
 /// The samples Auto measures gathered into [`BLOCK`] × [`BLOCK`] blocks of the grid
@@ -684,8 +702,16 @@ fn colour_ends(densities: &[[f32; 3]]) -> ([f32; 3], [f32; 3]) {
     }
     // The neutral itself is the dense end: a grey's densities lie on a straight line
     // from the thin end through it, so greys render grey, and it is the frame's white,
-    // where the percentiles would be as dense as its most saturated colour.
-    (lo, neutral)
+    // where the percentiles would be as dense as its most saturated colour. One denser
+    // than the percentiles (a neutral specular, a few blocks of the band) is brought
+    // back along that line to their level, so it sets the colour, not the white.
+    let dense: [f32; 3] = std::array::from_fn(|c| lo[c] + (neutral[c] - lo[c]) / at.max(1.));
+    // A neutral barely above the thin end, on a thin frame whose colours are denser,
+    // would narrow a channel below the narrowest range Auto levels.
+    if (0..3).any(|c| dense[c] - lo[c] < MIN_DENSITY_RANGE) {
+        return (lo, hi);
+    }
+    (lo, dense)
 }
 
 /// Each channel's median of `samples`: with an even count, the mean of the two middle

@@ -89,6 +89,48 @@ impl Catalog {
     pub fn set_capture(&mut self, id: PhotoId, capture: &Capture) -> Result<()> {
         self.update_descriptive(&[id], |d| d.capture = Some(capture.clone()))
     }
+    /// Lightroom's Edit Capture Time: moves the capture time of every photo
+    /// given by `seconds`, as an override that keeps its subseconds and
+    /// offset, and sorts it by the new time. A photo with no capture time
+    /// (not read yet, or none in its file) is left as it is. One
+    /// transaction; how many photos moved.
+    pub fn shift_capture(&mut self, ids: &[PhotoId], seconds: i64) -> Result<usize> {
+        let mut moved = 0;
+        self.db.write(|w| {
+            for &id in ids {
+                let mut d = read(w, id)?;
+                let base = match d.capture.take() {
+                    Some(capture) => capture,
+                    // The time it sorts by, read from the file: its
+                    // offset isn't kept in the catalog.
+                    None => {
+                        let sorted: String = w
+                            .read_optional(sql!("SELECT captured FROM photos WHERE id=?"), &[&id])?
+                            .context("Unknown photo")?;
+                        Capture {
+                            captured: sorted.get(..19).unwrap_or_default().into(),
+                            subsec: sorted
+                                .get(20..)
+                                .filter(|f| f.bytes().any(|b| b != b'0'))
+                                .map(Into::into),
+                            offset: None,
+                        }
+                    }
+                };
+                let Some(at) = crate::time::local_seconds(&base.captured) else {
+                    continue;
+                };
+                d.capture = Some(Capture {
+                    captured: crate::time::local_text(at + seconds),
+                    ..base
+                });
+                write(w, id, &d)?;
+                moved += 1;
+            }
+            Ok(())
+        })?;
+        Ok(moved)
+    }
     /// Reads, changes and writes back the overrides of every photo given, in
     /// one transaction.
     fn update_descriptive(

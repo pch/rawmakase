@@ -182,11 +182,7 @@ impl Editor {
             id,
             hold,
             photo: self.document.catalog_photo,
-            mask: self
-                .view
-                .masking
-                .selected
-                .filter(|_| self.view.is(Tool::Mask)),
+            mask: self.selected_mask().filter(|_| self.view.is(Tool::Mask)),
         }
     }
 

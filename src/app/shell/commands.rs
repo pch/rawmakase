@@ -458,7 +458,7 @@ impl Editor {
                 green: recipe.effects.channels[1].clone(),
                 blue: recipe.effects.channels[2].clone(),
             },
-            selected_mask: self.view.masking.selected,
+            selected_mask: self.selected_mask(),
             exporting: self.exporting(),
             building_previews: self
                 .preview_builds
@@ -510,6 +510,7 @@ impl Editor {
             || self.folder_sync.is_reviewing()
             || self.file_ops.dialog_open()
             || self.auto_stack_open()
+            || self.capture_time_open()
             || self.keyword_dialog_open()
             || self.smart_editor_open()
             || self.collection_dialog_open()

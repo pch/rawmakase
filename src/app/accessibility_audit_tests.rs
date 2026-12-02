@@ -492,8 +492,7 @@ fn develop_tools_name_every_control() {
             components: vec![MaskComponent::new(shape)],
             ..Default::default()
         }];
-        e.view.masking.selected = Some(0);
-        e.view.masking.component = Some(0);
+        e.select_mask(Some(0), Some(0));
         found.extend(audit(view, &settled(&mut e), None));
     }
     assert_clean(found);

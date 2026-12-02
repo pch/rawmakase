@@ -28,6 +28,39 @@ pub fn days(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+/// Seconds since 1970 of a local time as capture times keep it,
+/// "YYYY-MM-DDTHH:MM:SS" (a space or `T` between, `-` or `:` in the date,
+/// anything after the seconds left out), taken as UTC; `None` when it isn't
+/// one.
+pub fn local_seconds(text: &str) -> Option<i64> {
+    let digits = |range: std::ops::Range<usize>| -> Option<i64> {
+        let part = text.get(range)?;
+        part.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| part.parse().ok())?
+    };
+    let (year, month, day) = (digits(0..4)?, digits(5..7)?, digits(8..10)?);
+    let (hour, minute, second) = (digits(11..13)?, digits(14..16)?, digits(17..19)?);
+    let shape = text.bytes().take(19).enumerate().all(|(i, b)| match i {
+        4 | 7 => matches!(b, b'-' | b':'),
+        10 => matches!(b, b'T' | b' '),
+        13 | 16 => b == b':',
+        _ => true,
+    });
+    // A day the month hasn't (February 30th) comes back as another date.
+    let real = (1..=12).contains(&month) && utc(days(year, month, day) * 86_400)[2] == day;
+    if !shape || !real || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    Some(days(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second)
+}
+
+/// [`local_seconds`] back to "YYYY-MM-DDTHH:MM:SS".
+pub fn local_text(seconds: i64) -> String {
+    let [y, mo, d, h, mi, s] = utc(seconds);
+    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}")
+}
+
 /// Seconds since 1970 now.
 fn now() -> i64 {
     std::time::SystemTime::now()
@@ -66,6 +99,25 @@ mod tests {
         assert!(now.len() == 20 && now.ends_with('Z'));
         assert_eq!(super::utc_text(1_469_686_444), "2016-07-28 06:14:04");
         assert_eq!(super::now_text().len(), 19);
+    }
+    #[test]
+    fn local_times_round_trip_across_midnight_and_leap_days() {
+        let t = super::local_seconds("2026-12-31T23:59:30").unwrap();
+        assert_eq!(super::local_text(t + 60), "2027-01-01T00:00:30");
+        let t = super::local_seconds("2024-03-01 00:00:10.120").unwrap();
+        assert_eq!(super::local_text(t - 20), "2024-02-29T23:59:50");
+        assert_eq!(super::local_seconds("2024:03:01 00:00:10"), Some(t));
+        assert_eq!(super::local_seconds("2023-02-29T12:00:00"), None);
+        assert!(super::local_seconds("2024-02-29T12:00:00").is_some());
+        for bad in [
+            "",
+            "2024-13-01T00:00:00",
+            "2024-03-01T24:00:00",
+            "2024-03-01",
+            "2024/03/01T00:00:00",
+        ] {
+            assert_eq!(super::local_seconds(bad), None, "{bad}");
+        }
     }
     #[test]
     fn days_invert_utc_dates() {

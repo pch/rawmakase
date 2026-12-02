@@ -355,6 +355,19 @@ fn inverse_curve(curve: &CurveLut, y: f32) -> f32 {
     (upper as f32 - 1. + fraction) / 4096.
 }
 
+fn check_raf_model(raf: &str, lattice: &str) {
+    assert!(
+        raf.trim().eq_ignore_ascii_case(lattice),
+        "RAF model {raf} does not match lattice model {lattice}"
+    );
+}
+
+#[test]
+#[should_panic(expected = "RAF model X100F does not match lattice model X100VI")]
+fn reject_another_cameras_raf() {
+    check_raf_model("X100F", "X100VI");
+}
+
 #[test]
 #[ignore = "a fitting tool run by hand (scripts/film-looks)"]
 fn fit_film_looks() {
@@ -364,6 +377,9 @@ fn fit_film_looks() {
     let flag = AtomicBool::new(false);
     let cancel = Cancel::new(&flag);
     let raw = crate::photo::open(&raf, &crate::photo::LensProfiles::none()).unwrap();
+    let model = std::fs::read_to_string(work.join("model.txt"))
+        .expect("Run prepare_fit.py to record the lattice camera model");
+    check_raf_model(&raw.metadata.model, model.trim());
     let wb = read_f32(&work.join("wb.f32"));
     let im = with_wb(
         &raw.develop(Decode::Half, cancel).unwrap(),

@@ -123,6 +123,7 @@ endif
 check-python: $(CHECK_VENV)/.installed
 	$(CHECK_VENV)/bin/python -m unittest discover -s scripts/cameras
 	$(CHECK_VENV)/bin/python -m unittest discover -s scripts/corpus
+	$(CHECK_VENV)/bin/python -m unittest discover -s scripts/film-looks
 	python3 scripts/test_ambient.py
 
 $(CHECK_VENV)/.installed:

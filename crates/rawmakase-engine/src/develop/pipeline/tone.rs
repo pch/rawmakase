@@ -408,6 +408,10 @@ impl CurveSet {
         let sliders = crate::develop::local_tone::Sliders::of(r);
         let mr = measure_recipe(im, r);
         let mut copy: Option<MeasuredCopy<'_>> = None;
+        // A rendered file's map is fitted to its white pinned at 1; a converted scan's
+        // white follows its highlights as a RAW's does ([`photo_measures`]), so its map
+        // is a RAW's too.
+        let map_rendered = lut.measures.rendered && im.image.metadata.hdr_source.is_none();
         // The base reads what the measures read, and Exposure.
         let base =
             crate::develop::local_tone::LocalToneMap::needed(sliders, local_tone).then(|| {
@@ -433,9 +437,7 @@ impl CurveSet {
                         let lum = colors.par_iter().map(|c| scene(*c)).collect();
                         crate::develop::local_tone::MapBase::new(lum, size)
                             .with_crop(map_crop)
-                            .with_rendered(
-                                small.metadata.is_rendered() && small.metadata.hdr_source.is_none(),
-                            )
+                            .with_rendered(map_rendered)
                             .with_exposure(r.exposure)
                     }),
                     None => {
@@ -448,6 +450,7 @@ impl CurveSet {
                                 scene(scene_color(p, r, &lut, camera, None))
                             })
                             .with_crop(map_crop)
+                            .with_rendered(map_rendered)
                             .with_exposure(r.exposure),
                         )
                     }
@@ -462,7 +465,7 @@ impl CurveSet {
             )
         });
         let shift_dark = r.shadows != 0. || local_tone;
-        let shift_white = r.highlights != 0. && !r.hdr.is_active() && !im.metadata.is_rendered();
+        let shift_white = r.highlights != 0. && !r.hdr.is_active() && !lut.measures.rendered;
         if (shift_dark || shift_white)
             && let (Some(map), Some(base)) = (&lut.local, &base)
         {

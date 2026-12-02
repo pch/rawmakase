@@ -81,6 +81,7 @@ impl Library {
         backdrop: crate::app::view::backdrop::Backdrop,
     ) -> Action {
         self.auto_stack_window(ui.ctx());
+        self.capture_time_window(ui.ctx());
         self.keyword_set_window(ui.ctx());
         self.keyword_list_window(ui.ctx());
         if self.compare.open {
@@ -351,6 +352,12 @@ impl Library {
                     vec![photo.id]
                 };
                 self.request_trash(ids);
+            }
+            // The selection the photo is in, from the filmstrip too, as
+            // Lightroom's.
+            PhotoAction::EditCaptureTime => {
+                let ids = self.menu_scope(photo.id);
+                self.edit_capture_time(ids);
             }
             PhotoAction::ReadMetadata => {
                 let ids = if whole_selection && self.selection.selected.contains(&photo.id) {

@@ -18,6 +18,7 @@ pub mod color_grading;
 pub mod crop;
 pub mod crop_guides;
 pub mod history;
+mod mask_moves;
 pub mod red_eye;
 pub mod retouch;
 pub mod save_state;
@@ -25,6 +26,7 @@ pub mod steps;
 pub mod straighten;
 
 use history::{History, Step};
+use mask_moves::Source;
 use model::recipe::Recipe;
 use rawmakase_model::model;
 use save_state::{SaveState, SaveTicket};
@@ -122,6 +124,10 @@ pub struct EditSession {
     frame_open: bool,
     /// See [`Self::mask_lists`].
     mask_lists: u64,
+    /// For each of the last [`MASK_MOVES_KEPT`] changes of masks, oldest
+    /// first, where each mask of the list before it went
+    /// ([`Self::follow_mask`]).
+    mask_moves: std::collections::VecDeque<Vec<Option<usize>>>,
     /// The clock of the program's undo log its History keeps changes for,
     /// if it keeps one ([`Self::with_undo_log`]).
     undo_log: Option<fn() -> u64>,
@@ -141,12 +147,33 @@ impl Default for EditSession {
             save: SaveState::default(),
             frame_open: false,
             mask_lists: 0,
+            mask_moves: Default::default(),
             undo_log: None,
             history_cleared: false,
             gesture_saved: false,
         }
     }
 }
+/// A list of masks as an [`EditSession`] has had it
+/// ([`EditSession::mask_list`]): the photo opened, and how many times its masks
+/// were set as a whole ([`EditSession::mask_lists`]). A mask's index names a
+/// place in one; [`EditSession::follow_mask`] says where that mask is now.
+/// The default is no session's list.
+///
+/// Only settings set as a whole make another list. An edit in place through
+/// [`EditSession::recipe_mut`] or [`EditSession::change`] (deleting,
+/// duplicating or adding a mask, adding a component) keeps the list, though
+/// its indices may name other masks afterwards: whoever makes such an edit
+/// moves what it selected by hand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MaskList {
+    session: u64,
+    lists: u64,
+}
+/// How many changes of masks [`EditSession::follow_mask`] follows a mask
+/// through: more than a frame makes, so a front end that settles what it
+/// selected each frame keeps it.
+const MASK_MOVES_KEPT: usize = 8;
 /// A new session identity, unique in the process.
 fn next_session() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -219,7 +246,7 @@ impl EditSession {
     /// photo opened (its Lightroom settings, once its profiles are known): no
     /// change of the user's, so nothing to save. A protected edit stays so.
     pub fn settle_start(&mut self, recipe: Recipe) {
-        self.set_whole(|s| s.recipe = recipe);
+        self.set_whole(Source::Elsewhere, |s| s.recipe = recipe);
         self.save.settled();
     }
     /// Forgets that the edit has changes not yet saved, as it is closed or
@@ -250,7 +277,9 @@ impl EditSession {
     /// the photo it then edits. Returns the settings it replaced.
     #[cfg(any(test, feature = "test-support"))]
     pub fn replace(&mut self, recipe: Recipe) -> Recipe {
-        self.set_whole(|s| std::mem::replace(&mut s.recipe, recipe))
+        self.set_whole(Source::Elsewhere, |s| {
+            std::mem::replace(&mut s.recipe, recipe)
+        })
     }
     /// Sets the settings as a whole to `recipe` (a preset, a paste, Reset, a
     /// snapshot, Before's settings) as one History step, `step` or one named for
@@ -266,7 +295,9 @@ impl EditSession {
         if recipe == self.recipe {
             return false;
         }
-        let before = self.set_whole(|s| std::mem::replace(&mut s.recipe, recipe));
+        let before = self.set_whole(Source::Elsewhere, |s| {
+            std::mem::replace(&mut s.recipe, recipe)
+        });
         if self.frame_open {
             if let Some(step) = step {
                 self.history.label(step);
@@ -285,12 +316,65 @@ impl EditSession {
     pub fn mask_lists(&self) -> u64 {
         self.mask_lists
     }
-    /// Sets the settings as a whole with `set`, counting a change of masks.
-    fn set_whole<T>(&mut self, set: impl FnOnce(&mut Self) -> T) -> T {
+    /// The mask list as it is now, which a mask's index names a place in.
+    pub fn mask_list(&self) -> MaskList {
+        MaskList {
+            session: self.id,
+            lists: self.mask_lists,
+        }
+    }
+    /// Where the mask at `index` of `list` is in the list as it is now, or
+    /// `None` when it is gone or can't be told: `index` itself while the list
+    /// is still `list`; after changes of masks, the place they moved it to,
+    /// through each in turn ([`MASK_MOVES_KEPT`] at most, as an Undo and a
+    /// Redo in one frame make two); after more, or once another photo
+    /// opened, none.
+    ///
+    /// A mask is followed by what it holds, as the masks around it place it
+    /// (see `mask_moves::moves`): an Undo that puts back a deleted mask moves
+    /// the masks after it with it, and masks just alike keep their places.
+    /// From the photo's own History (Undo, Redo, a History click, the
+    /// program's Undo of the photo's step), a step that changes one mask
+    /// follows it: a stroke or slider, its name, or a component added or
+    /// removed, but not a step that renames it and changes its components
+    /// at once, which leaves none. From elsewhere (a preset, a paste, Reset, a snapshot), only an
+    /// equal mask is followed. A mask added or taken away leaves none.
+    ///
+    /// Settings set across several changes of the list at once (a History
+    /// click or its Undo, steps Auto Sync joined, the program's Undo of a
+    /// step History no longer has) are compared only at their two ends, and
+    /// can pair masks of the same kinds at the same place that are not the
+    /// same mask, named or not, and can leave none for a mask still at its
+    /// place when the list's length changed too; stepping there with Undo
+    /// follows each step.
+    /// Undo and Redo of a preset or a paste replay it as History, and can
+    /// pair its masks with look-alikes the same way.
+    ///
+    /// Only settings set as a whole are followed; an edit in place keeps the
+    /// list ([`MaskList`]). It doesn't check that `index` was a mask of
+    /// `list`.
+    pub fn follow_mask(&self, list: MaskList, index: usize) -> Option<usize> {
+        if list.session != self.id {
+            return None;
+        }
+        let since = usize::try_from(self.mask_lists.checked_sub(list.lists)?).ok()?;
+        let first = self.mask_moves.len().checked_sub(since)?;
+        self.mask_moves
+            .range(first..)
+            .try_fold(index, |i, moves| moves.get(i).copied().flatten())
+    }
+    /// Sets the settings as a whole with `set`, from `source`, counting a
+    /// change of masks and recording where each mask went.
+    fn set_whole<T>(&mut self, source: Source, set: impl FnOnce(&mut Self) -> T) -> T {
         let masks = self.recipe.masks.clone();
         let out = set(self);
         if self.recipe.masks != masks {
             self.mask_lists += 1;
+            if self.mask_moves.len() == MASK_MOVES_KEPT {
+                self.mask_moves.pop_front();
+            }
+            self.mask_moves
+                .push_back(mask_moves::moves(&masks, &self.recipe.masks, source));
         }
         out
     }
@@ -393,7 +477,7 @@ impl EditSession {
         let Opening { recipe, stored } = opening;
         self.id = next_session();
         self.frame_open = false;
-        self.set_whole(|s| s.recipe = recipe);
+        self.set_whole(Source::Elsewhere, |s| s.recipe = recipe);
         self.history = self.new_history();
         self.history_cleared = false;
         self.gesture_saved = false;
@@ -446,7 +530,9 @@ impl EditSession {
     pub fn restore(&mut self, at: history::Mark, target: &Recipe, step: Step) {
         self.finish_gesture();
         let (before, mark) = (self.recipe.clone(), self.history.mark());
-        self.set_whole(|s| s.history.restore(at, target, &mut s.recipe, step));
+        self.set_whole(Source::History, |s| {
+            s.history.restore(at, target, &mut s.recipe, step)
+        });
         if self.recipe != before || self.history.mark() != mark {
             self.save.mark_changed();
         }
@@ -455,7 +541,11 @@ impl EditSession {
     pub fn set(&mut self, target: &Recipe, step: Step) {
         self.finish_gesture();
         let changed = self.recipe != *target;
-        self.set_whole(|s| s.history.set(target, &mut s.recipe, step));
+        // The program's Undo of a step of the photo's own, which History no
+        // longer has (cleared, or the photo opened again).
+        self.set_whole(Source::History, |s| {
+            s.history.set(target, &mut s.recipe, step)
+        });
         if changed {
             self.save.mark_changed();
         }
@@ -473,7 +563,7 @@ impl EditSession {
     /// as its step first. Returns whether there was one to undo.
     pub fn undo(&mut self) -> bool {
         self.finish_gesture();
-        let moved = self.set_whole(|s| s.history.undo(&mut s.recipe));
+        let moved = self.set_whole(Source::History, |s| s.history.undo(&mut s.recipe));
         if moved {
             self.save.mark_changed();
         }
@@ -484,7 +574,7 @@ impl EditSession {
     /// one.
     pub fn redo(&mut self) -> bool {
         self.finish_gesture();
-        let moved = self.set_whole(|s| s.history.redo(&mut s.recipe));
+        let moved = self.set_whole(Source::History, |s| s.history.redo(&mut s.recipe));
         if moved {
             self.save.mark_changed();
         }
@@ -499,7 +589,7 @@ impl EditSession {
     /// whether the settings or History moved.
     pub fn jump(&mut self, to: history::Mark) -> bool {
         self.finish_gesture();
-        let moved = self.set_whole(|s| s.history.jump(to, &mut s.recipe));
+        let moved = self.set_whole(Source::History, |s| s.history.jump(to, &mut s.recipe));
         if moved {
             self.save.mark_changed();
         }
@@ -782,6 +872,48 @@ mod tests {
         // Back to the step that added the first mask.
         assert!(session.jump(session.history().steps().0[0].at()));
         assert_eq!(session.mask_lists(), 3);
+    }
+
+    #[test]
+    fn a_mask_is_followed_across_one_change_of_masks() {
+        let named = |name: &str| model::masks::MaskGroup {
+            name: name.into(),
+            ..Default::default()
+        };
+        let mut session = EditSession::default();
+        session.change(None, |r| r.masks = vec![named("A"), named("B"), named("C")]);
+        session.change(None, |r| {
+            r.masks.remove(0);
+        });
+        // B, selected at 0 once A is deleted.
+        let list = session.mask_list();
+        assert_eq!(session.follow_mask(list, 0), Some(0), "nothing moved");
+        assert!(session.undo());
+        assert_ne!(session.mask_list(), list);
+        assert_eq!(session.follow_mask(list, 0), Some(1), "B, after A");
+        assert_eq!(session.follow_mask(list, 1), Some(2), "C");
+        // Edits in place keep the list.
+        let undone = session.mask_list();
+        session.change(None, |r| r.masks[1].amount = 0.5);
+        assert_eq!(session.mask_list(), undone);
+        // An Undo of one: the mask stays where it is.
+        assert!(session.undo());
+        assert_eq!(session.follow_mask(undone, 1), Some(1));
+        // Through both changes of masks: B stays at 1.
+        assert_eq!(session.follow_mask(list, 0), Some(1));
+        // Past the changes kept, it is no longer told.
+        for _ in 0..MASK_MOVES_KEPT {
+            assert!(session.redo() || session.undo());
+        }
+        assert_eq!(session.follow_mask(undone, 1), None);
+        // Nor in another photo, even with the same masks.
+        let now = session.mask_list();
+        session.open(Opening {
+            recipe: session.recipe().clone(),
+            stored: Stored::Nothing,
+        });
+        assert_eq!(session.follow_mask(now, 1), None);
+        assert_eq!(session.follow_mask(MaskList::default(), 0), None);
     }
 
     #[test]

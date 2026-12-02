@@ -470,8 +470,7 @@ impl Fixture {
                         )],
                         ..Default::default()
                     });
-                e.view.masking.selected = Some(0);
-                e.view.masking.component = Some(0);
+                e.select_mask(Some(0), Some(0));
             }
             Place::Guided => {
                 let upright = &mut e.document.edit.setup_mut().upright;
@@ -773,8 +772,8 @@ impl Fixture {
                 brush.size,
                 brush.feather,
                 m.overlay,
-                m.selected,
-                m.component,
+                e.selected_mask(),
+                e.selected_component().map(|(_, c)| c),
                 m.is_placing()
             ),
         );
@@ -856,6 +855,9 @@ impl Fixture {
         }
         if e.auto_stack_open() {
             open.push("Auto-Stack".into());
+        }
+        if e.capture_time_open() {
+            open.push("Edit Capture Time".into());
         }
         if e.collection_dialog_open() {
             open.push("Collection".into());

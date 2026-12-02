@@ -570,3 +570,33 @@ fn a_change_still_waiting_for_the_undo_log_forgets_a_removed_folders_photos() ->
     assert!(!editor.undo_log.can_undo());
     Ok(())
 }
+
+/// Once History is cleared, Cmd+Z of a mask's slider is the program's Undo
+/// of the photo's own step: the mask stays selected through it and its Redo.
+#[test]
+fn the_undo_of_a_masks_slider_after_clear_history_keeps_it_selected() -> anyhow::Result<()> {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    let (d, mut e, ids) = editor_with_catalog(&["a.ARW"])?;
+    e.module = Module::Develop;
+    e.document.catalog_photo = Some(ids[0]);
+    e.document.opened_at(d.path().join("photos").join("a.ARW"));
+    let brush = |name: &str| MaskGroup {
+        name: name.into(),
+        components: vec![MaskComponent::new(MaskShape::Brush { strokes: vec![] })],
+        ..Default::default()
+    };
+    e.document.edit.setup_mut().masks = vec![brush("A"), brush("B")];
+    e.select_mask(Some(1), Some(0));
+    e.document
+        .edit
+        .change(None, |r| r.masks[1].adjust.exposure = 1.);
+    e.sync_undo();
+    assert!(e.document.edit.clear_history());
+    e.undo();
+    assert_eq!(e.document.edit.recipe().masks[1], brush("B"), "undone");
+    assert_eq!(e.selected_mask(), Some(1), "B stays selected");
+    e.redo();
+    assert_eq!(e.document.edit.recipe().masks[1].adjust.exposure, 1.);
+    assert_eq!(e.selected_mask(), Some(1), "B stays selected through Redo");
+    Ok(())
+}

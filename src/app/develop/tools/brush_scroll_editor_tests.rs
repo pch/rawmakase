@@ -85,8 +85,7 @@ fn scrolling_over_the_photo_resizes_the_brush_spot_and_red_eye_circle() {
         })],
         ..Default::default()
     }];
-    editor.view.masking.selected = Some(0);
-    editor.view.masking.component = Some(0);
+    editor.select_mask(Some(0), Some(0));
     editor.scroll_tool_size(size(1.));
     assert!(editor.view.masking.brushes[0].size > brush.size);
     // Shift-scroll changes the feather instead, and with Option/Alt the Erase brush.

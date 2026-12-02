@@ -243,7 +243,8 @@ fn a_peek_at_a_masks_slider_leaves_its_overlay_on_but_out_of_the_way() {
         };
         e.document.edit.setup_mut().masks.push(mask);
         e.view.set_tool(Tool::Mask);
-        e.view.masking.select_after_selection(0, 0);
+        let list = e.document.edit.mask_list();
+        e.view.masking.select_after_selection(0, 0, list);
     });
     assert!(matches!(w.e.overlay(), Overlay::Mask { .. }));
     w.at_label("Exposure");

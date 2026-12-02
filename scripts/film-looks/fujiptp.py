@@ -6,9 +6,6 @@ Protocol facts follow zgrimz/fujifilm-ptp-reference (docs/05, docs/06).
 import struct
 import time
 
-import usb.core
-import usb.util
-
 FUJI_VID = 0x04CB
 
 # PTP container types
@@ -57,7 +54,7 @@ FILM_SIMS = {
 NEW_SIMS = {16: "eterna", 17: "classic-neg", 18: "eterna-bleach-bypass",
             19: "nostalgic-neg", 20: "reala-ace"}
 MODEL_SIMS = {"X100F": FILM_SIMS, "X100VI": {**FILM_SIMS, **NEW_SIMS}}
-PROFILE_LAYOUTS = {"X100F": ("FF129504", 601), "X100VI": ("FF179503", 625)}
+PROFILE_MODELS = {("FF129504", 601): "X100F", ("FF179503", 625): "X100VI", ("FA179503", 625): "X100VI"}
 
 
 class PTPError(Exception):
@@ -85,6 +82,9 @@ def parse_ptp_string(buf, off):
 
 class Camera:
     def __init__(self, timeout_ms=10000):
+        import usb.core
+        import usb.util
+
         dev = usb.core.find(idVendor=FUJI_VID)
         if dev is None:
             raise RuntimeError("no Fujifilm camera on USB")
@@ -263,8 +263,7 @@ class Camera:
 
     def read_profile(self):
         profile = Profile(self.get_prop(PROP_CONV_PROFILE))
-        layout = PROFILE_LAYOUTS[self.model]
-        if (profile.iopcode, len(profile.raw)) != layout:
+        if PROFILE_MODELS.get((profile.iopcode, len(profile.raw))) != self.model:
             raise ValueError(f"Unrecognized {self.model} conversion profile")
         return profile
 
@@ -338,7 +337,7 @@ def neutral_profile(base, sim, model=None):
     """Patch an as-shot profile to neutral rendering settings with one film sim."""
     if model is None:
         layout = (base.iopcode, len(base.raw))
-        model = next((name for name, expected in PROFILE_LAYOUTS.items() if expected == layout), None)
+        model = PROFILE_MODELS.get(layout)
     if model not in MODEL_SIMS or sim not in MODEL_SIMS[model]:
         raise ValueError(f"Unknown {model} simulation: {sim}")
     p = base.copy()
