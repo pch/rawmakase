@@ -1054,22 +1054,22 @@ impl Recipe {
     /// the scan ([`NegativeConversion::with_film`]).
     ///
     /// Turning a colour conversion on, from off or from black & white, over RAWmakase
-    /// Color at full Amount also chooses RAWmakase Standard
-    /// ([`crate::camera_profiles::open::standard`]) for the photo of `m`, as
-    /// [`Self::choose_profile`] does. RAWmakase Color is the default look, and its
-    /// table and curve are colour enhancement made for digital captures: on a converted
-    /// negative they add saturation and part of a cast. Standard is the same matrix
-    /// without them, so white balance keeps its gains, Temp and Tint. Any other profile,
-    /// or RAWmakase Color at another Amount, was chosen and stays. Black & white, Off
-    /// and the same film again never change the profile. Without `m` nothing is chosen;
-    /// a photo with RAWmakase Color always has a Standard, which Color is built on.
+    /// Color at full Amount also makes the profile RAWmakase Standard, the base Color
+    /// is built on ([`open::standard_of`]). RAWmakase Color is the default look, and
+    /// its table and curve are colour enhancement made for digital captures: on a
+    /// converted negative they add saturation and part of a cast. Standard has the same
+    /// matrices and exposure, so nothing else changes, bit for bit: not the white
+    /// balance's gains, Temp or Tint, nor a saved baseline exposure. The profile is
+    /// replaced rather than chosen as [`Self::choose_profile`] chooses it, which reads
+    /// Temp and Tint back through the new profile (a few thousandths off, which Sync
+    /// and Auto Sync then carry as a change of white balance) and resets the baseline
+    /// to the camera's. Any other profile, or RAWmakase Color at another Amount, was
+    /// chosen and stays. Black & white, Off and the same film again never change the
+    /// profile.
     ///
     /// [`NegativeConversion::with_film`]: crate::model::negative::NegativeConversion::with_film
-    pub fn set_negative_film(
-        &mut self,
-        film: Option<crate::model::negative::FilmType>,
-        m: Option<&Metadata>,
-    ) {
+    /// [`open::standard_of`]: crate::camera_profiles::open::standard_of
+    pub fn set_negative_film(&mut self, film: Option<crate::model::negative::FilmType>) {
         use crate::camera_profiles::open;
         use crate::model::negative::{FilmType, NegativeConversion};
         let was = self.negative.as_ref().map(|n| n.film);
@@ -1077,15 +1077,12 @@ impl Recipe {
             Some(n) => n.with_film(film),
             None => NegativeConversion::new(film),
         });
-        let default_look = self.profile.as_ref().is_some_and(|p| p.name == open::COLOR)
-            && self.profile_amount == 1.;
         if film == Some(FilmType::Colour)
             && was != film
-            && default_look
-            && let Some(m) = m
-            && let Some(standard) = open::standard(m)
+            && self.profile_amount == 1.
+            && let Some(standard) = self.profile.as_deref().and_then(open::standard_of)
         {
-            self.choose_profile(Some(std::sync::Arc::new(standard)), Some(m));
+            self.profile = Some(std::sync::Arc::new(standard));
         }
     }
     /// The Crop panel's Auto straighten, while Straighten still has the angle it is
@@ -2019,56 +2016,122 @@ mod tests {
     }
 
     /// Turning a colour conversion on, from off or from black & white, over RAWmakase
-    /// Color, the default look, chooses RAWmakase Standard, its base: the same matrix
-    /// without the look's colour enhancement. The conversion is set as before, and the
-    /// white balance keeps its gains and its Temp and Tint.
+    /// Color, the default look, chooses RAWmakase Standard, its base: the same matrices
+    /// and baseline without the look's colour enhancement. Only the profile and the
+    /// conversion change; every other setting stays bit for bit, the white balance's
+    /// gains, Temp and Tint, and a saved baseline exposure the camera's data no longer
+    /// gives among them. (Choosing the profile as the Profile menu does read Temp and
+    /// Tint back through it, a few thousandths off, which Auto Sync then took as a
+    /// change of white balance, and reset the baseline.)
     #[test]
-    fn turning_a_colour_conversion_on_over_rawmakase_color_chooses_standard() {
+    fn turning_a_colour_conversion_on_over_rawmakase_color_changes_only_the_profile() {
         use crate::camera_profiles::open;
         use crate::model::negative::{FilmType, NegativeConversion};
+        use crate::model::settings_groups::{GroupInclusion, GroupSelection, SettingGroup};
         let (m, profiles) = camera_and_profiles();
-        let mut start =
-            Recipe::with_profile_preference(&m, &profiles, ProfilePreference::Rawmakase);
-        assert_eq!(start.profile.as_ref().unwrap().name, open::COLOR);
-        start.temperature = 4300.;
-        start.tint = 12.;
-        start.update_wb(&m);
-        let standard = std::sync::Arc::new(open::standard(&m).unwrap());
+        let mut warm = Recipe::with_profile_preference(&m, &profiles, ProfilePreference::Rawmakase);
+        assert_eq!(warm.profile.as_ref().unwrap().name, open::COLOR);
+        warm.temperature = 4300.;
+        warm.tint = 12.;
+        warm.update_wb(&m);
+        // A baseline saved by a release whose camera data differed.
+        let mut saved_baseline = warm.clone();
+        assert_ne!(saved_baseline.camera_exposure, 0.);
+        saved_baseline.camera_exposure = 0.;
+        // An as-shot white balance beyond what Temp and Tint can show: the gains are 1,
+        // and the controls the nearest they reach.
+        let far = Metadata {
+            wb: [8., 1., 1.],
+            ..m.clone()
+        };
+        let far_shot =
+            Recipe::with_profile_preference(&far, &profiles, ProfilePreference::Rawmakase);
+        assert_eq!(far_shot.wb, [1.; 3]);
         let measured = NegativeConversion {
             base: [0.8, 0.5, 0.3],
             dmin: [0.05, 0.1, 0.15],
             dmax: [1.1, 1.3, 1.4],
             film: FilmType::BlackWhite,
         };
-        for (from, want) in [
-            (None, NegativeConversion::new(FilmType::Colour)),
-            (Some(measured.clone()), measured.with_film(FilmType::Colour)),
-        ] {
-            let mut r = Recipe {
-                negative: from,
-                ..start.clone()
-            };
-            r.set_negative_film(Some(FilmType::Colour), Some(&m));
-            assert_eq!(r.negative, Some(want));
-            assert_eq!(r.profile, Some(standard.clone()));
-            assert_eq!(r.profile_amount, 1.);
-            assert_eq!((r.wb, r.camera_exposure), (start.wb, start.camera_exposure));
-            // Temp and Tint are read back from the gains through Standard's matrices.
-            assert!(
-                (r.temperature - start.temperature).abs() < 0.01,
-                "{}",
-                r.temperature
-            );
-            assert!((r.tint - start.tint).abs() < 0.01, "{}", r.tint);
-            r.validate().unwrap();
+        for (photo, start) in [(&m, warm), (&m, saved_baseline), (&far, far_shot)] {
+            let standard = std::sync::Arc::new(open::standard(photo).unwrap());
+            for (from, conversion) in [
+                (None, NegativeConversion::new(FilmType::Colour)),
+                (Some(measured.clone()), measured.with_film(FilmType::Colour)),
+            ] {
+                let before = Recipe {
+                    negative: from,
+                    ..start.clone()
+                };
+                let mut r = before.clone();
+                r.set_negative_film(Some(FilmType::Colour));
+                let want = Recipe {
+                    negative: Some(conversion),
+                    profile: Some(standard.clone()),
+                    ..before.clone()
+                };
+                assert_eq!(r, want);
+                r.validate().unwrap();
+                // What Sync and Auto Sync take from the step: the conversion and the
+                // profile, never a white balance.
+                let changed = GroupSelection::all().changed(&before, &r);
+                let mut expected = GroupSelection::none();
+                expected.set(SettingGroup::NegativeConversion, GroupInclusion::Included);
+                expected.set(SettingGroup::TreatmentAndProfile, GroupInclusion::Included);
+                assert_eq!(changed, expected);
+            }
         }
+    }
+
+    /// Another photo of the same camera, with a white balance of its own, synced the
+    /// step that turned a colour conversion on keeps its white balance and takes the
+    /// conversion and RAWmakase Standard. Its gains stay bit for bit; its Temp and Tint
+    /// are read back through the profile it takes, as for any profile Treatment &
+    /// Profile brings, so they may move by thousandths.
+    #[test]
+    fn syncing_the_step_keeps_another_photos_white_balance() {
+        use crate::camera_profiles::open;
+        use crate::model::negative::FilmType;
+        use crate::model::settings_groups::{GroupSelection, Source, Target, transfer};
+        let (m, profiles) = camera_and_profiles();
+        let mut before =
+            Recipe::with_profile_preference(&m, &profiles, ProfilePreference::Rawmakase);
+        before.temperature = 4300.;
+        before.tint = 12.;
+        before.update_wb(&m);
+        let mut after = before.clone();
+        after.set_negative_film(Some(FilmType::Colour));
+        let mut other =
+            Recipe::with_profile_preference(&m, &profiles, ProfilePreference::Rawmakase);
+        other.temperature = 6500.;
+        other.tint = -8.;
+        other.update_wb(&m);
+        let synced = transfer(
+            Source {
+                recipe: &after,
+                metadata: &m,
+            },
+            &other,
+            &GroupSelection::all().changed(&before, &after),
+            Target {
+                metadata: &m,
+                profiles: &profiles,
+            },
+            &crate::lens::lensfun::installed::Handle::none(),
+        )
+        .recipe;
+        assert_eq!(synced.wb, other.wb);
+        assert!((synced.temperature - other.temperature).abs() < 0.01);
+        assert!((synced.tint - other.tint).abs() < 0.01);
+        assert_eq!(synced.negative, after.negative);
+        assert_eq!(synced.profile.as_ref().unwrap().name, open::STANDARD);
     }
 
     /// Any profile but RAWmakase Color at full Amount is a choice the user (or the
     /// default profile setting) made, and turning a colour conversion on keeps it: a
     /// DCP, Adobe Color, a creative look, the camera matrix, a rendered file's
     /// Embedded, and RAWmakase Color at another Amount. Black & white and Off never
-    /// change the profile, and without the photo's metadata nothing is chosen.
+    /// change the profile.
     #[test]
     fn a_chosen_profile_stays_when_a_conversion_is_turned_on_or_off() {
         use crate::camera_profiles::{CameraProfile, open};
@@ -2107,7 +2170,7 @@ mod tests {
                 ..start.clone()
             };
             let mut on = r.clone();
-            on.set_negative_film(Some(FilmType::Colour), Some(&m));
+            on.set_negative_film(Some(FilmType::Colour));
             assert_eq!(
                 (&on.profile, on.profile_amount),
                 (&r.profile, r.profile_amount)
@@ -2119,11 +2182,11 @@ mod tests {
         };
         let mut scan = Recipe::for_rendered(&rendered);
         let embedded = scan.profile.clone();
-        scan.set_negative_film(Some(FilmType::Colour), Some(&rendered));
+        scan.set_negative_film(Some(FilmType::Colour));
         assert_eq!(scan.profile, embedded);
-        // Black & white, Off, and no metadata leave RAWmakase Color.
+        // Black & white and Off leave RAWmakase Color.
         let mut bw = start.clone();
-        bw.set_negative_film(Some(FilmType::BlackWhite), Some(&m));
+        bw.set_negative_film(Some(FilmType::BlackWhite));
         assert_eq!(
             bw.negative,
             Some(NegativeConversion::new(FilmType::BlackWhite))
@@ -2131,13 +2194,10 @@ mod tests {
         assert_eq!(bw.profile, Some(color.clone()));
         let mut off = Recipe {
             negative: Some(NegativeConversion::new(FilmType::Colour)),
-            ..start.clone()
+            ..start
         };
-        off.set_negative_film(None, Some(&m));
-        assert_eq!((off.negative, off.profile), (None, Some(color.clone())));
-        let mut unknown = start;
-        unknown.set_negative_film(Some(FilmType::Colour), None);
-        assert_eq!(unknown.profile, Some(color));
+        off.set_negative_film(None);
+        assert_eq!((off.negative, off.profile), (None, Some(color)));
     }
 
     /// Choosing a profile, as the Profile menu and the Looks tab do: it starts at

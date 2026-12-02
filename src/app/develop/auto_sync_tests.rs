@@ -525,6 +525,140 @@ fn negative_auto_is_measured_on_each_photo() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Color clicked in the Negative panel over RAWmakase Color, with Auto Sync taking
+/// White Balance, Treatment & Profile and Negative Conversion: the step goes to the
+/// other photos as the conversion and the profile, never as a white balance, and the
+/// open photo keeps its own exactly. (Temp and Tint read back through RAWmakase
+/// Standard came a few thousandths off, so the step took White Balance and replaced
+/// the other photos' own.) The open photo is a camera's raw as far as the edit goes;
+/// the others are rendered files, so the step's groups are what show it; a raw of the
+/// same camera taking the step is `model::recipe`'s
+/// `syncing_the_step_keeps_another_photos_white_balance`.
+#[test]
+fn a_colour_conversion_over_rawmakase_color_syncs_no_white_balance() -> anyhow::Result<()> {
+    use crate::app::testing::{click, controls_frame};
+    use crate::camera_profiles::open;
+    let (_d, mut e, photos) = auto_syncing()?;
+    let mut chosen = GroupSelection::none();
+    for group in [
+        SettingGroup::WhiteBalance,
+        SettingGroup::TreatmentAndProfile,
+        SettingGroup::NegativeConversion,
+    ] {
+        chosen.set(group, GroupInclusion::Included);
+    }
+    e.session.sync_groups = Some(chosen);
+    let m = crate::camera_data::Metadata {
+        make: "Fujifilm".into(),
+        model: "X100F".into(),
+        wb: [2., 1., 1.8],
+        daylight_wb: [2., 1., 1.8],
+        matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        cam_xyz: [[0.9, -0.3, -0.1], [-0.4, 1.2, 0.2], [-0.1, 0.2, 0.6]],
+        source: crate::camera_data::Source::Raw,
+        ..e.document.metadata.clone().unwrap()
+    };
+    e.document.metadata = Some(m.clone());
+    let color = Arc::new(open::color(&m).unwrap());
+    let ctx = e.context.clone();
+    edit(&mut e, |r| {
+        r.choose_profile(Some(color.clone()), Some(&m));
+        r.temperature = 4300.;
+        r.tint = 12.;
+        r.update_wb(&m);
+    });
+    settle(&mut e);
+    let before = e.document.edit.recipe().clone();
+    let other = saved(&e, &photos[1]);
+    // Only the Negative panel open, at the bottom of Develop, so its switch is drawn.
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    ctx.data_mut(|d| {
+        let collapsed = d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(
+            crate::app::ui::widgets::collapsed_sections_id(),
+        );
+        for title in [
+            "Basic",
+            "Tone Curve",
+            "Color Mixer",
+            "Color Grading",
+            "Detail",
+            "Lens Corrections",
+            "Transform",
+            "Effects",
+            "Calibration",
+        ] {
+            collapsed.insert(title.into());
+        }
+        d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(
+            crate::app::ui::widgets::expanded_sections_id(),
+        )
+        .insert("Negative".into());
+    });
+    let shown = controls_frame(&ctx, &mut e, vec![]);
+    let colour = shown
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .filter(|n| n.label() == Some("Color") && n.bounds().is_some())
+        .max_by(|a, b| a.bounds().unwrap().y0.total_cmp(&b.bounds().unwrap().y0))
+        .cloned()
+        .expect("the Negative panel's Color");
+    click(&ctx, &mut e, &colour);
+    // The step taken for Auto Sync, as the window's frame takes it, before its batch
+    // starts.
+    e.sync_undo();
+    let queued = e
+        .auto_sync
+        .waiting
+        .back()
+        .expect("the step waits for its batch");
+    assert!(
+        !queued.change.groups.contains(SettingGroup::WhiteBalance),
+        "{:?}",
+        queued.change.groups
+    );
+    assert!(
+        queued
+            .change
+            .groups
+            .contains(SettingGroup::NegativeConversion)
+    );
+    assert!(
+        queued
+            .change
+            .groups
+            .contains(SettingGroup::TreatmentAndProfile)
+    );
+    let after = e.document.edit.recipe().clone();
+    assert!(after.negative.is_some());
+    assert_eq!(after.profile.as_ref().unwrap().name, open::STANDARD);
+    assert_eq!(
+        (
+            after.wb,
+            after.temperature,
+            after.tint,
+            after.camera_exposure
+        ),
+        (
+            before.wb,
+            before.temperature,
+            before.tint,
+            before.camera_exposure
+        )
+    );
+    // The batch writes the others; a rendered file keeps its own white balance and
+    // conversion from a raw's step whatever its groups (a raw of the same camera is
+    // covered in `model::recipe`).
+    settle(&mut e);
+    let synced = saved(&e, &photos[1]);
+    assert_eq!(
+        (synced.wb, synced.temperature, synced.tint),
+        (other.wb, other.temperature, other.tint)
+    );
+    Ok(())
+}
+
 /// A step recorded in the frame the photo is left in (a drag still held, an edit
 /// just made) goes to the other photos before the save returns.
 #[test]

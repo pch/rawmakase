@@ -11,7 +11,6 @@ use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{collapsed_adjustment_section, segmented, toolbar_action_sized};
 use crate::app::worker::AutoKind;
-use crate::camera_data::Metadata;
 use crate::model::negative::{FilmType, UNPICKED_BASE, grey_before};
 use crate::model::recipe::Recipe;
 use eframe::egui::{self, Sense, Vec2};
@@ -59,7 +58,6 @@ pub(in crate::app::develop::panels::inspector) fn show(
     step: &mut StepName,
     r: &mut Recipe,
     view: &mut ViewState,
-    metadata: Option<&Metadata>,
     facts: &View,
     palette: &theme::Palette,
 ) -> Vec<Action> {
@@ -78,7 +76,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 Film::Colour => Some(FilmType::Colour),
                 Film::BlackWhite => Some(FilmType::BlackWhite),
             };
-            r.set_negative_film(kind, metadata);
+            r.set_negative_film(kind);
             step.name(STEP.into(), film.label().into());
         }
         let Some(n) = r.negative.clone() else {

@@ -147,6 +147,22 @@ pub fn color(m: &Metadata) -> Option<CameraProfile> {
     Some(p)
 }
 
+/// The RAWmakase Standard that `color`, a RAWmakase Color, is built on: the same
+/// profile without its look, so the same matrices, calibration, tone curve and
+/// exposure, bit for bit. Taken from the profile itself rather than built again from
+/// the photo's metadata, so it is the Color's own base even where the camera's data has
+/// changed since the Color was chosen. `None` for any other profile.
+pub fn standard_of(color: &CameraProfile) -> Option<CameraProfile> {
+    let look = color.enhanced.as_ref()?;
+    if color.name != COLOR || look.base_name != STANDARD {
+        return None;
+    }
+    let mut p = color.clone();
+    p.name = STANDARD.into();
+    p.enhanced = None;
+    Some(p)
+}
+
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0., 1.);
     t * t * (3. - 2. * t)
@@ -266,6 +282,33 @@ mod tests {
         };
         assert_eq!(standard(&dng), standard(&with_its_matrix));
         assert!(color(&dng).is_some());
+    }
+
+    /// RAWmakase Color is RAWmakase Standard with a look and its own name, and nothing
+    /// else: taking the look off gives Standard back exactly, for a camera's own matrix
+    /// and for a DNG's embedded one. Only Color gives a base.
+    #[test]
+    fn rawmakase_color_without_its_look_is_rawmakase_standard() {
+        let dng = Metadata {
+            cam_xyz: [[0.; 3]; 3],
+            embedded_dcp: Some(x100f_dcp()),
+            ..camera()
+        };
+        let identity = Metadata {
+            make: "Synthetic".into(),
+            model: "Identity".into(),
+            cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            ..Default::default()
+        };
+        for m in [camera(), dng, identity] {
+            let color = color(&m).unwrap();
+            assert_eq!(standard_of(&color), standard(&m), "{} {}", m.make, m.model);
+        }
+        let standard = standard(&camera()).unwrap();
+        assert_eq!(standard_of(&standard), None);
+        let mut renamed = color(&camera()).unwrap();
+        renamed.name = "Adobe Color".into();
+        assert_eq!(standard_of(&renamed), None);
     }
 
     #[test]
