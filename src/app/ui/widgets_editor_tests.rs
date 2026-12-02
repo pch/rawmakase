@@ -1012,3 +1012,164 @@ fn a_hovered_knob_at_either_end_stays_on_the_rail() {
         }
     }
 }
+
+/// A Contrast slider (−1 to +1, default 0) alone in the window, driven a
+/// frame at a time with the modifiers held through the frame.
+struct SliderHarness {
+    ctx: egui::Context,
+    value: f32,
+    time: f64,
+    /// The slider's row, from the gap above it to its rail's bottom.
+    row: Rect,
+}
+impl SliderHarness {
+    fn new() -> Self {
+        let mut harness = Self {
+            ctx: egui::Context::default(),
+            value: 0.,
+            time: 0.,
+            row: Rect::NOTHING,
+        };
+        harness.frame(vec![], egui::Modifiers::NONE);
+        harness
+    }
+    fn frame(&mut self, mut events: Vec<egui::Event>, modifiers: egui::Modifiers) {
+        events.insert(0, egui::Event::ModifiersChanged(modifiers));
+        self.time += 0.05;
+        let value = &mut self.value;
+        let row = std::cell::Cell::new(Rect::NOTHING);
+        widget_frame(&self.ctx, self.time, events, |ui| {
+            let top = ui.cursor().min;
+            crate::app::ui::widgets::slider(
+                ui,
+                &mut Default::default(),
+                "Contrast",
+                value,
+                -1. ..=1.,
+                0.,
+            );
+            row.set(Rect::from_min_max(
+                top,
+                Pos2::new(ui.max_rect().right(), ui.cursor().top()),
+            ));
+        });
+        self.row = row.get();
+    }
+    /// The knob's centre at `value`'s rail position for 0, the rail's middle.
+    fn centre(&self) -> Pos2 {
+        Pos2::new(self.row.center().x, self.row.bottom() - 12.)
+    }
+    fn button(&mut self, at: Pos2, pressed: bool, modifiers: egui::Modifiers) {
+        self.frame(
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers,
+                },
+            ],
+            modifiers,
+        );
+    }
+    /// Drags from `from` through each of `path` in turn, each with its
+    /// modifiers, and releases at the last.
+    fn drag(&mut self, from: Pos2, path: &[(Pos2, egui::Modifiers)]) {
+        let first = path.first().map_or(egui::Modifiers::NONE, |(_, m)| *m);
+        self.button(from, true, first);
+        for (at, modifiers) in path {
+            self.frame(vec![egui::Event::PointerMoved(*at)], *modifiers);
+        }
+        let (last, modifiers) = path.last().copied().unwrap_or((from, first));
+        self.button(last, false, modifiers);
+    }
+}
+
+#[test]
+fn a_slider_dragged_with_shift_moves_a_tenth_as_far() {
+    let mut plain = SliderHarness::new();
+    let at = plain.centre();
+    plain.drag(at, &[(at + Vec2::new(60., 0.), egui::Modifiers::NONE)]);
+    let mut fine = SliderHarness::new();
+    fine.drag(at, &[(at + Vec2::new(60., 0.), SHIFT)]);
+    assert!(plain.value > 0.2, "{}", plain.value);
+    assert!(
+        (fine.value - plain.value / 10.).abs() < 1e-4,
+        "plain {} fine {}",
+        plain.value,
+        fine.value
+    );
+}
+
+/// Grabbing the knob off its centre doesn't move it: a Shift-drag starts from
+/// where the slider was.
+#[test]
+fn grabbing_a_slider_knob_off_centre_does_not_jump_it() {
+    let mut h = SliderHarness::new();
+    let at = h.centre() + Vec2::new(6., 0.);
+    h.button(at, true, egui::Modifiers::NONE);
+    h.button(at, false, egui::Modifiers::NONE);
+    assert_eq!(h.value, 0.);
+    h.drag(at, &[(at + Vec2::new(20., 0.), SHIFT)]);
+    let plain = {
+        let mut p = SliderHarness::new();
+        let c = p.centre();
+        p.drag(c, &[(c + Vec2::new(20., 0.), egui::Modifiers::NONE)]);
+        p.value
+    };
+    assert!(
+        (h.value - plain / 10.).abs() < 1e-4,
+        "{} vs {}",
+        h.value,
+        plain
+    );
+}
+
+/// Pressing or letting go of Shift mid-drag changes the pace without a jump.
+#[test]
+fn shift_pressed_mid_slider_drag_changes_the_pace_without_a_jump() {
+    let none = egui::Modifiers::NONE;
+    let step = |dx: f32| {
+        let mut p = SliderHarness::new();
+        let c = p.centre();
+        p.drag(c, &[(c + Vec2::new(dx, 0.), none)]);
+        p.value
+    };
+    let mut h = SliderHarness::new();
+    let c = h.centre();
+    h.drag(
+        c,
+        &[
+            (c + Vec2::new(40., 0.), none),
+            (c + Vec2::new(40., 0.), SHIFT),
+            (c + Vec2::new(80., 0.), SHIFT),
+            (c + Vec2::new(80., 0.), none),
+            (c + Vec2::new(120., 0.), none),
+        ],
+    );
+    let expected = step(40.) * 2. + step(40.) / 10.;
+    assert!(
+        (h.value - expected).abs() < 1e-3,
+        "{} vs {expected}",
+        h.value
+    );
+}
+
+/// Pressing Shift after dragging past the slider's end lets a small movement
+/// back bring it off the end at once, without crossing 10× the overshoot.
+#[test]
+fn shift_after_dragging_past_a_sliders_end_responds_immediately() {
+    let mut h = SliderHarness::new();
+    let c = h.centre();
+    let far = Pos2::new(h.row.right() + 100., c.y);
+    h.drag(
+        c,
+        &[
+            (far, egui::Modifiers::NONE),
+            (far, SHIFT),
+            (far - Vec2::new(30., 0.), SHIFT),
+        ],
+    );
+    assert!(h.value < 1. && h.value > 0.9, "{}", h.value);
+}

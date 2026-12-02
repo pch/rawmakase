@@ -1337,6 +1337,22 @@ pub(in crate::app) const SLIDER_ROW: f32 = 42.;
 pub(in crate::app) const SLIDER_LABEL: f32 = 18.;
 /// Width of a slider's number field above its rail.
 const SLIDER_VALUE_WIDTH: f32 = 52.;
+/// A drag along a slider's rail. The knob follows the pointer's movement
+/// rather than its position, so Shift can slow it mid-drag without a jump.
+#[derive(Clone, Copy)]
+struct SliderDrag {
+    /// Where on screen the knob would be without the rail's ends holding it.
+    /// Kept unclamped during normal drags, so dragging past an end and back
+    /// returns the knob to the pointer; re-anchored when Shift is pressed, so
+    /// pulling back doesn't cross 10× the overshoot.
+    at: f32,
+    /// The pointer's x in the frame before.
+    pointer: f32,
+    /// Whether Shift was held in the frame before.
+    fine: bool,
+}
+/// How much of the pointer's movement a Shift-dragged slider follows.
+const SLIDER_FINE_DRAG: f32 = 0.1;
 /// Lightroom-style slider. Normalized ranges within ±1 display as integers
 /// (×100), matching Lightroom's numbers while the recipe keeps its units.
 pub(in crate::app) fn slider(
@@ -2015,9 +2031,50 @@ pub(in crate::app) fn slider_styled(
         } else if (response.dragged() || response.clicked() && !(auto && shift))
             && let Some(p) = response.interact_pointer_pos()
         {
-            let v = from_rail(p.x, travel);
-            let v = snap.map_or(v, |snap| (v / snap).round() * snap);
-            *value = v.clamp(start, end);
+            let fine = ui.input(|i| i.modifiers.shift);
+            let drag_id = response.id.with("drag");
+            let knob = to_rail(*value, travel);
+            // A press on the knob holds it where it is; one beside it jumps it there.
+            let grab = |x: f32| {
+                if (x - knob).abs() <= SLIDER_KNOB_HOVERED {
+                    knob
+                } else {
+                    x
+                }
+            };
+            let at = if response.dragged() {
+                let mut drag = ui
+                    .data(|d| d.get_temp::<SliderDrag>(drag_id))
+                    .filter(|_| !response.drag_started())
+                    .unwrap_or_else(|| {
+                        let origin = ui.input(|i| i.pointer.press_origin()).map_or(p.x, |o| o.x);
+                        SliderDrag {
+                            at: grab(origin),
+                            pointer: origin,
+                            fine: false,
+                        }
+                    });
+                if fine && !drag.fine {
+                    drag.at = drag.at.clamp(travel.left(), travel.right());
+                }
+                drag.fine = fine;
+                let delta = p.x - drag.pointer;
+                drag.pointer = p.x;
+                drag.at += if fine {
+                    delta * SLIDER_FINE_DRAG
+                } else {
+                    delta
+                };
+                ui.data_mut(|d| d.insert_temp(drag_id, drag));
+                drag.at
+            } else {
+                grab(p.x)
+            };
+            if at != knob {
+                let v = from_rail(at, travel);
+                let v = snap.map_or(v, |snap| (v / snap).round() * snap);
+                *value = v.clamp(start, end);
+            }
         } else if let Some(nudge) = hovered_nudge(ui, row) {
             // Lightroom's keys over a hovered slider: Up and Down move it by its
             // smallest shown step, ten with Shift.
@@ -2063,13 +2120,13 @@ pub(in crate::app) fn slider_styled(
         };
         response.on_hover_text(if peek_allowed(ui) {
             format!(
-                "Drag to adjust · double-click to reset{auto_tip} · hold the name to see it at \
-                 its default. Drag or type the number for precise edits."
+                "Drag to adjust (Shift: finely) · double-click to reset{auto_tip} · hold the name \
+                 to see it at its default. Drag or type the number for precise edits."
             )
         } else {
             format!(
-                "Drag to adjust · double-click to reset{auto_tip}. Drag or type the number for \
-                 precise edits."
+                "Drag to adjust (Shift: finely) · double-click to reset{auto_tip}. Drag or type \
+                 the number for precise edits."
             )
         });
     });
