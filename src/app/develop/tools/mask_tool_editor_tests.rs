@@ -2220,3 +2220,39 @@ fn a_box_dragged_while_its_mask_is_deleted_samples_nothing() {
         tones
     );
 }
+
+/// A Shift-drag on a Color Range that already holds five samples keeps them all
+/// and says why, rather than dropping them for the new box.
+#[test]
+fn shift_dragging_a_box_on_a_full_color_range_keeps_its_samples() {
+    use crate::model::masks::{
+        ColorSample, MAX_COLOR_SAMPLES, MaskComponent, MaskGroup, MaskShape,
+    };
+    let ctx = egui::Context::default();
+    let full: Vec<ColorSample> = (0..MAX_COLOR_SAMPLES)
+        .map(|i| ColorSample::point([0.5, 0.02 * i as f32, 0.05]))
+        .collect();
+    let range = MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::ColorRange {
+            samples: full.clone(),
+            amount: 0.5,
+        })],
+        ..Default::default()
+    };
+    let mut editor = masking_on(&ctx, striped_photo(), striped_metadata(), vec![range]);
+    editor.select_mask(Some(0), Some(0));
+    let steps = editor.document.edit.history().steps().0.len();
+    drag_box(
+        &mut editor,
+        Pos2::new(60., 60.),
+        Pos2::new(120., 120.),
+        egui::Modifiers::SHIFT,
+    );
+    assert_eq!(color_samples(&editor, 0), full);
+    assert_eq!(editor.document.edit.history().steps().0.len(), steps);
+    assert!(
+        editor.messages.line().contains("five"),
+        "{}",
+        editor.messages.line()
+    );
+}

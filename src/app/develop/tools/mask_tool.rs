@@ -18,6 +18,7 @@ use crate::model::masks::{
 };
 use crate::model::params::LocalParameterId;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use std::sync::Arc;
 
 /// Strokes drawn as they were painted kept at once while their render comes.
 const MAX_PAINTED: usize = 4;
@@ -168,7 +169,24 @@ pub(in crate::app) struct MaskTool {
     /// The mask the vectorscope stays on with any tool, once its label there is
     /// clicked ([`Editor::scope_pin`]).
     scope_pin: Option<ScopePin>,
+    /// The photo reduced, and a renderer, for sampling boxes from, kept for the
+    /// next box of the same photo ([`Editor::developed_labs`]).
+    box_source: Option<BoxSource>,
 }
+/// What a box is sampled from: the photo it was made for, reduced to
+/// [`BOX_SOURCE_EDGE`], and a renderer keeping its stages between boxes. A
+/// render of the whole photo instead takes seconds on the UI thread.
+struct BoxSource {
+    photo: std::sync::Weak<crate::camera_data::CameraImage>,
+    reduced: crate::camera_data::CameraImage,
+    renderer: crate::develop::PreviewRenderer,
+}
+/// The long edge of the reduced photo boxes are sampled from: twice the
+/// rendering's, as the vectorscope reduces its photo.
+const BOX_SOURCE_EDGE: u32 = 2 * BOX_SAMPLE_EDGE;
+/// The long edge a sampled box is rendered at: enough to tell an object's
+/// colors apart; on a 6 MP decode, about 0.15 s once the renderer is warm.
+const BOX_SAMPLE_EDGE: u32 = 768;
 /// A mask the vectorscope is pinned to: its index, and the mask list's identity
 /// when it was pinned. Deleting or duplicating a mask moves the index with it;
 /// once an Undo, a History click, a preset or another photo brings other masks,
@@ -213,6 +231,7 @@ impl Default for MaskTool {
             hovered_row: None,
             live: None,
             painted: Vec::new(),
+            box_source: None,
             scope_pin: None,
         }
     }
@@ -937,7 +956,9 @@ impl Editor {
             lab,
         ) {
             (MaskShape::ColorRange { samples, .. }, Some(lab)) => {
-                add_sample(samples, ColorSample::point(lab), shift);
+                if !add_sample(samples, ColorSample::point(lab), shift) {
+                    self.messages.warn(FULL_SAMPLES);
+                }
             }
             (MaskShape::LuminanceRange { low, high, .. }, Some(lab)) => {
                 let l = lab[0].clamp(0., 1.);
@@ -1165,19 +1186,35 @@ impl Editor {
     /// The Oklab colors of the developed photo in the box from `from` to `to`
     /// (fractions of the photo's width and height), from a reduced rendering:
     /// at least the one pixel under the box, however small it is.
-    fn developed_labs(&self, from: [f32; 2], to: [f32; 2]) -> Vec<[f32; 3]> {
-        /// The long edge sampled boxes are rendered at: enough to tell an
-        /// object's colors apart, quick enough to render as the drag ends.
-        const SAMPLE_EDGE: u32 = 768;
-        let Some(im) = self.document.full() else {
+    fn developed_labs(&mut self, from: [f32; 2], to: [f32; 2]) -> Vec<[f32; 3]> {
+        let Some(im) = self.document.full().cloned() else {
             return Vec::new();
         };
         let recipe = self.range_source_recipe();
-        let Ok(r) = recipe.checked() else {
+        if recipe.validate().is_err() {
             return Vec::new();
-        };
-        let Ok(out) = crate::develop::render(im, &r, SAMPLE_EDGE, rawmakase_cancel::Cancel::NEVER)
-        else {
+        }
+        let kept = &mut self.view.masking.box_source;
+        if !kept
+            .as_ref()
+            .is_some_and(|k| std::ptr::eq(k.photo.as_ptr(), Arc::as_ptr(&im)))
+        {
+            // The last photo's copy goes before the next is reduced.
+            *kept = None;
+            *kept = Some(BoxSource {
+                photo: Arc::downgrade(&im),
+                reduced: crate::develop::preview(&im, BOX_SOURCE_EDGE),
+                renderer: crate::develop::PreviewRenderer::default(),
+            });
+        }
+        let source = kept.as_mut().expect("kept above");
+        let Ok(out) = source.renderer.render(
+            &source.reduced,
+            &recipe,
+            BOX_SAMPLE_EDGE,
+            None,
+            rawmakase_cancel::Cancel::NEVER,
+        ) else {
             return Vec::new();
         };
         let (w, h) = (out.width as f32, out.height as f32);
@@ -1213,8 +1250,10 @@ impl Editor {
         };
         match &mut self.document.edit.recipe_mut().masks[m].components[c].shape {
             MaskShape::ColorRange { samples, .. } => {
-                if let Some(sample) = masks::area_sample(&labs) {
-                    add_sample(samples, sample, shift);
+                if let Some(sample) = masks::area_sample(&labs)
+                    && !add_sample(samples, sample, shift)
+                {
+                    self.messages.warn(FULL_SAMPLES);
                 }
             }
             MaskShape::LuminanceRange { low, high, .. } => {
@@ -1811,16 +1850,22 @@ const LOCAL_GROUPS: [&[LocalParameterId]; 6] = {
         &[ColorHue, ColorSaturation],
     ]
 };
-/// Adds `sample` to a Color Range's `samples` with Shift, while there is room
-/// for another; otherwise it replaces them, as a click or drag without Shift
-/// picks again in Lightroom.
-fn add_sample(samples: &mut Vec<ColorSample>, sample: ColorSample, shift: bool) {
-    if shift && samples.len() < MAX_COLOR_SAMPLES {
+/// Adds `sample` to a Color Range's `samples` with Shift; without, it replaces
+/// them, as a click or drag without Shift picks again in Lightroom. Returns
+/// false, changing nothing, when Shift finds them full.
+fn add_sample(samples: &mut Vec<ColorSample>, sample: ColorSample, shift: bool) -> bool {
+    if !shift {
+        *samples = vec![sample];
+    } else if samples.len() < MAX_COLOR_SAMPLES {
         samples.push(sample);
     } else {
-        *samples = vec![sample];
+        return false;
     }
+    true
 }
+/// Said when Shift adds a sample to a full Color Range.
+const FULL_SAMPLES: &str =
+    "A Color Range holds up to five samples; click or drag without Shift to pick again";
 /// The brush stroke at `at` in `recipe`'s masks, if it is one.
 fn stroke_at(recipe: &crate::model::recipe::Recipe, (m, c, s): StrokeAt) -> Option<&BrushStroke> {
     match &recipe.masks.get(m)?.components.get(c)?.shape {

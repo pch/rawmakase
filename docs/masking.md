@@ -127,7 +127,8 @@ model's; removing the sky model removes it.
   **Shift+M** (Radial Gradient), **Shift+J** (Color Range). Gradients are drawn by
   dragging on the photo. Color Range samples the color you click, or the colors in a
   box you drag over an object; with a Color Range selected, a click or box picks
-  again, and with **Shift** adds a sample, up to five, as in Lightroom. Luminance
+  again, and with **Shift** adds a sample, up to five, as in Lightroom (a sixth is
+  refused, keeping the five). Luminance
   Range starts at the brightest half and has Range and Falloff sliders; click a
   tone to select tones like it, or drag a box to select the tones in it.
 - **Mask list:** click to select, click the selected mask again to select none
@@ -171,7 +172,8 @@ model's; removing the sky model removes it.
   chromaticity for Color Range, Oklab lightness for Luminance Range).
 - A box's Color Range sample is one sample, as in Lightroom: the median
   chromaticity and lightness of the box's pixels (from a rendering 768 pixels on
-  its long edge), with a spread that takes in nine in ten of them. It selects
+  its long edge of the photo reduced to twice that, kept for the photo's next
+  box; on a 6 MP decode about 0.15 s, close to a click's sample), with a spread that takes in nine in ten of them. It selects
   fully out to its spread, then fades as a click's sample does with Refine. A
   box's Luminance Range runs from the 5th to the 95th percentile of its
   lightness. A recipe with a box sample is saved as schema 16, so releases
