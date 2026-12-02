@@ -209,12 +209,19 @@ impl MaskTool {
         }
     }
     /// Masking was left, by Done or any other way (the rail, another tool's
-    /// key): the shape waiting to be drawn goes, and a gradient being drawn
-    /// for it, so neither waits outside Masking to be dropped later. No press
-    /// is spent here; [`Editor::close_masking`] spends the one made for it,
-    /// and a tool changed by a click elsewhere had none.
+    /// key, Before/After): the shape waiting to be drawn goes, and a
+    /// gradient being drawn for it, so neither waits outside Masking to be
+    /// dropped later. A press held for it is spent from the photo's next
+    /// frame on ([`SpentPress::spend_held`]); [`Editor::close_masking`]
+    /// has spent it already.
     pub(in crate::app) fn left(&mut self) {
-        self.pending = None;
+        if self.pending.take().is_some() || matches!(self.drag, Drag::Create(_)) {
+            self.spent.spend_held();
+        }
+        self.end_gradient();
+    }
+    /// Ends a gradient being drawn: its shape no longer waits.
+    fn end_gradient(&mut self) {
         if matches!(self.drag, Drag::Create(_)) {
             self.drag = Drag::None;
         }
@@ -292,9 +299,7 @@ impl MaskTool {
     fn drop_waiting(&mut self, ctx: &egui::Context) {
         if self.pending.take().is_some() {
             self.spent.spend(ctx);
-            if matches!(self.drag, Drag::Create(_)) {
-                self.drag = Drag::None;
-            }
+            self.end_gradient();
         }
     }
     /// Shows a mask a selection just made in `list`, with its overlay.
@@ -463,6 +468,8 @@ impl Editor {
     /// adds `kind` to the selected mask with `op`.
     pub(in crate::app) fn create_mask(&mut self, kind: Kind, op: Option<MaskOp>) {
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
+        // A gradient being drawn is not made of what is chosen now.
+        self.view.masking.end_gradient();
         let op = op.filter(|_| self.selected_mask().is_some());
         // Refused before a gradient or range is drawn for it.
         if op.is_some()

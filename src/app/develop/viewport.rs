@@ -625,7 +625,9 @@ impl Editor {
             && (rect.width() > area.width() + 0.5 || rect.height() > area.height() + 0.5);
         // Holding Space pans while an eyedropper is open, as in Lightroom.
         let space = ui.input(|i| i.key_down(egui::Key::Space));
-        let picking = self.view.picks_color() && !space && !self.view.compare.shows_before();
+        // Nor while the tool keeps the pointer (a spent press).
+        let picking =
+            self.view.picks_color() && !space && !self.view.compare.shows_before() && !tool_overlay;
         let hand = !tool_owns_pointer && (!self.view.picks_color() || space);
         if zoomed_in
             && hand

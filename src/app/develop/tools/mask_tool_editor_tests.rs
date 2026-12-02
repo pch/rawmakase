@@ -1862,6 +1862,71 @@ fn shift_w_drops_the_gradient_waiting_to_be_drawn() {
     assert_eq!(editor.document.edit.recipe().masks, [brush_mask("A")]);
 }
 
+/// A key that leaves Masking (White Balance's W, Before/After's Y) while
+/// the press made to draw the waiting gradient is held: its release on the
+/// photo zooms nothing and picks no white balance.
+#[test]
+fn the_release_of_a_press_held_through_a_key_that_leaves_masking_does_nothing() {
+    use crate::app::develop::state::Tool;
+    use crate::app::develop::tools::mask_tool::Kind;
+    for key in [egui::Key::W, egui::Key::Y] {
+        let ctx = egui::Context::default();
+        let mut editor = masking_on_photo(&ctx, vec![brush_mask("A")]);
+        in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Linear, None));
+        let before = editor.document.edit.recipe().clone();
+        // On the photo in both views: Y puts Before beside it.
+        let away = Pos2::new(40., 100.);
+        photo_frame(
+            &mut editor,
+            vec![egui::Event::PointerMoved(away), primary(away, true)],
+        );
+        let k = |pressed| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        shortcut_frame(&mut editor, vec![k(true), k(false)]);
+        assert!(!editor.view.is(Tool::Mask), "{key:?} leaves Masking");
+        photo_frame(&mut editor, vec![primary(away, false)]);
+        photo_frame(&mut editor, vec![]);
+        assert!(!editor.view.zoom.on, "{key:?}: not zoomed");
+        assert_eq!(*editor.document.edit.recipe(), before, "{key:?}: no edit");
+    }
+}
+
+/// A gradient being drawn when another gradient or a brush is chosen is
+/// drawn no further: nothing is made on release from its start.
+#[test]
+fn a_gradient_replaced_while_drawn_is_not_made_on_release() {
+    use crate::app::develop::tools::mask_tool::Kind;
+    for next in [Kind::Radial, Kind::Brush] {
+        let ctx = egui::Context::default();
+        let mut editor = masking_on_photo(&ctx, vec![brush_mask("A")]);
+        in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Linear, None));
+        let at = Pos2::new(100., 40.);
+        photo_frame(
+            &mut editor,
+            vec![egui::Event::PointerMoved(at), primary(at, true)],
+        );
+        for k in 1..=2 {
+            photo_frame(
+                &mut editor,
+                vec![egui::Event::PointerMoved(
+                    at + Vec2::new(0., 10. * k as f32),
+                )],
+            );
+        }
+        in_edit_frame(&ctx, &mut editor, |e| e.create_mask(next, None));
+        let masks = editor.document.edit.recipe().masks.clone();
+        let end = at + Vec2::new(0., 40.);
+        photo_frame(&mut editor, vec![egui::Event::PointerMoved(end)]);
+        photo_frame(&mut editor, vec![primary(end, false)]);
+        assert_eq!(editor.document.edit.recipe().masks, masks, "{next:?}");
+    }
+}
+
 /// Another tool's key leaves Masking as Done does: the gradient waiting
 /// for the selected mask's Subtract goes with it.
 #[test]
@@ -2014,6 +2079,30 @@ fn clicks_after_a_spent_release_past_the_double_click_time_each_zoom() {
     assert!(editor.view.zoom.on, "the first click zooms in");
     click_at(&mut editor, away, 10.55);
     assert!(!editor.view.zoom.on, "the second zooms out");
+}
+
+/// A click is where it was let go, as egui counts it, though the pointer
+/// moved on in the same frame: after a spent release, a click there and
+/// another on the same spot are a double-click, which zooms in once.
+#[test]
+fn a_click_is_where_it_was_let_go() {
+    let ctx = egui::Context::default();
+    let mut editor = subtract_waiting_after_delete(&ctx);
+    let away = Pos2::new(40., 160.);
+    spent_click_at(&mut editor, away, 10.);
+    photo_frame_at(&mut editor, 10.2, vec![primary(away, true)]);
+    photo_frame_at(
+        &mut editor,
+        10.25,
+        vec![
+            primary(away, false),
+            egui::Event::PointerMoved(Pos2::new(160., 40.)),
+        ],
+    );
+    assert!(editor.view.zoom.on, "the first click zooms in");
+    photo_frame_at(&mut editor, 10.3, vec![egui::Event::PointerMoved(away)]);
+    click_at(&mut editor, away, 10.35);
+    assert!(editor.view.zoom.on, "the second is no toggle");
 }
 
 /// After a spent release, a double-click zooms in once: its second click is

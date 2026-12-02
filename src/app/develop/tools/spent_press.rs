@@ -25,7 +25,12 @@ use eframe::egui::{self, NUM_POINTER_BUTTONS, PointerButton, Pos2};
 ///
 /// Another tool opened while it is still held (its key pressed with the
 /// button down) is not kept from it: that tool's own drag still starts.
-/// The viewport's pan and zoom are.
+/// The viewport's pan and zoom are, and an eyedropper's pick.
+///
+/// A drop outside a UI pass (a selection finishing, or a command, while
+/// the window is hidden) reads the buttons of the pass before as if they
+/// were the next one's: egui offers no way to tell. The next pass's click,
+/// or its press while held, is then spent with it.
 #[derive(Debug, Default)]
 pub(in crate::app) struct SpentPress {
     /// The egui pass of the drop that spent the buttons, while any is held.
@@ -43,13 +48,25 @@ struct Clicks {
     last: Option<(f64, Pos2)>,
     /// When the click before that one was.
     before: Option<f64>,
-    /// Whether this frame's click is a second or third in a row, counted
-    /// here while a spent release is recent enough for egui to count it;
-    /// `None` leaves it to egui.
-    repeated: Option<bool>,
+    /// Whether the click of the egui pass given is a second or third in a
+    /// row, counted here while a spent release is recent enough for egui to
+    /// count it. Any other pass's click, or one in a pass the photo didn't
+    /// follow (none drawn yet), is egui's to count.
+    repeated: Option<(u64, bool)>,
 }
 
+/// [`SpentPress::since`] for buttons spent as the next frame the photo
+/// runs began.
+const HELD: u64 = u64::MAX;
+
 impl SpentPress {
+    /// The shape waiting to be drawn was dropped where the photo's buttons
+    /// can't be read (the tool changed): the buttons held as the photo's
+    /// next frame begins are spent until all are up. With none held, the
+    /// photo's next frame is no one's.
+    pub(in crate::app) fn spend_held(&mut self) {
+        self.since.get_or_insert(HELD);
+    }
     /// A waiting shape was dropped now: whatever button is held, or was
     /// pressed or let go in this pass, was pressed to draw it. In a pass
     /// whose photo has not run yet, that includes a press that began in it.
@@ -98,49 +115,72 @@ impl SpentPress {
                 spent
             }
         });
+        // Where it was let go, as egui counts it.
         let click = ctx.input(|i| {
+            let released = i.events.iter().rev().find_map(|e| match e {
+                egui::Event::PointerButton {
+                    pos,
+                    pressed: false,
+                    ..
+                } => Some(*pos),
+                _ => None,
+            });
+            let at = released.or(i.pointer.interact_pos());
             i.pointer
                 .any_click()
-                .then(|| i.pointer.interact_pos().map(|at| (i.time, at)))
+                .then_some(at)
                 .flatten()
+                .map(|at| (i.time, at))
         });
         let (delay, distance) = ctx.options(|o| {
             let i = &o.input_options;
             (i.max_double_click_delay, i.max_click_dist)
         });
-        self.clicks.click(click, spent, delay, distance);
+        self.clicks.click(pass, click, spent, delay, distance);
         spent
     }
 
-    /// Whether `response`'s click in this frame is a second or third in a
-    /// row. egui counts a spent release as a click; this does not.
+    /// Whether `response` was clicked with the primary button in this frame,
+    /// a second or third time in a row. egui counts a spent release as a
+    /// click; this does not.
     pub(in crate::app) fn repeated_click(&self, response: &egui::Response) -> bool {
-        self.clicks
-            .repeated
-            .unwrap_or_else(|| response.double_clicked() || response.triple_clicked())
+        let pass = response.ctx.cumulative_pass_nr();
+        response.clicked_by(PointerButton::Primary)
+            && match self.clicks.repeated {
+                Some((counted, repeated)) if counted == pass => repeated,
+                _ => response.double_clicked() || response.triple_clicked(),
+            }
     }
 }
 
 impl Clicks {
-    /// This frame's click, if any, at `(time, where)`; `spent` when it is a
-    /// spent release. egui makes a click the second of a double when it
-    /// comes within `delay` seconds and `distance` points of the click
-    /// before, and the third of a triple within twice `delay` of the click
-    /// before that; so does this, leaving out spent releases.
-    fn click(&mut self, click: Option<(f64, Pos2)>, spent: bool, delay: f64, distance: f32) {
+    /// The click of egui pass `pass`, if any, at `(time, where)`; `spent`
+    /// when it is a spent release. egui makes a click the second of a
+    /// double when it comes within `delay` seconds and `distance` points of
+    /// the click before, and the third of a triple within twice `delay` of
+    /// the click before that; so does this, leaving out spent releases.
+    fn click(
+        &mut self,
+        pass: u64,
+        click: Option<(f64, Pos2)>,
+        spent: bool,
+        delay: f64,
+        distance: f32,
+    ) {
         self.repeated = None;
         let Some((now, at)) = click else {
             return;
         };
         if spent {
             self.spent = Some(now);
+            self.repeated = Some((pass, false));
             return;
         }
         if self.spent.is_some_and(|t| now - t < 2. * delay) {
             let near = self.last.is_some_and(|(_, p)| p.distance(at) < distance);
             let double = self.last.is_some_and(|(t, _)| now - t < delay);
             let triple = self.before.is_some_and(|t| now - t < 2. * delay);
-            self.repeated = Some(near && (double || triple));
+            self.repeated = Some((pass, near && (double || triple)));
         }
         self.before = self.last.map(|(t, _)| t);
         self.last = Some((now, at));
