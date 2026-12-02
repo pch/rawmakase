@@ -1171,10 +1171,14 @@ fn trash_item(
         .iter()
         .find(|(ours, _)| ours.file_name().map(caseless) == Some(caseless(OsStr::new(&name))))
         .map(|(_, there)| there);
+    // Only masters whose names fold as its name does are looked at: the
+    // drive can't take any other for it.
     let there = compared.and_then(|compared| {
+        let folded = caseless(compared.path.file_name()?);
         target
             .masters
             .iter()
+            .filter(|(n, _)| caseless(n) == folded)
             .find(|(n, _)| {
                 cx.disk
                     .entry(&target.dir.join(n))
@@ -1399,6 +1403,13 @@ fn renamed(
         }
         if composed {
             all = all.iter().map(|n| super::proof::composed(n)).collect();
+        }
+        // Two of its files renamed to one name (`img.xmp` and `IMG.xmp`
+        // where the drive tells case apart, both `img-2.xmp` there): no
+        // number tells them apart.
+        let keys: HashSet<String> = all.iter().map(|n| target.rules.key(n)).collect();
+        if keys.len() < all.len() {
+            return Err("Its sidecars can't be renamed to match.".into());
         }
         let free = all
             .iter()

@@ -888,3 +888,20 @@ fn a_merge_from_a_share_planned_without_the_trash_runs_as_planned() -> Result<()
     );
     Ok(())
 }
+
+/// Where the drive tells case apart, a photo whose sidecars differ only in
+/// case would have them renamed to one name: it isn't kept as well.
+#[test]
+fn a_photo_whose_sidecars_would_take_one_name_is_not_kept_as_well() {
+    let fx = fixture(&["a/d1/img.NEF", "a/d1/img.xmp", "b/d1/img.NEF"]);
+    std::fs::write(fx.root.join("a/d1/IMG.xmp"), b"another sidecar").unwrap();
+    if std::fs::read(fx.root.join("a/d1/img.xmp")).unwrap() == b"another sidecar" {
+        // One file under both names: this drive folds case.
+        return;
+    }
+    let plan = planned(&fx, moving(&fx, "a/d1", "b"), &Faulty::default(), KEEP_BOTH);
+    let [m] = &plan.summary().merges[..] else {
+        panic!("{:?}", plan.summary())
+    };
+    assert_eq!((m.collisions, m.collisions_unnamed), (1, 1), "{m:?}");
+}
