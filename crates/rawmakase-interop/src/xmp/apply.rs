@@ -2,6 +2,7 @@ use super::PhotoMeasures;
 use super::Preset;
 use crate::lens::lensfun::installed::Handle;
 use crate::model::camera_raw as crs;
+use crate::model::color_grading::Region;
 use crate::model::recipe::Recipe;
 use crate::{camera_data::Metadata, camera_profiles::CameraProfile};
 use anyhow::{Context, Result, ensure};
@@ -772,20 +773,19 @@ impl Preset {
 
     fn apply_grading(&self, settings: &mut Settings<'_>, r: &mut Recipe) -> Result<()> {
         let v = settings.values;
-        // The shadows are grading[0], the highlights grading[2].
-        for (n, i) in [0, 2].into_iter().enumerate() {
-            settings.assign(crs::SPLIT_TONING_HUE[n], &mut r.grading[i][0], 0., 1.)?;
-            settings.assign(
-                crs::SPLIT_TONING_SATURATION[n],
-                &mut r.grading[i][1],
-                0.,
-                1.,
-            )?;
-            settings.assign(crs::COLOR_GRADE_LUM[n], &mut r.grading[i][2], -1., 1.)?;
+        for (n, region) in [Region::Shadows, Region::Highlights]
+            .into_iter()
+            .enumerate()
+        {
+            let [hue, saturation, luminance] = region.grade_mut(r);
+            settings.assign(crs::SPLIT_TONING_HUE[n], hue, 0., 1.)?;
+            settings.assign(crs::SPLIT_TONING_SATURATION[n], saturation, 0., 1.)?;
+            settings.assign(crs::COLOR_GRADE_LUM[n], luminance, -1., 1.)?;
         }
-        settings.assign(crs::COLOR_GRADE_MIDTONE_HUE, &mut r.grading[1][0], 0., 1.)?;
-        settings.assign(crs::COLOR_GRADE_MIDTONE_SAT, &mut r.grading[1][1], 0., 1.)?;
-        settings.assign(crs::COLOR_GRADE_MIDTONE_LUM, &mut r.grading[1][2], -1., 1.)?;
+        let [hue, saturation, luminance] = Region::Midtones.grade_mut(r);
+        settings.assign(crs::COLOR_GRADE_MIDTONE_HUE, hue, 0., 1.)?;
+        settings.assign(crs::COLOR_GRADE_MIDTONE_SAT, saturation, 0., 1.)?;
+        settings.assign(crs::COLOR_GRADE_MIDTONE_LUM, luminance, -1., 1.)?;
         settings.assign(crs::SPLIT_TONING_BALANCE, &mut r.effects.balance, -1., 1.)?;
         // Adobe's pre-Color-Grading split toning used full tonal overlap.
         // Only split-tone records without any modern grading keys imply that mode.
@@ -793,15 +793,15 @@ impl Preset {
             && !v.keys().any(|key| key.starts_with("ColorGrade"))
         {
             r.effects.blending = 1.;
-            r.grading[1] = [0.; 3];
-            r.grading[0][2] = 0.;
-            r.grading[2][2] = 0.;
-            r.effects.global_grade = [0.; 3];
+            *Region::Midtones.grade_mut(r) = [0.; 3];
+            Region::Shadows.grade_mut(r)[2] = 0.;
+            Region::Highlights.grade_mut(r)[2] = 0.;
+            *Region::Global.grade_mut(r) = [0.; 3];
         }
         settings.assign(crs::COLOR_GRADE_BLENDING, &mut r.effects.blending, 0., 1.)?;
         let global = crs::COLOR_GRADE_GLOBAL
             .iter()
-            .zip(&mut r.effects.global_grade);
+            .zip(Region::Global.grade_mut(r));
         for (i, (slider, value)) in global.enumerate() {
             settings.assign(*slider, value, if i == 2 { -1. } else { 0. }, 1.)?;
         }
