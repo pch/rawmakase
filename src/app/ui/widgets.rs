@@ -1912,7 +1912,14 @@ pub(in crate::app) fn slider_styled(
                                 .clamp_existing_to_range(false)
                                 .speed(span * scale / 500.)
                                 .custom_formatter(move |v, _| format_value(v, decimals, signed))
-                                .custom_parser(|s| s.trim().trim_start_matches('+').parse().ok()),
+                                // NaN parses, but egui's limits would make it a range end.
+                                .custom_parser(|s| {
+                                    s.trim()
+                                        .trim_start_matches('+')
+                                        .parse()
+                                        .ok()
+                                        .filter(|n: &f64| !n.is_nan())
+                                }),
                         ),
                         name.unwrap_or(label),
                     )
@@ -3390,6 +3397,15 @@ mod slider_tests {
         assert_eq!(type_into_exposure(0., "-7.5"), -7.5);
         assert_eq!(type_into_exposure(0., "9"), 8.);
         assert_eq!(type_into_exposure(0., "1.25"), 1.25);
+    }
+
+    #[test]
+    fn typed_nan_changes_nothing() {
+        // NaN parses as a number, which egui's limits would make a range end.
+        for typed in ["nan", "NaN", "+nan", "-nan", "inf"] {
+            let expected = if typed == "inf" { 8. } else { 1.5 };
+            assert_eq!(type_into_exposure(1.5, typed), expected, "{typed}");
+        }
     }
 
     /// Exposure's number field dragged by `dx` points from `start`.
