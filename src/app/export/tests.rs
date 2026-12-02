@@ -2494,6 +2494,69 @@ fn remove_person_info_leaves_peoples_keywords_out() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A keyword that names a person only once the Export dialog is open (a face named in
+/// another window, say) stays out of the file's name with Remove Person Info, as it
+/// stays out of its metadata: the names' keywords are those of the catalog when Export
+/// is pressed.
+#[test]
+fn remove_person_info_leaves_out_a_person_named_after_export_was_chosen() -> anyhow::Result<()> {
+    let (dir, mut e, ids, _ctx) = editor()?;
+    let library = e.core.library.as_mut().unwrap();
+    let catalog = library.session.catalog_mut_for_tests();
+    catalog.add_keywords(
+        &[ids[0]],
+        &[vec!["Trip".into()], vec!["People".into(), "Ann".into()]],
+    )?;
+    catalog.set_finds_people(true)?;
+    library.select(Some(ids[0]));
+    let scope = e.export_scope().expect("the photo");
+    // Ann is no one yet: the Example names the file by her keyword.
+    assert_eq!(
+        scope.photos[0].fields.keywords_without_people.as_deref(),
+        Some("Ann, Trip")
+    );
+    // Another connection names a face Ann, by the photo's keyword.
+    let mut other = crate::catalog::Catalog::open(dir.path().join("test.rawmakase"))?;
+    let saved = other.save_face_scans(&[crate::catalog::FaceScan {
+        photo: ids[0],
+        model: "m".into(),
+        identity: crate::storage::Identity {
+            size: 1,
+            modified_ns: 1,
+            prefix_hash: "0".into(),
+        },
+        size: (800, 600),
+        orientation: Some(1),
+        faces: vec![crate::catalog::FoundFace {
+            bbox: [0.1, 0.1, 0.2, 0.2],
+            score: 1.,
+            pixels: 100.,
+            landmarks: [[0.; 2]; 5],
+            embedding: vec![1., 0.],
+        }],
+    }])?;
+    other.name_faces(&saved.added, "Ann")?;
+    let batch = e.batch_photos(&scope, false, true)?;
+    let mut named = settings(&dir.path().join("out"));
+    named.choose_tokens("{{com.adobe.keywords}}");
+    named.remove_person = true;
+    let name = named
+        .file_name_for(
+            &batch[0].source,
+            &crate::export_settings::NameContext {
+                index: 0,
+                total: 1,
+                fields: &batch[0].naming,
+            },
+        )
+        .0;
+    assert_eq!(name, "Trip.tif");
+    // Without Remove Person Info the names are as the Example showed them.
+    let kept = e.batch_photos(&scope, false, false)?;
+    assert_eq!(kept[0].naming.keywords, "Ann, Trip");
+    Ok(())
+}
+
 /// Remove Person Info leaves a person's name out of the file written, also where it is a
 /// parent of another of the photo's keywords (People > Zelda Quokka > Birthday): that
 /// keyword is written alone, without the names down to the person's.

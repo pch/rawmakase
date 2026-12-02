@@ -78,6 +78,7 @@ pub use db::assert_shape as assert_sql_shape;
 pub use defaults::{CameraExifReader, ImportOptions, MetadataDefaults, NewPhotoDefaults};
 pub use descriptive::MetadataSnapshot;
 pub use develop_history::{HistoryNotRead, HistoryUpdate, SavedHistory, SavedStep, StoredHistory};
+pub use edit_records::{ExportRead, PeopleInExport};
 pub use edit_rows::EditRowSnapshot;
 pub use editable_previews::{
     EditablePreview, RAWMAKASE_DNG, file_name as editable_preview_file_name,

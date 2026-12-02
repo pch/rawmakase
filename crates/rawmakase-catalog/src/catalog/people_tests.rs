@@ -2145,3 +2145,34 @@ fn an_undo_that_takes_someone_over_says_so() -> Result<()> {
     assert!(!cat.restore_people(&removed.after)?.took_over);
     Ok(())
 }
+
+/// What an export reads is read in one snapshot: the same records, UUIDs, people's
+/// keywords, keyword tree and named faces the separate reads give, so a change on
+/// another connection between them (Synchronize Folder) can't pair one photo's
+/// keywords with another state's people.
+#[test]
+fn an_export_reads_its_photos_and_people_together() -> Result<()> {
+    let (_dir, mut cat, ids) = catalog()?;
+    let saved = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.4, 0.4)])])?;
+    cat.name_faces(&saved.added, "Ann")?;
+    let as_text = |v: &dyn std::fmt::Debug| format!("{v:?}");
+    let regions = cat.export_read(&ids, PeopleInExport::AsRegions(MODEL))?;
+    assert_eq!(
+        as_text(&regions.records),
+        as_text(&cat.photo_records(&ids)?)
+    );
+    assert_eq!(regions.uuids, cat.photo_uuids(&ids)?);
+    let named: Vec<NamedFaces> = ids
+        .iter()
+        .map(|id| cat.named_faces(*id, MODEL))
+        .collect::<Result<_>>()?;
+    assert_eq!(regions.named_faces, named);
+    assert_eq!(regions.named_faces[0].faces.len(), 1);
+    assert!(regions.person_keywords.is_empty() && regions.keyword_tree.is_empty());
+    let left_out = cat.export_read(&ids, PeopleInExport::LeftOut)?;
+    assert_eq!(left_out.person_keywords, cat.person_keywords()?);
+    assert!(!left_out.person_keywords.is_empty());
+    assert_eq!(left_out.keyword_tree, cat.keyword_tree()?);
+    assert!(left_out.named_faces.is_empty());
+    Ok(())
+}
