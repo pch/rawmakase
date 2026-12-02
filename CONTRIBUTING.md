@@ -74,6 +74,13 @@ first.
   once rather than over several rounds.
 - One concern per pull request. Say what changed, why, and how you checked it,
   including what you could not check (no GPU, no private corpus).
+- For UI or visual changes, attach screenshots to the pull request instead of
+  committing image files to the repository. With push access, upload them from
+  the command line using `gh pr create --attach`, `gh pr edit --attach`, or
+  `gh pr comment --attach` (see
+  [attaching files with GitHub CLI](https://docs.github.com/en/github-cli/github-cli/attaching-files-with-github-cli));
+  otherwise paste or drag them into the pull request description or a comment on
+  GitHub.
 - Have the change reviewed before you open the pull request. Run at least one
   adversarial review round on it, by another person or by a coding agent,
   preferably from a different model provider than the one that wrote it. Follow
@@ -81,7 +88,8 @@ first.
   finds, and say in the pull request how the change was reviewed. A problem caught
   before the pull request costs everyone less than one caught after it.
 - Commit only the files you changed. Never commit RAW files, Adobe profiles,
-  Lightroom catalogs, private photos or paths from your own machine.
+  Lightroom catalogs, private photos, pull request screenshots or paths from your
+  own machine.
 - Update the docs a change makes wrong in the same pull request: the code map when
   a module moves, the architecture guide when ownership or a dependency changes.
 - We can't promise to merge every pull request, even a good one. A change may not
