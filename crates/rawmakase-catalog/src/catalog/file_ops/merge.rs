@@ -420,7 +420,8 @@ pub(super) fn root_clash_at(
 /// there stays outside the catalog. A root added so is no step of a file
 /// operation: older releases read it as any root Add Folder added. `None`,
 /// adding none, when the catalog has a root at, around or in one of them
-/// now.
+/// now, or one of them is no longer a directory itself or now holds the
+/// catalog or RAWmakase's own files.
 ///
 /// Nor is it journalled: a process that ends after it is added and before
 /// anything is merged into it leaves it in the catalog, an empty root
@@ -441,6 +442,18 @@ pub(super) fn adopt(
     dirs.dedup();
     if dirs.is_empty() {
         return Ok(Some(Vec::new()));
+    }
+    // Each is still a directory itself, not a link, and holds nothing of
+    // RAWmakase's own, as when it was planned.
+    for dir in &dirs {
+        let plain = std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+            && std::fs::canonicalize(dir).is_ok_and(|p| &p == *dir);
+        if !plain
+            || super::plan::protected(&catalog.opener, dir)
+            || super::tree::holds_own(catalog, dir)
+        {
+            return Ok(None);
+        }
     }
     let computer = catalog.opener.computer.id.clone();
     // A root there now ends the transaction with an error, so the roots

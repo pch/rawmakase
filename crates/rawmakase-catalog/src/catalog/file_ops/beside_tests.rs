@@ -321,6 +321,35 @@ fn a_folder_the_catalog_doesn_t_know_on_another_drive_is_merged_with_by_copies()
     Ok(())
 }
 
+/// A folder of its name made a link after the question is no folder to
+/// make a root of: nothing changes, and no root is left.
+#[cfg(unix)]
+#[test]
+fn a_folder_there_made_a_link_after_the_question_becomes_no_root() -> Result<()> {
+    let (mut fx, top) = lightroom();
+    std::fs::create_dir(top.join("2022"))?;
+    let mut plan = fx.plan(beside(&fx, &["2022"], &top));
+    plan.choose(Some(MergeChoice::default()));
+    std::fs::remove_dir(top.join("2022"))?;
+    std::fs::create_dir(top.join("elsewhere"))?;
+    std::os::unix::fs::symlink(top.join("elsewhere"), top.join("2022"))?;
+    let trash = FakeTrash::new(&fx);
+    let refused = execute::execute_with(
+        &mut fx.cat,
+        plan.confirm(),
+        &trash,
+        Cancel::NEVER,
+        &Faulty::default(),
+    );
+    assert!(
+        matches!(&refused, Err(FileOpError::Destination(why)) if why.contains("changed")),
+        "{refused:?}"
+    );
+    assert_eq!(fx.cat.roots()?.len(), 1, "no root left");
+    assert!(fx.root.join("2022/a.NEF").is_file());
+    Ok(())
+}
+
 #[test]
 fn left_where_it_is_or_changed_after_the_question_nothing_changes() -> Result<()> {
     let (mut fx, top) = lightroom();

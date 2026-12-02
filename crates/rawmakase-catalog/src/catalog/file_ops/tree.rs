@@ -507,6 +507,15 @@ pub(super) fn relocate_several(
         match planned {
             Ok(tree) => trees.push(tree),
             Err(FileOpError::Destination(why)) => {
+                // Only a folder of the catalog is merged.
+                match known(catalog, *root, folder) {
+                    Err(FileOpError::Destination(why)) if !folder.is_empty() => {
+                        stays.push(stay(why));
+                        continue;
+                    }
+                    Err(e) if !folder.is_empty() => return Err(e),
+                    _ => {}
+                }
                 let clash = match to {
                     Where::Into(to_root, parent) => {
                         super::merge::clash_at(catalog, disk, *root, folder, to_root, parent)?

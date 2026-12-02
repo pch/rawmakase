@@ -207,6 +207,31 @@ fn an_empty_folder_of_the_catalog_that_stays_is_kept() -> Result<()> {
     Ok(())
 }
 
+/// A folder no longer in the catalog (removed since it was shown) is
+/// refused, not merged, though a folder of its name is there; alone and
+/// among several.
+#[test]
+fn a_folder_no_longer_in_the_catalog_is_not_merged() -> Result<()> {
+    let mut fx = fixture(&["a/d1/x.NEF", "a/d2/y.NEF", "b/d1/w.NEF"]);
+    let d1 = fx.folder("a/d1");
+    fx.cat.remove_folders(&[d1])?;
+    let refused = fx.plan_on(moving(&fx, "a/d1", "b"), &Faulty::default());
+    let Err(FileOpError::Destination(why)) = refused else {
+        panic!("{refused:?}")
+    };
+    assert!(why.contains("no longer in the catalog"), "{why}");
+    let plan = fx.plan(FileOp::MoveFolders {
+        folders: vec![(fx.root_id(), "a/d1".into()), (fx.root_id(), "a/d2".into())],
+        to_root: fx.root_id(),
+        parent: "b".into(),
+    });
+    let summary = plan.summary();
+    assert!(summary.merges.is_empty(), "{summary:?}");
+    assert_eq!(summary.folders, ["d2"], "{summary:?}");
+    assert!(summary.stays[0].1.contains("no longer in the catalog"), "{summary:?}");
+    Ok(())
+}
+
 #[test]
 fn a_merge_planned_again_under_the_lock_runs_only_as_confirmed() -> Result<()> {
     let mut fx = days();

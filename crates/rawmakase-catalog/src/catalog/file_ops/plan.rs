@@ -205,6 +205,10 @@ pub(super) fn plan_as(
             {
                 Ok(tree) => return tree_plan(catalog, Kind::MoveFolder, tree, batch),
                 Err(FileOpError::Destination(why)) => {
+                    // Only a folder of the catalog is merged.
+                    if !folder.is_empty() {
+                        super::tree::known(catalog, root, &folder)?;
+                    }
                     match super::merge::clash_at(catalog, disk, root, &folder, to_root, &parent)? {
                         Some(clash) => clash,
                         None => return Err(FileOpError::Destination(why)),
