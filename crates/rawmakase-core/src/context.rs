@@ -43,7 +43,10 @@ struct Inner {
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
     gpu: crate::gpu::GpuState,
     /// Whether exports render on the GPU too.
-    #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+    #[cfg(all(
+        feature = "export",
+        any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12")
+    ))]
     gpu_exports: bool,
     /// What exports render with, made when the first one starts.
     #[cfg(feature = "export")]
@@ -203,7 +206,10 @@ impl ContextBuilder {
                 onnx_runtimes: self.onnx_runtimes,
                 #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
                 gpu: crate::gpu::GpuState::new(self.gpu.unwrap_or_default()),
-                #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
+                #[cfg(all(
+                    feature = "export",
+                    any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12")
+                ))]
                 gpu_exports: self.gpu_exports,
                 #[cfg(feature = "export")]
                 export: std::sync::OnceLock::new(),

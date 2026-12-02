@@ -1627,10 +1627,8 @@ mod ai_denoise {
         let ai = ctx.ai_denoise();
         assert!(!ai.is_installed());
         let out = dir.path().join("out.jpg");
-        let request = ExportRequest {
-            ai_denoise: Some(ai.clone()),
-            ..ExportRequest::new(&out)
-        };
+        let mut request = ExportRequest::new(&out);
+        request.set_ai_denoise(Some(ai.clone()));
         let e = photo
             .export(&denoised(&photo), &request, Cancel::NEVER, |_| {})
             .unwrap_err();
@@ -1686,10 +1684,8 @@ mod ai_denoise {
         }
         ai.ready(&ctx).unwrap();
         let export = |name: &str| {
-            let request = ExportRequest {
-                ai_denoise: Some(ai.clone()),
-                ..ExportRequest::new(dir.path().join(name))
-            };
+            let mut request = ExportRequest::new(dir.path().join(name));
+            request.set_ai_denoise(Some(ai.clone()));
             photo
                 .export(&denoised(&photo), &request, Cancel::NEVER, |_| {})
                 .unwrap_err()
@@ -1756,10 +1752,8 @@ fn an_export_refuses_a_service_it_cannot_run() {
     recipe.set_ai_denoise(true);
     let export = |ai: &AiDenoise| {
         let out = dir.path().join("out.jpg");
-        let request = ExportRequest {
-            ai_denoise: Some(ai.clone()),
-            ..ExportRequest::new(&out)
-        };
+        let mut request = ExportRequest::new(&out);
+        request.set_ai_denoise(Some(ai.clone()));
         let e = photo
             .export(&recipe, &request, Cancel::NEVER, |_| {})
             .unwrap_err();
@@ -1779,16 +1773,10 @@ fn an_export_refuses_a_service_it_cannot_run() {
     );
     let unplaced = Context::builder().build().unwrap();
     let theirs_photo = unplaced.open(chart(), Cancel::NEVER).unwrap();
+    let mut unplaced_request = ExportRequest::new(dir.path().join("unplaced.jpg"));
+    unplaced_request.set_ai_denoise(Some(unplaced.ai_denoise()));
     let e = theirs_photo
-        .export(
-            &recipe,
-            &ExportRequest {
-                ai_denoise: Some(unplaced.ai_denoise()),
-                ..ExportRequest::new(dir.path().join("unplaced.jpg"))
-            },
-            Cancel::NEVER,
-            |_| {},
-        )
+        .export(&recipe, &unplaced_request, Cancel::NEVER, |_| {})
         .unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Invalid, "no local data folder: {e:#}");
     assert!(e.to_string().contains("local data folder"), "{e}");
@@ -1808,16 +1796,10 @@ fn an_export_refuses_a_service_it_cannot_run() {
         .unwrap();
     let given_photo = given.open(chart(), Cancel::NEVER).unwrap();
     let given_ai = given.ai_denoise();
+    let mut given_request = ExportRequest::new(dir.path().join("given.jpg"));
+    given_request.set_ai_denoise(Some(given_ai.clone()));
     let e = given_photo
-        .export(
-            &recipe,
-            &ExportRequest {
-                ai_denoise: Some(given_ai.clone()),
-                ..ExportRequest::new(dir.path().join("given.jpg"))
-            },
-            Cancel::NEVER,
-            |_| {},
-        )
+        .export(&recipe, &given_request, Cancel::NEVER, |_| {})
         .unwrap_err();
     assert_eq!(
         e.kind(),
