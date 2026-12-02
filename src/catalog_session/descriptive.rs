@@ -20,6 +20,8 @@ pub(crate) enum DescriptiveEdit {
     /// This keyword itself, chosen rather than typed.
     AddKeyword(i64),
     RemoveKeyword(i64),
+    /// Moves the capture time by seconds (Edit Capture Time).
+    ShiftCapture(i64),
 }
 
 /// A change to the Keyword List itself, as its panel makes them.
@@ -69,6 +71,8 @@ impl CatalogSession {
     ) -> Result<DescriptiveChange> {
         self.changed();
         let before = self.catalog.metadata_snapshot(ids)?;
+        // A capture time is listed with the photo, not only its keywords.
+        let times = matches!(edit, DescriptiveEdit::ShiftCapture(_));
         match edit {
             DescriptiveEdit::Text(field, text) => self.catalog.set_text(ids, field, &text),
             DescriptiveEdit::Creators(names) => self.catalog.set_creators(ids, &names),
@@ -76,12 +80,20 @@ impl CatalogSession {
             DescriptiveEdit::AddKeywords(paths) => self.catalog.add_keywords(ids, &paths),
             DescriptiveEdit::AddKeyword(keyword) => self.catalog.add_keyword(ids, keyword),
             DescriptiveEdit::RemoveKeyword(keyword) => self.catalog.remove_keyword(ids, keyword),
+            DescriptiveEdit::ShiftCapture(seconds) => {
+                self.catalog.shift_capture(ids, seconds).map(drop)
+            }
         }?;
         let after = self.catalog.metadata_snapshot(ids)?;
+        let listed = if times {
+            self.refresh_photos(ids)
+        } else {
+            self.refresh_keywords(ids)
+        };
         Ok(DescriptiveChange {
             before,
             after,
-            listed: self.refresh_keywords(ids),
+            listed,
         })
     }
     /// Puts photos' descriptive metadata back as `values` has it, with the

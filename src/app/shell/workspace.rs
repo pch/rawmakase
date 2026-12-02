@@ -31,6 +31,7 @@ impl Editor {
             || self.folder_sync.is_reviewing()
             || self.file_ops.dialog_open()
             || self.auto_stack_open()
+            || self.capture_time_open()
             || self.keyword_dialog_open()
             || self.smart_editor_open()
             || self.collection_dialog_open()
@@ -133,6 +134,10 @@ impl Editor {
     /// Whether the Library's Auto-Stack by Capture Time window is open.
     pub(in crate::app) fn auto_stack_open(&self) -> bool {
         self.library.as_ref().is_some_and(|l| l.auto_stack_open())
+    }
+    /// Whether the Library's Edit Capture Time window is open.
+    pub(in crate::app) fn capture_time_open(&self) -> bool {
+        self.library.as_ref().is_some_and(|l| l.capture_time_open())
     }
     /// Whether a window of the Library's keywords is open: a keyword set's
     /// or a keyword's.
