@@ -68,6 +68,9 @@ pub(crate) enum AutoKind {
     /// A scanned negative's levels, the Negative panel's Auto: the conversion's
     /// density bounds measured from the frame.
     Negative,
+    /// One of the sliders [`Self::Settings`] sets, alone: Lightroom's
+    /// Shift-double-click on a Basic slider. Measured as Auto Settings is.
+    Slider(crate::app::develop::auto::AutoSlider),
 }
 pub(crate) enum Event {
     /// A file dialog or background work of Preferences > Extensions.

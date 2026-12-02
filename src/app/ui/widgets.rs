@@ -1355,6 +1355,9 @@ pub(in crate::app) enum SliderEvent {
     None,
     /// Double-clicked back to its default.
     Reset,
+    /// Shift-double-clicked, on a slider that offers it ([`SliderStyle::auto`]):
+    /// its Auto value is asked for, and the value is left as it was.
+    Auto,
     /// Its label clicked: the slider the Basic panel's keys step.
     LabelClicked,
     /// Its label held: the value is its default for this frame, for
@@ -1575,6 +1578,10 @@ pub(in crate::app) struct SliderStyle<'a> {
     /// The label stands out: the slider the Basic panel's keys step, or the
     /// one Slider Keys moves.
     pub selected: bool,
+    /// A Shift-double-click asks for Auto's value of this slider alone
+    /// ([`SliderEvent::Auto`]), as on Lightroom's Basic sliders, rather than
+    /// resetting it.
+    pub auto: bool,
 }
 /// The Temp slider's rail, blue to yellow.
 pub(in crate::app) const TEMPERATURE_GRADIENT: (Color32, Color32) = (
@@ -1594,10 +1601,11 @@ pub(in crate::app) fn setting_slider(
     value: &mut f32,
     default: f32,
 ) -> SliderEvent {
-    keyed_setting_slider(ui, step, id, value, default, false)
+    keyed_setting_slider(ui, step, id, value, default, false, false)
 }
 /// [`setting_slider`] for a slider the Basic panel's keys step: its label stands
-/// out while `selected`, and a click on it selects it.
+/// out while `selected`, and a click on it selects it. With `auto`, a
+/// Shift-double-click asks for its Auto value ([`SliderStyle::auto`]).
 pub(in crate::app) fn keyed_setting_slider(
     ui: &mut egui::Ui,
     step: &mut StepName,
@@ -1605,6 +1613,7 @@ pub(in crate::app) fn keyed_setting_slider(
     value: &mut f32,
     default: f32,
     selected: bool,
+    auto: bool,
 ) -> SliderEvent {
     let gradient = match id {
         ParameterId::Temperature | ParameterId::IncrementalTemperature => {
@@ -1623,6 +1632,7 @@ pub(in crate::app) fn keyed_setting_slider(
         default,
         gradient,
         selected,
+        auto,
     )
 }
 /// The slider for a mask's adjustment, as its descriptor describes it: its
@@ -1648,8 +1658,10 @@ pub(in crate::app) fn local_setting_slider(
         default,
         gradient,
         selected,
+        false,
     )
 }
+#[expect(clippy::too_many_arguments)]
 fn descriptor_slider<Id>(
     ui: &mut egui::Ui,
     step: &mut StepName,
@@ -1658,6 +1670,7 @@ fn descriptor_slider<Id>(
     default: f32,
     gradient: Option<(Color32, Color32)>,
     selected: bool,
+    auto: bool,
 ) -> SliderEvent {
     let style = SliderStyle {
         name: None,
@@ -1668,6 +1681,7 @@ fn descriptor_slider<Id>(
         hue_rail: false,
         typed: Some((*d.valid.start(), *d.valid.end())),
         selected,
+        auto,
     };
     slider_styled(
         ui,
@@ -1721,7 +1735,25 @@ pub(in crate::app) fn slider_styled(
         hue_rail,
         typed,
         selected,
+        auto,
     } = style;
+    // Shift as the last release of the primary button this frame had it, which ends
+    // a double-click: Shift may be let go within the same frame.
+    let shift = ui.input(|i| {
+        i.events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                egui::Event::PointerButton {
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers,
+                    ..
+                } => Some(modifiers.shift),
+                _ => None,
+            })
+            .unwrap_or(i.modifiers.shift)
+    });
     let mut event = SliderEvent::None;
     let start = *range.start();
     let end = *range.end();
@@ -1787,6 +1819,9 @@ pub(in crate::app) fn slider_styled(
             );
         }
         event = label_event(ui, &label_response);
+        if event == SliderEvent::Reset && auto && shift {
+            event = SliderEvent::Auto;
+        }
         if matches!(event, SliderEvent::Reset | SliderEvent::Peeked) {
             *value = default.clamp(start, end);
         }
@@ -1969,10 +2004,15 @@ pub(in crate::app) fn slider_styled(
                 Stroke::new(1., palette.tone(Tone::DISABLED)),
             );
         }
-        if response.double_clicked() {
+        if response.double_clicked() && auto && shift {
+            event = SliderEvent::Auto;
+        } else if response.double_clicked() {
             *value = default.clamp(start, end);
             event = SliderEvent::Reset;
-        } else if (response.dragged() || response.clicked())
+        // A Shift-click on a slider that offers Auto leaves the knob where it is: it
+        // may be the first half of a Shift-double-click, which should make Auto's
+        // step alone.
+        } else if (response.dragged() || response.clicked() && !(auto && shift))
             && let Some(p) = response.interact_pointer_pos()
         {
             let v = from_rail(p.x, travel);
@@ -2016,11 +2056,21 @@ pub(in crate::app) fn slider_styled(
             SLIDER_KNOB,
             Stroke::new(1., palette.tone(Tone::BAR)),
         );
-        response.on_hover_text(if peek_allowed(ui) {
-            "Drag to adjust · double-click to reset · hold the name to see it at its default. \
-             Drag or type the number for precise edits."
+        let auto_tip = if auto {
+            " · Shift-double-click for its Auto value"
         } else {
-            "Drag to adjust · double-click to reset. Drag or type the number for precise edits."
+            ""
+        };
+        response.on_hover_text(if peek_allowed(ui) {
+            format!(
+                "Drag to adjust · double-click to reset{auto_tip} · hold the name to see it at \
+                 its default. Drag or type the number for precise edits."
+            )
+        } else {
+            format!(
+                "Drag to adjust · double-click to reset{auto_tip}. Drag or type the number for \
+                 precise edits."
+            )
         });
     });
     if *value != before {

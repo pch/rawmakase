@@ -28,7 +28,8 @@ use transform::GuidedAction;
 /// What a panel asks of the editor.
 #[derive(Clone, Debug)]
 pub(super) enum Action {
-    /// Basic's Auto, or Auto in its White Balance menu.
+    /// Basic's Auto, Auto for one of its sliders, or Auto in its White Balance
+    /// menu.
     Auto(AutoKind),
     /// The profile changed this frame; it was this one before.
     ProfileChanged(Option<Arc<CameraProfile>>),
