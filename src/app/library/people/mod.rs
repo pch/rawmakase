@@ -108,6 +108,9 @@ pub(super) struct People {
     /// Saving what a scan found failed, and was said; said again only after a save
     /// succeeded.
     save_failing: bool,
+    /// Reading faces back for grouping fails, for the tests.
+    #[cfg(test)]
+    fail_face_reads: bool,
     /// How many times the photos to scan were worked out, for the tests.
     #[cfg(test)]
     todo_reads: usize,
@@ -400,7 +403,7 @@ impl Library {
                             return;
                         }
                         Ok(saved) => {
-                            match self.session.catalog().faces_with_ids(&saved.added) {
+                            match self.faces_for_grouping(&saved.added) {
                                 Ok(added) => {
                                     // What grouping holds, by what it is sent: faces
                                     // removed untold stay a difference.
@@ -525,6 +528,13 @@ impl Library {
         }
     }
 
+    /// The faces with `ids` as the catalog has them now, to hand grouping.
+    fn faces_for_grouping(&self, ids: &[FaceId]) -> anyhow::Result<Vec<StoredFace>> {
+        #[cfg(test)]
+        anyhow::ensure!(!self.people.fail_face_reads, "the faces could not be read");
+        self.session.catalog().faces_with_ids(ids)
+    }
+
     /// Hands grouping the faces and rejections a person's change touched, as they are
     /// now that it is made (or undone: `was` to `now`).
     fn regroup_changed(
@@ -541,11 +551,12 @@ impl Library {
         // Grouping holds the faces of the models in use alone: an Undo may touch the
         // faces other models found, which it never compares with these.
         let model = FACES.key();
-        let mut faces = self
-            .session
-            .catalog()
-            .faces_with_ids(&ids)
-            .unwrap_or_default();
+        // Faces that can't be read back aren't gone: grouping would leave them out
+        // until something else had it read every face, so it reads them all now.
+        let Ok(mut faces) = self.faces_for_grouping(&ids) else {
+            self.reload_grouping();
+            return;
+        };
         faces.retain(|f| f.model == model);
         let gone = ids
             .iter()

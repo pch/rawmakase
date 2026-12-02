@@ -2616,3 +2616,32 @@ fn faces_removed_untold_are_regrouped_at_the_next_read() -> Result<()> {
     assert!(grouping_reads(&e), "grouping holds the faces removed");
     Ok(())
 }
+
+/// Faces a person's change touched that can't be read back aren't taken for gone,
+/// which would leave them out of grouping until something else had it read every
+/// face: grouping reads every face again at once, as after a scan whose faces can't
+/// be read back.
+#[test]
+fn faces_a_change_cannot_read_back_have_grouping_read_every_face() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(4, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let faces: Vec<FaceId> = library
+        .people_data()
+        .faces
+        .iter()
+        .take(2)
+        .map(|f| f.id)
+        .collect();
+    let loads = library.people.worker.as_ref().expect("grouping").loads;
+    library.people.fail_face_reads = true;
+    library.change_people(PeopleEdit::Name(faces, "Ann".into()), "Name Ann");
+    assert_eq!(
+        library.people.worker.as_ref().expect("grouping").loads,
+        loads + 1,
+        "grouping went on without the faces it couldn't read back"
+    );
+    Ok(())
+}

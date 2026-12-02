@@ -51,6 +51,9 @@ pub(super) struct Worker {
     /// Answers [`Worker::wait`] took, which [`Worker::poll`] reads first.
     #[cfg(test)]
     early: Vec<(u64, Result<Answer, String>)>,
+    /// How many times it was asked to read every face, for the tests.
+    #[cfg(test)]
+    pub(super) loads: usize,
 }
 
 impl Worker {
@@ -170,6 +173,8 @@ impl Worker {
             answered: 0,
             #[cfg(test)]
             early: Vec::new(),
+            #[cfg(test)]
+            loads: 0,
         }
     }
 
@@ -199,6 +204,10 @@ impl Worker {
     }
 
     pub(super) fn ask(&mut self, ask: Ask) {
+        #[cfg(test)]
+        if matches!(ask, Ask::Load(..)) {
+            self.loads += 1;
+        }
         if let Some(tx) = &self.tx
             && tx.send((self.sent + 1, ask)).is_ok()
         {
