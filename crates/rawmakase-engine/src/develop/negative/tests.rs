@@ -1330,6 +1330,11 @@ fn a_pinhole_in_a_dark_scan_leaves_auto_its_frame() {
         close_levels(&plain, &pierced),
         "{pierced:?} against {plain:?}"
     );
+    // A crop of under ten blocks, none of them lit: all of them, not none.
+    let small = image(12, 12, |x, _| {
+        [0.0002 * 10f32.powf(1.2 * x as f32 / 11.); 3]
+    });
+    auto(&small, &r).conversion.validate().unwrap();
 }
 
 fn close_levels(a: &NegativeConversion, b: &NegativeConversion) -> bool {

@@ -491,7 +491,7 @@ pub fn auto_negative(im: &CameraImage, base: &Recipe, cancel: Cancel<'_>) -> Res
         .collect();
     // A frame that is mostly unlit (a dark scan below the floor) is measured whole: a
     // pinhole or a few thin specks letting more light through aren't the frame.
-    let ends = if lit.len() < medians.len() / 10 {
+    let ends = if lit.len() * 10 < medians.len() {
         &medians
     } else {
         &lit
