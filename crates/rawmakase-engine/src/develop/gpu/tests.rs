@@ -785,6 +785,10 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
     });
     let plain = CameraProfile::camera_matrix_default(&metadata).unwrap();
     let tables = plain.clone().with_test_tables();
+    // Converted negatives' tables are neutral at zero saturation, as a real profile's
+    // are: a print takes colours above white to neutral white, whose float noise
+    // otherwise reads a hue, and with it another cell, on each side.
+    let neutral_tables = plain.clone().with_neutral_test_tables();
     let base = |profile: &CameraProfile| Recipe {
         profile: Some(Arc::new(profile.clone())),
         temperature: 5000.,
@@ -973,7 +977,7 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
             exposure: 0.3,
             contrast: 0.4,
             shadows: 0.3,
-            ..base(&tables)
+            ..base(&neutral_tables)
         };
         r.effects.dehaze = 0.2;
         recipes.push(r);
@@ -982,13 +986,13 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
             negative: Some(colour.clone()),
             whites: -0.4,
             blacks: 0.3,
-            ..base(&tables)
+            ..base(&neutral_tables)
         });
         // With HDR on: the master refuses a conversion, so the edit renders as its
         // SDR rendition, the print.
         let mut hdr = Recipe {
             negative: Some(colour.clone()),
-            ..base(&tables)
+            ..base(&neutral_tables)
         };
         hdr.hdr.enabled = true;
         assert!(crate::model::hdr::check_recipe(&hdr).is_err());
@@ -1133,21 +1137,12 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
                 "recipe {i}: CPU {cpu:?}, GPU {gpu:?}"
             );
         }
-        // A print takes colours far above white to neutral white
-        // (`scene_tone::print::Shoulder::render`). A profile's look table, read by hue,
-        // gives a neutral's float noise a hue of its own on each side, as
-        // `gpu_develop_matches_cpu_hdr_master` says of neutrals, and its value scale
-        // then differs by a cell (0.98 against 0.99 white): such whites are left out.
-        let neutral_white = |p: &[f32; 3]| {
-            let (lo, hi) = (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2]));
-            lo > 0.95 && hi - lo < 1e-3
-        };
         let d: Vec<f32> = actual
             .pixels
             .iter()
-            .zip(&expected.pixels)
-            .filter(|(a, b)| recipe.negative.is_none() || !(neutral_white(a) && neutral_white(b)))
-            .flat_map(|(a, b)| (0..3).map(move |c| (a[c] - b[c]).abs()))
+            .flatten()
+            .zip(expected.pixels.iter().flatten())
+            .map(|(a, b)| (a - b).abs())
             .collect();
         let mean = d.iter().sum::<f32>() / d.len() as f32;
         let mut sorted = d;

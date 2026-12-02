@@ -1027,6 +1027,26 @@ impl CameraProfile {
         self.enhanced = Some(enhanced::Enhanced::for_test(table([24, 6, 8], true, 3.)));
         self
     }
+    /// [`Self::with_test_tables`] with each table's cells at zero saturation the
+    /// identity at every hue, as a real profile's neutral column is: a neutral then
+    /// looks up the same cells whatever hue its float noise gives it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_neutral_test_tables(self) -> Self {
+        let mut p = self.with_test_tables();
+        let enhanced = p.enhanced.as_mut().and_then(|e| e.table.as_mut());
+        for t in [p.hue1.as_mut(), p.hue2.as_mut(), p.look.as_mut(), enhanced]
+            .into_iter()
+            .flatten()
+        {
+            let [nh, ns, nv] = t.dims;
+            for iz in 0..nv {
+                for ix in 0..nh {
+                    t.data[(iz * nh + ix) * ns] = [0., 1., 1.];
+                }
+            }
+        }
+        p
+    }
 }
 /// Bradford adaptation from D65 to the D50 profile connection space.
 const D65_TO_D50: Matrix = [
