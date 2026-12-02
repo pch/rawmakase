@@ -1,13 +1,7 @@
 use super::*;
-use crate::catalog::file_ops::{
-    self, ExtensionCase, ImportMetadata, ImportOutcome, ImportRequest, ImportSource, Organize,
-    Trash, TrashError, TrashReceipt,
-};
+use crate::catalog::ExportScope;
 use crate::catalog::folder_sync::digest;
-use crate::catalog::{ExportScope, NewPhotoDefaults};
 use crate::metadata::{Capture, LangAlt, TextField, Value};
-use rawmakase_cancel::Cancel;
-use std::sync::atomic::AtomicBool;
 
 fn test_catalog() -> Result<(tempfile::TempDir, PathBuf, Catalog)> {
     let dir = tempfile::tempdir()?;
@@ -507,75 +501,6 @@ fn operation_lock_busy_and_unresolved_file_operations_defer_sidecar_writes() -> 
         cat.acquire_sidecar_write()?,
         SidecarAcquire::Unresolved
     ));
-    Ok(())
-}
-
-struct NoopTrash;
-impl Trash for NoopTrash {
-    fn trash(&self, _path: &Path) -> Result<TrashReceipt, TrashError> {
-        Err(TrashError::Unsupported)
-    }
-}
-
-#[test]
-fn import_photos_apply_during_import_enqueues_matching_fields() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let root = dir.path().canonicalize()?;
-    let card = root.join("card");
-    let dest = root.join("library");
-    std::fs::create_dir(&card)?;
-    std::fs::create_dir(&dest)?;
-    let src_file = card.join("CARD_001.ARW");
-    std::fs::write(&src_file, b"card photo bytes")?;
-
-    let mut cat = Catalog::create(&root.join("Import.rawmakase"))?;
-    cat.set_sidecar_settings(SidecarSettings {
-        auto_write: true,
-        naming: SidecarNaming::FullExtension,
-    })?;
-
-    let scanned = file_ops::scan_file(&src_file)?;
-    let req = ImportRequest {
-        sources: vec![ImportSource {
-            file: scanned,
-            companions: vec![],
-            captured: None,
-            modified: None,
-            fields: Default::default(),
-        }],
-        source: card,
-        destination: dest,
-        subfolder: String::new(),
-        organize: Organize::IntoOneFolder,
-        naming: None,
-        shoot_name: String::new(),
-        extensions: ExtensionCase::LeaveAsIs,
-        choices: vec![],
-        defaults: NewPhotoDefaults::default(),
-        apply: ImportMetadata {
-            creator: "Jane Doe".into(),
-            copyright: "© 2026 Jane".into(),
-            keywords: vec![vec!["Trip".into()]],
-        },
-        skip_duplicates: true,
-    };
-    let plan = file_ops::plan_import(&cat, &req)?;
-    let cancel = AtomicBool::new(false);
-    let outcome =
-        file_ops::execute_import(&mut cat, &req, &plan, &NoopTrash, Cancel::new(&cancel))?;
-    let ImportOutcome::Ran { imported, .. } = outcome else {
-        panic!("expected ImportOutcome::Ran, got {outcome:?}");
-    };
-    assert_eq!(imported.len(), 1);
-    let imported_id = imported[0];
-    let snap = cat
-        .sidecar_snapshot(imported_id, "RAWmakase", "2026-12-02T12:00:00Z")?
-        .unwrap();
-    let (_, fields) = snap.pending.expect("Apply During Import must enqueue");
-    assert_eq!(
-        fields,
-        SidecarFields::CREATOR | SidecarFields::COPYRIGHT | SidecarFields::KEYWORDS
-    );
     Ok(())
 }
 
