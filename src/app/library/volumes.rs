@@ -319,16 +319,13 @@ pub(crate) fn beside_roots(volume: &Volume, roots: &[PathBuf]) -> Option<PathBuf
         .collect();
     let mut parents = roots.iter().filter_map(|r| r.parent());
     let first = parents.next()?.to_path_buf();
-    let common = parents.fold(first, |common, p| {
+    let common = parents.try_fold(first, |common, p| {
         let mut c = common.as_path();
         while !p.starts_with(c) {
-            match c.parent() {
-                Some(up) => c = up,
-                None => break,
-            }
+            c = c.parent()?;
         }
-        c.to_path_buf()
-    });
+        Some(c.to_path_buf())
+    })?;
     let fits = match &volume.mount {
         Some(mount) => common.starts_with(mount),
         // The startup disk's top holds the system, not photos.
@@ -483,6 +480,26 @@ mod tests {
             "/tmp/rmk590-mnt" => Some((40, 50)),
             _ => None,
         }
+    }
+
+    /// Roots in no folder together have nowhere beside them to go: not the
+    /// top of the first one's drive.
+    #[test]
+    fn roots_with_nothing_holding_them_all_have_no_folder_beside_them() {
+        let p = PathBuf::from;
+        // A relative path shares no folder with an absolute one anywhere.
+        assert_eq!(
+            beside_roots(&drive("Top", "/"), &[p("/a/x"), p("b/y")]),
+            None
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            beside_roots(
+                &drive("Images (D:)", r"D:\"),
+                &[p(r"D:\Photos\2023"), p(r"E:\Photos\2024")]
+            ),
+            None
+        );
     }
 
     /// A drive mounted outside /Volumes holds its folders, with its own free
