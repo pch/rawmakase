@@ -250,7 +250,7 @@ fn incremental_tiles_match_a_full_rebuild() {
     let after = cache.get(&base, heals(&ops), Cancel::new(&cancel)).unwrap();
     // Only tiles near the new spot changed.
     let rects = cache
-        .changed_from(&crate::develop::stage_cache::Same::of(&before))
+        .changed_from(&crate::develop::stage_cache::ImageKey::cpu(&before))
         .unwrap();
     assert!(rects.iter().all(|r| r[0] >= 512 && r[3] <= 256));
     for (i, (a, b)) in before.pixels.iter().zip(&after.pixels).enumerate() {
@@ -434,7 +434,7 @@ fn the_photo_without_spots_offers_no_change_to_lay_over_it() {
         .unwrap();
     assert!(
         cache
-            .changed_from(&crate::develop::stage_cache::Same::of(&with_a))
+            .changed_from(&crate::develop::stage_cache::ImageKey::cpu(&with_a))
             .is_some(),
         "A to A and B"
     );
@@ -444,7 +444,7 @@ fn the_photo_without_spots_offers_no_change_to_lay_over_it() {
     assert!(std::sync::Arc::ptr_eq(&none, &base));
     assert!(
         cache
-            .changed_from(&crate::develop::stage_cache::Same::of(&with_a))
+            .changed_from(&crate::develop::stage_cache::ImageKey::cpu(&with_a))
             .is_none()
     );
 }

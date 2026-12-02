@@ -2,7 +2,7 @@
 //! previews. Level 0 is the recovered image; each further level halves both sides with
 //! a 2×2 box average in linear camera space. Levels are built on first use and kept
 //! for the photo, so zooming and slider edits reuse them.
-use super::stage_cache::{Keyed as _, Same};
+use super::stage_cache::{ImageKey, Keyed as _};
 use crate::camera_data::CameraImage;
 use rayon::prelude::*;
 use std::sync::Arc;
@@ -11,9 +11,9 @@ use std::sync::Arc;
 const MIN_EDGE: u32 = 64;
 
 pub(crate) struct Pyramid {
-    /// Identity of level 0, held weakly so the pyramid never keeps the full-resolution
-    /// decode alive once the caller drops it.
-    source: Same<CameraImage>,
+    /// Identity of level 0 (CPU or GPU-only), held weakly so the pyramid never keeps
+    /// the full-resolution decode alive once the caller drops it.
+    source: ImageKey,
     width: u32,
     height: u32,
     /// Reduced levels `1..` (`levels[k - 1]` is level `k`), built on demand.
@@ -21,14 +21,17 @@ pub(crate) struct Pyramid {
 }
 impl Pyramid {
     pub(crate) fn new(source: &Arc<CameraImage>) -> Self {
+        Self::for_key(ImageKey::cpu(source), source.width, source.height)
+    }
+    pub(crate) fn for_key(source: ImageKey, width: u32, height: u32) -> Self {
         Self {
-            source: Same::of(source),
-            width: source.width,
-            height: source.height,
+            source,
+            width,
+            height,
             levels: Vec::new(),
         }
     }
-    pub(crate) fn source(&self) -> &Same<CameraImage> {
+    pub(crate) fn source(&self) -> &ImageKey {
         &self.source
     }
     pub(crate) fn source_gone(&self) -> bool {
@@ -47,7 +50,7 @@ impl Pyramid {
     /// pixels), recomputing just those areas of the levels built so far.
     pub(crate) fn update(&mut self, source: &Arc<CameraImage>, rects: &[[i32; 4]]) {
         let mut rects: Vec<[i32; 4]> = rects.to_vec();
-        self.source = Same::of(source);
+        self.source = ImageKey::cpu(source);
         self.width = source.width;
         self.height = source.height;
         let mut above = source.clone();
@@ -98,6 +101,39 @@ impl Pyramid {
             *slot = Some(cur.clone());
         }
         cur
+    }
+    /// The reduced level (`k >= 1`) for `needed` when level 0 lives only on the GPU:
+    /// reuses a cached level or halves from a finer cached CPU level when available,
+    /// otherwise asks `make_on_gpu(k)` to halve directly from the GPU buffer. Returns
+    /// `Ok(None)` when `k == 0` (full resolution is needed) or `make_on_gpu` declined.
+    pub(crate) fn level_for_gpu<E>(
+        &mut self,
+        needed: f32,
+        make_on_gpu: impl FnOnce(usize) -> std::result::Result<Option<Arc<CameraImage>>, E>,
+    ) -> std::result::Result<Option<Arc<CameraImage>>, E> {
+        let k = Self::level_index(self.width, self.height, needed);
+        if k == 0 {
+            return Ok(None);
+        }
+        if self.levels.len() < k {
+            self.levels.resize(k, None);
+        }
+        if let Some(level) = &self.levels[k - 1] {
+            return Ok(Some(level.clone()));
+        }
+        if let Some(finer) = (0..k - 1).rev().find(|&i| self.levels[i].is_some()) {
+            let mut cur = self.levels[finer].as_ref().unwrap().clone();
+            for slot in &mut self.levels[finer + 1..k] {
+                cur = Arc::new(halve(&cur));
+                *slot = Some(cur.clone());
+            }
+            return Ok(Some(cur));
+        }
+        let Some(level) = make_on_gpu(k)? else {
+            return Ok(None);
+        };
+        self.levels[k - 1] = Some(level.clone());
+        Ok(Some(level))
     }
 }
 /// Recomputes `rect` of `level` from the level above it.
@@ -248,5 +284,63 @@ mod tests {
             p.levels[0].as_ref().unwrap().pixels,
             fresh.levels[0].as_ref().unwrap().pixels
         );
+    }
+
+    #[test]
+    fn weak_source_and_sparse_gpu_levels() {
+        let im = Arc::new(image(1001, 600));
+        let weak = Arc::downgrade(&im);
+        let mut p = Pyramid::new(&im);
+        // Pyramid never holds a strong reference to level 0.
+        let l2 = p.level_for(&im, 250.);
+        assert_eq!(l2.width, 251);
+        drop(im);
+        assert_eq!(weak.strong_count(), 0);
+        assert!(p.source_gone());
+
+        // Sparse GPU-keyed pyramid calls `make_on_gpu` once for level 2, reuses it,
+        // derives level 3 from cached level 2 on CPU without invoking `make_on_gpu`, and
+        // returns `Ok(None)` when full resolution (`k == 0`) is needed.
+        let tag = Arc::new(super::super::stage_cache::GpuImageTag);
+        let mut gp = Pyramid::for_key(ImageKey::gpu(&tag), 1001, 600);
+        let mut calls = 0usize;
+        let got_l2 = gp
+            .level_for_gpu::<()>(250., |steps| {
+                calls += 1;
+                assert_eq!(steps, 2);
+                Ok(Some(l2.clone()))
+            })
+            .unwrap()
+            .unwrap();
+        assert!(Arc::ptr_eq(&got_l2, &l2));
+        assert_eq!(calls, 1);
+
+        let again = gp
+            .level_for_gpu::<()>(250., |_| {
+                calls += 1;
+                Ok(None)
+            })
+            .unwrap()
+            .unwrap();
+        assert!(Arc::ptr_eq(&again, &l2));
+        assert_eq!(calls, 1);
+
+        let l3 = gp
+            .level_for_gpu::<()>(125., |_| {
+                calls += 1;
+                Ok(None)
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(l3.width, 126);
+        assert_eq!(calls, 1);
+
+        assert!(
+            gp.level_for_gpu::<()>(1001., |_| Ok(None))
+                .unwrap()
+                .is_none()
+        );
+        drop(tag);
+        assert!(gp.source_gone());
     }
 }

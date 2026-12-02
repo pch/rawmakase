@@ -628,3 +628,33 @@ fn box_reduce(@builtin(global_invocation_id) gid: vec3<u32>) {
     dst[out + 1u] = acc.y / n;
     dst[out + 2u] = acc.z / n;
 }
+
+// ============================================================================
+// 2x2 preview pyramid halving (matches `pyramid.rs::halve`)
+// ============================================================================
+
+// Halve `src_a` (`src_w` x `src_h` RGB) into `dst` (`dst_w` x `dst_h` RGB) with
+// `clip_at_black` per pixel and odd-edge clamping, matching `pyramid.rs::halve`.
+@compute @workgroup_size(16, 16)
+fn halve_rgb(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let x = gid.x;
+    let y = gid.y;
+    if (x >= u.dst_w || y >= u.dst_h) { return; }
+    let x0 = 2u * x;
+    let x1 = min(x0 + 1u, u.src_w - 1u);
+    let y0 = 2u * y;
+    let y1 = min(y0 + 1u, u.src_h - 1u);
+    let p00 = (y0 * u.src_w + x0) * 3u;
+    let p10 = (y0 * u.src_w + x1) * 3u;
+    let p01 = (y1 * u.src_w + x0) * 3u;
+    let p11 = (y1 * u.src_w + x1) * 3u;
+    let a = clip_at_black(vec3<f32>(src_a[p00], src_a[p00 + 1u], src_a[p00 + 2u]));
+    let b = clip_at_black(vec3<f32>(src_a[p10], src_a[p10 + 1u], src_a[p10 + 2u]));
+    let c = clip_at_black(vec3<f32>(src_a[p01], src_a[p01 + 1u], src_a[p01 + 2u]));
+    let d = clip_at_black(vec3<f32>(src_a[p11], src_a[p11 + 1u], src_a[p11 + 2u]));
+    let avg = (((a + b) + c) + d) * 0.25;
+    let out = (y * u.dst_w + x) * 3u;
+    dst[out] = avg.x;
+    dst[out + 1u] = avg.y;
+    dst[out + 2u] = avg.z;
+}

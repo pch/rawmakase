@@ -631,8 +631,11 @@ impl Processor {
         }
         released
     }
-    fn clear_device_caches(&mut self) {
+    pub(super) fn clear_device_caches(&mut self) {
         let mut released = false;
+        if self.denoised.take().is_some() {
+            released = true;
+        }
         if let Some(d) = &mut self.developer
             && !d.samples.is_empty()
         {

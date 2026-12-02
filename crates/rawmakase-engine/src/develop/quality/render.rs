@@ -2,6 +2,84 @@
 use super::*;
 use rawmakase_cancel::Cancel;
 
+/// Whether any active mask needs CPU sampling (range masks or per-mask detail/finish).
+fn mask_needs_cpu_samples(r: &Recipe) -> bool {
+    r.masks.iter().filter(|m| m.is_active()).any(|m| {
+        let a = &m.adjust;
+        m.components.iter().any(|c| c.shape.is_range())
+            || [a.texture, a.clarity, a.sharpness, a.noise]
+                .iter()
+                .any(|v| *v != 0.)
+    })
+}
+
+/// Whether any active brush mask uses Auto Mask, which samples CPU camera pixels along
+/// its strokes (`masks::brush::Guide`).
+fn mask_has_auto_mask(r: &Recipe) -> bool {
+    r.masks.iter().filter(|m| m.is_active()).any(|m| {
+        m.components.iter().any(|c| {
+            matches!(
+                &c.shape,
+                crate::model::masks::MaskShape::Brush { strokes }
+                    if strokes.iter().any(|s| s.auto_mask)
+            )
+        })
+    })
+}
+
+/// Whether `r` on `meta` is eligible for untextured resident GPU sampling on the
+/// unretouched full-resolution photo (before distinguishing GPU-only vs Auto Mask).
+fn resident_untextured_supported(r: &Recipe, meta: &CameraImage, hdr: bool) -> bool {
+    if !develop::retouch::Retouching::of(r).is_empty() {
+        return false;
+    }
+    let mut base = r.clone();
+    base.sharpening = 0.;
+    if base.validate().is_err() {
+        return false;
+    }
+    let supported = match hdr {
+        true => develop::pipeline::pixel_params::supported_hdr(&base, &meta.metadata),
+        false => develop::pipeline::pixel_params::supported(&base),
+    };
+    supported && develop::texture::measured(&base) == 0. && !mask_needs_cpu_samples(&base)
+}
+
+/// Whether `readback_denoised` should re-key the GPU-only denoised buffer into `Resident`
+/// for this render instead of dropping it immediately. True only when Auto Mask is the
+/// reason the GPU-only path was skipped (so `render_resident` will still bind the
+/// unretouched full-resolution CPU denoised photo directly). For any other fallback
+/// (retouching, Texture, range masks, per-mask detail/finish, unsupported recipes, reduced
+/// levels, headless renders, or a GPU-eligible recipe that already declined `fits_develop`
+/// / `fits_present`), the buffer is dropped promptly so it never sits pinned unused.
+pub(crate) fn keep_resident_on_readback(
+    r: &Recipe,
+    meta: &CameraImage,
+    hdr: bool,
+    display: bool,
+    unresized: bool,
+) -> bool {
+    display && unresized && mask_has_auto_mask(r) && resident_untextured_supported(r, meta, hdr)
+}
+
+/// Whether `r` on `meta` can render straight from a GPU-only denoised photo buffer
+/// without materializing a full-resolution CPU denoised copy.
+pub(crate) fn resident_gpu_eligible(r: &Recipe, meta: &CameraImage, hdr: bool) -> bool {
+    !mask_has_auto_mask(r) && resident_untextured_supported(r, meta, hdr)
+}
+
+/// Input to [`render_resident`]: either a CPU image (uploaded on demand, and eligible
+/// for CPU measured Texture / Auto Mask) or a GPU-only denoised buffer paired with
+/// `meta` (`recovered`, sharing identical dimensions and metadata).
+enum ResidentInput<'a> {
+    Cpu(&'a Arc<CameraImage>),
+    Gpu {
+        meta: &'a Arc<CameraImage>,
+        key: develop::stage_cache::ImageKey,
+        buffer: wgpu::Buffer,
+    },
+}
+
 /// The GPU path for everything before the per-pixel stage, with the photo (or pyramid
 /// level) `source` kept on the device: the region's samples are made there, then
 /// developed and presented. `scale` is
@@ -9,8 +87,8 @@ use rawmakase_cancel::Cancel;
 /// GPU, or when the port does not cover the recipe; the CPU stages then run as before.
 #[allow(clippy::too_many_arguments)]
 fn render_resident(
-    source: &Arc<CameraImage>,
-    full: &Retouched,
+    source: ResidentInput<'_>,
+    full: FullPhoto<'_>,
     r: &Recipe,
     scale: f32,
     g: &Geometry,
@@ -23,11 +101,15 @@ fn render_resident(
     let Some(display) = stages.display else {
         return Ok(None);
     };
+    let meta = match &source {
+        ResidentInput::Cpu(im) => *im,
+        ResidentInput::Gpu { meta, .. } => *meta,
+    };
     if !stages
         .backend
         .gpu
         .as_ref()
-        .is_some_and(|gpu| gpu.fits_resident(source))
+        .is_some_and(|gpu| gpu.fits_resident(meta))
         || stages.backend.resident_fallback.is_some()
     {
         return Ok(None);
@@ -36,7 +118,7 @@ fn render_resident(
     base.sharpening = 0.;
     base.validate()?;
     let supported = match stages.hdr {
-        Some(_) => develop::pipeline::pixel_params::supported_hdr(&base, &source.metadata),
+        Some(_) => develop::pipeline::pixel_params::supported_hdr(&base, &meta.metadata),
         None => develop::pipeline::pixel_params::supported(&base),
     };
     if !supported {
@@ -44,35 +126,51 @@ fn render_resident(
     }
     // Masks whose ranges need developed colors, whose detail changes the samples or
     // whose finish runs on the CPU take the CPU sampling path.
-    if base.masks.iter().filter(|m| m.is_active()).any(|m| {
-        let a = &m.adjust;
-        m.components.iter().any(|c| c.shape.is_range())
-            || [a.texture, a.clarity, a.sharpness, a.noise]
-                .iter()
-                .any(|v| *v != 0.)
-    }) {
+    if mask_needs_cpu_samples(&base) {
         return Ok(None);
     }
     // Measured Texture computes its detail via the shared GPU pyramid runner (when available)
-    // and keeps it in the stage cache across slider moves.
+    // and keeps it in the stage cache across slider moves. GPU-only buffers cannot run CPU
+    // Texture application or CPU Auto Mask guides, so those fall back to materializing CPU.
     let texture = develop::texture::measured(&base);
-    let untextured = (texture != 0.).then(|| source.clone());
-    let source = &if texture != 0. {
-        base.effects.texture = 0.;
-        textured(
-            source,
-            texture,
-            scale,
-            cancel,
-            Some(&mut *stages.cache),
-            Some(&mut *stages.backend),
-        )?
-    } else {
-        source.clone()
+    let (toned_image, untextured, resident_photo, image_key) = match source {
+        ResidentInput::Cpu(cpu) => {
+            let untextured = (texture != 0.).then(|| cpu.clone());
+            let sampled = if texture != 0. {
+                base.effects.texture = 0.;
+                textured(
+                    cpu,
+                    texture,
+                    scale,
+                    cancel,
+                    Some(&mut *stages.cache),
+                    Some(&mut *stages.backend),
+                )?
+            } else {
+                cpu.clone()
+            };
+            let key = develop::stage_cache::ImageKey::cpu(&sampled);
+            (sampled, untextured, None, key)
+        }
+        ResidentInput::Gpu { meta, key, buffer } => {
+            if texture != 0. || mask_has_auto_mask(&base) {
+                return Ok(None);
+            }
+            (meta.clone(), None, Some(buffer), key)
+        }
     };
-    let copies = measurement_copies(full, &base, Some(&mut *stages.cache), cancel)?;
+    let Some(copies) = measurement_copies_for(
+        full,
+        &base,
+        Some(&mut *stages.cache),
+        Some(&mut *stages.backend),
+        cancel,
+    )?
+    else {
+        return Ok(None);
+    };
     let toned = Toned {
-        image: source.clone(),
+        image: toned_image.clone(),
         scale,
         untextured,
         measured: Some(copies.measured),
@@ -90,7 +188,8 @@ fn render_resident(
     };
     // The samples stay on the device, so their camera color may too.
     params.color = Some(develop::stage_cache::color_recipe(&base));
-    let weights = develop::pipeline::mask_weights(
+    let weights = develop::pipeline::mask_weights_for_key(
+        image_key.clone(),
         &toned,
         &base,
         g,
@@ -103,20 +202,21 @@ fn render_resident(
     if !params.set_masks(toned.source(), &base, weights.as_deref()) {
         return Ok(None);
     }
-    let key = develop::stage_cache::SampleKey::new(&toned, &base, g, region, spread);
+    let key =
+        develop::stage_cache::SampleKey::for_image(image_key.clone(), &base, g, region, spread);
     use develop::gpu::sampling as slot;
     let mut sampling = vec![0f32; slot::HEADER];
     let [x0, y0, w, h] = region;
-    sampling[slot::WIDTH.start] = source.width as f32;
-    sampling[slot::HEIGHT.start] = source.height as f32;
+    sampling[slot::WIDTH.start] = toned_image.width as f32;
+    sampling[slot::HEIGHT.start] = toned_image.height as f32;
     sampling[slot::OUT].copy_from_slice(&[g.width as f32, g.height as f32]);
     sampling[slot::REGION].copy_from_slice(&[x0 as f32, y0 as f32, w as f32, h as f32]);
     sampling[slot::SPREAD.start] = spread;
     sampling[slot::CROP.start..slot::HOMOGRAPHY.end].copy_from_slice(&g.gpu_params());
     sampling[slot::MANUAL].copy_from_slice(&g.gpu_manual());
-    sampling[slot::XTRANS.start] = f32::from(source.metadata.xtrans);
+    sampling[slot::XTRANS.start] = f32::from(toned_image.metadata.xtrans);
     let mut tables = Vec::new();
-    let lens = develop::pipeline::lens_gpu_params(source, &base, slot::HEADER, &mut tables);
+    let lens = develop::pipeline::lens_gpu_params(&toned_image, &base, slot::HEADER, &mut tables);
     sampling[slot::LENS.start..slot::GAIN_MAP.end].copy_from_slice(&lens);
     sampling.extend(tables);
     let backend = &mut *stages.backend;
@@ -128,8 +228,16 @@ fn render_resident(
     {
         return Ok(None);
     }
+    let photo = match resident_photo {
+        Some(buffer) => develop::gpu::ResidentPhoto::Gpu {
+            meta: &toned_image,
+            key: image_key,
+            buffer,
+        },
+        None => develop::gpu::ResidentPhoto::Cpu(&toned_image),
+    };
     let Some(samples) = backend.run_resident(cancel, |gpu| {
-        gpu.scoped(|gpu| gpu.sample(source, sampling, (w, h), key, cancel))
+        gpu.scoped(|gpu| gpu.sample(&photo, sampling, (w, h), key, cancel))
     }) else {
         return Ok(None);
     };
@@ -165,11 +273,27 @@ pub(crate) fn render_level(
     cancel: Cancel<'_>,
     stages: &mut Stages,
 ) -> Result<Rendering> {
+    render_level_for(level, FullPhoto::Cpu(full), r, size, region, cancel, stages)?
+        .ok_or_else(|| anyhow::anyhow!("CPU measurement copy unavailable"))
+}
+/// As [`render_level`], accepting [`FullPhoto`] so a Fit level built from a GPU-only
+/// denoised buffer can share its GPU measurement copy without materializing the
+/// full-resolution CPU denoised photo. Returns `Ok(None)` only if a GPU measurement copy
+/// failed, letting the caller fall back to the CPU copy.
+pub(crate) fn render_level_for(
+    level: &Arc<CameraImage>,
+    full: FullPhoto<'_>,
+    r: &Recipe,
+    size: (u32, u32),
+    region: [u32; 4],
+    cancel: Cancel<'_>,
+    stages: &mut Stages,
+) -> Result<Option<Rendering>> {
     check_cancel(cancel)?;
     // The level's pixels per pixel of the photo, which a reduced decode is smaller than.
-    let level_scale = level.width.max(level.height) as f32
-        / full.image.width.max(full.image.height) as f32
-        * full.image.photo_scale();
+    let (full_w, full_h) = full.dims();
+    let level_scale =
+        level.width.max(level.height) as f32 / full_w.max(full_h) as f32 * full.photo_scale();
     let mut g = Geometry::new(level, r, 0);
     let footprint = g.width.max(g.height) as f32 / size.0.max(size.1) as f32;
     (g.width, g.height) = size;
@@ -203,7 +327,7 @@ pub(crate) fn render_level(
         crop: [x - left, y - top, w, h],
     };
     let frame = render_resident(
-        level,
+        ResidentInput::Cpu(level),
         full,
         r,
         level_scale,
@@ -215,9 +339,9 @@ pub(crate) fn render_level(
         stages,
     )?;
     if let Some(frame) = frame {
-        return Ok(frame);
+        return Ok(Some(frame));
     }
-    let (mut toned, tonal_recipe) = local_stage(
+    let Some((mut toned, tonal_recipe)) = local_stage_for(
         level,
         full,
         r,
@@ -225,7 +349,10 @@ pub(crate) fn render_level(
         cancel,
         Some(stages.cache),
         Some(stages.backend),
-    )?;
+    )?
+    else {
+        return Ok(None);
+    };
     toned.measure_crop = stages.measure_crop;
     let frame = develop::pipeline::render_display(
         &toned,
@@ -239,7 +366,7 @@ pub(crate) fn render_level(
         stages,
     )?;
     if let Some(frame) = frame {
-        return Ok(frame);
+        return Ok(Some(frame));
     }
     if stages.hdr.is_some() {
         return Err(HdrNotOnGpu.into());
@@ -266,7 +393,139 @@ pub(crate) fn render_level(
         srgb,
     );
     check_cancel(cancel)?;
-    Ok(Rendering::pixels(crop(out, [x - left, y - top, w, h])))
+    Ok(Some(Rendering::pixels(crop(
+        out,
+        [x - left, y - top, w, h],
+    ))))
+}
+/// Renders a level-0 Fit view (`k == 0`) directly from a GPU-only denoised buffer when
+/// the resident GPU path covers the recipe, avoiding a full-resolution CPU readback.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_resident_gpu_level(
+    recovered: &Arc<CameraImage>,
+    tag: &Arc<develop::stage_cache::GpuImageTag>,
+    buffer: wgpu::Buffer,
+    r: &Recipe,
+    size: (u32, u32),
+    region: [u32; 4],
+    cancel: Cancel<'_>,
+    stages: &mut Stages,
+) -> Result<Option<Rendering>> {
+    check_cancel(cancel)?;
+    let level_scale = recovered.photo_scale();
+    let mut g = Geometry::new(recovered, r, 0);
+    let footprint = g.width.max(g.height) as f32 / size.0.max(size.1) as f32;
+    (g.width, g.height) = size;
+    let scale = level_scale / footprint;
+    let sigma = Sharpener::new(r).sigma * scale;
+    let [x, y, w, h] = region;
+    ensure!(
+        w > 0
+            && h > 0
+            && x.checked_add(w).is_some_and(|v| v <= size.0)
+            && y.checked_add(h).is_some_and(|v| v <= size.1),
+        "Invalid viewport region"
+    );
+    let halo = if r.sharpening > 0. {
+        gaussian(sigma).0 as u32
+    } else {
+        0
+    };
+    let (left, top) = (x.saturating_sub(halo), y.saturating_sub(halo));
+    let right = (x + w + halo).min(size.0);
+    let bottom = (y + h + halo).min(size.1);
+    check_cancel(cancel)?;
+    let base = [left, top, right - left, bottom - top];
+    let spread = develop::pipeline::footprint_spread(footprint);
+    let finish = develop::gpu::Finish {
+        sigma,
+        origin: [left, top],
+        full: [size.0, size.1],
+        scale,
+        crop: [x - left, y - top, w, h],
+    };
+    render_resident(
+        ResidentInput::Gpu {
+            meta: recovered,
+            key: develop::stage_cache::ImageKey::gpu(tag),
+            buffer,
+        },
+        FullPhoto::GpuDenoised { recovered, tag },
+        r,
+        level_scale,
+        &g,
+        base,
+        spread,
+        &finish,
+        cancel,
+        stages,
+    )
+}
+/// Renders a 100% region or unresized full-resolution preview directly from a GPU-only
+/// denoised buffer when the resident GPU path covers the recipe. Returns `Ok(None)` when
+/// any prerequisite fails or the render must fall back to a CPU copy.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_resident_gpu_preview(
+    recovered: &Arc<CameraImage>,
+    tag: &Arc<develop::stage_cache::GpuImageTag>,
+    buffer: wgpu::Buffer,
+    resolved: &Resolved,
+    max_edge: u32,
+    region: Option<[u32; 4]>,
+    cancel: Cancel<'_>,
+    stages: &mut Stages,
+) -> Result<Option<Rendering>> {
+    cancel.check("Render superseded")?;
+    let r = resolved.recipe.as_ref();
+    let g = resolved.geometry;
+    let scale = recovered.photo_scale();
+    let sigma = Sharpener::new(r).sigma * scale;
+    let [x, y, w, h] = region.unwrap_or([0, 0, g.width, g.height]);
+    ensure!(
+        w > 0
+            && h > 0
+            && x.checked_add(w).is_some_and(|v| v <= g.width)
+            && y.checked_add(h).is_some_and(|v| v <= g.height),
+        "Invalid viewport region"
+    );
+    let unresized =
+        region.is_some() || output_size(g.width, g.height, max_edge) == (g.width, g.height);
+    if !unresized {
+        return Ok(None);
+    }
+    let halo = if r.sharpening > 0. {
+        (3. * sigma).ceil() as u32
+    } else {
+        0
+    };
+    let left = x.saturating_sub(halo);
+    let top = y.saturating_sub(halo);
+    let right = (x + w + halo).min(g.width);
+    let bottom = (y + h + halo).min(g.height);
+    let base = [left, top, right - left, bottom - top];
+    let finish = develop::gpu::Finish {
+        sigma,
+        origin: [left, top],
+        full: [g.width, g.height],
+        scale,
+        crop: [x - left, y - top, w, h],
+    };
+    render_resident(
+        ResidentInput::Gpu {
+            meta: recovered,
+            key: develop::stage_cache::ImageKey::gpu(tag),
+            buffer,
+        },
+        FullPhoto::GpuDenoised { recovered, tag },
+        r,
+        scale,
+        &g,
+        base,
+        0.,
+        &finish,
+        cancel,
+        stages,
+    )
 }
 pub(super) fn crop(im: Rendered, [x, y, w, h]: [u32; 4]) -> Rendered {
     if (x, y, w, h) == (0, 0, im.width, im.height) {
@@ -363,18 +622,27 @@ pub(crate) fn render_preview(
         "Only sRGB renders run on the GPU"
     );
     cancel.check("Render superseded")?;
-    let source = match stages.as_deref_mut() {
-        Some(s) => resolved.source_with_backend(
-            im,
-            ai,
-            cancel,
-            Some(&mut *s.retouch),
-            Some(&mut *s.backend),
-        )?,
-        None => resolved.source(im, ai, cancel, None)?,
-    };
     let r = resolved.recipe.as_ref();
     let g = resolved.geometry;
+    // A display shows the render unresized; a Fit smaller than the photo comes from
+    // the pyramid instead (`PreviewRenderer::render_fit`).
+    let unresized =
+        region.is_some() || output_size(g.width, g.height, max_edge) == (g.width, g.height);
+    let source = match stages.as_deref_mut() {
+        Some(s) => {
+            let keep_resident =
+                keep_resident_on_readback(r, im, s.hdr.is_some(), s.display.is_some(), unresized);
+            resolved.source_with_backend(
+                im,
+                ai,
+                cancel,
+                Some(&mut *s.retouch),
+                Some(&mut *s.backend),
+                keep_resident,
+            )?
+        }
+        None => resolved.source(im, ai, cancel, None)?,
+    };
     // Output pixels per pixel of the photo: below 1 for a reduced decode.
     let scale = im.photo_scale();
     let sigma = Sharpener::new(r).sigma * scale;
@@ -398,10 +666,6 @@ pub(crate) fn render_preview(
     // Highlight recovery is prepared once per decoded image by the caller; see CameraImage.
     cancel.check("Render superseded")?;
     let base = [left, top, right - left, bottom - top];
-    // A display shows the render unresized; a Fit smaller than the photo comes from
-    // the pyramid instead (`PreviewRenderer::render_fit`).
-    let unresized =
-        region.is_some() || output_size(g.width, g.height, max_edge) == (g.width, g.height);
     if unresized && let Some(stages) = stages.as_mut() {
         let finish = develop::gpu::Finish {
             sigma,
@@ -411,8 +675,8 @@ pub(crate) fn render_preview(
             crop: [x - left, y - top, w, h],
         };
         let frame = render_resident(
-            &source.image,
-            &source,
+            ResidentInput::Cpu(&source.image),
+            FullPhoto::Cpu(&source),
             r,
             scale,
             &g,
@@ -524,5 +788,99 @@ pub(crate) fn render_preview(
             cancel.check("Render superseded")?;
         }
         Ok(Rendering::pixels(resize(out, max_edge)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::camera_data::{CameraImage, Metadata};
+    use crate::camera_profiles::CameraProfile;
+    use crate::model::masks::{BrushStroke, LocalAdjust, MaskComponent, MaskGroup, MaskShape};
+
+    #[test]
+    fn keep_resident_on_readback_is_true_only_for_auto_mask_resident_path() {
+        let metadata = Metadata {
+            width: 32,
+            height: 32,
+            wb: [1.; 3],
+            cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            ..Default::default()
+        };
+        let im = CameraImage {
+            width: 32,
+            height: 32,
+            pixels: vec![[0.2; 3]; 32 * 32].into(),
+            metadata: metadata.clone(),
+            recovered: Default::default(),
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+        };
+        let profile = Arc::new(
+            CameraProfile::camera_matrix_default(&metadata)
+                .unwrap()
+                .with_test_tables(),
+        );
+        let plain = Recipe {
+            profile: Some(profile),
+            ..Default::default()
+        };
+        // A plain GPU-eligible recipe only reaches `readback_denoised` after `render_resident`
+        // already declined (e.g. region > 24.4 MP `fits_develop`), so keeping its buffer would
+        // pin an unused full-size GPU allocation.
+        assert!(resident_gpu_eligible(&plain, &im, false));
+        assert!(!keep_resident_on_readback(&plain, &im, false, true, true));
+
+        let mut auto_mask = plain;
+        auto_mask.masks.push(MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::Brush {
+                strokes: vec![BrushStroke {
+                    points: Arc::from([[0.5, 0.5]]),
+                    radius: 0.1,
+                    feather: 0.5,
+                    flow: 1.,
+                    density: 1.,
+                    erase: false,
+                    auto_mask: true,
+                }],
+            })],
+            adjust: LocalAdjust {
+                exposure: 0.3,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert!(!resident_gpu_eligible(&auto_mask, &im, false));
+        assert!(keep_resident_on_readback(
+            &auto_mask, &im, false, true, true
+        ));
+        assert!(!keep_resident_on_readback(
+            &auto_mask, &im, false, false, true
+        ));
+        assert!(!keep_resident_on_readback(
+            &auto_mask, &im, false, true, false
+        ));
+
+        // Adding Texture or mask Clarity disqualifies keeping the unretouched buffer.
+        let mut with_texture = auto_mask.clone();
+        with_texture.effects.texture = 0.2;
+        assert!(!keep_resident_on_readback(
+            &with_texture,
+            &im,
+            false,
+            true,
+            true
+        ));
+        let mut with_clarity = auto_mask;
+        with_clarity.masks[0].adjust.clarity = 0.2;
+        assert!(!keep_resident_on_readback(
+            &with_clarity,
+            &im,
+            false,
+            true,
+            true
+        ));
     }
 }
