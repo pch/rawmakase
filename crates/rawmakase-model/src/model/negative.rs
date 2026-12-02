@@ -229,11 +229,15 @@ impl NegativeConversion {
     /// as density above it is, and with a base picked, each channel's white is set
     /// where its slope puts the frame's middle grey at `grey` ([`grey_before`] the
     /// photo's baseline exposure, where Auto places it). So a grey there renders as it
-    /// did, in every channel; each channel keeps its contrast; and clearing gives back
-    /// the levels the base was picked on (to a float's rounding). Moving the black
-    /// point down to the base lifts what lies between them a little, and differently in
-    /// each channel where the base sits off the greys' line (the layers' fog): the
-    /// shadows, not the midtones. Levels nothing measured stay unmeasured.
+    /// did, in every channel; each channel keeps its contrast; and clearing with the
+    /// same `grey` gives back the levels the base was picked on (to a float's
+    /// rounding). With another `grey` (the conversion pasted onto a photo with another
+    /// baseline exposure) it gives the levels that keep the middle grey at that one, and
+    /// from a white at or below the base, the levels whose pick renders as it does
+    /// ([`Self::frame`]). Moving the black point down to the base lifts what lies
+    /// between them a little, and differently in each channel where the base sits off
+    /// the greys' line (the layers' fog): the shadows, not the midtones. Levels nothing
+    /// measured stay unmeasured.
     ///
     /// Deterministic, so the same levels with the same base and grey give the same
     /// conversion however they got there: Auto measures the scan's own densities and
@@ -254,7 +258,11 @@ impl NegativeConversion {
     }
 
     /// The frame's levels this conversion's were set from: its own without a picked
-    /// base, else what [`Self::picked`] took them from.
+    /// base, else what [`Self::picked`] took them from. Read from the white the levels
+    /// render with ([`Self::levels`]), so a conversion [`Self::picked`] can't have
+    /// made, its white at or below its base (0.10.0 let a base be picked denser than
+    /// the frame), gives the frame whose pick renders as it does. Densities beyond what
+    /// a recipe holds are brought within it ([`Self::stored`]).
     fn frame(&self, grey: f32) -> Self {
         if !self.base_picked() {
             return self.averaged_for(self.film);
@@ -266,7 +274,7 @@ impl NegativeConversion {
         let (mut dmin, mut dmax) = ([0f64; 3], [0f64; 3]);
         for c in 0..3 {
             let slope = decades / f64::from(range[c]);
-            let white = f64::from(n.dmax[c]) * slope;
+            let white = (f64::from(n.dmax[c]) * slope).max(f64::from(MIN_WHITE));
             let mid = (1. + grey * (10f64.powf(white) - 1.)).log10();
             dmin[c] = (mid - above) / slope;
             dmax[c] = dmin[c] + f64::from(range[c]);
@@ -730,6 +738,77 @@ mod tests {
             dmax: [0.2; 3],
         };
         n.with_base(UNPICKED_BASE, MID_GREY).validate().unwrap();
+    }
+
+    /// Clearing or replacing the base of any conversion a recipe may hold gives one it
+    /// may hold, whatever release saved it: levels at or below a base 0.10.0 let be
+    /// picked denser than the frame, tiny and extreme levels, any base and any
+    /// baseline exposure a recipe allows. The review's case: a black & white or colour
+    /// conversion with levels -0.8 to -0.4 above a base of 0.1, at a baseline of -3,
+    /// cleared to NaN levels.
+    #[test]
+    fn clearing_or_replacing_any_valid_base_gives_a_valid_conversion() {
+        for film in [FilmType::BlackWhite, FilmType::Colour] {
+            let n = NegativeConversion {
+                film,
+                base: [0.1; 3],
+                dmin: [-0.8; 3],
+                dmax: [-0.4; 3],
+            };
+            n.validate().unwrap();
+            let grey = grey_before(-3.);
+            for to in [UNPICKED_BASE, [0.5; 3]] {
+                let moved = n.with_base(to, grey);
+                moved
+                    .validate()
+                    .unwrap_or_else(|e| panic!("{film:?} to {to:?}: {moved:?}: {e}"));
+            }
+        }
+        let mut checked = 0;
+        let bases = [
+            [1e-6; 3],
+            [0.1; 3],
+            [0.5, 0.3, 0.17],
+            [0.98, 1e-6, 0.5],
+            [MAX_BASE; 3],
+        ];
+        for film in [FilmType::BlackWhite, FilmType::Colour] {
+            for lo in [-9.9f32, -0.8, -0.05, 0., 1e-4, 0.3, 9.5] {
+                for width in [MIN_DENSITY_RANGE, 0.1, 0.4, 2., 19.8] {
+                    for from in bases {
+                        let n = NegativeConversion {
+                            film,
+                            base: from,
+                            dmin: [lo, lo + 0.002, lo + 0.004],
+                            dmax: [lo + width, lo + 0.002 + width, lo + 0.004 + width],
+                        };
+                        if n.validate().is_err() {
+                            continue;
+                        }
+                        for baseline in [-5f32, -3., 0., 3., 5.] {
+                            let grey = grey_before(baseline);
+                            for to in bases.iter().chain([&UNPICKED_BASE]) {
+                                let moved = n.with_base(*to, grey);
+                                moved.validate().unwrap_or_else(|e| {
+                                    panic!("{n:?} to {to:?} at {baseline}: {moved:?}: {e}")
+                                });
+                                let back = moved.with_base(from, grey);
+                                back.validate().unwrap_or_else(|e| {
+                                    panic!("{moved:?} back at {baseline}: {back:?}: {e}")
+                                });
+                                for m in [&moved, &back] {
+                                    let levels = m.levels();
+                                    let out = levels.render(levels.white);
+                                    assert!(out.iter().all(|v| v.is_finite()), "{m:?}");
+                                }
+                                checked += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 1000, "{checked}");
     }
 
     /// Picked and cleared, a conversion nothing measured stays unmeasured: the panel
