@@ -1715,6 +1715,45 @@ fn the_press_after_a_spent_one_let_go_outside_masking_drags() {
     );
 }
 
+/// Shift+W pressed and let go.
+fn shift_w() -> Vec<egui::Event> {
+    let w = |pressed| egui::Event::Key {
+        key: egui::Key::W,
+        physical_key: Some(egui::Key::W),
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::SHIFT,
+    };
+    vec![
+        egui::Event::ModifiersChanged(egui::Modifiers::SHIFT),
+        w(true),
+        w(false),
+        egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+    ]
+}
+
+/// Shift+W closes Masking as Done does: the gradient waiting to be drawn
+/// goes, so once Masking is open again a drag on the photo draws none.
+#[test]
+fn shift_w_drops_the_gradient_waiting_to_be_drawn() {
+    use crate::app::develop::state::Tool;
+    use crate::app::develop::tools::mask_tool::Kind;
+    let ctx = egui::Context::default();
+    let mut editor = masking_on_photo(&ctx, vec![brush_mask("A")]);
+    in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Linear, None));
+    shortcut_frame(&mut editor, shift_w());
+    assert!(editor.view.is(Tool::None), "closed");
+    shortcut_frame(&mut editor, shift_w());
+    assert!(editor.view.is(Tool::Mask), "open again");
+    let at = Pos2::new(100., 40.);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(at), primary(at, true)],
+    );
+    drag_on_from(&mut editor, at);
+    assert_eq!(editor.document.edit.recipe().masks, [brush_mask("A")]);
+}
+
 /// A gradient waiting to be drawn as a new mask asks nothing of the masks
 /// there: it outlives an Undo, which also leaves the selected mask selected.
 #[test]

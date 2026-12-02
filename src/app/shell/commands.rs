@@ -1181,7 +1181,7 @@ impl Editor {
                     Crop => self.view.toggle(Tool::Crop),
                     Remove => self.view.toggle(Tool::Remove),
                     WhiteBalance => self.view.toggle(Tool::WhiteBalance),
-                    Mask => self.view.toggle(Tool::Mask),
+                    Mask => self.toggle_masking(),
                     Mixer(c) => {
                         self.view.mixer_adjust = c;
                         self.view.mixer_color = false;

@@ -1151,6 +1151,14 @@ impl Editor {
             }
         });
     }
+    /// Opens Masking, or closes it as Done does (Shift+W).
+    pub(in crate::app) fn toggle_masking(&mut self) {
+        if self.view.is(crate::app::develop::state::Tool::Mask) {
+            self.close_masking();
+        } else {
+            self.view.toggle(crate::app::develop::state::Tool::Mask);
+        }
+    }
     pub(in crate::app) fn close_masking(&mut self) {
         self.selection.end_prompting();
         self.view.masking.drop_waiting();

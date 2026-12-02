@@ -1917,7 +1917,7 @@ impl Editor {
                 self.view.toggle(Tool::Remove);
             }
             if self.keys(ctx).take(&b::MASK).is_some() {
-                self.view.toggle(Tool::Mask);
+                self.toggle_masking();
             }
             if self.keys(ctx).take(&b::GUIDED_UPRIGHT).is_some() {
                 self.toggle_guided_tool();
