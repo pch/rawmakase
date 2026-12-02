@@ -684,3 +684,60 @@ fn keeping_both_within_a_drive_proven_by_names_keeps_the_names_spelling() {
     let name = item.members[0].destination.as_deref().and_then(std::path::Path::file_name);
     assert_eq!(name, Some(std::ffi::OsStr::new("Cafe\u{301}-2.NEF")));
 }
+
+/// The destination's name of the first file of the photo kept as well
+/// under a free name in the one folder `plan` merges.
+fn kept_as(plan: &Plan) -> String {
+    let [m] = &plan.merges.moves[..] else {
+        panic!("{:?}", plan.summary())
+    };
+    let [c] = &m.collisions[..] else {
+        panic!("{m:?}")
+    };
+    let item = c.item.as_ref().expect("a free name");
+    let at = item.members[0].destination.as_deref().expect("a destination");
+    at.file_name().unwrap().to_string_lossy().into_owned()
+}
+
+/// A photo whose name is free there moves whatever becomes of the ones
+/// whose names are taken: one kept as well takes the next name whose
+/// sidecars nothing arriving would read.
+#[test]
+fn a_photo_kept_as_well_takes_a_name_that_leaves_the_free_ones_free() {
+    let fx = fixture(&[
+        "a/d1/IMG_001-2.NEF",
+        "a/d1/IMG_001.RAF",
+        "a/d1/IMG_001.xmp",
+        "b/d1/IMG_001.RAF",
+    ]);
+    let plan = planned(&fx, moving(&fx, "a/d1", "b"), &Faulty::default(), KEEP_BOTH);
+    let [m] = &plan.summary().merges[..] else {
+        panic!("{:?}", plan.summary())
+    };
+    assert!(m.left.is_empty(), "{m:?}");
+    assert_eq!(plan.merges.moves[0].moves.len(), 1, "the NEF moves");
+    assert_eq!(kept_as(&plan), "IMG_001-3.RAF");
+}
+
+/// A free name whose sidecar a file there would read is passed over for
+/// the next.
+#[test]
+fn a_photo_kept_as_well_passes_over_a_name_whose_sidecar_a_file_there_reads() {
+    let fx = fixture(&[
+        "a/d1/IMG_001.RAF",
+        "a/d1/IMG_001.xmp",
+        "b/d1/IMG_001.RAF",
+        "b/d1/IMG_001-2.NEF",
+    ]);
+    let plan = planned(&fx, moving(&fx, "a/d1", "b"), &Faulty::default(), KEEP_BOTH);
+    assert_eq!(kept_as(&plan), "IMG_001-3.RAF");
+}
+
+/// A name arriving with another photo is taken in any case, as the run
+/// checks it, though the drive tells case apart.
+#[test]
+fn a_photo_kept_as_well_passes_over_a_name_arriving_in_another_case() {
+    let fx = fixture(&["a/d1/img_001-2.raf", "a/d1/IMG_001.RAF", "b/d1/IMG_001.RAF"]);
+    let plan = planned(&fx, moving(&fx, "a/d1", "b"), &Faulty::default(), KEEP_BOTH);
+    assert_eq!(kept_as(&plan), "IMG_001-3.RAF");
+}

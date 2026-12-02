@@ -1021,13 +1021,13 @@ fn finish(
         let target = &level.target;
         let mut duplicates = Vec::new();
         let mut keep_both: Vec<(String, Result<Item, String>)> = Vec::new();
-        let mut arriving: HashSet<String> = level
-            .free
-            .iter()
-            .flat_map(|i| &i.members)
-            .filter_map(|m| m.destination.as_deref()?.file_name())
-            .map(|n| target.rules.key(n))
-            .collect();
+        // The photos whose names are free there are checked first, on
+        // their own (a name taken meanwhile, two of them with one name, a
+        // companion another file there would read), so no name a photo kept
+        // as well takes can keep one of them from moving.
+        let mut arrivals: Vec<Item> = level.free.clone();
+        let mut skipped = Vec::new();
+        super::plan::arrivals(cx.disk, target, &mut arrivals, &mut skipped);
         for c in std::mem::take(&mut level.clashes) {
             if c.same {
                 let item = trash_item(cx, c.family, &c.pairs, target);
@@ -1039,26 +1039,12 @@ fn finish(
                 });
                 continue;
             }
-            let renamed = renamed(cx.disk, target, c.item, &arriving);
+            let renamed = renamed(cx.disk, target, c.item, &arrivals);
             if let Ok(item) = &renamed {
-                for m in &item.members {
-                    if let Some(n) = m.destination.as_deref().and_then(Path::file_name) {
-                        arriving.insert(target.rules.key(n));
-                    }
-                }
+                arrivals.push(item.clone());
             }
             keep_both.push((c.name, renamed));
         }
-        // What arrives there, checked together: a name taken meanwhile, two
-        // of them with one name, a companion another file there would read.
-        let mut arrivals: Vec<Item> = level.free.clone();
-        arrivals.extend(
-            keep_both
-                .iter()
-                .filter_map(|(_, i)| i.as_ref().ok().cloned()),
-        );
-        let mut skipped = Vec::new();
-        super::plan::arrivals(cx.disk, target, &mut arrivals, &mut skipped);
         if let Some(more) = super::plan::copies(batch, target, &mut arrivals, *index)? {
             super::plan::combine(&mut merge.across, more);
         }
@@ -1235,13 +1221,23 @@ fn has_work(db: &impl Reads, master: PhotoId, there: Option<PhotoId>) -> anyhow:
 
 /// `item`, whose names are taken in `target`, given the first free stem
 /// `stem-2`, `stem-3`… for its file and companions alike: free there and
-/// among the names `arriving`. Why not, when none is.
+/// among the names of the items `arriving` with it (compared as the drive
+/// compares names, and folded as the run compares them), and arriving with
+/// them all without a companion clash. Why not, when none is.
 fn renamed(
     disk: &dyn Disk,
     target: &Target,
-    mut item: Item,
-    arriving: &HashSet<String>,
+    item: Item,
+    arriving: &[Item],
 ) -> Result<Item, String> {
+    let names: Vec<&OsStr> = arriving
+        .iter()
+        .flat_map(|i| &i.members)
+        .filter_map(|m| m.destination.as_deref()?.file_name())
+        .collect();
+    let keys: HashSet<String> = names.iter().map(|n| target.rules.key(n)).collect();
+    let folded: HashSet<String> = names.iter().map(|n| caseless(n)).collect();
+    let arrives = |n: &OsStr| keys.contains(&target.rules.key(n)) || folded.contains(&caseless(n));
     let dest = Destination {
         dir: &target.dir,
         names: &target.names,
@@ -1296,16 +1292,25 @@ fn renamed(
         }
         let free = all
             .iter()
-            .all(|n| dest.taken(disk, n).is_none() && !arriving.contains(&target.rules.key(n)));
-        if free {
-            for (m, name) in item.members.iter_mut().zip(all) {
-                let name = match composed {
-                    true => super::proof::composed(&name),
-                    false => name,
-                };
-                m.destination = Some(target.dir.join(name));
-            }
-            return Ok(item);
+            .all(|n| dest.taken(disk, n).is_none() && !arrives(n));
+        if !free {
+            continue;
+        }
+        let mut named = item.clone();
+        for (m, name) in named.members.iter_mut().zip(all) {
+            let name = match composed {
+                true => super::proof::composed(&name),
+                false => name,
+            };
+            m.destination = Some(target.dir.join(name));
+        }
+        // Arriving with the rest, no companion of one is another's.
+        let mut together: Vec<Item> = arriving.to_vec();
+        together.push(named.clone());
+        let mut clashing = Vec::new();
+        super::plan::arrivals(disk, target, &mut together, &mut clashing);
+        if clashing.is_empty() {
+            return Ok(named);
         }
     }
     Err("It can't be given a free name there.".into())
