@@ -243,6 +243,9 @@ pub(in crate::app) struct Pending {
     pub(in crate::app) crop: [f32; 4],
     /// The AI Denoise result the render was given.
     pub(in crate::app) ai: RenderedAi,
+    /// A Sharpening slider's Alt view: drawn from a stripped recipe, so it
+    /// must not overwrite the edit's histogram, vectorscope or samples.
+    pub(in crate::app) sharpening_view: bool,
 }
 impl Default for Pending {
     fn default() -> Self {
@@ -253,6 +256,7 @@ impl Default for Pending {
             frame: [1, 1],
             crop: [0., 0., 1., 1.],
             ai: RenderedAi::None,
+            sharpening_view: false,
         }
     }
 }
@@ -1193,6 +1197,7 @@ impl ViewState {
         self.ruler = Default::default();
         // Ends a histogram drag: the next photo starts from its own values.
         self.tone_drag = None;
+        self.sharpening_preview = None;
         self.retouch.clear_document();
         self.red_eye.clear_document();
         self.masking.clear_document();

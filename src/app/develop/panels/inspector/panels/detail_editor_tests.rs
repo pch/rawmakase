@@ -127,3 +127,124 @@ fn the_loupe_never_shows_a_sharpening_view() -> anyhow::Result<()> {
     assert_eq!(e.overlay(), Overlay::None);
     Ok(())
 }
+
+/// Losing window focus (e.g. Alt+Tab) ends the Sharpening view, and pressing a
+/// non-primary mouse button with Alt does not open it.
+#[test]
+fn a_sharpening_view_ends_on_focus_loss_and_ignores_other_buttons() {
+    let ctx = egui::Context::default();
+    let mut e = community_editor(&ctx, "X-T20", false);
+    let alt = egui::Modifiers::ALT;
+    let none = egui::Modifiers::NONE;
+    let tree = frame(&ctx, &mut e, none, vec![]);
+    let masking = on_rail(labelled(&tree, "Masking").expect("Masking"));
+
+    // Alt + right-click on the rail does not show the view.
+    frame(
+        &ctx,
+        &mut e,
+        alt,
+        vec![
+            egui::Event::PointerMoved(masking),
+            egui::Event::PointerButton {
+                pos: masking,
+                button: egui::PointerButton::Secondary,
+                pressed: true,
+                modifiers: alt,
+            },
+        ],
+    );
+    assert_eq!(e.overlay(), Overlay::None);
+    frame(
+        &ctx,
+        &mut e,
+        alt,
+        vec![egui::Event::PointerButton {
+            pos: masking,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: alt,
+        }],
+    );
+
+    // Alt + primary button shows the view, and focus loss ends it even if no
+    // release event arrives.
+    frame(&ctx, &mut e, alt, button(masking, true, alt));
+    assert_eq!(e.overlay(), Overlay::Sharpening(SharpeningPreview::Masking));
+    frame(&ctx, &mut e, alt, vec![egui::Event::WindowFocused(false)]);
+    assert_eq!(e.overlay(), Overlay::None);
+}
+
+/// Leaving Develop for the Library Grid or switching to another document clears
+/// any held Sharpening view.
+#[test]
+fn leaving_develop_or_changing_document_clears_a_sharpening_view() {
+    let ctx = egui::Context::default();
+    let mut e = community_editor(&ctx, "X-T20", false);
+    e.view.sharpening_preview = Some(SharpeningPreview::Masking);
+    e.left_develop();
+    assert_eq!(e.view.sharpening_preview, None);
+
+    e.view.sharpening_preview = Some(SharpeningPreview::Radius);
+    e.view.clear_document();
+    assert_eq!(e.view.sharpening_preview, None);
+}
+
+/// A Sharpening view's render keeps the live edit's histogram, vectorscope
+/// frame and readout samples untouched.
+#[test]
+fn a_sharpening_view_render_keeps_histogram_scope_and_samples() {
+    let ctx = egui::Context::default();
+    let (mut e, _) = crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+    let recipe = e.effective_recipe();
+    let out = crate::rendered::Rendered {
+        width: 4,
+        height: 4,
+        pixels: vec![[0.6, 0.4, 0.2]; 16],
+    };
+    e.show_rendered(&out, recipe.clone());
+    let before_histogram = e.preview.histogram;
+    let before_scope = crate::app::develop::vectorscope::Key::of_frame(
+        e.preview.scope.as_ref().expect("scope frame"),
+    );
+    e.preview.samples_requested = true;
+    let sample_pixels = image::RgbImage::from_pixel(4, 4, image::Rgb([150, 100, 50]));
+    e.preview.keep_samples(false, Some(sample_pixels.clone()));
+    e.preview.samples_recipe = Some(recipe);
+
+    e.view.sharpening_preview = Some(SharpeningPreview::Masking);
+    e.schedule();
+    let id = e.preview.task.id();
+    // Simulate the sharpening view's Fit render landing with empty/none
+    // edit-derived measurements.
+    e.tx.send(crate::app::worker::Event::Rendered {
+        id,
+        pane: crate::app::worker::Pane::After,
+        preview: crate::app::worker::Preview::Pixels {
+            image: crate::rendered::Rendered {
+                width: 4,
+                height: 4,
+                pixels: vec![[0.5, 0.5, 0.5]; 16],
+            },
+            display_rgb: vec![255; 4 * 4 * 3],
+            navigator: None,
+        },
+        histogram: Box::new(crate::rendered::Histogram::EMPTY),
+        thumbnail: None,
+        samples: None,
+        scope: None,
+        stage: crate::app::worker::RenderStage::Fit,
+        status: String::new(),
+    })
+    .unwrap();
+    e.events(&ctx);
+    assert_eq!(e.preview.histogram, before_histogram);
+    assert!(
+        e.preview
+            .scope
+            .as_ref()
+            .is_some_and(|s| crate::app::develop::vectorscope::Key::of_frame(s) == before_scope),
+        "vectorscope frame kept"
+    );
+    assert_eq!(e.preview.samples.as_ref(), Some(&sample_pixels));
+}

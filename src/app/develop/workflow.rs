@@ -592,6 +592,7 @@ impl Editor {
                 }
                 Some(_) => crate::app::develop::state::RenderedAi::Partial,
             };
+            let overlay = self.overlay();
             let (id, cancel) = self.preview.start(
                 let_finish,
                 crate::app::develop::state::Pending {
@@ -604,6 +605,7 @@ impl Editor {
                     frame: [geometry.width, geometry.height],
                     crop: geometry.crop(),
                     ai: rendered_ai,
+                    sharpening_view: matches!(overlay, crate::app::worker::Overlay::Sharpening(_)),
                 },
             );
             self.request_ai_denoise(&image, &geometry, region);
@@ -626,7 +628,7 @@ impl Editor {
                 thumbnail,
                 samples: self.wants_samples(),
                 scope: self.view.vectorscope.shown,
-                overlay: self.overlay(),
+                overlay,
                 ai,
                 drawn: self.preview.presented(),
                 hdr,

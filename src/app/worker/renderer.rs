@@ -346,24 +346,34 @@ fn render(
 ) {
     // A sharpening view is drawn from the photo before sharpening, grain and
     // the post-crop vignette, with the edit's own Sharpening settings. The
-    // render leaves every Sharpening setting at its default, so moving one
-    // finds the render made already and only draws the view again, at full
-    // resolution: a reduced preview would be sharpened at another scale and
-    // flash a different view while the slider moves. Nor is a thumbnail made
-    // of it: it is not the edit. A 100% region is rendered with a margin for
-    // the view's blur and cropped back once the view is drawn
-    // (`inner`), so its edges are as in the whole photo's view.
+    // render leaves every Sharpening setting (and masks' Sharpness) at its
+    // default, so moving one finds the render made already and only draws the
+    // view again, at full resolution: a reduced preview would be sharpened at
+    // another scale and flash a different view while the slider moves. Because
+    // it is not the edit, it makes no thumbnail, minimap, samples, vectorscope
+    // frame or whole-photo histogram. A 100% region is rendered with a margin
+    // for the view's blur and cropped back once the view is drawn (`inner`), so
+    // its edges are as in the whole photo's view.
     let mut inner = None;
     let sharpened = matches!(job.overlay, super::Overlay::Sharpening(_)).then(|| {
         job.thumbnail = false;
+        job.navigator = false;
+        job.samples = false;
+        job.scope = false;
         if let Some([x, y, w, h]) = job.region {
             let g = develop::Geometry::new(&job.image, &job.recipe, 0);
-            let m = develop::sharpening::margin(job.image.photo_scale());
-            let (left, top) = (x.saturating_sub(m), y.saturating_sub(m));
-            let right = (x + w + m).min(g.width);
-            let bottom = (y + h + m).min(g.height);
-            job.region = Some([left, top, right - left, bottom - top]);
-            inner = Some([x - left, y - top, w, h]);
+            if w > 0
+                && h > 0
+                && x.checked_add(w).is_some_and(|v| v <= g.width)
+                && y.checked_add(h).is_some_and(|v| v <= g.height)
+            {
+                let m = develop::sharpening::margin(job.image.photo_scale());
+                let (left, top) = (x.saturating_sub(m), y.saturating_sub(m));
+                let right = (x + w).saturating_add(m).min(g.width);
+                let bottom = (y + h).saturating_add(m).min(g.height);
+                job.region = Some([left, top, right - left, bottom - top]);
+                inner = Some([x - left, y - top, w, h]);
+            }
         }
         let edit = job.recipe.clone();
         let plain = Recipe::default();
@@ -374,6 +384,9 @@ fn render(
         r.sharpening_masking = plain.sharpening_masking;
         r.effects.grain = 0.;
         r.effects.vignette = 0.;
+        for mask in &mut r.masks {
+            mask.adjust.sharpness = 0.;
+        }
         edit
     });
     let drafts = sharpened.is_none();
@@ -576,7 +589,11 @@ fn render(
                 Event::Rendered {
                     id: job.id,
                     pane: job.pane,
-                    histogram: Box::new(out.histogram()),
+                    histogram: Box::new(if sharpened.is_some() {
+                        crate::rendered::Histogram::EMPTY
+                    } else {
+                        out.histogram()
+                    }),
                     preview: Preview::Pixels {
                         image: out,
                         display_rgb: rgb,
@@ -711,7 +728,7 @@ fn render(
                     ),
                 }
                 *showing_region = job.region.is_some();
-                if job.region.is_some() && job.pane == Pane::After {
+                if sharpened.is_none() && job.region.is_some() && job.pane == Pane::After {
                     whole_histogram(&job, processor, fit, whole_shown, tx, ctx)?;
                 }
                 return Ok(());
@@ -787,7 +804,7 @@ fn render(
                     .map(|out| Shown::new(&job, out));
                 *showing_region = true;
                 // Only the edit's histogram is shown.
-                if job.pane == Pane::After {
+                if sharpened.is_none() && job.pane == Pane::After {
                     whole_histogram(&job, processor, fit, whole_shown, tx, ctx)?;
                 }
                 return Ok(());
@@ -1728,6 +1745,217 @@ mod tests {
                 "the view follows the slider"
             );
             last = next;
+        }
+    }
+    /// A sharpening view is rendered from a stripped recipe (no sharpening,
+    /// grain or post-crop vignette), so it must not overwrite the minimap,
+    /// samples or vectorscope frame, nor emit a whole-photo histogram at 100%.
+    #[test]
+    fn a_sharpening_view_leaves_navigator_histogram_scope_and_samples_alone() {
+        use crate::app::worker::Overlay;
+        use crate::develop::sharpening::SharpeningPreview;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = renderer(tx, egui::Context::default());
+        let image = image();
+        let mut recipe = Recipe {
+            sharpening: 0.8,
+            ..Default::default()
+        };
+        recipe.effects.vignette = -0.8;
+        let submit = |id: u64, region: Option<[u32; 4]>, overlay: Overlay| {
+            worker.submit(RenderJob {
+                id,
+                pane: Pane::After,
+                image: image.clone(),
+                max_edge: 60,
+                cancel: Arc::new(AtomicBool::new(false)),
+                recipe: recipe.clone(),
+                region,
+                monitor: None,
+                clipping: crate::rendered::ClipOverlay::NONE,
+                navigator: region.is_none(),
+                thumbnail: region.is_none(),
+                samples: true,
+                scope: true,
+                overlay,
+                ai: None,
+                drawn: Vec::new(),
+                hdr: None,
+                measure_crop: None,
+            });
+        };
+        // Fit: none of navigator, thumbnail, samples or scope is produced.
+        submit(1, None, Overlay::Sharpening(SharpeningPreview::Masking));
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+                Event::Rendered {
+                    id: 1,
+                    preview: Preview::Pixels { navigator, .. },
+                    thumbnail,
+                    samples,
+                    scope,
+                    stage,
+                    ..
+                } if stage != RenderStage::Draft => {
+                    assert!(navigator.is_none(), "no minimap of the sharpening view");
+                    assert!(thumbnail.is_none(), "no thumbnail of the sharpening view");
+                    assert!(samples.is_none(), "no samples of the stripped render");
+                    assert!(
+                        scope.is_none(),
+                        "no vectorscope frame of the stripped render"
+                    );
+                    break;
+                }
+                Event::Failed { error, .. } => panic!("{error}"),
+                _ => {}
+            }
+        }
+        // 100%: a sharpening view emits no whole-photo histogram. Wait for
+        // job 2's region render first (the renderer keeps only the latest job
+        // per pane), then submit job 3 as a barrier so any Event::Histogram
+        // for job 2 would arrive before job 3's Rendered event.
+        submit(
+            2,
+            Some([10, 10, 80, 60]),
+            Overlay::Sharpening(SharpeningPreview::Radius),
+        );
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+                Event::Rendered {
+                    id: 2,
+                    stage: RenderStage::Region,
+                    ..
+                } => break,
+                Event::Histogram { id: 2, .. } => {
+                    panic!("a sharpening view must not emit a whole-photo histogram");
+                }
+                Event::Failed { error, .. } => panic!("{error}"),
+                _ => {}
+            }
+        }
+        submit(3, None, Overlay::None);
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+                Event::Histogram { id: 2, .. } => {
+                    panic!("a sharpening view must not emit a whole-photo histogram");
+                }
+                Event::Rendered {
+                    id: 3,
+                    stage: RenderStage::Fit,
+                    ..
+                } => break,
+                Event::Failed { error, .. } => panic!("{error}"),
+                _ => {}
+            }
+        }
+    }
+    /// Masks' Sharpness is not shown in the Detail panel's Alt views: an active
+    /// mask with local Sharpness does not alter the base image the view is
+    /// drawn from.
+    #[test]
+    fn a_sharpening_view_ignores_mask_sharpness() {
+        use crate::app::worker::Overlay;
+        use crate::develop::sharpening::SharpeningPreview;
+        use crate::model::masks::{LocalAdjust, MaskComponent, MaskGroup, MaskShape};
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = renderer(tx, egui::Context::default());
+        let image = image();
+        let plain = Recipe {
+            sharpening: 0.8,
+            sharpening_radius: 1.5,
+            sharpening_masking: 0.3,
+            ..Default::default()
+        };
+        let mut with_mask = plain.clone();
+        with_mask.masks.push(MaskGroup {
+            adjust: LocalAdjust {
+                sharpness: 1.,
+                ..Default::default()
+            },
+            components: vec![MaskComponent::new(MaskShape::Radial {
+                center: [0.5, 0.5],
+                radii: [0.5, 0.5],
+                angle: 0.,
+                feather: 0.5,
+            })],
+            ..Default::default()
+        });
+        let mut id = 0;
+        let mut view = |recipe: &Recipe, preview: SharpeningPreview| {
+            id += 1;
+            worker.submit(RenderJob {
+                id,
+                pane: Pane::After,
+                image: image.clone(),
+                max_edge: 240,
+                cancel: Arc::new(AtomicBool::new(false)),
+                recipe: recipe.clone(),
+                region: None,
+                monitor: None,
+                clipping: crate::rendered::ClipOverlay::NONE,
+                navigator: false,
+                thumbnail: false,
+                samples: false,
+                scope: false,
+                overlay: Overlay::Sharpening(preview),
+                ai: None,
+                drawn: Vec::new(),
+                hdr: None,
+                measure_crop: None,
+            });
+            loop {
+                match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+                    Event::Rendered {
+                        preview: Preview::Pixels { display_rgb, .. },
+                        stage,
+                        id: i,
+                        ..
+                    } if i == id && stage != RenderStage::Draft => return display_rgb,
+                    Event::Failed { error, .. } => panic!("{error}"),
+                    _ => {}
+                }
+            }
+        };
+        for preview in [SharpeningPreview::Radius, SharpeningPreview::Masking] {
+            assert_eq!(view(&with_mask, preview), view(&plain, preview));
+        }
+    }
+    /// An out-of-bounds region fails cleanly as an invalid viewport region
+    /// rather than panicking in the sharpening margin crop.
+    #[test]
+    fn a_sharpening_view_rejects_an_out_of_bounds_region() {
+        use crate::app::worker::Overlay;
+        use crate::develop::sharpening::SharpeningPreview;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = renderer(tx, egui::Context::default());
+        worker.submit(RenderJob {
+            id: 1,
+            pane: Pane::After,
+            image: image(),
+            max_edge: 240,
+            cancel: Arc::new(AtomicBool::new(false)),
+            recipe: Recipe::default(),
+            region: Some([200, 120, 80, 80]),
+            monitor: None,
+            clipping: crate::rendered::ClipOverlay::NONE,
+            navigator: false,
+            thumbnail: false,
+            samples: false,
+            scope: false,
+            overlay: Overlay::Sharpening(SharpeningPreview::Amount),
+            ai: None,
+            drawn: Vec::new(),
+            hdr: None,
+            measure_crop: None,
+        });
+        match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+            Event::Failed { id: 1, error, .. } => {
+                assert!(
+                    error.contains("Invalid viewport region"),
+                    "expected invalid viewport region error, got: {error}"
+                );
+            }
+            _ => panic!("expected Event::Failed for out-of-bounds region"),
         }
     }
     /// A job asking for the vectorscope's frame gets it with each render of the

@@ -2029,7 +2029,7 @@ pub(in crate::app) fn slider_styled(
         }
         if event == SliderEvent::None
             && response.is_pointer_button_down_on()
-            && ui.input(|i| i.modifiers.alt)
+            && ui.input(|i| i.focused && i.pointer.primary_down() && i.modifiers.alt)
         {
             event = SliderEvent::AltHeld;
         }
