@@ -889,8 +889,8 @@ fn a_selections_status_is_said_once_with_a_generated_component_selected() {
     let e = &mut f.editor;
     let g = begin(e, subject(e));
     finish(e, g, Ok(generated(41)));
-    let list = e.document.edit.mask_list();
-    e.view.masking.select_after_selection(0, 0, list);
+    let mask = e.document.edit.mask_id(0).expect("the mask");
+    e.view.masking.select_after_selection(mask, 0);
     assert_eq!(said(e, "Regenerate"), 1, "the component is shown");
 
     // A new mask's selection failed.
@@ -2188,8 +2188,8 @@ fn saved_masks_render_and_keep_their_labels_without_the_extension() {
         assert_eq!(e.raster_generator(&sky_raster, false), Err(why.into()));
         e.begin_refining(0, 0);
         assert!(e.selection.prompting.is_none());
-        let list = e.document.edit.mask_list();
-        e.view.masking.select_after_selection(0, 0, list);
+        let mask = e.document.edit.mask_id(0).expect("the mask");
+        e.view.masking.select_after_selection(mask, 0);
         draw_masking_panel(e);
     };
     e.set_extension_enabled(ID, false);

@@ -1248,10 +1248,9 @@ impl Editor {
                 p.applied = Some((mask, component));
                 p.guard = Guard::of(self.document.edit.recipe(), p.target());
             }
-            let list = self.document.edit.mask_list();
-            self.view
-                .masking
-                .select_after_selection(mask, component, list);
+            if let Some(id) = self.document.edit.mask_id(mask) {
+                self.view.masking.select_after_selection(id, component);
+            }
             // The render the edit started was scheduled before the new mask was
             // selected, so it draws no overlay; with neutral sliders nothing else would
             // show the mask until some later change. Render again, now with it.

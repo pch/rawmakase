@@ -465,6 +465,19 @@ impl History {
             .push_back((std::mem::replace(current, next), step));
         true
     }
+    /// The states before the one shown, nearest first, and the states
+    /// undone after it, nearest first.
+    pub(crate) fn neighbours_mut(
+        &mut self,
+    ) -> (
+        impl Iterator<Item = &mut Recipe>,
+        impl Iterator<Item = &mut Recipe>,
+    ) {
+        (
+            self.undo.iter_mut().rev().map(|(r, _)| r),
+            self.redo.iter_mut().rev().map(|(r, _)| r),
+        )
+    }
     /// Every recorded state, to update what is derived from the photo rather than
     /// edited, such as Upright's analysis.
     pub fn states_mut(&mut self) -> impl Iterator<Item = &mut Recipe> {
