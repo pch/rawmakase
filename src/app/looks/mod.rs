@@ -69,16 +69,93 @@ pub(in crate::app) fn chosen(
     r
 }
 
+/// Distinguishes the built-in Favorites and Profiles sections from a user
+/// group that happens to share a name with them.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(in crate::app) enum SectionId {
+    Favorites,
+    Profiles,
+    Group(String),
+}
+
 struct Tile {
     title: String,
     profile: Option<Arc<CameraProfile>>,
     key: String,
 }
 struct Section {
+    id: SectionId,
     name: String,
     tiles: Vec<Tile>,
     /// Open until the user closes it.
     open: bool,
+}
+
+/// Cached built sections and active tile key for the Looks tab, reused across
+/// frames while its inputs are unchanged.
+pub(in crate::app) struct SectionCache {
+    profiles: Vec<Arc<CameraProfile>>,
+    groups: crate::camera_profiles::Groups,
+    choices: crate::app::presets::profile_manager::MenuChoices,
+    matrix: bool,
+    current: Option<Arc<CameraProfile>>,
+    filter: String,
+    sections: Arc<Vec<Section>>,
+    selected_key: Option<String>,
+}
+
+impl SectionCache {
+    fn matches(
+        &self,
+        profiles: &[Arc<CameraProfile>],
+        groups: &crate::camera_profiles::Groups,
+        choices: &crate::app::presets::profile_manager::MenuChoices,
+        matrix: bool,
+        current: Option<&Arc<CameraProfile>>,
+        filter: &str,
+    ) -> bool {
+        self.matrix == matrix
+            && self.filter == filter
+            && match (&self.current, current) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+            && self.profiles.len() == profiles.len()
+            && self
+                .profiles
+                .iter()
+                .zip(profiles)
+                .all(|(a, b)| Arc::ptr_eq(a, b))
+            && self.choices == *choices
+            && self.groups == *groups
+    }
+    fn build(
+        profiles: &[Arc<CameraProfile>],
+        groups: &crate::camera_profiles::Groups,
+        choices: &crate::app::presets::profile_manager::MenuChoices,
+        matrix: bool,
+        current: Option<&Arc<CameraProfile>>,
+        filter: &str,
+    ) -> Self {
+        let built = sections(profiles, groups, choices, matrix, current, filter);
+        let selected_key = built.iter().find_map(|s| {
+            s.tiles
+                .iter()
+                .find(|t| same(t.profile.as_ref(), current))
+                .map(|t| t.key.clone())
+        });
+        Self {
+            profiles: profiles.to_vec(),
+            groups: groups.clone(),
+            choices: choices.clone(),
+            matrix,
+            current: current.cloned(),
+            filter: filter.to_owned(),
+            sections: Arc::new(built),
+            selected_key,
+        }
+    }
 }
 
 /// The tab's sections in the Profile menu's order: Favorites, the top level
@@ -115,11 +192,13 @@ fn sections(
     top.extend(tiles(layout.top));
     let mut out = vec![
         Section {
+            id: SectionId::Favorites,
             name: "Favorites".into(),
             tiles: tiles(layout.favorites),
             open: true,
         },
         Section {
+            id: SectionId::Profiles,
             name: "Profiles".into(),
             tiles: top,
             open: true,
@@ -129,7 +208,13 @@ fn sections(
         let tiles = tiles(group.into_iter().flat_map(|(_, items)| items).collect());
         // The group holding the photo's look starts open.
         let open = tiles.iter().any(|t| same(t.profile.as_ref(), current));
-        out.push(Section { name, tiles, open });
+        let id = SectionId::Group(name.clone());
+        out.push(Section {
+            id,
+            name,
+            tiles,
+            open,
+        });
     }
     let query = filter.trim().to_lowercase();
     for section in &mut out {
@@ -143,8 +228,8 @@ fn sections(
     out
 }
 
-fn group_open_id(name: &str) -> egui::Id {
-    egui::Id::new(("look-group", name))
+fn group_open_id(id: &SectionId) -> egui::Id {
+    egui::Id::new(("look-group", id))
 }
 
 /// What a tile or row was asked this frame.
@@ -158,11 +243,11 @@ struct Asked {
 
 impl Editor {
     pub(in crate::app) fn looks_ui(&mut self, ui: &mut egui::Ui) {
-        let profiles = self.document.profiles.clone();
-        let groups = self.document.profile_groups.clone();
-        let choices = self.profile_menu.clone();
-        let rendered = (self.document.metadata.as_ref()).is_some_and(Metadata::is_rendered);
-        let current = self.document.edit.recipe().profile.clone();
+        let matrix = self
+            .document
+            .metadata
+            .as_ref()
+            .is_some_and(|m| !m.is_rendered());
         let enabled = self.document.full().is_some() && self.document.metadata.is_some();
         let mut asked = Asked::default();
         let mut manage = false;
@@ -217,14 +302,7 @@ impl Editor {
                                 &mut self.looks.filter,
                                 "Search looks",
                             );
-                            let sections = sections(
-                                &profiles,
-                                &groups,
-                                &choices,
-                                !rendered,
-                                current.as_ref(),
-                                &self.looks.filter,
-                            );
+                            let (sections, selected_key) = self.cached_look_sections(matrix);
                             let query = self.looks.filter.trim().to_owned();
                             if sections.is_empty() && !query.is_empty() {
                                 let empty = EmptyList {
@@ -237,7 +315,13 @@ impl Editor {
                                 }
                             }
                             ui.spacing_mut().item_spacing.y = 0.;
-                            self.look_sections(ui, &sections, current.as_ref(), enabled, &mut asked);
+                            self.look_sections(
+                                ui,
+                                &sections,
+                                selected_key.as_deref(),
+                                enabled,
+                                &mut asked,
+                            );
                         });
                 });
             });
@@ -261,13 +345,41 @@ impl Editor {
         }
     }
 
+    /// Reuses the cached sections and active tile key while the photo's
+    /// profiles, groups, favorites, current profile and filter are unchanged.
+    fn cached_look_sections(&mut self, matrix: bool) -> (Arc<Vec<Section>>, Option<String>) {
+        let current = self.document.edit.recipe().profile.as_ref();
+        let hit = self.looks.cache.as_ref().is_some_and(|c| {
+            c.matches(
+                &self.document.profiles,
+                &self.document.profile_groups,
+                &self.profile_menu,
+                matrix,
+                current,
+                &self.looks.filter,
+            )
+        });
+        if !hit {
+            self.looks.cache = Some(SectionCache::build(
+                &self.document.profiles,
+                &self.document.profile_groups,
+                &self.profile_menu,
+                matrix,
+                current,
+                &self.looks.filter,
+            ));
+        }
+        let cache = self.looks.cache.as_ref().expect("populated above");
+        (cache.sections.clone(), cache.selected_key.clone())
+    }
+
     /// The sections' rows and tiles, recording in `asked` what was clicked,
     /// hovered or starred.
     fn look_sections(
         &mut self,
         ui: &mut egui::Ui,
         sections: &[Section],
-        current: Option<&Arc<CameraProfile>>,
+        selected_key: Option<&str>,
         enabled: bool,
         asked: &mut Asked,
     ) {
@@ -295,10 +407,10 @@ impl Editor {
             .expand2(Vec2::new(0., layout.side + layout.gap));
         let reveal = self.looks.reveal.take();
         for section in sections {
-            let id = group_open_id(&section.name);
+            let id = group_open_id(&section.id);
             let reveal = reveal
                 .as_ref()
-                .filter(|(name, _)| *name == section.name)
+                .filter(|(target, _)| *target == section.id)
                 .map(|(_, key)| key);
             if reveal.is_some() {
                 ui.ctx().data_mut(|d| d.insert_temp(id, true));
@@ -331,7 +443,7 @@ impl Editor {
                         None,
                         1,
                         None,
-                        same(tile.profile.as_ref(), current),
+                        selected_key == Some(tile.key.as_str()),
                         enabled,
                     );
                     let response = named(response, &tile.title);
@@ -345,7 +457,7 @@ impl Editor {
                         egui::pos2(response.rect.right() - 12., response.rect.center().y),
                         Vec2::splat(16.),
                     );
-                    let star_id = ui.id().with(("look-favorite", &section.name, &tile.key));
+                    let star_id = ui.id().with(("look-favorite", &section.id, &tile.key));
                     tile_item(
                         ui,
                         response,
@@ -372,8 +484,8 @@ impl Editor {
                         self.look_thumbnails
                             .want_profile(tile.profile.as_ref(), &tile.key);
                     }
-                    // A favorite is listed twice: the section tells the two apart.
-                    let id = ui.id().with(("look-tile", &section.name, &tile.key));
+                    // A favorite is listed twice: the section id tells the two apart.
+                    let id = ui.id().with(("look-tile", &section.id, &tile.key));
                     let response = ui.interact(rect, id, Sense::click());
                     let response = named(response, &tile.title);
                     if reveal == Some(&tile.key) {
@@ -390,7 +502,7 @@ impl Editor {
                         TileLook {
                             name: &tile.title,
                             enabled,
-                            selected: same(tile.profile.as_ref(), current),
+                            selected: selected_key == Some(tile.key.as_str()),
                             hovered: enabled && response.hovered(),
                         },
                     );
@@ -402,7 +514,7 @@ impl Editor {
                         egui::pos2(rect.right() - 12., rect.top() + 12.),
                         Vec2::splat(18.),
                     );
-                    let star_id = ui.id().with(("look-favorite", &section.name, &tile.key));
+                    let star_id = ui.id().with(("look-favorite", &section.id, &tile.key));
                     tile_item(
                         ui,
                         response,
@@ -462,6 +574,22 @@ impl Editor {
         key: String,
         profile: Option<Arc<CameraProfile>>,
     ) {
+        // The photo already shows its own look: previewing it would schedule a
+        // redundant render and block Library/filmstrip thumbnail updates while
+        // the pointer rests on the tile that was just clicked. Read the cached
+        // `selected_key` populated for this frame so hovering a saved edit's
+        // deserialized LUT does not compare its table on every repaint.
+        let active = match &self.looks.cache {
+            Some(cache) => cache.selected_key.as_deref() == Some(key.as_str()),
+            None => same(
+                self.document.edit.recipe().profile.as_ref(),
+                profile.as_ref(),
+            ),
+        };
+        if active {
+            self.end_look_hover();
+            return;
+        }
         if self.looks.hover.as_ref().is_none_or(|(old, _)| *old != key) {
             if self.presets.preview.take().is_some() {
                 self.schedule();
@@ -493,7 +621,11 @@ impl Editor {
         // The tab panel was laid out before this click; draw it now.
         self.context.request_repaint();
         let profile = self.document.edit.recipe().profile.clone();
-        let rendered = (self.document.metadata.as_ref()).is_some_and(Metadata::is_rendered);
+        let matrix = self
+            .document
+            .metadata
+            .as_ref()
+            .is_some_and(|m| !m.is_rendered());
         self.looks.filter.clear();
         // From the last section: a favorite is in its group too, and only in
         // Favorites when its group is hidden.
@@ -501,7 +633,7 @@ impl Editor {
             &self.document.profiles,
             &self.document.profile_groups,
             &self.profile_menu,
-            !rendered,
+            matrix,
             profile.as_ref(),
             "",
         )
@@ -513,7 +645,7 @@ impl Editor {
                 .into_iter()
                 .find(|t| same(t.profile.as_ref(), profile.as_ref()))?
                 .key;
-            Some((s.name, key))
+            Some((s.id, key))
         });
     }
 

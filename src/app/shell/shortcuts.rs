@@ -332,7 +332,7 @@ static GENERAL: &[Row] = &[
     ),
     row(
         &[Keys(&b::PANELS_PRESETS)],
-        "Fold / open Presets and History",
+        "Fold / open Presets, Looks and History",
     ),
     row(&[Keys(&b::VIRTUAL_COPY)], "Create virtual copy"),
     row(&[Keys(&b::EDIT_IN)], "Edit in the first external editor"),

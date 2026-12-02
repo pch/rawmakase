@@ -29,7 +29,7 @@ pub struct Table {
     data: Vec<[f32; 3]>,
     srgb: bool,
 }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CameraProfile {
     pub name: String,
@@ -63,6 +63,56 @@ pub struct CameraProfile {
     /// predate them refuse (`saved_format::HDR_SCHEMA`).
     #[serde(default, skip_serializing_if = "DynamicRange::is_standard")]
     dynamic_range: DynamicRange,
+}
+impl PartialEq for CameraProfile {
+    fn eq(&self, other: &Self) -> bool {
+        // An unchanged `Arc<CameraProfile>` compares equal in O(1) without
+        // scanning a 3D LUT table on every frame (`CameraProfile` holds `f32`
+        // fields, so `Arc`'s `Eq` fast path does not apply).
+        if std::ptr::eq(self, other) {
+            return true;
+        }
+        let Self {
+            name,
+            camera,
+            copyright,
+            enhanced,
+            color1,
+            calibration_signature,
+            matrix_calibration_signature,
+            color2,
+            forward1,
+            forward2,
+            kelvin1,
+            kelvin2,
+            hue1,
+            hue2,
+            look,
+            tone,
+            exposure,
+            black_render,
+            dynamic_range,
+        } = self;
+        *name == other.name
+            && *camera == other.camera
+            && *copyright == other.copyright
+            && *enhanced == other.enhanced
+            && *color1 == other.color1
+            && *calibration_signature == other.calibration_signature
+            && *matrix_calibration_signature == other.matrix_calibration_signature
+            && *color2 == other.color2
+            && *forward1 == other.forward1
+            && *forward2 == other.forward2
+            && *kelvin1 == other.kelvin1
+            && *kelvin2 == other.kelvin2
+            && *hue1 == other.hue1
+            && *hue2 == other.hue2
+            && *look == other.look
+            && *tone == other.tone
+            && *exposure == other.exposure
+            && *black_render == other.black_render
+            && *dynamic_range == other.dynamic_range
+    }
 }
 /// A profile made for another camera than the photo's. Expected in a shared
 /// library, so callers listing profiles skip it rather than report it.

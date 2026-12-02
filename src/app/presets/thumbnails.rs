@@ -207,7 +207,37 @@ enum Work {
     Release,
 }
 
+/// Which tab owns a [`Thumbnails`] instance, for texture names, logs and worker
+/// thread names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) enum Kind {
+    #[default]
+    Preset,
+    Look,
+}
+impl Kind {
+    fn texture_prefix(self) -> &'static str {
+        match self {
+            Self::Preset => "preset-thumbnail",
+            Self::Look => "look-thumbnail",
+        }
+    }
+    fn log_name(self) -> &'static str {
+        match self {
+            Self::Preset => "Preset",
+            Self::Look => "Look",
+        }
+    }
+    fn pool_name(self) -> &'static str {
+        match self {
+            Self::Preset => "preset-thumbnails",
+            Self::Look => "look-thumbnails",
+        }
+    }
+}
+
 pub(in crate::app) struct Thumbnails {
+    kind: Kind,
     worker: Latest<Work>,
     inbox: Arc<Mutex<Vec<Outcome>>>,
     generation: u64,
@@ -230,10 +260,14 @@ pub(in crate::app) struct Thumbnails {
 }
 
 impl Thumbnails {
-    pub(in crate::app) fn new(ctx: egui::Context) -> Self {
-        Self::with_render(ctx, Renderer::default())
+    pub(in crate::app) fn new(ctx: egui::Context, kind: Kind) -> Self {
+        Self::with_render(ctx, kind, Renderer::new(kind))
     }
-    pub(in crate::app) fn with_render(ctx: egui::Context, mut render: impl Render) -> Self {
+    pub(in crate::app) fn with_render(
+        ctx: egui::Context,
+        kind: Kind,
+        mut render: impl Render,
+    ) -> Self {
         let inbox: Arc<Mutex<Vec<Outcome>>> = Arc::default();
         let out = inbox.clone();
         let worker = Latest::new(move |work: Work| match work {
@@ -241,6 +275,7 @@ impl Thumbnails {
             Work::Batch(job) => run(&mut render, &job, &out, &ctx),
         });
         Self {
+            kind,
             worker,
             inbox,
             generation: 0,
@@ -491,12 +526,16 @@ impl Thumbnails {
             }
             let content = match outcome.result {
                 Ok(image) => Content::Picture(ctx.load_texture(
-                    format!("preset-thumbnail-{}", outcome.id),
+                    format!("{}-{}", self.kind.texture_prefix(), outcome.id),
                     image,
                     egui::TextureOptions::LINEAR,
                 )),
                 Err(why) => {
-                    log::warn!("Preset thumbnail {} not rendered: {why}", outcome.id);
+                    log::warn!(
+                        "{} thumbnail {} not rendered: {why}",
+                        self.kind.log_name(),
+                        outcome.id
+                    );
                     Content::Failed(why)
                 }
             };
@@ -601,8 +640,18 @@ fn run(render: &mut impl Render, job: &Job, inbox: &Mutex<Vec<Outcome>>, ctx: &e
 /// on a low-priority pool of two threads, as the neighbour prefetch decodes.
 #[derive(Default)]
 pub(in crate::app) struct Renderer {
+    kind: Kind,
     thumbnails: Option<crate::develop::thumbnails::ThumbnailRenderer>,
     pool: Option<Option<rayon::ThreadPool>>,
+}
+impl Renderer {
+    fn new(kind: Kind) -> Self {
+        Self {
+            kind,
+            thumbnails: None,
+            pool: None,
+        }
+    }
 }
 impl Render for Renderer {
     fn tile(
@@ -634,9 +683,10 @@ impl Render for Renderer {
         let thumbnails = self.thumbnails.get_or_insert_default();
         let cancel = rawmakase_cancel::Cancel::new(cancel);
         let mut render = || thumbnails.render(job.image, &recipe, job.edge, cancel);
+        let pool_name = self.kind.pool_name();
         let pool = self
             .pool
-            .get_or_insert_with(|| crate::raw::background_pool(2, "preset-thumbnails").ok());
+            .get_or_insert_with(|| crate::raw::background_pool(2, pool_name).ok());
         let out = match pool {
             Some(pool) => pool.install(render)?,
             None => render()?,

@@ -404,8 +404,10 @@ impl Editor {
             (WorkspacePanel::Right, false) => (Icon::PanelRightOpen, "the right panel", " · F8"),
             (WorkspacePanel::Filmstrip, true) => (Icon::PanelBottom, "the filmstrip", " · F6"),
             (WorkspacePanel::Filmstrip, false) => (Icon::PanelBottomOpen, "the filmstrip", " · F6"),
-            (WorkspacePanel::Presets, true) => (Icon::PanelRight, "Presets and History", ""),
-            (WorkspacePanel::Presets, false) => (Icon::PanelRightOpen, "Presets and History", ""),
+            (WorkspacePanel::Presets, true) => (Icon::PanelRight, "Presets, Looks and History", ""),
+            (WorkspacePanel::Presets, false) => {
+                (Icon::PanelRightOpen, "Presets, Looks and History", "")
+            }
             (WorkspacePanel::Adjustments, true) => (Icon::PanelRight, "the adjustments", ""),
             (WorkspacePanel::Adjustments, false) => (Icon::PanelRightOpen, "the adjustments", ""),
         };
