@@ -18,6 +18,14 @@ from fujiptp import FILM_SIMS, NEW_SIMS  # noqa: E402
 MONO = {"monochrome", "monochrome-ye", "monochrome-r", "monochrome-g", "sepia", "acros", "acros-ye", "acros-r", "acros-g"}
 
 
+def fit_kind(sim):
+    if sim in MONO:
+        return "mono"
+    if sim == "eterna-bleach-bypass":
+        return "grey-tone"
+    return "colour"
+
+
 def load_lattice(path, sims):
     with np.load(path) as source:
         missing = set(sims) - set(source.files)
@@ -51,7 +59,7 @@ def main(capture, work, model="X100F", shift_ev=0.0):
     n = len(levels)
     r, g, b = np.unravel_index(np.arange(n**3), (n, n, n))
     np.stack([levels[r], levels[g], levels[b]], 1).astype("<f4").tofile(work / "camera_rgb.f32")
-    (work / "sims.txt").write_text("".join(f"{s} {'mono' if s in MONO else 'colour'}\n" for s in sims))
+    (work / "sims.txt").write_text("".join(f"{s} {fit_kind(s)}\n" for s in sims))
     if tungsten is not None:
         unpack(tungsten, work, sims, ".tungsten")
     print(f"{len(sims)} film simulations, {n}^3 patches")

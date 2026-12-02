@@ -161,6 +161,11 @@ mod tests {
             let look = p.enhanced.as_ref().unwrap();
             assert_eq!(look.base_name, open::STANDARD);
             assert!(!look.uuid.is_empty());
+            let tinted = matches!(
+                p.name.as_str(),
+                "Classic Neg-ish" | "Nostalgic Neg-ish" | "Sepia-ish"
+            );
+            assert_eq!(look.channels().is_some(), tinted, "{}", p.name);
         }
     }
 

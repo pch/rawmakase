@@ -4,8 +4,8 @@
 
 Reads `<sim>.table.f32` (72 x 8 x 8 HSV nodes: hue shift in degrees, saturation and
 value scales; value-major, then hue, then saturation; value sRGB-encoded) and
-`<sim>.curve.f32` (the look curve at 4097 points) as the fit writes them, and Sepia's
-channel pairs, and writes `<assets dir>/<slug>.xmp` for every look in `SIMS`.
+`<sim>.curve.f32` (the look curve at 4097 points). A colour look can also supply three
+channel curves of 4097 points each. Sepia supplies measured channel pairs.
 """
 
 import hashlib
@@ -167,7 +167,12 @@ def main(work, assets, model="X100F"):
         table = np.fromfile(work / f"{sim}.table.f32", "<f4").reshape(-1, 3)
         assert len(table) == np.prod(DIMS)
         curve = np.fromfile(work / f"{sim}.curve.f32", "<f4")
-        channels = channel_curves(work / "sepia.channels.f32") if sim == "sepia" else None
+        channel_data = work / f"{sim}.channels.f32"
+        channels = None
+        if sim == "sepia":
+            channels = channel_curves(channel_data)
+        elif channel_data.exists():
+            channels = list(np.fromfile(channel_data, "<f4").reshape(3, 4097))
         (assets / f"{slug(name)}.xmp").write_text(xmp(name, table, curve, channels, model))
         print(name)
 
