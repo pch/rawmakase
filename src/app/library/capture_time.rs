@@ -5,7 +5,7 @@
 //! Filter > Metadata > Camera) and typing, for the active one, the time the
 //! other camera shows for the same moment.
 use super::Library;
-use crate::app::ui::design::{self, Tone, button, inset, space, text};
+use crate::app::ui::design::{self, Tone, button, inset, size, space, text};
 use crate::app::ui::widgets::{self, plural};
 use crate::catalog::PhotoId;
 use crate::catalog_session::DescriptiveEdit;
@@ -22,19 +22,25 @@ pub(super) struct CaptureTimeEdit {
     pub(super) by_hours: bool,
     /// The corrected time as typed, "YYYY-MM-DD HH:MM:SS".
     pub(super) typed: String,
-    pub(super) hours: i64,
+    /// The hours as typed, -23 to 23.
+    pub(super) hours: String,
 }
 impl CaptureTimeEdit {
     /// How far it moves the photos, from the lead photo's time as it is now,
-    /// `original`; `None` while the typed time isn't one.
+    /// `original`; `None` while the typed time, or hours, isn't one.
     pub(super) fn seconds(&self, original: Option<i64>) -> Option<i64> {
         if self.by_hours {
-            Some(self.hours * 3600)
+            let hours: i64 = self.hours.trim().trim_start_matches('+').parse().ok()?;
+            (-23..=23).contains(&hours).then_some(hours * 3600)
         } else {
             Some(local_seconds(self.typed.trim())? - original?)
         }
     }
 }
+
+/// The Corrected Time field's text from its left edge, which the original
+/// time is set in by too, so the two times' digits line up.
+pub(super) const FIELD_TEXT: f32 = space::XS;
 
 /// The time Lightroom's Edit Capture Time shows: "2024-05-01 12:30:15".
 fn shown(seconds: i64) -> String {
@@ -66,7 +72,7 @@ impl Library {
             lead,
             by_hours: original.is_none(),
             typed: original.map(shown).unwrap_or_default(),
-            hours: 0,
+            hours: "0".into(),
         });
     }
     /// Photo `id`'s capture time as the catalog has it now: read in the
@@ -110,7 +116,7 @@ impl Library {
             .frame(widgets::modal_frame(&palette).inner_margin(design::margin_same(inset::DIALOG)))
             .show(ctx, |ui| {
                 widgets::name_dialog(ui, "Edit Capture Time");
-                ui.set_width(380.);
+                ui.set_width(440.);
                 ui.label(
                     egui::RichText::new("Edit Capture Time")
                         .size(text::TITLE)
@@ -140,29 +146,47 @@ impl Library {
                     "Shift by set number of hours (time zone adjust)",
                 );
                 ui.add_space(space::S);
+                // Lightroom's rows: labels in one column, right-aligned, and
+                // the time, the field or the hours beside them, centred on
+                // each row; the original time's digits start where the
+                // field's do, inside its margin.
                 if let Some(original) = original {
-                    ui.label(format!("Original time: {}", shown(original)));
+                    widgets::form_row(ui, "Original Time", |ui| {
+                        ui.add_space(FIELD_TEXT);
+                        widgets::named(ui.label(shown(original)), "Original Time");
+                    });
                 }
                 if dialog.by_hours {
-                    ui.horizontal(|ui| {
-                        ui.label("Hours");
+                    // A field as Corrected Time's, so the two look and line up
+                    // alike.
+                    widgets::form_row(ui, "Hours", |ui| {
                         widgets::named(
-                            ui.add(egui::DragValue::new(&mut dialog.hours).range(-23..=23)),
+                            ui.add_sized(
+                                egui::vec2(64., size::FIELD),
+                                egui::TextEdit::singleline(&mut dialog.hours)
+                                    .margin(design::margin(FIELD_TEXT, space::XXS))
+                                    .vertical_align(egui::Align::Center),
+                            ),
                             "Hours",
                         );
                     });
                 } else {
-                    ui.horizontal(|ui| {
-                        ui.label("Corrected time");
+                    widgets::form_row(ui, "Corrected Time", |ui| {
                         widgets::named(
-                            ui.text_edit_singleline(&mut dialog.typed),
-                            "Corrected time",
+                            ui.add_sized(
+                                egui::vec2(ui.available_width(), size::FIELD),
+                                egui::TextEdit::singleline(&mut dialog.typed)
+                                    .margin(design::margin(FIELD_TEXT, space::XXS))
+                                    .vertical_align(egui::Align::Center),
+                            ),
+                            "Corrected Time",
                         );
                     });
                 }
                 ui.add_space(space::S);
                 let moved = dialog.ids.len() - without;
                 let summary = match dialog.seconds(original) {
+                    None if dialog.by_hours => "Type whole hours, -23 to 23".to_string(),
                     None => "Type the time as 2024-05-01 12:30:15".to_string(),
                     Some(0) => "No change".to_string(),
                     Some(seconds) => format!(
