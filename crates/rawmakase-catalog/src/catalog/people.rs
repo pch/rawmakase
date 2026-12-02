@@ -238,14 +238,7 @@ impl Catalog {
     /// The keywords people are named by or ever were, whether or not a photo has
     /// them: what export's Remove Person Info leaves out.
     pub fn person_keywords(&self) -> Result<BTreeSet<i64>> {
-        Ok(self
-            .db
-            .read::<i64>(
-                sql!("SELECT keyword FROM people UNION SELECT keyword FROM person_keywords"),
-                &[],
-            )?
-            .into_iter()
-            .collect())
+        person_keywords(&self.db)
     }
 
     /// Every face `model` found, by id.
@@ -408,48 +401,7 @@ impl Catalog {
     /// while `photo` has the person's keyword and it is included on export: what an
     /// export writes as regions, never a name its keywords leave out.
     pub fn named_faces(&self, photo: PhotoId, model: &str) -> Result<NamedFaces> {
-        row! {
-            struct Row {
-                name: String,
-                x: f64,
-                y: f64,
-                w: f64,
-                h: f64,
-            }
-        }
-        let rows: Vec<Row> = self.db.read(
-            sql!(
-                "SELECT k.name, f.x, f.y, f.w, f.h
-                 FROM photos p JOIN faces f ON f.photo = COALESCE(p.master_id, p.id)
-                 JOIN people pe ON pe.id = f.person JOIN keywords k ON k.id = pe.keyword
-                 JOIN photo_keywords t ON t.photo = p.id AND t.keyword = pe.keyword
-                 LEFT JOIN keyword_export e ON e.keyword = pe.keyword
-                 WHERE p.id=? AND f.model=? AND f.state='confirmed'
-                 AND COALESCE(e.include, 1) <> 0 ORDER BY f.id"
-            ),
-            &[&photo, &model],
-        )?;
-        row! {
-            struct Size {
-                width: Option<u32>,
-                height: Option<u32>,
-            }
-        }
-        let size: Option<Size> = self.db.read_optional(
-            sql!(
-                "SELECT s.width, s.height FROM photos p
-                 JOIN face_scans s ON s.photo = COALESCE(p.master_id, p.id)
-                 WHERE p.id=? AND s.model=?"
-            ),
-            &[&photo, &model],
-        )?;
-        Ok(NamedFaces {
-            faces: rows
-                .into_iter()
-                .map(|r| (r.name, [r.x as f32, r.y as f32, r.w as f32, r.h as f32]))
-                .collect(),
-            found: size.and_then(|s| Some((s.width?, s.height?))),
-        })
+        named_faces(&self.db, photo, model)
     }
 
     /// The faces found in `photo`'s master, of every model, by id.
@@ -2242,4 +2194,61 @@ fn unname_people_gone(db: &impl Reads, faces: &mut [StoredFace]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// [`Catalog::person_keywords`], read through `db`.
+pub(super) fn person_keywords(db: &impl Reads) -> Result<BTreeSet<i64>> {
+    Ok(db
+        .read::<i64>(
+            sql!("SELECT keyword FROM people UNION SELECT keyword FROM person_keywords"),
+            &[],
+        )?
+        .into_iter()
+        .collect())
+}
+
+/// [`Catalog::named_faces`], read through `db`.
+pub(super) fn named_faces(db: &impl Reads, photo: PhotoId, model: &str) -> Result<NamedFaces> {
+    row! {
+        struct Row {
+            name: String,
+            x: f64,
+            y: f64,
+            w: f64,
+            h: f64,
+        }
+    }
+    let rows: Vec<Row> = db.read(
+        sql!(
+            "SELECT k.name, f.x, f.y, f.w, f.h
+             FROM photos p JOIN faces f ON f.photo = COALESCE(p.master_id, p.id)
+             JOIN people pe ON pe.id = f.person JOIN keywords k ON k.id = pe.keyword
+             JOIN photo_keywords t ON t.photo = p.id AND t.keyword = pe.keyword
+             LEFT JOIN keyword_export e ON e.keyword = pe.keyword
+             WHERE p.id=? AND f.model=? AND f.state='confirmed'
+             AND COALESCE(e.include, 1) <> 0 ORDER BY f.id"
+        ),
+        &[&photo, &model],
+    )?;
+    row! {
+        struct Size {
+            width: Option<u32>,
+            height: Option<u32>,
+        }
+    }
+    let size: Option<Size> = db.read_optional(
+        sql!(
+            "SELECT s.width, s.height FROM photos p
+             JOIN face_scans s ON s.photo = COALESCE(p.master_id, p.id)
+             WHERE p.id=? AND s.model=?"
+        ),
+        &[&photo, &model],
+    )?;
+    Ok(NamedFaces {
+        faces: rows
+            .into_iter()
+            .map(|r| (r.name, [r.x as f32, r.y as f32, r.w as f32, r.h as f32]))
+            .collect(),
+        found: size.and_then(|s| Some((s.width?, s.height?))),
+    })
 }

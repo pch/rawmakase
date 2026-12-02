@@ -764,7 +764,8 @@ impl Editor {
     }
 
     /// The scope's photos as the catalog has them now, read in one transaction.
-    /// With `remove_person` (Remove Person Info), people's keywords are left out.
+    /// With `remove_person` (Remove Person Info), people's keywords are left out;
+    /// without, the people named in them are read as face regions.
     fn batch_photos(
         &self,
         scope: &Scope,
@@ -772,19 +773,32 @@ impl Editor {
         remove_person: bool,
     ) -> anyhow::Result<Vec<BatchPhoto>> {
         let ids: Vec<PhotoId> = scope.photos.iter().filter_map(|p| p.id).collect();
-        let (mut records, mut uuids) = match &self.library {
+        let model = rawmakase_faces::FACES.key();
+        let people = match remove_person {
+            true => crate::catalog::PeopleInExport::LeftOut,
+            false => crate::catalog::PeopleInExport::AsRegions(&model),
+        };
+        let (mut records, mut uuids, mut named) = match &self.library {
             Some(l) if !ids.is_empty() => {
-                let catalog = l.session.catalog();
-                let mut records = catalog.photo_records(&ids)?;
+                let read = l.session.catalog().export_read(&ids, people)?;
+                let mut records = read.records;
                 if remove_person {
-                    let people = People::read(catalog)?;
+                    let people = People::of(read.person_keywords, read.keyword_tree);
                     for record in &mut records {
                         people.leave_out(&mut record.keywords);
                     }
                 }
-                (records.into_iter(), catalog.photo_uuids(&ids)?.into_iter())
+                (
+                    records.into_iter(),
+                    read.uuids.into_iter(),
+                    read.named_faces.into_iter(),
+                )
             }
-            _ => (Vec::new().into_iter(), Vec::new().into_iter()),
+            _ => (
+                Vec::new().into_iter(),
+                Vec::new().into_iter(),
+                Vec::new().into_iter(),
+            ),
         };
         scope
             .photos
@@ -809,11 +823,8 @@ impl Editor {
                     },
                 };
                 // The people named in it, as face regions, unless left out.
-                if let (Some(id), false, Some(l)) = (chosen.id, remove_person, &self.library) {
-                    let named = l
-                        .session
-                        .catalog()
-                        .named_faces(id, &rawmakase_faces::FACES.key())?;
+                if let (Some(_), false) = (chosen.id, remove_person) {
+                    let named = named.next().expect("named faces for each photo");
                     photo.values.faces = named
                         .faces
                         .into_iter()
@@ -1253,14 +1264,24 @@ struct People {
 
 impl People {
     fn read(catalog: &crate::catalog::Catalog) -> anyhow::Result<Self> {
-        Ok(Self {
-            keywords: catalog.person_keywords()?,
-            parents: catalog
-                .keyword_tree()?
-                .into_iter()
-                .map(|k| (k.id, k.parent))
-                .collect(),
-        })
+        Ok(Self::of(
+            catalog.person_keywords()?,
+            catalog.keyword_tree()?,
+        ))
+    }
+
+    /// From people's keywords and every keyword, as [`Catalog::export_read`] gives
+    /// them.
+    ///
+    /// [`Catalog::export_read`]: crate::catalog::Catalog::export_read
+    fn of(
+        keywords: std::collections::BTreeSet<i64>,
+        tree: Vec<crate::catalog::KeywordNode>,
+    ) -> Self {
+        Self {
+            keywords,
+            parents: tree.into_iter().map(|k| (k.id, k.parent)).collect(),
+        }
     }
 
     /// Takes people's keywords out of `keywords`. A keyword under a person's

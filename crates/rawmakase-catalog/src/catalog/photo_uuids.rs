@@ -26,13 +26,7 @@ impl Catalog {
     /// The UUID of each of `ids`, in order and read together, as
     /// [`Catalog::photo_uuid`] gives it.
     pub fn photo_uuids(&self, ids: &[PhotoId]) -> Result<Vec<Option<PhotoUuid>>> {
-        self.db.snapshot(|s| {
-            ids.iter()
-                .map(|id| {
-                    s.read_optional(sql!("SELECT uuid FROM photo_uuids WHERE photo=?"), &[id])
-                })
-                .collect()
-        })
+        self.db.snapshot(|s| uuids(s, ids))
     }
     /// The photo whose UUID is `uuid`, for an answer that comes back later:
     /// `None` once it is removed. In a copy of the catalog it is the copy's
@@ -107,4 +101,11 @@ fn random() -> Result<String> {
         &hex[16..20],
         &hex[20..]
     ))
+}
+
+/// [`Catalog::photo_uuids`], read through `db`.
+pub(super) fn uuids(db: &impl Reads, ids: &[PhotoId]) -> Result<Vec<Option<PhotoUuid>>> {
+    ids.iter()
+        .map(|id| db.read_optional(sql!("SELECT uuid FROM photo_uuids WHERE photo=?"), &[id]))
+        .collect()
 }

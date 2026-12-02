@@ -1,10 +1,39 @@
 //! Reading the edits that `crate::edits` resolves: one photo's, or many photos'
-//! in one transaction.
+//! in one transaction, alone or with what an export reads of the people in them.
 use super::db::{Reads, sql};
 use super::value::row;
-use super::{Catalog, PhotoId};
+use super::{Catalog, KeywordNode, NamedFaces, PhotoId};
 use crate::edits::{EditRecord, PhotoRecord};
+use crate::ids::PhotoUuid;
 use anyhow::Result;
+use std::collections::BTreeSet;
+
+/// What an export does with the people in its photos.
+#[derive(Clone, Copy, Debug)]
+pub enum PeopleInExport<'a> {
+    /// Remove Person Info: their keywords are left out, so people's keywords are read
+    /// with the keyword tree, for the keywords under a person's.
+    LeftOut,
+    /// Their named faces are written as face regions: the faces this model found.
+    AsRegions(&'a str),
+}
+
+/// What an export reads of its photos ([`Catalog::export_read`]).
+#[derive(Debug)]
+pub struct ExportRead {
+    /// Each photo's record, in order.
+    pub records: Vec<PhotoRecord>,
+    /// Each photo's UUID, in order.
+    pub uuids: Vec<Option<PhotoUuid>>,
+    /// With [`PeopleInExport::LeftOut`], people's keywords ([`Catalog::person_keywords`])
+    /// and every keyword; otherwise empty.
+    pub person_keywords: BTreeSet<i64>,
+    /// Every keyword, with its parent, alongside `person_keywords`.
+    pub keyword_tree: Vec<KeywordNode>,
+    /// With [`PeopleInExport::AsRegions`], each photo's named faces, in order
+    /// ([`Catalog::named_faces`]); otherwise empty.
+    pub named_faces: Vec<NamedFaces>,
+}
 
 impl Catalog {
     /// Photo `id`'s edit as stored.
@@ -14,32 +43,67 @@ impl Catalog {
     /// The records of `ids`, in order, read in one transaction: one consistent
     /// state of the catalog however many photos there are.
     pub fn photo_records(&self, ids: &[PhotoId]) -> Result<Vec<PhotoRecord>> {
-        row! {
-            struct Rated {
-                rating: i32,
-                label: String,
-                captured: String,
+        self.db.snapshot(|s| records(s, ids, &self.assets))
+    }
+    /// What an export of `ids` reads, in one transaction: their records and UUIDs and,
+    /// as `people` asks, people's keywords or their named faces. A change between
+    /// separate reads (Synchronize Folder on another connection) could otherwise pair
+    /// one state's keywords with another's people.
+    pub fn export_read(&self, ids: &[PhotoId], people: PeopleInExport<'_>) -> Result<ExportRead> {
+        self.db.snapshot(|s| {
+            let mut read = ExportRead {
+                records: records(s, ids, &self.assets)?,
+                uuids: super::photo_uuids::uuids(s, ids)?,
+                person_keywords: BTreeSet::new(),
+                keyword_tree: Vec::new(),
+                named_faces: Vec::new(),
+            };
+            match people {
+                PeopleInExport::LeftOut => {
+                    read.person_keywords = super::people::person_keywords(s)?;
+                    read.keyword_tree = super::rule_inputs::keyword_tree(s)?;
+                }
+                PeopleInExport::AsRegions(model) => {
+                    read.named_faces = ids
+                        .iter()
+                        .map(|id| super::people::named_faces(s, *id, model))
+                        .collect::<Result<_>>()?;
+                }
             }
-        }
-        self.db.snapshot(|snapshot| {
-            ids.iter()
-                .map(|&id| {
-                    let rated: Rated = snapshot.read_one(
-                        sql!("SELECT rating,label,captured FROM photos WHERE id=?"),
-                        &[&id],
-                    )?;
-                    Ok(PhotoRecord {
-                        edit: edit_record(snapshot, id, &self.assets)?,
-                        descriptive: super::descriptive::read(snapshot, id)?,
-                        keywords: super::descriptive::keywords(snapshot, id)?,
-                        rating: rated.rating,
-                        label: rated.label,
-                        captured: rated.captured,
-                    })
-                })
-                .collect()
+            Ok(read)
         })
     }
+}
+
+/// [`Catalog::photo_records`], read through `db`.
+fn records(
+    db: &impl Reads,
+    ids: &[PhotoId],
+    assets: &crate::storage::recipe_assets::SharedSource,
+) -> Result<Vec<PhotoRecord>> {
+    row! {
+        struct Rated {
+            rating: i32,
+            label: String,
+            captured: String,
+        }
+    }
+    ids.iter()
+        .map(|&id| {
+            let rated: Rated = db.read_one(
+                sql!("SELECT rating,label,captured FROM photos WHERE id=?"),
+                &[&id],
+            )?;
+            Ok(PhotoRecord {
+                edit: edit_record(db, id, assets)?,
+                descriptive: super::descriptive::read(db, id)?,
+                keywords: super::descriptive::keywords(db, id)?,
+                rating: rated.rating,
+                label: rated.label,
+                captured: rated.captured,
+            })
+        })
+        .collect()
 }
 
 /// Photo `id`'s edit as stored, resolving its references through `assets`.
