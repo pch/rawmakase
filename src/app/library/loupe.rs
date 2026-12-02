@@ -762,7 +762,7 @@ impl<
                 rect,
                 at,
                 at.width() / at.height(),
-                |[u, v]| at.min + Vec2::new(u * at.width(), v * at.height()),
+                |[u, v]| Some(at.min + Vec2::new(u * at.width(), v * at.height())),
             );
         }
         self.loupe_overlay(ui.painter(), rect);

@@ -483,15 +483,21 @@ fn full_size(
     )?))
 }
 
+/// How many stretches each edge of a face's box is sampled in, corners included: at
+/// the strongest manual distortion the region then reaches to within a thousandth of
+/// the frame of the bowed edge.
+const EDGE_POINTS: usize = 16;
+
 /// The face regions `faces` (upright, as fractions of the photo) of the image an export
-/// renders, `to_view` placing a point of the photo in it: faces cut off by the crop (or
-/// all but a sliver of them) are left out, the others cut to it. None when the photo's
+/// renders, `to_view` placing a point of the photo in it, or `None` behind the camera:
+/// faces cut off by the crop (or all but a sliver of them), and faces with a point of
+/// their outline behind the camera, are left out, the others cut to it. None when the photo's
 /// frame isn't the shape (`aspect`, width over height) of the preview the faces were
 /// found in.
 fn regions(
     faces: &[super::assemble::NamedFace],
     aspect: f32,
-    to_view: impl Fn([f32; 2]) -> [f32; 2],
+    to_view: impl Fn([f32; 2]) -> Option<[f32; 2]>,
 ) -> Vec<crate::xmp::regions::Region> {
     faces
         .iter()
@@ -501,27 +507,28 @@ fn regions(
         })
         .filter_map(|f| {
             let [x, y, w, h] = f.bbox;
-            let corners = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].map(&to_view);
-            let left = corners
-                .iter()
-                .map(|c| c[0])
-                .fold(f32::MAX, f32::min)
-                .max(0.);
-            let right = corners
-                .iter()
-                .map(|c| c[0])
-                .fold(f32::MIN, f32::max)
-                .min(1.);
-            let top = corners
-                .iter()
-                .map(|c| c[1])
-                .fold(f32::MAX, f32::min)
-                .max(0.);
-            let bottom = corners
-                .iter()
-                .map(|c| c[1])
-                .fold(f32::MIN, f32::max)
-                .min(1.);
+            // The outline, not only the corners: distortion bows the edges, so an
+            // edge can reach further out between its corners than at them.
+            let mut outline = Vec::with_capacity(4 * (EDGE_POINTS + 1));
+            for i in 0..=EDGE_POINTS {
+                let t = i as f32 / EDGE_POINTS as f32;
+                outline.extend([
+                    [x + t * w, y],
+                    [x + t * w, y + h],
+                    [x, y + t * h],
+                    [x + w, y + t * h],
+                ]);
+            }
+            // Placed mirrored, a point behind the camera would stretch the region over
+            // the frame.
+            let points = outline
+                .into_iter()
+                .map(&to_view)
+                .collect::<Option<Vec<[f32; 2]>>>()?;
+            let left = points.iter().map(|c| c[0]).fold(f32::MAX, f32::min).max(0.);
+            let right = points.iter().map(|c| c[0]).fold(f32::MIN, f32::max).min(1.);
+            let top = points.iter().map(|c| c[1]).fold(f32::MAX, f32::min).max(0.);
+            let bottom = points.iter().map(|c| c[1]).fold(f32::MIN, f32::max).min(1.);
             // At least the packet's last decimal across and down: narrower reads as 0.
             const LEAST: f32 = 1e-6;
             (right - left >= LEAST && bottom - top >= LEAST).then(|| crate::xmp::regions::Region {
@@ -547,7 +554,9 @@ fn xmp(
     // Through the geometry the export renders: a switched-off panel moves nothing.
     let rendered = photo.recipe.as_rendered();
     let map = crate::develop::ViewMapping::new(image, &rendered);
-    let regions = regions(&fields.faces, map.frame().aspect(), |p| map.to_view(p));
+    let regions = regions(&fields.faces, map.frame().aspect(), |p| {
+        map.to_view_in_front(p)
+    });
     crate::xmp::write::packet(
         &photo.recipe,
         &image.metadata,
@@ -602,7 +611,7 @@ mod tests {
             face("Cy", [0.0, 0.0, 0.1, 0.1]),
         ];
         // Cropped to the middle half across and down.
-        let crop = |[x, y]: [f32; 2]| [(x - 0.25) * 2., (y - 0.25) * 2.];
+        let crop = |[x, y]: [f32; 2]| Some([(x - 0.25) * 2., (y - 0.25) * 2.]);
         let regions = regions(&faces, 1.5, crop);
         let named: Vec<(&str, [f32; 4])> =
             regions.iter().map(|r| (r.name.as_str(), r.area)).collect();
@@ -688,6 +697,56 @@ mod tests {
         assert_eq!(area(off), plain);
     }
 
+    /// Under manual distortion a box's edges bow, so an edge can reach further out
+    /// between its corners than at them: the region covers the whole face as the
+    /// export renders it. Measured on a 300 × 200 frame, Distortion −100, a face at
+    /// [0.7, 0.3, 0.1, 0.4]: the corners reach 0.895 across, the right edge's middle
+    /// 0.910.
+    #[test]
+    fn a_region_covers_the_face_where_distortion_bows_its_edges() {
+        let image = plain_image();
+        let recipe = Recipe {
+            lens_manual_distortion: -1.,
+            ..Recipe::default()
+        };
+        let rendered = recipe.as_rendered();
+        let map = crate::develop::ViewMapping::new(&image, &rendered);
+        let to_view = |p| map.to_view_in_front(p);
+        let bbox = [0.7f32, 0.3, 0.1, 0.4];
+        let face = super::super::assemble::NamedFace {
+            name: "Ann".into(),
+            bbox,
+            found: None,
+        };
+        let written = regions(std::slice::from_ref(&face), map.frame().aspect(), to_view);
+        let [x, y, w, h] = written[0].area;
+        let (left, right, top, bottom) = (x - w / 2., x + w / 2., y - h / 2., y + h / 2.);
+        // The box's outline, finely sampled, as the export renders it.
+        let mut reach = [f32::MAX, f32::MIN, f32::MAX, f32::MIN];
+        for i in 0..=200 {
+            let t = i as f32 / 200.;
+            for p in [
+                [bbox[0] + t * bbox[2], bbox[1]],
+                [bbox[0] + t * bbox[2], bbox[1] + bbox[3]],
+                [bbox[0], bbox[1] + t * bbox[3]],
+                [bbox[0] + bbox[2], bbox[1] + t * bbox[3]],
+            ] {
+                let [vx, vy] = to_view(p).expect("in front");
+                reach = [
+                    reach[0].min(vx),
+                    reach[1].max(vx),
+                    reach[2].min(vy),
+                    reach[3].max(vy),
+                ];
+            }
+        }
+        let tolerance = 1e-3;
+        assert!(left <= reach[0] + tolerance, "{left} > {}", reach[0]);
+        assert!(right >= reach[1] - tolerance, "{right} < {}", reach[1]);
+        assert!(top <= reach[2] + tolerance, "{top} > {}", reach[2]);
+        assert!(bottom >= reach[3] - tolerance, "{bottom} < {}", reach[3]);
+    }
+
     /// Every region an export writes reads back: a face the crop leaves a sliver of,
     /// narrower than the packet's six decimals, is left out rather than written as an
     /// area of width 0, which readers refuse.
@@ -730,7 +789,27 @@ mod tests {
         faces: &[super::super::assemble::NamedFace],
         aspect: f32,
     ) -> Vec<crate::xmp::regions::Region> {
-        regions(faces, aspect, |p| p)
+        regions(faces, aspect, Some)
+    }
+
+    /// A face with a corner Upright's perspective puts behind the camera is left out:
+    /// placed mirrored, its corners would span the whole frame and name the region
+    /// someone who isn't there.
+    #[test]
+    fn a_face_behind_the_camera_is_left_out() {
+        let face = |name: &str, x: f32| super::super::assemble::NamedFace {
+            name: name.into(),
+            bbox: [x, 0.4, 0.1, 0.1],
+            found: None,
+        };
+        // Behind the camera right of the middle.
+        let written = regions(&[face("Ann", 0.2), face("Bo", 0.45)], 1.5, |p| {
+            (p[0] < 0.5).then_some(p)
+        });
+        assert_eq!(
+            written.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["Ann"]
+        );
     }
     use crate::exif::{CameraExif, Field, tag};
     use std::sync::atomic::{AtomicBool, Ordering};

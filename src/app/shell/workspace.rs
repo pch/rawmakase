@@ -1591,11 +1591,11 @@ impl Editor {
             // show only where the preview they were found in has its shape.
             let aspect = map.frame().aspect();
             library.face_boxes(ui, id, area, rect, aspect, |p| {
-                let [u, v] = map.to_view(p);
-                egui::pos2(
+                let [u, v] = map.to_view_in_front(p)?;
+                Some(egui::pos2(
                     rect.left() + u * rect.width(),
                     rect.top() + v * rect.height(),
-                )
+                ))
             });
         }
         library.loupe_overlay(ui.painter(), area);

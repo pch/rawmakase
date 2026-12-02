@@ -184,6 +184,13 @@ impl<'a> ViewMapping<'a> {
         let [x, y] = self.lens.as_ref().map_or([x, y], |l| l.inverse(x, y));
         self.geometry.view(x, y)
     }
+    /// [`ViewMapping::to_view`], or `None` when Upright's perspective puts `p` behind
+    /// the camera ([`Geometry::view_in_front`]).
+    pub fn to_view_in_front(&self, p: [f32; 2]) -> Option<[f32; 2]> {
+        let [x, y] = self.frame.to_source(p);
+        let [x, y] = self.lens.as_ref().map_or([x, y], |l| l.inverse(x, y));
+        self.geometry.view_in_front(x, y)
+    }
     /// View-space length of an image-space long-edge fraction `r` near `p`, as
     /// fractions of the view width and height.
     pub fn view_radius(&self, p: [f32; 2], r: f32) -> [f32; 2] {
