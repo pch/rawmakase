@@ -126,9 +126,9 @@ fn grouping_idle(e: &mut Editor) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     loop {
         let library = e.library.as_mut().unwrap();
-        library.poll_people(None, false);
+        library.poll_people(None, false, false);
         if library.people.worker.as_ref().is_none_or(|w| !w.busy()) {
-            library.poll_people(None, false);
+            library.poll_people(None, false, false);
             return;
         }
         assert!(
@@ -144,7 +144,7 @@ fn settle_grouping(e: &mut Editor) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     loop {
         let library = e.library.as_mut().unwrap();
-        library.poll_people(None, false);
+        library.poll_people(None, false, false);
         let grouped = library.people.worker.as_ref().is_some_and(|w| !w.busy())
             && library
                 .session
@@ -154,7 +154,7 @@ fn settle_grouping(e: &mut Editor) {
                 .iter()
                 .any(|f| f.cluster.is_some() || f.state == FaceState::Confirmed);
         if grouped {
-            library.poll_people(None, false);
+            library.poll_people(None, false, false);
             return;
         }
         assert!(
@@ -245,16 +245,16 @@ fn a_scan_whose_models_fail_says_why_and_stops() -> Result<()> {
     library.set_finds_people(true)?;
     let empty = d.path().join("no-models");
     std::fs::create_dir(&empty)?;
-    library.poll_people(models_in(&empty), false);
+    library.poll_people(models_in(&empty), false, false);
     assert!(library.people_progress().is_some());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while library.people.scan.is_some() {
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(std::time::Duration::from_millis(10));
-        library.poll_people(models_in(&empty), false);
+        library.poll_people(models_in(&empty), false, false);
     }
     assert!(library.people.failure.is_some());
-    library.poll_people(models_in(&empty), false);
+    library.poll_people(models_in(&empty), false, false);
     assert!(library.people.scan.is_none(), "stopped after a failure");
     Ok(())
 }
@@ -632,7 +632,7 @@ fn a_scan_stops_when_another_window_turns_finding_people_off() -> Result<()> {
             vec![scan::Read::Scanned(scans)],
             generation,
         ));
-        library.poll_people(models_in(&models), false);
+        library.poll_people(models_in(&models), false, false);
     };
     // The other window, on the same file.
     crate::catalog::Catalog::open(path.as_path())?.delete_face_data()?;
@@ -644,7 +644,7 @@ fn a_scan_stops_when_another_window_turns_finding_people_off() -> Result<()> {
     // As after Delete All Face Data here: grouping doesn't read the faces again
     // while finding people is off.
     assert!(library.people.worker.is_none(), "grouping kept while off");
-    library.poll_people(models_in(&models), false);
+    library.poll_people(models_in(&models), false, false);
     assert!(library.people.scan.is_none(), "scanning again");
     // On again here: two faces of the person whose four were deleted. Too few for
     // a group of their own, they are in none: the deleted ones don't count.
@@ -658,9 +658,9 @@ fn a_scan_stops_when_another_window_turns_finding_people_off() -> Result<()> {
             "grouping never answered"
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
-        library.poll_people(models_in(&models), false);
+        library.poll_people(models_in(&models), false, false);
     }
-    library.poll_people(models_in(&models), false);
+    library.poll_people(models_in(&models), false, false);
     let faces = library.session.catalog().faces(&FACES.key())?;
     assert_eq!(faces.len(), 2);
     assert!(
@@ -766,7 +766,7 @@ fn a_face_found_again_stays_rejected_for_grouping() -> Result<()> {
         }])],
         generation,
     ));
-    library.poll_people(models_in(&models), false);
+    library.poll_people(models_in(&models), false, false);
     grouping_idle(&mut e);
     let library = e.library.as_mut().unwrap();
     let faces = library.session.catalog().faces(&FACES.key())?;
@@ -802,19 +802,19 @@ fn turning_finding_people_on_again_resumes() -> Result<()> {
     let empty = d.path().join("no-models");
     std::fs::create_dir(&empty)?;
     let run = |library: &mut Library| {
-        library.poll_people(models_in(&empty), false);
+        library.poll_people(models_in(&empty), false, false);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while library.people.scan.is_some() {
             assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(std::time::Duration::from_millis(5));
-            library.poll_people(models_in(&empty), false);
+            library.poll_people(models_in(&empty), false, false);
         }
     };
     run(library);
     assert!(library.people.failure.is_some());
     library.set_finds_people(false)?;
     library.set_finds_people(true)?;
-    library.poll_people(models_in(&empty), false);
+    library.poll_people(models_in(&empty), false, false);
     assert!(
         library.people_progress().is_some(),
         "on again, it scans again"
@@ -822,7 +822,7 @@ fn turning_finding_people_on_again_resumes() -> Result<()> {
     library.stop_finding_people();
     run(library);
     library.set_finds_people(true)?;
-    library.poll_people(models_in(&empty), false);
+    library.poll_people(models_in(&empty), false, false);
     assert!(library.people_progress().is_some(), "resumed after Stop");
     Ok(())
 }
@@ -835,20 +835,20 @@ fn the_photos_to_scan_are_read_only_when_something_changed() -> Result<()> {
     let mut e = editor_of(&path, &ctx)?;
     let library = e.library.as_mut().unwrap();
     let models = tempfile::tempdir()?;
-    library.poll_people(models_in(models.path()), false);
+    library.poll_people(models_in(models.path()), false, false);
     let read = library.people.todo_reads;
     for _ in 0..20 {
-        library.poll_people(models_in(models.path()), false);
+        library.poll_people(models_in(models.path()), false, false);
     }
     assert_eq!(library.people.todo_reads, read);
     // A file operation holds the catalog: a scan under way stops with the reads.
     library.retry_people();
     library.session.delete_face_data()?;
-    library.poll_people(models_in(models.path()), false);
+    library.poll_people(models_in(models.path()), false, false);
     assert!(library.people.scan.is_some());
     library.suspend_background_reads();
     assert!(library.people.scan.is_none());
-    library.poll_people(models_in(models.path()), false);
+    library.poll_people(models_in(models.path()), false, false);
     assert!(library.people.scan.is_none(), "held off while suspended");
     Ok(())
 }
@@ -862,12 +862,12 @@ fn a_lost_grouping_thread_is_started_again() -> Result<()> {
     let mut e = editor_of(&path, &ctx)?;
     let library = e.library.as_mut().unwrap();
     library.people.worker = Some(worker::Worker::lost());
-    library.poll_people(None, false);
-    library.poll_people(None, false);
+    library.poll_people(None, false, false);
+    library.poll_people(None, false, false);
     assert!(library.people.worker.as_ref().is_some_and(|w| !w.gone()));
     assert_eq!(library.people.restarts, 1);
     library.set_finds_people(false)?;
-    library.poll_people(None, false);
+    library.poll_people(None, false, false);
     assert!(!library.finding_people());
     Ok(())
 }
@@ -961,7 +961,7 @@ fn grouping_that_could_not_read_the_faces_reads_them_again() -> Result<()> {
             "the change was answered"
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
-        library.poll_people(None, false);
+        library.poll_people(None, false, false);
         assert_eq!(
             grouped(library),
             6,
@@ -972,7 +972,7 @@ fn grouping_that_could_not_read_the_faces_reads_them_again() -> Result<()> {
     while library.people.reloads != 0 {
         assert!(std::time::Instant::now() < deadline, "never read again");
         std::thread::sleep(std::time::Duration::from_millis(5));
-        library.poll_people(None, false);
+        library.poll_people(None, false, false);
     }
     assert_eq!(grouped(library), 6);
     Ok(())
@@ -1012,8 +1012,8 @@ fn a_scan_that_cannot_be_saved_waits_and_says_so_once() -> Result<()> {
             vec![scan::Read::Scanned(vec![unsavable()])],
             generation,
         ));
-        library.poll_people(models_in(&models), false);
-        library.poll_people(models_in(&models), false);
+        library.poll_people(models_in(&models), false, false);
+        library.poll_people(models_in(&models), false, false);
         assert!(library.people.scan.is_none(), "started again at once");
     }
     assert!(
@@ -1022,7 +1022,7 @@ fn a_scan_that_cannot_be_saved_waits_and_says_so_once() -> Result<()> {
     );
     // The next online check tries it again.
     library.retry_people();
-    library.poll_people(models_in(&models), false);
+    library.poll_people(models_in(&models), false, false);
     assert!(library.people.scan.is_some());
     Ok(())
 }
@@ -1039,7 +1039,7 @@ fn grouping_that_gave_up_reads_again_later() -> Result<()> {
     library.people.reloads = RELOADS + 1;
     library.people.rounds = 1;
     library.people.read_again_at = Some(std::time::Instant::now());
-    library.poll_people(None, false);
+    library.poll_people(None, false, false);
     assert!(library.people.read_again_at.is_none());
     assert_eq!(library.people.reloads, 0);
     assert!(
@@ -1670,7 +1670,7 @@ fn a_name_field_goes_with_its_face() -> Result<()> {
         vec![scan::Read::Scanned(vec![read])],
         generation,
     ));
-    library.poll_people(None, false);
+    library.poll_people(None, false, false);
     assert!(
         !library.people_data().faces.iter().any(|f| f.id == other.id),
         "the face is still there"
@@ -2087,10 +2087,10 @@ fn deleting_face_data_starts_over() -> Result<()> {
     assert_eq!(library.people_failure(), None);
     assert!(library.people.worker.is_none(), "grouping kept while off");
     assert!(library.people.crops.is_none(), "the cut-outs kept");
-    library.poll_people(None, false);
+    library.poll_people(None, false, false);
     assert!(library.people.worker.is_none());
     library.set_finds_people(true)?;
-    library.poll_people(None, false);
+    library.poll_people(None, false, false);
     assert!(
         library
             .people
@@ -2253,6 +2253,235 @@ fn a_folder_change_holds_finding_people_off() -> Result<()> {
     Ok(())
 }
 
+/// Grouping's answer isn't written while a folder change writes the catalog on a
+/// connection of its own; it is once the change ends, here as a failed one, which
+/// leaves the same Library open. Review round 1, app finding 5.
+#[test]
+fn grouping_waits_for_a_folder_change() -> Result<()> {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let (_d, path, _) = catalog_of_faces(4, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    e.onboarding.visible = false;
+    settle_grouping(&mut e);
+    let grouped = |e: &Editor| -> Result<bool> {
+        let catalog = e.library.as_ref().unwrap().session.catalog();
+        Ok(catalog
+            .faces(&FACES.key())?
+            .iter()
+            .any(|f| f.cluster.is_some()))
+    };
+    // The groups taken away, so that an answer written shows.
+    let library = e.library.as_mut().unwrap();
+    let known = library
+        .session
+        .catalog()
+        .faces(&FACES.key())?
+        .iter()
+        .map(|f| f.id)
+        .collect();
+    library.session.save_face_grouping(
+        &FACES.key(),
+        &known,
+        &Default::default(),
+        &Default::default(),
+    )?;
+    assert!(!grouped(&e)?);
+    let library = e.library.as_mut().unwrap();
+    library.reload_grouping();
+    assert!(e.activity.begin_folder_change());
+    let library = e.library.as_mut().unwrap();
+    library.people.worker.as_mut().unwrap().wait();
+    for _ in 0..3 {
+        window(&mut e, vec![]);
+        assert!(!grouped(&e)?, "grouping written during the change");
+    }
+    e.activity.finish_dialog();
+    window(&mut e, vec![]);
+    assert!(grouped(&e)?, "grouping not written after the change");
+    Ok(())
+}
+
+/// Whether grouping was asked to read every face again and hasn't answered yet.
+fn grouping_reads(e: &Editor) -> bool {
+    e.library
+        .as_ref()
+        .unwrap()
+        .people
+        .worker
+        .as_ref()
+        .is_some_and(worker::Worker::busy)
+}
+
+/// After Set Copy as Master the faces are the new master's, where the Loupe looks
+/// for them; after a folder is removed its photos' faces are gone from the view; and
+/// grouping reads every face again each time, rather than keep faces gone as
+/// exemplars, until the app quits.
+#[test]
+fn faces_are_read_again_once_photos_change_masters_or_go() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(3, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let copy = library.create_virtual_copy(ids[0])?.value;
+    grouping_idle(&mut e);
+    let library = e.library.as_mut().unwrap();
+    assert!(library.people_data().by_photo.contains_key(&ids[0]));
+    library.set_copy_as_master(copy)?;
+    assert!(
+        library.people_data().by_photo.contains_key(&copy),
+        "the faces are still the old master's"
+    );
+    assert!(grouping_reads(&e), "grouping isn't read again");
+    grouping_idle(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let folders: std::collections::HashSet<_> =
+        library.session.photos().iter().map(|p| p.folder).collect();
+    library.remove_folders(&folders, "photos", None)?;
+    assert!(
+        library.people_data().faces.is_empty(),
+        "the faces of photos removed still show"
+    );
+    assert!(grouping_reads(&e), "grouping holds the faces removed");
+    Ok(())
+}
+
+/// A person's keyword deleted, or put back, changes who the person's faces are: the
+/// view reads them again and grouping reads every face again.
+#[test]
+fn deleting_a_persons_keyword_regroups() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(4, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let faces: Vec<FaceId> = library.people_data().faces.iter().map(|f| f.id).collect();
+    library.change_people(PeopleEdit::Name(faces, "Ann".into()), "Name Ann");
+    grouping_idle(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let keyword = library.people_data().people[0].keyword;
+    library.edit_keyword_list(
+        crate::catalog_session::KeywordListEdit::Delete(vec![keyword]),
+        "Delete Keyword",
+    );
+    assert!(library.people.data.is_none());
+    assert!(grouping_reads(&e), "grouping isn't read again");
+    Ok(())
+}
+
+/// With finding people turned off (not deleted), nothing has grouping read every
+/// face: an answer would never be read while off. Turned on again, grouping reads
+/// them once. Review round 1, app finding 2.
+#[test]
+fn grouping_rests_while_finding_people_is_off() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(4, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.library.as_mut().unwrap();
+    library.set_finds_people(false)?;
+    library.edit_keyword_list(
+        crate::catalog_session::KeywordListEdit::Create {
+            name: "Holiday".into(),
+            parent: None,
+        },
+        "New Keyword",
+    );
+    library.poll_people(None, false, false);
+    assert!(!grouping_reads(&e), "grouping reads every face while off");
+    let library = e.library.as_mut().unwrap();
+    library.set_finds_people(true)?;
+    library.poll_people(None, false, false);
+    assert!(
+        grouping_reads(&e),
+        "grouping doesn't read the faces once on"
+    );
+    assert_eq!(e.library.as_ref().unwrap().people.restarts, 0);
+    Ok(())
+}
+
+/// Grouping reads every face again only after a change that can change which faces
+/// there are or whose they are: not after a keyword edit that leaves people as they
+/// were (a keyword made, renamed or deleted, a person renamed), nor a virtual copy;
+/// a person's keyword deleted and put back with Undo, Set Copy as Master and photos
+/// removed still do. Review round 1, app finding 3.
+#[test]
+fn grouping_reads_every_face_only_when_people_or_faces_change() -> Result<()> {
+    use crate::catalog_session::KeywordListEdit;
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(4, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let faces: Vec<FaceId> = library.people_data().faces.iter().map(|f| f.id).collect();
+    library.change_people(PeopleEdit::Name(faces, "Ann".into()), "Name Ann");
+    grouping_idle(&mut e);
+    let keyword_named = |e: &Editor, name: &str| {
+        e.library
+            .as_ref()
+            .unwrap()
+            .session
+            .keywords()
+            .iter()
+            .find(|k| k.name == name)
+            .map(|k| k.id)
+            .unwrap()
+    };
+    for what in [
+        "a keyword made",
+        "a keyword renamed",
+        "a person renamed",
+        "a keyword deleted",
+    ] {
+        let edit = match what {
+            "a keyword made" => KeywordListEdit::Create {
+                name: "Holiday".into(),
+                parent: None,
+            },
+            "a keyword renamed" => KeywordListEdit::Rename {
+                id: keyword_named(&e, "Holiday"),
+                name: "Trip".into(),
+            },
+            "a person renamed" => KeywordListEdit::Rename {
+                id: keyword_named(&e, "Ann"),
+                name: "Anna".into(),
+            },
+            _ => KeywordListEdit::Delete(vec![keyword_named(&e, "Trip")]),
+        };
+        e.library.as_mut().unwrap().edit_keyword_list(edit, what);
+        assert!(!grouping_reads(&e), "{what}: grouping reads every face");
+    }
+    let library = e.library.as_mut().unwrap();
+    library.take_keyword_done();
+    let copy = library.create_virtual_copy(ids[0])?.value;
+    assert!(
+        !grouping_reads(&e),
+        "a copy made: grouping reads every face"
+    );
+    // A person's keyword deleted, and put back.
+    let anna = keyword_named(&e, "Anna");
+    let library = e.library.as_mut().unwrap();
+    library.edit_keyword_list(KeywordListEdit::Delete(vec![anna]), "Delete Keyword");
+    assert!(grouping_reads(&e), "a person's keyword deleted");
+    grouping_idle(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let deleted = library.take_keyword_done().pop().expect("an undo step");
+    library.restore_keywords(&deleted.change.before, &deleted.change.after)?;
+    assert!(grouping_reads(&e), "a person's keyword put back");
+    grouping_idle(&mut e);
+    let library = e.library.as_mut().unwrap();
+    library.set_copy_as_master(copy)?;
+    assert!(grouping_reads(&e), "Set Copy as Master");
+    grouping_idle(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let folders: std::collections::HashSet<_> =
+        library.session.photos().iter().map(|p| p.folder).collect();
+    library.remove_folders(&folders, "photos", None)?;
+    assert!(grouping_reads(&e), "photos removed");
+    Ok(())
+}
+
 /// A photo scanned this session whose file changes, and is checksummed again, is
 /// scanned again in the same session; one that then can't be read waits as before
 /// rather than be tried on every frame.
@@ -2289,7 +2518,101 @@ fn a_photo_whose_file_changed_is_scanned_again() -> Result<()> {
         vec![scan::Read::Skipped(vec![ids[0]])],
         generation,
     ));
-    library.poll_people(None, false);
+    library.poll_people(None, false, false);
     assert!(library.people_todo().is_empty(), "tried again at once");
+    Ok(())
+}
+
+/// Renaming a person past another changes the order people are listed in, not who
+/// they are: grouping doesn't read every face again. Review round 2, app finding 1.
+#[test]
+fn a_rename_that_reorders_people_doesnt_regroup() -> Result<()> {
+    use crate::catalog_session::KeywordListEdit;
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(8, |i| usize::from(i >= 4))?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let faces = library.people_data().faces.clone();
+    let first: Vec<FaceId> = faces.iter().take(2).map(|f| f.id).collect();
+    let last: Vec<FaceId> = faces.iter().rev().take(2).map(|f| f.id).collect();
+    library.change_people(PeopleEdit::Name(first, "Ann".into()), "Name Ann");
+    library.change_people(PeopleEdit::Name(last, "Bob".into()), "Name Bob");
+    grouping_idle(&mut e);
+    let library = e.library.as_mut().unwrap();
+    let ann = library
+        .session
+        .keywords()
+        .iter()
+        .find(|k| k.name == "Ann")
+        .expect("Ann's keyword")
+        .id;
+    library.edit_keyword_list(
+        KeywordListEdit::Rename {
+            id: ann,
+            name: "Zed".into(),
+        },
+        "Rename",
+    );
+    assert!(!grouping_reads(&e), "a rename past Bob regrouped");
+    Ok(())
+}
+
+/// Faces removed without the Library being told (its catalog read failed, or
+/// another connection removed them) are not taken for what grouping holds by the
+/// next change it is sent: the next read of the catalog still has grouping read
+/// every face. Review round 2, app finding 2.
+#[test]
+fn faces_removed_untold_are_regrouped_at_the_next_read() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (d, path, _) = catalog_of_faces(6, |i| usize::from(i >= 3))?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let more = d.path().join("more");
+    std::fs::create_dir(&more)?;
+    let mut other = crate::catalog::Catalog::open(&path)?;
+    for i in 0..2 {
+        let (image, _) = face_photo(0, 0.4, 0.45, 220.);
+        image.save(more.join(format!("more-{i}.jpg")))?;
+    }
+    other.add_folder(&more)?;
+    let added: Vec<_> = other
+        .photos()?
+        .into_iter()
+        .filter(|p| p.filename.starts_with("more-"))
+        .collect();
+    let mut scans = Vec::new();
+    for (i, p) in added.iter().enumerate() {
+        scans.push(FaceScan {
+            photo: p.id,
+            model: FACES.key(),
+            identity: crate::storage::Identity::read(&p.path)?,
+            size: (800, 600),
+            orientation: Some(1),
+            faces: vec![FoundFace {
+                bbox: [0.4, 0.4, 0.2, 0.2],
+                score: 0.95,
+                pixels: 176.,
+                landmarks: [[0.4, 0.4]; 5],
+                embedding: vector(0, 10 + i),
+            }],
+        });
+    }
+    other.save_face_scans(&scans)?;
+    let folder = added[0].folder;
+    let library = e.library.as_mut().unwrap();
+    library.reread_after(&[], &[])?;
+    assert!(grouping_reads(&e));
+    grouping_idle(&mut e);
+    // Removed on another connection, the Library not told.
+    other.remove_folders(&[folder])?;
+    drop(other);
+    let library = e.library.as_mut().unwrap();
+    let face = library.session.catalog().faces(&FACES.key())?[0].id;
+    library.change_people(PeopleEdit::Name(vec![face], "Ann".into()), "Name Ann");
+    grouping_idle(&mut e);
+    let library = e.library.as_mut().unwrap();
+    library.reread_after(&[], &[])?;
+    assert!(grouping_reads(&e), "grouping holds the faces removed");
     Ok(())
 }

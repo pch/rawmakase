@@ -361,10 +361,11 @@ impl Library {
             .filter(|(id, _)| self.photo(*id).is_some_and(|p| p.master.is_none()))
             .collect();
         let mut report = reread.report;
+        let people = self.people_before();
         let written = self.session.apply_file_metadata(&ids, &read, &locations)?;
         report.unreadable.extend(written.unreadable);
         // The files' face regions may have changed the names suggested for faces.
-        self.people_names_changed();
+        self.people_names_changed(people);
         self.resort_by_capture_time();
         self.filter();
         let after = self.session.catalog().metadata_snapshot(&ids)?;

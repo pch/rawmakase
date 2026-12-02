@@ -397,12 +397,13 @@ impl Library {
     /// Makes `edit` to the Keyword List and hands it to the undo log as
     /// `summary`.
     pub(super) fn edit_keyword_list(&mut self, edit: KeywordListEdit, summary: &str) {
+        // People are named by their keywords.
+        let people = self.people_before();
         match self.session.edit_keyword_list(edit) {
             Ok(committed) => {
                 self.filter();
                 self.fields.reload();
-                // People are named by their keywords.
-                self.people_names_changed();
+                self.people_names_changed(people);
                 if committed.value.before != committed.value.after {
                     self.messages.note(summary.to_string());
                     self.keyword_done.push(KeywordCommand {
@@ -426,10 +427,11 @@ impl Library {
         rows: &crate::catalog::KeywordRows,
         other: &crate::catalog::KeywordRows,
     ) -> anyhow::Result<()> {
+        let people = self.people_before();
         self.session.restore_keywords(rows, other)?;
         self.filter();
         self.fields.reload();
-        self.people_names_changed();
+        self.people_names_changed(people);
         Ok(())
     }
     /// The Keyword List changes made since the last call, for the undo log.

@@ -460,12 +460,12 @@ impl Editor {
             // Another Catalog, a merge's or Edit In's file added) writes the
             // catalog on a connection of its own until the catalog opens again:
             // a scan neither saves nor starts meanwhile, and is scanned again
-            // after.
+            // after, and grouping's answer is written after.
             let changing = self.activity.is_changing_folder();
             if changing {
                 library.stop_people_scan();
             }
-            library.poll_people(models, busy || changing);
+            library.poll_people(models, busy || changing, changing);
             if stack_bursts {
                 library.make_import_stacks();
             }

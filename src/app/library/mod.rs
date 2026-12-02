@@ -646,6 +646,7 @@ impl Library {
         // does anything else that reads the catalog again.
         self.copy_names.clear();
         self.fields.clear();
+        self.people_photos_changed();
         self.filter();
     }
     /// Waits for the online check, for callers that report on it.
@@ -1608,6 +1609,7 @@ impl Library {
                 return Err(e);
             }
         };
+        self.people_master_changed();
         if self.listed_after(&made.listed, "Master changed") {
             self.show(id);
             if let Some(p) = self.photo(id) {
