@@ -302,3 +302,26 @@ fn several_folders_question_counts_those_copied_and_those_that_stay() {
         format!("Both folders are made on “{drive}”, and then the originals put in the Trash.")
     );
 }
+
+/// A run stopped before any folder moved leaves each folder that didn't
+/// stay as it is, though another of them, which stayed, has its name.
+#[test]
+fn a_folder_left_as_it_is_is_said_beside_one_of_its_name_that_stayed() {
+    let set = vec![
+        (RootId(1), "a/m".to_string()),
+        (RootId(2), "b/x".to_string()),
+        (RootId(3), "c/x".to_string()),
+    ];
+    let stays = vec![(
+        "x".to_string(),
+        "Another of the folders is named x too, and only one of them can go there.".to_string(),
+    )];
+    let line = super::folders_moved(
+        &crate::catalog::file_ops::Outcome::default(),
+        &set,
+        "into elsewhere",
+        &stays,
+        &super::merge::Merged::default(),
+    );
+    assert!(line.ends_with(" · Left as they are: m, x"), "{line}");
+}

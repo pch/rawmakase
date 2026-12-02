@@ -1767,12 +1767,22 @@ fn folders_moved(
     for (folder, why) in stays {
         text.push_str(&format!(" · {folder} stayed: {why}"));
     }
+    // Each folder that stayed is one of those the run didn't touch. The
+    // plan names them only, and two chosen folders may share a name, so
+    // each stay accounts for one folder of its name, not all of them.
+    let mut stayed: Vec<&str> = stays.iter().map(|(name, _)| name.as_str()).collect();
     let untouched: Vec<String> = folders
         .iter()
         .filter(|f| !outcome.items.iter().any(|i| i.folder.as_ref() == Some(*f)))
         .filter(|(root, from)| !merging.iter().any(|m| m.root == *root && m.from == *from))
         .map(|(_, f)| name(f))
-        .filter(|f| !stays.iter().any(|(stayed, _)| stayed == f))
+        .filter(|f| match stayed.iter().position(|s| s == f) {
+            Some(at) => {
+                stayed.swap_remove(at);
+                false
+            }
+            None => true,
+        })
         .collect();
     if !untouched.is_empty() {
         text.push_str(&format!(" · Left as they are: {}", names_line(&untouched)));
