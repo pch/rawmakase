@@ -857,9 +857,12 @@ pub(super) fn photo_measures(
     // A neutral whose last channel just clips (highlight recovery rebuilds the others
     // up to it): the sensor clips at 1 in camera values divided by the as-shot white
     // balance, before the recipe's. Measured on the synthetic chart, whose white
-    // balance is not neutral. A converted negative's white is the conversion's
-    // instead, its `dmax` at 1 in every channel: the sensor's clip is the film base,
-    // the scene's darkest end.
+    // balance is not neutral. A converted negative has no such clip: the sensor's is
+    // the film base, the scene's darkest end, and the film holds highlights as far as
+    // it was exposed. Its white is its own brightest (the maximum above, at the
+    // as-shot white balance), but no lower than the conversion's `dmax` at 1 in every
+    // channel. Highlights Auto leaves above 1, metering the midtones, then roll off
+    // into the white point as a photo's below its sensor's clip do.
     let (white, white_camera) = match shot_camera.negative {
         Some(_) => (
             crate::develop::negative::WHITE,
@@ -880,10 +883,16 @@ pub(super) fn photo_measures(
         &base_lut,
         None,
     ));
+    let white = match shot_camera.negative {
+        Some(_) => white.max(max),
+        None => white,
+    };
     // A rendered file's white curve is Camera Raw's default rendering at keys 0, which
     // its pseudo-scene was made with (`develop::rendered`), whatever the scene measures:
-    // so the file renders back as it is at default settings.
-    let rendered = metadata.is_rendered();
+    // so the file renders back as it is at default settings. Not a converted scan's:
+    // its light is the conversion's, a positive of the film, which is measured as a
+    // RAW's is, its white following its highlights.
+    let rendered = metadata.is_rendered() && shot_camera.negative.is_none();
     let sensor_crop =
         crate::develop::local_tone::active_crop_rect(small).filter(|&[x0, y0, x1, y1]| {
             // Tiny sub-percent sensor margins are already clamped at raw resolution by

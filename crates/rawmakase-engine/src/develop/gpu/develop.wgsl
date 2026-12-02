@@ -1942,18 +1942,22 @@ fn toning(rgb_in: vec3<f32>) -> vec3<f32> {
     }
     return rgb;
 }
-// negative::Inversion::apply: a scanned negative's positive.
+// negative::Inversion::apply: a scanned negative's positive, 0 at the black point.
 fn negative(sample: vec3<f32>) -> vec3<f32> {
     let log_base = vec3(p(P_NEGATIVE + 2u), p(P_NEGATIVE + 3u), p(P_NEGATIVE + 4u));
-    let dmax = vec3(p(P_NEGATIVE + 5u), p(P_NEGATIVE + 6u), p(P_NEGATIVE + 7u));
+    let black = vec3(p(P_NEGATIVE + 5u), p(P_NEGATIVE + 6u), p(P_NEGATIVE + 7u));
     let stretch = vec3(p(P_NEGATIVE + 8u), p(P_NEGATIVE + 9u), p(P_NEGATIVE + 10u));
+    let white = vec3(p(P_NEGATIVE + 11u), p(P_NEGATIVE + 12u), p(P_NEGATIVE + 13u));
+    let scale = vec3(p(P_NEGATIVE + 14u), p(P_NEGATIVE + 15u), p(P_NEGATIVE + 16u));
     // Not `max`, which may keep a NaN: one is the densest film, as on the CPU.
     let v = select(vec3(1e-6), sample, sample > vec3(1e-6));
     var d = log_base - log2(v);
     if p(P_NEGATIVE + 1u) != 0.0 {
         d = vec3((d.x + d.y + d.z) / 3.0);
     }
-    return exp2(clamp((d - dmax) * stretch, vec3(-30.0), vec3(16.0)));
+    // Relative to the white, so the bound applies to the output as rendered.
+    let x = clamp((d - black) * stretch, vec3(-30.0), white + vec3(16.0));
+    return max(exp2(x - white) - exp2(-white), vec3(0.0)) * scale;
 }
 // S1: scene_color.
 fn scene_color(sample_in: vec3<f32>, apply_local: bool) -> vec3<f32> {
