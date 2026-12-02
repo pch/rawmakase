@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
-from fujiptp import FILM_SIMS, NEW_SIMS  # noqa: E402
+from fujiptp import FILM_SIMS, MODEL_SIMS, NEW_SIMS  # noqa: E402
 
 MONO = {"monochrome", "monochrome-ye", "monochrome-r", "monochrome-g", "sepia", "acros", "acros-ye", "acros-r", "acros-g"}
 
@@ -27,9 +27,18 @@ def fit_kind(sim):
 
 
 def load_lattice(path, sims, model):
+    """Check that a lattice was captured on `model`. Lattices from before capture
+    recorded the camera have no `model`; a simulation this model lacks then
+    shows they came from another body."""
     with np.load(path) as source:
-        if model == "X100F" and set(NEW_SIMS.values()).intersection(source.files):
-            raise ValueError(f"{path} contains X100VI simulations, expected X100F")
+        if "model" in source.files:
+            captured = str(source["model"])
+            if captured != model:
+                raise ValueError(f"{path} was captured on an {captured}, expected {model}")
+        every_sim = {s for names in MODEL_SIMS.values() for s in names.values()}
+        foreign = (every_sim - set(MODEL_SIMS[model].values())).intersection(source.files)
+        if foreign:
+            raise ValueError(f"{path} contains simulations an {model} lacks: {', '.join(sorted(foreign))}")
         missing = set(sims) - set(source.files)
         if missing:
             raise ValueError(f"{path} is missing simulations: {', '.join(sorted(missing))}")
