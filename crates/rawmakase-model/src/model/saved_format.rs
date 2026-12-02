@@ -36,12 +36,18 @@ pub const HDR_SCHEMA: u32 = 14;
 /// as: releases before it read up to [`HDR_SCHEMA`] and refuse it rather than
 /// drop the spot, whose pixels they can't render, when saving.
 pub const GENERATED_SPOTS_SCHEMA: u32 = 15;
+/// The version a recipe with a Color Range area sample (a dragged box) is written
+/// as: releases before it read up to [`GENERATED_SPOTS_SCHEMA`] and refuse it
+/// rather than fail to read the mask or save it without the area.
+pub const AREA_SAMPLES_SCHEMA: u32 = 16;
 /// The newest version this release reads.
-pub const NEWEST: u32 = GENERATED_SPOTS_SCHEMA;
+pub const NEWEST: u32 = AREA_SAMPLES_SCHEMA;
 
 /// The version to save `recipe` as: the newest any of its settings needs.
 pub fn schema_for(recipe: &super::recipe::Recipe) -> u32 {
-    if recipe.uses_generated() {
+    if recipe.uses_area_samples() {
+        AREA_SAMPLES_SCHEMA
+    } else if recipe.uses_generated() {
         GENERATED_SPOTS_SCHEMA
     } else if recipe.uses_hdr() {
         HDR_SCHEMA
@@ -223,11 +229,11 @@ mod tests {
             assert!(v["recipe"].get("engine").is_none(), "{version}");
             assert_eq!(v["recipe"]["exposure"], 0.5);
         }
-        for version in [12, 13, 14, 15] {
+        for version in [12, 13, 14, 15, 16] {
             let mut v = serde_json::json!({"schema": version, "pipeline": version, "recipe": {}});
             assert!(super::migrate_recipe(&mut v).is_ok());
         }
-        let mut v = serde_json::json!({"schema": 16, "pipeline": 16, "recipe": {}});
+        let mut v = serde_json::json!({"schema": 17, "pipeline": 17, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
         let mut v = serde_json::json!({"schema": 5, "pipeline": 6, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
@@ -589,5 +595,42 @@ mod tests {
         assert_eq!(read.retouch, r.retouch);
         assert!(r.mask_asset_ids().any(|id| id.ends_with(&"b".repeat(64))));
         const { assert!(super::GENERATED_SPOTS_SCHEMA > super::HDR_SCHEMA) };
+    }
+    /// A Color Range area sample needs schema 16, over AI Remove's 15, and a
+    /// release that reads only up to 15 refuses it; a click's sample keeps the
+    /// recipe at the version it had.
+    #[test]
+    fn an_area_sample_is_saved_as_its_own_schema() {
+        use crate::model::masks::{ColorSample, MaskComponent, MaskGroup, MaskShape};
+        use crate::model::recipe::Recipe;
+        let mut r = Recipe::default();
+        let range = |samples| MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::ColorRange {
+                samples,
+                amount: 0.5,
+            })],
+            ..Default::default()
+        };
+        r.masks
+            .push(range(vec![ColorSample::point([0.5, 0.1, 0.])]));
+        assert_eq!(super::schema_for(&r), super::SCHEMA);
+        r.masks.push(range(vec![ColorSample {
+            color: [0.5, 0.1, 0.],
+            spread: 0.05,
+        }]));
+        assert_eq!(super::schema_for(&r), super::AREA_SAMPLES_SCHEMA);
+        let saved = serde_json::json!({
+            "schema": super::schema_for(&r),
+            "pipeline": super::schema_for(&r),
+            "recipe": r,
+        });
+        assert!(!super::reads(&saved, super::GENERATED_SPOTS_SCHEMA));
+        assert!(super::reads(&saved, super::NEWEST));
+        let read: Recipe = serde_json::from_value(saved["recipe"].clone()).unwrap();
+        assert_eq!(read.masks, r.masks);
+        // A release before area samples reads a sample as `[f32; 3]` and fails.
+        let area = &saved["recipe"]["masks"][1]["components"][0]["shape"]["ColorRange"]["samples"];
+        assert!(serde_json::from_value::<Vec<[f32; 3]>>(area.clone()).is_err());
+        const { assert!(super::AREA_SAMPLES_SCHEMA > super::GENERATED_SPOTS_SCHEMA) };
     }
 }

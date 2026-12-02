@@ -319,7 +319,7 @@ fn ranges_use_the_developed_colors() {
     let color = weights(
         &im,
         group(vec![MaskComponent::new(MaskShape::ColorRange {
-            samples: vec![red],
+            samples: vec![crate::model::masks::ColorSample::point(red)],
             amount: 0.5,
         })]),
         Some(&developed),

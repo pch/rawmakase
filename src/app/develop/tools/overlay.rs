@@ -101,6 +101,23 @@ pub(in crate::app) fn ellipse(
         Stroke::new(width, Color32::from_white_alpha(230)),
     ));
 }
+/// The box a Color or Luminance Range is sampled from, as a white line with a
+/// dark outline so it shows on any photo.
+pub(in crate::app) fn sample_box(painter: &Painter, at: Rect) {
+    let kind = egui::StrokeKind::Middle;
+    painter.rect_stroke(
+        at,
+        0.,
+        Stroke::new(2.5, Color32::from_black_alpha(110)),
+        kind,
+    );
+    painter.rect_stroke(
+        at,
+        0.,
+        Stroke::new(1., Color32::from_white_alpha(230)),
+        kind,
+    );
+}
 /// The brush cursor: the outer circle is the brush size, the inner one where the
 /// feather starts.
 pub(in crate::app) fn brush_cursor(painter: &Painter, at: Pos2, radius: f32, feather: f32) {

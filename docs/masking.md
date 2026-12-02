@@ -125,8 +125,11 @@ model's; removing the sky model removes it.
 
 - **Create:** the drawer's Create row, or **K** (Brush), **M** (Linear Gradient),
   **Shift+M** (Radial Gradient), **Shift+J** (Color Range). Gradients are drawn by
-  dragging on the photo; Color Range samples the color you click; Luminance Range
-  starts at the brightest half and has Range and Falloff sliders (or click a tone).
+  dragging on the photo. Color Range samples the color you click, or the colors in a
+  box you drag over an object; with a Color Range selected, a click or box picks
+  again, and with **Shift** adds a sample, up to five, as in Lightroom. Luminance
+  Range starts at the brightest half and has Range and Falloff sliders; click a
+  tone to select tones like it, or drag a box to select the tones in it.
 - **Mask list:** click to select, click the selected mask again to select none
   (a clear view of the photo without leaving Masking), double-click to rename, the
   eye hides a mask's effect. The selected mask shows its components with **Add**,
@@ -166,6 +169,15 @@ model's; removing the sky model removes it.
   pixels per brush radius, up to 2048 on the long side, cached by the strokes), and
   ranges from the pixel's developed color without local adjustments (Oklab
   chromaticity for Color Range, Oklab lightness for Luminance Range).
+- A box's Color Range sample is one sample, as in Lightroom: the median
+  chromaticity and lightness of the box's pixels (from a rendering 768 pixels on
+  its long edge), with a spread that takes in nine in ten of them. It selects
+  fully out to its spread, then fades as a click's sample does with Refine. A
+  box's Luminance Range runs from the 5th to the 95th percentile of its
+  lightness. A recipe with a box sample is saved as schema 16, so releases
+  before it refuse the edit rather than drop the area; a catalog keeps catalog
+  version 7, whose earlier readers fail to read such a mask and leave its rows
+  as stored, as with AI Remove spots ([retouching](retouching.md)).
 - A pixel's adjustment is the sum over its masks of weight × Amount × sliders, run
   through the normal pipeline at the point each global control acts:
   - Exposure scales the scene values together with the global Exposure, Color tints

@@ -417,8 +417,8 @@ mod tests {
         let picked = plain.pixels[(h / 2 * w + 4) as usize];
         r.masks.push(MaskGroup {
             components: vec![MaskComponent::new(MaskShape::ColorRange {
-                samples: vec![crate::develop::pipeline::srgb_to_lab(
-                    picked.map(crate::color::srgb_decode),
+                samples: vec![crate::model::masks::ColorSample::point(
+                    crate::develop::pipeline::srgb_to_lab(picked.map(crate::color::srgb_decode)),
                 )],
                 amount: 0.5,
             })],
