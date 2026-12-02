@@ -482,6 +482,7 @@ impl LibraryCore {
         // does anything else that reads the catalog again.
         self.ui_signals.copy_names_clear = true;
         self.ui_signals.fields_clear = true;
+        self.people_photos_changed();
         self.filter();
     }
     /// Waits for the online check, for callers that report on it.
@@ -1429,6 +1430,7 @@ impl LibraryCore {
                 return Err(e);
             }
         };
+        self.people_master_changed();
         if self.listed_after(&made.listed, "Master changed") {
             self.show(id);
             if let Some(p) = self.photo(id) {

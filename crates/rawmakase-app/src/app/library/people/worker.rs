@@ -1,7 +1,8 @@
 //! Grouping faces on a thread of its own: it keeps the [`Grouper`], reads every face
-//! of the catalog once on a connection of its own (at the start, and after all face
-//! data is deleted), then takes only what changed: the faces a scan added or replaced,
-//! and the faces and rejections a person's change touched. It answers with the groups
+//! of the catalog once on a connection of its own (at the start, and again after a
+//! change that may take faces away or change whose they are), then takes only what
+//! changed: the faces a scan added or replaced, and the faces and rejections a
+//! person's change touched. It answers with the groups
 //! and suggestions, which the Library writes; an answer worked out before a person's
 //! change is still written, as the catalog never lets it override a name or a
 //! rejection.
@@ -47,6 +48,9 @@ pub(crate) struct Worker {
     /// The last ask sent, and the last one answered.
     sent: u64,
     answered: u64,
+    /// Answers [`Worker::wait`] took, which [`Worker::poll`] reads first.
+    #[cfg(any(test, feature = "test-support"))]
+    early: Vec<(u64, Result<Answer, String>)>,
 }
 
 impl Worker {
@@ -164,6 +168,20 @@ impl Worker {
             closing,
             sent: 0,
             answered: 0,
+            #[cfg(any(test, feature = "test-support"))]
+            early: Vec::new(),
+        }
+    }
+
+    /// Waits until everything asked is answered, without reading the answer.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn wait(&mut self) {
+        while self.early.last().is_none_or(|(n, _)| *n < self.sent) {
+            let answer = self
+                .rx
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .expect("grouping never answered");
+            self.early.push(answer);
         }
     }
 
@@ -188,25 +206,33 @@ impl Worker {
         }
     }
 
-    /// The newest answer since the last call, once every ask is answered; `None`
+    /// The newest answer since the last call, once it answers the last ask; `None`
     /// while it works, and when the thread is gone.
     pub(crate) fn poll(&mut self) -> Option<Result<Answer, String>> {
         let mut latest = None;
+        #[cfg(any(test, feature = "test-support"))]
+        for (answered, grouping) in std::mem::take(&mut self.early) {
+            self.answered = answered;
+            latest = Some((answered, grouping));
+        }
         loop {
             match self.rx.try_recv() {
                 Ok((answered, grouping)) => {
                     self.answered = answered;
-                    latest = Some(grouping);
+                    latest = Some((answered, grouping));
                 }
                 Err(TryRecvError::Empty) => break,
-                // Gone (a panic): nothing is pending any more.
+                // Gone (a panic): nothing is pending any more, but an answer it sent
+                // before still answers only the asks up to its own.
                 Err(TryRecvError::Disconnected) => {
                     self.answered = self.sent;
                     break;
                 }
             }
         }
-        latest.filter(|_| self.answered == self.sent)
+        latest
+            .filter(|(answered, _)| *answered == self.sent)
+            .map(|(_, grouping)| grouping)
     }
 
     /// Whether it is working on something.
@@ -259,6 +285,28 @@ mod tests {
             assert!(start.elapsed() < std::time::Duration::from_secs(10));
             std::thread::yield_now();
         }
+    }
+
+    /// An answer sent before the thread went is not taken as the answer to an ask it
+    /// never took up: what it groups is older than that ask.
+    #[test]
+    fn an_answer_older_than_the_last_ask_is_dropped_when_the_thread_goes() {
+        let mut worker = Worker::lost();
+        let (answers, rx) = channel();
+        worker.rx = rx;
+        worker.sent = 2;
+        answers
+            .send((
+                1,
+                Ok(Answer {
+                    grouping: Grouping::default(),
+                    known: BTreeSet::new(),
+                }),
+            ))
+            .unwrap();
+        drop(answers);
+        assert!(worker.poll().is_none());
+        assert!(!worker.busy());
     }
 
     /// Asks sent together are answered once, with everything they said.

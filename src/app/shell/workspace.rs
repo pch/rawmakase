@@ -559,11 +559,12 @@ impl Editor {
             // Another Catalog, a merge's or Edit In's file added) writes the
             // catalog on a connection of its own until the catalog opens again,
             // and choosing the folder counts as one already: a scan neither saves
-            // nor starts meanwhile, and is scanned again after.
+            // nor starts meanwhile, and is scanned again after, and grouping's
+            // answer is written after.
             if changing {
                 library.stop_people_scan();
             }
-            library.poll_people(models, busy || changing);
+            library.poll_people(models, busy || changing, changing);
         }
         self.egui_views = Default::default();
         self.tick_visible_before_frame();

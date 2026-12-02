@@ -65,28 +65,30 @@ impl Scan {
         let stop = cancel.clone();
         let total = photos.len();
         let thread = crate::raw::spawn_background(move || {
-            // Before the models load: their threads take this one's.
-            utility_thread();
-            let load = |provider| FaceFinder::load_with(&models, &load_options(&runtime, provider));
-            // The Neural Engine where there is one, else the CPU.
-            let loaded = match preferred_provider() {
-                rawmakase_inference::Provider::Cpu => load(rawmakase_inference::Provider::Cpu),
-                provider => load(provider).or_else(|_| load(rawmakase_inference::Provider::Cpu)),
-            };
-            let mut finder = match loaded {
-                Ok(finder) => finder,
-                Err(e) => {
-                    let _ = tx.send(Read::Failed(format!(
-                        "the face models could not be loaded: {e}"
-                    )));
-                    wake();
+            on_thread(tx, wake, |tx, wake| {
+                // Before the models load: their threads take this one's.
+                utility_thread();
+                let load =
+                    |provider| FaceFinder::load_with(&models, &load_options(&runtime, provider));
+                let Some(loaded) = load_models(preferred_provider(), &stop, load) else {
                     return;
-                }
-            };
-            let decode =
-                |path: &Path| crate::app::library::thumbnails::upright_thumbnail(path, EDGE);
-            let mut find = |image: &RgbImage<'_>, cancel: Cancel<'_>| finder.find(image, cancel);
-            run(&mut find, decode, photos, stop, &tx, &*wake);
+                };
+                let mut finder = match loaded {
+                    Ok(finder) => finder,
+                    Err(e) => {
+                        let _ = tx.send(Read::Failed(format!(
+                            "the face models could not be loaded: {e}"
+                        )));
+                        wake();
+                        return;
+                    }
+                };
+                let decode =
+                    |path: &Path| crate::app::library::thumbnails::upright_thumbnail(path, EDGE);
+                let mut find =
+                    |image: &RgbImage<'_>, cancel: Cancel<'_>| finder.find(image, cancel);
+                run(&mut find, decode, photos, stop, tx, wake);
+            });
         });
         Self {
             rx,
@@ -150,6 +152,59 @@ impl Scan {
 impl Drop for Scan {
     fn drop(&mut self) {
         self.cancel();
+    }
+}
+
+/// The models loaded by `load` on `preferred`, the Neural Engine where there is one,
+/// else on the CPU; `None` once `stop` is raised, before either load, as a load takes
+/// seconds, or after a load that failed.
+fn load_models<F, E>(
+    preferred: rawmakase_inference::Provider,
+    stop: &AtomicBool,
+    load: impl Fn(rawmakase_inference::Provider) -> Result<F, E>,
+) -> Option<Result<F, E>> {
+    let stopped = || stop.load(Ordering::Relaxed);
+    let cpu = rawmakase_inference::Provider::Cpu;
+    if stopped() {
+        return None;
+    }
+    let loaded = match load(preferred) {
+        Err(_) if preferred != cpu && stopped() => return None,
+        Err(_) if preferred != cpu => load(cpu),
+        loaded => loaded,
+    };
+    // A load that failed once Stop was pressed is no failure to report: the scan
+    // was stopped either way.
+    match loaded {
+        Err(_) if stopped() => None,
+        loaded => Some(loaded),
+    }
+}
+
+/// Runs `body`, the scan's thread, with the sending end of its channel and `wake`.
+/// However the thread ends (done, stopped, failed or panicking), the channel closes
+/// and then the window is woken: without that last wake an idle window would show the
+/// scan's progress, and finding people busy, until something else woke it.
+fn on_thread(
+    tx: std::sync::mpsc::Sender<Read>,
+    wake: crate::catalog_session::Wake,
+    body: impl FnOnce(&std::sync::mpsc::Sender<Read>, &dyn Fn()),
+) {
+    let ending = Ending { tx: Some(tx), wake };
+    body(ending.tx.as_ref().expect("until dropped"), &*ending.wake);
+}
+
+/// The scan thread's end of the channel; dropped, it closes the channel, then wakes
+/// the window.
+struct Ending {
+    tx: Option<std::sync::mpsc::Sender<Read>>,
+    wake: crate::catalog_session::Wake,
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        self.tx = None;
+        (self.wake)();
     }
 }
 
@@ -432,6 +487,110 @@ mod tests {
             Cancel::new(&stop),
         );
         assert!(matches!(read, Outcome::Broken(why) if why.contains("[1, 3]")));
+    }
+
+    /// Once the scan's thread ends, however it ends (done, after a last batch it
+    /// already woke the window for; stopped; or panicking), the window is woken with
+    /// the channel closed, so it sees the scan is over rather than show its progress
+    /// and stay busy until something else wakes it.
+    #[test]
+    fn the_window_is_woken_once_the_scan_has_ended() {
+        type Body = Box<dyn FnOnce(&std::sync::mpsc::Sender<Read>, &dyn Fn()) + Send>;
+        let cases: [(&str, Body); 3] = [
+            (
+                "done",
+                Box::new(|tx, wake| {
+                    let _ = tx.send(Read::Skipped(vec![PhotoId(1)]));
+                    wake();
+                }),
+            ),
+            ("stopped", Box::new(|_, _| {})),
+            ("panicked", Box::new(|_, _| panic!("in the scan"))),
+        ];
+        for (case, body) in cases {
+            let (tx, rx) = channel();
+            let rx = std::sync::Mutex::new(rx);
+            // Whether the channel was closed at each wake, as the window's next frame
+            // would find it.
+            let closed = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let wake: crate::catalog_session::Wake = Arc::new({
+                let closed = closed.clone();
+                move || {
+                    let rx = rx.lock().unwrap();
+                    let done = loop {
+                        match rx.try_recv() {
+                            Ok(_) => {}
+                            Err(TryRecvError::Empty) => break false,
+                            Err(TryRecvError::Disconnected) => break true,
+                        }
+                    };
+                    closed.lock().unwrap().push(done);
+                }
+            });
+            let _ = std::thread::spawn(move || on_thread(tx, wake, body)).join();
+            assert_eq!(
+                closed.lock().unwrap().last(),
+                Some(&true),
+                "{case}: the window is never woken once the scan ended"
+            );
+        }
+    }
+
+    /// Stop pressed while the models load: they aren't loaded on another device after
+    /// the first one failed, which takes seconds for nothing; nor at all once stopped.
+    #[test]
+    fn stopped_while_the_models_load_nothing_more_is_loaded() {
+        use rawmakase_inference::Provider;
+        let stop = AtomicBool::new(false);
+        let tried = std::cell::RefCell::new(Vec::new());
+        let loaded = load_models(Provider::NeuralEngine, &stop, |provider| {
+            tried.borrow_mut().push(provider);
+            stop.store(true, Ordering::Relaxed);
+            Err::<(), _>("no Neural Engine")
+        });
+        assert!(loaded.is_none(), "loaded after Stop");
+        assert_eq!(*tried.borrow(), [Provider::NeuralEngine]);
+        tried.borrow_mut().clear();
+        let loaded = load_models(Provider::Cpu, &stop, |provider| {
+            tried.borrow_mut().push(provider);
+            Ok::<_, ()>(())
+        });
+        assert!(
+            loaded.is_none() && tried.borrow().is_empty(),
+            "loaded after Stop"
+        );
+        // Not stopped, the CPU is tried after the Neural Engine failed.
+        let going = AtomicBool::new(false);
+        let loaded = load_models(Provider::NeuralEngine, &going, |provider| {
+            tried.borrow_mut().push(provider);
+            if provider == Provider::Cpu {
+                Ok(())
+            } else {
+                Err(())
+            }
+        });
+        assert_eq!(loaded, Some(Ok(())));
+        assert_eq!(*tried.borrow(), [Provider::NeuralEngine, Provider::Cpu]);
+    }
+
+    /// Stop pressed while the last load runs, and that load fails: the scan was
+    /// stopped, so no failure to load the models is reported.
+    #[test]
+    fn a_load_failing_after_stop_is_no_failure() {
+        use rawmakase_inference::Provider;
+        for preferred in [Provider::Cpu, Provider::NeuralEngine] {
+            let stop = AtomicBool::new(false);
+            let loaded = load_models(preferred, &stop, |provider| {
+                if provider == Provider::Cpu {
+                    stop.store(true, Ordering::Relaxed);
+                }
+                Err::<(), _>("failed")
+            });
+            assert!(
+                loaded.is_none(),
+                "{preferred:?}: a failure reported after Stop"
+            );
+        }
     }
 
     /// Runs the scan over files named for what happens to them, synchronously: an

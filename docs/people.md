@@ -125,9 +125,12 @@ only what changed: a scan's batch, and the faces and rejections a person's namin
 rejecting, merging, removing or Undo touched. Its answer is written to the catalog for the faces
 it holds, never others, and the catalog never lets it override a name or a rejection.
 Until a read of every face succeeds it answers changes with an error, never with a
-grouping of only the faces they named; a read that failed (the catalog busy) is tried
-again three times before it is said, then again after 30 s, twice as long each time,
-five times at most. A lost grouping thread is started again, three
+grouping of only the faces they named; a read that failed (the catalog busy), or an
+answer that couldn't be written, has every face read again three times before it is
+said, then again after 30 s, twice as long each time, five times at most. An answer is
+written only while finding people is on, as the catalog says then: one found off
+(turned off in another window) is dropped, and grouping stops as when it is turned off
+here. A lost grouping thread is started again, three
 times at most.
 
 - **Groups of unnamed faces** are density clusters over each face's 16 nearest

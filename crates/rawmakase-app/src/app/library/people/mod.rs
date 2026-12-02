@@ -77,6 +77,11 @@ pub struct People {
     /// every frame; tried again once more photos are online.
     tried: HashSet<PhotoId>,
     worker: Option<worker::Worker>,
+    /// How many faces and people grouping holds: counted when it last read every face,
+    /// and moved by each change it was sent since, so faces removed without it being
+    /// told still differ from the catalog's. A read of the catalog that finds both as
+    /// they are here needs no reading of every face again. `None` when unknown.
+    held: Option<(usize, usize)>,
     /// Why the models could not be loaded.
     failure: Option<String>,
     data: Option<Data>,
@@ -91,12 +96,15 @@ pub struct People {
     todo_for: (u64, usize),
     /// How many times the grouping thread was started again after it was lost.
     restarts: usize,
-    /// How many times in a row grouping couldn't read the faces.
+    /// How many times in a row grouping couldn't read the faces, or write its answer.
     reloads: usize,
     /// When grouping reads the faces again after it gave up, and how many times it
     /// waited so.
     read_again_at: Option<std::time::Instant>,
     rounds: usize,
+    /// Writing grouping's answer fails, for the tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fail_grouping_writes: bool,
     /// Saving what a scan found failed, and was said; said again only after a save
     /// succeeded.
     save_failing: bool,
@@ -124,12 +132,18 @@ impl LibraryCore {
     }
 
     /// Turns finding people on or off for this catalog. Off, the scan stops and what
-    /// was found stays.
+    /// was found stays; grouping stops too, as its answers aren't read while off, and
+    /// a new one reads every face once finding people is on again.
     pub fn set_finds_people(&mut self, on: bool) -> anyhow::Result<()> {
         self.session.set_finds_people(on)?;
         self.people.on = Some(on);
-        if !on && let Some(scan) = self.people.scan.take() {
-            scan.cancel();
+        if !on {
+            if let Some(scan) = self.people.scan.take() {
+                scan.cancel();
+            }
+            // Its thread ends after the step it is on; a load of every face stops
+            // part way.
+            self.people.worker = None;
         }
         if on {
             self.resume_finding_people();
@@ -154,10 +168,62 @@ impl LibraryCore {
         self.people.failure = Some(why.to_string());
     }
 
+    /// The people there are, before a change that may delete their keywords or put
+    /// them back, for [`LibraryCore::people_names_changed`]; `None` while nothing groups.
+    pub(crate) fn people_before(&self) -> Option<Vec<PersonId>> {
+        self.people.worker.as_ref()?;
+        self.person_ids()
+    }
+
     /// People's names are read again: their keywords were renamed, deleted or put
-    /// back, or files read again gave other names to suggest.
-    pub(crate) fn people_names_changed(&mut self) {
+    /// back, or files read again gave other names to suggest. Grouping reads every
+    /// face again only when there are other people than `before`
+    /// ([`LibraryCore::people_before`]): a person whose keyword is gone names no face,
+    /// and one put back names their faces again; a rename changes no one.
+    pub(crate) fn people_names_changed(&mut self, before: Option<Vec<PersonId>>) {
         self.people.data = None;
+        if self.people.worker.is_none() {
+            return;
+        }
+        if before.is_none() || self.person_ids() != before {
+            self.reload_grouping();
+        }
+    }
+
+    /// The catalog was read again after photos were added, removed, moved or made
+    /// masters: faces may have gone with their photos, so the view and the Loupe
+    /// read them again, and grouping does when there are other numbers of faces or
+    /// people than it was last told of. Photos added have no faces until scanned,
+    /// and a virtual copy has none of its own.
+    pub(crate) fn people_photos_changed(&mut self) {
+        self.people.data = None;
+        if self.people.worker.is_some()
+            && (self.people.held.is_none() || self.face_counts() != self.people.held)
+        {
+            self.reload_grouping();
+        }
+    }
+
+    /// Set Copy as Master moved the faces to another master: grouping reads every
+    /// face again.
+    pub(crate) fn people_master_changed(&mut self) {
+        self.people.data = None;
+        self.reload_grouping();
+    }
+
+    /// The people whose keywords are in the catalog.
+    fn person_ids(&self) -> Option<Vec<PersonId>> {
+        let people = self.session.catalog().people(&FACES.key()).ok()?;
+        // Listed by name: a rename can reorder them without changing anyone.
+        let mut ids: Vec<PersonId> = people.into_iter().map(|p| p.id).collect();
+        ids.sort();
+        Some(ids)
+    }
+
+    /// How many faces the models in use found, and how many people there are.
+    fn face_counts(&self) -> Option<(usize, usize)> {
+        let (_, faces, people) = self.session.catalog().face_counts(&FACES.key()).ok()?;
+        Some((faces, people))
     }
 
     /// Why the models could not be loaded, until finding people is resumed.
@@ -181,7 +247,15 @@ impl LibraryCore {
     /// Reads what the scan and grouping have to say, and starts them when there is
     /// work: once per frame, in every module. `models` are the face models once
     /// installed; `pause` holds off a new scan while heavier work reads files.
-    pub fn poll_people(&mut self, models: Option<FaceModels<'_>>, pause: bool) {
+    /// `folder_change` says a folder change writes the catalog on a connection of its
+    /// own: grouping's answer waits until it ends (asked again meanwhile, it keeps the
+    /// newest).
+    pub fn poll_people(
+        &mut self,
+        models: Option<FaceModels<'_>>,
+        pause: bool,
+        folder_change: bool,
+    ) {
         if !self.finds_people() {
             if let Some(scan) = self.people.scan.take() {
                 scan.cancel();
@@ -195,7 +269,14 @@ impl LibraryCore {
         if !self.finds_people() {
             return;
         }
-        self.poll_grouping();
+        if !folder_change {
+            self.poll_grouping();
+            // Its answer found finding people turned off: grouping stops as when it is
+            // turned off here, and none starts again.
+            if !self.finds_people() {
+                return;
+            }
+        }
         if self
             .people
             .worker
@@ -322,23 +403,22 @@ impl LibraryCore {
                 scan::Read::Scanned(scans) if !scans.is_empty() => {
                     self.people.tried.extend(scans.iter().map(|s| s.photo));
                     match self.session.save_face_scans(&scans) {
-                        // Turned off meanwhile, perhaps in another window: the scan
-                        // stops, and the setting is read again.
                         Ok(saved) if saved.off => {
-                            self.stop_people_scan();
-                            self.people.on = None;
-                            self.people.data = None;
-                            // What grouping holds may be deleted: as after Delete All
-                            // Face Data here, it stops, and a new one reads the faces
-                            // once finding people is on again. The frontend lets go
-                            // of the face being named and of the cut-outs.
-                            self.people.worker = None;
-                            self.ui_signals.people_forgotten = true;
+                            self.people_turned_off();
                             return;
                         }
                         Ok(saved) => {
                             match self.session.catalog().faces_with_ids(&saved.added) {
                                 Ok(added) => {
+                                    // What grouping holds, by what it is sent: faces
+                                    // removed untold stay a difference.
+                                    self.people.held = self.people.held.and_then(|(f, p)| {
+                                        Some((
+                                            (f + saved.added.len())
+                                                .checked_sub(saved.removed.len())?,
+                                            p,
+                                        ))
+                                    });
                                     if let Some(worker) = &mut self.people.worker {
                                         worker.ask(worker::Ask::Changed {
                                             faces: added.iter().map(entry).collect(),
@@ -384,6 +464,19 @@ impl LibraryCore {
         }
     }
 
+    /// Finding people was found turned off when something was to be saved, perhaps in
+    /// another window: the scan stops, and the setting is read again.
+    fn people_turned_off(&mut self) {
+        self.stop_people_scan();
+        self.people.on = None;
+        self.people.data = None;
+        // What grouping holds may be deleted: as after Delete All Face Data here, it
+        // stops, and a new one reads the faces once finding people is on again. The
+        // frontend lets go of the face being named and of the cut-outs.
+        self.people.worker = None;
+        self.ui_signals.people_forgotten = true;
+    }
+
     /// Writes grouping's answer once it has answered everything asked.
     fn poll_grouping(&mut self) {
         let Some(worker) = &mut self.people.worker else {
@@ -393,29 +486,10 @@ impl LibraryCore {
             return;
         };
         let worker::Answer { grouping, known } = match answer {
-            Ok(answer) => {
-                self.people.reloads = 0;
-                self.people.rounds = 0;
-                self.people.read_again_at = None;
-                answer
-            }
-            // The faces could not be read (the catalog busy, say): read again, a few
-            // times, before saying so; then again later, waiting longer each time.
+            Ok(answer) => answer,
+            // The faces could not be read (the catalog busy, say).
             Err(e) => {
-                self.people.reloads += 1;
-                if self.people.reloads <= RELOADS {
-                    self.reload_grouping();
-                } else if self.people.reloads == RELOADS + 1 {
-                    if self.people.rounds == 0 {
-                        self.messages
-                            .warn(format!("People could not be grouped: {e}"));
-                    }
-                    if self.people.rounds < ROUNDS {
-                        let wait = READ_AGAIN * 2u32.pow(self.people.rounds as u32);
-                        self.people.read_again_at = Some(std::time::Instant::now() + wait);
-                        self.people.rounds += 1;
-                    }
-                }
+                self.grouping_failed(&e);
                 return;
             }
         };
@@ -430,23 +504,74 @@ impl LibraryCore {
             .iter()
             .map(|(f, s)| (FaceId(*f), PersonId(s.person)))
             .collect();
-        if let Err(e) = self
-            .session
-            .save_face_grouping(&FACES.key(), &known, &groups, &suggestions)
-        {
-            self.messages
-                .warn(format!("People could not be grouped: {e:#}"));
+        match self.write_grouping(&known, &groups, &suggestions) {
+            Ok(true) => {
+                self.people.reloads = 0;
+                self.people.rounds = 0;
+                self.people.read_again_at = None;
+            }
+            Ok(false) => {
+                self.people_turned_off();
+                return;
+            }
+            // The answer is gone with the write: grouping reads every face again and
+            // answers anew, as when it couldn't read them.
+            Err(e) => self.grouping_failed(&format!("{e:#}")),
         }
         self.people.data = None;
     }
 
+    /// Writes grouping's answer ([`CatalogSession::save_face_grouping`]).
+    ///
+    /// [`CatalogSession::save_face_grouping`]: crate::catalog_session::CatalogSession::save_face_grouping
+    fn write_grouping(
+        &mut self,
+        known: &std::collections::BTreeSet<FaceId>,
+        groups: &BTreeMap<FaceId, i64>,
+        suggestions: &BTreeMap<FaceId, PersonId>,
+    ) -> anyhow::Result<bool> {
+        #[cfg(any(test, feature = "test-support"))]
+        anyhow::ensure!(
+            !self.people.fail_grouping_writes,
+            "the catalog could not be written"
+        );
+        self.session
+            .save_face_grouping(&FACES.key(), known, groups, suggestions)
+    }
+
+    /// Grouping's answer couldn't be had or written: it reads every face again, a few
+    /// times, before saying so; then again later, waiting longer each time.
+    fn grouping_failed(&mut self, e: &str) {
+        self.people.reloads += 1;
+        if self.people.reloads <= RELOADS {
+            self.reload_grouping();
+        } else if self.people.reloads == RELOADS + 1 {
+            if self.people.rounds == 0 {
+                self.messages
+                    .warn(format!("People could not be grouped: {e}"));
+            }
+            if self.people.rounds < ROUNDS {
+                let wait = READ_AGAIN * 2u32.pow(self.people.rounds as u32);
+                self.people.read_again_at = Some(std::time::Instant::now() + wait);
+                self.people.rounds += 1;
+            }
+        }
+    }
+
     /// Has grouping read every face the catalog has, on its own thread: at the
-    /// start, and after all face data is deleted.
-    fn reload_grouping(&mut self) {
+    /// start, and after a change other than a scan's or a person's that may take
+    /// faces away or change whose they are. Nothing while grouping is stopped
+    /// (finding people off): a new one reads every face when it starts.
+    pub(crate) fn reload_grouping(&mut self) {
         let reader = self.session.catalog().face_reader();
         let model = FACES.key();
+        // Counted before the ask, as grouping reads the faces after it: a change
+        // committed between the two (by Synchronize Folder on another connection) then
+        // shows as other numbers later, and grouping reads every face again.
+        let counts = self.face_counts();
         if let Some(worker) = &mut self.people.worker {
             worker.ask(worker::Ask::Load(reader, model));
+            self.people.held = counts;
         }
     }
 
@@ -486,6 +611,10 @@ impl LibraryCore {
                 rejected: after.difference(&before).map(|(f, p)| (f.0, p.0)).collect(),
                 unrejected: before.difference(&after).map(|(f, p)| (f.0, p.0)).collect(),
             });
+            // A person's change adds or takes away no face, only people: what grouping
+            // holds of faces stays as it was sent, so faces removed untold still count.
+            let people = self.face_counts().map(|(_, p)| p);
+            self.people.held = self.people.held.zip(people).map(|((f, _), p)| (f, p));
         }
     }
 
@@ -711,6 +840,10 @@ impl People {
     pub fn lose_grouping_for_tests(&mut self) {
         self.worker = Some(worker::Worker::lost());
     }
+    /// Waits until grouping has answered everything asked, without reading the answer.
+    pub fn wait_for_grouping_for_tests(&mut self) {
+        self.worker.as_mut().expect("grouping").wait();
+    }
     /// A new grouping thread whose read of every face, from `reader`, fails, then asked
     /// to take `changed` before it reads again.
     pub fn grouping_after_a_failed_read_for_tests(
@@ -741,7 +874,7 @@ impl People {
     pub fn restarts_for_tests(&self) -> usize {
         self.restarts
     }
-    /// How many times in a row grouping couldn't read the faces.
+    /// How many times in a row grouping couldn't read the faces or write its answer.
     pub fn reloads_for_tests(&self) -> usize {
         self.reloads
     }
