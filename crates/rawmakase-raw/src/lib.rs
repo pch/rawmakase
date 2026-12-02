@@ -106,6 +106,24 @@ pub fn maker_name(file_make: &str) -> String {
     names::make(file_make)
 }
 
+/// Curated in-camera picture style names for `make` (normalized as
+/// [`RawInfo::make`] or a file's raw EXIF make), drawn directly from the
+/// vendor maker-note tables so UI suggestions stay in sync with emitted
+/// [`RawInfo::camera_look`] keys. Empty for makers without a table.
+pub fn known_camera_looks(make: &str) -> &'static [&'static str] {
+    let normalized = names::make(make);
+    match normalized.as_str() {
+        "Canon" => vendor::canon::KNOWN_LOOKS,
+        "Fujifilm" => vendor::fujifilm::KNOWN_LOOKS,
+        "Nikon" => vendor::nikon::KNOWN_LOOKS,
+        "Sony" => vendor::sony::KNOWN_LOOKS,
+        "Olympus" | "OM Digital" => vendor::olympus::KNOWN_LOOKS,
+        "Pentax" | "Ricoh" => vendor::pentax::KNOWN_LOOKS,
+        other if other.eq_ignore_ascii_case("OM System") => vendor::olympus::KNOWN_LOOKS,
+        _ => &[],
+    }
+}
+
 /// When the CR3, CRW, MRW or X3F `file` was taken, from the parts of it
 /// that say so, nothing else read; none for another file or one that can't
 /// be read. Holds for files whose sensor data is not decoded here (X3F).
@@ -247,5 +265,37 @@ pub fn transparency(info: &RawInfo, bytes: &[u8], cancel: Cancel<'_>) -> Result<
     match &info.plan {
         variant::Plan::Dng(plan) => container::dng::transparency(plan, bytes, cancel),
         _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_camera_looks_cover_every_supported_maker() {
+        for make in [
+            "Canon",
+            "CANON",
+            "Fujifilm",
+            "FUJIFILM",
+            "Nikon",
+            "NIKON CORPORATION",
+            "Sony",
+            "SONY",
+            "Olympus",
+            "OLYMPUS CORPORATION",
+            "OM Digital",
+            "OM Digital Solutions",
+            "OM System",
+            "Pentax",
+            "PENTAX",
+            "Ricoh",
+            "RICOH IMAGING COMPANY, LTD.",
+        ] {
+            assert!(!known_camera_looks(make).is_empty(), "empty for {make}");
+        }
+        assert!(known_camera_looks("Panasonic").is_empty());
+        assert!(known_camera_looks("").is_empty());
     }
 }

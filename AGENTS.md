@@ -3,8 +3,11 @@
 ## GitHub preference
 
 Prefer the GitHub CLI (`gh`, including `gh api`) for GitHub work such as issues,
-pull requests, reviews, comments, and media uploads. Check the installed CLI
-capabilities before falling back to GitHub connectors or browser automation.
+pull requests, reviews, comments, and media uploads (`--attach` on `gh pr` and
+`gh issue` create/edit/comment; see
+[attaching files with GitHub CLI](https://docs.github.com/en/github-cli/github-cli/attaching-files-with-github-cli)).
+Check the installed CLI capabilities before falling back to GitHub connectors or
+browser automation.
 
 ## Architecture and implementation
 
@@ -187,8 +190,11 @@ capabilities before falling back to GitHub connectors or browser automation.
   matters (a label on its control's middle) in a test through the AccessKit
   tree's node bounds, as `import_cube_luts_asks_the_space_before_the_files`
   does.
-- Show the final images to the user when you hand the change over. They are
-  for looking at, not references: fonts and rasterizers differ by machine.
+- Show the final images to the user when you hand the change over, and attach
+  them to the pull request with `gh pr create --attach`, `gh pr edit --attach`,
+  or `gh pr comment --attach` — never commit them as files in the repository.
+  They are for looking at, not references: fonts and rasterizers differ by
+  machine.
 
 ## Before every push
 
@@ -281,4 +287,5 @@ No reference project or previous release style is required.
 ## Commits
 
 - Commit only the files you changed, by explicit path.
-- Never commit Adobe profiles, RAW files or paths from your own machine.
+- Never commit Adobe profiles, RAW files, pull request screenshots or paths from
+  your own machine.

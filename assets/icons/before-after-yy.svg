@@ -1,0 +1,18 @@
+<!-- Lightroom's Y|Y Before/After mark, drawn on the 15-pixel grid the
+     toolbar paints it at: 1-pixel strokes centred on pixels, so it stays
+     sharp at 1x and 2x. -->
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="15"
+  height="15"
+  viewBox="0 0 15 15"
+  fill="none"
+  stroke="#ffffff"
+  stroke-width="1"
+  stroke-linecap="square"
+  stroke-linejoin="miter"
+>
+  <path d="M7.5 2.5v10" />
+  <path d="M1.5 5.5l2 2l2-2M3.5 7.5v2" />
+  <path d="M9.5 5.5l2 2l2-2M11.5 7.5v2" />
+</svg>

@@ -151,6 +151,67 @@ impl Catalog {
             .collect();
         Ok(cameras.into_iter().collect())
     }
+    /// Candidate master RAW paths for `camera`, so Preferences can inspect a
+    /// real file's metadata when listing compatible camera profiles.
+    ///
+    /// Filters to master RAW files (`master_id IS NULL` and
+    /// [`crate::storage::is_raw`]) before capping, so a camera with many JPEGs
+    /// still yields its RAWs. Returns up to 32 paths whose stored camera name
+    /// matches `camera` under [`crate::raw_defaults::same_name`], followed by a
+    /// bounded fallback of one master RAW per distinct remaining RAW camera
+    /// (up to 32) so regional camera aliases (such as `Canon EOS 850D` and
+    /// `Canon EOS Rebel T8i`) can still be matched from their file headers.
+    pub fn raw_paths_for_camera(&self, camera: &str) -> Result<Vec<std::path::PathBuf>> {
+        const CAP: usize = 32;
+        if camera.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        row! {
+            struct RawRow {
+                camera: String,
+                folder: super::FolderId,
+                filename: String,
+            }
+        }
+        let folders: std::collections::HashMap<_, _> = self
+            .folders()?
+            .into_iter()
+            .filter(|f| !f.path.as_os_str().is_empty())
+            .map(|f| (f.id, f.path))
+            .collect();
+        let rows: Vec<RawRow> = self.db.read(
+            sql!(
+                "SELECT i.camera, p.folder, p.filename FROM photo_info i
+                 JOIN photos p ON p.id = i.photo
+                 WHERE p.master_id IS NULL AND i.camera IS NOT NULL AND i.camera != ''
+                 ORDER BY p.filename, p.id"
+            ),
+            &[],
+        )?;
+        let mut matched = Vec::new();
+        let mut fallback = Vec::new();
+        let mut seen_other = std::collections::HashSet::new();
+        for r in rows {
+            if !crate::storage::is_raw(std::path::Path::new(&r.filename)) {
+                continue;
+            }
+            let Some(dir) = folders.get(&r.folder) else {
+                continue;
+            };
+            if crate::raw_defaults::same_name(&r.camera, camera) {
+                if matched.len() < CAP {
+                    matched.push(dir.join(&r.filename));
+                }
+            } else if fallback.len() < CAP && seen_other.insert(r.camera.to_ascii_lowercase()) {
+                fallback.push(dir.join(&r.filename));
+            }
+            if matched.len() == CAP && fallback.len() == CAP {
+                break;
+            }
+        }
+        matched.extend(fallback);
+        Ok(matched)
+    }
     /// Masters whose files are to be read for their info: those with none
     /// yet, and PNGs stored before their EXIF was read
     /// ([`Self::reread_png_info_once`]) until their files are read.

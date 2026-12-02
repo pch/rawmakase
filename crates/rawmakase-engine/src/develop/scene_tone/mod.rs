@@ -246,6 +246,7 @@ mod tests {
                 whites_p99: -3.,
                 whites_p01: -12.,
                 rendered: false,
+                ..Default::default()
             };
             let r = Recipe {
                 whites: 1.,

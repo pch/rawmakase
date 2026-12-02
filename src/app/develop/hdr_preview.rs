@@ -31,22 +31,28 @@ pub(in crate::app) enum Slot {
     Region,
     /// The edit's whole photo, in Fit or zoomed out.
     Whole,
-    /// Before's (or the reference photo's) 100% region.
+    /// Before's 100% region.
     BeforeRegion,
-    /// Before's (or the reference photo's) whole photo.
+    /// Before's whole photo.
     BeforeWhole,
+    /// The reference photo's 100% region.
+    ReferenceRegion,
+    /// The reference photo's whole photo.
+    ReferenceWhole,
     /// Visualize HDR's overlay of the shown photo's 100% region.
     OverlayRegion,
     /// Visualize HDR's overlay of the shown photo's whole photo.
     OverlayWhole,
 }
-const SLOTS: usize = 6;
+const SLOTS: usize = 8;
 impl Slot {
     const ALL: [Slot; SLOTS] = [
         Slot::Region,
         Slot::Whole,
         Slot::BeforeRegion,
         Slot::BeforeWhole,
+        Slot::ReferenceRegion,
+        Slot::ReferenceWhole,
         Slot::OverlayRegion,
         Slot::OverlayWhole,
     ];

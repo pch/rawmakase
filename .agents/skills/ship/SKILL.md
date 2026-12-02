@@ -90,7 +90,10 @@ If the reviewer fails:
 ## 3. Pull request
 
 - Push and open the PR with `gh pr create` against `main` (or the stacked
-  parent branch). Call `link_pull_request` right away.
+  parent branch). For UI or visual changes, attach the final screenshots with
+  `--attach '<file>#<alt text>'` (or later via `gh pr edit --attach` /
+  `gh pr comment --attach`), never as committed files in the repo. Call
+  `link_pull_request` right away.
 - Body: what changes for the user and why, how it was tested, skipped coverage,
   and a short note of the review (rounds, reviewer model, declined findings and
   why). End with the attribution line from the system reminder.

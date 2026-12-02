@@ -555,6 +555,7 @@ impl Editor {
                     }
                     // Not a change of its own for the log.
                     self.document.edit.take_recorded();
+                    self.clear_hover_preview();
                     self.ensure_analysis();
                     self.schedule();
                     self.messages.note(match synced {

@@ -96,8 +96,45 @@ fn measurement_copy(
         None => make().map(Arc::new),
     }
 }
-/// The photo's measurement copies: the retouched photo's (`Toned::measured`) and the
-/// unretouched one's (`Toned::unretouched`), one copy when they are the same image.
+/// `full` (the highlight-recovered photo before noise reduction and retouching) reduced
+/// without `clip_at_black` to `scene_tone::MAX_EDGE` (128 px) for measuring a raw photo's
+/// Contrast pivot (`pipeline::signed_measurement_source`).
+fn signed_measurement_copy(
+    full: &Arc<CameraImage>,
+    file_correction: bool,
+    cache: Option<&mut StageCache>,
+    cancel: Cancel<'_>,
+) -> Result<Arc<CameraImage>> {
+    let make = || {
+        check_cancel(cancel)?;
+        Ok(develop::pipeline::signed_measurement_source(
+            full.as_ref().into(),
+            develop::scene_tone::MAX_EDGE,
+            file_correction,
+        ))
+    };
+    match cache {
+        Some(cache) => cache.signed_measured.get_or_try(
+            crate::develop::stage_cache::MeasuredKey {
+                image: crate::develop::stage_cache::Same::of(full),
+                file_correction,
+            },
+            |im: &CameraImage| im.pixels.len() * 12,
+            make,
+        ),
+        None => make().map(Arc::new),
+    }
+}
+/// Measurement copies derived from [`Retouched`] for a photo's tone and local-tone stages.
+pub(crate) struct MeasurementCopies {
+    pub(crate) measured: Arc<CameraImage>,
+    pub(crate) unretouched: Arc<CameraImage>,
+    pub(crate) signed_measured: Option<Arc<CameraImage>>,
+}
+
+/// The photo's measurement copies: the retouched photo's (`Toned::measured`), the
+/// unretouched one's (`Toned::unretouched`), and for raw photos the signed `MAX_EDGE`
+/// copy (`Toned::signed_measured`) from `full.recovered`.
 /// `r` is the recipe as rendered, which says whether the file's own lens correction
 /// is left out ([`Recipe::file_lens_correction_left_out`]).
 pub(crate) fn measurement_copies(
@@ -105,15 +142,29 @@ pub(crate) fn measurement_copies(
     r: &Recipe,
     mut cache: Option<&mut StageCache>,
     cancel: Cancel<'_>,
-) -> Result<(Arc<CameraImage>, Arc<CameraImage>)> {
+) -> Result<MeasurementCopies> {
     let file = !r.file_lens_correction_left_out(&full.image.metadata);
     let measured = measurement_copy(&full.image, file, cache.as_deref_mut(), cancel)?;
     let unretouched = if Arc::ptr_eq(&full.image, &full.unretouched) {
         measured.clone()
     } else {
-        measurement_copy(&full.unretouched, file, cache, cancel)?
+        measurement_copy(&full.unretouched, file, cache.as_deref_mut(), cancel)?
     };
-    Ok((measured, unretouched))
+    let signed_measured = if full.recovered.metadata.is_rendered() {
+        None
+    } else {
+        Some(signed_measurement_copy(
+            &full.recovered,
+            file,
+            cache,
+            cancel,
+        )?)
+    };
+    Ok(MeasurementCopies {
+        measured,
+        unretouched,
+        signed_measured,
+    })
 }
 /// `im` (the full-resolution photo `full`, or a pyramid level of it at `scale`) with
 /// the measured Texture, its copy for measuring the photo, and the recipe the pixel
@@ -140,13 +191,14 @@ pub(super) fn local_stage(
     } else {
         im.clone()
     };
-    let (measured, unretouched) = measurement_copies(full, r, cache, cancel)?;
+    let copies = measurement_copies(full, r, cache, cancel)?;
     let toned = Toned {
         image: im.clone(),
         scale,
         untextured,
-        measured: Some(measured),
-        unretouched: Some(unretouched),
+        measured: Some(copies.measured),
+        unretouched: Some(copies.unretouched),
+        signed_measured: copies.signed_measured,
         measures,
         measure_crop: None,
     };
