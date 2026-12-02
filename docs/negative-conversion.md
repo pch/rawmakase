@@ -135,10 +135,12 @@ scene tone stages reads, on the CPU and the GPU alike):
 
 Everything that measures the render reads the print: Auto tone (its basis ramp has no
 black either), the histogram, the Targeted Adjustment Tool and Point Color's dropper,
-Library previews and exports. Contrast's pivot is measured on the positive's scene
-values, before the scene tone stage, as a raw photo's is. A scanned TIFF or JPEG is measured as a
-RAW is: its converted light is the conversion's, not the file's, so a rendered file's
-own white doesn't apply to it, and Highlights and Shadows work on it as on a RAW scan
+Library previews and exports. A camera scan's Contrast pivot is measured on the
+positive's scene values, before the scene tone stage, as a raw photo's is; a scanned
+TIFF or JPEG keeps a rendered file's pivot, measured through the scene tone and profile
+stages, so on it the print. Otherwise a scanned TIFF or JPEG is measured as a RAW is:
+its converted light is the conversion's, not the file's, so a rendered file's own
+white doesn't apply to it, and Highlights and Shadows work on it as on a RAW scan
 (none of a rendered file's adjustments for a white pinned at 1).
 
 On a camera scan of a colour negative of a ColorChecker (Auto, default Basic, the
