@@ -299,9 +299,10 @@ pub fn luminance_step(region: Region, value: f32) -> Step {
 /// (0 at its dark end, 1 at its light end, clamped to them) sets: −1 to 1 in
 /// whole percent. `fraction` must be finite: a rail not yet laid out gives
 /// 0 / 0, NaN, which [`Recipe::validate`](rawmakase_model::model::recipe::Recipe::validate)
-/// rejects.
+/// rejects. Just left of the centre it is zero, not −0.
 pub fn luminance_at(fraction: f32) -> f32 {
-    ((fraction.clamp(0., 1.) * 2. - 1.) * 100.).round() / 100.
+    // Adding zero turns the −0 a small negative rounds to into 0.
+    (((fraction.clamp(0., 1.) * 2. - 1.) * 100.).round() + 0.) / 100.
 }
 /// How far along a wheel's rail Luminance `value` sits, as [`luminance_at`]
 /// counts.
@@ -501,6 +502,16 @@ mod tests {
         assert_eq!(luminance_at(1.5), 1.);
         assert_eq!(luminance_fraction(-1.), 0.);
         assert_eq!(luminance_fraction(1.), 1.);
+    }
+
+    #[test]
+    fn just_left_of_centre_the_rail_sets_and_names_zero_not_minus_zero() {
+        let at = luminance_at(0.499);
+        assert!(at == 0. && at.is_sign_positive(), "{at}");
+        assert_eq!(luminance_step(Region::Shadows, at).value, "0");
+        // A value that rounds to zero from below names zero too.
+        assert_eq!(luminance_step(Region::Shadows, -0.004).value, "0");
+        assert_eq!(luminance_step(Region::Shadows, -0.).value, "0");
     }
 
     #[test]

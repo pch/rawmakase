@@ -22,9 +22,11 @@ pub fn hue_degrees(hue: f32) -> f32 {
 pub fn hue_from_degrees(degrees: f32) -> Option<f32> {
     within(degrees, &HUE_DEGREES).map(|degrees| degrees / 360.)
 }
-/// A saturation or Luminance as the fields beside a wheel show it: whole percent.
+/// A saturation or Luminance as the fields beside a wheel show it: whole percent,
+/// with a value that rounds to zero from below shown as 0, not −0.
 pub fn whole_percent(value: f32) -> f32 {
-    (value * 100.).round()
+    // Adding zero turns −0 into 0.
+    (value * 100.).round() + 0.
 }
 /// The saturation a percentage typed beside a wheel sets, held to
 /// [`SATURATION_PERCENT`]; none for NaN, which changes nothing.
