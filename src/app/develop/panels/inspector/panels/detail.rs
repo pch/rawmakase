@@ -2,19 +2,23 @@
 //! (`inspector::ai_denoise`).
 use super::super::{PanelSwitch, ai_denoise, subheading};
 use super::Action;
+use crate::app::develop::state::ViewState;
 use crate::app::develop::step_name::StepName;
-use crate::app::ui::widgets::{setting_slider, switched_section};
+use crate::app::ui::widgets::{SliderEvent, setting_slider, switched_section};
+use crate::develop::sharpening::SharpeningPreview;
 use crate::model::operators::SharpeningSliders;
 use crate::model::panels::Panel;
 use crate::model::params::ParameterId;
 use crate::model::recipe::Recipe;
 use eframe::egui;
 
-/// Draws the panel; `ai_view` is what AI Denoise's controls show.
+/// Draws the panel; `ai_view` is what AI Denoise's controls show. A Sharpening
+/// slider held with Alt shows its grayscale view while it stays held.
 pub(in crate::app::develop::panels::inspector) fn show(
     ui: &mut egui::Ui,
     step: &mut StepName,
     r: &mut Recipe,
+    view: &mut ViewState,
     ai_view: &ai_denoise::View,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
@@ -24,13 +28,35 @@ pub(in crate::app::develop::panels::inspector) fn show(
         // Lightroom's Color noise reduction default for raw files.
         let color_default = 0.25;
         let mut control = |ui: &mut egui::Ui, id: ParameterId, default: f32| {
-            setting_slider(ui, step, id, id.value_mut(r), default);
+            setting_slider(ui, step, id, id.value_mut(r), default)
         };
         subheading(ui, "Sharpening");
-        control(ui, ParameterId::SharpeningAmount, sharpening.amount);
-        control(ui, ParameterId::SharpeningRadius, sharpening.radius);
-        control(ui, ParameterId::SharpeningDetail, sharpening.detail);
-        control(ui, ParameterId::SharpeningMasking, sharpening.masking);
+        for (id, default, preview) in [
+            (
+                ParameterId::SharpeningAmount,
+                sharpening.amount,
+                SharpeningPreview::Amount,
+            ),
+            (
+                ParameterId::SharpeningRadius,
+                sharpening.radius,
+                SharpeningPreview::Radius,
+            ),
+            (
+                ParameterId::SharpeningDetail,
+                sharpening.detail,
+                SharpeningPreview::Detail,
+            ),
+            (
+                ParameterId::SharpeningMasking,
+                sharpening.masking,
+                SharpeningPreview::Masking,
+            ),
+        ] {
+            if control(ui, id, default) == SliderEvent::AltHeld {
+                view.sharpening_preview = Some(preview);
+            }
+        }
         subheading(ui, "Noise Reduction");
         control(ui, ParameterId::LuminanceNoise, 0.);
         ui.push_id("luma-nr", |ui| {
@@ -59,3 +85,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
     switch.finish(r);
     actions
 }
+
+#[cfg(test)]
+#[path = "detail_editor_tests.rs"]
+mod editor_tests;

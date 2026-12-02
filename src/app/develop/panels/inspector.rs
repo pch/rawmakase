@@ -779,7 +779,7 @@ impl Editor {
             ui, step, r, view, &photo, targeted, &palette,
         ));
         panels::color_grading::show(ui, step, r, view, grading_document);
-        requests.add(panels::detail::show(ui, step, r, &ai_view));
+        requests.add(panels::detail::show(ui, step, r, view, &ai_view));
         requests.add(panels::lens_corrections::show(
             ui,
             step,

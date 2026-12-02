@@ -513,13 +513,13 @@ impl Library {
         ui.label(filter_caption(&palette, "Sort"));
         let mut changed = false;
         ui.menu_button(
-            egui::RichText::new(self.filters.sort.name()).size(text::SMALL),
+            egui::RichText::new(super::sort::name(self.filters.sort)).size(text::SMALL),
             |ui| {
                 // A plain collection's own order first, as Lightroom lists it.
                 let custom = self.has_custom_order().then_some(super::sort::Sort::Custom);
                 for sort in custom.into_iter().chain(super::sort::Sort::ALL) {
                     if ui
-                        .selectable_label(self.filters.sort == sort, sort.name())
+                        .selectable_label(self.filters.sort == sort, super::sort::name(sort))
                         .clicked()
                     {
                         self.filters.sort = sort;

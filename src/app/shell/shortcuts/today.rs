@@ -201,6 +201,10 @@ pub(super) const DEVELOP: &[Shortcut] = &[
         "right-click",
         "Point curve: remove a point (or double-click), or the curve's menu",
     ),
+    (
+        "Option+drag",
+        "Sharpening slider: grayscale view while held",
+    ),
     ("Up / Down", "Nudge the hovered slider (Shift: 10)"),
     (". / ,", "Select the next / previous Basic slider"),
     (

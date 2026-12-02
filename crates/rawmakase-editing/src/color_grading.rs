@@ -85,9 +85,10 @@ impl HueSat {
     }
 }
 
-/// A hue in whole degrees, 0 to 359.
+/// A hue in whole degrees, 0 to 359, never −0.
 fn round_hue(hue: f32) -> f32 {
-    (hue.rem_euclid(1.) * 360.).round() % 360. / 360.
+    // atan2(−0, x) is −0, which rem_euclid keeps; adding zero turns it into 0.
+    ((hue.rem_euclid(1.) * 360.).round() % 360. + 0.) / 360.
 }
 /// A saturation in whole percent, 0 to 100.
 fn round_saturation(saturation: f32) -> f32 {
@@ -299,9 +300,10 @@ pub fn luminance_step(region: Region, value: f32) -> Step {
 /// (0 at its dark end, 1 at its light end, clamped to them) sets: −1 to 1 in
 /// whole percent. `fraction` must be finite: a rail not yet laid out gives
 /// 0 / 0, NaN, which [`Recipe::validate`](rawmakase_model::model::recipe::Recipe::validate)
-/// rejects.
+/// rejects. Just left of the centre it is zero, not −0.
 pub fn luminance_at(fraction: f32) -> f32 {
-    ((fraction.clamp(0., 1.) * 2. - 1.) * 100.).round() / 100.
+    // Adding zero turns the −0 a small negative rounds to into 0.
+    (((fraction.clamp(0., 1.) * 2. - 1.) * 100.).round() + 0.) / 100.
 }
 /// How far along a wheel's rail Luminance `value` sits, as [`luminance_at`]
 /// counts.
@@ -504,13 +506,31 @@ mod tests {
     }
 
     #[test]
+    fn the_puck_straight_right_of_centre_is_hue_0_not_minus_0() {
+        // atan2(−0, x) is −0.
+        let hue = HueSat::at([0.5, 0.], 0.3).hue;
+        assert!(hue == 0. && hue.is_sign_positive(), "{hue}");
+        assert_eq!(hue_step(Region::Shadows, hue).value, "0");
+    }
+
+    #[test]
+    fn just_left_of_centre_the_rail_sets_and_names_zero_not_minus_zero() {
+        let at = luminance_at(0.499);
+        assert!(at == 0. && at.is_sign_positive(), "{at}");
+        assert_eq!(luminance_step(Region::Shadows, at).value, "0");
+        // A value that rounds to zero from below names zero too.
+        assert_eq!(luminance_step(Region::Shadows, -0.004).value, "0");
+        assert_eq!(luminance_step(Region::Shadows, -0.).value, "0");
+    }
+
+    #[test]
     fn steps_show_the_numbers_the_fields_show() {
         use rawmakase_model::model::color_grading::{
             hue_from_degrees, luminance_from_percent, saturation_from_percent,
         };
         let value = |s: Step| s.value;
         // Whole numbers read as they did when steps formatted the value itself.
-        for d in 0..=360 {
+        for d in 0..=359 {
             let hue = hue_from_degrees(d as f32).unwrap();
             let before = format!("{:.0}", hue * 360.);
             assert_eq!(value(hue_step(Region::Shadows, hue)), before);

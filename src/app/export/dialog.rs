@@ -11,7 +11,9 @@ use crate::export_settings::{AfterExport, Destination, Existing, Format, Include
 use eframe::egui::{self, Color32, Sense, Stroke, Vec2};
 use std::{path::Path, sync::atomic::Ordering};
 
-const WIDTH: f32 = 700.;
+const WIDTH: f32 = 880.;
+/// The presets' column, on the dialog's left.
+const PRESETS: f32 = 190.;
 const HEIGHT: f32 = 600.;
 /// The name the built-in watermark is listed under.
 const SIMPLE_COPYRIGHT_LABEL: &str = "Simple Copyright Watermark";
@@ -42,6 +44,7 @@ impl Editor {
         self.watermark_editor(ctx);
         self.name_editor_window(ctx);
         self.export_waiting(ctx);
+        self.export_later();
     }
 
     fn export_dialog(&mut self, ctx: &egui::Context) {
@@ -76,10 +79,12 @@ impl Editor {
         let left_out = self.exports.scope.left_out.clone();
         // Return is the Export button, as in Lightroom, also from a text field;
         // it is taken before the dialog draws so a focused control does not also
-        // act on it. An open menu, or the Edit Watermark window on top, keeps it.
+        // act on it. An open menu, the Edit Watermark window on top, or a preset's
+        // name being typed (Return saves it) keeps it.
         let mut confirmed = (!egui::Popup::is_any_open(ctx)
             && self.exports.watermark_editor.is_none()
             && self.exports.name_editor.is_none()
+            && self.exports.presets.naming.is_none()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)))
         .then_some(true);
         let response = egui::Modal::new(egui::Id::new("export-dialog"))
@@ -139,10 +144,32 @@ impl Editor {
                             .join("\n"),
                     );
                 }
-                let body = egui::Rect::from_min_max(
-                    rect.left_top() + Vec2::new(16., 52.),
-                    rect.right_bottom() - Vec2::new(16., 64.),
+                // Two framed panes, their tops and bottoms in line: the
+                // presets, and the settings.
+                let (top, bottom) = (rect.top() + 52., rect.bottom() - 76.);
+                let column = egui::Rect::from_min_max(
+                    egui::pos2(rect.left() + 24., top),
+                    egui::pos2(rect.left() + 24. + PRESETS, bottom),
                 );
+                let settings = egui::Rect::from_min_max(
+                    egui::pos2(column.right() + 12., top),
+                    egui::pos2(rect.right() - 24., bottom),
+                );
+                for pane in [column, settings] {
+                    ui.painter().rect_stroke(
+                        pane,
+                        radius::CARD,
+                        Stroke::new(1., palette.tone(Tone::RAISED)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                // Inset as the settings' sections are, so the headers line up.
+                let inside = egui::Rect::from_min_max(
+                    column.min + Vec2::new(8., 2.),
+                    column.max - Vec2::new(8., 8.),
+                );
+                self.presets_column(&mut ui.new_child(egui::UiBuilder::new().max_rect(inside)));
+                let body = settings.shrink2(Vec2::new(8., 2.));
                 let mut content = ui.new_child(egui::UiBuilder::new().max_rect(body));
                 egui::ScrollArea::vertical()
                     .auto_shrink(false)
@@ -164,7 +191,14 @@ impl Editor {
                         .layout(egui::Layout::right_to_left(egui::Align::Center)),
                 );
                 bar.spacing_mut().button_padding = button::DIALOG;
+                // Ticked presets export with their own settings, so the names
+                // shown here, and their files, aren't waited for.
+                let ticked = self.exports.presets.ticked.len();
                 let export = match &read {
+                    _ if ticked > 0 => format!(
+                        "Export with {}",
+                        crate::app::ui::widgets::plural(ticked, "Preset", "Presets")
+                    ),
                     Some(Status::Reading { done, total }) => {
                         format!("Reading photo info… {done} of {total}")
                     }
@@ -172,7 +206,7 @@ impl Editor {
                     _ => "Export".into(),
                 };
                 if bar
-                    .add_enabled_ui(!reading, |ui| primary_button(ui, &export))
+                    .add_enabled_ui(!reading || ticked > 0, |ui| primary_button(ui, &export))
                     .inner
                     .clicked()
                 {
@@ -184,7 +218,21 @@ impl Editor {
                 {
                     confirmed = Some(false);
                 }
-                if let Some((target, _)) = self.exports.draft.target_for(
+                if ticked > 0 {
+                    bar.add_space(space::L);
+                    bar.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(
+                                    "Each ticked preset saves to its own folder, in a folder named after it",
+                                )
+                                .size(text::LABEL)
+                                .color(palette.tone(Tone::MUTED)),
+                            )
+                            .truncate(),
+                        );
+                    });
+                } else if let Some((target, _)) = self.exports.draft.target_for(
                     &source,
                     &at,
                     &Self::user_folders(self.exports.draft.destination),
@@ -208,8 +256,20 @@ impl Editor {
         // still the top one.
         let close = self.exports.watermark_editor.is_none()
             && self.exports.name_editor.is_none()
+            && self.exports.presets.naming.is_none()
             && response.should_close();
         match confirmed.or(close.then_some(false)) {
+            Some(true) if !self.exports.presets.ticked.is_empty() => {
+                // Closed first: the presets' exports wait while it is open.
+                self.exports.dialog = false;
+                match self.export_ticked() {
+                    Ok(()) => self.exports.option_form = Default::default(),
+                    Err(why) => {
+                        self.exports.dialog = true;
+                        self.messages.warn(why);
+                    }
+                }
+            }
             // Return too waits for the names' files.
             Some(true) if reading => {}
             Some(true)
@@ -233,8 +293,10 @@ impl Editor {
                 self.export(self.exports.draft.clone());
             }
             Some(false) => {
-                // Nothing typed outlives a cancelled dialog.
+                // Nothing typed outlives a cancelled dialog, nor a ticked
+                // preset's settings waiting to be saved as the last export's.
                 self.exports.option_form = Default::default();
+                self.exports.save_as = None;
                 self.exports.dialog = false;
                 self.exports.read.cancel();
             }
@@ -737,7 +799,7 @@ impl Editor {
     /// The text being typed into the chosen destination's options, taken
     /// into the draft before it exports, as a field losing focus would; or
     /// dropped when the dialog is cancelled.
-    fn take_send_to_drafts(&mut self, key: &str, keep: bool) {
+    pub(super) fn take_send_to_drafts(&mut self, key: &str, keep: bool) {
         let drafts = self.exports.option_form.take_drafts(key);
         if !keep {
             return;
@@ -892,7 +954,7 @@ pub(super) fn choose_option(
 }
 
 /// A Lightroom section band.
-fn section(ui: &mut egui::Ui, title: &str) {
+pub(super) fn section(ui: &mut egui::Ui, title: &str) {
     let palette = theme::palette(ui.ctx());
     ui.add_space(space::S);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.), Sense::hover());

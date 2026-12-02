@@ -371,6 +371,7 @@ impl Editor {
     /// is freed until Develop shows it again.
     pub(in crate::app) fn left_develop(&mut self) {
         self.view.readout = Default::default();
+        self.view.sharpening_preview = None;
         if !self.reference.open {
             return;
         }

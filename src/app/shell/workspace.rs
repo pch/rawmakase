@@ -1264,17 +1264,19 @@ impl Editor {
             });
             return;
         }
-        // Develop's tools, Before view, clipping warning and preset preview
-        // stay in Develop.
+        // Develop's tools, Before view, clipping warning, Sharpening view and
+        // preset preview stay in Develop.
         if self.view.tool() != Tool::None
             || self.view.compare.shows_before()
             || self.view.compare == crate::app::develop::before_after::Compare::CameraThumbnail
             || self.view.clipping != Default::default()
+            || self.view.sharpening_preview.is_some()
             || self.presets.preview.is_some()
         {
             self.view.set_tool(Tool::None);
             self.view.compare = Default::default();
             self.view.clipping.clear();
+            self.view.sharpening_preview = None;
             self.presets.preview = None;
             self.looks.hover = None;
             self.schedule();

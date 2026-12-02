@@ -557,6 +557,10 @@ static DEVELOP: &[Row] = &[
         &[Text("right-click")],
         "Point curve: remove a point (or double-click), or the curve's menu",
     ),
+    row(
+        &[Text("Option+drag")],
+        "Sharpening slider: grayscale view while held",
+    ),
     row(&[Text("Up / Down")], "Nudge the hovered slider (Shift: 10)"),
     row(
         &[Keys(&b::BASIC_NEXT), Keys(&b::BASIC_PREVIOUS)],
