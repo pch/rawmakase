@@ -45,10 +45,17 @@ pub(super) fn fits(found: Option<(u32, u32)>, aspect: f32) -> bool {
 /// Where the face at `bbox` (fractions of the upright photo) is on the screen, as
 /// `to_screen` places the photo: around all four of its corners, which an edit's
 /// Straighten or Transform may turn. `None` when none of it is in `shown`, the photo
-/// as its edit shows it.
-fn placed(bbox: [f32; 4], to_screen: impl Fn([f32; 2]) -> Pos2, shown: Rect) -> Option<Rect> {
+/// as its edit shows it, or when a corner is behind the camera Upright's perspective
+/// puts the photo in front of (`to_screen` gives it no place), as an export leaves
+/// such a face's region out.
+fn placed(
+    bbox: [f32; 4],
+    to_screen: impl Fn([f32; 2]) -> Option<Pos2>,
+    shown: Rect,
+) -> Option<Rect> {
     let [x, y, w, h] = bbox;
     let corners = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].map(to_screen);
+    let corners = [corners[0]?, corners[1]?, corners[2]?, corners[3]?];
     let rect = Rect::from_points(&corners);
     rect.intersects(shown).then_some(rect)
 }
@@ -119,7 +126,8 @@ impl Library {
     }
 
     /// Draws the faces of photo `photo` over it, `to_screen` placing a point of the
-    /// upright photo (fractions of its width and height) on the screen, while the
+    /// upright photo (fractions of its width and height) on the screen (`None` behind
+    /// the camera), while the
     /// pointer is over `area` or a face is being named there. The photo is drawn in
     /// `shown`, within `area`: a face its edit crops away is not boxed. `aspect` is
     /// the width over the height of the frame `to_screen` places points in: faces
@@ -131,7 +139,7 @@ impl Library {
         area: Rect,
         shown: Rect,
         aspect: f32,
-        to_screen: impl Fn([f32; 2]) -> Pos2,
+        to_screen: impl Fn([f32; 2]) -> Option<Pos2>,
     ) {
         // A field left open on another photo, or not drawn in the pass before,
         // can't take the focus back: it is let go of.

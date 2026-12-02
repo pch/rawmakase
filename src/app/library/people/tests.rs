@@ -1718,15 +1718,15 @@ fn a_name_field_is_left_with_its_photo() -> Result<()> {
 }
 
 /// One pass of `library`'s face boxes for `photo` over `area`, the photo shown in
-/// `shown` and its points placed by `to_screen`: the outlines drawn, and whether a
-/// face's label is there to click.
+/// `shown` and its points placed by `to_screen` (`None` behind the camera): the
+/// outlines drawn, and whether a face's label is there to click.
 fn boxes_drawn(
     ctx: &egui::Context,
     library: &mut Library,
     photo: PhotoId,
     area: egui::Rect,
     shown: egui::Rect,
-    to_screen: impl Fn([f32; 2]) -> egui::Pos2,
+    to_screen: impl Fn([f32; 2]) -> Option<egui::Pos2>,
 ) -> (Vec<egui::Rect>, bool) {
     let mut output = ctx.run_ui(
         egui::RawInput {
@@ -1768,7 +1768,7 @@ fn faces_are_boxed_where_the_edit_shows_them() -> Result<()> {
     let (sin, cos) = std::f32::consts::FRAC_PI_4.sin_cos();
     let turned = |[u, v]: [f32; 2]| {
         let (x, y) = ((u - 0.5) * 800., (v - 0.5) * 600.);
-        shown.center() + egui::vec2(x * cos - y * sin, x * sin + y * cos)
+        Some(shown.center() + egui::vec2(x * cos - y * sin, x * sin + y * cos))
     };
     let (outlines, labelled) = boxes_drawn(&ctx, &mut library, ids[0], area, shown, turned);
     let [outline] = outlines[..] else {
@@ -1784,10 +1784,19 @@ fn faces_are_boxed_where_the_edit_shows_them() -> Result<()> {
     // Cropped to the photo's right third: the face, in its middle, is cut away.
     let full = egui::Rect::from_min_size(egui::pos2(100., 100.), egui::vec2(800., 600.));
     let shown = full.with_min_x(full.left() + 800. * 0.7);
-    let placed = |[u, v]: [f32; 2]| full.min + egui::vec2(u * 800., v * 600.);
+    let placed = |[u, v]: [f32; 2]| Some(full.min + egui::vec2(u * 800., v * 600.));
     let (outlines, labelled) = boxes_drawn(&ctx, &mut library, ids[0], area, shown, placed);
     assert!(outlines.is_empty(), "no box: {outlines:?}");
     assert!(!labelled, "no label to click");
+    // Upright's perspective putting a corner of the face behind the camera: no box
+    // and no label, as in an export, rather than a box mirrored across the photo.
+    let behind = |[u, v]: [f32; 2]| (u < 0.45).then(|| full.min + egui::vec2(u * 800., v * 600.));
+    let (outlines, labelled) = boxes_drawn(&ctx, &mut library, ids[0], area, full, behind);
+    assert!(
+        outlines.is_empty(),
+        "no box behind the camera: {outlines:?}"
+    );
+    assert!(!labelled, "no label behind the camera");
     Ok(())
 }
 

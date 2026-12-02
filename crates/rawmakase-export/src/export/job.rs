@@ -484,14 +484,15 @@ fn full_size(
 }
 
 /// The face regions `faces` (upright, as fractions of the photo) of the image an export
-/// renders, `to_view` placing a point of the photo in it: faces cut off by the crop (or
-/// all but a sliver of them) are left out, the others cut to it. None when the photo's
+/// renders, `to_view` placing a point of the photo in it, or `None` behind the camera:
+/// faces cut off by the crop (or all but a sliver of them), and faces with a corner
+/// behind the camera, are left out, the others cut to it. None when the photo's
 /// frame isn't the shape (`aspect`, width over height) of the preview the faces were
 /// found in.
 fn regions(
     faces: &[super::assemble::NamedFace],
     aspect: f32,
-    to_view: impl Fn([f32; 2]) -> [f32; 2],
+    to_view: impl Fn([f32; 2]) -> Option<[f32; 2]>,
 ) -> Vec<crate::xmp::regions::Region> {
     faces
         .iter()
@@ -502,6 +503,9 @@ fn regions(
         .filter_map(|f| {
             let [x, y, w, h] = f.bbox;
             let corners = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].map(&to_view);
+            // Placed mirrored, a corner behind the camera would stretch the region over
+            // the frame.
+            let corners: [[f32; 2]; 4] = [corners[0]?, corners[1]?, corners[2]?, corners[3]?];
             let left = corners
                 .iter()
                 .map(|c| c[0])
@@ -547,7 +551,9 @@ fn xmp(
     // Through the geometry the export renders: a switched-off panel moves nothing.
     let rendered = photo.recipe.as_rendered();
     let map = crate::develop::ViewMapping::new(image, &rendered);
-    let regions = regions(&fields.faces, map.frame().aspect(), |p| map.to_view(p));
+    let regions = regions(&fields.faces, map.frame().aspect(), |p| {
+        map.to_view_in_front(p)
+    });
     crate::xmp::write::packet(
         &photo.recipe,
         &image.metadata,
@@ -602,7 +608,7 @@ mod tests {
             face("Cy", [0.0, 0.0, 0.1, 0.1]),
         ];
         // Cropped to the middle half across and down.
-        let crop = |[x, y]: [f32; 2]| [(x - 0.25) * 2., (y - 0.25) * 2.];
+        let crop = |[x, y]: [f32; 2]| Some([(x - 0.25) * 2., (y - 0.25) * 2.]);
         let regions = regions(&faces, 1.5, crop);
         let named: Vec<(&str, [f32; 4])> =
             regions.iter().map(|r| (r.name.as_str(), r.area)).collect();
@@ -729,7 +735,27 @@ mod tests {
         faces: &[super::super::assemble::NamedFace],
         aspect: f32,
     ) -> Vec<crate::xmp::regions::Region> {
-        regions(faces, aspect, |p| p)
+        regions(faces, aspect, Some)
+    }
+
+    /// A face with a corner Upright's perspective puts behind the camera is left out:
+    /// placed mirrored, its corners would span the whole frame and name the region
+    /// someone who isn't there.
+    #[test]
+    fn a_face_behind_the_camera_is_left_out() {
+        let face = |name: &str, x: f32| super::super::assemble::NamedFace {
+            name: name.into(),
+            bbox: [x, 0.4, 0.1, 0.1],
+            found: None,
+        };
+        // Behind the camera right of the middle.
+        let written = regions(&[face("Ann", 0.2), face("Bo", 0.45)], 1.5, |p| {
+            (p[0] < 0.5).then_some(p)
+        });
+        assert_eq!(
+            written.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["Ann"]
+        );
     }
     use crate::exif::{CameraExif, Field, tag};
     use std::sync::atomic::{AtomicBool, Ordering};

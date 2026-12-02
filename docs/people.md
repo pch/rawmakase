@@ -306,7 +306,8 @@ it no longer has binds no name); Add Photo Folder reads them only
 for a photo with none. Regions read for a photo scanned already suggest names once its
 file is scanned again. Undo of Read Metadata from Files puts back what it changed but
 not the regions it replaced; reading the files again reads them again. An export writes
-regions as MWG has them, in the exported image, which is upright.
+regions as MWG has them, in the exported image, which is upright. A face with a corner
+an Upright correction puts behind the camera gets no region, nor a box in the Loupe.
 
 ## In the catalog
 
