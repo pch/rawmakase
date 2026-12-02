@@ -367,6 +367,24 @@ fn draw_masking_panel(e: &mut Editor) {
     e.finish_edit_frame(frame, &ctx);
 }
 
+/// A generator's name longer than a mask holds names its mask cut short at
+/// a character's start, as Rename and the XMP import cut theirs.
+#[test]
+fn a_generators_long_name_is_cut_to_the_longest_a_mask_holds() {
+    use crate::model::masks::MAX_NAME_BYTES;
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+    let mut request = subject(e);
+    // "é" is two bytes, across the limit.
+    request.generator.name = format!("{}é and more", "S".repeat(MAX_NAME_BYTES - 1));
+    let g = begin(e, request);
+    finish(e, g, Ok(generated(10)));
+    let masks = &e.document.edit.recipe().masks;
+    assert_eq!(masks.len(), 1);
+    assert_eq!(masks[0].name, "S".repeat(MAX_NAME_BYTES - 1));
+}
+
 #[test]
 fn a_selection_becomes_one_named_mask_and_one_history_step() {
     let mut f = fixture(0.2);

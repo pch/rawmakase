@@ -1194,7 +1194,7 @@ impl Editor {
                         let mut component = MaskComponent::new(shape);
                         component.invert = invert;
                         let group = MaskGroup {
-                            name: name.clone(),
+                            name: crate::model::masks::fit_name(&name).to_owned(),
                             components: vec![component],
                             ..Default::default()
                         };

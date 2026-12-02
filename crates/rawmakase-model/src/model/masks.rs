@@ -441,11 +441,19 @@ pub fn duplicate(groups: &mut Vec<MaskGroup>, index: usize) -> Result<usize, Mas
     let mut copy = groups[index].clone();
     if !copy.name.is_empty() {
         const SUFFIX: &str = " copy";
-        copy.name.truncate(cut(&copy.name, MAX_NAME_BYTES - SUFFIX.len()).len());
+        copy.name
+            .truncate(cut(&copy.name, MAX_NAME_BYTES - SUFFIX.len()).len());
         copy.name.push_str(SUFFIX);
     }
     groups.insert(index + 1, copy);
     Ok(index + 1)
+}
+/// `name` as a mask holds it: cut to [`MAX_NAME_BYTES`] at a character's
+/// start. Rename and the XMP import keep a longer name this way rather than
+/// refuse it. A name saved by an earlier release fits already: those
+/// stopped at 64 characters, at most 256 bytes.
+pub fn fit_name(name: &str) -> &str {
+    cut(name, MAX_NAME_BYTES)
 }
 /// `name` cut to at most `bytes` bytes, at a character's start.
 fn cut(name: &str, bytes: usize) -> &str {
@@ -507,6 +515,21 @@ mod tests {
     fn an_unnamed_mask_shows_by_its_place() {
         assert_eq!(named("").display_name(1), "Mask 2");
         assert_eq!(named("Sky").display_name(1), "Sky");
+    }
+    /// A name is cut only past [`MAX_NAME_BYTES`], at a character's start.
+    /// The longest name an earlier release saved, 64 characters of four
+    /// bytes, still validates and is left whole.
+    #[test]
+    fn a_name_is_cut_only_past_the_longest_a_mask_holds() {
+        let ascii = "a".repeat(MAX_NAME_BYTES);
+        assert_eq!(fit_name(&ascii), ascii);
+        assert_eq!(fit_name(&format!("{ascii}b")), ascii);
+        let across = format!("{}é", "a".repeat(MAX_NAME_BYTES - 1));
+        assert_eq!(fit_name(&across), &across[..MAX_NAME_BYTES - 1]);
+        let saved = named(&"😀".repeat(64));
+        assert_eq!(saved.name.len(), MAX_NAME_BYTES);
+        assert!(saved.validate().is_ok());
+        assert_eq!(fit_name(&saved.name), saved.name);
     }
     #[test]
     fn a_duplicate_goes_after_its_mask_named_as_a_copy() {

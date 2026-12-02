@@ -1271,7 +1271,10 @@ impl Editor {
                         if !ui.input(|i| i.key_pressed(egui::Key::Escape))
                             && renaming.settings == settings_identity(&self.document.edit)
                         {
-                            let name: String = renaming.name.trim().chars().take(64).collect();
+                            // Trimmed again after the cut, which may end on a space.
+                            let name = crate::model::masks::fit_name(renaming.name.trim())
+                                .trim_end()
+                                .to_owned();
                             if let Some(m) = self.document.edit.recipe_mut().masks.get_mut(i) {
                                 m.name = name;
                             }
@@ -2420,6 +2423,36 @@ mod tests {
         assert!(!e.view.masking.is_renaming());
         assert_eq!(names(&e), ["Sky"]);
         assert!(e.document.edit.history().can_undo());
+    }
+    /// A typed name is kept up to the longest a mask holds, cut at a
+    /// character's start, rather than at 64 characters.
+    #[test]
+    fn a_long_typed_name_is_kept_up_to_the_longest_a_mask_holds() {
+        use crate::model::masks::MAX_NAME_BYTES;
+        let hundred = "a".repeat(100);
+        // "é" is two bytes, across the limit.
+        let over = format!("{}é and more", "b".repeat(MAX_NAME_BYTES - 1));
+        // Cut after its last letter, before a space: no space is left at
+        // the end.
+        let spaced = format!("{} c", "b".repeat(MAX_NAME_BYTES - 1));
+        for (typed, kept) in [
+            (hundred.as_str(), hundred.as_str()),
+            (over.as_str(), &over[..MAX_NAME_BYTES - 1]),
+            (spaced.as_str(), &spaced[..MAX_NAME_BYTES - 1]),
+        ] {
+            let mut e = editor(&["Old"]);
+            e.view.masking.renaming = Some(Renaming {
+                mask: 0,
+                name: String::new(),
+                focused: false,
+                settings: settings_identity(&e.document.edit),
+                shown: e.context.cumulative_pass_nr(),
+            });
+            frame(&mut e, vec![]);
+            frame(&mut e, vec![egui::Event::Text(typed.into())]);
+            frame(&mut e, vec![key(egui::Key::Enter)]);
+            assert_eq!(names(&e), [kept]);
+        }
     }
     #[test]
     fn escape_keeps_the_old_mask_name_and_masking_open() {
