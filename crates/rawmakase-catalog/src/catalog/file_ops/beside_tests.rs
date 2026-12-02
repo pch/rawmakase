@@ -130,7 +130,28 @@ fn what_can_t_become_a_root_there_stays_or_is_refused() -> Result<()> {
         std::os::unix::fs::symlink(fx.root.join("2022"), top.join("2024"))?;
         let why = refused(beside(&fx, &["2024"], &top));
         assert!(why.contains("already there"), "{why}");
+        std::fs::remove_file(top.join("2024"))?;
     }
+    Ok(())
+}
+
+/// A link of its name there that leads to another root folder is no root
+/// folder to merge with either: the folder is refused, not merged into the
+/// root the link leads to.
+#[cfg(unix)]
+#[test]
+fn a_link_to_another_root_is_not_merged_with() -> Result<()> {
+    let (mut fx, top) = lightroom();
+    let other = top.join("other/2024");
+    std::fs::create_dir_all(&other)?;
+    std::fs::write(other.join("d.NEF"), bytes("other/2024/d.NEF"))?;
+    fx.cat.add_folder(&other)?;
+    std::os::unix::fs::symlink(&other, top.join("2024"))?;
+    let refused = fx.plan_on(beside(&fx, &["2024"], &top), &Faulty::default());
+    let Err(FileOpError::Destination(why)) = refused else {
+        panic!("{refused:?}")
+    };
+    assert!(why.contains("already there"), "{why}");
     Ok(())
 }
 

@@ -353,6 +353,14 @@ pub(super) fn root_clash_at(
     let Some(name) = names(folder).last().filter(|_| !folder.is_empty()) else {
         return Ok(None);
     };
+    // A link of its name there is nothing to merge into, even one leading
+    // to a root folder.
+    if !disk
+        .entry(&dir.join(name))
+        .is_ok_and(|e| e.kind == EntryKind::Directory)
+    {
+        return Ok(None);
+    }
     let Ok(there) = std::fs::canonicalize(dir.join(name)) else {
         return Ok(None);
     };
