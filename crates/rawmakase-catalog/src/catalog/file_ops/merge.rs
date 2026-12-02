@@ -198,20 +198,46 @@ pub(super) struct Clashing {
 }
 
 /// A file there that a duplicate's file was compared with, as it was when
-/// compared: its file object and its size, time and first bytes.
+/// compared: its file object, its size, time and first bytes, and the
+/// SHA-256 of its contents.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct There {
     pub path: PathBuf,
     pub id: FileId,
     pub identity: Identity,
+    /// Its drive is proven by names: file numbers there aren't kept (FAT,
+    /// exFAT and SMB give new ones when a file is written or the drive
+    /// mounted again), so they tell nothing of which file it is.
+    pub by_names: bool,
+    pub sha: Option<[u8; 32]>,
 }
 
 impl There {
-    /// Whether the file is still at its path as it was when compared.
+    /// Whether the file is still at its path as it was when compared, by
+    /// its file object (where its drive keeps numbers), size, time and
+    /// first bytes.
     pub(super) fn unchanged(&self, disk: &dyn Disk) -> bool {
-        disk.entry(&self.path)
-            .is_ok_and(|e| e.kind == EntryKind::File && e.id == self.id)
-            && disk.identity(&self.path).is_ok_and(|i| i == self.identity)
+        disk.entry(&self.path).is_ok_and(|e| {
+            e.kind == EntryKind::File && (self.by_names || e.id == self.id)
+        }) && disk.identity(&self.path).is_ok_and(|i| i == self.identity)
+    }
+
+    /// [`There::unchanged`], and its contents read again whole still the
+    /// bytes compared: asked right before its duplicate goes to the Trash,
+    /// which may be long after they were compared (copies made meanwhile),
+    /// and a file rewritten with its size, time and first bytes kept looks
+    /// unchanged otherwise.
+    pub(super) fn still_the_same(&self, disk: &dyn Disk) -> bool {
+        self.unchanged(disk)
+            && self.sha.is_some()
+            && sha(&self.path, Watch::NONE).ok().flatten() == self.sha
+    }
+
+    /// What tells it apart in [`Plan::merge_key`]: not its file number
+    /// where its drive doesn't keep them.
+    fn key(&self) -> String {
+        let id = (!self.by_names).then_some(self.id);
+        format!("{:?} {id:?} {:?} {:?}", self.path, self.identity, self.sha)
     }
 }
 
@@ -938,6 +964,8 @@ fn taken_by(disk: &dyn Disk, target: &Target, item: &Item) -> Taken {
                         path,
                         id: e.id,
                         identity,
+                        by_names: target.proof == Some(super::proof::Proof::Names),
+                        sha: None,
                     },
                 ));
             }
@@ -974,9 +1002,10 @@ fn compare(pending: &mut [Pending], disk: &dyn Disk, watch: Watch<'_>) -> Result
         .filter(|c| !c.pairs.is_empty())
     {
         let mut same = true;
-        for (ours, theirs) in &c.pairs {
+        for (ours, theirs) in &mut c.pairs {
             let (a, b) = (sha(ours, watch)?, sha(&theirs.path, watch)?);
             same &= a.is_some() && a == b && theirs.unchanged(disk);
+            theirs.sha = b;
         }
         c.same = same;
     }
@@ -1406,7 +1435,10 @@ impl Plan {
             format!("{:?} {:?} {temps:?}", i.preconditions.rows, i.members)
         };
         let clash = |c: &Clashing| match &c.item {
-            Ok(i) => format!("{} {} {:?}", c.name, item(i), c.there),
+            Ok(i) => {
+                let there: Vec<String> = c.there.iter().map(There::key).collect();
+                format!("{} {} {there:?}", c.name, item(i))
+            }
             Err(why) => format!("{} {why}", c.name),
         };
         let mut key: Vec<String> = self.trees.iter().map(tree).collect();

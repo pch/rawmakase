@@ -407,12 +407,13 @@ impl Run<'_> {
             ..*self
         };
         // Each duplicate goes only while the files there are still the ones
-        // compared: one changed or replaced since keeps it where it is.
+        // compared, read again whole: one changed or replaced since keeps it
+        // where it is.
         for (item, there) in trash {
             if cancel.is_cancelled() {
                 break;
             }
-            match there.iter().all(|t| t.unchanged(self.disk)) {
+            match there.iter().all(|t| t.still_the_same(self.disk)) {
                 true => trashing.items(catalog, vec![item.clone()], busy, cancel)?,
                 false => trashing.unchanged(catalog, item, super::merge::THERE_CHANGED)?,
             }

@@ -764,3 +764,70 @@ fn a_duplicate_on_a_drive_with_no_trash_stays() -> Result<()> {
     assert_eq!((m.duplicates, m.duplicates_kept), (1, 1), "{m:?}");
     Ok(())
 }
+
+/// On a drive proven by names, file numbers aren't kept (a remount gives
+/// new ones): a remount between the question and the run neither changes
+/// the merge nor keeps a duplicate from the Trash.
+#[test]
+fn a_remount_of_a_drive_proven_by_names_keeps_the_merge_as_confirmed() -> Result<()> {
+    let mut fx = fixture(&["d1/x.NEF", "d1/y.NEF", "far/d1/y.NEF"]);
+    std::fs::write(fx.root.join("far/d1/y.NEF"), bytes("d1/y.NEF"))?;
+    let y = fx.photo("d1/y.NEF");
+    let disk = far_as(&fx, Far::Names);
+    let trash = super::copy_tests::trash_as(&fx, Far::Names);
+    let plan = planned(&fx, moving(&fx, "d1", "far"), &disk, TRASH);
+    disk.remount(&[&fx.root.join("far/d1/y.NEF")], None);
+    let outcome =
+        execute::execute_with(&mut fx.cat, plan.confirm(), &trash, Cancel::NEVER, &disk)?;
+    let item = outcome
+        .items
+        .iter()
+        .find(|i| i.photos.contains(&y))
+        .expect("journalled");
+    assert_eq!(item.result, ItemResult::Trashed, "{outcome:?}");
+    Ok(())
+}
+
+/// A copy there rewritten with other bytes past its first ones, its size
+/// and time kept, is no longer the copy compared: the duplicate stays.
+#[test]
+fn a_duplicate_whose_copy_there_changes_past_its_first_bytes_stays() -> Result<()> {
+    let big = |tail: u8| {
+        let mut b = vec![7u8; 200_000];
+        b[150_000] = tail;
+        b
+    };
+    let mut fx = fixture(&["a/d1/x.NEF", "a/d1/y.NEF", "b/d1/y.NEF"]);
+    std::fs::write(fx.root.join("a/d1/y.NEF"), big(1))?;
+    let there = fx.root.join("b/d1/y.NEF");
+    std::fs::write(&there, big(1))?;
+    let y = fx.photo("a/d1/y.NEF");
+    let moved = fx.root.join("a/d1/x.NEF");
+    let rewrite = there.clone();
+    let written = std::cell::Cell::new(false);
+    let disk = Faulty {
+        watch: Some(Box::new(move |call: &super::tests::Call| {
+            if matches!(call, super::tests::Call::Rename(from, _) if *from == moved)
+                && !written.replace(true)
+            {
+                let when = std::fs::metadata(&rewrite).unwrap().modified().unwrap();
+                std::fs::write(&rewrite, big(2)).unwrap();
+                let file = std::fs::File::options().write(true).open(&rewrite).unwrap();
+                file.set_modified(when).unwrap();
+            }
+        })),
+        ..Faulty::default()
+    };
+    let plan = planned(&fx, moving(&fx, "a/d1", "b"), &disk, TRASH);
+    let trash = FakeTrash::new(&fx);
+    let outcome =
+        execute::execute_with(&mut fx.cat, plan.confirm(), &trash, Cancel::NEVER, &disk)?;
+    assert!(fx.root.join("a/d1/y.NEF").is_file(), "not put in the Trash");
+    let item = outcome
+        .items
+        .iter()
+        .find(|i| i.photos.contains(&y))
+        .expect("journalled");
+    assert!(matches!(item.result, ItemResult::Unchanged(_)), "{outcome:?}");
+    Ok(())
+}
