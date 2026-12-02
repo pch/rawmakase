@@ -1009,7 +1009,7 @@ fn finish(
             .collect();
         for c in std::mem::take(&mut level.clashes) {
             if c.same {
-                let item = trash_item(cx, c.family, target);
+                let item = trash_item(cx, c.family, &c.pairs, target);
                 let there = c.pairs.into_iter().map(|(_, there)| there).collect();
                 duplicates.push(Clashing {
                     name: c.name,
@@ -1098,16 +1098,37 @@ fn finish(
 }
 
 /// The Trash of duplicate `family`, whose files are in `target` already
-/// with the same bytes; or why it stays: work of its own in the catalog,
-/// or a copy there that isn't a photo of the catalog.
-fn trash_item(cx: &mut Cx<'_>, family: Family, target: &Target) -> Result<Item, String> {
+/// with the same bytes (`pairs`, each of its files with the file there it
+/// was compared with); or why it stays: work of its own in the catalog, or
+/// a copy there that isn't a photo of the catalog.
+fn trash_item(
+    cx: &mut Cx<'_>,
+    family: Family,
+    pairs: &Pairs,
+    target: &Target,
+) -> Result<Item, String> {
     let master = family.master;
     let name = cx
         .by_id
         .get(&master)
         .map(|p| p.filename().to_string())
         .unwrap_or_default();
-    let there = target.catalog.get(&caseless(OsStr::new(&name))).copied();
+    // The photo there is the master whose file is the very file its own
+    // was compared with, as the drive tells names apart: not a photo whose
+    // name differs only in case on a drive that tells case apart, nor a
+    // virtual copy whose master is in another folder.
+    let compared = pairs
+        .iter()
+        .find(|(ours, _)| ours.file_name().map(caseless) == Some(caseless(OsStr::new(&name))))
+        .and_then(|(_, there)| there.path.file_name());
+    let there = compared.and_then(|file| {
+        let key = target.rules.key(file);
+        target
+            .masters
+            .iter()
+            .find(|(n, _)| target.rules.key(n) == key)
+            .map(|(_, id)| *id)
+    });
     if family.preconditions.rows.len() > 1
         || has_work(&cx.catalog.db, master, there).unwrap_or(true)
     {

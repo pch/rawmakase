@@ -1077,6 +1077,9 @@ pub(super) struct Target {
     /// The catalog's photos in it, through any folder over the same
     /// directory, by their filenames as `sidecar::caseless` gives them.
     pub catalog: HashMap<String, PhotoId>,
+    /// The catalog's masters in it, through any folder over the same
+    /// directory, with their filenames as the catalog spells them.
+    pub masters: Vec<(OsString, PhotoId)>,
 }
 
 /// The files side of planning: what is on disk, read once per folder and
@@ -1375,6 +1378,7 @@ impl<'a> Files<'a> {
             names: Vec::new(),
             rules: at.rules,
             catalog: HashMap::new(),
+            masters: Vec::new(),
         };
         Ok((new, target))
     }
@@ -1429,24 +1433,27 @@ impl<'a> Files<'a> {
             struct There {
                 id: PhotoId,
                 filename: String,
+                master: bool,
             }
         }
         let mut catalog = HashMap::new();
+        let mut masters = Vec::new();
         for folder in over {
             let photos: Vec<There> = self.catalog.db.read(
                 // Masters last, so a name is its master's rather than a
                 // virtual copy's, which has the same name.
                 sql!(
-                    "SELECT id, filename FROM photos WHERE folder=?
-                     ORDER BY master_id IS NULL, id"
+                    "SELECT id, filename, master_id IS NULL AS master FROM photos
+                     WHERE folder=? ORDER BY master_id IS NULL, id"
                 ),
                 &[&folder],
             )?;
-            catalog.extend(
-                photos
-                    .into_iter()
-                    .map(|p| (caseless(OsStr::new(&p.filename)), p.id)),
-            );
+            for p in photos {
+                if p.master {
+                    masters.push((OsString::from(&p.filename), p.id));
+                }
+                catalog.insert(caseless(OsStr::new(&p.filename)), p.id);
+            }
         }
         let facts = self.volume(found.id.volume(), &dir);
         let available = facts.map(|v| v.available);
@@ -1465,6 +1472,7 @@ impl<'a> Files<'a> {
             exclusive_rename,
             names,
             catalog,
+            masters,
         })
     }
 

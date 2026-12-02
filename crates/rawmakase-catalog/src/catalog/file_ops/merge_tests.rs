@@ -387,6 +387,51 @@ fn a_duplicate_with_only_a_capture_time_a_location_or_a_rotation_stays() {
     }
 }
 
+/// A duplicate whose copy there is a file the catalog doesn't know stays,
+/// though a virtual copy, whose master is in another folder, has its name
+/// in that folder.
+#[test]
+fn a_duplicate_whose_copy_there_is_named_as_a_stray_virtual_copy_stays() -> Result<()> {
+    let mut fx = fixture(&["a/d1/x.NEF", "a/d1/y.NEF", "b/d1/w.NEF", "c/y.NEF"]);
+    std::fs::write(fx.root.join("b/d1/y.NEF"), bytes("a/d1/y.NEF"))?;
+    let copy = fx.cat.create_virtual_copy(fx.photo("c/y.NEF"))?;
+    let folder: i64 = fx.cat.db_for_tests().query_row(
+        "SELECT folder FROM photos WHERE id=?1",
+        [fx.photo("b/d1/w.NEF").0],
+        |r| r.get(0),
+    )?;
+    fx.cat.db_for_tests().execute(
+        "UPDATE photos SET folder=?1 WHERE id=?2",
+        (folder, copy.0),
+    )?;
+    let plan = planned(&fx, moving(&fx, "a/d1", "b"), &Faulty::default(), TRASH);
+    let [m] = &plan.summary().merges[..] else {
+        panic!("{:?}", plan.summary())
+    };
+    assert_eq!((m.duplicates, m.duplicates_kept), (1, 1), "{m:?}");
+    Ok(())
+}
+
+/// Where the drive tells names apart by case, a duplicate compared with a
+/// file the catalog doesn't know stays, though a photo of the catalog there
+/// has its name in another case.
+#[test]
+fn a_duplicate_whose_copy_there_differs_in_case_from_a_photo_there_stays() -> Result<()> {
+    let fx = fixture(&["a/d1/x.NEF", "a/d1/y.NEF", "b/d1/Y.NEF"]);
+    let probe = fx.root.join("b/d1/y.NEF");
+    std::fs::write(&probe, bytes("a/d1/y.NEF"))?;
+    if std::fs::read(fx.root.join("b/d1/Y.NEF"))? == bytes("a/d1/y.NEF") {
+        // One file under both names: this drive folds case.
+        return Ok(());
+    }
+    let plan = planned(&fx, moving(&fx, "a/d1", "b"), &Faulty::default(), TRASH);
+    let [m] = &plan.summary().merges[..] else {
+        panic!("{:?}", plan.summary())
+    };
+    assert_eq!((m.duplicates, m.duplicates_kept), (1, 1), "{m:?}");
+    Ok(())
+}
+
 #[test]
 fn a_photo_there_that_is_the_same_file_is_no_duplicate() {
     let fx = duplicate();
