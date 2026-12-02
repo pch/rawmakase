@@ -997,14 +997,14 @@ fn apply_luma_linear_curve(q: vec3<f32>, base: i32) -> vec3<f32> {
     );
     return min(q * gain, vec3(1.0));
 }
-// print::Shoulder::apply on one value: `knee` and up rolled off by `curvature`.
+// print::PrintCurve::apply on one value: `knee` and up rolled off by `curvature`.
 fn shoulder(x: f32, knee: f32, curvature: f32) -> f32 {
     if x <= knee || curvature == 0.0 {
         return x;
     }
     return knee + 1.0 / (1.0 / (x - knee) + curvature);
 }
-// print::Shoulder::render (`P_SCENE_PRINT`) on non-negative values: the shoulder DNG
+// print::PrintCurve::render (`P_SCENE_PRINT`) on non-negative values: the shoulder DNG
 // RGBTone fashion, and above white towards neutral white; without a print (knee 0),
 // `q` as it is.
 fn print_shoulder(q: vec3<f32>) -> vec3<f32> {

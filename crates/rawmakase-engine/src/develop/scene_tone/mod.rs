@@ -85,10 +85,10 @@ impl SceneTone {
         // (`model::hdr::check_recipe`, and `check_hdr_file` for an HDR file), so the
         // HDR stage above never prepares one.
         let printed;
-        let (measures, shoulder) = if print {
-            let shoulder = print::Shoulder::reaching((measures.max + r.exposure).exp2());
-            printed = print::measures(measures, r.exposure, shoulder);
-            (&printed, Some(shoulder))
+        let (measures, curve) = if print {
+            let curve = print::PrintCurve::reaching((measures.max + r.exposure).exp2());
+            printed = print::measures(measures, r.exposure, curve);
+            (&printed, Some(curve))
         } else {
             (measures, None)
         };
@@ -107,7 +107,7 @@ impl SceneTone {
                 black_point,
                 measures.rendered,
             )
-            .with_shoulder(shoulder),
+            .with_print(curve),
             dehaze: r.effects.dehaze,
             haze,
             hdr: false,

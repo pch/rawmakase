@@ -29,13 +29,13 @@ pub(crate) const KNEE: f32 = 0.8;
 /// above white whose channels differ by the scan's noise; clipped each on its own,
 /// they turned into green, blue and magenta speckles on a chart's border.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Shoulder {
+pub(crate) struct PrintCurve {
     /// `c`: 0 when the frame has nothing above white to roll off; at most
     /// `1 / (1 − KNEE)`, which reaches 1 only far above white.
     curvature: f32,
 }
 
-impl Shoulder {
+impl PrintCurve {
     /// The shoulder that renders scene value `top` (linear, after Exposure, the frame's
     /// brightest) at 1; none above the knee when `top` is at or below white.
     pub(crate) fn reaching(top: f32) -> Self {
@@ -86,7 +86,7 @@ impl Shoulder {
 pub(super) fn measures(
     measures: &PhotoMeasures,
     exposure: f32,
-    shoulder: Shoulder,
+    shoulder: PrintCurve,
 ) -> PhotoMeasures {
     let level = |log: f32| shoulder.apply((log + exposure).exp2()).log2() - exposure;
     PhotoMeasures {
@@ -111,14 +111,14 @@ mod tests {
     #[test]
     fn the_shoulder_reaches_white_at_the_frames_brightest() {
         for top in [1., 0.5, f32::NAN] {
-            let s = Shoulder::reaching(top);
+            let s = PrintCurve::reaching(top);
             assert!(
                 [0.5, 0.9, 1., 2.].iter().all(|x| s.apply(*x) == *x),
                 "{top}"
             );
         }
         for top in [1.01, 1.4, 4., 64.] {
-            let s = Shoulder::reaching(top);
+            let s = PrintCurve::reaching(top);
             assert_eq!(s.apply(0.5), 0.5);
             assert_eq!(s.apply(KNEE), KNEE);
             assert!((s.apply(KNEE + 1e-3) - (KNEE + 1e-3)).abs() < 1e-5, "{top}");
@@ -127,7 +127,7 @@ mod tests {
             assert!(a < b && b < c && c - b < b - a, "{top}: {a} {b} {c}");
         }
         // However far above white the frame reaches, a chart's white stays near it.
-        let far = Shoulder::reaching(f32::MAX);
+        let far = PrintCurve::reaching(f32::MAX);
         assert!(far.apply(0.944) > 0.88, "{}", far.apply(0.944));
         assert!(far.apply(f32::MAX) <= 1.);
     }
@@ -139,7 +139,7 @@ mod tests {
     /// it.
     #[test]
     fn above_white_a_colour_goes_towards_neutral_white() {
-        let s = Shoulder::reaching(3.);
+        let s = PrintCurve::reaching(3.);
         for p in [[0.3, 0.1, 0.05], [0.95, 0.5, 0.2], [0.1, 0.99, 0.4]] {
             assert_eq!(s.render(p), super::super::rgb_tone(p, |x| s.apply(x)));
         }

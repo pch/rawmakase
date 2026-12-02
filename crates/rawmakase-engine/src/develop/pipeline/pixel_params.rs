@@ -39,7 +39,7 @@ pub(crate) mod slot {
         // `GlobalTone::gpu_keys`.
         SCENE_TABLES: 1,
         SCENE_KEYS: 6,
-        // A print's shoulder (`GlobalTone::gpu_shoulder`): its knee and curvature; 0
+        // A print's shoulder (`GlobalTone::gpu_print`): its knee and curvature; 0
         // without one.
         SCENE_PRINT: 2,
         // Global Dehaze slider amount (`SceneTone::dehaze`).
@@ -603,7 +603,7 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
     p.set(slot::SCENE_SHADOW_BLACK, &shadow_black);
     p.set(slot::SCENE_BLACKS, &[blacks]);
     p.set(slot::SCENE_KEYS, &global.gpu_keys());
-    p.set(slot::SCENE_PRINT, &global.gpu_shoulder());
+    p.set(slot::SCENE_PRINT, &global.gpu_print());
     p.set(slot::SCENE_TABLES, &[-1.]);
     p.set(slot::DEHAZE, &[lut.scene.dehaze]);
     match &lut.scene.haze {
