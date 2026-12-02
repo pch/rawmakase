@@ -159,7 +159,61 @@ pub fn copy_into(
 /// no other (MS-SMB2 3.3.5.11; macOS's smbfs answers EACCES), and which
 /// still writes once it is given a read-only source's permissions.
 pub fn sync_file(file: &File) -> Result<(), FsError> {
+    #[cfg(target_vendor = "apple")]
+    return full_or_plain(file.sync_all(), || {
+        rustix::fs::fsync(file).map_err(std::io::Error::from)
+    });
+    #[cfg(not(target_vendor = "apple"))]
     Ok(file.sync_all()?)
+}
+
+/// What a full sync's `result` (`F_FULLFSYNC`) leaves to do: an SMB share
+/// on macOS 27 takes none of a file (ENOTSUP, measured on macOS 27.2
+/// against Samba 4.22; macOS 15 took one against a Synology), and there
+/// `fsync(2)` (`plain`), which smbfs sends as the server's flush, is all
+/// there is, as for a folder ([`super::sync_dir`]).
+#[cfg(target_vendor = "apple")]
+fn full_or_plain(
+    result: std::io::Result<()>,
+    plain: impl FnOnce() -> std::io::Result<()>,
+) -> Result<(), FsError> {
+    match result {
+        Err(e) if e.raw_os_error() == Some(rustix::io::Errno::NOTSUP.raw_os_error()) => {
+            Ok(plain()?)
+        }
+        synced => Ok(synced?),
+    }
+}
+
+#[cfg(all(test, target_vendor = "apple"))]
+mod full_sync_tests {
+    use super::full_or_plain;
+    use std::cell::Cell;
+    use std::io::Error;
+
+    #[test]
+    fn a_full_sync_refused_as_unsupported_falls_back_to_fsync_and_nothing_else_does() {
+        let notsup = || {
+            Err(Error::from_raw_os_error(
+                rustix::io::Errno::NOTSUP.raw_os_error(),
+            ))
+        };
+        let plain = Cell::new(0);
+        let count = || {
+            plain.set(plain.get() + 1);
+            Ok(())
+        };
+        assert!(full_or_plain(notsup(), count).is_ok());
+        assert_eq!(plain.get(), 1);
+        // Refused by the plain sync too: its error, not the full one's.
+        let eio = Error::from_raw_os_error(rustix::io::Errno::IO.raw_os_error());
+        assert!(full_or_plain(notsup(), || Err(eio)).is_err());
+        // Synced, or failed otherwise: no second sync.
+        assert!(full_or_plain(Ok(()), count).is_ok());
+        let denied = Error::from_raw_os_error(rustix::io::Errno::ACCESS.raw_os_error());
+        assert!(full_or_plain(Err(denied), count).is_err());
+        assert_eq!(plain.get(), 1);
+    }
 }
 
 /// Gives file or folder `to` the modification and access times of `from`

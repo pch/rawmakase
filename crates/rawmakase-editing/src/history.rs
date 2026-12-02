@@ -658,8 +658,12 @@ fn red_eye_step(before: &Recipe, after: &Recipe) -> String {
         std::cmp::Ordering::Less => ("Delete", kind(b)),
         std::cmp::Ordering::Equal => ("Update", kind(a)),
     };
-    let name = kind.unwrap_or_default().name();
-    format!("{verb} {name} Correction")
+    red_eye_step_name(verb, kind.unwrap_or_default())
+}
+/// Lightroom's name for a red eye edit: `verb` ("Add", "Update", "Delete")
+/// and the correction's type, as "Update Pet Eye Correction".
+pub(crate) fn red_eye_step_name(verb: &str, kind: model::red_eye::EyeKind) -> String {
+    format!("{verb} {} Correction", kind.name())
 }
 /// Lightroom names spot edits by mode: "Spot Removal", "Clone", "Delete Spot".
 fn retouch_step(before: &Recipe, after: &Recipe) -> &'static str {

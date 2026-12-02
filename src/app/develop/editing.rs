@@ -58,11 +58,13 @@ impl Editor {
         frame
     }
     /// [`Self::begin_edit_frame`] for a frame that draws Develop: a mask's pin or row
-    /// is found hovered again as it is drawn, after the frame took the overlay it
-    /// showed. A command's frame, which draws nothing, keeps the hover.
+    /// is found hovered again as it is drawn, and a Sharpening slider held with Alt
+    /// sets its view again, after the frame took the overlay it showed. A command's
+    /// frame, which draws nothing, keeps both.
     pub(in crate::app) fn begin_develop_frame(&mut self) -> EditFrame {
         let frame = self.begin_edit_frame();
         self.view.masking.leave();
+        self.view.sharpening_preview = None;
         self.settle_mask_selection();
         frame
     }
@@ -244,6 +246,15 @@ impl Editor {
         self.sync_command_revision();
         // A conversion waiting for the photo lapses with any other edit.
         self.document.pending_treatment = None;
+        // A hover preview computed against the previous edit is now stale.
+        self.clear_hover_preview();
+    }
+    /// Drops any preset or look hover preview without scheduling a render on
+    /// its own (the caller renders the new edit).
+    pub(in crate::app) fn clear_hover_preview(&mut self) {
+        self.presets.preview = None;
+        self.presets.hover = None;
+        self.looks.hover = None;
     }
 }
 

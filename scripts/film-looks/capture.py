@@ -23,8 +23,11 @@ from PIL import Image
 from scipy.interpolate import RectBivariateSpline
 
 sys.path.insert(0, str(Path(__file__).parent))
-from fujiptp import FILM_SIMS, Camera, neutral_profile  # noqa: E402
+from fujiptp import MODEL_SIMS, Camera, neutral_profile  # noqa: E402
 from rafsynth import RafTemplate  # noqa: E402
+
+if sys.platform == "darwin":
+    from macos_ptp import MacCamera as Camera
 
 PATCH = 48  # raw pixels: a multiple of the 6 x 6 X-Trans period
 SAMPLE = 24  # the centre of a patch that is averaged in the JPEG
@@ -44,7 +47,7 @@ def develop(cam, raf, sims, cells=None):
     cam.upload_raf(raf)
     base = cam.read_profile()
     for sim in sims:
-        p = neutral_profile(base, sim)
+        p = neutral_profile(base, sim, cam.model)
         for cell, value in (cells or {}).items():
             p.set_cell(cell, value)
         data, _ = cam.convert(bytes(p.raw))
@@ -57,40 +60,49 @@ def flats(template, out):
     t = RafTemplate(template)
     cam = Camera()
     cam.open_session()
-    rgb = np.full((t.h, t.w, 3), 0.1, np.float32)
-    marks = [(x, y) for y in np.linspace(60, t.h - 60, 9).astype(int) for x in np.linspace(60, t.w - 60, 13).astype(int)]
-    for x, y in marks:
-        rgb[y - 6:y + 6, x - 6:x + 6] = 0.6
-    _, a = next(develop(cam, t.build(t.mosaic(rgb)), [1]))
-    from scipy import ndimage
+    try:
+        if cam.model != t.model:
+            raise ValueError("Template and connected camera models differ")
+        rgb = np.full((t.h, t.w, 3), 0.1, np.float32)
+        marks = [(x, y) for y in np.linspace(60, t.h - 60, 9).astype(int) for x in np.linspace(60, t.w - 60, 13).astype(int)]
+        for x, y in marks:
+            rgb[y - 6:y + 6, x - 6:x + 6] = 0.6
+        _, a = next(develop(cam, t.build(t.mosaic(rgb)), [1]))
+        from scipy import ndimage
 
-    grey = a.mean(-1)
-    labels, n = ndimage.label(grey > grey.mean() + 40)
-    found = np.array(ndimage.center_of_mass(grey, labels, range(1, n + 1)))[:, ::-1]
-    shifts = []
-    for x, y in marks:
-        d = ((found - [x, y]) ** 2).sum(1)
-        j = np.argmin(d)
-        if d[j] < 40**2:
-            shifts.append(found[j] - [x, y])
-    shifts = np.array(shifts)
-    shift = np.median(shifts, 0)
-    spread = np.abs(shifts - shift).max()
-    print(f"JPEG = raw {shift[0]:+.2f}, {shift[1]:+.2f}; markers within {spread:.2f} px of that")
-    if spread > 1:
-        raise SystemExit("The camera corrects distortion: use a lens without corrections")
-    levels = np.geomspace(0.002, 1.0, 20)
-    blocks = []
-    for v in levels:
-        _, a = next(develop(cam, t.build(t.mosaic(np.full((t.h, t.w, 3), v, np.float32))), [1]))
-        h, w = a.shape[0] // 100 * 100, a.shape[1] // 100 * 100
-        blocks.append(a[:h, :w, 1].reshape(h // 100, 100, w // 100, 100).mean((1, 3)))
-    np.savez(out / "flats.npz", levels=levels, blocks=np.array(blocks), shift=shift, wb=t.wb)
+        grey = a.mean(-1)
+        labels, n = ndimage.label(grey > grey.mean() + 40)
+        found = np.array(ndimage.center_of_mass(grey, labels, range(1, n + 1)))[:, ::-1]
+        shifts = []
+        for x, y in marks:
+            d = ((found - [x, y]) ** 2).sum(1)
+            j = np.argmin(d)
+            if d[j] < 40**2:
+                shifts.append(found[j] - [x, y])
+        shifts = np.array(shifts)
+        shift = np.median(shifts, 0)
+        spread = np.abs(shifts - shift).max()
+        print(f"JPEG = raw {shift[0]:+.2f}, {shift[1]:+.2f}; markers within {spread:.2f} px of that")
+        if spread > 1:
+            raise SystemExit("The camera corrects distortion: use a lens without corrections")
+        levels = np.geomspace(0.002, 1.0, 20)
+        blocks = []
+        for v in levels:
+            _, a = next(develop(cam, t.build(t.mosaic(np.full((t.h, t.w, 3), v, np.float32))), [1]))
+            h, w = a.shape[0] // 100 * 100, a.shape[1] // 100 * 100
+            blocks.append(a[:h, :w, 1].reshape(h // 100, 100, w // 100, 100).mean((1, 3)))
+        np.savez(out / "flats.npz", levels=levels, blocks=np.array(blocks), shift=shift, wb=t.wb,
+                 model=t.model, raw_shape=(t.h, t.w))
+    finally:
+        cam.close_session()
 
 
 def gain_map(t, out):
-    d = np.load(out / "flats.npz")
-    levels, blocks, shift = d["levels"], d["blocks"], d["shift"]
+    with np.load(out / "flats.npz") as d:
+        model = str(d["model"]) if "model" in d else "X100F"
+        if model != t.model or ("raw_shape" in d and tuple(d["raw_shape"]) != (t.h, t.w)):
+            raise ValueError("Flats do not match the template camera and raw dimensions")
+        levels, blocks, shift = d["levels"], d["blocks"], d["shift"]
     rows, cols = blocks.shape[1:]
     centre = blocks[:, rows // 2 - 1:rows // 2 + 1, cols // 2 - 1:cols // 2 + 1].mean((1, 2))
     ok = (centre > 15) & (centre < 235)
@@ -171,32 +183,38 @@ def lattice(template, out, name="lattice", wb_levels=None):
         t.wb = np.array([r / g, 1.0, b / g])
     cam = Camera()
     cam.open_session()
-    sims = list(FILM_SIMS)
-    means = {s: [] for s in sims}
-    kinds = []
-    for n, (values, kind, pos) in enumerate(frames(t, gain)):
-        rgb = np.zeros((t.h, t.w, 3), np.float32)
-        for v, (y0, x0) in zip(values, pos):
-            rgb[y0:y0 + PATCH, x0:x0 + PATCH] = v
-        rgb /= gain[..., None]
-        kinds.append(kind)
-        for sim, a in develop(cam, t.build(t.mosaic(rgb)), sims):
-            m = []
-            for y0, x0 in pos:
-                cy, cx = y0 + PATCH / 2 + shift[1], x0 + PATCH / 2 + shift[0]
-                y1, x1 = int(round(cy - SAMPLE / 2)), int(round(cx - SAMPLE / 2))
-                m.append(a[y1:y1 + SAMPLE, x1:x1 + SAMPLE].reshape(-1, 3).mean(0))
-            means[sim].append(np.array(m))
-            print(f"frame {n} {FILM_SIMS[sim]}", flush=True)
-    kind = np.concatenate(kinds)
-    np.savez_compressed(
-        out / f"{name}.npz",
-        levels=(np.arange(LEVELS) / (LEVELS - 1)) ** 2.2,
-        wb=t.wb,
-        kind=kind,
-        references=REFERENCES,
-        **{f"{FILM_SIMS[s]}": np.round(np.concatenate(m) * 256).astype(np.uint16) for s, m in means.items()},
-    )
+    try:
+        if cam.model != t.model:
+            raise ValueError("Template and connected camera models differ")
+        sims = MODEL_SIMS[cam.model]
+        means = {s: [] for s in sims}
+        kinds = []
+        for n, (values, kind, pos) in enumerate(frames(t, gain)):
+            rgb = np.zeros((t.h, t.w, 3), np.float32)
+            for v, (y0, x0) in zip(values, pos):
+                rgb[y0:y0 + PATCH, x0:x0 + PATCH] = v
+            rgb /= gain[..., None]
+            kinds.append(kind)
+            for sim, a in develop(cam, t.build(t.mosaic(rgb)), sims):
+                m = []
+                for y0, x0 in pos:
+                    cy, cx = y0 + PATCH / 2 + shift[1], x0 + PATCH / 2 + shift[0]
+                    y1, x1 = int(round(cy - SAMPLE / 2)), int(round(cx - SAMPLE / 2))
+                    m.append(a[y1:y1 + SAMPLE, x1:x1 + SAMPLE].reshape(-1, 3).mean(0))
+                means[sim].append(np.array(m))
+                print(f"frame {n} {sims[sim]}", flush=True)
+        kind = np.concatenate(kinds)
+        np.savez_compressed(
+            out / f"{name}.npz",
+            levels=(np.arange(LEVELS) / (LEVELS - 1)) ** 2.2,
+            wb=t.wb,
+            model=t.model,
+            kind=kind,
+            references=REFERENCES,
+            **{f"{sims[s]}": np.round(np.concatenate(m) * 256).astype(np.uint16) for s, m in means.items()},
+        )
+    finally:
+        cam.close_session()
 
 
 def main():

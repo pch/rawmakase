@@ -924,11 +924,12 @@ fn another_build_s_index_is_made_again() {
     );
 }
 
-/// Profiles imported, removed or replaced are seen by the next read of the
-/// library, through the index, in the same `Profiles` and in a new one, as
-/// the app and the command line read them.
+/// Profiles imported, removed or replaced are seen through the index, in the
+/// same `Profiles` and in a new one, as the app and the command line read
+/// them: by the next read, or for a file rewritten in place by the first read
+/// after [`LibraryCache::RECHECK`].
 #[test]
-fn imports_removals_and_changes_take_effect_at_once() {
+fn imports_and_removals_take_effect_at_once_and_rewrites_within_the_recheck() {
     let data = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let index = cache.path().join("lens-profiles-index.json");
@@ -974,7 +975,15 @@ fn imports_removals_and_changes_take_effect_at_once() {
         test_profile("Testcam", "85mm F1.8 replaced", "B", 0., 0.),
     )
     .unwrap();
-    assert_eq!(lenses(app.current()), ["Testcam 85mm F1.8 replaced"]);
+    // Written in place, which leaves the folder as it was: the library in use
+    // sees it once its recheck is due; a new one reads it at once.
+    let later = std::time::Instant::now() + LibraryCache::RECHECK;
+    let settled_wall = SystemTime::now() + LibraryCache::SETTLED + Duration::from_secs(1);
+    let seen = app
+        .0
+        .cache
+        .current_at(&app.0.dirs, app.0.index.as_ref(), later, settled_wall);
+    assert_eq!(lenses(seen), ["Testcam 85mm F1.8 replaced"]);
     assert_eq!(lenses(profiles().current()), ["Testcam 85mm F1.8 replaced"]);
 }
 

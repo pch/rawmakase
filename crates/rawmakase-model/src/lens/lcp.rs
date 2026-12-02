@@ -14,7 +14,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 impl Identity {
@@ -472,9 +472,17 @@ impl Profiles {
     pub fn destination(&self) -> Option<&Path> {
         self.0.dirs.first().map(PathBuf::as_path)
     }
-    /// The profiles as the files are now.
+    /// The profiles as the files are now. A profile added, removed or renamed
+    /// into place, as imports write them, is seen at once. A file rewritten
+    /// in place, or the file a link names, changes no folder's modification
+    /// time and is seen within a second.
     pub fn current(&self) -> Arc<Library> {
         self.0.cache.current(&self.0.dirs, self.0.index.as_ref())
+    }
+    /// Forces the next [`Self::current`] call to scan every profile file rather
+    /// than trusting cached folder modification times.
+    pub fn invalidate(&self) {
+        self.0.cache.invalidate();
     }
 }
 impl Default for Profiles {
@@ -664,13 +672,17 @@ struct FileStamp {
     modified: Option<SystemTime>,
     len: u64,
 }
+/// When `dir` was last changed: a file created, removed or renamed in it,
+/// not one written in place.
+fn folder_modified(dir: &Path) -> Option<SystemTime> {
+    std::fs::metadata(dir).ok().and_then(|m| m.modified().ok())
+}
 fn stamp(dirs: &[PathBuf]) -> Stamp {
     let mut out = Stamp::default();
     for dir in dirs {
-        out.dirs.push((
-            dir.clone(),
-            std::fs::metadata(dir).ok().and_then(|m| m.modified().ok()),
-        ));
+        // Taken before the listing, so a file that lands while it is read
+        // changes the folder's time after this and is seen on the next call.
+        out.dirs.push((dir.clone(), folder_modified(dir)));
         let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
@@ -702,31 +714,147 @@ fn stamp(dirs: &[PathBuf]) -> Stamp {
 }
 
 /// The imported profiles, read again only when a profile file changes.
+///
+/// Every photo opened asks for them, and stamping every file takes a stat of
+/// each and a sort: about 10 ms for 1,610 profiles, over half of reading a
+/// photo's header for photo info. So each call checks only the folders'
+/// modification times, which change when a file is created, removed or
+/// renamed in them, and stamps every file again at most once per
+/// [`Self::RECHECK`], for the changes that leave a folder's time as it was.
+///
+/// A folder's clock is coarse (Windows' ticks every ~15.6 ms, FAT's every two
+/// seconds), so a file added in the tick of the folder's last change leaves
+/// its time as it was. As git does with its index, a folder's time is trusted
+/// only once it was [`Self::SETTLED`] older than the last full stamp; until
+/// then every call stamps every file.
 #[derive(Debug, Default)]
 struct LibraryCache {
-    cached: Mutex<Option<(Stamp, Arc<Library>)>>,
+    cached: Mutex<CacheState>,
+}
+#[derive(Debug, Default)]
+struct CacheState {
+    entry: Option<Cached>,
+    generation: u64,
+}
+#[derive(Debug)]
+struct Cached {
+    stamp: Stamp,
+    library: Arc<Library>,
+    /// When every file was last stamped and found as `stamp` has them.
+    stamped: Instant,
+    /// Whether every folder's time was [`LibraryCache::SETTLED`] older than
+    /// the wall clock then, so a change since must have moved it.
+    settled: bool,
+    generation: u64,
+}
+/// Whether every folder `stamp` lists was last changed at least
+/// [`LibraryCache::SETTLED`] before `wall`. A folder that is missing has no
+/// time to trust, and its creation changes what is read; one dated after
+/// `wall` (a clock set back) is not settled.
+fn settled(stamp: &Stamp, wall: SystemTime) -> bool {
+    stamp.dirs.iter().all(|(_, modified)| {
+        modified.is_none_or(|m| {
+            wall.duration_since(m)
+                .is_ok_and(|age| age >= LibraryCache::SETTLED)
+        })
+    })
 }
 impl LibraryCache {
+    /// How long a change that leaves the folders' times as they were may go
+    /// unseen.
+    const RECHECK: Duration = Duration::from_secs(1);
+    /// How much older than a full stamp a folder's time must be to be
+    /// trusted: longer than the coarsest folder clock's tick (FAT's).
+    const SETTLED: Duration = Duration::from_secs(3);
     const fn new() -> Self {
         Self {
-            cached: Mutex::new(None),
+            cached: Mutex::new(CacheState {
+                entry: None,
+                generation: 0,
+            }),
+        }
+    }
+    /// Forces the next [`Self::current`] call to re-stamp every file, and
+    /// prevents an in-flight load started earlier from marking the cache
+    /// settled.
+    fn invalidate(&self) {
+        let mut state = self.lock();
+        state.generation = state.generation.wrapping_add(1);
+        if let Some(c) = state.entry.as_mut() {
+            c.settled = false;
         }
     }
     /// The profiles in `dirs` as the files are now.
     fn current(&self, dirs: &[PathBuf], at: Option<&index::IndexAt>) -> Arc<Library> {
+        self.current_at(dirs, at, Instant::now(), SystemTime::now())
+    }
+    /// [`Self::current`] at monotonic time `now` and wall-clock time `wall`.
+    fn current_at(
+        &self,
+        dirs: &[PathBuf],
+        at: Option<&index::IndexAt>,
+        now: Instant,
+        wall: SystemTime,
+    ) -> Arc<Library> {
+        // Stat'ed outside the lock, as a folder on a network share can be slow.
+        let folders: Vec<Option<SystemTime>> = dirs.iter().map(|d| folder_modified(d)).collect();
+        let generation = {
+            let state = self.lock();
+            if let Some(c) = state.entry.as_ref()
+                && c.settled
+                && now.saturating_duration_since(c.stamped) < Self::RECHECK
+                && c.stamp
+                    .dirs
+                    .iter()
+                    .map(|(_, modified)| *modified)
+                    .eq(folders)
+            {
+                return Arc::clone(&c.library);
+            }
+            state.generation
+        };
         let stamp = stamp(dirs);
-        if let Some((s, library)) = self.lock().as_ref()
-            && *s == stamp
+        let settled = settled(&stamp, wall);
         {
-            return Arc::clone(library);
+            let mut state = self.lock();
+            let current_generation = state.generation;
+            if let Some(c) = state.entry.as_mut()
+                && c.stamp == stamp
+            {
+                if current_generation == generation {
+                    (c.stamped, c.settled, c.generation) = (now, settled, generation);
+                }
+                return Arc::clone(&c.library);
+            }
         }
         // Read without the lock: a low-priority preview thread reading every profile
         // must not hold up Develop's open of a photo, which reads them itself instead.
         let library = Arc::new(Library::load(&stamp, at));
-        *self.lock() = Some((stamp, Arc::clone(&library)));
+        let mut state = self.lock();
+        if state.generation == generation {
+            state.entry = Some(Cached {
+                stamp,
+                library: Arc::clone(&library),
+                stamped: now,
+                settled,
+                generation,
+            });
+        } else if state
+            .entry
+            .as_ref()
+            .is_none_or(|c| c.generation < generation)
+        {
+            state.entry = Some(Cached {
+                stamp,
+                library: Arc::clone(&library),
+                stamped: now,
+                settled: false,
+                generation,
+            });
+        }
         library
     }
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<(Stamp, Arc<Library>)>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, CacheState> {
         self.cached.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -1621,6 +1749,184 @@ mod tests {
         let bad = d.path().join("b.lcp");
         std::fs::write(&bad, "not xml").unwrap();
         assert!(import_into(&[bad], &dst).is_err());
+    }
+    /// The lens models of the profiles `profiles` holds at `now`, by file.
+    fn lenses_at(profiles: &Profiles, now: std::time::Instant) -> Vec<(String, String)> {
+        lenses_at_wall(profiles, now, SystemTime::now())
+    }
+    /// The lens models of the profiles `profiles` holds at `(now, wall)`, by file.
+    fn lenses_at_wall(
+        profiles: &Profiles,
+        now: std::time::Instant,
+        wall: SystemTime,
+    ) -> Vec<(String, String)> {
+        let library = profiles
+            .0
+            .cache
+            .current_at(&profiles.0.dirs, None, now, wall);
+        let mut out: Vec<(String, String)> = library
+            .profiles
+            .iter()
+            .map(|p| (p.filename.clone(), p.lens_model.clone()))
+            .collect();
+        out.sort();
+        out
+    }
+    fn lens_file(model: &str) -> String {
+        test_profile("SONY", model, &format!("Adobe ({model})"), 0.01, -0.1)
+    }
+    /// A profile added, renamed over another or removed, as imports and
+    /// editors' saves land, is seen by the next photo opened, however soon.
+    #[test]
+    fn a_profile_added_renamed_over_or_removed_is_seen_at_once() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("lens-profiles");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("a.lcp"), lens_file("A")).unwrap();
+        let profiles = Profiles::in_data_dirs(&[d.path().to_path_buf()]);
+        let now = std::time::Instant::now();
+        let one = |f: &str, m: &str| (f.to_string(), format!("SONY {m}"));
+        assert_eq!(lenses_at(&profiles, now), [one("a.lcp", "A")]);
+
+        let imported = import_each(&[write_source(&d, "b.lcp", "B")], &dir);
+        assert_eq!(imported.imported.len(), 1, "{:?}", imported.refused);
+        assert_eq!(
+            lenses_at(&profiles, now),
+            [one("a.lcp", "A"), one("b.lcp", "B")]
+        );
+
+        // Saved as a new file renamed over the old one.
+        std::fs::write(dir.join("a.lcp.tmp"), lens_file("A2")).unwrap();
+        std::fs::rename(dir.join("a.lcp.tmp"), dir.join("a.lcp")).unwrap();
+        assert_eq!(
+            lenses_at(&profiles, now),
+            [one("a.lcp", "A2"), one("b.lcp", "B")]
+        );
+
+        std::fs::remove_file(dir.join("b.lcp")).unwrap();
+        assert_eq!(lenses_at(&profiles, now), [one("a.lcp", "A2")]);
+    }
+    /// Sets the modification time of the folder `dir`.
+    #[cfg(unix)]
+    fn set_folder_modified(dir: &Path, time: SystemTime) {
+        std::fs::File::open(dir)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+    /// A profile added within the tick of the folder's clock its last change
+    /// fell in leaves the folder's time as it was: Windows' clock ticks every
+    /// ~15.6 ms, FAT's every two seconds. It is still seen at once.
+    #[cfg(unix)]
+    #[test]
+    fn a_profile_added_within_the_folder_clocks_tick_is_seen_at_once() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("lens-profiles");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("a.lcp"), lens_file("A")).unwrap();
+        let profiles = Profiles::in_data_dirs(&[d.path().to_path_buf()]);
+        let now = std::time::Instant::now();
+        assert_eq!(lenses_at(&profiles, now).len(), 1);
+        let tick = std::fs::metadata(&dir).unwrap().modified().unwrap();
+        std::fs::write(dir.join("b.lcp"), lens_file("B")).unwrap();
+        set_folder_modified(&dir, tick);
+        assert_eq!(lenses_at(&profiles, now).len(), 2);
+    }
+    /// In a folder whose time has settled (so the fast path is active), a
+    /// profile added, renamed over another or removed moves the folder's time
+    /// and leaves the fast path at once.
+    #[cfg(unix)]
+    #[test]
+    fn a_settled_folder_sees_a_profile_added_renamed_over_or_removed_at_once() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("lens-profiles");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("a.lcp"), lens_file("A")).unwrap();
+        let profiles = Profiles::in_data_dirs(&[d.path().to_path_buf()]);
+        let now = std::time::Instant::now();
+        let one = |f: &str, m: &str| (f.to_string(), format!("SONY {m}"));
+        let settle = || {
+            set_folder_modified(&dir, SystemTime::now() - Duration::from_secs(10));
+        };
+
+        settle();
+        assert_eq!(lenses_at(&profiles, now), [one("a.lcp", "A")]);
+        assert!(profiles.0.cache.lock().entry.as_ref().unwrap().settled);
+
+        let imported = import_each(&[write_source(&d, "b.lcp", "B")], &dir);
+        assert_eq!(imported.imported.len(), 1, "{:?}", imported.refused);
+        assert_eq!(
+            lenses_at(&profiles, now),
+            [one("a.lcp", "A"), one("b.lcp", "B")]
+        );
+
+        settle();
+        assert_eq!(
+            lenses_at(&profiles, now),
+            [one("a.lcp", "A"), one("b.lcp", "B")]
+        );
+        assert!(profiles.0.cache.lock().entry.as_ref().unwrap().settled);
+        std::fs::write(dir.join("a.lcp.tmp"), lens_file("A2")).unwrap();
+        std::fs::rename(dir.join("a.lcp.tmp"), dir.join("a.lcp")).unwrap();
+        assert_eq!(
+            lenses_at(&profiles, now),
+            [one("a.lcp", "A2"), one("b.lcp", "B")]
+        );
+
+        settle();
+        assert_eq!(
+            lenses_at(&profiles, now),
+            [one("a.lcp", "A2"), one("b.lcp", "B")]
+        );
+        assert!(profiles.0.cache.lock().entry.as_ref().unwrap().settled);
+        std::fs::remove_file(dir.join("b.lcp")).unwrap();
+        assert_eq!(lenses_at(&profiles, now), [one("a.lcp", "A2")]);
+    }
+    /// Once a folder's modification time has settled, an unchanged folder time
+    /// hits the fast path until [`LibraryCache::RECHECK`], when a profile
+    /// rewritten in place is seen.
+    #[test]
+    fn a_profile_rewritten_in_place_is_seen_after_the_recheck() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("lens-profiles");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("a.lcp"), lens_file("A")).unwrap();
+        let profiles = Profiles::in_data_dirs(&[d.path().to_path_buf()]);
+        let now = std::time::Instant::now();
+        let settled_wall = SystemTime::now() + LibraryCache::SETTLED + Duration::from_secs(1);
+        assert_eq!(lenses_at_wall(&profiles, now, settled_wall)[0].1, "SONY A");
+        std::fs::write(dir.join("a.lcp"), lens_file("A, rewritten")).unwrap();
+        // Still inside the recheck window with an unchanged folder time: fast path.
+        assert_eq!(lenses_at_wall(&profiles, now, settled_wall)[0].1, "SONY A");
+        assert_eq!(
+            lenses_at_wall(&profiles, now + LibraryCache::RECHECK, settled_wall)[0].1,
+            "SONY A, rewritten"
+        );
+    }
+    /// [`Profiles::invalidate`] forces the next read past a settled folder-time
+    /// fast path without waiting for [`LibraryCache::RECHECK`].
+    #[test]
+    fn invalidate_forces_a_rescan_past_a_settled_cache() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("lens-profiles");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("a.lcp"), lens_file("A")).unwrap();
+        let profiles = Profiles::in_data_dirs(&[d.path().to_path_buf()]);
+        let now = std::time::Instant::now();
+        let settled_wall = SystemTime::now() + LibraryCache::SETTLED + Duration::from_secs(1);
+        assert_eq!(lenses_at_wall(&profiles, now, settled_wall)[0].1, "SONY A");
+        std::fs::write(dir.join("a.lcp"), lens_file("A, invalidated")).unwrap();
+        assert_eq!(lenses_at_wall(&profiles, now, settled_wall)[0].1, "SONY A");
+        profiles.invalidate();
+        assert_eq!(
+            lenses_at_wall(&profiles, now, settled_wall)[0].1,
+            "SONY A, invalidated"
+        );
+    }
+    fn write_source(d: &tempfile::TempDir, name: &str, model: &str) -> PathBuf {
+        let path = d.path().join(name);
+        std::fs::write(&path, lens_file(model)).unwrap();
+        path
     }
     #[test]
     fn library_stamp_follows_files_replaced_in_place() {

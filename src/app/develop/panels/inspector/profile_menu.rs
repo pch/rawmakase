@@ -11,19 +11,19 @@ use std::sync::Arc;
 /// The menu's layout: the favourites, the top level's profiles, then each group
 /// shown with its sections (the one without a heading first) and their profiles.
 #[derive(Debug, PartialEq)]
-struct Layout<'a> {
-    favorites: Vec<(String, &'a Arc<CameraProfile>)>,
-    top: Vec<(String, &'a Arc<CameraProfile>)>,
-    groups: Vec<Group<'a>>,
+pub(in crate::app) struct Layout<'a> {
+    pub(in crate::app) favorites: Vec<(String, &'a Arc<CameraProfile>)>,
+    pub(in crate::app) top: Vec<(String, &'a Arc<CameraProfile>)>,
+    pub(in crate::app) groups: Vec<Group<'a>>,
 }
-type Section<'a> = (Option<String>, Vec<(String, &'a Arc<CameraProfile>)>);
-type Group<'a> = (String, Vec<Section<'a>>);
+pub(in crate::app) type Section<'a> = (Option<String>, Vec<(String, &'a Arc<CameraProfile>)>);
+pub(in crate::app) type Group<'a> = (String, Vec<Section<'a>>);
 
 /// Groups and sections sort by name, ignoring case; profiles keep the listing's
 /// order, which is by name. A favourite is listed first and in its place too, as
 /// Lightroom's Favorites group does; a favourite in a hidden group is still listed
-/// first.
-fn layout<'a>(
+/// first. The Looks tab lays its tiles out by it too.
+pub(in crate::app) fn layout<'a>(
     profiles: &'a [Arc<CameraProfile>],
     groups: &Groups,
     choices: &MenuChoices,

@@ -465,6 +465,11 @@ fn the_hdr_overlay_is_due_wherever_the_master_renders() {
     e.view.compare = Compare::CameraThumbnail;
     assert!(e.hdr_overlay_due().is_err(), "the camera's thumbnail");
     e.view.compare = Compare::Off;
+    // A Sharpening slider held with Alt shows its gray view, which the
+    // overlay's colors would cover.
+    e.view.sharpening_preview = Some(crate::develop::sharpening::SharpeningPreview::Masking);
+    assert!(e.hdr_overlay_due().is_err(), "a Sharpening view");
+    e.view.sharpening_preview = None;
     e.document.edit.setup_mut().highlights = 20.;
     assert!(e.hdr_overlay_due().is_err(), "refused in HDR");
     e.document.edit.setup_mut().highlights = 0.;
@@ -479,7 +484,7 @@ fn the_hdr_overlay_is_due_wherever_the_master_renders() {
 /// is drawn into the render.
 #[test]
 fn the_hdr_master_is_due_in_every_view_of_an_hdr_edit() {
-    use crate::app::develop::before_after::{Axis, Compare};
+    use crate::app::develop::before_after::{Axis, Compare, Side};
     use crate::app::develop::clipping::ClipSide;
     use crate::app::develop::hdr_preview::{Key, Part, Presentation};
     use crate::app::shell::display::HdrDisplay;
@@ -541,22 +546,40 @@ fn the_hdr_master_is_due_in_every_view_of_an_hdr_edit() {
     // Beside the edit, each side is its own.
     e.view.compare = Compare::SideBySide(Axis::LeftRight);
     assert!(e.hdr_preview_due().is_ok(), "After beside Before");
-    assert!(e.hdr_second_side_due().is_err(), "Before not yet asked for");
-    e.schedule_before();
-    let side = e.hdr_second_side_due().expect("Before beside the edit");
+    assert!(
+        e.hdr_side_due(Side::Before).is_err(),
+        "Before not yet asked for"
+    );
+    e.schedule_sides();
+    let side = e
+        .hdr_side_due(Side::Before)
+        .expect("Before beside the edit");
     assert_eq!(side.key.part(), Part::Whole(16));
     before.hdr.enabled = false;
     e.document.before = Some(before);
-    e.schedule_before();
-    assert_eq!(e.hdr_second_side_due().unwrap_err(), "HDR is off");
+    e.schedule_sides();
+    assert_eq!(e.hdr_side_due(Side::Before).unwrap_err(), "HDR is off");
     assert!(e.hdr_preview_due().is_ok(), "After stays HDR");
     // The Basic panel names the side showing its SDR rendition, and why.
     assert_eq!(
-        e.hdr_second_side_presentation(),
-        Some(("Before", Presentation::Sdr("HDR is off")))
+        e.hdr_side_presentations(),
+        [("Before", Presentation::Sdr("HDR is off"))]
     );
+    // On an SDR display too: Before's settings have HDR off, which the note
+    // says rather than the display, so a side in SDR isn't named for it.
+    e.view.hdr_display = HdrDisplay {
+        potential: 1.,
+        ..hdr
+    };
+    e.schedule_sides();
+    assert_eq!(
+        e.hdr_side_presentations(),
+        [("Before", Presentation::Sdr("HDR is off"))]
+    );
+    e.view.hdr_display = hdr;
+    e.schedule_sides();
     e.view.compare = Compare::BeforeOnly;
-    assert_eq!(e.hdr_second_side_presentation(), None);
+    assert_eq!(e.hdr_side_presentations(), []);
 
     e.view.compare = Compare::CameraThumbnail;
     assert!(e.hdr_preview_due().is_err(), "the camera's thumbnail");
@@ -758,7 +781,7 @@ fn the_gpus_hdr_master_shows_where_it_was_presented_at_the_headroom_due() {
             region: false,
         };
         let due = e.hdr_preview_due();
-        e.hdr_preview_ui(&painter, ui.max_rect(), &g, due, false, gpu);
+        e.hdr_preview_ui(&painter, ui.max_rect(), &g, due, None, gpu);
     });
     output.textures_delta.clear();
     assert!(e.view.hdr_shown);
@@ -810,8 +833,12 @@ fn preview_for_sdr_display_shows_the_sdr_rendition_and_leaves_the_edit() {
     assert!(e.hdr_histogram_master().is_none());
     e.document.before = Some(recipe.clone());
     e.view.compare = Compare::SideBySide(Axis::LeftRight);
-    e.schedule_before();
-    assert_eq!(e.hdr_second_side_due().unwrap_err(), SDR_PREVIEW);
+    e.schedule_sides();
+    assert_eq!(
+        e.hdr_side_due(crate::app::develop::before_after::Side::Before)
+            .unwrap_err(),
+        SDR_PREVIEW
+    );
     e.view.compare = Compare::Off;
     // An SDR display: nothing to wait for while the SDR rendition is asked for.
     e.view.hdr_display = Default::default();
@@ -1277,7 +1304,7 @@ fn viewport_frame_repaints(
         },
         |ui| {
             causes = ui.ctx().repaint_causes();
-            e.viewport_ui(ui);
+            e.reference_and_viewport_ui(ui);
         },
     );
     output.textures_delta.clear();
@@ -1303,7 +1330,7 @@ fn viewport_frame_holding(
             ..Default::default()
         },
         |ui| {
-            e.viewport_ui(ui);
+            e.reference_and_viewport_ui(ui);
         },
     );
     output.textures_delta.clear();
@@ -1565,9 +1592,16 @@ fn in_reference_view_a_click_places_the_references_sample_point() {
     let size = Vec2::new(400., 200.);
     viewport_frame(&ctx, &mut e, size, vec![]);
     let edit = e.view.shown_rect.expect("the edit drawn");
-    // The reference is on the left, fitted in its half, centred.
+    // The reference's panel is on the left, its photo fitted under its header.
     assert!(edit.left() >= 199., "{edit:?}");
-    click_at(&ctx, &mut e, size, Pos2::new(100., 100.));
+    let shown = e
+        .reference
+        .drawn
+        .as_ref()
+        .expect("the reference drawn")
+        .shown;
+    assert!(shown.photo.right() <= 200., "{:?}", shown.photo);
+    click_at(&ctx, &mut e, size, shown.photo.center());
     let &[placed] = e.view.sample_points.reference(Some(photo)) else {
         panic!("placed");
     };
@@ -1671,7 +1705,7 @@ fn editor_beside_a_reference(ctx: &egui::Context) -> Editor {
     let mut e = editor_in_develop(ctx);
     let (_, reference) = photo_of(300, 200, false);
     e.show_reference(crate::catalog::PhotoId(9), reference, Default::default());
-    e.preview.before.texture = Some(
+    e.preview.reference.texture = Some(
         ctx.load_texture(
             "reference",
             egui::ColorImage::filled([150, 100], egui::Color32::BROWN),

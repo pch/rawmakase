@@ -425,7 +425,12 @@ impl Nodes {
 /// color the photo has little of is still learned, and the nodes around it follow
 /// instead of staying unchanged beside it: a face among trees is a few hundred
 /// samples, and kernel averages shrunk towards no change left it grey.
-fn refine_table(base: &CameraProfile, look: &mut FittedLook, scene: &[Rgb], target: &[Rgb]) {
+pub(super) fn refine_table(
+    base: &CameraProfile,
+    look: &mut FittedLook,
+    scene: &[Rgb],
+    target: &[Rgb],
+) {
     let profile = fitted::with_look(base, look).expect("a valid look");
     let curve_inverse = inverse(|v| at(&look.curve, v));
     let nodes = Nodes::new();

@@ -313,8 +313,11 @@ fn a_temporary_folder_is_on_a_local_writable_volume() {
     assert!(facts.local);
     assert!(!facts.read_only);
     assert!(facts.available > 0, "a volume tests write on has room");
-    // APFS and NTFS keep file ids; Linux's temporary folder may be tmpfs.
-    if cfg!(any(target_vendor = "apple", windows)) {
+    assert_eq!(facts.stable_ids, facts.kind.keeps_ids(), "{facts:?}");
+    // APFS keeps file ids; Linux's temporary folder may be tmpfs or overlayfs,
+    // and Windows's may be a ReFS volume (such as a Dev Drive, whose 64-bit
+    // file index isn't promised unique, so it maps to `VolumeKind::Other`).
+    if cfg!(target_vendor = "apple") {
         assert!(facts.stable_ids, "{facts:?}");
     }
 }

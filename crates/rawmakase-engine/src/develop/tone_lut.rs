@@ -52,4 +52,9 @@ impl ToneLut {
             [a; 3]
         }
     }
+    /// PV2012 C1-smooth hue-preserving secant (`curve::apply_master` at full saturation),
+    /// used by SDR Contrast (global and local).
+    pub(crate) fn apply_smooth(&self, p: [f32; 3]) -> [f32; 3] {
+        crate::color::curve::apply_master(p.map(|v| v.clamp(0., 1.)), |x| self.eval(x), 1.)
+    }
 }

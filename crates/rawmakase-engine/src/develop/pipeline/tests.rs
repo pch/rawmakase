@@ -2625,29 +2625,143 @@ fn hdr_rendered_contrast_pivots_where_its_sdr_rendition_does() {
     assert_eq!(hdr.photo, sdr.photo);
 }
 
-/// A rendered file's Contrast pivots higher than a raw photo's of the same scene, as
-/// Lightroom's does on JPEGs (`basic_tone::RENDERED_PIVOT_OFFSET`).
+/// A rendered file's Contrast pivot keeps its Lightroom-calibrated offset above the
+/// post-profile rendered block rule (`basic_tone::RENDERED_PIVOT_OFFSET`), while a raw
+/// photo's Contrast pivot is measured directly on the linear scene input and stays
+/// invariant to Exposure, Dehaze, Whites, Blacks, Shadows, Highlights, ProfileToneCurve
+/// and non-negative Crop.
 #[test]
-fn a_rendered_photos_contrast_pivots_higher_than_a_raws() {
+fn a_rendered_photos_contrast_keeps_its_rendered_pivot_offset() {
     use crate::develop::basic_tone::RENDERED_PIVOT_OFFSET;
-    // Dark with a few bright pixels, so neither pivot is at its bounds.
+    // Dark with a few bright pixels, so the rendered pivot stays away from its bounds.
     let srgb: Vec<[u8; 3]> = (0..96u8)
         .map(|i| if i % 9 == 0 { [240; 3] } else { [40 + i; 3] })
         .collect();
     let rendered = rendered_fixture(&srgb);
-    let mut raw = rendered.clone();
-    raw.metadata.source = rawmakase_model::camera_data::Source::Raw;
     let r = Recipe {
         contrast: 0.6,
         ..Recipe::for_rendered(&rendered.metadata)
     };
     let camera = camera_stage(&rendered.metadata, &r);
-    let measures = CurveSet::with_photo_measures((&rendered).into(), &r, camera).measures;
-    let pivot = |im: &CameraImage| tone::contrast_pivot(im.into(), &r, camera, &measures, None);
-    let (rendered, raw) = (pivot(&rendered), pivot(&raw));
+    let rendered_set = CurveSet::with_photo_measures((&rendered).into(), &r, camera);
+    let blocks = crate::develop::basic_tone::blocks(
+        &rendered
+            .pixels
+            .iter()
+            .map(|p| {
+                tone_stage(
+                    *p,
+                    &Recipe {
+                        exposure: 0.,
+                        whites: 0.,
+                        blacks: 0.,
+                        saturation: 0.,
+                        vibrance: 0.,
+                        ..r.clone()
+                    },
+                    &rendered_set,
+                    camera,
+                    [0., 0.],
+                    None,
+                )
+                .map(|v| srgb_encode(v.clamp(0., 1.)))
+            })
+            .collect::<Vec<_>>(),
+        rendered.width as usize,
+        rendered.height as usize,
+    );
+    let base_rendered = crate::develop::basic_tone::photo_pivot(&blocks);
     assert!(
-        (rendered - raw - RENDERED_PIVOT_OFFSET).abs() < 1e-6,
-        "rendered {rendered}, raw {raw}"
+        (rendered_set.photo.contrast_pivot - base_rendered - RENDERED_PIVOT_OFFSET).abs() < 1e-6,
+        "rendered {}, base {}",
+        rendered_set.photo.contrast_pivot,
+        base_rendered
+    );
+}
+
+/// Camera Raw 18.7 measures a raw photo's Contrast pivot on the linear ProPhoto scene
+/// input: scale-invariant across exposure, invariant to Dehaze, tone sliders, and user
+/// crop, and using signed below-black averages so high-ISO shadow read noise does not
+/// rectify upward and pull the pivot down.
+#[test]
+fn raw_contrast_pivot_is_scene_invariant_and_uses_signed_shadows() {
+    let mut im = fixture();
+    im.width = 256;
+    im.height = 256;
+    let mut pixels = Vec::with_capacity(256 * 256);
+    for y in 0..256 {
+        for x in 0..256 {
+            let v = if x < 64 && y < 64 {
+                // Dark shadow with zero-mean read noise crossing below zero.
+                let noise = if (x + y) % 2 == 0 { 0.008 } else { -0.008 };
+                0.0005 + noise
+            } else if x >= 192 && y >= 192 {
+                0.80
+            } else {
+                0.05
+            };
+            pixels.push([v; 3]);
+        }
+    }
+    im.pixels = pixels.into();
+    im.metadata.source = rawmakase_model::camera_data::Source::Raw;
+    im.metadata.wb = [1., 1., 1.];
+    im.metadata.matrix = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+
+    let base_r = Recipe {
+        contrast: 0.75,
+        ..Default::default()
+    };
+    let cam = camera_stage(&im.metadata, &base_r);
+    let base_p = CurveSet::with_photo_measures((&im).into(), &base_r, cam)
+        .photo
+        .contrast_pivot;
+
+    // Scale invariance: scaling the entire linear raw scene by 4× keeps the same pivot.
+    let mut bright = im.clone();
+    bright.pixels = im
+        .pixels
+        .iter()
+        .map(|p| p.map(|v| v * 4.))
+        .collect::<Vec<_>>()
+        .into();
+    let bright_p = CurveSet::with_photo_measures((&bright).into(), &base_r, cam)
+        .photo
+        .contrast_pivot;
+    assert!(
+        (base_p - bright_p).abs() < 1e-4,
+        "base={base_p} bright={bright_p}"
+    );
+
+    // Invariant to Exposure, Dehaze, Whites, Blacks, Shadows, Highlights, and user Crop.
+    let mut edited = base_r.clone();
+    edited.exposure = 1.5;
+    edited.effects.dehaze = 0.6;
+    edited.whites = 0.5;
+    edited.blacks = -0.5;
+    edited.shadows = 0.4;
+    edited.highlights = -0.4;
+    edited.crop = [0.25, 0.25, 0.75, 0.75];
+    let edited_p = CurveSet::with_photo_measures((&im).into(), &edited, cam)
+        .photo
+        .contrast_pivot;
+    assert_eq!(base_p, edited_p);
+
+    // Signed shadow preservation: clamping the negative noise to 0 rectifies the dark
+    // quadrant upward (~0.004 instead of 0.0005), which lowers `t` and the pivot.
+    let mut clamped = im.clone();
+    clamped.pixels = im
+        .pixels
+        .iter()
+        .map(|p| crate::develop::color_noise::clip_at_black(*p))
+        .collect::<Vec<_>>()
+        .into();
+    let clamped_p = CurveSet::with_photo_measures((&clamped).into(), &base_r, cam)
+        .photo
+        .contrast_pivot;
+    assert!(
+        base_p > clamped_p + 0.03,
+        "signed={base_p} should sit well above rectified={clamped_p}"
     );
 }
 
@@ -3398,6 +3512,128 @@ fn a_converted_negative_renders_as_its_positive() {
     assert_ne!(shown(&negative, &plain).pixels, a.pixels);
 }
 
+/// A converted negative's white is its own brightest, but no lower than the
+/// conversion's `dmax` at 1: highlights the film holds above `dmax` (Auto places the
+/// midtones, not the densest film) roll off into the white point as a photo's do
+/// below its sensor's clip, rather than clipping at 1.
+#[test]
+fn a_converted_negatives_white_follows_its_highlights_above_dmax() {
+    use crate::develop::negative::synthetic::COLOUR;
+    use crate::model::negative::FilmType;
+    let measures = |gain: f32| {
+        let mut positive = film_scene();
+        for p in positive.pixels.iter_mut() {
+            *p = p.map(|v| v * gain);
+        }
+        let negative = COLOUR.scanned(&positive);
+        let r = Recipe {
+            negative: Some(COLOUR.conversion(FilmType::Colour)),
+            ..Default::default()
+        };
+        let camera = camera_stage(&negative.metadata, &r);
+        CurveSet::with_photo_measures((&negative).into(), &r, camera).measures
+    };
+    // Within `dmax`: the white is 1, as before.
+    let within = measures(1.);
+    assert!(within.sensor_white.abs() < 0.01, "{within:?}");
+    // Two stops above it: the white is the brightest, two stops up.
+    let above = measures(4.);
+    assert!((above.sensor_white - above.max).abs() < 1e-3, "{above:?}");
+    assert!(
+        (above.sensor_white - (within.max + 2.)).abs() < 0.05,
+        "{above:?} {within:?}"
+    );
+}
+
+/// A converted scan's white follows its highlights whether the scan is a RAW or a
+/// rendered file (a TIFF from a scanner): its light is the conversion's, not the
+/// file's, so a rendered file's own white (its pseudo-scene's) doesn't apply. The
+/// review's case: as a TIFF, a highlight 1.8 stops over `dmax` clipped with it at 1.
+#[test]
+fn a_converted_rendered_scans_white_follows_its_highlights() {
+    use crate::develop::quality::{Stage, render_stage};
+    use crate::model::negative::{FilmType, NegativeConversion};
+    let n = NegativeConversion {
+        film: FilmType::BlackWhite,
+        base: [0.5; 3],
+        dmin: [0.; 3],
+        dmax: [0.6; 3],
+    };
+    let out = |rendered: bool| {
+        let mut im = crate::develop::negative::tests::image(64, 64, |x, _| {
+            [0.5 * 10f32.powf(-if x < 32 { 0.6 } else { 0.9 }); 3]
+        });
+        if rendered {
+            im.metadata.source = crate::camera_data::Source::Rendered;
+            im = crate::develop::rendered::to_scene(im);
+        }
+        let mut r = if rendered {
+            Recipe::for_rendered(&im.metadata)
+        } else {
+            Recipe::default()
+        };
+        r.negative = Some(n.clone());
+        let shown = render_stage(&im, &r, Stage::SceneOutput, Cancel::NEVER).unwrap();
+        let at = |x: usize| shown.pixels[32 * 64 + x][1];
+        (at(16), at(48))
+    };
+    let (raw, tiff) = (out(false), out(true));
+    assert!(raw.1 > raw.0 * 1.2 && raw.1 < 1., "{raw:?}");
+    assert!(
+        (tiff.0 - raw.0).abs() < 0.02 && (tiff.1 - raw.1).abs() < 0.02,
+        "{tiff:?} against {raw:?}"
+    );
+}
+
+/// A converted rendered scan takes Highlights as a RAW scan does: its white is
+/// re-measured after them, and their map is a RAW's, not a rendered file's whose white
+/// is pinned at 1. The review's case: the TIFF kept its white from before Highlights,
+/// and the rendered file's near-white trim on Highlights up.
+#[test]
+fn a_converted_rendered_scan_takes_highlights_as_a_raw_scan() {
+    use crate::develop::quality::{Stage, render_stage};
+    use crate::model::negative::{FilmType, NegativeConversion};
+    let n = NegativeConversion {
+        film: FilmType::BlackWhite,
+        base: [0.5; 3],
+        dmin: [0.; 3],
+        dmax: [0.6; 3],
+    };
+    let out = |rendered: bool, highlights: f32| {
+        let mut im = crate::develop::negative::tests::image(64, 64, |x, y| {
+            let d = 0.3 + 0.9 * (x as f32 / 63.) * (0.5 + 0.5 * y as f32 / 63.);
+            [0.5 * 10f32.powf(-d); 3]
+        });
+        if rendered {
+            im.metadata.source = crate::camera_data::Source::Rendered;
+            im = crate::develop::rendered::to_scene(im);
+        }
+        let mut r = if rendered {
+            Recipe::for_rendered(&im.metadata)
+        } else {
+            Recipe::default()
+        };
+        r.negative = Some(n.clone());
+        r.highlights = highlights;
+        render_stage(&im, &r, Stage::SceneOutput, Cancel::NEVER)
+            .unwrap()
+            .pixels
+    };
+    // What Highlights does, apart from how either scan renders at 0: the file's own
+    // rendering differs from the RAW's by about a percent.
+    let (raw0, tiff0) = (out(false, 0.), out(true, 0.));
+    for highlights in [-1., -0.5, 0.5, 1.] {
+        let (raw, tiff) = (out(false, highlights), out(true, highlights));
+        let worst = (0..raw.len())
+            .map(|i| {
+                let effect = |a: &[[f32; 3]], at0: &[[f32; 3]]| a[i][1] / at0[i][1].max(1e-3);
+                (effect(&raw, &raw0) - effect(&tiff, &tiff0)).abs()
+            })
+            .fold(0f32, f32::max);
+        assert!(worst < 0.004, "Highlights {highlights}: {worst}");
+    }
+}
+
 /// Black & white film converts to equal channels before white balance: a scan of a
 /// toned base renders as greys at neutral white balance.
 #[test]
@@ -3564,7 +3800,7 @@ fn the_gpu_port_takes_a_raws_conversion_and_leaves_a_rendered_files_to_the_cpu()
         ..Default::default()
     };
     let params = pixel_params::pixel_params((&im).into(), &positive).unwrap();
-    assert_eq!(params.get(pixel_params::slot::NEGATIVE), [0.; 11]);
+    assert_eq!(params.get(pixel_params::slot::NEGATIVE), [0.; 17]);
     let converted = Recipe {
         negative: Some(COLOUR.conversion(FilmType::Colour)),
         ..positive

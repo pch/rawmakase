@@ -100,7 +100,7 @@ pub(super) const GENERAL: &[Shortcut] = &[
     ("F11", "Full screen"),
     ("Shift+Esc", "Dismiss the messages in the top bar"),
     ("F7 / F8 / F6", "Left panel / right panel / filmstrip"),
-    ("Shift+F8", "Fold / open Presets and History"),
+    ("Shift+F8", "Fold / open Presets, Looks and History"),
     ("Cmd+'", "Create virtual copy"),
     ("Cmd+E", "Edit in the first external editor"),
     ("Cmd+Shift+I", "Import photos from a card or folder"),
@@ -198,6 +198,10 @@ pub(super) const DEVELOP: &[Shortcut] = &[
     (
         "right-click",
         "Point curve: remove a point (or double-click), or the curve's menu",
+    ),
+    (
+        "Option+drag",
+        "Sharpening slider: grayscale view while held",
     ),
     ("Up / Down", "Nudge the hovered slider (Shift: 10)"),
     (". / ,", "Select the next / previous Basic slider"),

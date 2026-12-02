@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long a preset is hovered before the photo previews it.
-const HOVER_PREVIEW: Duration = Duration::from_millis(300);
+pub(in crate::app) const HOVER_PREVIEW: Duration = Duration::from_millis(300);
 
 impl Editor {
     pub(in crate::app) fn reload_presets(&mut self, ctx: &egui::Context) {
@@ -57,6 +57,8 @@ impl Editor {
     pub(in crate::app) fn refresh_preset_support(&mut self) {
         let had_preview = self.presets.preview.take().is_some();
         self.presets.hover = None;
+        // A look's preview goes too; resting on its tile shows it again.
+        self.looks.hover = None;
         if had_preview {
             self.schedule();
         }
@@ -875,13 +877,13 @@ pub(in crate::app) enum PresetView {
 
 /// The grid's two columns: square tiles `side` points across with `gap` between
 /// them, rendered `edge` pixels square at the display's scale.
-struct TileLayout {
-    side: f32,
-    gap: f32,
-    edge: u32,
+pub(in crate::app) struct TileLayout {
+    pub(in crate::app) side: f32,
+    pub(in crate::app) gap: f32,
+    pub(in crate::app) edge: u32,
 }
 impl TileLayout {
-    fn of(ui: &egui::Ui) -> Self {
+    pub(in crate::app) fn of(ui: &egui::Ui) -> Self {
         let gap = space::XS;
         let side = ((ui.available_width() - gap) / 2.).floor().max(1.);
         Self {
@@ -891,7 +893,7 @@ impl TileLayout {
         }
     }
     /// The `k`th tile (0 or 1) of `row`.
-    fn tile(&self, row: egui::Rect, k: usize) -> egui::Rect {
+    pub(in crate::app) fn tile(&self, row: egui::Rect, k: usize) -> egui::Rect {
         egui::Rect::from_min_size(
             row.min + Vec2::new(k as f32 * (self.side + self.gap), 0.),
             Vec2::splat(self.side),
@@ -914,7 +916,7 @@ pub(in crate::app) fn thumbnail_inputs<'a>(
         profiles: &document.profiles,
         lensfun,
         monitor,
-        library,
+        library: Some(library),
         photo: (document.path.clone(), document.catalog_photo),
     })
 }
@@ -953,36 +955,9 @@ fn preset_item(
     star: egui::Rect,
     f: PresetFacts,
 ) -> Item {
-    let palette = theme::palette(ui.ctx());
     let mut out = Item::default();
-    let star_response = ui.interact(star, ui.id().with(("favorite", f.i)), Sense::click());
-    if f.favorite || response.hovered() || star_response.hovered() {
-        if f.tile {
-            // A backdrop, so the star reads over any photo.
-            ui.painter()
-                .circle_filled(star.center(), 9., egui::Color32::from_black_alpha(140));
-        }
-        ui.painter().text(
-            star.center(),
-            egui::Align2::CENTER_CENTER,
-            "★",
-            egui::FontId::proportional(text::LABEL),
-            palette.tone(if star_response.hovered() {
-                Tone::STRONG
-            } else if f.favorite {
-                Tone::SOFT
-            } else if f.tile {
-                Tone::MUTED
-            } else {
-                Tone::DISABLED
-            }),
-        );
-    }
-    let star_response = crate::app::ui::widgets::named(star_response, favorite_text(f.favorite));
-    if star_response
-        .on_hover_text(favorite_text(f.favorite))
-        .clicked()
-    {
+    let id = ui.id().with(("favorite", f.i));
+    if favorite_star(ui, star, id, f.favorite, response.hovered(), f.tile) {
         out.toggled = true;
         return out;
     }
@@ -1015,6 +990,46 @@ fn preset_item(
     out
 }
 
+/// A favorite star at `star`, shown when set or while its row or tile is
+/// `hovered`, on a backdrop over a photo when `tile`; returns whether it was
+/// clicked.
+pub(in crate::app) fn favorite_star(
+    ui: &mut egui::Ui,
+    star: egui::Rect,
+    id: egui::Id,
+    favorite: bool,
+    hovered: bool,
+    tile: bool,
+) -> bool {
+    let palette = theme::palette(ui.ctx());
+    let response = ui.interact(star, id, Sense::click());
+    if favorite || hovered || response.hovered() {
+        if tile {
+            // A backdrop, so the star reads over any photo.
+            ui.painter()
+                .circle_filled(star.center(), 9., egui::Color32::from_black_alpha(140));
+        }
+        ui.painter().text(
+            star.center(),
+            egui::Align2::CENTER_CENTER,
+            "★",
+            egui::FontId::proportional(text::LABEL),
+            palette.tone(if response.hovered() {
+                Tone::STRONG
+            } else if favorite {
+                Tone::SOFT
+            } else if tile {
+                Tone::MUTED
+            } else {
+                Tone::DISABLED
+            }),
+        );
+    }
+    crate::app::ui::widgets::named(response, favorite_text(favorite))
+        .on_hover_text(favorite_text(favorite))
+        .clicked()
+}
+
 fn favorite_text(favorite: bool) -> &'static str {
     if favorite {
         "Remove from favorites"
@@ -1024,22 +1039,46 @@ fn favorite_text(favorite: bool) -> &'static str {
 }
 
 /// How a tile is drawn besides its picture.
-struct TileLook<'a> {
-    name: &'a str,
+pub(in crate::app) struct TileLook<'a> {
+    pub(in crate::app) name: &'a str,
     /// Applies in full to a decoded photo; otherwise dimmed, as the list grays it.
-    enabled: bool,
-    selected: bool,
-    hovered: bool,
+    pub(in crate::app) enabled: bool,
+    pub(in crate::app) selected: bool,
+    pub(in crate::app) hovered: bool,
 }
 
-/// Height of the strip a tile's name sits on.
+/// Height of the strip a tile's name sits on, for a name on one line.
 const NAME_STRIP: f32 = 20.;
+
+/// A tile's name laid out `width` points wide: on a second line rather than cut,
+/// so names that differ at the end (Monochrome +R-ish, +Ye-ish) read apart, and
+/// cut with an ellipsis past that.
+fn tile_name(ui: &egui::Ui, name: &str, width: f32) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(
+        name.to_owned(),
+        egui::FontId::proportional(text::SMALL),
+        egui::Color32::PLACEHOLDER,
+        width,
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: width,
+        max_rows: 2,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
+    ui.painter().layout_job(job)
+}
 
 /// A preset's tile: the photo with it applied, cut square from the middle, or a
 /// placeholder until it lands (with a warning mark when it failed), the name on a
 /// strip over its bottom, dimmed when it doesn't apply in full, and outlined when
 /// selected or hovered.
-fn paint_tile(ui: &egui::Ui, rect: egui::Rect, shown: &thumbnails::Tile, look: TileLook) {
+pub(in crate::app) fn paint_tile(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    shown: &thumbnails::Tile,
+    look: TileLook,
+) {
     use egui::{Color32, CornerRadius, Stroke, StrokeKind};
     let palette = theme::palette(ui.ctx());
     let painter = ui.painter_at(rect);
@@ -1054,8 +1093,12 @@ fn paint_tile(ui: &egui::Ui, rect: egui::Rect, shown: &thumbnails::Tile, look: T
             painter.rect_filled(rect, corners, palette.tone(Tone::CARD));
         }
     }
+    let galley = tile_name(ui, look.name, (rect.width() - 2. * space::S).max(1.));
+    // A second line grows the strip by its height; one line keeps it as it was.
+    let row = galley.rows.first().map_or(0., |r| r.height());
+    let strip_height = NAME_STRIP + (galley.size().y - row).max(0.);
     let strip = egui::Rect::from_min_max(
-        egui::pos2(rect.left(), rect.bottom() - NAME_STRIP),
+        egui::pos2(rect.left(), rect.bottom() - strip_height),
         rect.max,
     );
     if let thumbnails::Tile::Failed(_) = shown {
@@ -1078,12 +1121,6 @@ fn paint_tile(ui: &egui::Ui, rect: egui::Rect, shown: &thumbnails::Tile, look: T
             ..Default::default()
         },
         Color32::from_black_alpha(150),
-    );
-    let galley = egui::WidgetText::from(look.name).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Truncate),
-        (strip.width() - 2. * space::S).max(1.),
-        egui::FontId::proportional(text::SMALL),
     );
     painter.galley(
         egui::pos2(
@@ -1137,13 +1174,13 @@ fn preset_detail(
 
 /// Why the preset list shows nothing, and the one step that brings presets
 /// back.
-struct EmptyList {
-    title: String,
-    detail: &'static str,
-    action: EmptyAction,
+pub(in crate::app) struct EmptyList {
+    pub(in crate::app) title: String,
+    pub(in crate::app) detail: &'static str,
+    pub(in crate::app) action: EmptyAction,
 }
 #[derive(Clone, Copy)]
-enum EmptyAction {
+pub(in crate::app) enum EmptyAction {
     ClearSearch,
     ShowAll,
 }
@@ -1181,7 +1218,7 @@ impl EmptyList {
 }
 /// The empty list's message, centred, with its action as a button; returns
 /// whether the button was clicked.
-fn empty_state(ui: &mut egui::Ui, empty: &EmptyList) -> bool {
+pub(in crate::app) fn empty_state(ui: &mut egui::Ui, empty: &EmptyList) -> bool {
     let palette = theme::palette(ui.ctx());
     let mut clicked = false;
     ui.add_space(space::XXL);
@@ -1215,7 +1252,7 @@ fn empty_state(ui: &mut egui::Ui, empty: &EmptyList) -> bool {
 
 /// A Lightroom-style list row for preset folders and presets: fixed height,
 /// indent, optional disclosure triangle and right-aligned count.
-fn list_row(
+pub(in crate::app) fn list_row(
     ui: &mut egui::Ui,
     text: &str,
     count: Option<usize>,
@@ -1317,6 +1354,34 @@ mod tests {
         );
     }
 
+    /// A tile's name takes a second line before it is cut: Monochrome +Ye-ish
+    /// and +R-ish read apart on a narrow tile. Past two lines it ends in an
+    /// ellipsis.
+    #[test]
+    fn a_tile_name_wraps_to_two_lines_before_it_is_cut() {
+        let ctx = egui::Context::default();
+        ctx.run_ui(Default::default(), |ui| {
+            let name = |text: &str| {
+                let g = tile_name(ui, text, 90.);
+                let shown: String = g
+                    .rows
+                    .iter()
+                    .flat_map(|r| r.glyphs.iter().map(|g| g.chr))
+                    .collect();
+                (g.rows.len(), shown)
+            };
+            assert_eq!(name("Velvia-ish"), (1, "Velvia-ish".to_string()));
+            let (rows, shown) = name("Monochrome +Ye-ish");
+            assert_eq!(rows, 2);
+            assert_eq!(shown.replace(' ', ""), "Monochrome+Ye-ish");
+            let (rows, shown) = name("Kodachrome 64 Daylight, Pushed One Stop, Faded Shadows");
+            assert_eq!(rows, 2);
+            assert!(shown.ends_with('…'), "{shown}");
+        })
+        .textures_delta
+        .clear();
+    }
+
     #[test]
     fn an_empty_preset_list_says_why_and_offers_the_way_back() {
         let mut browser = crate::app::develop::state::PresetBrowser {
@@ -1346,7 +1411,7 @@ mod tests {
 #[cfg(test)]
 mod editor_tests;
 #[cfg(test)]
-mod thumbnails_editor_tests;
+pub(in crate::app) mod thumbnails_editor_tests;
 
 pub(in crate::app) mod bulk_import;
 pub(in crate::app) mod lut_import;

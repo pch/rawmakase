@@ -6,9 +6,6 @@ Protocol facts follow zgrimz/fujifilm-ptp-reference (docs/05, docs/06).
 import struct
 import time
 
-import usb.core
-import usb.util
-
 FUJI_VID = 0x04CB
 
 # PTP container types
@@ -54,6 +51,12 @@ FILM_SIMS = {
 }
 
 
+NEW_SIMS = {16: "eterna", 17: "classic-neg", 18: "eterna-bleach-bypass",
+            19: "nostalgic-neg", 20: "reala-ace"}
+MODEL_SIMS = {"X100F": FILM_SIMS, "X100VI": {**FILM_SIMS, **NEW_SIMS}}
+PROFILE_MODELS = {("FF129504", 601): "X100F", ("FF179503", 625): "X100VI", ("FA179503", 625): "X100VI"}
+
+
 class PTPError(Exception):
     def __init__(self, op, code):
         super().__init__(f"PTP op 0x{op:04X} failed with 0x{code:04X}")
@@ -79,6 +82,9 @@ def parse_ptp_string(buf, off):
 
 class Camera:
     def __init__(self, timeout_ms=10000):
+        import usb.core
+        import usb.util
+
         dev = usb.core.find(idVendor=FUJI_VID)
         if dev is None:
             raise RuntimeError("no Fujifilm camera on USB")
@@ -161,6 +167,11 @@ class Camera:
             if e.code != 0x201E:  # session already open
                 raise
 
+        self.model = self.device_info()["model"].strip()
+        if self.model not in MODEL_SIMS:
+            self.close_session()
+            raise ValueError(f"Unsupported camera model: {self.model}")
+
     def close_session(self):
         try:
             self.transaction(OP_CLOSE_SESSION)
@@ -230,6 +241,9 @@ class Camera:
         self.transaction(OP_DELETE_OBJECT, (handle, 0))
 
     def upload_raf(self, raf_bytes):
+        model = raf_bytes[28:60].split(b"\0", 1)[0].decode("ascii")
+        if model != self.model or not raf_bytes.startswith(b"FUJIFILMCCD-RAW "):
+            raise ValueError("RAF model does not match the connected camera")
         info = struct.pack(
             "<IHHIHIIIIIIIHII",
             0,  # StorageID
@@ -248,27 +262,41 @@ class Camera:
             self.timeout = old
 
     def read_profile(self):
-        return Profile(self.get_prop(PROP_CONV_PROFILE))
+        profile = Profile(self.get_prop(PROP_CONV_PROFILE))
+        if PROFILE_MODELS.get((profile.iopcode, len(profile.raw))) != self.model:
+            raise ValueError(f"Unrecognized {self.model} conversion profile")
+        return profile
 
     def convert(self, profile_bytes, full=True, wait_s=60):
         """Write the profile, trigger, wait, download and delete the result."""
         self.set_prop(PROP_CONV_PROFILE, profile_bytes)
+        if self.model == "X100VI" and self.get_prop(PROP_CONV_PROFILE) != profile_bytes:
+            raise RuntimeError("Conversion profile readback differs from the requested profile")
         before = set(self.object_handles())
         self.set_prop(PROP_CONV_TRIGGER, struct.pack("<H", 1 if full else 0))
         deadline = time.monotonic() + wait_s
         while time.monotonic() < deadline:
             time.sleep(0.25)
             new = [h for h in self.object_handles() if h not in before]
+            if len(new) > 1:
+                raise RuntimeError("Multiple conversion outputs appeared")
             if new:
                 h = new[0]
                 info = self.object_info(h)
+                if info["format"] != 0x3801:
+                    raise RuntimeError("Unexpected conversion output format")
                 data = self.get_object(h)
                 if len(data) != info["size"]:
                     raise RuntimeError(f"short download: {len(data)} of {info['size']}")
+                if self.model == "X100VI" and (
+                    not data.startswith(b"\xff\xd8") or not data.endswith(b"\xff\xd9")
+                ):
+                    raise RuntimeError("Invalid conversion JPEG")
                 try:
                     self.delete_object(h)
                 except PTPError:
-                    pass
+                    if self.model == "X100VI":
+                        raise
                 return data, info
         raise TimeoutError("conversion did not finish")
 
@@ -305,8 +333,13 @@ class Profile:
         return Profile(bytes(self.raw))
 
 
-def neutral_profile(base, sim):
+def neutral_profile(base, sim, model=None):
     """Patch an as-shot profile to neutral rendering settings with one film sim."""
+    if model is None:
+        layout = (base.iopcode, len(base.raw))
+        model = PROFILE_MODELS.get(layout)
+    if model not in MODEL_SIMS or sim not in MODEL_SIMS[model]:
+        raise ValueError(f"Unknown {model} simulation: {sim}")
     p = base.copy()
     p.set_cell(5, 0)       # exposure bias
     p.set_cell(6, 100)     # DR100
@@ -319,4 +352,8 @@ def neutral_profile(base, sim):
     p.set_cell(19, -40)    # sharpness -4
     p.set_cell(21, 2)      # lens modulation optimizer off
     p.set_cell(22, 1)      # sRGB
+    if model == "X100VI":
+        p.set_cell(20, 8192)  # High ISO NR 0
+        p.set_cell(25, 1)     # Color Chrome FX Blue off
+        p.set_cell(27, 0)     # Clarity 0
     return p

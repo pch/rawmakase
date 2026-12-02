@@ -1,5 +1,6 @@
 //! Accept worker results at a single generation-checked boundary.
 use crate::app::Module;
+use crate::app::develop::before_after::Side;
 use crate::app::shell::messages::Topic;
 use crate::app::{
     Editor,
@@ -241,6 +242,7 @@ impl Editor {
                 }
                 Event::Imported(summary) => self.imported(*summary, ctx),
                 Event::ProfilesManaged(done) => self.profiles_managed(*done),
+                Event::RawDefaultProfiles(listed) => self.raw_default_profiles_ready(*listed),
                 Event::Synced(result) => self.synced(*result),
                 Event::PresetsExported(result) => {
                     self.activity.finish_dialog();
@@ -329,7 +331,16 @@ impl Editor {
                     stage,
                     ..
                 } if id == self.preview.before.task.id() => {
-                    self.before_rendered(ctx, preview, stage, id);
+                    self.side_rendered(Side::Before, ctx, preview, stage, id);
+                }
+                Event::Rendered {
+                    id,
+                    pane: Pane::Reference,
+                    preview,
+                    stage,
+                    ..
+                } if id == self.preview.reference.task.id() => {
+                    self.side_rendered(Side::Reference, ctx, preview, stage, id);
                 }
                 Event::Rendered {
                     id,
@@ -364,8 +375,9 @@ impl Editor {
                     );
                     // A region's own histogram would describe only what is
                     // visible; the whole photo's follows as `Histogram`, with its
-                    // vectorscope frame.
-                    if !region {
+                    // vectorscope frame. A Sharpening Alt view is drawn from a
+                    // stripped recipe and leaves the edit's measurements alone.
+                    if !region && !request.sharpening_view {
                         self.preview.histogram = *histogram;
                         self.keep_scope_frame(request.recipe.as_ref(), scope);
                     }
@@ -395,8 +407,10 @@ impl Editor {
                     }
                     // Pixels asked for by a hover or loupe that has since ended are
                     // not kept.
-                    self.preview.keep_samples(region, samples);
-                    self.preview.samples_recipe = request.recipe;
+                    if !request.sharpening_view {
+                        self.preview.keep_samples(region, samples);
+                        self.preview.samples_recipe = request.recipe;
+                    }
                     self.preview.mode = request.mode;
                     self.preview.region_frame = request.frame;
                     if !region {
@@ -426,7 +440,9 @@ impl Editor {
                     histogram,
                     scope,
                 } => {
-                    if let Some(request) = self.preview.request(id) {
+                    if let Some(request) = self.preview.request(id)
+                        && !request.sharpening_view
+                    {
                         self.preview.histogram = *histogram;
                         self.keep_scope_frame(request.recipe.as_ref(), scope);
                     }
@@ -461,12 +477,10 @@ impl Editor {
                     }
                     self.preview.task.finish(id);
                     self.preview.stand_in = None;
-                    // A failed render on the GPU retires Before's textures too: render
-                    // Before again, not the edit that failed.
-                    let before = &mut self.preview.before;
-                    if before.texture.is_none() && before.region.is_none() {
-                        before.forget_job();
-                        self.schedule_before();
+                    // A failed render on the GPU retires the sides' textures too:
+                    // render them again, not the edit that failed.
+                    if self.forget_retired_sides(None) {
+                        self.schedule_sides();
                     }
                 }
                 Event::Failed {
@@ -474,13 +488,14 @@ impl Editor {
                     task: TaskKind::Render(Pane::Before),
                     error,
                 } if id == self.preview.before.task.id() => {
-                    self.messages.warn(format!("Before: {error}"));
-                    self.preview.before.task.finish(id);
-                    // A failed render on the GPU retires the edit's textures too: render
-                    // the edit again. Before keeps its failed job, so it is not retried.
-                    if self.preview.texture.is_none() && self.preview.region.is_none() {
-                        self.schedule();
-                    }
+                    self.side_failed(Side::Before, id, &error);
+                }
+                Event::Failed {
+                    id,
+                    task: TaskKind::Render(Pane::Reference),
+                    error,
+                } if id == self.preview.reference.task.id() => {
+                    self.side_failed(Side::Reference, id, &error);
                 }
                 Event::Failed {
                     id,
@@ -489,12 +504,10 @@ impl Editor {
                 } if id == self.preview.magnifier.task.id() => {
                     self.messages.warn(format!("Magnifier: {error}"));
                     self.preview.magnifier.task.finish(id);
-                    // A failed render on the GPU retires the edit's textures too: render
-                    // the edit again. The magnifier keeps its failed job, so it is not
-                    // retried until the pointer moves.
-                    if self.preview.texture.is_none() && self.preview.region.is_none() {
-                        self.schedule();
-                    }
+                    // A failed render on the GPU retires the edit's and the sides'
+                    // textures too: render them again. The magnifier keeps its failed
+                    // job, so it is not retried until the pointer moves.
+                    self.render_retired(None);
                 }
                 Event::RendererReset(retired) => {
                     self.preview.forget_presented();

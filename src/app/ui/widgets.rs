@@ -37,6 +37,29 @@ pub(in crate::app) fn toolbar_action_sized(
     enabled: bool,
     icon: u8,
 ) -> egui::Response {
+    toolbar_segment(ui, label, size, selected, enabled, icon, Joined::Alone)
+}
+/// Which of a toolbar button's sides joins another button, as one control's
+/// segments: square there, rounded on its outer side.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum Joined {
+    Alone,
+    /// Its right side joins the next segment.
+    Left,
+    /// Its left side joins the segment before it.
+    Right,
+}
+/// As [`toolbar_action_sized`], as a segment of one control `joined` to
+/// its neighbour.
+pub(in crate::app) fn toolbar_segment(
+    ui: &mut egui::Ui,
+    label: &str,
+    size: Vec2,
+    selected: bool,
+    enabled: bool,
+    icon: u8,
+    joined: Joined,
+) -> egui::Response {
     let palette = theme::palette(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(
         size,
@@ -54,7 +77,23 @@ pub(in crate::app) fn toolbar_action_sized(
     } else {
         Tone::CARD
     });
-    ui.painter().rect_filled(rect, radius::CONTROL, fill);
+    let r = radius::CONTROL as u8;
+    let corners = match joined {
+        Joined::Alone => egui::CornerRadius::same(r),
+        Joined::Left => egui::CornerRadius {
+            nw: r,
+            sw: r,
+            ne: 0,
+            se: 0,
+        },
+        Joined::Right => egui::CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: r,
+            se: r,
+        },
+    };
+    ui.painter().rect_filled(rect, corners, fill);
     let color = palette.tone(if !enabled {
         Tone::OUTLINE_STRONG
     } else if selected || hover {
@@ -84,6 +123,7 @@ pub(in crate::app) fn toolbar_action_sized(
         5 => Some(Icon::Copy),
         6 => Some(Icon::Paste),
         7 => Some(Icon::Sync),
+        8 => Some(Icon::Before),
         _ => None,
     };
     if let Some(glyph) = glyph {
@@ -1315,11 +1355,17 @@ pub(in crate::app) enum SliderEvent {
     None,
     /// Double-clicked back to its default.
     Reset,
+    /// Shift-double-clicked, on a slider that offers it ([`SliderStyle::auto`]):
+    /// its Auto value is asked for, and the value is left as it was.
+    Auto,
     /// Its label clicked: the slider the Basic panel's keys step.
     LabelClicked,
     /// Its label held: the value is its default for this frame, for
     /// [`PeekScope`]'s owner to show and put back.
     Peeked,
+    /// Its rail held down with Alt (Option), clicked or dragged: what Lightroom
+    /// shows a slider's Alt view for, each frame it stays held.
+    AltHeld,
 }
 /// A press on a slider's label released within this many seconds is a click, and
 /// held longer is none. Only a press held longer peeks.
@@ -1526,6 +1572,10 @@ pub(in crate::app) struct SliderStyle<'a> {
     pub scale: params::Scale,
     /// What dragging snaps to, as Exposure's 0.05 EV; typed values stay exact.
     pub drag_step: Option<f32>,
+    /// What the number beside the rail steps by, in shown units: per arrow key
+    /// while it is being typed in, per screen-reader step, and per point it is
+    /// dragged. A 500th of the rail when `None`.
+    pub number_step: Option<f32>,
     /// A hue wheel of 0–360° as the rail.
     pub hue_rail: bool,
     /// What a typed value may be, `(low, high)`, when wider than the rail: a
@@ -1535,6 +1585,10 @@ pub(in crate::app) struct SliderStyle<'a> {
     /// The label stands out: the slider the Basic panel's keys step, or the
     /// one Slider Keys moves.
     pub selected: bool,
+    /// A Shift-double-click asks for Auto's value of this slider alone
+    /// ([`SliderEvent::Auto`]), as on Lightroom's Basic sliders, rather than
+    /// resetting it.
+    pub auto: bool,
 }
 /// The Temp slider's rail, blue to yellow.
 pub(in crate::app) const TEMPERATURE_GRADIENT: (Color32, Color32) = (
@@ -1554,10 +1608,11 @@ pub(in crate::app) fn setting_slider(
     value: &mut f32,
     default: f32,
 ) -> SliderEvent {
-    keyed_setting_slider(ui, step, id, value, default, false)
+    keyed_setting_slider(ui, step, id, value, default, false, false)
 }
 /// [`setting_slider`] for a slider the Basic panel's keys step: its label stands
-/// out while `selected`, and a click on it selects it.
+/// out while `selected`, and a click on it selects it. With `auto`, a
+/// Shift-double-click asks for its Auto value ([`SliderStyle::auto`]).
 pub(in crate::app) fn keyed_setting_slider(
     ui: &mut egui::Ui,
     step: &mut StepName,
@@ -1565,6 +1620,7 @@ pub(in crate::app) fn keyed_setting_slider(
     value: &mut f32,
     default: f32,
     selected: bool,
+    auto: bool,
 ) -> SliderEvent {
     let gradient = match id {
         ParameterId::Temperature | ParameterId::IncrementalTemperature => {
@@ -1583,6 +1639,7 @@ pub(in crate::app) fn keyed_setting_slider(
         default,
         gradient,
         selected,
+        auto,
     )
 }
 /// The slider for a mask's adjustment, as its descriptor describes it: its
@@ -1608,8 +1665,10 @@ pub(in crate::app) fn local_setting_slider(
         default,
         gradient,
         selected,
+        false,
     )
 }
+#[expect(clippy::too_many_arguments)]
 fn descriptor_slider<Id>(
     ui: &mut egui::Ui,
     step: &mut StepName,
@@ -1618,6 +1677,7 @@ fn descriptor_slider<Id>(
     default: f32,
     gradient: Option<(Color32, Color32)>,
     selected: bool,
+    auto: bool,
 ) -> SliderEvent {
     let style = SliderStyle {
         name: None,
@@ -1625,9 +1685,11 @@ fn descriptor_slider<Id>(
         gradient,
         scale: d.scale(),
         drag_step: d.drag_step,
+        number_step: None,
         hue_rail: false,
         typed: Some((*d.valid.start(), *d.valid.end())),
         selected,
+        auto,
     };
     slider_styled(
         ui,
@@ -1678,10 +1740,29 @@ pub(in crate::app) fn slider_styled(
         gradient,
         scale: rail_scale,
         drag_step: snap,
+        number_step,
         hue_rail,
         typed,
         selected,
+        auto,
     } = style;
+    // Shift as the last release of the primary button this frame had it, which ends
+    // a double-click: Shift may be let go within the same frame.
+    let shift = ui.input(|i| {
+        i.events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                egui::Event::PointerButton {
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers,
+                    ..
+                } => Some(modifiers.shift),
+                _ => None,
+            })
+            .unwrap_or(i.modifiers.shift)
+    });
     let mut event = SliderEvent::None;
     let start = *range.start();
     let end = *range.end();
@@ -1747,6 +1828,9 @@ pub(in crate::app) fn slider_styled(
             );
         }
         event = label_event(ui, &label_response);
+        if event == SliderEvent::Reset && auto && shift {
+            event = SliderEvent::Auto;
+        }
         if matches!(event, SliderEvent::Reset | SliderEvent::Peeked) {
             *value = default.clamp(start, end);
         }
@@ -1835,9 +1919,16 @@ pub(in crate::app) fn slider_styled(
                             egui::DragValue::new(&mut displayed)
                                 .range(typed_low * scale..=typed_high * scale)
                                 .clamp_existing_to_range(false)
-                                .speed(span * scale / 500.)
+                                .speed(number_step.unwrap_or(span * scale / 500.))
                                 .custom_formatter(move |v, _| format_value(v, decimals, signed))
-                                .custom_parser(|s| s.trim().trim_start_matches('+').parse().ok()),
+                                // NaN parses, but egui's limits would make it a range end.
+                                .custom_parser(|s| {
+                                    s.trim()
+                                        .trim_start_matches('+')
+                                        .parse()
+                                        .ok()
+                                        .filter(|n: &f64| !n.is_nan())
+                                }),
                         ),
                         name.unwrap_or(label),
                     )
@@ -1929,10 +2020,15 @@ pub(in crate::app) fn slider_styled(
                 Stroke::new(1., palette.tone(Tone::DISABLED)),
             );
         }
-        if response.double_clicked() {
+        if response.double_clicked() && auto && shift {
+            event = SliderEvent::Auto;
+        } else if response.double_clicked() {
             *value = default.clamp(start, end);
             event = SliderEvent::Reset;
-        } else if (response.dragged() || response.clicked())
+        // A Shift-click on a slider that offers Auto leaves the knob where it is: it
+        // may be the first half of a Shift-double-click, which should make Auto's
+        // step alone.
+        } else if (response.dragged() || response.clicked() && !(auto && shift))
             && let Some(p) = response.interact_pointer_pos()
         {
             let v = from_rail(p.x, travel);
@@ -1943,6 +2039,12 @@ pub(in crate::app) fn slider_styled(
             // smallest shown step, ten with Shift.
             let unit = snap.unwrap_or(10f32.powi(-(decimals as i32)) / scale);
             *value = crate::model::params::nudged(*value, nudge * unit, start..=end);
+        }
+        if event == SliderEvent::None
+            && response.is_pointer_button_down_on()
+            && ui.input(|i| i.focused && i.pointer.primary_down() && i.modifiers.alt)
+        {
+            event = SliderEvent::AltHeld;
         }
         let x = to_rail(*value, travel);
         if gradient.is_none() {
@@ -1976,11 +2078,21 @@ pub(in crate::app) fn slider_styled(
             SLIDER_KNOB,
             Stroke::new(1., palette.tone(Tone::BAR)),
         );
-        response.on_hover_text(if peek_allowed(ui) {
-            "Drag to adjust · double-click to reset · hold the name to see it at its default. \
-             Drag or type the number for precise edits."
+        let auto_tip = if auto {
+            " · Shift-double-click for its Auto value"
         } else {
-            "Drag to adjust · double-click to reset. Drag or type the number for precise edits."
+            ""
+        };
+        response.on_hover_text(if peek_allowed(ui) {
+            format!(
+                "Drag to adjust · double-click to reset{auto_tip} · hold the name to see it at \
+                 its default. Drag or type the number for precise edits."
+            )
+        } else {
+            format!(
+                "Drag to adjust · double-click to reset{auto_tip}. Drag or type the number for \
+                 precise edits."
+            )
         });
     });
     if *value != before {
@@ -2489,6 +2601,55 @@ pub(in crate::app) fn menu_item(
     enabled: bool,
     checked: bool,
 ) -> bool {
+    menu_row(ui, None, label, label, shortcut, enabled, checked)
+}
+/// A [`menu_item`] with `icon` between its check mark and its label, for
+/// choices told apart at a glance by their shape, such as layouts. `name` is
+/// what screen readers call it: the label in full where a
+/// [`menu_heading`] above it shortens it ("Left and right" under "Split").
+pub(in crate::app) fn menu_item_with_icon(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    name: &str,
+    shortcut: &str,
+    enabled: bool,
+    checked: bool,
+) -> bool {
+    menu_row(ui, Some(icon), label, name, shortcut, enabled, checked)
+}
+/// A heading over the menu items after it, which it groups: in small
+/// secondary text, lined up with their icons.
+pub(in crate::app) fn menu_heading(ui: &mut egui::Ui, heading: &str) {
+    let palette = theme::palette(ui.ctx());
+    let galley = ui.painter().layout_no_wrap(
+        heading.to_owned(),
+        egui::FontId::proportional(text::SMALL),
+        palette.tone(Tone::SECONDARY),
+    );
+    let needed = (MENU_LABEL_INSET + galley.size().x + MENU_SHORTCUT_INSET).ceil();
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.), Sense::hover());
+    fit_menu_row(ui, rect, needed);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, heading));
+    // Nearer the items it heads than the row above it.
+    let y = rect.bottom() - 2. - galley.size().y;
+    ui.painter().galley(
+        Pos2::new(rect.left() + MENU_LABEL_INSET, y),
+        galley,
+        Color32::PLACEHOLDER,
+    );
+}
+fn menu_row(
+    ui: &mut egui::Ui,
+    icon: Option<Icon>,
+    label: &str,
+    name: &str,
+    shortcut: &str,
+    enabled: bool,
+    checked: bool,
+) -> bool {
+    let inset = MENU_LABEL_INSET + if icon.is_some() { MENU_ICON_ROOM } else { 0. };
     let palette = theme::palette(ui.ctx());
     let label_galley = ui.painter().layout_no_wrap(
         label.to_owned(),
@@ -2506,7 +2667,7 @@ pub(in crate::app) fn menu_item(
             }),
         )
     });
-    let needed = (MENU_LABEL_INSET
+    let needed = (inset
         + label_galley.size().x
         + shortcut_galley
             .as_ref()
@@ -2522,7 +2683,7 @@ pub(in crate::app) fn menu_item(
         },
     );
     fit_menu_row(ui, rect, needed);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
     if enabled && response.hovered() {
         ui.painter()
             .rect_filled(rect, radius::CONTROL, palette.accent());
@@ -2536,9 +2697,13 @@ pub(in crate::app) fn menu_item(
         let c = rect.left_center() + Vec2::new(11., 0.);
         icons::paint_at(ui.painter(), Icon::Check, c, 13., color);
     }
+    if let Some(icon) = icon {
+        let c = rect.left_center() + Vec2::new(MENU_LABEL_INSET + MENU_ICON_ROOM / 2. - 4., 0.);
+        icons::paint_at(ui.painter(), icon, c, 15., color);
+    }
     let y = rect.center().y - label_galley.size().y / 2.;
     ui.painter().galley_with_override_text_color(
-        Pos2::new(rect.left() + MENU_LABEL_INSET, y),
+        Pos2::new(rect.left() + inset, y),
         label_galley,
         color,
     );
@@ -2553,6 +2718,8 @@ pub(in crate::app) fn menu_item(
 }
 /// A menu row's label from the row's left edge, past the check mark.
 const MENU_LABEL_INSET: f32 = 22.;
+/// The room an icon takes before a [`menu_item_with_icon`]'s label.
+const MENU_ICON_ROOM: f32 = 26.;
 /// A menu row's shortcut from the row's right edge.
 const MENU_SHORTCUT_INSET: f32 = 10.;
 pub(in crate::app) fn menu_separator(ui: &mut egui::Ui) {
@@ -3245,6 +3412,15 @@ mod slider_tests {
         assert_eq!(type_into_exposure(0., "-7.5"), -7.5);
         assert_eq!(type_into_exposure(0., "9"), 8.);
         assert_eq!(type_into_exposure(0., "1.25"), 1.25);
+    }
+
+    #[test]
+    fn typed_nan_changes_nothing() {
+        // NaN parses as a number, which egui's limits would make a range end.
+        for typed in ["nan", "NaN", "+nan", "-nan", "inf"] {
+            let expected = if typed == "inf" { 8. } else { 1.5 };
+            assert_eq!(type_into_exposure(1.5, typed), expected, "{typed}");
+        }
     }
 
     /// Exposure's number field dragged by `dx` points from `start`.

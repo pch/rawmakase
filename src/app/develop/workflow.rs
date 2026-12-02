@@ -118,15 +118,11 @@ impl Editor {
             self.previous_settings = Some(settings);
         }
         let (id, cancel) = self.document.open(photo);
-        // The reference photo stays on screen from photo to photo; Before goes.
-        let reference = self
-            .reference_view()
-            .then(|| std::mem::take(&mut self.preview.before));
+        // The reference photo stays on screen from photo to photo, as
+        // `clear_document` keeps its render; Before goes.
         self.preview.clear_document();
-        if let Some(reference) = reference {
-            self.preview.before = reference;
-        }
         self.presets.clear_document();
+        self.looks.clear_document();
         self.view.next_document(another);
         self.selection.clear_document();
         self.ai_remove.clear_document();
@@ -475,6 +471,9 @@ impl Editor {
     /// What the active tool draws into the rendered preview.
     pub(in crate::app) fn overlay(&self) -> crate::app::worker::Overlay {
         use crate::app::{develop::state::Tool, worker::Overlay};
+        if let Some(view) = self.view.sharpening_preview {
+            return Overlay::Sharpening(view);
+        }
         match self.view.tool() {
             Tool::Remove | Tool::AiRetouch if self.view.retouch.visualize => {
                 Overlay::Spots(self.view.retouch.threshold)
@@ -545,7 +544,7 @@ impl Editor {
     fn schedule_render(&mut self, change: Change) {
         let image = self.document.full().cloned();
         if let Some(image) = image {
-            self.yield_before();
+            self.yield_sides();
             self.yield_magnifier();
             let region = self.region();
             self.preview.last_region = region;
@@ -593,6 +592,7 @@ impl Editor {
                 }
                 Some(_) => crate::app::develop::state::RenderedAi::Partial,
             };
+            let overlay = self.overlay();
             let (id, cancel) = self.preview.start(
                 let_finish,
                 crate::app::develop::state::Pending {
@@ -605,6 +605,7 @@ impl Editor {
                     frame: [geometry.width, geometry.height],
                     crop: geometry.crop(),
                     ai: rendered_ai,
+                    sharpening_view: matches!(overlay, crate::app::worker::Overlay::Sharpening(_)),
                 },
             );
             self.request_ai_denoise(&image, &geometry, region);
@@ -627,7 +628,7 @@ impl Editor {
                 thumbnail,
                 samples: self.wants_samples(),
                 scope: self.view.vectorscope.shown,
-                overlay: self.overlay(),
+                overlay,
                 ai,
                 drawn: self.preview.presented(),
                 hdr,
@@ -637,7 +638,7 @@ impl Editor {
                 self.preview.replaced(replaced);
             }
         }
-        self.schedule_before();
+        self.schedule_sides();
     }
     /// The long edge a Fit render of a photo with geometry `g` needs in the view,
     /// and the one to render at the current zoom.

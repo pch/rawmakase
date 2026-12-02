@@ -2,14 +2,28 @@
 //! the open photo and the Library's previews in step when they change.
 use crate::app::Editor;
 use crate::app::develop::state::EditOrigin;
-use crate::app::preferences::{group, hint};
-use crate::app::ui::design::{Tone, radius, text};
+use crate::app::preferences::{gap, group, hint};
+use crate::app::task::Task;
+use crate::app::ui::design::{Tone, radius, space, text};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::form_row;
+use crate::app::ui::widgets::{self, DROPDOWN_HEIGHT, dropdown_row, dropdown_text_edit, form_row};
+use crate::app::worker::Event;
+use crate::camera_data::{Metadata, Source};
+use crate::camera_profiles::{CameraProfile, Groups, ProfileLibrary};
+use crate::photo::LensProfiles;
 use crate::raw_defaults::{
     DefaultChoice, DevelopDefaults, RawDefaults, Resolved, camera_name, same_camera, same_name,
 };
 use crate::xmp::Preset;
+use eframe::egui;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Shown inline when no online RAW file can be inspected for the selected camera.
+const NO_ONLINE_RAW_HINT: &str =
+    "Open or connect a RAW photo from this camera to choose one of its profiles.";
 
 /// The raw defaults chosen in Preferences, as choices: what the command line
 /// gives the library.
@@ -23,16 +37,123 @@ pub fn user_raw_defaults(libraries: &crate::libraries::Libraries) -> DevelopDefa
     DevelopDefaults::load(crate::app::preferences::session::load_session().raw_defaults)
         .with_lensfun(libraries.lensfun.clone())
 }
-use eframe::egui;
-use std::sync::Arc;
 
-/// The camera rows of the Raw Defaults block, as chosen and not yet created.
+/// Which camera picker in Preferences > Raw Defaults a profile listing belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum ProfileSlotKind {
+    CameraOverride,
+    PictureStyle,
+}
+
+/// Compatible camera profiles discovered on a worker thread for one camera.
+#[derive(Clone)]
+pub(in crate::app) struct CameraProfiles {
+    /// Normalized camera make (e.g. `"Nikon"`), used for curated picture style suggestions.
+    pub(in crate::app) make: String,
+    /// Deduplicated profiles compatible with the camera, excluding `Camera Look (fitted)`.
+    pub(in crate::app) profiles: Vec<Arc<CameraProfile>>,
+    /// Profile menu grouping and titles returned by [`ProfileLibrary::listed`].
+    pub(in crate::app) groups: Groups,
+}
+
+/// Worker result for [`Event::RawDefaultProfiles`].
+pub(crate) struct ListedCameraProfiles {
+    pub(in crate::app) slot: ProfileSlotKind,
+    pub(in crate::app) generation: u64,
+    pub(in crate::app) camera: String,
+    pub(in crate::app) fingerprint: String,
+    pub(in crate::app) result: Option<CameraProfiles>,
+}
+
+#[derive(Clone, Default)]
+enum ProfileState {
+    #[default]
+    Idle,
+    Loading,
+    Ready(Option<CameraProfiles>),
+}
+
+/// Async profile listing state for one camera selector in Raw Defaults.
+#[derive(Default)]
+struct ProfileSlot {
+    task: Task,
+    camera: String,
+    fingerprint: String,
+    open_path: Option<PathBuf>,
+    state: ProfileState,
+}
+
+impl ProfileSlot {
+    fn cancel(&mut self) {
+        self.task.invalidate();
+        if matches!(
+            self.state,
+            ProfileState::Loading | ProfileState::Ready(None)
+        ) {
+            self.state = ProfileState::Idle;
+        }
+    }
+
+    /// Clears a cached "no online RAW" outcome so reopening Preferences re-checks
+    /// after the user connects a drive or imports RAWs; keeps `Ready(Some(_))`.
+    fn reset_missing(&mut self) {
+        if matches!(self.state, ProfileState::Ready(None)) {
+            self.state = ProfileState::Idle;
+        }
+    }
+
+    fn loaded_for(&self, camera: &str) -> Option<&CameraProfiles> {
+        if !same_name(&self.camera, camera) {
+            return None;
+        }
+        match &self.state {
+            ProfileState::Ready(Some(profiles)) => Some(profiles),
+            _ => None,
+        }
+    }
+}
+
+/// The camera and picture-style rows of the Raw Defaults block, as chosen and not yet created.
 #[derive(Default)]
 pub(in crate::app) struct Form {
-    /// Cameras to choose from: the catalog's and the open photo's.
+    /// Cameras to choose from: the catalog's, the open photo's, and saved rules'.
     cameras: Vec<String>,
     camera: String,
     choice: DefaultChoice,
+    style_camera: String,
+    style: String,
+    style_choice: DefaultChoice,
+    camera_profiles: ProfileSlot,
+    style_profiles: ProfileSlot,
+}
+
+impl Form {
+    /// Cancels any in-flight camera profile listings when Preferences closes.
+    pub(in crate::app) fn cancel_profile_loads(&mut self) {
+        self.camera_profiles.cancel();
+        self.style_profiles.cancel();
+    }
+
+    fn slot(&self, kind: ProfileSlotKind) -> &ProfileSlot {
+        match kind {
+            ProfileSlotKind::CameraOverride => &self.camera_profiles,
+            ProfileSlotKind::PictureStyle => &self.style_profiles,
+        }
+    }
+
+    fn slot_mut(&mut self, kind: ProfileSlotKind) -> &mut ProfileSlot {
+        match kind {
+            ProfileSlotKind::CameraOverride => &mut self.camera_profiles,
+            ProfileSlotKind::PictureStyle => &mut self.style_profiles,
+        }
+    }
+
+    /// Loaded camera profiles matching `camera` from either slot, when already ready.
+    fn loaded_profiles_for(&self, camera: &str) -> Option<&CameraProfiles> {
+        self.camera_profiles
+            .loaded_for(camera)
+            .or_else(|| self.style_profiles.loaded_for(camera))
+    }
 }
 
 impl Editor {
@@ -153,6 +274,151 @@ impl Editor {
             })
         })
     }
+    /// Accepts a worker result from [`Self::ensure_camera_profiles`], dropping
+    /// stale generations or results for a superseded camera or library state.
+    pub(in crate::app) fn raw_default_profiles_ready(&mut self, listed: ListedCameraProfiles) {
+        let slot = self.preferences.raw_defaults.slot_mut(listed.slot);
+        if !slot.task.is_running()
+            || slot.task.id() != listed.generation
+            || !same_name(&slot.camera, &listed.camera)
+            || slot.fingerprint != listed.fingerprint
+        {
+            return;
+        }
+        slot.task.finish(listed.generation);
+        slot.state = ProfileState::Ready(listed.result);
+    }
+    /// Starts an off-UI-thread camera profile listing for `kind` when the
+    /// selected camera, open RAW photo or profile library fingerprint has changed.
+    fn ensure_camera_profiles(&mut self, kind: ProfileSlotKind, ctx: &egui::Context) {
+        let camera = match kind {
+            ProfileSlotKind::CameraOverride => self.preferences.raw_defaults.camera.clone(),
+            ProfileSlotKind::PictureStyle => self.preferences.raw_defaults.style_camera.clone(),
+        };
+        if camera.is_empty() {
+            let slot = self.preferences.raw_defaults.slot_mut(kind);
+            slot.task.invalidate();
+            slot.camera.clear();
+            slot.open_path = None;
+            slot.state = ProfileState::Idle;
+            return;
+        }
+        let fingerprint = self.profile_library.clone();
+        // Open-photo shortcut: only when the open photo is a real, non-rendered
+        // RAW matching this camera; keep embedded_dcp intact so converted DNGs
+        // list their embedded profiles and Adobe looks accurately.
+        let open_raw: Option<(PathBuf, Metadata)> = self
+            .document
+            .metadata
+            .as_ref()
+            .filter(|m| !m.is_rendered() && same_camera(&camera, m))
+            .map(|m| (self.document.path.clone().unwrap_or_default(), m.clone()));
+        let open_path = open_raw.as_ref().map(|(p, _)| p.clone());
+
+        {
+            let slot = self.preferences.raw_defaults.slot(kind);
+            if same_name(&slot.camera, &camera)
+                && slot.fingerprint == fingerprint
+                && slot.open_path == open_path
+                && !matches!(slot.state, ProfileState::Idle)
+            {
+                return;
+            }
+        }
+        // Reuse the other slot's finished result when both pickers target the same camera.
+        let other_kind = match kind {
+            ProfileSlotKind::CameraOverride => ProfileSlotKind::PictureStyle,
+            ProfileSlotKind::PictureStyle => ProfileSlotKind::CameraOverride,
+        };
+        let reused = {
+            let other = self.preferences.raw_defaults.slot(other_kind);
+            if same_name(&other.camera, &camera)
+                && other.fingerprint == fingerprint
+                && other.open_path == open_path
+                && let ProfileState::Ready(result) = &other.state
+            {
+                Some(result.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(result) = reused {
+            let slot = self.preferences.raw_defaults.slot_mut(kind);
+            slot.task.invalidate();
+            slot.camera = camera;
+            slot.fingerprint = fingerprint;
+            slot.open_path = open_path;
+            slot.state = ProfileState::Ready(result);
+            return;
+        }
+
+        let catalog_info = if open_raw.is_none() {
+            self.library.as_ref().map(|l| {
+                let catalog = l.session.catalog();
+                (catalog.location().clone(), catalog.opener().clone())
+            })
+        } else {
+            None
+        };
+        let (generation, cancel) = {
+            let slot = self.preferences.raw_defaults.slot_mut(kind);
+            slot.camera = camera.clone();
+            slot.fingerprint = fingerprint.clone();
+            slot.open_path = open_path;
+            slot.state = ProfileState::Loading;
+            slot.task.start()
+        };
+        let profiles_lib = self.libraries.profiles.clone();
+        let lenses = self.libraries.lenses.clone();
+        let open_meta = open_raw.map(|(_, m)| m);
+        let cam_fail = camera.clone();
+        let fp_fail = fingerprint.clone();
+        crate::app::task::spawn(
+            self.tx.clone(),
+            ctx.clone(),
+            move |events| {
+                let candidates = if open_meta.is_none() && !cancel.load(Ordering::Relaxed) {
+                    catalog_info
+                        .and_then(|(location, opener)| {
+                            opener
+                                .open(location)
+                                .and_then(|catalog| catalog.raw_paths_for_camera(&camera))
+                                .ok()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let result = load_camera_profiles(
+                    &camera,
+                    open_meta,
+                    &candidates,
+                    &profiles_lib,
+                    &lenses,
+                    &cancel,
+                );
+                if !cancel.load(Ordering::Relaxed) {
+                    let _ =
+                        events.send(Event::RawDefaultProfiles(Box::new(ListedCameraProfiles {
+                            slot: kind,
+                            generation,
+                            camera,
+                            fingerprint,
+                            result,
+                        })));
+                }
+            },
+            move |events, _| {
+                let _ = events.send(Event::RawDefaultProfiles(Box::new(ListedCameraProfiles {
+                    slot: kind,
+                    generation,
+                    camera: cam_fail,
+                    fingerprint: fp_fail,
+                    result: None,
+                })));
+            },
+        );
+    }
     /// Lists the cameras to choose from, when Preferences opens.
     pub(in crate::app) fn measure_raw_defaults(&mut self) {
         let mut cameras = self
@@ -166,13 +432,24 @@ impl Editor {
         {
             cameras.push(camera_name(m));
         }
-        for c in &self.raw_defaults.settings().cameras {
+        let settings = self.raw_defaults.settings();
+        for c in &settings.cameras {
             if !cameras.iter().any(|n| same_name(n, &c.camera)) {
                 cameras.push(c.camera.clone());
             }
         }
+        for s in &settings.styles {
+            if !cameras.iter().any(|n| same_name(n, &s.camera)) {
+                cameras.push(s.camera.clone());
+            }
+        }
         cameras.sort_by_key(|c| c.to_lowercase());
         let form = &mut self.preferences.raw_defaults;
+        // Re-check any previously offline/missing camera on each Preferences open.
+        form.camera_profiles.reset_missing();
+        form.style_profiles.reset_missing();
+        let before_camera = form.camera.clone();
+        let before_style_camera = form.style_camera.clone();
         // The open photo's camera first, as Lightroom does.
         let open = self
             .document
@@ -182,26 +459,67 @@ impl Editor {
         if !cameras.contains(&form.camera) {
             form.camera = open.or(cameras.first()).cloned().unwrap_or_default();
         }
-        // Shows the camera's own choice, ready to update.
-        if let Some(own) = self.raw_defaults.settings().camera_choice(&form.camera) {
+        // Shows the camera's own choice, ready to update; clears a previous
+        // camera's profile choice when switching to another camera.
+        if form.camera != before_camera {
+            choice_for_camera(&mut form.choice, settings.camera_choice(&form.camera));
+        } else if let Some(own) = settings.camera_choice(&form.camera) {
             form.choice = own.clone();
+        }
+        // Pre-select the open photo's camera and detected picture style when available.
+        if let Some(cam) = open {
+            form.style_camera = cam.clone();
+            if let Some(look) = self
+                .document
+                .metadata
+                .as_ref()
+                .and_then(|m| m.camera_look.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                form.style = look.to_string();
+            }
+        } else if !cameras.contains(&form.style_camera) {
+            form.style_camera = cameras.first().cloned().unwrap_or_default();
+        }
+        if form.style_camera != before_style_camera {
+            choice_for_camera(
+                &mut form.style_choice,
+                settings.style_choice(&form.style_camera, &form.style),
+            );
+        } else if let Some(own) = settings.style_choice(&form.style_camera, &form.style) {
+            form.style_choice = own.clone();
         }
         form.cameras = cameras;
     }
-    /// The Raw Defaults block of Preferences' Profiles & Presets page.
+    /// The Raw Defaults and Picture Style blocks of Preferences' Profiles & Presets page.
     pub(in crate::app) fn raw_defaults_block(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
         let mut settings = self.raw_defaults.settings().clone();
         let presets = self.presets.library.clone();
         let presets = &presets.presets;
+
+        if settings.camera_overrides {
+            self.ensure_camera_profiles(ProfileSlotKind::CameraOverride, &ctx);
+        }
+        self.ensure_camera_profiles(ProfileSlotKind::PictureStyle, &ctx);
+
+        let open_meta = self.document.metadata.clone();
+        let form = &mut self.preferences.raw_defaults;
+        let palette = theme::palette(ui.ctx());
+
         group(ui, "Raw Defaults");
         form_row(ui, "Master", |ui| {
-            choice_combo(
-                ui,
-                "raw-default-master",
-                "Master",
-                &mut settings.master,
-                presets,
-            );
+            dropdown_row(ui, |ui| {
+                choice_combo(
+                    ui,
+                    "raw-default-master",
+                    "Master",
+                    &mut settings.master,
+                    presets,
+                    None,
+                );
+            });
         });
         form_row(ui, "", |ui| {
             ui.checkbox(
@@ -209,7 +527,6 @@ impl Editor {
                 "Override global setting for specific camera",
             );
         });
-        let form = &mut self.preferences.raw_defaults;
         let on = settings.camera_overrides;
         let existing = settings.camera_choice(&form.camera).cloned();
         form_row(ui, "Camera", |ui| {
@@ -220,56 +537,82 @@ impl Editor {
                     form.camera.clone()
                 };
                 let before = form.camera.clone();
-                crate::app::ui::widgets::named_menu(
-                    crate::app::ui::widgets::dropdown(ui, "raw-default-camera")
-                        .width(240.)
-                        .selected_text(shown)
-                        .show_ui(ui, |ui| {
-                            for c in &form.cameras {
-                                ui.selectable_value(&mut form.camera, c.clone(), c);
-                            }
-                        }),
-                    "Camera",
-                );
-                // Picking a camera shows its own choice, to update.
-                if form.camera != before
-                    && let Some(own) = settings.camera_choice(&form.camera)
-                {
-                    form.choice = own.clone();
+                dropdown_row(ui, |ui| {
+                    fixed_width_slot(ui, 240., |ui| {
+                        widgets::keep_style(ui, |ui| {
+                            widgets::named_menu(
+                                widgets::dropdown(ui, "raw-default-camera")
+                                    .width(240.)
+                                    .truncate()
+                                    .selected_text(shown)
+                                    .show_ui(ui, |ui| {
+                                        for c in &form.cameras {
+                                            ui.selectable_value(&mut form.camera, c.clone(), c);
+                                        }
+                                    }),
+                                "Camera",
+                            );
+                        });
+                    });
+                });
+                // Picking a camera shows its own choice, or resets a previous camera's profile.
+                if form.camera != before {
+                    choice_for_camera(&mut form.choice, settings.camera_choice(&form.camera));
                 }
             });
         });
+        let camera_profiles = form.camera_profiles.loaded_for(&form.camera).cloned();
         let mut create = false;
         form_row(ui, "Default", |ui| {
             ui.add_enabled_ui(on && !form.camera.is_empty(), |ui| {
-                choice_combo(
-                    ui,
-                    "raw-default-camera-choice",
-                    "Default",
-                    &mut form.choice,
-                    presets,
-                );
-                let label = if existing.is_some() {
-                    "Update Default"
-                } else {
-                    "Create Default"
-                };
-                create = ui
-                    .add_enabled(
-                        existing.as_ref() != Some(&form.choice),
-                        egui::Button::new(label),
-                    )
-                    .clicked();
+                dropdown_row(ui, |ui| {
+                    choice_combo(
+                        ui,
+                        "raw-default-camera-choice",
+                        "Default",
+                        &mut form.choice,
+                        presets,
+                        camera_profiles.as_ref(),
+                    );
+                    let label = if existing.is_some() {
+                        "Update Default"
+                    } else {
+                        "Create Default"
+                    };
+                    create = ui
+                        .add_enabled(
+                            choice_ready(&form.choice, camera_profiles.as_ref())
+                                && existing
+                                    .as_ref()
+                                    .is_none_or(|e| !same_choice(e, &form.choice)),
+                            egui::Button::new(label).min_size(egui::vec2(116., DROPDOWN_HEIGHT)),
+                        )
+                        .clicked();
+                });
             });
         });
+        if on && !form.camera.is_empty() {
+            match &form.camera_profiles.state {
+                ProfileState::Loading => {
+                    form_row(ui, "", |ui| {
+                        widgets::spinner(ui, 13.);
+                        hint(ui, "Loading camera profiles…");
+                    });
+                }
+                ProfileState::Ready(None) => {
+                    form_row(ui, "", |ui| hint(ui, NO_ONLINE_RAW_HINT));
+                }
+                _ => {}
+            }
+        }
         if create {
             settings.set_camera(&form.camera, form.choice.clone());
         }
         let mut remove = None;
-        let palette = theme::palette(ui.ctx());
         for c in &settings.cameras {
+            let loaded = form.loaded_profiles_for(&c.camera);
             form_row(ui, "", |ui| {
-                if remove_button(ui, on).clicked() {
+                if remove_button(ui, on, "Remove this camera's default").clicked() {
                     remove = Some(c.camera.clone());
                 }
                 ui.add(
@@ -277,7 +620,7 @@ impl Editor {
                         egui::RichText::new(format!(
                             "{}: {}",
                             c.camera,
-                            choice_text(&c.choice, presets)
+                            choice_text(&c.choice, presets, loaded)
                         ))
                         .color(palette.tone(if on {
                             Tone::TEXT
@@ -298,6 +641,193 @@ impl Editor {
                 "Photos without an edit start from these, and Reset returns to them. Saved edits and Lightroom edits are kept.",
             );
         });
+
+        gap(ui);
+        group(ui, "Picture Style");
+        let style_existing = settings
+            .style_choice(&form.style_camera, &form.style)
+            .cloned();
+        form_row(ui, "Camera", |ui| {
+            ui.add_enabled_ui(!form.cameras.is_empty(), |ui| {
+                let shown = if form.style_camera.is_empty() {
+                    "No cameras in this catalog".to_string()
+                } else {
+                    form.style_camera.clone()
+                };
+                let before = form.style_camera.clone();
+                dropdown_row(ui, |ui| {
+                    fixed_width_slot(ui, 240., |ui| {
+                        widgets::keep_style(ui, |ui| {
+                            widgets::named_menu(
+                                widgets::dropdown(ui, "raw-default-style-camera")
+                                    .width(240.)
+                                    .truncate()
+                                    .selected_text(shown)
+                                    .show_ui(ui, |ui| {
+                                        for c in &form.cameras {
+                                            ui.selectable_value(
+                                                &mut form.style_camera,
+                                                c.clone(),
+                                                c,
+                                            );
+                                        }
+                                    }),
+                                "Picture Style Camera",
+                            );
+                        });
+                    });
+                });
+                if form.style_camera != before {
+                    choice_for_camera(
+                        &mut form.style_choice,
+                        settings.style_choice(&form.style_camera, &form.style),
+                    );
+                }
+            });
+        });
+
+        let style_profiles = form.style_profiles.loaded_for(&form.style_camera).cloned();
+        let suggestions = style_suggestions(
+            &form.style_camera,
+            style_profiles.as_ref(),
+            open_meta.as_ref(),
+        );
+        form_row(ui, "Picture Style", |ui| {
+            ui.add_enabled_ui(!form.style_camera.is_empty(), |ui| {
+                let before = form.style.clone();
+                dropdown_row(ui, |ui| {
+                    widgets::named(
+                        ui.add(
+                            dropdown_text_edit(&mut form.style)
+                                .desired_width(240.)
+                                .hint_text("e.g. Monochrome"),
+                        ),
+                        "Picture Style",
+                    );
+                    ui.add_enabled_ui(!suggestions.is_empty(), |ui| {
+                        widgets::keep_style(ui, |ui| {
+                            let response = widgets::named_menu(
+                                widgets::dropdown(ui, "raw-default-style-suggestions")
+                                    .width(116.)
+                                    .height(320.)
+                                    .selected_text("Styles")
+                                    .show_ui(ui, |ui| {
+                                        for (value, label) in &suggestions {
+                                            let selected =
+                                                form.style.trim().eq_ignore_ascii_case(value);
+                                            if ui.selectable_label(selected, label).clicked() {
+                                                form.style = value.clone();
+                                            }
+                                        }
+                                    }),
+                                "Known Picture Styles",
+                            );
+                            if suggestions.is_empty() {
+                                response.response.on_disabled_hover_text(
+                                    "No known picture styles for this camera; type the style name as your camera reports it.",
+                                );
+                            }
+                        });
+                    });
+                });
+                if form.style != before
+                    && let Some(own) = settings.style_choice(&form.style_camera, &form.style)
+                {
+                    form.style_choice = own.clone();
+                }
+            });
+        });
+        if let Some(m) = &open_meta
+            && let Some(look) = m
+                .camera_look
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        {
+            form_row(ui, "", |ui| {
+                hint(ui, &format!("Open photo: {} · {look}", camera_name(m)));
+            });
+        }
+        let mut create_style = false;
+        let can_create_style = !form.style_camera.is_empty() && !form.style.trim().is_empty();
+        form_row(ui, "Default", |ui| {
+            ui.add_enabled_ui(!form.style_camera.is_empty(), |ui| {
+                dropdown_row(ui, |ui| {
+                    choice_combo(
+                        ui,
+                        "raw-default-style-choice",
+                        "Picture Style Default",
+                        &mut form.style_choice,
+                        presets,
+                        style_profiles.as_ref(),
+                    );
+                    let label = if style_existing.is_some() {
+                        "Update Default"
+                    } else {
+                        "Create Default"
+                    };
+                    let enabled = can_create_style
+                        && choice_ready(&form.style_choice, style_profiles.as_ref())
+                        && style_existing
+                            .as_ref()
+                            .is_none_or(|e| !same_choice(e, &form.style_choice));
+                    create_style = ui
+                        .add_enabled(
+                            enabled,
+                            egui::Button::new(label).min_size(egui::vec2(116., DROPDOWN_HEIGHT)),
+                        )
+                        .clicked();
+                });
+            });
+        });
+        if !form.style_camera.is_empty() {
+            match &form.style_profiles.state {
+                ProfileState::Loading => {
+                    form_row(ui, "", |ui| {
+                        widgets::spinner(ui, 13.);
+                        hint(ui, "Loading camera profiles…");
+                    });
+                }
+                ProfileState::Ready(None) => {
+                    form_row(ui, "", |ui| hint(ui, NO_ONLINE_RAW_HINT));
+                }
+                _ => {}
+            }
+        }
+        if create_style {
+            settings.set_style(&form.style_camera, &form.style, form.style_choice.clone());
+        }
+        let mut remove_style: Option<(String, String)> = None;
+        for s in &settings.styles {
+            let loaded = form.loaded_profiles_for(&s.camera);
+            form_row(ui, "", |ui| {
+                if remove_button(ui, true, "Remove this picture style's default").clicked() {
+                    remove_style = Some((s.camera.clone(), s.style.clone()));
+                }
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!(
+                            "{} · {}: {}",
+                            s.camera,
+                            s.style,
+                            choice_text(&s.choice, presets, loaded)
+                        ))
+                        .color(palette.tone(Tone::TEXT)),
+                    )
+                    .truncate(),
+                );
+            });
+        }
+        if let Some((camera, style)) = remove_style {
+            settings.remove_style(&camera, &style);
+        }
+        form_row(ui, "", |ui| {
+            hint(
+                ui,
+                "Applied before camera and master defaults when a RAW photo’s in-camera picture style matches.",
+            );
+        });
+
         if settings != *self.raw_defaults.settings() {
             // Replaces any earlier choice's note.
             match self.set_raw_defaults(settings) {
@@ -311,19 +841,214 @@ impl Editor {
     }
 }
 
-/// A choice's name, marked when its preset is no longer installed.
-fn choice_text(choice: &DefaultChoice, presets: &[Preset]) -> String {
-    let missing = matches!(choice, DefaultChoice::Preset { id, .. }
-        if !presets.iter().any(|p| p.id == *id));
-    // Until the preset library has loaded, nothing is known to be missing.
-    if missing && !presets.is_empty() {
-        format!("{} (missing)", choice.label())
-    } else {
-        choice.label()
+/// Lists compatible camera profiles for `camera` off the UI thread using a real,
+/// non-rendered RAW `Metadata`: either the open photo's metadata (`open_meta`,
+/// keeping its `embedded_dcp`) or the first online matching RAW in `candidates`.
+fn load_camera_profiles(
+    camera: &str,
+    open_meta: Option<Metadata>,
+    candidates: &[PathBuf],
+    profiles_lib: &ProfileLibrary,
+    lenses: &LensProfiles,
+    cancel: &AtomicBool,
+) -> Option<CameraProfiles> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let metadata = match open_meta.filter(|m| !m.is_rendered() && same_camera(camera, m)) {
+        Some(m) => m,
+        None => {
+            let mut found = None;
+            for path in candidates {
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                if !path.is_file() || crate::photo::source(path) != Source::Raw {
+                    continue;
+                }
+                let meta = crate::photo::header_metadata(path, lenses)
+                    .or_else(|_| crate::photo::open(path, lenses).map(|raw| raw.metadata));
+                if let Ok(m) = meta
+                    && !m.is_rendered()
+                    && same_camera(camera, &m)
+                {
+                    found = Some(m);
+                    break;
+                }
+            }
+            found?
+        }
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let listed = profiles_lib.listed(&metadata);
+    let profiles = dedup_default_profiles(listed.profiles);
+    Some(CameraProfiles {
+        make: metadata.make,
+        profiles,
+        groups: listed.groups,
+    })
+}
+
+/// Drops `Camera Look (fitted)` and deduplicates profiles that would resolve to
+/// the same [`DefaultChoice::Profile`] (first wins, matching runtime resolution).
+fn dedup_default_profiles(profiles: Vec<Arc<CameraProfile>>) -> Vec<Arc<CameraProfile>> {
+    let mut seen_uuids: HashSet<String> = HashSet::new();
+    let mut seen_dcps: HashSet<String> = HashSet::new();
+    let mut out = Vec::with_capacity(profiles.len());
+    for p in profiles {
+        let Some(DefaultChoice::Profile { name, uuid }) = DefaultChoice::profile(&p) else {
+            continue;
+        };
+        let keep = match uuid.filter(|u| !u.is_empty()) {
+            Some(u) => seen_uuids.insert(u.to_ascii_lowercase()),
+            None => seen_dcps.insert(name.to_ascii_lowercase()),
+        };
+        if keep {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// Curated picture style suggestions `(value, label)` for `camera`: the open
+/// photo's detected `camera_look` first (when matching), then the vendor table
+/// from [`crate::raw::known_camera_looks`].
+fn style_suggestions(
+    camera: &str,
+    loaded: Option<&CameraProfiles>,
+    open_meta: Option<&Metadata>,
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    if let Some(m) = open_meta
+        && same_camera(camera, m)
+        && let Some(look) = m
+            .camera_look
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        && seen.insert(look.to_ascii_lowercase())
+    {
+        out.push((look.to_string(), format!("{look} (current photo)")));
+    }
+    let make = loaded
+        .map(|cp| cp.make.as_str())
+        .filter(|m| !m.is_empty())
+        .or_else(|| {
+            open_meta
+                .filter(|m| same_camera(camera, m))
+                .map(|m| m.make.as_str())
+                .filter(|m| !m.is_empty())
+        })
+        .or_else(|| camera.split_whitespace().next())
+        .unwrap_or("");
+    for &known in crate::raw::known_camera_looks(make) {
+        if seen.insert(known.to_ascii_lowercase()) {
+            out.push((known.to_string(), known.to_string()));
+        }
+    }
+    out
+}
+
+/// Updates a form's choice after switching cameras: loads the new camera's
+/// existing choice if any, otherwise resets any camera-specific `Profile`
+/// choice back to Adobe Default so another body's profile can never be saved.
+fn choice_for_camera(current: &mut DefaultChoice, existing: Option<&DefaultChoice>) {
+    match existing {
+        Some(own) => *current = own.clone(),
+        None if matches!(current, DefaultChoice::Profile { .. }) => {
+            *current = DefaultChoice::Adobe;
+        }
+        None => {}
     }
 }
-/// A small ✕ that removes a camera's row.
-fn remove_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
+
+/// Whether `choice` can currently be saved for the selected camera: fixed
+/// choices and presets always can, whereas a camera-specific `Profile` must be
+/// confirmed in the camera's loaded profile list.
+fn choice_ready(choice: &DefaultChoice, loaded: Option<&CameraProfiles>) -> bool {
+    match choice {
+        DefaultChoice::Profile { name, uuid } => {
+            loaded.is_some_and(|cp| find_loaded_profile(name, uuid.as_deref(), cp).is_some())
+        }
+        _ => true,
+    }
+}
+
+/// Whether two [`DefaultChoice`] values pick the same target, matching enhanced
+/// looks by UUID even if renamed since the rule was saved.
+fn same_choice(a: &DefaultChoice, b: &DefaultChoice) -> bool {
+    match (a, b) {
+        (
+            DefaultChoice::Profile { uuid: Some(ua), .. },
+            DefaultChoice::Profile { uuid: Some(ub), .. },
+        ) if !ua.is_empty() && !ub.is_empty() => ua.eq_ignore_ascii_case(ub),
+        (
+            DefaultChoice::Profile {
+                name: na,
+                uuid: None,
+            },
+            DefaultChoice::Profile {
+                name: nb,
+                uuid: None,
+            },
+        ) => na.eq_ignore_ascii_case(nb),
+        _ => a == b,
+    }
+}
+
+/// Resolves a stored [`DefaultChoice::Profile`] against `loaded` (matching
+/// enhanced looks by UUID so renamed looks show their live name).
+fn find_loaded_profile<'a>(
+    name: &str,
+    uuid: Option<&str>,
+    loaded: &'a CameraProfiles,
+) -> Option<&'a Arc<CameraProfile>> {
+    match uuid.filter(|u| !u.is_empty()) {
+        Some(u) => loaded.profiles.iter().find(|p| {
+            p.enhanced
+                .as_ref()
+                .is_some_and(|e| e.uuid.eq_ignore_ascii_case(u))
+        }),
+        None => loaded
+            .profiles
+            .iter()
+            .find(|p| p.enhanced.is_none() && p.name.eq_ignore_ascii_case(name)),
+    }
+}
+
+/// A choice's display name, resolving renamed looks against `loaded` and
+/// marking profiles or presets known to be missing.
+fn choice_text(
+    choice: &DefaultChoice,
+    presets: &[Preset],
+    loaded: Option<&CameraProfiles>,
+) -> String {
+    match choice {
+        DefaultChoice::Preset { id, .. } => {
+            let missing = !presets.iter().any(|p| p.id == *id);
+            // Until the preset library has loaded, nothing is known to be missing.
+            if missing && !presets.is_empty() {
+                format!("{} (missing)", choice.label())
+            } else {
+                choice.label()
+            }
+        }
+        DefaultChoice::Profile { name, uuid } => match loaded {
+            Some(cp) => match find_loaded_profile(name, uuid.as_deref(), cp) {
+                Some(p) => cp.groups.entry(p).title,
+                None => format!("{name} (missing)"),
+            },
+            None => name.clone(),
+        },
+        _ => choice.label(),
+    }
+}
+
+/// A small ✕ that removes a camera or picture style row.
+fn remove_button(ui: &mut egui::Ui, enabled: bool, tip: &str) -> egui::Response {
     let palette = theme::palette(ui.ctx());
     let sense = if enabled {
         egui::Sense::click()
@@ -348,52 +1073,125 @@ fn remove_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
         13.,
         tint,
     );
-    response.on_hover_text("Remove this camera's default")
+    response.on_hover_text(tip)
 }
-/// Adobe Default, Camera Settings, RAWmakase Default or a Develop preset, by group.
-/// `name` names it for screen readers.
+
+/// Allocates a fixed-width slot inside a horizontal row so a truncating
+/// [`widgets::dropdown`] never expands past `width` and pushes trailing buttons
+/// off the card.
+fn fixed_width_slot(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, DROPDOWN_HEIGHT),
+        egui::Layout::left_to_right(egui::Align::Center),
+        add,
+    );
+}
+
+/// Adobe Default, Camera Settings, RAWmakase Default, optional compatible
+/// camera profiles (never for Master), and Develop presets by group.
+/// `name` names the control for screen readers.
 fn choice_combo(
     ui: &mut egui::Ui,
     id: &str,
     name: &str,
     choice: &mut DefaultChoice,
     presets: &[Preset],
+    profiles: Option<&CameraProfiles>,
 ) {
-    crate::app::ui::widgets::keep_style(ui, |ui| {
-        crate::app::ui::widgets::named_menu(
-            crate::app::ui::widgets::dropdown(ui, id)
-                .width(240.)
-                .height(360.)
-                .selected_text(choice_text(choice, presets))
-                .show_ui(ui, |ui| {
-                    for fixed in [
-                        DefaultChoice::Adobe,
-                        DefaultChoice::CameraSettings,
-                        DefaultChoice::Rawmakase,
-                    ] {
-                        let label = fixed.label();
-                        ui.selectable_value(choice, fixed, label);
-                    }
-                    let caption = theme::palette(ui.ctx()).tone(Tone::FAINT);
-                    let mut last_group = None;
-                    for p in presets {
-                        if last_group != Some(&p.group) {
-                            ui.separator();
-                            let title = if p.group.is_empty() {
-                                "User Presets"
-                            } else {
-                                &p.group
-                            };
-                            ui.label(egui::RichText::new(title).size(text::SMALL).color(caption));
-                            last_group = Some(&p.group);
+    let selected_label = choice_text(choice, presets, profiles);
+    fixed_width_slot(ui, 240., |ui| {
+        widgets::keep_style(ui, |ui| {
+            widgets::named_menu(
+                widgets::dropdown(ui, id)
+                    .width(240.)
+                    .truncate()
+                    .height(360.)
+                    .selected_text(selected_label)
+                    .show_ui(ui, |ui| {
+                        ui.spacing_mut().interact_size.y = DROPDOWN_HEIGHT - space::XS;
+                        for fixed in [
+                            DefaultChoice::Adobe,
+                            DefaultChoice::CameraSettings,
+                            DefaultChoice::Rawmakase,
+                        ] {
+                            let label = fixed.label();
+                            ui.selectable_value(choice, fixed, label);
                         }
-                        let value = DefaultChoice::preset(p);
-                        let label = crate::presets::display_name(&p.name);
-                        ui.selectable_value(choice, value, label);
-                    }
-                }),
-            name,
-        );
+                        let caption = theme::palette(ui.ctx()).tone(Tone::FAINT);
+                        if let Some(cp) = profiles
+                            && !cp.profiles.is_empty()
+                        {
+                            let mut top: Vec<(String, DefaultChoice)> = Vec::new();
+                            let mut groups: Vec<(String, Vec<(String, DefaultChoice)>)> =
+                                Vec::new();
+                            for p in &cp.profiles {
+                                let Some(value) = DefaultChoice::profile(p) else {
+                                    continue;
+                                };
+                                let entry = cp.groups.entry(p);
+                                match entry.group {
+                                    None => top.push((entry.title, value)),
+                                    Some(g) => match groups.iter_mut().find(|(n, _)| *n == g) {
+                                        Some((_, items)) => items.push((entry.title, value)),
+                                        None => groups.push((g, vec![(entry.title, value)])),
+                                    },
+                                }
+                            }
+                            groups.sort_by_key(|(g, _)| (g.to_lowercase(), g.clone()));
+                            if !top.is_empty() || !groups.is_empty() {
+                                ui.separator();
+                                ui.label(
+                                    egui::RichText::new("Camera Profiles")
+                                        .size(text::SMALL)
+                                        .color(caption),
+                                );
+                                for (title, value) in top {
+                                    let selected = same_choice(choice, &value);
+                                    if ui.selectable_label(selected, title).clicked() {
+                                        *choice = value;
+                                    }
+                                }
+                                for (group_name, items) in groups {
+                                    let holds_selected =
+                                        items.iter().any(|(_, v)| same_choice(choice, v));
+                                    let mut label = egui::RichText::new(group_name);
+                                    if holds_selected {
+                                        label = label.strong();
+                                    }
+                                    ui.menu_button(label, |ui| {
+                                        for (title, value) in items {
+                                            let selected = same_choice(choice, &value);
+                                            if ui.selectable_label(selected, title).clicked() {
+                                                *choice = value;
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                        let mut last_group = None;
+                        for p in presets {
+                            if last_group != Some(&p.group) {
+                                ui.separator();
+                                let title = if p.group.is_empty() {
+                                    "User Presets"
+                                } else {
+                                    &p.group
+                                };
+                                ui.label(
+                                    egui::RichText::new(title).size(text::SMALL).color(caption),
+                                );
+                                last_group = Some(&p.group);
+                            }
+                            let value = DefaultChoice::preset(p);
+                            let label = crate::presets::display_name(&p.name);
+                            ui.selectable_value(choice, value, label);
+                        }
+                    }),
+                name,
+            );
+        });
     });
 }
 
@@ -753,6 +1551,805 @@ mod tests {
         assert_eq!(
             header.recipe,
             defaults.resolve(&header.metadata, &profiles).recipe
+        );
+    }
+
+    #[test]
+    fn picture_style_rule_updates_live_preserves_saved_edits_and_resets_to_style()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let raw = dir.path().join("photo.RAF");
+        std::fs::write(&raw, b"identity fixture")?;
+        let path = dir.path().join("photos.rawmakase");
+        let mut catalog = crate::catalog::Catalog::create(&path)?;
+        catalog.add_folder(dir.path())?;
+        let id = catalog.photos()?[0].id;
+        drop(catalog);
+
+        let ctx = egui::Context::default();
+        let mut m = x100f();
+        m.camera_look = Some("Classic Chrome".into());
+        let ps = profiles(&m);
+        let standard = ps
+            .iter()
+            .find(|p| p.name == open::STANDARD)
+            .cloned()
+            .unwrap();
+        let adobe = Recipe::with_profiles(&m, &ps);
+
+        let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
+        editor.library = Some(Box::new(crate::app::library::Library::load(
+            &path,
+            ctx.clone(),
+        )?));
+        editor.document.reset(Some(id));
+        let (generation, _) = editor.document.start_load();
+        for event in [
+            Event::Header(Box::new(LoadedHeader {
+                from: Default::default(),
+                id: generation,
+                file: crate::storage::Identity::read(&raw).ok(),
+                path: raw.clone(),
+                metadata: m.clone(),
+                recipe: adobe.clone(),
+                export: Default::default(),
+                status: "Original".into(),
+            })),
+            Event::Profiles {
+                id: generation,
+                profiles: ps.clone(),
+                errors: Vec::new(),
+                groups: Default::default(),
+                imported: false,
+            },
+        ] {
+            editor.tx.send(event).unwrap();
+        }
+        editor.events(&ctx);
+        assert_eq!(*editor.document.edit.recipe(), adobe);
+
+        // Library preview defaults fingerprint changes when a style rule is added.
+        let before_preview = format!("{:?}", editor.preview_defaults().develop);
+        let mut settings = RawDefaults::default();
+        settings.set_style(
+            "Fujifilm X100F",
+            "Classic Chrome",
+            DefaultChoice::profile(&standard).unwrap(),
+        );
+        editor.set_raw_defaults(settings).unwrap();
+        let after_preview = format!("{:?}", editor.preview_defaults().develop);
+        assert_ne!(before_preview, after_preview);
+
+        // Unedited photo updates live to the style rule's profile, even with camera_overrides off.
+        assert_eq!(
+            editor
+                .document
+                .edit
+                .recipe()
+                .profile
+                .as_ref()
+                .map(|p| p.name.as_str()),
+            Some(open::STANDARD)
+        );
+        assert!(!editor.document.edit.save_state().needs_save());
+
+        // User edits and saves: changing raw defaults leaves the saved edit untouched.
+        let before = editor.document.edit.recipe().clone();
+        editor.document.edit.setup_mut().exposure = 0.4;
+        editor.commit_edit(before, None);
+        assert!(editor.flush());
+        let saved_recipe = editor.document.edit.recipe().clone();
+
+        let mut other = RawDefaults::default();
+        other.set_style("Fujifilm X100F", "Classic Chrome", DefaultChoice::Rawmakase);
+        editor.set_raw_defaults(other).unwrap();
+        assert_eq!(*editor.document.edit.recipe(), saved_recipe);
+
+        // Reset returns to the current picture style default.
+        editor.reset_settings();
+        assert_eq!(
+            *editor.document.edit.recipe(),
+            editor.raw_defaults.resolve(&m, &ps).recipe
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn jpeg_open_for_same_camera_skips_rendered_shortcut_and_uses_catalog_raw() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let chart_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/corpus/charts/synthetic-d65.dng");
+        let dng_path = dir.path().join("chart.dng");
+        std::fs::copy(&chart_src, &dng_path)?;
+        let raw_meta = crate::photo::open(&dng_path, &Default::default())?.metadata;
+        let cam = camera_name(&raw_meta);
+
+        // Open photo is a JPEG from the exact same camera (`source == Source::Rendered`).
+        let mut jpeg_meta = raw_meta.clone();
+        jpeg_meta.source = Source::Rendered;
+        assert!(jpeg_meta.is_rendered());
+
+        // `load_camera_profiles` must ignore the rendered open photo and probe the catalog RAW.
+        let cancel = AtomicBool::new(false);
+        let listed = load_camera_profiles(
+            &cam,
+            Some(jpeg_meta.clone()),
+            std::slice::from_ref(&dng_path),
+            &ProfileLibrary::none(),
+            &Default::default(),
+            &cancel,
+        )
+        .expect("should fall back to catalog RAW when open photo is rendered");
+        assert_eq!(listed.make, raw_meta.make);
+        assert!(
+            listed
+                .profiles
+                .iter()
+                .any(|p| p.name == open::STANDARD || p.name == open::COLOR)
+        );
+        assert!(
+            !listed
+                .profiles
+                .iter()
+                .any(|p| crate::camera_profiles::fitted::is_fitted(p))
+        );
+
+        // Without any catalog RAW, a rendered open photo alone yields None (no fake profiles).
+        let none = load_camera_profiles(
+            &cam,
+            Some(jpeg_meta),
+            &[],
+            &ProfileLibrary::none(),
+            &Default::default(),
+            &cancel,
+        );
+        assert!(none.is_none());
+        Ok(())
+    }
+
+    /// Builds a minimal valid DCP byte blob for `camera` named `name`.
+    fn synthetic_dcp(camera: &str, name: &str) -> Arc<[u8]> {
+        let mut cam = camera.as_bytes().to_vec();
+        cam.push(0);
+        let mut pname = name.as_bytes().to_vec();
+        pname.push(0);
+        let matrix: Vec<u8> = [10000i32, 0, 0, 0, 10000, 0, 0, 0, 10000]
+            .into_iter()
+            .flat_map(|n| [n.to_le_bytes(), 10000i32.to_le_bytes()].concat())
+            .collect();
+        let entries: Vec<(u16, u16, u32, Vec<u8>)> = vec![
+            (50708, 2, cam.len() as u32, cam),
+            (50721, 10, 9, matrix.clone()),
+            (50778, 3, 1, 21u16.to_le_bytes().to_vec()),
+            (50936, 2, pname.len() as u32, pname),
+            (50964, 10, 9, matrix),
+        ];
+        let ifd_at = 8u32;
+        let mut values_at = ifd_at + 2 + 12 * entries.len() as u32 + 4;
+        let mut out = b"II\x52\x43".to_vec();
+        out.extend(ifd_at.to_le_bytes());
+        out.extend((entries.len() as u16).to_le_bytes());
+        let mut values: Vec<u8> = Vec::new();
+        for (tag, kind, count, v) in entries {
+            out.extend(tag.to_le_bytes());
+            out.extend(kind.to_le_bytes());
+            out.extend(count.to_le_bytes());
+            if v.len() <= 4 {
+                out.extend(v.iter().copied().chain([0; 4]).take(4));
+            } else {
+                out.extend(values_at.to_le_bytes());
+                values.extend(&v);
+                values_at += v.len() as u32;
+            }
+        }
+        out.extend(0u32.to_le_bytes());
+        out.extend(values);
+        Arc::from(out)
+    }
+
+    #[test]
+    fn converted_dng_with_embedded_adobe_standard_lists_and_resolves_profiles() {
+        let mut m = x100f();
+        m.embedded_dcp = Some(synthetic_dcp("Fujifilm X100F", "Adobe Standard"));
+        let cancel = AtomicBool::new(false);
+        let listed = load_camera_profiles(
+            "Fujifilm X100F",
+            Some(m.clone()),
+            &[],
+            &ProfileLibrary::none(),
+            &Default::default(),
+            &cancel,
+        )
+        .expect("open non-rendered DNG shortcut succeeds");
+        // Embedded Adobe Standard is preserved (not stripped) and deduplicated.
+        let std_count = listed
+            .profiles
+            .iter()
+            .filter(|p| p.name == "Adobe Standard")
+            .count();
+        assert_eq!(std_count, 1);
+
+        // Resolving a DefaultChoice::Profile targeting that embedded profile works.
+        let choice = DefaultChoice::Profile {
+            name: "Adobe Standard".into(),
+            uuid: None,
+        };
+        let mut settings = RawDefaults::default();
+        settings.set_style("Fujifilm X100F", "Classic Chrome", choice);
+        let mut photo_meta = m;
+        photo_meta.camera_look = Some("Classic Chrome".into());
+        let resolved = DevelopDefaults::load(settings).resolve(&photo_meta, &listed.profiles);
+        assert_eq!(resolved.note, None);
+        assert_eq!(
+            resolved.recipe.profile.as_ref().map(|p| p.name.as_str()),
+            Some("Adobe Standard")
+        );
+    }
+
+    #[test]
+    fn stale_and_cancelled_camera_profile_results_are_dropped() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
+        let fp = editor.profile_library.clone();
+
+        // Start a task on PictureStyle slot.
+        let (gen1, _) = {
+            let slot = editor
+                .preferences
+                .raw_defaults
+                .slot_mut(ProfileSlotKind::PictureStyle);
+            slot.camera = "Nikon Z f".into();
+            slot.fingerprint = fp.clone();
+            slot.state = ProfileState::Loading;
+            slot.task.start()
+        };
+        // Supersede with gen2.
+        let (gen2, _) = editor
+            .preferences
+            .raw_defaults
+            .slot_mut(ProfileSlotKind::PictureStyle)
+            .task
+            .start();
+
+        let dummy = || {
+            Some(CameraProfiles {
+                make: "Nikon".into(),
+                profiles: Vec::new(),
+                groups: Default::default(),
+            })
+        };
+        // Stale generation is dropped and slot stays Loading.
+        editor.raw_default_profiles_ready(ListedCameraProfiles {
+            slot: ProfileSlotKind::PictureStyle,
+            generation: gen1,
+            camera: "Nikon Z f".into(),
+            fingerprint: fp.clone(),
+            result: dummy(),
+        });
+        assert!(matches!(
+            editor.preferences.raw_defaults.style_profiles.state,
+            ProfileState::Loading
+        ));
+
+        // Wrong camera is dropped even on current generation.
+        editor.raw_default_profiles_ready(ListedCameraProfiles {
+            slot: ProfileSlotKind::PictureStyle,
+            generation: gen2,
+            camera: "Sony ILCE-7M4".into(),
+            fingerprint: fp.clone(),
+            result: dummy(),
+        });
+        assert!(matches!(
+            editor.preferences.raw_defaults.style_profiles.state,
+            ProfileState::Loading
+        ));
+
+        // Closing Preferences cancels in-flight loads and clears busy state.
+        editor.preferences.raw_defaults.cancel_profile_loads();
+        assert!(
+            !editor
+                .preferences
+                .raw_defaults
+                .style_profiles
+                .task
+                .is_running()
+        );
+        assert!(matches!(
+            editor.preferences.raw_defaults.style_profiles.state,
+            ProfileState::Idle
+        ));
+        // Late arrival after cancel is dropped.
+        editor.raw_default_profiles_ready(ListedCameraProfiles {
+            slot: ProfileSlotKind::PictureStyle,
+            generation: gen2,
+            camera: "Nikon Z f".into(),
+            fingerprint: fp,
+            result: dummy(),
+        });
+        assert!(matches!(
+            editor.preferences.raw_defaults.style_profiles.state,
+            ProfileState::Idle
+        ));
+    }
+
+    #[test]
+    fn renamed_look_displays_live_name_by_uuid_without_mutating_defaults() {
+        let mut look = open::color(&x100f()).unwrap();
+        look.name = "My New Name".into();
+        look.enhanced.as_mut().unwrap().uuid = "UUID-RENAME-1".into();
+        let loaded = CameraProfiles {
+            make: "Nikon".into(),
+            profiles: vec![Arc::new(look)],
+            groups: Default::default(),
+        };
+        let stored = DefaultChoice::Profile {
+            name: "Old Look Name".into(),
+            uuid: Some("UUID-RENAME-1".into()),
+        };
+        assert_eq!(choice_text(&stored, &[], Some(&loaded)), "My New Name");
+        assert!(same_choice(
+            &stored,
+            &DefaultChoice::Profile {
+                name: "My New Name".into(),
+                uuid: Some("uuid-rename-1".into()),
+            }
+        ));
+        let gone = DefaultChoice::Profile {
+            name: "Deleted Look".into(),
+            uuid: Some("UUID-GONE".into()),
+        };
+        assert_eq!(
+            choice_text(&gone, &[], Some(&loaded)),
+            "Deleted Look (missing)"
+        );
+    }
+
+    #[test]
+    fn offline_cache_resets_on_reopen_and_camera_switch_clears_foreign_profile() {
+        let ctx = egui::Context::default();
+        let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
+
+        // 1. A cached "no online RAW" (`Ready(None)`) resets to `Idle` on close and reopen,
+        //    whereas `Ready(Some(_))` remains cached.
+        editor.preferences.raw_defaults.camera_profiles.state = ProfileState::Ready(None);
+        editor.preferences.raw_defaults.style_profiles.state =
+            ProfileState::Ready(Some(CameraProfiles {
+                make: "Fujifilm".into(),
+                profiles: Vec::new(),
+                groups: Default::default(),
+            }));
+        editor.preferences.raw_defaults.cancel_profile_loads();
+        assert!(matches!(
+            editor.preferences.raw_defaults.camera_profiles.state,
+            ProfileState::Idle
+        ));
+        assert!(matches!(
+            editor.preferences.raw_defaults.style_profiles.state,
+            ProfileState::Ready(Some(_))
+        ));
+
+        editor.preferences.raw_defaults.style_profiles.state = ProfileState::Ready(None);
+        editor.measure_raw_defaults();
+        assert!(matches!(
+            editor.preferences.raw_defaults.style_profiles.state,
+            ProfileState::Idle
+        ));
+
+        // 2. Switching to another camera with no saved rule clears a camera-specific Profile
+        //    choice back to Adobe Default, while keeping fixed choices and presets.
+        let mut profile_choice = DefaultChoice::Profile {
+            name: "Camera Classic Chrome".into(),
+            uuid: None,
+        };
+        choice_for_camera(&mut profile_choice, None);
+        assert_eq!(profile_choice, DefaultChoice::Adobe);
+
+        let mut preset_choice = DefaultChoice::Preset {
+            id: "builtin:1".into(),
+            name: "Lighten".into(),
+        };
+        choice_for_camera(&mut preset_choice, None);
+        assert!(matches!(preset_choice, DefaultChoice::Preset { .. }));
+
+        // 3. `choice_ready` refuses a Profile choice when no profiles are loaded or when
+        //    the profile is missing from the selected camera's loaded list.
+        let fuji_only = DefaultChoice::Profile {
+            name: "Camera Classic Chrome".into(),
+            uuid: None,
+        };
+        assert!(!choice_ready(&fuji_only, None));
+        let empty_loaded = CameraProfiles {
+            make: "Sony".into(),
+            profiles: Vec::new(),
+            groups: Default::default(),
+        };
+        assert!(!choice_ready(&fuji_only, Some(&empty_loaded)));
+        assert!(choice_ready(&DefaultChoice::Adobe, None));
+    }
+
+    #[test]
+    fn raw_defaults_controls_align_and_master_never_lists_camera_profiles() {
+        use crate::app::testing::centre;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|s| s.animation_time = 0.);
+        let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
+        let mut m = x100f();
+        m.camera_look = Some("Classic Chrome".into());
+        let ps = profiles(&m);
+        editor.document.metadata = Some(m);
+        editor.document.profiles = ps.clone();
+        editor.raw_defaults = Arc::new(DevelopDefaults::with_presets(
+            RawDefaults {
+                camera_overrides: true,
+                ..Default::default()
+            },
+            |_| None,
+        ));
+        editor.measure_raw_defaults();
+        // Pre-seed ready profiles on both slots so no worker runs during layout check.
+        let ready = ProfileState::Ready(Some(CameraProfiles {
+            make: "Fujifilm".into(),
+            profiles: ps,
+            groups: Default::default(),
+        }));
+        let fp = editor.profile_library.clone();
+        for kind in [
+            ProfileSlotKind::CameraOverride,
+            ProfileSlotKind::PictureStyle,
+        ] {
+            let slot = editor.preferences.raw_defaults.slot_mut(kind);
+            slot.camera = "Fujifilm X100F".into();
+            slot.fingerprint = fp.clone();
+            slot.open_path = Some(PathBuf::new());
+            slot.state = ready.clone();
+        }
+        editor.preferences.open = true;
+        editor.preferences.tab = crate::app::preferences::Tab::Profiles;
+
+        let mut run_frame = || {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000., 800.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| editor.preferences_window(ui.ctx()),
+            );
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.expect("accesskit on")
+        };
+        let _ = run_frame();
+        let tree = run_frame();
+
+        let node = |name: &str| {
+            tree.nodes
+                .iter()
+                .map(|(_, n)| n)
+                .find(|n| n.label() == Some(name))
+                .cloned()
+                .unwrap_or_else(|| panic!("no AccessKit node labeled {name:?}"))
+        };
+        let bounds = |n: &egui::accesskit::Node| n.bounds().expect("node bounds");
+        let style_cam = node("Picture Style Camera");
+        let style_input = node("Picture Style");
+        let style_suggestions = node("Known Picture Styles");
+        let style_default = node("Picture Style Default");
+
+        // Left edges of the three stacked Picture Style controls line up.
+        assert!(
+            (bounds(&style_cam).x0 - bounds(&style_input).x0).abs() < 1.,
+            "camera x0={} vs style x0={}",
+            bounds(&style_cam).x0,
+            bounds(&style_input).x0
+        );
+        assert!(
+            (bounds(&style_input).x0 - bounds(&style_default).x0).abs() < 1.,
+            "style x0={} vs default x0={}",
+            bounds(&style_input).x0,
+            bounds(&style_default).x0
+        );
+        // Picture Style text field and Known Picture Styles dropdown share vertical middle and height.
+        let h = |n: &egui::accesskit::Node| bounds(n).y1 - bounds(n).y0;
+        assert!(
+            (centre(&style_input).y - centre(&style_suggestions).y).abs() < 1.,
+            "text y={} vs styles dropdown y={}",
+            centre(&style_input).y,
+            centre(&style_suggestions).y
+        );
+        assert!(
+            (h(&style_input) - h(&style_suggestions)).abs() < 1.,
+            "text height={} vs styles dropdown height={}",
+            h(&style_input),
+            h(&style_suggestions)
+        );
+        // Trailing controls (Styles dropdown and Create/Update Default buttons) share right edges
+        // and sit on the middle of their row's control.
+        let mut create_btns: Vec<_> = tree
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .filter(|n| n.label() == Some("Create Default") || n.label() == Some("Update Default"))
+            .cloned()
+            .collect();
+        create_btns.sort_by(|a, b| centre(a).y.total_cmp(&centre(b).y));
+        assert_eq!(create_btns.len(), 2, "Camera + Picture Style buttons");
+        let style_create_btn = &create_btns[1];
+        assert!(
+            (bounds(&style_suggestions).x1 - bounds(style_create_btn).x1).abs() < 1.,
+            "styles x1={} vs create button x1={}",
+            bounds(&style_suggestions).x1,
+            bounds(style_create_btn).x1
+        );
+        assert!(
+            (centre(&style_default).y - centre(style_create_btn).y).abs() < 1.,
+            "default dropdown y={} vs create button y={}",
+            centre(&style_default).y,
+            centre(style_create_btn).y
+        );
+        // Dropdown width stays bounded at 240 pt even for long profile names.
+        assert!(
+            bounds(&style_default).x1 - bounds(&style_default).x0 <= 242.,
+            "dropdown grew past 240: {:?}",
+            bounds(&style_default)
+        );
+    }
+
+    /// Raw Defaults & Picture Style Preferences states, for `RAWMAKASE_UI_SHOTS`
+    /// ([`crate::app::ui::shots`]).
+    #[test]
+    fn shots_of_picture_style_raw_defaults() {
+        use crate::raw_defaults::{CameraDefault, StyleDefault};
+        let seed_profiles = |e: &mut Editor, camera: &str, result: Option<CameraProfiles>| {
+            let fp = e.profile_library.clone();
+            let open_path = e
+                .document
+                .metadata
+                .as_ref()
+                .filter(|m| !m.is_rendered() && same_camera(camera, m))
+                .map(|_| e.document.path.clone().unwrap_or_default());
+            for kind in [
+                ProfileSlotKind::CameraOverride,
+                ProfileSlotKind::PictureStyle,
+            ] {
+                let slot = e.preferences.raw_defaults.slot_mut(kind);
+                slot.camera = camera.into();
+                slot.fingerprint = fp.clone();
+                slot.open_path = open_path.clone();
+                slot.state = ProfileState::Ready(result.clone());
+            }
+        };
+
+        // 1. Empty state (no catalog cameras, no rules, disabled controls).
+        crate::app::ui::shots::shot(
+            "raw-defaults-empty",
+            egui::vec2(1000., 760.),
+            |e, _| {
+                e.onboarding.visible = false;
+                e.preferences.open = true;
+                e.preferences.tab = crate::app::preferences::Tab::Profiles;
+                e.measure_raw_defaults();
+            },
+            |e, ctx| e.preferences_window(ctx),
+        );
+
+        // 2. Populated state: camera overrides on, picture style rules, open photo detected style hint.
+        crate::app::ui::shots::shot(
+            "raw-defaults-populated",
+            egui::vec2(1000., 760.),
+            move |e, _| {
+                let mut m = x100f();
+                m.camera_look = Some("Classic Chrome".into());
+                let ps = profiles(&m);
+                e.document.metadata = Some(m);
+                e.document.profiles = ps.clone();
+                e.raw_defaults = Arc::new(DevelopDefaults::with_presets(
+                    RawDefaults {
+                        master: DefaultChoice::Adobe,
+                        camera_overrides: true,
+                        cameras: vec![CameraDefault {
+                            camera: "Fujifilm X100F".into(),
+                            choice: DefaultChoice::Profile {
+                                name: open::STANDARD.into(),
+                                uuid: None,
+                            },
+                        }],
+                        styles: vec![
+                            StyleDefault {
+                                camera: "Fujifilm X100F".into(),
+                                style: "Classic Chrome".into(),
+                                choice: DefaultChoice::Rawmakase,
+                            },
+                            StyleDefault {
+                                camera: "NIKON Z f".into(),
+                                style: "Monochrome".into(),
+                                choice: DefaultChoice::Profile {
+                                    name: "My Nikon B&W".into(),
+                                    uuid: Some("UUID-NIKON-BW".into()),
+                                },
+                            },
+                        ],
+                    },
+                    |_| None,
+                ));
+                e.onboarding.visible = false;
+                e.preferences.open = true;
+                e.preferences.tab = crate::app::preferences::Tab::Profiles;
+                e.measure_raw_defaults();
+                seed_profiles(
+                    e,
+                    "Fujifilm X100F",
+                    Some(CameraProfiles {
+                        make: "Fujifilm".into(),
+                        profiles: ps,
+                        groups: Default::default(),
+                    }),
+                );
+            },
+            |e, ctx| e.preferences_window(ctx),
+        );
+
+        // 3. Long names + missing profile + no online RAW message.
+        crate::app::ui::shots::shot(
+            "raw-defaults-missing-and-offline",
+            egui::vec2(1000., 760.),
+            move |e, _| {
+                e.raw_defaults = Arc::new(DevelopDefaults::with_presets(
+                    RawDefaults {
+                        master: DefaultChoice::Adobe,
+                        camera_overrides: true,
+                        cameras: vec![CameraDefault {
+                            camera: "OM Digital Solutions OM-1 Mark II".into(),
+                            choice: DefaultChoice::Profile {
+                                name: "Custom Studio Portrait Warm Film Emulation Profile v3"
+                                    .into(),
+                                uuid: Some("UUID-MISSING-1".into()),
+                            },
+                        }],
+                        styles: vec![StyleDefault {
+                            camera: "OM Digital Solutions OM-1 Mark II".into(),
+                            style: "Monochrome (Color Filter Red / High Contrast)".into(),
+                            choice: DefaultChoice::Profile {
+                                name: "Custom Studio Monochrome Tri-X 400 Film Profile".into(),
+                                uuid: Some("UUID-MISSING-2".into()),
+                            },
+                        }],
+                    },
+                    |_| None,
+                ));
+                e.onboarding.visible = false;
+                e.preferences.open = true;
+                e.preferences.tab = crate::app::preferences::Tab::Profiles;
+                e.measure_raw_defaults();
+                seed_profiles(e, "OM Digital Solutions OM-1 Mark II", None);
+            },
+            |e, ctx| e.preferences_window(ctx),
+        );
+
+        // 4. Camera overrides OFF while Picture Style rules stay active + missing profile marker.
+        crate::app::ui::shots::shot(
+            "raw-defaults-overrides-off-and-missing",
+            egui::vec2(1000., 760.),
+            move |e, _| {
+                let m = x100f();
+                let ps = profiles(&m);
+                e.document.metadata = Some(m);
+                e.document.profiles = ps.clone();
+                e.raw_defaults = Arc::new(DevelopDefaults::with_presets(
+                    RawDefaults {
+                        master: DefaultChoice::Adobe,
+                        camera_overrides: false,
+                        cameras: vec![CameraDefault {
+                            camera: "Fujifilm X100F".into(),
+                            choice: DefaultChoice::Rawmakase,
+                        }],
+                        styles: vec![StyleDefault {
+                            camera: "Fujifilm X100F".into(),
+                            style: "Acros".into(),
+                            choice: DefaultChoice::Profile {
+                                name: "Deleted B&W Look".into(),
+                                uuid: Some("UUID-GONE".into()),
+                            },
+                        }],
+                    },
+                    |_| None,
+                ));
+                e.onboarding.visible = false;
+                e.preferences.open = true;
+                e.preferences.tab = crate::app::preferences::Tab::Profiles;
+                e.measure_raw_defaults();
+                seed_profiles(
+                    e,
+                    "Fujifilm X100F",
+                    Some(CameraProfiles {
+                        make: "Fujifilm".into(),
+                        profiles: ps,
+                        groups: Default::default(),
+                    }),
+                );
+            },
+            |e, ctx| e.preferences_window(ctx),
+        );
+
+        // 5. Full unclipped panel shot of both Raw Defaults and Picture Style cards
+        //    (showing all Picture Style rule rows, detected open-photo hint, and `(missing)` marker).
+        crate::app::ui::shots::shot(
+            "raw-defaults-full-cards",
+            egui::vec2(660., 760.),
+            move |e, _| {
+                let mut m = x100f();
+                m.camera_look = Some("Classic Chrome".into());
+                let ps = profiles(&m);
+                e.document.metadata = Some(m);
+                e.document.profiles = ps.clone();
+                e.raw_defaults = Arc::new(DevelopDefaults::with_presets(
+                    RawDefaults {
+                        master: DefaultChoice::Adobe,
+                        camera_overrides: true,
+                        cameras: vec![CameraDefault {
+                            camera: "Fujifilm X100F".into(),
+                            choice: DefaultChoice::Profile {
+                                name: open::STANDARD.into(),
+                                uuid: None,
+                            },
+                        }],
+                        styles: vec![
+                            StyleDefault {
+                                camera: "Fujifilm X100F".into(),
+                                style: "Classic Chrome".into(),
+                                choice: DefaultChoice::Rawmakase,
+                            },
+                            StyleDefault {
+                                camera: "Fujifilm X100F".into(),
+                                style: "Acros".into(),
+                                choice: DefaultChoice::Profile {
+                                    name: "Deleted B&W Look".into(),
+                                    uuid: Some("UUID-GONE".into()),
+                                },
+                            },
+                            StyleDefault {
+                                camera: "NIKON Z f".into(),
+                                style: "Monochrome".into(),
+                                choice: DefaultChoice::Profile {
+                                    name: "My Nikon B&W".into(),
+                                    uuid: Some("UUID-NIKON-BW".into()),
+                                },
+                            },
+                        ],
+                    },
+                    |_| None,
+                ));
+                e.measure_raw_defaults();
+                seed_profiles(
+                    e,
+                    "Fujifilm X100F",
+                    Some(CameraProfiles {
+                        make: "Fujifilm".into(),
+                        profiles: ps,
+                        groups: Default::default(),
+                    }),
+                );
+            },
+            |e, ctx| {
+                crate::app::ui::shots::panel(ctx, 640., |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(space::M, space::L);
+                    ui.spacing_mut().button_padding = egui::vec2(space::L, space::S);
+                    ui.spacing_mut().interact_size.y = crate::app::ui::design::size::FIELD;
+                    egui::Frame::new()
+                        .inner_margin(egui::Margin {
+                            left: 16,
+                            right: 16,
+                            top: 16,
+                            bottom: 16,
+                        })
+                        .show(ui, |ui| {
+                            crate::app::preferences::cards(ui, |ui| e.raw_defaults_block(ui));
+                        });
+                });
+            },
         );
     }
 }

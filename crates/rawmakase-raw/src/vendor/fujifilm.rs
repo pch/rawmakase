@@ -380,8 +380,33 @@ fn note_short(notes: &[u8], tag: u16) -> Option<u16> {
     })
 }
 
+/// Fujifilm film simulation names offered as suggestions for picture-style
+/// defaults. Emitted names are stable persisted keys.
+pub(crate) const KNOWN_LOOKS: &[&str] = &[
+    "Provia",
+    "Velvia",
+    "Astia",
+    "Classic Chrome",
+    "Pro Neg. Hi",
+    "Pro Neg. Std",
+    "Classic Neg.",
+    "Nostalgic Neg.",
+    "Eterna",
+    "Eterna Bleach Bypass",
+    "Reala Ace",
+    "Acros",
+    "Acros + Ye",
+    "Acros + R",
+    "Acros + G",
+    "Monochrome",
+    "Monochrome + Ye",
+    "Monochrome + R",
+    "Monochrome + G",
+    "Sepia",
+];
+
 /// The film simulation of the maker notes: a black and white one is in Saturation
-/// (0x1003), a color one in FilmMode (0x1401).
+/// (0x1003), a color one in FilmMode (0x1401) (ExifTool's FujiFilm tag documentation).
 pub(crate) fn film_simulation(notes: &[u8]) -> Option<String> {
     let mono = note_short(notes, 0x1003).and_then(|v| {
         Some(match v {
@@ -442,6 +467,33 @@ mod tests {
         assert_eq!(film_simulation(&acros).as_deref(), Some("Acros"));
         assert_eq!(film_simulation(&notes(&[(0x1401, 0x7777)])), None);
         assert_eq!(film_simulation(b"other"), None);
+        // Pin every emitted film simulation name and verify KNOWN_LOOKS matches.
+        for &(tag, code, want) in &[
+            (0x1401u16, 0u16, "Provia"),
+            (0x1401, 0x200, "Velvia"),
+            (0x1401, 0x100, "Astia"),
+            (0x1401, 0x500, "Pro Neg. Std"),
+            (0x1401, 0x501, "Pro Neg. Hi"),
+            (0x1401, 0x600, "Classic Chrome"),
+            (0x1401, 0x700, "Eterna"),
+            (0x1401, 0x800, "Classic Neg."),
+            (0x1401, 0x900, "Eterna Bleach Bypass"),
+            (0x1401, 0xa00, "Nostalgic Neg."),
+            (0x1401, 0xb00, "Reala Ace"),
+            (0x1003, 0x300, "Monochrome"),
+            (0x1003, 0x301, "Monochrome + R"),
+            (0x1003, 0x302, "Monochrome + Ye"),
+            (0x1003, 0x303, "Monochrome + G"),
+            (0x1003, 0x310, "Sepia"),
+            (0x1003, 0x500, "Acros"),
+            (0x1003, 0x501, "Acros + R"),
+            (0x1003, 0x502, "Acros + Ye"),
+            (0x1003, 0x503, "Acros + G"),
+        ] {
+            let n = notes(&[(tag, code)]);
+            assert_eq!(film_simulation(&n).as_deref(), Some(want));
+            assert!(KNOWN_LOOKS.contains(&want), "missing {want}");
+        }
     }
 
     /// A header directory of `records`.

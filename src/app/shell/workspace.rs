@@ -31,6 +31,7 @@ impl Editor {
             || self.folder_sync.is_reviewing()
             || self.file_ops.dialog_open()
             || self.auto_stack_open()
+            || self.capture_time_open()
             || self.keyword_dialog_open()
             || self.smart_editor_open()
             || self.collection_dialog_open()
@@ -133,6 +134,10 @@ impl Editor {
     /// Whether the Library's Auto-Stack by Capture Time window is open.
     pub(in crate::app) fn auto_stack_open(&self) -> bool {
         self.library.as_ref().is_some_and(|l| l.auto_stack_open())
+    }
+    /// Whether the Library's Edit Capture Time window is open.
+    pub(in crate::app) fn capture_time_open(&self) -> bool {
+        self.library.as_ref().is_some_and(|l| l.capture_time_open())
     }
     /// Whether a window of the Library's keywords is open: a keyword set's
     /// or a keyword's.
@@ -476,12 +481,16 @@ impl Editor {
                 self.follow_edit_frame(&mut frame);
             }
             // The panels on the right run up to the bar; the toolbar sits
-            // over the photo alone.
+            // under the photos.
             self.develop_side_panels(ui);
             self.follow_edit_frame(&mut frame);
             if self.chrome.shown(self.module) {
                 self.toolbar(ui);
             }
+            // Reference View's panel docks inside the room above the
+            // toolbar, beside the photo's view, so the toolbar runs under
+            // both photos and they line up.
+            self.reference_panel(ui);
             self.follow_edit_frame(&mut frame);
             self.develop_photo(ui);
             // Last in the frame's edit: the steps move the photo the frame ends on.
@@ -491,6 +500,8 @@ impl Editor {
         }
         // The sliders went (the Library, the panel hidden) with a label held.
         self.end_peek_not_drawn();
+        // As the toolbar's Before button, held.
+        self.end_before_peek_not_drawn();
         if self.chrome.hidden(self.module) {
             title_bar_pad(ui);
         }
@@ -1252,18 +1263,21 @@ impl Editor {
             });
             return;
         }
-        // Develop's tools, Before view, clipping warning and preset preview
-        // stay in Develop.
+        // Develop's tools, Before view, clipping warning, Sharpening view and
+        // preset preview stay in Develop.
         if self.view.tool() != Tool::None
             || self.view.compare.shows_before()
             || self.view.compare == crate::app::develop::before_after::Compare::CameraThumbnail
             || self.view.clipping != Default::default()
+            || self.view.sharpening_preview.is_some()
             || self.presets.preview.is_some()
         {
             self.view.set_tool(Tool::None);
             self.view.compare = Default::default();
             self.view.clipping.clear();
+            self.view.sharpening_preview = None;
             self.presets.preview = None;
+            self.looks.hover = None;
             self.schedule();
         }
         // On the photo's backdrop with Develop's margin, under the toolbar.
@@ -1785,21 +1799,23 @@ impl Editor {
                     self.navigate(-1);
                 }
             }
-            // Y: Before/After left and right, Option+Y top and bottom, Shift+Y
-            // split. By what the key types: egui-winit gives the key's place when
-            // Option types a character it can't name (`key_match`).
+            // As in Lightroom, Y: Before/After left and right; Option+Y top
+            // and bottom; Shift+Y split. By what the key types:
+            // egui-winit gives the key's place when Option types a character it
+            // can't name (`key_match`).
             if let Some((i, _)) = self.keys(ctx).take_first(&[
                 &b::BEFORE_AFTER_LEFT_RIGHT,
                 &b::BEFORE_AFTER_TOP_BOTTOM,
                 &b::BEFORE_AFTER_SPLIT,
             ]) {
                 use crate::app::develop::before_after::{Axis, Compare};
-                let view = [
-                    Compare::SideBySide(Axis::LeftRight),
-                    Compare::SideBySide(Axis::TopBottom),
-                    Compare::Split(Axis::LeftRight),
-                ][i];
-                self.set_compare(self.view.compare.toggled(view));
+                match i {
+                    0 => self.toggle_side_by_side(Axis::LeftRight),
+                    1 => self.toggle_side_by_side(Axis::TopBottom),
+                    _ => {
+                        self.set_compare(self.view.compare.toggled(Compare::Split(Axis::LeftRight)))
+                    }
+                }
             }
             copy = self.keys(ctx).take(&b::COPY_SETTINGS).is_some();
             paste = self.keys(ctx).take(&b::PASTE_SETTINGS).is_some();

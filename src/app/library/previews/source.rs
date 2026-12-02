@@ -96,12 +96,19 @@ impl EditSource {
         Ok(start.resolve(m, &profiles)?.recipe)
     }
     /// Identifies this edit, developed by this build's RAW decoder
-    /// (`raw::developed`), in the preview cache.
+    /// (`raw::developed`) and, for a converted negative, its conversion
+    /// ([`crate::develop::negatives_rendered`]), in the preview cache.
     pub(crate) fn tag(&self) -> String {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         match self {
-            Self::Recipe(saved) => ("stored recipe", saved.identity).hash(&mut h),
+            Self::Recipe(saved) => {
+                ("stored recipe", saved.identity).hash(&mut h);
+                // Only a converted negative's: the rest keep their previews.
+                if saved.recipe.negative.is_some() {
+                    crate::develop::negatives_rendered().hash(&mut h);
+                }
+            }
             Self::Unreadable(why) => ("unreadable", why).hash(&mut h),
             Self::Lightroom(text) => ("lightroom", text).hash(&mut h),
             Self::Defaults(PreviewDefaults { develop, profiles }) => {

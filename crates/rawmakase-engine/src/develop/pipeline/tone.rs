@@ -408,6 +408,10 @@ impl CurveSet {
         let sliders = crate::develop::local_tone::Sliders::of(r);
         let mr = measure_recipe(im, r);
         let mut copy: Option<MeasuredCopy<'_>> = None;
+        // A rendered file's map is fitted to its white pinned at 1; a converted scan's
+        // white follows its highlights as a RAW's does ([`photo_measures`]), so its map
+        // is a RAW's too.
+        let map_rendered = lut.measures.rendered && im.image.metadata.hdr_source.is_none();
         // The base reads what the measures read, and Exposure.
         let base =
             crate::develop::local_tone::LocalToneMap::needed(sliders, local_tone).then(|| {
@@ -433,9 +437,7 @@ impl CurveSet {
                         let lum = colors.par_iter().map(|c| scene(*c)).collect();
                         crate::develop::local_tone::MapBase::new(lum, size)
                             .with_crop(map_crop)
-                            .with_rendered(
-                                small.metadata.is_rendered() && small.metadata.hdr_source.is_none(),
-                            )
+                            .with_rendered(map_rendered)
                             .with_exposure(r.exposure)
                     }),
                     None => {
@@ -448,6 +450,7 @@ impl CurveSet {
                                 scene(scene_color(p, r, &lut, camera, None))
                             })
                             .with_crop(map_crop)
+                            .with_rendered(map_rendered)
                             .with_exposure(r.exposure),
                         )
                     }
@@ -462,7 +465,7 @@ impl CurveSet {
             )
         });
         let shift_dark = r.shadows != 0. || local_tone;
-        let shift_white = r.highlights != 0. && !r.hdr.is_active() && !im.metadata.is_rendered();
+        let shift_white = r.highlights != 0. && !r.hdr.is_active() && !lut.measures.rendered;
         if (shift_dark || shift_white)
             && let (Some(map), Some(base)) = (&lut.local, &base)
         {
@@ -627,11 +630,16 @@ impl CurveSet {
         });
         lut.measure(measures, dehazing, r);
         if measures_contrast_pivot(r) {
-            // It reads what the measures read, and Dehaze.
-            let measure = || contrast_pivot(im, r, camera, &lut.measures, haze);
-            lut.photo.contrast_pivot = match &measured {
-                Some(m) => m.pivot(r.effects.dehaze, measure),
-                None => measure(),
+            lut.photo.contrast_pivot = if im.metadata.is_rendered() {
+                // Rendered files keep their Lightroom-calibrated post-profile pivot,
+                // which reads what the measures read, and Dehaze.
+                let measure = || contrast_pivot(im, r, camera, &lut.measures, haze);
+                match &measured {
+                    Some(m) => m.pivot(r.effects.dehaze, measure),
+                    None => measure(),
+                }
+            } else {
+                lut.measures.contrast_pivot
             };
             lut.basic = basic_tone(r, &lut.photo);
             if let Some(hdr) = &mut lut.hdr {
@@ -759,7 +767,13 @@ fn cached_photo_measures(
         );
     };
     let mr = measure_recipe(im, r);
-    let key = crate::develop::stage_cache::MeasuresKey::new(copy, im.unretouched, &mr, camera);
+    let key = crate::develop::stage_cache::MeasuresKey::new(
+        copy,
+        im.unretouched,
+        im.signed_measured,
+        &mr,
+        camera,
+    );
     // Not locked while measuring, whose parallel work may run other renders' tasks.
     let cache = || {
         cache
@@ -846,9 +860,12 @@ pub(super) fn photo_measures(
     // A neutral whose last channel just clips (highlight recovery rebuilds the others
     // up to it): the sensor clips at 1 in camera values divided by the as-shot white
     // balance, before the recipe's. Measured on the synthetic chart, whose white
-    // balance is not neutral. A converted negative's white is the conversion's
-    // instead, its `dmax` at 1 in every channel: the sensor's clip is the film base,
-    // the scene's darkest end.
+    // balance is not neutral. A converted negative has no such clip: the sensor's is
+    // the film base, the scene's darkest end, and the film holds highlights as far as
+    // it was exposed. Its white is its own brightest (the maximum above, at the
+    // as-shot white balance), but no lower than the conversion's `dmax` at 1 in every
+    // channel. Highlights Auto leaves above 1, metering the midtones, then roll off
+    // into the white point as a photo's below its sensor's clip do.
     let (white, white_camera) = match shot_camera.negative {
         Some(_) => (
             crate::develop::negative::WHITE,
@@ -869,10 +886,16 @@ pub(super) fn photo_measures(
         &base_lut,
         None,
     ));
+    let white = match shot_camera.negative {
+        Some(_) => white.max(max),
+        None => white,
+    };
     // A rendered file's white curve is Camera Raw's default rendering at keys 0, which
     // its pseudo-scene was made with (`develop::rendered`), whatever the scene measures:
-    // so the file renders back as it is at default settings.
-    let rendered = metadata.is_rendered();
+    // so the file renders back as it is at default settings. Not a converted scan's:
+    // its light is the conversion's, a positive of the film, which is measured as a
+    // RAW's is, its white following its highlights.
+    let rendered = metadata.is_rendered() && shot_camera.negative.is_none();
     let sensor_crop =
         crate::develop::local_tone::active_crop_rect(small).filter(|&[x0, y0, x1, y1]| {
             // Tiny sub-percent sensor margins are already clamped at raw resolution by
@@ -1044,6 +1067,43 @@ pub(super) fn photo_measures(
         let k_dark = (dark_slice.len() - 1) / 1000;
         *dark_slice.select_nth_unstable_by(k_dark, f32::total_cmp).1
     };
+    let contrast_pivot = if rendered {
+        crate::develop::basic_tone::TYPICAL_PIVOT
+    } else {
+        // Camera Raw 18.7 measures a raw photo's Contrast pivot on the linear ProPhoto
+        // scene input (at Exposure 0, before the scene tone stage, profile curve and
+        // Dehaze) box-reduced to `MAX_EDGE` (128 px) without `clip_at_black` so zero-mean
+        // high-ISO shadow read noise averages cleanly instead of rectifying upward.
+        let signed_raw = match im.signed_measured {
+            Some(copy) => std::borrow::Cow::Borrowed(copy.as_ref()),
+            None => std::borrow::Cow::Owned(super::signed_measurement_source(
+                Source::new(im.untextured.unwrap_or(im.image)),
+                edge,
+                !r.file_lens_correction_left_out(&im.metadata),
+            )),
+        };
+        let signed_copy = apply_negative_crop(signed_raw, &mr);
+        let signed_img = &signed_copy.image;
+        let signed_sensor_crop = crate::develop::local_tone::active_crop_rect(signed_img)
+            .filter(|&[x0, y0, x1, y1]| (x1 - x0) * (y1 - y0) < signed_img.pixels.len() * 98 / 100);
+        let signed_crop = signed_copy.combined_crop(signed_sensor_crop);
+        let [sx0, sy0, sx1, sy1] =
+            signed_crop.unwrap_or([0, 0, signed_img.width as usize, signed_img.height as usize]);
+        let sw = signed_img.width as usize;
+        let mut lums = Vec::with_capacity((sx1 - sx0) * (sy1 - sy0));
+        for y in sy0..sy1 {
+            let row = y * sw;
+            for x in sx0..sx1 {
+                let pro = exposure_stage(
+                    scene_color(signed_img.pixels[row + x], &base, &lut, camera, None),
+                    &lut,
+                    None,
+                );
+                lums.push(crate::develop::basic_tone::scene_luminance(pro));
+            }
+        }
+        crate::develop::basic_tone::scene_pivot(&lums)
+    };
     crate::develop::scene_tone::PhotoMeasures {
         sensor_white: if rendered { 0. } else { white.max(1e-6).log2() },
         // Highlights rebuilt above the sensor's clip do not raise it.
@@ -1054,6 +1114,7 @@ pub(super) fn photo_measures(
         whites_p99: crate::develop::local_tone::level(whites_p99),
         whites_p01: crate::develop::local_tone::level(whites_p01),
         rendered,
+        contrast_pivot,
     }
 }
 /// The haze Dehaze uses (`scene_tone::Haze`), on the scene values `photo_measures`
@@ -1419,6 +1480,9 @@ pub(super) fn contrast_pivot(
     measures: &crate::develop::scene_tone::PhotoMeasures,
     haze: Option<Arc<crate::develop::scene_tone::Haze>>,
 ) -> f32 {
+    if !im.metadata.is_rendered() {
+        return measures.contrast_pivot;
+    }
     let mr = measure_recipe(im, r);
     let copy = MeasuredCopy::for_recipe(im, &mr);
     let small = &copy.image;
@@ -1471,11 +1535,7 @@ pub(super) fn contrast_pivot(
         ),
     };
     let pivot = crate::develop::basic_tone::photo_pivot(&blocks);
-    if small.metadata.is_rendered() {
-        crate::develop::basic_tone::rendered_pivot(pivot)
-    } else {
-        pivot
-    }
+    crate::develop::basic_tone::rendered_pivot(pivot)
 }
 pub(super) fn apply_reference_curves(
     rgb: [f32; 3],
@@ -1502,7 +1562,7 @@ pub(super) fn curve_input(
     local: Option<&LocalDelta>,
 ) -> [f32; 3] {
     let p = mul(crate::camera_profiles::RGB_TO_PRO, rgb).map(|v| srgb_encode(v.clamp(0., 1.)));
-    let p = lut.basic.as_ref().map_or(p, |b| b.apply(p));
+    let p = lut.basic.as_ref().map_or(p, |b| b.apply_smooth(p));
     let p = match local {
         Some(d) if local::uses(d, &local::TONE_SLOTS) => local::tone(d, p, &lut.photo),
         _ => p,
