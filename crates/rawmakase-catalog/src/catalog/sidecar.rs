@@ -697,6 +697,27 @@ fn stem_xmp_path(file: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Resolves the actual on-disk filename casing of an existing regular file
+/// without changing its parent path or scanning its directory. On case-insensitive
+/// filesystems (Windows NTFS, default macOS APFS), `existing()` probes `.xmp`
+/// before `.XMP` and `Path::is_file` matches either; reading the canonical
+/// filename preserves an existing uppercase `.XMP` spelling in place.
+fn preserve_on_disk_name(parent: &Path, path: PathBuf) -> PathBuf {
+    let Some(found_name) = path.file_name() else {
+        return path;
+    };
+    if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
+        return path;
+    }
+    if let Ok(canon) = std::fs::canonicalize(&path)
+        && let Some(disk_name) = canon.file_name()
+        && caseless(disk_name) == caseless(found_name)
+    {
+        return parent.join(disk_name);
+    }
+    path
+}
+
 /// Resolves which sidecar path `file` should write to, honoring any existing
 /// unshared sidecar (preserving its `.xmp`/`.XMP` casing) and avoiding shared
 /// stem collisions between multiple RAWs in the same folder.
@@ -742,6 +763,7 @@ pub fn write_target(file: &Path, naming: SidecarNaming) -> WriteTarget {
     };
 
     if let Some(found) = sidecars(file).into_iter().next() {
+        let found = preserve_on_disk_name(parent, found);
         let is_full = found
             .file_name()
             .zip(full_key)
