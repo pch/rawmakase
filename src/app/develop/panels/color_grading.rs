@@ -496,12 +496,12 @@ fn hue_saturation_fields(
         &saturation_name,
     )
     .on_hover_text(saturation_name);
-    // A field reports a change for text that isn't a number, and for an arrow
-    // key past its end, which the limits undo. Only a number the field moved,
-    // and that moves the value, sets it: neither names a step, and neither snaps
-    // a fractional value the field shows rounded.
+    // A field reports a change for text that isn't a number, and an arrow key
+    // past its end leaves the number past it. Only a number the field moved
+    // within its limits, and that moves the value, sets it: neither names a
+    // step, and neither snaps a fractional value the field shows rounded.
     if hue.changed()
-        && degrees != shown[0]
+        && degrees.clamp(*HUE_DEGREES.start(), *HUE_DEGREES.end()) != shown[0]
         && let Some(hue) = values::hue_from_degrees(degrees)
         && hue != grade[0]
     {
@@ -509,7 +509,7 @@ fn hue_saturation_fields(
         name_step(step, rules::hue_step(region, hue));
     }
     if saturation.changed()
-        && percent != shown[1]
+        && percent.clamp(*SATURATION_PERCENT.start(), *SATURATION_PERCENT.end()) != shown[1]
         && let Some(saturation) = values::saturation_from_percent(percent)
         && saturation != grade[1]
     {
@@ -621,7 +621,7 @@ fn luminance_rail(
         &format!("{} Luminance", region.title()),
     )
     .changed()
-        && percent != shown
+        && percent.clamp(*LUMINANCE_PERCENT.start(), *LUMINANCE_PERCENT.end()) != shown
         && let Some(typed) = values::luminance_from_percent(percent)
     {
         *value = typed;
@@ -1272,6 +1272,27 @@ mod tests {
             );
             assert_eq!(grade[slot], stored, "{label}: {grade:?}");
             assert_eq!(h.step.given(), Some((name.into(), value.into())), "{label}");
+        }
+    }
+
+    #[test]
+    fn an_arrow_past_a_fields_end_keeps_a_fractional_value() {
+        let (up, down) = (|| key(egui::Key::ArrowUp), || key(egui::Key::ArrowDown));
+        for (field, start, input) in [
+            (HUE, [359.4 / 360., 0.3, 0.], up()),
+            (HUE, [1., 0.3, 0.], down()),
+            (HUE, [0.4 / 360., 0.3, 0.], down()),
+            (SATURATION, [0.5, 0.996, 0.], up()),
+            (SATURATION, [0.5, 0.004, 0.], down()),
+            (LUMINANCE, [0.5, 0.3, 0.996], up()),
+            (LUMINANCE, [0.5, 0.3, -0.996], down()),
+        ] {
+            let what = format!("{field:?} {start:?} {input:?}");
+            assert_eq!(
+                field_input(start, field.0, field.1, input),
+                (start, None),
+                "{what}"
+            );
         }
     }
 }
