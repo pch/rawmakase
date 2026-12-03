@@ -17,6 +17,14 @@ impl Editor {
             self.document.point_color_pick.invalidate();
         }
         while let Ok(event) = self.rx.try_recv() {
+            // A presented frame is handled here, whatever becomes of it below.
+            if let Event::Rendered {
+                preview: worker::Preview::Texture { published, .. },
+                ..
+            } = &event
+            {
+                self.renderer.seen(*published);
+            }
             match event {
                 Event::ProfileDownloaded { id, result } => self.profile_downloaded(id, result),
                 Event::CatalogWorking(message) => {
@@ -405,6 +413,7 @@ impl Editor {
                             size,
                             navigator,
                             hdr,
+                            ..
                         } => self.set_presented(region, (id, size), navigator, hdr, orientation),
                     }
                     // Zoomed in, only regions render: a whole frame of an Alt view under

@@ -386,6 +386,9 @@ pub(crate) enum Preview {
         /// The HDR master's preview of the same view, when the job asked for it
         /// (`RenderJob::hdr`) and the GPU renders it.
         hdr: Option<HdrTexture>,
+        /// The renderer's number for this frame, in the order it sends them; the UI
+        /// notes it once handled ([`Renderer::seen`](super::worker::Renderer::seen)).
+        published: u64,
     },
 }
 /// An HDR master's preview presented on the GPU (`PreviewRenderer::render_hdr_to`):
@@ -557,6 +560,11 @@ pub(crate) struct RenderJob {
     pub ai: Option<crate::develop::AiSource>,
     /// Presented textures the viewport draws until this job's preview arrives.
     pub drawn: Vec<egui::TextureId>,
+    /// The number of the last presented frame the UI had handled, taken or not,
+    /// when `drawn` was noted (`Preview::Texture::published`): frames published
+    /// after it may be about to be drawn, so this job writes none of them.
+    /// [`Renderer::submit`](super::worker::Renderer::submit) sets it.
+    pub seen: u64,
     /// Also present the HDR master's preview, held to this display headroom: where
     /// the viewport is due to show the master (`Editor::hdr_preview_due`).
     pub hdr: Option<f32>,

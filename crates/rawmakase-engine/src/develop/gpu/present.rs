@@ -79,7 +79,8 @@ pub struct Frame {
     pub texture: wgpu::Texture,
     /// Changes whenever the texture is written, see [`Processor::generation`].
     pub generation: u64,
-    pub navigator: Option<wgpu::Texture>,
+    /// The minimap's copy and its generation, as `texture`'s.
+    pub navigator: Option<(wgpu::Texture, u64)>,
     /// As [`crate::rendered::Rendered::histogram`] of the finished pixels.
     pub histogram: Box<Histogram>,
     /// Width, height and RGB bytes of the reduced copy for thumbnails.
@@ -871,10 +872,8 @@ impl Processor {
                           edge: u32,
                           encoder: &mut wgpu::CommandEncoder| {
             let (rw, rh) = quality::output_size(cw, ch, edge.max(1));
-            let target = presenter
-                .target(&device, kind, rw, rh, &display.drawn)
-                .texture
-                .clone();
+            let target = presenter.target(&device, kind, rw, rh, &display.drawn);
+            let (target, generation) = (target.texture.clone(), target.generation);
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Reduce bindings"),
                 layout: &presenter.reduce_layout,
@@ -898,7 +897,7 @@ impl Processor {
             pass.set_pipeline(&presenter.reduce);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(rw.div_ceil(16), rh.div_ceil(16), 1);
-            target
+            (target, generation)
         };
         let navigator = display
             .navigator
@@ -906,12 +905,12 @@ impl Processor {
             .map(|edge| reduce(Kind::Navigator, &view, edge, &mut encoder));
         let thumbnail = display.thumbnail.filter(|_| photo_only(true)).map(|edge| {
             let source = plain.as_ref().map_or(&view, |(_, view)| view);
-            let texture = reduce(Kind::Thumbnail, source, edge, &mut encoder);
+            let (texture, _) = reduce(Kind::Thumbnail, source, edge, &mut encoder);
             readback(&device, &mut encoder, &texture, "Thumbnail readback")
         });
         let scope = display.scope.filter(|_| photo_only(true)).map(|edge| {
             let source = plain.as_ref().map_or(&view, |(_, view)| view);
-            let texture = reduce(Kind::Scope, source, edge, &mut encoder);
+            let (texture, _) = reduce(Kind::Scope, source, edge, &mut encoder);
             readback(&device, &mut encoder, &texture, "Vectorscope readback")
         });
         let samples = photo_only(display.samples).then(|| {

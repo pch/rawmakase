@@ -599,6 +599,7 @@ impl Editor {
             overlay: crate::app::worker::Overlay::None,
             ai: job.ai,
             drawn,
+            seen: 0,
             hdr: job.hdr,
             measure_crop: None,
         });

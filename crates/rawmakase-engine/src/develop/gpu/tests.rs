@@ -1533,7 +1533,7 @@ fn check_presented_previews(w: u32, h: u32, ca_only: bool) -> Result<()> {
                 let moved: u32 = gpu.iter().zip(cpu).map(|(a, b)| a.abs_diff(*b)).sum();
                 assert!(moved <= total / 50 + 2, "{label}: histogram moved {moved}");
             }
-            let navigator = frame.navigator.as_ref().unwrap();
+            let (navigator, _) = frame.navigator.as_ref().unwrap();
             assert_eq!(navigator.width().max(navigator.height()), 20);
             let (tw, th, bytes) = frame.thumbnail.as_ref().unwrap();
             assert_eq!(((*tw).max(*th), bytes.len()), (30, (tw * th * 3) as usize));

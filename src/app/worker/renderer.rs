@@ -99,6 +99,8 @@ enum Shot {
     Frame {
         texture: wgpu::Texture,
         generation: u64,
+        /// The minimap's copy, valid likewise.
+        navigator: Option<Box<(wgpu::Texture, u64)>>,
         preview: Presented,
         histogram: Box<crate::rendered::Histogram>,
         /// The vectorscope's copy, when the job that rendered it asked.
@@ -142,6 +144,7 @@ impl Shown {
             Shot::Frame {
                 texture,
                 generation,
+                navigator,
                 preview,
                 scope,
                 hdr,
@@ -160,6 +163,7 @@ impl Shown {
                     && self.monitor == job.monitor
                     && self.navigator == job.navigator
                     && held(texture, *generation)
+                    && navigator.as_deref().is_none_or(|(t, g)| held(t, *g))
                     // The HDR master's preview at the headroom asked for, or none.
                     && preview.hdr.map(|h| h.headroom) == job.hdr
                     && hdr.as_deref().is_none_or(|(t, g)| held(t, *g))
@@ -176,12 +180,14 @@ struct Presented {
     hdr: Option<super::HdrTexture>,
 }
 impl Presented {
-    fn preview(self) -> Preview {
+    /// As sent in the frame numbered `published` ([`Published::send`]).
+    fn preview(self, published: u64) -> Preview {
         Preview::Texture {
             id: self.id,
             size: self.size,
             navigator: self.navigator,
             hdr: self.hdr,
+            published,
         }
     }
 }
@@ -224,24 +230,34 @@ impl Textures {
 /// The preview renderer: one thread, with a lane for the edit, one for Before, one
 /// for the reference photo and one for the magnifier, so each keeps its latest job
 /// and the edit's goes first.
-pub(crate) struct Renderer(Latest<RenderJob>);
+pub(crate) struct Renderer {
+    lanes: Latest<RenderJob>,
+    /// The number of the last presented frame the UI handled.
+    seen: u64,
+}
 /// The renderer's lanes: one per [`Pane`].
 const LANES: usize = 4;
 impl Renderer {
     /// Stops rendering once the current job is done.
     pub(in crate::app) fn stop(&mut self) -> crate::app::task::Stopping {
-        self.0.stop()
+        self.lanes.stop()
+    }
+    /// Notes that the UI handled the presented frame numbered `published`, taken or
+    /// ignored: jobs queued after it may write that frame's textures unless drawn.
+    pub(in crate::app) fn seen(&mut self, published: u64) {
+        self.seen = self.seen.max(published);
     }
     /// Queues `job` as its pane's latest. Returns the id of the pane's job it replaced,
     /// which never runs and so never reports.
-    pub(crate) fn submit(&self, job: RenderJob) -> Option<u64> {
+    pub(crate) fn submit(&self, mut job: RenderJob) -> Option<u64> {
+        job.seen = self.seen;
         let lane = match job.pane {
             Pane::After => 0,
             Pane::Before => 1,
             Pane::Reference => 2,
             Pane::Magnifier => 3,
         };
-        self.0.submit_to(lane, job).map(|replaced| replaced.id)
+        self.lanes.submit_to(lane, job).map(|replaced| replaced.id)
     }
 }
 
@@ -252,10 +268,13 @@ pub(in crate::app) fn holding(
     taken: Sender<u64>,
     release: std::sync::mpsc::Receiver<()>,
 ) -> Renderer {
-    Renderer(Latest::with_lanes(LANES, move |job: RenderJob| {
-        let _ = taken.send(job.id);
-        let _ = release.recv();
-    }))
+    Renderer {
+        lanes: Latest::with_lanes(LANES, move |job: RenderJob| {
+            let _ = taken.send(job.id);
+            let _ = release.recv();
+        }),
+        seen: 0,
+    }
 }
 
 /// A CPU-only renderer, for headless tests.
@@ -269,7 +288,7 @@ pub(in crate::app) fn renderer_with_backend(
     backend: RenderBackend,
 ) -> Renderer {
     let mut state = RendererState::default();
-    Renderer(Latest::with_lanes(LANES, move |job: RenderJob| {
+    let lanes = Latest::with_lanes(LANES, move |job: RenderJob| {
         let pane = job.pane;
         let id = job.id;
         let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -288,7 +307,14 @@ pub(in crate::app) fn renderer_with_backend(
                     Event::RendererReset(RetiredTextures { state: gpu, ids }),
                 );
             }
-            state = RendererState::default();
+            // The frames' numbering goes on: the UI compares jobs against it.
+            state = RendererState {
+                published: Published {
+                    frames: Vec::new(),
+                    last: state.published.last,
+                },
+                ..RendererState::default()
+            };
             send(
                 &tx,
                 &ctx,
@@ -299,7 +325,8 @@ pub(in crate::app) fn renderer_with_backend(
                 },
             );
         }
-    }))
+    });
+    Renderer { lanes, seen: 0 }
 }
 
 /// Everything the renderer keeps between jobs, replaced as a whole after a panic.
@@ -315,6 +342,8 @@ struct RendererState {
     before: PaneState,
     reference: PaneState,
     magnifier: PaneState,
+    /// The frames sent that the UI may not have handled yet.
+    published: Published<wgpu::Texture>,
 }
 /// What the renderer keeps between one pane's jobs.
 #[derive(Default)]
@@ -335,38 +364,41 @@ struct PaneState {
     /// The whole photo's histogram for the last edit shown at 100%, so panning
     /// there does not render the whole photo again.
     whole_shown: Option<WholeHistogram>,
-    /// The textures of the frames this pane published that the viewport may not
-    /// have taken yet.
-    published: Published<wgpu::Texture>,
 }
-/// Textures a pane published, oldest first, that the viewport may still be about to
-/// draw. A job's snapshot of the drawn textures is taken when it is queued, so it
-/// misses frames published while it waited; writing one of them would show the new
-/// pixels in the place of the frame the viewport is taking. The viewport takes a
-/// pane's frames in the order they were published, so once a snapshot shows one
-/// drawn, it and those before it are the snapshot's to protect.
-struct Published<T>(Vec<T>);
+/// The textures of the frames the renderer sent, numbered in the order it sends
+/// them, that the UI may not have handled yet. A job's snapshot of the textures the
+/// viewport draws is taken when it is queued, so it misses frames sent while it
+/// waited; writing one of them would show the new pixels in the place of the frame
+/// the viewport is taking. The UI notes the number of each frame it handles, taken
+/// or ignored, and a taken frame's textures are in the snapshots after that, so a
+/// job protects only those of frames sent after the last one the UI had handled.
+struct Published<T> {
+    frames: Vec<(u64, T)>,
+    /// The number of the last frame sent; kept when the renderer starts over, so the
+    /// UI's notes stay comparable.
+    last: u64,
+}
 impl<T> Default for Published<T> {
     fn default() -> Self {
-        Self(Vec::new())
+        Self {
+            frames: Vec::new(),
+            last: 0,
+        }
     }
 }
-impl<T: PartialEq> Published<T> {
-    /// Frames kept at most: the viewport takes them within a frame or two.
-    const KEPT: usize = 8;
-    fn push(&mut self, texture: T) {
-        self.0.push(texture);
-        if self.0.len() > Self::KEPT {
-            self.0.remove(0);
-        }
+impl<T: Clone> Published<T> {
+    /// Numbers the next frame, sent with `textures`.
+    fn send(&mut self, textures: impl IntoIterator<Item = T>) -> u64 {
+        self.last += 1;
+        let n = self.last;
+        self.frames.extend(textures.into_iter().map(|t| (n, t)));
+        n
     }
-    /// What a render after the snapshot `drawn` must not write, besides `drawn`:
-    /// the frames published after the newest one it shows.
-    fn unseen(&mut self, drawn: &[T]) -> &[T] {
-        if let Some(i) = self.0.iter().rposition(|t| drawn.contains(t)) {
-            self.0.drain(..=i);
-        }
-        &self.0
+    /// What a job queued once the UI had handled the frames up to `seen` must not
+    /// write, besides its snapshot: the textures of the frames sent after them.
+    fn unseen(&mut self, seen: u64) -> Vec<T> {
+        self.frames.retain(|(n, _)| *n > seen);
+        self.frames.iter().map(|(_, t)| t.clone()).collect()
     }
 }
 
@@ -440,6 +472,7 @@ fn render(
         before,
         reference,
         magnifier,
+        published,
     } = state;
     let PaneState {
         fit,
@@ -448,7 +481,6 @@ fn render(
         region_drafts,
         fit_drafts,
         whole_shown,
-        published,
     } = match job.pane {
         Pane::After => after,
         Pane::Before => before,
@@ -518,8 +550,7 @@ fn render(
                 .map(|(texture, _)| texture.clone())
                 .collect()
         });
-        let unseen = published.unseen(&drawn).to_vec();
-        drawn.extend(unseen);
+        drawn.extend(published.unseen(job.seen));
         let display = |slot, navigator: bool, thumbnail: bool, scope: bool| {
             (textures.is_some() && !overlay).then(|| gpu::Display {
                 slot,
@@ -670,8 +701,8 @@ fn render(
             super::Overlay::Threshold(side) => Some(side),
             _ => None,
         });
-        // The frames this job sends, protected from the pane's next renders.
-        let sent = std::cell::RefCell::new(Vec::new());
+        // The frames this job sends, protected from the next jobs' renders.
+        let sent = std::cell::RefCell::new(&mut *published);
         let result = (|| -> anyhow::Result<()> {
             if job.cancel.load(Ordering::Relaxed) {
                 return Ok(());
@@ -711,22 +742,24 @@ fn render(
                     let presented = Presented {
                         id,
                         size,
-                        navigator: frame.navigator.as_ref().map(|t| textures.id(t)),
+                        navigator: frame.navigator.as_ref().map(|(t, _)| textures.id(t)),
                         hdr: hdr.as_ref().map(|h| h.0),
                     };
                     let scope = frame.scope.map(scope_bytes);
                     if !job.cancel.load(Ordering::Relaxed) {
-                        let mut sent = sent.borrow_mut();
-                        sent.push(frame.texture.clone());
-                        sent.extend(frame.navigator.clone());
-                        sent.extend(hdr.as_ref().map(|h| h.1.0.clone()));
+                        let published = sent.borrow_mut().send(
+                            [frame.texture.clone()]
+                                .into_iter()
+                                .chain(frame.navigator.as_ref().map(|n| n.0.clone()))
+                                .chain(hdr.as_ref().map(|h| h.1.0.clone())),
+                        );
                         send(
                             tx,
                             ctx,
                             Event::Rendered {
                                 id: job.id,
                                 pane: job.pane,
-                                preview: presented.preview(),
+                                preview: presented.preview(published),
                                 histogram: frame.histogram.clone(),
                                 thumbnail: frame
                                     .thumbnail
@@ -743,6 +776,7 @@ fn render(
                     cache.then_some(Shot::Frame {
                         texture: frame.texture,
                         generation: frame.generation,
+                        navigator: frame.navigator.map(Box::new),
                         preview: presented,
                         histogram: frame.histogram,
                         scope,
@@ -774,22 +808,26 @@ fn render(
                     Shot::Pixels(out) => publish_pixels(out.clone(), stage, false),
                     Shot::Frame {
                         texture,
+                        navigator,
                         preview,
                         histogram,
                         scope,
                         hdr,
                         ..
                     } => {
-                        let mut sent = sent.borrow_mut();
-                        sent.push(texture.clone());
-                        sent.extend(hdr.as_ref().map(|h| h.0.clone()));
+                        let published = sent.borrow_mut().send(
+                            [texture.clone()]
+                                .into_iter()
+                                .chain(navigator.as_ref().map(|n| n.0.clone()))
+                                .chain(hdr.as_ref().map(|h| h.0.clone())),
+                        );
                         send(
                             tx,
                             ctx,
                             Event::Rendered {
                                 id: job.id,
                                 pane: job.pane,
-                                preview: preview.preview(),
+                                preview: preview.preview(published),
                                 histogram: histogram.clone(),
                                 thumbnail: None,
                                 samples: None,
@@ -954,9 +992,6 @@ fn render(
             *showing_region = false;
             Ok(())
         })();
-        for texture in sent.into_inner() {
-            published.push(texture);
-        }
         if let Err(e) = result
             && !job.cancel.load(Ordering::Relaxed)
         {
@@ -1100,30 +1135,33 @@ mod tests {
     use crate::camera_data::{CameraImage, Metadata};
     use rawmakase_cancel::Cancel;
     use std::sync::{Arc, atomic::AtomicBool};
-    /// Two jobs queued while the viewport draws texture 0: the first publishes 1, and
-    /// the second, whose snapshot of the drawn textures predates it, must not write 1,
-    /// which the viewport may be about to draw. Once a snapshot shows 1 drawn, 1 and
-    /// everything before it are the viewport's to protect, and only what came after
-    /// stays protected here.
+    /// Two jobs queued while the viewport draws a frame: the first sends frame 1, in
+    /// texture `a`, and the second, queued before the UI handled frame 1, must not
+    /// write `a`, which the viewport may be about to draw. Once the UI has handled a
+    /// frame, taken or ignored, its textures are no longer this protection's: a
+    /// taken one is in the next snapshot of drawn textures. A texture sent again, in
+    /// a cached frame, stays protected for its last sending, and so do a frame's
+    /// minimap and HDR textures however many frames come before them.
     #[test]
     fn a_queued_render_never_writes_a_frame_the_viewport_has_not_taken_yet() {
         let mut published = Published::default();
-        assert!(published.unseen(&[0]).is_empty());
-        published.push(1);
+        assert!(published.unseen(0).is_empty());
+        assert_eq!(published.send(["a"]), 1);
         assert_eq!(
-            published.unseen(&[0]),
-            [1],
-            "the second job's snapshot is old"
+            published.unseen(0),
+            ["a"],
+            "the second job was queued first"
         );
-        published.push(2);
-        assert_eq!(published.unseen(&[0]), [1, 2]);
-        assert_eq!(published.unseen(&[1]), [2], "the viewport took 1");
-        assert_eq!(published.unseen(&[2]), [] as [i32; 0]);
-        // A frame the viewport skipped stays protected until a later one is taken.
-        published.push(3);
-        published.push(4);
-        assert_eq!(published.unseen(&[2]), [3, 4]);
-        assert!(published.unseen(&[4]).is_empty());
+        assert_eq!(published.send(["b", "b-minimap"]), 2);
+        assert_eq!(published.unseen(1), ["b", "b-minimap"], "the UI handled 1");
+        // Frame 1's texture sent again from the cache.
+        assert_eq!(published.send(["a"]), 3);
+        assert_eq!(published.unseen(2), ["a"]);
+        assert!(published.unseen(3).is_empty());
+        for n in 4..20 {
+            published.send(["c", "c-minimap", "c-hdr"]);
+            assert_eq!(published.unseen(n - 1), ["c", "c-minimap", "c-hdr"]);
+        }
     }
     fn image() -> Arc<CameraImage> {
         image_of(240, 160)
@@ -1205,6 +1243,7 @@ mod tests {
             overlay: Default::default(),
             ai,
             drawn: Vec::new(),
+            seen: 0,
             hdr: None,
             measure_crop: None,
         });
@@ -1458,6 +1497,7 @@ mod tests {
             overlay: Default::default(),
             ai: None,
             drawn: Vec::new(),
+            seen: 0,
             hdr: None,
             measure_crop: None,
         };
@@ -1497,6 +1537,7 @@ mod tests {
             overlay: Default::default(),
             ai: None,
             drawn: Vec::new(),
+            seen: 0,
             hdr: None,
             measure_crop: None,
         });
@@ -1538,6 +1579,7 @@ mod tests {
                 overlay: Default::default(),
                 ai: None,
                 drawn: Vec::new(),
+                seen: 0,
                 hdr: None,
                 measure_crop: None,
             });
@@ -1604,6 +1646,7 @@ mod tests {
                 overlay,
                 ai: None,
                 drawn: Vec::new(),
+                seen: 0,
                 hdr: None,
                 measure_crop: None,
             });
@@ -1684,6 +1727,7 @@ mod tests {
                 overlay,
                 ai: None,
                 drawn: Vec::new(),
+                seen: 0,
                 hdr: None,
                 measure_crop: None,
             });
@@ -1739,6 +1783,7 @@ mod tests {
                 overlay: crate::app::worker::Overlay::Sharpening(SharpeningPreview::Radius),
                 ai: None,
                 drawn: Vec::new(),
+                seen: 0,
                 hdr: None,
                 measure_crop: None,
             });
@@ -1799,6 +1844,7 @@ mod tests {
                 overlay,
                 ai: None,
                 drawn: Vec::new(),
+                seen: 0,
                 hdr: None,
                 measure_crop: None,
             });
@@ -1897,6 +1943,7 @@ mod tests {
                 overlay,
                 ai: None,
                 drawn: Vec::new(),
+                seen: 0,
                 hdr: None,
                 measure_crop: None,
             });
@@ -2003,6 +2050,7 @@ mod tests {
                 overlay,
                 ai: None,
                 drawn: Vec::new(),
+                seen: 0,
                 hdr: None,
                 measure_crop: None,
             });
@@ -2113,6 +2161,7 @@ mod tests {
                 overlay: Overlay::Sharpening(preview),
                 ai: None,
                 drawn: Vec::new(),
+                seen: 0,
                 hdr: None,
                 measure_crop: None,
             });
@@ -2158,6 +2207,7 @@ mod tests {
             overlay: Overlay::Sharpening(SharpeningPreview::Amount),
             ai: None,
             drawn: Vec::new(),
+            seen: 0,
             hdr: None,
             measure_crop: None,
         });
@@ -2205,6 +2255,7 @@ mod tests {
                 overlay: Default::default(),
                 ai: None,
                 drawn: Vec::new(),
+                seen: 0,
                 hdr: None,
                 measure_crop: None,
             });

@@ -638,6 +638,7 @@ impl Editor {
                 overlay,
                 ai,
                 drawn: self.preview.presented(),
+                seen: 0,
                 hdr,
                 measure_crop,
             });
