@@ -1521,10 +1521,8 @@ impl Editor {
                         if !ui.input(|i| i.key_pressed(egui::Key::Escape))
                             && let Some(m) = self.document.edit.mask_index(renaming.mask)
                         {
-                            // Trimmed again after the cut, which may end on a space.
-                            let name = crate::model::masks::fit_name(renaming.name.trim())
-                                .trim_end()
-                                .to_owned();
+                            let name =
+                                crate::model::masks::fit_name(renaming.name.trim()).to_owned();
                             self.document.edit.recipe_mut().masks[m].name = name;
                         }
                         self.view.masking.renaming = None;

@@ -1260,7 +1260,8 @@ impl Editor {
             sampling: BITMAP_SAMPLING,
             source: Some(generated.source),
         });
-        let name = request.generator.name().to_string();
+        // The mask and its History step are named as a mask holds the name.
+        let name = crate::model::masks::fit_name(request.generator.name()).to_owned();
         let invert = request.generator.invert;
         let step = match request.target {
             Target::Regenerate { .. } => format!("Refine {name}"),
@@ -1281,7 +1282,7 @@ impl Editor {
                         let mut component = MaskComponent::new(shape);
                         component.invert = invert;
                         let group = MaskGroup {
-                            name: crate::model::masks::fit_name(&name).to_owned(),
+                            name: name.clone(),
                             components: vec![component],
                             ..Default::default()
                         };
