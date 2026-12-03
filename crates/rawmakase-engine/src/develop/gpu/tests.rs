@@ -1116,7 +1116,7 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
         let source = Source::new(image);
         let params = pixel_params(source, recipe).expect("GPU port covers this recipe");
         if recipe.negative.is_some() {
-            shoulders += (params.get(crate::develop::pipeline::pixel_params::slot::SCENE_PRINT)[1]
+            shoulders += (params.get(crate::develop::pipeline::pixel_params::slot::SCENE_PRINT)[5]
                 > 0.) as usize;
         }
         let expected = develop_samples(source, recipe, samples, Cancel::new(&cancel), None)?;

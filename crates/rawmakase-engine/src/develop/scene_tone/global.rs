@@ -180,8 +180,8 @@ pub(crate) struct GlobalTone {
     shadow_black: Option<(f32, Vec<f32>)>,
     /// An HDR render's ([`Self::hdr`]): its Whites as log2 gains over log2 scene value.
     hdr: Option<Box<[f32; super::hdr_whites::SAMPLES]>>,
-    /// A print's shoulder ([`super::print`]), applied before everything else: the
-    /// frame's highlights above white rolled off into it, towards neutral white.
+    /// A print's curve ([`super::print`]), applied before everything else: the
+    /// toe, upper lift and shoulder, rolling highlights above white towards neutral.
     print: Option<super::print::PrintCurve>,
 }
 /// Camera Raw's luminance weight for negative Whites and positive Blacks scalar gains.
@@ -728,9 +728,9 @@ impl GlobalTone {
             self.linear_below,
         ]
     }
-    /// The shoulder for the GPU port ([`super::print::PrintCurve::gpu`]), or zeros.
-    pub(crate) fn gpu_print(&self) -> [f32; 2] {
-        self.print.map_or([0.; 2], |s| s.gpu())
+    /// The print curve for the GPU port ([`super::print::PrintCurve::gpu`]), or zeros.
+    pub(crate) fn gpu_print(&self) -> [f32; 6] {
+        self.print.map_or([0.; 6], |s| s.gpu())
     }
     /// The curves for the GPU port: the white rows (which carry the toe's removal
     /// without a black point), then the tail.

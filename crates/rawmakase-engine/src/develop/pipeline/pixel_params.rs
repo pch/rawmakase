@@ -39,9 +39,9 @@ pub(crate) mod slot {
         // `GlobalTone::gpu_keys`.
         SCENE_TABLES: 1,
         SCENE_KEYS: 6,
-        // A print's shoulder (`GlobalTone::gpu_print`): its knee and curvature; 0
-        // without one.
-        SCENE_PRINT: 2,
+        // A print's curve (`GlobalTone::gpu_print`), prepared on the CPU: paper black,
+        // toe end, pivot, lift, knee and curvature; all 0 without one.
+        SCENE_PRINT: 6,
         // Global Dehaze slider amount (`SceneTone::dehaze`).
         DEHAZE: 1,
         // Dehaze's haze model (`scene_tone::Dehazing`): its density's table, or -1, the
