@@ -560,9 +560,9 @@ pub(crate) struct RenderJob {
 /// the preview and the vectorscope's job.
 pub(crate) type ScopeFrame = Arc<crate::rendered::Rendered>;
 
-fn send(tx: &Sender<Event>, ctx: &egui::Context, event: Event) {
+fn send(tx: &Sender<Event>, wake: &crate::app::shell::host::Wake, event: Event) {
     let _ = tx.send(event);
-    ctx.request_repaint();
+    wake();
 }
 
 pub(crate) mod editable_preview;

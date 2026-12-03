@@ -169,8 +169,13 @@ impl Release {
     /// call again while work is under way or has just ended; `None` when there
     /// is nothing to wait for, and the next call may come whenever the app next
     /// runs.
+    #[allow(dead_code)]
     pub(crate) fn poll(&mut self) -> Option<Duration> {
-        match self.step(Instant::now(), cpu_time()?) {
+        self.poll_at(Instant::now())
+    }
+    /// [`Self::poll`] using the caller's monotonic clock reading `now`.
+    pub(crate) fn poll_at(&mut self, now: Instant) -> Option<Duration> {
+        match self.step(now, cpu_time()?) {
             Step::Idle => None,
             Step::Wait(after) => Some(after),
             Step::Release => {

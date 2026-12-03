@@ -80,12 +80,8 @@ impl Editor {
     /// Starts the extension host on the user's data folder, with the key map
     /// taking up the enabled extensions' commands. Only `Editor::new` calls
     /// it: a test editor's host stays inert.
-    pub(in crate::app) fn start_extensions(&mut self, ctx: &eframe::egui::Context) {
-        let wake = ctx.clone();
-        self.extensions = Host::start(
-            &crate::environment::data_dir(),
-            std::sync::Arc::new(move || wake.request_repaint()),
-        );
+    pub(in crate::app) fn start_extensions(&mut self, _ctx: &eframe::egui::Context) {
+        self.extensions = Host::start(&crate::environment::data_dir(), self.wake.clone());
         self.sync_extension_commands();
         for error in self.extensions.take_errors() {
             self.messages.warn(format!("Extensions: {error}"));
@@ -102,16 +98,23 @@ impl Editor {
 
     /// One frame's work of the extension host: what programs sent, their
     /// requests answered, and the editor's changes told to them.
-    pub(in crate::app) fn extensions_frame(&mut self, ctx: &eframe::egui::Context) {
+    #[allow(dead_code)]
+    pub(in crate::app) fn extensions_frame(&mut self, _ctx: &eframe::egui::Context) {
+        self.extensions_frame_at(Instant::now());
+    }
+
+    /// [`Self::extensions_frame`] evaluated at `now`, recording any next poll
+    /// deadline into the editor's schedule accumulator.
+    pub(in crate::app) fn extensions_frame_at(&mut self, now: Instant) {
         let lost = self.extensions.take_lost_deliveries();
         self.extension_outcomes(lost);
         if !self.extensions.active() {
             return;
         }
-        let (outcomes, next) = self.extensions_poll(Instant::now());
+        let (outcomes, next) = self.extensions_poll(now);
         self.extension_outcomes(outcomes);
         if let Some(next) = next {
-            ctx.request_repaint_after(next.saturating_duration_since(Instant::now()));
+            self.schedule_at(next);
         }
     }
 

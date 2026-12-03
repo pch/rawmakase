@@ -421,6 +421,10 @@ impl EditSession {
     pub fn autosave_due(&self) -> bool {
         self.save.ready() && !self.history.in_gesture()
     }
+    /// [`Self::autosave_due`] evaluated at `now`.
+    pub fn autosave_due_at(&self, now: std::time::Instant) -> bool {
+        self.save.ready_at(now) && !self.history.in_gesture()
+    }
     /// Abandons the gesture under way, as Escape during a slider drag does: the
     /// settings go back to where it began, including whatever else the change
     /// set (a panel turned on, white balance made Custom), and History records

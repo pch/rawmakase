@@ -650,28 +650,26 @@ fn each_device_source_keeps_its_own_photo_dial_detent() {
         epoch,
     };
     let (a, b) = (device(1, 1), device(2, 1));
-    assert_eq!(hub.photo_turn(a, 1, 2), 1);
-    assert_eq!(hub.photo_turn(a, 1, 2), 0);
+    let now = std::time::Instant::now();
+    assert_eq!(hub.photo_turn(a, 1, 2, now), 1);
+    assert_eq!(hub.photo_turn(a, 1, 2, now), 0);
     // The other device's turn starts afresh and leaves this one's half detent.
-    assert_eq!(hub.photo_turn(b, 1, 2), 1);
-    assert_eq!(hub.photo_turn(a, 1, 2), 1);
+    assert_eq!(hub.photo_turn(b, 1, 2, now), 1);
+    assert_eq!(hub.photo_turn(a, 1, 2, now), 1);
     // So does the socket's legacy photo dial.
-    assert_eq!(hub.photo_turn(commands::Source::Socket, 1, 2), 1);
-    assert_eq!(hub.photo_turn(commands::Source::Socket, 1, 2), 0);
+    assert_eq!(hub.photo_turn(commands::Source::Socket, 1, 2, now), 1);
+    assert_eq!(hub.photo_turn(commands::Source::Socket, 1, 2, now), 0);
     // A reconnection, or another start of the program, starts a fresh turn,
     // which moves at once.
-    assert_eq!(hub.photo_turn(device(1, 2), 1, 2), 1);
+    assert_eq!(hub.photo_turn(device(1, 2), 1, 2, now), 1);
     let restarted = commands::Source::Device {
         session: 2,
         device: 1,
         epoch: 1,
     };
-    assert_eq!(hub.photo_turn(restarted, 1, 2), 1);
+    assert_eq!(hub.photo_turn(restarted, 1, 2, now), 1);
     // A dial idle past a turn's pause is dropped: it would start afresh.
-    for dial in &mut hub.photo_dials {
-        dial.last -= PHOTO_IDLE * 2;
-    }
-    assert_eq!(hub.photo_turn(a, 1, 2), 1);
+    assert_eq!(hub.photo_turn(a, 1, 2, now + PHOTO_IDLE * 2), 1);
     assert_eq!(hub.photo_dials.len(), 1);
 }
 

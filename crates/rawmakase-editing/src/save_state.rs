@@ -45,10 +45,14 @@ impl SaveState {
         )
     }
     pub fn mark_changed(&mut self) {
+        self.mark_changed_at(Instant::now());
+    }
+    /// Records that the edit changed at `now`.
+    pub fn mark_changed_at(&mut self, now: Instant) {
         match self {
             Self::Protected(_) => {}
-            Self::Saving { changed, .. } => *changed = Some(Instant::now()),
-            _ => *self = Self::Pending(Instant::now()),
+            Self::Saving { changed, .. } => *changed = Some(now),
+            _ => *self = Self::Pending(now),
         }
     }
     /// How long until autosave is due, while it waits for edits to pause or for a
@@ -56,17 +60,25 @@ impl SaveState {
     /// once it is due: whatever still holds it back (a drag, a save in flight)
     /// wakes the interface itself when it ends.
     pub fn due_in(&self) -> Option<Duration> {
+        self.due_in_at(Instant::now())
+    }
+    /// [`Self::due_in`] evaluated at `now`.
+    pub fn due_in_at(&self, now: Instant) -> Option<Duration> {
         let left = match self {
-            Self::Pending(at) => SETTLE.checked_sub(at.elapsed()),
-            Self::Failed { retry_after, .. } => retry_after.checked_duration_since(Instant::now()),
+            Self::Pending(at) => SETTLE.checked_sub(now.saturating_duration_since(*at)),
+            Self::Failed { retry_after, .. } => retry_after.checked_duration_since(now),
             _ => None,
         };
         left.filter(|left| !left.is_zero())
     }
     pub fn ready(&self) -> bool {
+        self.ready_at(Instant::now())
+    }
+    /// [`Self::ready`] evaluated at `now`.
+    pub fn ready_at(&self, now: Instant) -> bool {
         match self {
-            Self::Pending(at) => at.elapsed() > SETTLE,
-            Self::Failed { retry_after, .. } => Instant::now() >= *retry_after,
+            Self::Pending(at) => now.saturating_duration_since(*at) > SETTLE,
+            Self::Failed { retry_after, .. } => now >= *retry_after,
             _ => false,
         }
     }
@@ -114,16 +126,24 @@ impl SaveState {
         *self = Self::Protected(reason);
     }
     pub fn failed(&mut self, error: String) {
+        self.failed_at(error, Instant::now());
+    }
+    /// Records a failed save at `now`, scheduling its retry after the settle delay.
+    pub fn failed_at(&mut self, error: String, now: Instant) {
         *self = Self::Failed {
-            retry_after: Instant::now() + Duration::from_millis(600),
+            retry_after: now + Duration::from_millis(600),
             error,
         };
     }
     /// A save that failed is tried again at once, as after its file was
     /// found again.
     pub fn retry_now(&mut self) {
+        self.retry_now_at(Instant::now());
+    }
+    /// [`Self::retry_now`] stamped at `now`.
+    pub fn retry_now_at(&mut self, now: Instant) {
         if let Self::Failed { retry_after, .. } = self {
-            *retry_after = Instant::now();
+            *retry_after = now;
         }
     }
     pub fn message(&self) -> Option<&str> {

@@ -136,7 +136,7 @@ fn library_with(make: impl FnOnce(&Path) -> PathBuf) -> Result<(tempfile::TempDi
     Catalog::create(&path)?.add_folder(&folder)?;
     let mut library = Library::load(&path, egui::Context::default())?;
     library.cache = textures::PreviewTextures::with_cache(
-        &library.ctx,
+        crate::app::shell::host::noop_wake(),
         crate::catalog::preview_cache::Previews::new(directory.path().join("previews")),
     );
     library.set_defaults(PreviewDefaults {

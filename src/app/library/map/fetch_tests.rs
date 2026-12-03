@@ -215,7 +215,7 @@ fn tiles_asked_for_arrive_and_ones_no_longer_asked_for_are_not_fetched() {
     let mut fetcher = Fetcher::new(
         dir.path().to_path_buf(),
         Net { https_only: false },
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
     );
     let template = Arc::new(server.template());
     let many: Vec<TileId> = (0..40).map(|x| TileId { z: 6, x, y: 1 }).collect();
@@ -251,7 +251,7 @@ fn closing_ends_the_workers_and_nothing_is_fetched_after() {
     let mut fetcher = Fetcher::new(
         dir.path().to_path_buf(),
         Net { https_only: false },
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
     );
     let template = Arc::new(server.template());
     fetcher.want(&template, vec![TILE]);
@@ -321,7 +321,7 @@ fn a_tile_asked_for_twice_is_fetched_once() {
     let mut fetcher = Fetcher::new(
         dir.path().to_path_buf(),
         Net { https_only: false },
-        egui::Context::default(),
+        crate::app::shell::host::noop_wake(),
     );
     let template = Arc::new(server.template());
     fetcher.want(&template, vec![TILE, TILE, TILE]);

@@ -345,23 +345,24 @@ pub(in crate::app) struct Themes {
     /// on an Omarchy desktop, like the desktop's other apps.
     chosen: Option<Option<String>>,
     applied: Palette,
+    pending_apply: bool,
     pub(in crate::app) text: fastframe_text::TextRendering,
     waker: fastframe_theme::Waker,
     started: bool,
 }
 impl Themes {
     pub(in crate::app) fn new(
-        ctx: &egui::Context,
+        wake: crate::app::shell::host::Wake,
         chosen: Option<Option<String>>,
         text: fastframe_text::TextRendering,
     ) -> Self {
-        let wake = ctx.clone();
         Self {
             catalog: Default::default(),
             chosen,
             applied: Palette::DEFAULT,
+            pending_apply: false,
             text,
-            waker: fastframe_theme::Waker::new(move || wake.request_repaint()),
+            waker: fastframe_theme::Waker::new(move || wake()),
             started: false,
         }
     }
@@ -382,9 +383,9 @@ impl Themes {
             .start(Self::directory(), self.selected(), &self.waker);
         self.started = true;
     }
-    /// Rescans on a change to the themes folder or Omarchy's theme, and
-    /// applies the chosen palette once it is read or when it changes.
-    pub(in crate::app) fn poll(&mut self, ctx: &egui::Context) {
+    /// Rescans on a change to the themes folder or Omarchy's theme, updating
+    /// the resolved palette without touching egui visuals.
+    pub(in crate::app) fn poll_state(&mut self) {
         if !self.started {
             return;
         }
@@ -396,8 +397,21 @@ impl Themes {
         let wanted = self.resolve();
         if wanted != self.applied {
             self.applied = wanted;
-            apply(ctx, wanted, &self.text);
+            self.pending_apply = true;
         }
+    }
+    /// Applies the resolved palette to `ctx` when [`Self::poll_state`] changed it.
+    pub(in crate::app) fn apply_if_dirty(&mut self, ctx: &egui::Context) {
+        if std::mem::take(&mut self.pending_apply) {
+            apply(ctx, self.applied, &self.text);
+        }
+    }
+    /// Rescans on a change to the themes folder or Omarchy's theme, and
+    /// applies the chosen palette once it is read or when it changes.
+    #[allow(dead_code)]
+    pub(in crate::app) fn poll(&mut self, ctx: &egui::Context) {
+        self.poll_state();
+        self.apply_if_dirty(ctx);
     }
     /// The palette last applied, for drawing that has no egui context.
     pub(in crate::app) fn applied(&self) -> Palette {
@@ -510,7 +524,7 @@ mod tests {
 
     fn themes(chosen: Option<Option<String>>, omarchy: bool) -> Themes {
         let text = fastframe_text::TextRendering::platform_default();
-        let mut themes = Themes::new(&egui::Context::default(), chosen, text);
+        let mut themes = Themes::new(crate::app::shell::host::noop_wake(), chosen, text);
         themes.catalog = fastframe_theme::Catalog::preview(Vec::new(), omarchy);
         themes
     }

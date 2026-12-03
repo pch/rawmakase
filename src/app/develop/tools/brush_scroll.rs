@@ -105,15 +105,24 @@ pub(in crate::app) struct WheelGesture {
 }
 impl WheelGesture {
     fn scrolled(&mut self) {
-        self.last = Some(Instant::now());
+        self.scrolled_at(Instant::now());
+    }
+    pub(in crate::app) fn scrolled_at(&mut self, now: Instant) {
+        self.last = Some(now);
         self.this_frame = true;
     }
     /// Called before a frame's edits are recorded. Returns whether a scroll ends here,
     /// to be recorded as its own step first: it paused, or this frame's edit came
     /// from something else (a slider, a click, a press that starts a drag).
+    #[allow(dead_code)]
     pub(in crate::app) fn ends_before(&mut self, edit: Edit) -> bool {
-        let ends =
-            self.last.is_some() && !self.this_frame && (edit == Edit::Changed || !self.active());
+        self.ends_before_at(edit, Instant::now())
+    }
+    /// [`Self::ends_before`] evaluated at `now`.
+    pub(in crate::app) fn ends_before_at(&mut self, edit: Edit, now: Instant) -> bool {
+        let ends = self.last.is_some()
+            && !self.this_frame
+            && (edit == Edit::Changed || !self.active_at(now));
         if ends {
             self.last = None;
         }
@@ -121,8 +130,14 @@ impl WheelGesture {
         ends
     }
     /// Whether a scroll is still going on, and so not yet a History step.
+    #[allow(dead_code)]
     pub(in crate::app) fn active(&self) -> bool {
-        self.last.is_some_and(|at| at.elapsed() < GESTURE_PAUSE)
+        self.active_at(Instant::now())
+    }
+    /// [`Self::active`] evaluated at `now`.
+    pub(in crate::app) fn active_at(&self, now: Instant) -> bool {
+        self.last
+            .is_some_and(|at| now.saturating_duration_since(at) < GESTURE_PAUSE)
     }
     /// Stands in for the wheel changing a size, for a test.
     #[cfg(test)]
@@ -134,9 +149,14 @@ impl WheelGesture {
         self.last.is_some()
     }
     /// How long until the scroll counts as finished.
+    #[allow(dead_code)]
     pub(in crate::app) fn remaining(&self) -> Option<Duration> {
+        self.remaining_at(Instant::now())
+    }
+    /// [`Self::remaining`] evaluated at `now`.
+    pub(in crate::app) fn remaining_at(&self, now: Instant) -> Option<Duration> {
         self.last
-            .map(|at| GESTURE_PAUSE.saturating_sub(at.elapsed()))
+            .map(|at| GESTURE_PAUSE.saturating_sub(now.saturating_duration_since(at)))
             .filter(|d| !d.is_zero())
     }
 }

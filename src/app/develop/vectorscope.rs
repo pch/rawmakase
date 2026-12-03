@@ -41,6 +41,7 @@ use crate::camera_data::CameraImage;
 use crate::model::masks::MaskShape;
 use crate::model::recipe::Recipe;
 use crate::rendered::Vectorscope;
+#[cfg(test)]
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -317,10 +318,10 @@ pub(in crate::app) struct Vectorscopes {
 }
 
 impl Vectorscopes {
-    pub(in crate::app) fn new(ctx: egui::Context) -> Self {
-        Self::with_render(ctx, render)
+    pub(in crate::app) fn new(wake: crate::app::shell::host::Wake) -> Self {
+        Self::with_render(wake, render)
     }
-    fn with_render(ctx: egui::Context, render: Render) -> Self {
+    fn with_render(wake: crate::app::shell::host::Wake, render: Render) -> Self {
         let done: Arc<Mutex<Option<Outcome>>> = Arc::default();
         let out = done.clone();
         let mut kept: Option<Kept> = None;
@@ -348,7 +349,7 @@ impl Vectorscopes {
                     })
                     .map_err(|e| format!("{e:#}"));
             publish(&out, &job, result);
-            ctx.request_repaint();
+            wake();
         });
         Self {
             worker,
@@ -805,7 +806,7 @@ mod tests {
     fn the_scope_measures_the_edit_shown() {
         let ctx = egui::Context::default();
         let image = photo(&ctx);
-        let mut v: Vectorscopes = Vectorscopes::new(ctx);
+        let mut v: Vectorscopes = Vectorscopes::new(crate::app::shell::host::noop_wake());
         let key = |r: &Recipe| Some((Key::new(&image, r, None), image.clone()));
         let spread = |scope: &Vectorscope| {
             let n = crate::rendered::VECTORSCOPE_CELLS;
@@ -1232,7 +1233,7 @@ mod tests {
     fn an_earlier_edits_scope_shows_on_the_way_and_no_other_photos() {
         let ctx = egui::Context::default();
         let image = photo(&ctx);
-        let mut v: Vectorscopes = Vectorscopes::new(ctx.clone());
+        let mut v: Vectorscopes = Vectorscopes::new(crate::app::shell::host::noop_wake());
         let _ = v.worker.stop();
         let edit = |exposure| {
             let r = Recipe {
@@ -1304,7 +1305,8 @@ mod tests {
         }
         let ctx = egui::Context::default();
         let image = photo(&ctx);
-        let mut v: Vectorscopes = Vectorscopes::with_render(ctx, slow);
+        let mut v: Vectorscopes =
+            Vectorscopes::with_render(crate::app::shell::host::noop_wake(), slow);
         let start = std::time::Instant::now();
         let mut edit = 0;
         // A new edit every 5 ms, eight times faster than the worker measures.
@@ -1329,7 +1331,7 @@ mod tests {
     fn a_frame_without_the_card_lets_go_of_the_photo() {
         let ctx = egui::Context::default();
         let image = photo(&ctx);
-        let mut v: Vectorscopes = Vectorscopes::new(ctx);
+        let mut v: Vectorscopes = Vectorscopes::new(crate::app::shell::host::noop_wake());
         let _ = v.worker.stop();
         let key = Key::new(&image, &Recipe::default(), None);
         v.shown(Some((key.clone(), image.clone())));
@@ -1373,7 +1375,7 @@ mod tests {
     fn a_frame_without_a_photo_lets_go_and_the_same_photo_measures_again() {
         let ctx = egui::Context::default();
         let image = photo(&ctx);
-        let mut v: Vectorscopes = Vectorscopes::new(ctx);
+        let mut v: Vectorscopes = Vectorscopes::new(crate::app::shell::host::noop_wake());
         let _ = v.worker.stop();
         let key = Key::new(&image, &Recipe::default(), None);
         v.shown(Some((key.clone(), image.clone())));
@@ -1397,7 +1399,7 @@ mod tests {
     fn the_trace_comes_with_its_own_measurement() {
         let ctx = egui::Context::default();
         let image = photo(&ctx);
-        let mut v: Vectorscopes = Vectorscopes::new(ctx);
+        let mut v: Vectorscopes = Vectorscopes::new(crate::app::shell::host::noop_wake());
         let _ = v.worker.stop();
         let key = Key::new(&image, &Recipe::default(), None);
         let due = || Some((key.clone(), image.clone()));
@@ -1457,7 +1459,8 @@ mod tests {
         }
         let ctx = egui::Context::default();
         let image = photo(&ctx);
-        let mut v: Vectorscopes = Vectorscopes::with_render(ctx, panics);
+        let mut v: Vectorscopes =
+            Vectorscopes::with_render(crate::app::shell::host::noop_wake(), panics);
         let key = Key::new(&image, &Recipe::default(), None);
         assert!(v.shown(Some((key.clone(), image.clone()))).is_none());
         finished(&v);

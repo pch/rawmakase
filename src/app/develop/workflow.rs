@@ -250,14 +250,19 @@ impl Editor {
     }
     /// Autosave: collects a finished background save and, once the edit
     /// has settled, starts the next.
-    pub(in crate::app) fn autosave(&mut self, ctx: &egui::Context) {
+    #[allow(dead_code)]
+    pub(in crate::app) fn autosave(&mut self, _ctx: &egui::Context) {
+        self.autosave_at(self.now());
+    }
+    /// [`Self::autosave`] evaluated at `now`.
+    pub(in crate::app) fn autosave_at(&mut self, now: std::time::Instant) {
         if let Some(completion) = self.autosave.poll() {
             self.background_saved(completion);
         }
         // A Sync may be writing the open photo (a target, from the Library): what an
         // analysis landing meanwhile changed is not saved over it. The photo opens
         // again once the Sync is done, or saves then if it was not a target.
-        if !self.document.edit.autosave_due()
+        if !self.document.edit.autosave_due_at(now)
             || self.autosave.busy()
             || self.activity.holds_catalog_writes()
         {
@@ -269,7 +274,7 @@ impl Editor {
         let ticket = job.edit.ticket;
         // No saver thread: the save never started, and fails, so autosave
         // tries again if saving here can't either.
-        if self.autosave.submit(job, ctx).is_err() {
+        if self.autosave.submit(job, &self.wake).is_err() {
             self.document
                 .edit
                 .finish_save(ticket, Err("the autosave thread could not start".into()));
@@ -362,8 +367,8 @@ impl Editor {
                 // submit; saving here instead could stall as long as the catalog does.
                 let submitted = self
                     .autosave
-                    .submit(job, &self.context)
-                    .or_else(|job| self.autosave.submit(*job, &self.context));
+                    .submit(job, &self.wake)
+                    .or_else(|job| self.autosave.submit(*job, &self.wake));
                 if submitted.is_err() {
                     self.save_failed(ticket, "the autosave thread could not start".into());
                     return Flushed::Failed;

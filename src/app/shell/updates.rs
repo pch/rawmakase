@@ -195,13 +195,19 @@ enum Action {
 }
 
 impl Editor {
-    pub(in crate::app) fn poll_updates(&mut self, ctx: &egui::Context) {
+    /// Acknowledges a pending update receipt once the window has actually been
+    /// drawn; kept strictly view-driven.
+    pub(in crate::app) fn acknowledge_update_receipt(&mut self) {
         if let Some(receipt) = self.updates.receipt.take() {
             // The window is up, so the helper keeps the new version.
             std::thread::spawn(move || {
                 let _ = receipt.acknowledge();
             });
         }
+    }
+
+    /// Polls replies from the background update checker/downloader.
+    pub(in crate::app) fn poll_update_replies(&mut self, ctx: &egui::Context) {
         let updates = &mut self.updates;
         let Some(replies) = &updates.replies else {
             return;
@@ -259,6 +265,12 @@ impl Editor {
             self.close.confirm_for_restart();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn poll_updates(&mut self, ctx: &egui::Context) {
+        self.acknowledge_update_receipt();
+        self.poll_update_replies(ctx);
     }
 
     /// Lightroom-style notice under the toolbar on the right, over the panels
@@ -556,5 +568,35 @@ mod tests {
         e.updates.send(Request::Check { manual: true });
         e.poll_updates(&ctx);
         assert!(matches!(e.updates.manual, Some(Some(Err(_)))));
+    }
+
+    #[test]
+    fn tick_gates_update_reply_polling_on_host_visible() {
+        use crate::app::shell::host::HostState;
+        use std::time::Instant;
+
+        let ctx = egui::Context::default();
+        let mut e = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        let t0 = Instant::now();
+        let (tx, rx) = mpsc::channel();
+        e.updates.replies = Some(rx);
+        tx.send(Reply::Progress(10, 100)).unwrap();
+
+        e.tick(HostState::occluded(t0));
+        assert!(
+            matches!(e.updates.download, Download::Idle),
+            "occluded tick must not run visible-only update reply polling"
+        );
+
+        e.tick(HostState::visible_at(t0));
+        assert!(
+            matches!(e.updates.download, Download::Downloading(10, 100)),
+            "visible tick must drain update replies"
+        );
     }
 }

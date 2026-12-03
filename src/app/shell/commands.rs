@@ -67,9 +67,14 @@ pub(in crate::app) enum Source {
 #[derive(Clone, Copy, PartialEq)]
 struct TurnScope(Source, Param, Option<usize>, u64, usize);
 impl Automation {
+    #[allow(dead_code)]
     pub(in crate::app) fn turning(&self) -> bool {
-        self.turn
-            .is_some_and(|(at, _)| at.elapsed() < std::time::Duration::from_millis(400))
+        self.turning_at(std::time::Instant::now())
+    }
+    pub(in crate::app) fn turning_at(&self, now: std::time::Instant) -> bool {
+        self.turn.is_some_and(|(at, _)| {
+            now.saturating_duration_since(at) < std::time::Duration::from_millis(400)
+        })
     }
     pub(in crate::app) fn has_turn(&self) -> bool {
         self.turn.is_some()
@@ -783,7 +788,8 @@ impl Editor {
             self.automation.end_turn();
             self.finish_gesture();
         }
-        self.automation.turn = turn.map(|scope| (std::time::Instant::now(), scope));
+        let now = self.now();
+        self.automation.turn = turn.map(|scope| (now, scope));
         let save = matches!(operation, Operation::Save);
         let mut frame = self.begin_edit_frame();
         frame.command_adjust = turn.is_some();
@@ -857,12 +863,12 @@ impl Editor {
                     0,
                     target,
                 )?;
-                ctx.request_repaint_after(std::time::Duration::from_millis(450));
+                self.schedule_after(std::time::Duration::from_millis(450));
             }
             Operation::Adjust(param, ticks) => {
                 let param = self.for_photo(param, target);
                 self.command_parameter(param, None, ticks, target)?;
-                ctx.request_repaint_after(std::time::Duration::from_millis(450));
+                self.schedule_after(std::time::Duration::from_millis(450));
             }
             Operation::Action(action) => return self.execute_action(action, target.photo_id),
             Operation::Metadata { edit, advance } => {

@@ -71,12 +71,21 @@ impl Editor {
     /// A dial turned on a control surface is one History step once it pauses. A
     /// drawn frame ends it in [`Self::finish_edit_frame`]; this ends it where no
     /// frame is drawn (the window hidden), so the step is taken and saved.
+    #[allow(dead_code)]
     pub(in crate::app) fn finish_paused_turn(&mut self, ctx: &egui::Context) {
         // A hidden window keeps the pointer of its last drawn frame: a press then
         // holds nothing once the window lost focus.
-        let held =
-            ctx.input(|i| i.raw.focused && i.pointer.primary_down()) || self.view.wheel.active();
-        if self.automation.has_turn() && !self.automation.turning() && !held {
+        let pointer_held = ctx.input(|i| i.raw.focused && i.pointer.primary_down());
+        self.finish_paused_turn_at(self.now(), pointer_held);
+    }
+    /// [`Self::finish_paused_turn`] driven by explicit host clock and pointer state.
+    pub(in crate::app) fn finish_paused_turn_at(
+        &mut self,
+        now: std::time::Instant,
+        pointer_held: bool,
+    ) {
+        let held = pointer_held || self.view.wheel.active_at(now);
+        if self.automation.has_turn() && !self.automation.turning_at(now) && !held {
             self.automation.end_turn();
             self.finish_gesture();
         }

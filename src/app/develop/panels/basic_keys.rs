@@ -155,7 +155,7 @@ impl Editor {
                 Action::Select { forward } => {
                     self.view.selected_setting =
                         next(self.view.selected_setting, forward, photo.as_ref());
-                    ctx.request_repaint();
+                    self.schedule_frame();
                 }
                 Action::Step { size, up } => {
                     if held {
@@ -182,7 +182,7 @@ impl Editor {
                             *value = id.key_stepped(*value, size, up);
                         })
                     });
-                    ctx.request_repaint();
+                    self.schedule_frame();
                 }
             }
         }

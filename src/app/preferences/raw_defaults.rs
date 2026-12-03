@@ -1508,7 +1508,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let loader = crate::app::worker::Loader::new(
             tx,
-            egui::Context::default(),
+            crate::app::shell::host::noop_wake(),
             crate::decode_cache::DecodeCache::none(),
             crate::libraries::Libraries {
                 profiles: crate::camera_profiles::ProfileLibrary::none(),

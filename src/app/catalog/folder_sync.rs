@@ -456,7 +456,7 @@ impl Editor {
         Some(master.unwrap_or(id))
     }
     /// Notices a scan thread that ended without sending its result.
-    pub(in crate::app) fn poll_folder_sync(&mut self) {
+    pub(in crate::app) fn poll_folder_sync_state(&mut self) {
         let lost = self.folder_sync.scan.as_ref().is_some_and(|s| {
             s.thread.as_ref().is_some_and(|t| t.is_finished()) && !s.sent.load(Ordering::Acquire)
         });
@@ -469,6 +469,10 @@ impl Editor {
             };
             self.messages.fail(text);
         }
+    }
+    /// Opens a completed folder-sync review modal once nothing else is asked;
+    /// kept strictly view-driven.
+    pub(in crate::app) fn open_folder_sync_review_if_ready(&mut self) {
         // The review opens on its own in either mode once nothing else
         // is asked.
         if self.folder_sync.review.is_some()
@@ -487,6 +491,12 @@ impl Editor {
                 review.mark_seen();
             }
         }
+    }
+    /// Polls scan thread liveness and opens a ready review modal.
+    #[allow(dead_code)]
+    pub(in crate::app) fn poll_folder_sync(&mut self) {
+        self.poll_folder_sync_state();
+        self.open_folder_sync_review_if_ready();
     }
     /// Asks the scan to stop at its next check, for quitting.
     pub(in crate::app) fn stop_folder_sync(&mut self) -> Option<crate::app::task::Stopping> {

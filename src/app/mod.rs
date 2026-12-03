@@ -29,6 +29,15 @@ pub(crate) struct Editor {
     preview: PreviewState,
     document: Document,
     context: egui::Context,
+    /// Shared host wake callback handed to background workers.
+    wake: crate::app::shell::host::Wake,
+    /// Last host snapshot delivered to [`Self::tick`].
+    host: crate::app::shell::host::HostState,
+    /// Active deterministic clock reading while inside [`Self::tick`].
+    tick_now: Option<std::time::Instant>,
+    /// Frame/timer wake requests accumulated by `&mut Editor` methods and
+    /// drained by [`Self::tick`] into [`crate::app::shell::host::TickSchedule`].
+    schedule: crate::app::shell::host::ScheduleAccumulator,
     /// The session: the preferences it holds, the place it remembers, and its file.
     session: crate::app::preferences::session::SessionState,
     /// What waits for the next catalog: the launch place, a photo from outside.
@@ -410,32 +419,36 @@ impl Editor {
         let ai_denoise =
             crate::ai_denoise::Service::new(ai_cache, crate::environment::onnx_runtime());
         ai_denoise.set_neural_engine(session.ai_denoise_neural_engine);
-        let ai_loupe = crate::app::develop::ai_denoise::cached_loader(tx.clone(), ctx.clone());
-        let (stored_tx, stored_ctx) = (std::sync::Mutex::new(tx.clone()), ctx.clone());
+        let wake: crate::app::shell::host::Wake = {
+            let ctx = ctx.clone();
+            std::sync::Arc::new(move || ctx.request_repaint())
+        };
+        let ai_loupe = crate::app::develop::ai_denoise::cached_loader(tx.clone(), wake.clone());
+        let (stored_tx, stored_wake) = (std::sync::Mutex::new(tx.clone()), wake.clone());
         ai_denoise.on_stored(std::sync::Arc::new(move |path| {
             let _ = stored_tx
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .send(worker::Event::AiDenoiseStored(path.to_path_buf()));
-            stored_ctx.request_repaint();
+            stored_wake();
         }));
         let lensfun = libraries.lensfun.clone();
         let profile_library = libraries.profiles.fingerprint();
         let loader = worker::Loader::new(
             tx.clone(),
-            ctx.clone(),
+            wake.clone(),
             decode_cache.clone(),
             libraries.clone(),
         );
-        let renderer = worker::renderer_with_backend(tx.clone(), ctx.clone(), backend);
+        let renderer = worker::renderer_with_backend(tx.clone(), wake.clone(), backend);
         let reference_loader =
-            worker::reference_loader(tx.clone(), ctx.clone(), decode_cache, libraries.clone());
+            worker::reference_loader(tx.clone(), wake.clone(), decode_cache, libraries.clone());
         let standard_preview_size = session.standard_preview_size();
         let discard_one_to_one_after = session.discard_one_to_one_after();
         let export_backend = std::sync::Arc::new(crate::environment::export_backend());
         let stand_ins = crate::app::develop::stand_in::StandIns::new(
             tx.clone(),
-            ctx.clone(),
+            wake.clone(),
             crate::catalog_environment::previews().clone(),
         );
         let mut session_state = crate::app::preferences::session::SessionState::new(
@@ -496,6 +509,10 @@ impl Editor {
             preview: Default::default(),
             document: develop::state::Document::with_undo_log(),
             context: ctx.clone(),
+            wake: wake.clone(),
+            host: crate::app::shell::host::HostState::occluded(std::time::Instant::now()),
+            tick_now: None,
+            schedule: Default::default(),
             session: session_state,
             library: None,
             module: Module::Develop,
@@ -515,19 +532,19 @@ impl Editor {
             renderer,
             reference: Default::default(),
             reference_loader,
-            hdr_preview: crate::app::develop::hdr_preview::HdrPreview::new(ctx.clone()),
-            hdr_histogram: crate::app::develop::hdr_histogram::HdrHistograms::new(ctx.clone()),
+            hdr_preview: crate::app::develop::hdr_preview::HdrPreview::new(wake.clone()),
+            hdr_histogram: crate::app::develop::hdr_histogram::HdrHistograms::new(wake.clone()),
             curve_histogram: crate::app::develop::curve_histogram::CurveHistograms::new(
-                ctx.clone(),
+                wake.clone(),
             ),
-            vectorscope: crate::app::develop::vectorscope::Vectorscopes::new(ctx.clone()),
-            reference_scope: crate::app::develop::vectorscope::Vectorscopes::new(ctx.clone()),
+            vectorscope: crate::app::develop::vectorscope::Vectorscopes::new(wake.clone()),
+            reference_scope: crate::app::develop::vectorscope::Vectorscopes::new(wake.clone()),
             preset_thumbnails: crate::app::presets::thumbnails::Thumbnails::new(
-                ctx.clone(),
+                wake.clone(),
                 crate::app::presets::thumbnails::Kind::Preset,
             ),
             look_thumbnails: crate::app::presets::thumbnails::Thumbnails::new(
-                ctx.clone(),
+                wake.clone(),
                 crate::app::presets::thumbnails::Kind::Look,
             ),
             looks: crate::app::develop::state::LookBrowser {
@@ -564,7 +581,7 @@ impl Editor {
             report_issue,
             freed: Default::default(),
             themes: crate::app::ui::theme::Themes::new(
-                ctx,
+                wake,
                 // Sessions from before `theme_chosen` saved only a palette.
                 (session.theme_chosen || session.theme.is_some()).then(|| session.theme.clone()),
                 fastframe_text::TextRendering::platform_default(),
@@ -825,7 +842,9 @@ impl eframe::App for Editor {
     /// minimized: macOS stops drawing a window behind other apps, and eframe
     /// then calls only this. Control requests and the work they wait on go on.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.background(ctx);
+        let host = crate::app::shell::workspace::host_state_from_ctx(ctx, false);
+        let schedule = self.tick(host);
+        crate::app::shell::workspace::apply_tick_schedule(ctx, schedule);
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         #[cfg(target_os = "macos")]
@@ -864,7 +883,7 @@ impl eframe::App for Editor {
         self.look_thumbnails.sweep();
         self.follow_hdr_display();
         if self.view.monitor.follows_system() {
-            if self.view.system_display.update(frame) {
+            if self.view.system_display.update_at(frame, self.host.now) {
                 self.schedule();
             }
             // Recheck for a newly assigned profile while nothing else repaints,

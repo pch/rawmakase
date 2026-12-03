@@ -29,7 +29,7 @@ pub(crate) struct CachedLoad {
 /// exit; a cancelled load stops between its stages and sends nothing.
 pub(in crate::app) fn cached_loader(
     tx: std::sync::mpsc::Sender<crate::app::worker::Event>,
-    ctx: eframe::egui::Context,
+    wake: crate::app::shell::host::Wake,
 ) -> crate::app::worker::Latest<CachedLoad> {
     crate::app::worker::Latest::new(move |job: CachedLoad| {
         let cancelled = || job.cancel.load(Ordering::Relaxed);
@@ -57,7 +57,7 @@ pub(in crate::app) fn cached_loader(
                 plain: Arc::downgrade(&job.plain),
                 state: State::Ready(source),
             })));
-            ctx.request_repaint();
+            wake();
         }
     })
 }
@@ -193,7 +193,7 @@ impl crate::app::Editor {
         let wanted = Arc::new(AtomicBool::new(true));
         self.document.ai.requested = Some((Arc::downgrade(image), wanted.clone()));
         self.document.ai.status = Some(State::Queued);
-        let (tx, ctx) = (Mutex::new(self.tx.clone()), self.context.clone());
+        let (tx, wake) = (Mutex::new(self.tx.clone()), self.wake.clone());
         self.ai_denoise.request(Request {
             path,
             file,
@@ -205,7 +205,7 @@ impl crate::app::Editor {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .send(crate::app::worker::Event::AiDenoise(Box::new(update)));
-                ctx.request_repaint();
+                wake();
             }),
         });
     }
