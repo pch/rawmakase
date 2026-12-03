@@ -1816,6 +1816,12 @@ fn a_threshold_view_of_an_hdr_edit_judges_its_master() {
     };
     let master = judged(&e).expect("the master");
     assert!((master.headroom - 1.5f32.exp2()).abs() < 1e-4, "{master:?}");
+    use crate::app::develop::hdr_preview::Presentation;
+    assert_eq!(
+        e.hdr_presentation(),
+        Presentation::Threshold { visualize: false },
+        "the Basic panel's note says what the view shows"
+    );
     assert!(!master.visualize);
     e.view.visualize_hdr = true;
     assert!(judged(&e).unwrap().visualize, "Visualize HDR");
@@ -1858,4 +1864,26 @@ fn a_threshold_view_of_an_hdr_edit_judges_its_master() {
     });
     output.textures_delta.clear();
     assert!(e.view.hdr_shown);
+}
+
+/// A slider's threshold view of an HDR edit marks the light the display's headroom
+/// shows, so a headroom that moves by a tenth of a stop while the slider is held
+/// renders it again, though no master is due then; a smaller move doesn't.
+#[test]
+fn a_threshold_view_renders_again_when_the_headroom_moves() {
+    use crate::app::develop::state::AltView;
+    let ctx = egui::Context::default();
+    let mut e = hdr_editor(&ctx);
+    e.view.alt_view = Some(AltView::Threshold(crate::rendered::ClipSide::Highlights));
+    e.schedule();
+    assert_eq!(e.preview.last_hdr, None, "no master is due under the view");
+    let id = e.preview.task.id();
+    e.follow_hdr_display();
+    assert_eq!(e.preview.task.id(), id, "nothing changed");
+    e.view.hdr_display.headroom = 4.1;
+    e.follow_hdr_display();
+    assert_eq!(e.preview.task.id(), id, "within a tenth of a stop");
+    e.view.hdr_display.headroom = 8.;
+    e.follow_hdr_display();
+    assert_ne!(e.preview.task.id(), id, "the view's headroom moved");
 }

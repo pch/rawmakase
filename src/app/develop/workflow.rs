@@ -622,6 +622,7 @@ impl Editor {
             // for reads them.
             let hdr = self.hdr_preview_due().ok().map(|due| due.key.headroom());
             self.preview.last_hdr = hdr;
+            self.preview.last_threshold_hdr = threshold_hdr(overlay);
             let measure_crop = self.measure_crop(&recipe);
             let replaced = self.renderer.submit(RenderJob {
                 pane: crate::app::worker::Pane::After,
@@ -798,5 +799,15 @@ mod editable_preview_editor_tests;
 fn oriented(slot: &mut Option<Picture>, orientation: Option<Orientation>) {
     if let Some(picture) = slot {
         picture.orientation = orientation;
+    }
+}
+
+/// How `overlay`, if it is a slider's threshold view, judges the HDR master.
+pub(in crate::app) fn threshold_hdr(
+    overlay: crate::app::worker::Overlay,
+) -> Option<crate::develop::HdrThreshold> {
+    match overlay {
+        crate::app::worker::Overlay::Threshold(_, hdr) => hdr,
+        _ => None,
     }
 }

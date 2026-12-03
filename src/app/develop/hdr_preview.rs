@@ -147,6 +147,9 @@ pub(in crate::app) enum Presentation {
     Failed(String),
     /// The SDR rendition, for this reason.
     Sdr(&'static str),
+    /// A slider's threshold view of the master, in place of the photo: its light
+    /// above white by the display's headroom, or by its stop with Visualize HDR.
+    Threshold { visualize: bool },
 }
 
 /// What the worker hands back for an attempt: the render, or why it failed.

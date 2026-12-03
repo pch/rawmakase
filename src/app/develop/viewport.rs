@@ -1639,7 +1639,9 @@ impl crate::app::Editor {
     pub(in crate::app) fn follow_hdr_display(&mut self) {
         if self.module == Module::Develop
             && self.document.full().is_some()
-            && self.hdr_preview_due().ok().map(|due| due.key.headroom()) != self.preview.last_hdr
+            && (self.hdr_preview_due().ok().map(|due| due.key.headroom()) != self.preview.last_hdr
+                || crate::app::develop::workflow::threshold_hdr(self.overlay())
+                    != self.preview.last_threshold_hdr)
         {
             self.schedule();
         }
@@ -1648,6 +1650,11 @@ impl crate::app::Editor {
     pub(in crate::app) fn hdr_presentation(
         &self,
     ) -> crate::app::develop::hdr_preview::Presentation {
+        if let crate::app::worker::Overlay::Threshold(_, Some(hdr)) = self.overlay() {
+            return crate::app::develop::hdr_preview::Presentation::Threshold {
+                visualize: hdr.visualize,
+            };
+        }
         let due = self.hdr_preview_due();
         let gpu = self.gpu_hdr_shown(due.as_ref().ok(), None);
         self.presentation_of(due, None, gpu)
