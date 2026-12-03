@@ -458,3 +458,5 @@ mod sql_scan;
 mod stacks_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod transactional_prechecks_tests;

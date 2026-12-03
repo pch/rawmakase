@@ -230,13 +230,13 @@ impl Catalog {
     /// and a root left without folders goes too. Nothing on disk is touched.
     /// Returns the photos removed; their ids are never given to new photos.
     pub fn remove_folders(&mut self, folders: &[FolderId]) -> Result<Vec<PhotoId>> {
-        self.db.write(|w| remove_folders(w, folders))
+        self.db.write_immediate(|w| remove_folders(w, folders))
     }
     /// Removes root `root` from the catalog when it has no folder left (a
     /// folder put in the Trash or moved to another root took its last one);
     /// nothing on disk is touched. Returns whether it was removed.
     pub fn remove_empty_root(&mut self, root: RootId) -> Result<bool> {
-        self.db.write(|w| {
+        self.db.write_immediate(|w| {
             let left: Option<FolderId> =
                 w.read_optional(sql!("SELECT id FROM folders WHERE root=?"), &[&root])?;
             if left.is_some() {
@@ -678,7 +678,7 @@ impl Catalog {
             edited_at: rawmakase_model::time::now_text(),
             edits: Vec::new(),
         };
-        let written = self.db.write(|w| write(w, &mut writer))?;
+        let written = self.db.write_immediate(|w| write(w, &mut writer))?;
         writer.edits.iter().for_each(|change| change.committed());
         Ok(written)
     }
