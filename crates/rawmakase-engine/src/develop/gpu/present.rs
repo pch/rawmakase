@@ -81,7 +81,8 @@ pub struct Frame {
     pub generation: u64,
     /// The minimap's copy and its generation, as `texture`'s.
     pub navigator: Option<(wgpu::Texture, u64)>,
-    /// As [`crate::rendered::Rendered::histogram`] of the finished pixels.
+    /// The whole photo's histogram in Melissa RGB, as [`crate::rendered::Judged`]
+    /// counts it; empty for a region or when none is wanted.
     pub histogram: Box<Histogram>,
     /// Width, height and RGB bytes of the reduced copy for thumbnails.
     pub thumbnail: Option<(u32, u32, Vec<u8>)>,

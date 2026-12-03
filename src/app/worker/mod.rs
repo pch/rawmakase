@@ -529,7 +529,8 @@ pub(crate) enum Overlay {
 }
 impl Overlay {
     /// Whether it is shown in place of the photo, so the render is no measure of the
-    /// edit: no thumbnail, minimap, samples, histogram or vectorscope come from it.
+    /// edit: no thumbnail, minimap, samples or vectorscope come from it, and no
+    /// clipping warnings show. A threshold view's histogram is still the photo's.
     pub(crate) fn replaces_photo(self) -> bool {
         matches!(self, Self::Sharpening(_) | Self::Threshold(_))
     }
