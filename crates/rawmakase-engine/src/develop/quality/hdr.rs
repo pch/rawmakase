@@ -3,6 +3,27 @@
 use super::*;
 use rawmakase_cancel::Cancel;
 
+/// Whether `r`'s HDR master of `im` renders, checked before anything renders: HDR
+/// on, every adjustment measured in HDR (`model::hdr::check_for`), and a profile,
+/// as the master resolves it (an HDR file's included), whose HDR rendering is
+/// measured. The master refuses what this refuses, with the same reason.
+pub fn check_hdr_master(im: &CameraImage, r: &ValidRecipe) -> Result<()> {
+    ensure!(r.hdr.is_active(), "This edit has HDR off");
+    crate::model::hdr::check_for(r, &im.metadata)?;
+    let mut recipe = r.resolved_hdr(&im.metadata);
+    if im.metadata.hdr_source.is_some() {
+        hdr_file_recipe(recipe.to_mut(), &im.metadata);
+    }
+    ensure!(
+        recipe
+            .profile
+            .as_ref()
+            .is_some_and(|p| p.hdr_tone().is_ok()),
+        "This photo's camera profile does not render in HDR"
+    );
+    Ok(())
+}
+
 /// The HDR master of an edit with HDR on, on the CPU: the whole photo within
 /// `max_edge`, the reference for every other render of it: its SDR rendition is
 /// `Recipe::resolved`'s, and the GPU's preview of the master
@@ -90,8 +111,7 @@ fn master(
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::HdrImage> {
     use crate::color::{srgb_decode, srgb_encode};
-    ensure!(r.hdr.is_active(), "This edit has HDR off");
-    crate::model::hdr::check_for(r, &im.metadata)?;
+    check_hdr_master(im, r)?;
     let max_edge = part.max_edge();
     let mut recipe = r.resolved_hdr(&im.metadata);
     // An HDR file renders through the same stages as a raw, from the pseudo-scene of
@@ -107,13 +127,6 @@ fn master(
     } else {
         (im, ai)
     };
-    ensure!(
-        recipe
-            .profile
-            .as_ref()
-            .is_some_and(|p| p.hdr_tone().is_ok()),
-        "This photo's camera profile does not render in HDR"
-    );
     let geometry = Geometry::new(im, &recipe, 0);
     let [x, y, w, h] = part.region(&geometry)?;
     let resolved = Resolved { recipe, geometry };

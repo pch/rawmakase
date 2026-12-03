@@ -1305,6 +1305,27 @@ mod tests {
         assert!(crate::model::hdr::check_for(&r, &im.metadata).is_err());
         assert!(!gpu(&r));
     }
+    /// [`super::super::check_hdr_master`] refuses what the master refuses, before
+    /// anything renders, with the master's reason: a photo whose profile renders no
+    /// HDR (none, without a camera matrix to default to), so a threshold view of it
+    /// judges its SDR rendition rather than waiting for a master that never comes.
+    #[test]
+    fn a_master_is_refused_before_it_renders_where_it_would_fail() {
+        use crate::camera_profiles::CameraProfile;
+        let mut r = Recipe::default();
+        r.hdr.enabled = true;
+        let valid = r.checked().unwrap();
+        let bare = image(8, 8, 0.4);
+        let why = super::super::check_hdr_master(&bare, &valid).unwrap_err();
+        let failed = super::super::render_hdr(&bare, &valid, None, 0, Cancel::NEVER).unwrap_err();
+        assert_eq!(why.to_string(), failed.to_string());
+        let mut im = image(8, 8, 0.4);
+        im.metadata.cam_xyz = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        r.profile = CameraProfile::camera_matrix_default(&im.metadata).map(Arc::new);
+        let valid = r.checked().unwrap();
+        assert!(super::super::check_hdr_master(&im, &valid).is_ok());
+        assert!(super::super::render_hdr(&im, &valid, None, 0, Cancel::NEVER).is_ok());
+    }
     /// Point Color's Visualize Range draws on sRGB values: a threshold view, which
     /// renders in ProPhoto, judges the swatches as they adjust the photo, as an export
     /// does, at Fit, at 100% and in a region's drag preview.
