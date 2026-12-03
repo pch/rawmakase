@@ -160,10 +160,13 @@ scene tone stages reads, on the CPU and the GPU alike):
   frame's highlights as found, as a photo's white point follows its sensor's white,
   so Highlights darkens or lifts them rather than moving the white with them.
 
-Everything that measures the render reads the print: the render Auto tone measures
-(its basis ramp has no black either; the sliders it sets from it are fitted to photos,
-see Limits), the histogram, the Targeted Adjustment Tool and Point Color's dropper,
-Library previews and exports. A camera scan's Contrast pivot is measured on the
+Everything that measures the render reads the print: the histogram, the Targeted
+Adjustment Tool and Point Color's dropper, Library previews and exports. Basic's Auto
+tone is the exception. It measures the positive through its own basis in place of the
+scene tone stage (`auto_basis` in `pipeline/pixel.rs`), an exposure ramp that has no
+black for a print, so it doesn't see the print curve: no toe, no upper lift, no
+shoulder and no neutral-white roll-off. The sliders it sets from that basis are fitted
+to photos (see Limits). A camera scan's Contrast pivot is measured on the
 positive's scene values, before the scene tone stage, as a raw photo's is; a scanned
 TIFF or JPEG keeps a rendered file's pivot, measured through the scene tone and profile
 stages, so on it the print. Otherwise a scanned TIFF or JPEG is measured as a RAW is:
@@ -338,9 +341,10 @@ Auto refuses a blank or flat frame.
   a creative look's) still applies, though it was made for levels after a tone curve;
   a look whose character lives in a DCP's tone curve loses it. RAWmakase Standard gives
   the most neutral print.
-- **Basic's Auto is fitted to photos, not prints.** It measures the print, but the
-  sliders it sets were fitted to photos rendered through a tone curve that lifts the
-  upper tones again: on converted negatives it sets Highlights about −60 to −80 and
+- **Basic's Auto is fitted to photos, not prints.** It measures the positive without
+  the print curve (its basis leaves out the toe, the upper lift, the shoulder and the
+  neutral-white roll-off), and the sliders it sets were fitted to photos rendered
+  through a tone curve that lifts the upper tones again: on converted negatives it sets Highlights about −60 to −80 and
   Shadows about +45 to +50, which leaves a print's highlights flat and grey (a B&W
   camera scan's 99th-percentile lightness went from L* 89 to 81). On an uncropped
   frame whose unlit border is in it, its Shadows can wash the frame out. Use the
