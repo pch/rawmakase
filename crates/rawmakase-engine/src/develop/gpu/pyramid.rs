@@ -20,7 +20,7 @@ use rawmakase_cancel::Cancel;
 use std::{sync::mpsc, time::Duration};
 use wgpu::util::DeviceExt;
 
-const PIPELINE_NAMES: [&str; 24] = [
+const PIPELINE_NAMES: [&str; 25] = [
     "chroma_extract",
     "down_vec2_h",
     "down_vec2_v",
@@ -45,6 +45,7 @@ const PIPELINE_NAMES: [&str; 24] = [
     "up_f32_v_add_inplace",
     "texture_apply_channel",
     "box_reduce",
+    "halve_rgb",
 ];
 
 const P_CHROMA_EXTRACT: usize = 0;
@@ -71,6 +72,7 @@ const P_UP_F32_COMPRESS_TEX: usize = 20;
 const P_UP_F32_ADD_INPLACE: usize = 21;
 const P_TEXTURE_APPLY: usize = 22;
 const P_BOX_REDUCE: usize = 23;
+const P_HALVE_RGB: usize = 24;
 
 /// Host abstraction decoupling [`GpuPyramid`] from headless export vs. UI preview submission.
 pub(super) trait PyramidHost {
@@ -95,7 +97,7 @@ struct TextureLevels {
 /// Compiled compute pipelines for the shared GPU Laplacian pyramid passes.
 pub(super) struct GpuPyramid {
     layout: wgpu::BindGroupLayout,
-    pipelines: [wgpu::ComputePipeline; 24],
+    pipelines: [wgpu::ComputePipeline; 25],
     dummy: wgpu::Buffer,
 }
 
@@ -1385,8 +1387,65 @@ impl GpuPyramid {
         Ok(floats.as_chunks::<3>().0.to_vec())
     }
 
-    /// Reads back the full camera RGB buffer `photo` (`width` × `height`). Only needed when
-    /// CPU-side retouching or an Auto Mask brush runs after GPU pyramid stages.
+    /// Repeatedly halves `photo` (`width` × `height` camera RGB) `steps` times (`steps >= 1`)
+    /// with 2×2 `clip_at_black` box averaging matching `pyramid.rs::halve`. Intermediate
+    /// buffers are dropped once the command buffer completes, returning only the final level's
+    /// dimensions and device buffer (`STORAGE | COPY_SRC`).
+    pub(super) fn halve_to_level<H: PyramidHost>(
+        &self,
+        host: &H,
+        photo: &wgpu::Buffer,
+        width: u32,
+        height: u32,
+        steps: usize,
+        cancel: Cancel<'_>,
+    ) -> std::result::Result<(u32, u32, wgpu::Buffer), H::Error> {
+        if cancel.is_cancelled() {
+            return Err(host.cancelled());
+        }
+        debug_assert!(steps >= 1 && width > 0 && height > 0);
+        let device = host.device();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut cur_w = width;
+        let mut cur_h = height;
+        let mut temps: Vec<wgpu::Buffer> = Vec::with_capacity(steps);
+        for step in 0..steps {
+            let next_w = cur_w.div_ceil(2);
+            let next_h = cur_h.div_ceil(2);
+            let bytes = next_w as u64 * next_h as u64 * 12;
+            Self::check_limits(host, bytes, next_w, next_h)?;
+            let is_last = step + 1 == steps;
+            let dst = Self::alloc_storage(device, "Preview pyramid level", bytes, is_last);
+            let src = temps.last().unwrap_or(photo);
+            self.dispatch(
+                device,
+                &mut encoder,
+                P_HALVE_RGB,
+                src,
+                &self.dummy,
+                &dst,
+                PyramidParams {
+                    src_w: cur_w,
+                    src_h: cur_h,
+                    dst_w: next_w,
+                    dst_h: next_h,
+                    ..Default::default()
+                },
+            );
+            temps.push(dst);
+            cur_w = next_w;
+            cur_h = next_h;
+        }
+        let sub = host.submit(encoder);
+        host.wait(sub, cancel)?;
+        let out = temps.pop().expect("steps >= 1 produces a buffer");
+        Ok((cur_w, cur_h, out))
+    }
+
+    /// Reads back the camera RGB buffer `photo` (`width` × `height`) in bounded 12 MiB
+    /// slices directly into `Vec<[f32; 3]>`, avoiding a full-photo staging buffer or an
+    /// extra `Vec<f32>` copy. Only needed when CPU-side retouching, Texture, Auto Mask,
+    /// range masks, or a fallback path needs CPU pixels (or for a reduced Fit level).
     pub(super) fn readback_photo<H: PyramidHost>(
         host: &H,
         photo: &wgpu::Buffer,
@@ -1394,10 +1453,68 @@ impl GpuPyramid {
         height: u32,
         cancel: Cancel<'_>,
     ) -> std::result::Result<Vec<[f32; 3]>, H::Error> {
-        let floats_len = width as usize * height as usize * 3;
-        let encoder = host.device().create_command_encoder(&Default::default());
-        let floats = Self::submit_and_readback_f32(host, encoder, photo, floats_len, cancel)?;
-        Ok(floats.as_chunks::<3>().0.to_vec())
+        const SLICE_PIXELS: usize = 1024 * 1024; // 12 MiB per slice (1M RGB f32 pixels).
+        let pixel_count = width as usize * height as usize;
+        if pixel_count == 0 {
+            return Ok(Vec::new());
+        }
+        if cancel.is_cancelled() {
+            return Err(host.cancelled());
+        }
+        let slice_pixels = pixel_count.min(SLICE_PIXELS);
+        let staging = host.device().create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Pyramid readback staging"),
+            size: (slice_pixels * 12) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut out = vec![[0f32; 3]; pixel_count];
+        let mut offset_px = 0;
+        while offset_px < pixel_count {
+            if cancel.is_cancelled() {
+                return Err(host.cancelled());
+            }
+            let count_px = (pixel_count - offset_px).min(slice_pixels);
+            let src_byte_offset = (offset_px * 12) as u64;
+            let byte_len = (count_px * 12) as u64;
+            let mut encoder = host.device().create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(photo, src_byte_offset, &staging, 0, byte_len);
+            let submission = host.submit(encoder);
+            let (tx, rx) = mpsc::sync_channel(1);
+            let slice = staging.slice(..byte_len);
+            slice.map_async(wgpu::MapMode::Read, move |res| {
+                let _ = tx.send(res);
+            });
+            if let Err(err) = host.wait(submission, cancel) {
+                staging.unmap();
+                return Err(err);
+            }
+            match rx.recv_timeout(Duration::from_secs(1)) {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    staging.unmap();
+                    return Err(host.readback_error(format!("Pyramid readback map failed: {e}")));
+                }
+                Err(_) => {
+                    staging.unmap();
+                    return Err(host.readback_error("Pyramid readback timed out".into()));
+                }
+            }
+            if cancel.is_cancelled() {
+                staging.unmap();
+                return Err(host.cancelled());
+            }
+            {
+                let mapped = slice.get_mapped_range().map_err(|e| {
+                    host.readback_error(format!("Pyramid mapped range failed: {e}"))
+                })?;
+                bytemuck::cast_slice_mut::<[f32; 3], u8>(&mut out[offset_px..offset_px + count_px])
+                    .copy_from_slice(&mapped);
+            }
+            staging.unmap();
+            offset_px += count_px;
+        }
+        Ok(out)
     }
 }
 

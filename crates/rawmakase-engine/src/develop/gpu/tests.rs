@@ -4091,3 +4091,1358 @@ fn gpu_rendered_exposure_matches_cpu_and_identity() -> Result<()> {
     }
     Ok(())
 }
+
+/// Reads `len` bytes back from a GPU buffer with `COPY_SRC`.
+fn read_buffer(gpu: &Processor, buffer: &wgpu::Buffer, len: usize) -> Result<Vec<u8>> {
+    let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Test readback"),
+        size: (len as u64).max(16),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    if len > 0 {
+        encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, len as u64);
+    }
+    gpu.queue.submit([encoder.finish()]);
+    staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
+    let bytes = staging.slice(..len as u64).get_mapped_range()?;
+    let out = bytes.to_vec();
+    drop(bytes);
+    staging.unmap();
+    Ok(out)
+}
+
+/// Sliced buffer and pixel uploads write identical bytes across slice boundaries for
+/// both owned and patched pixel storage, handle empty and single-slice inputs, and
+/// reject misaligned lengths.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn sliced_uploads_match_exact_bytes_and_pixels_across_slice_boundaries() -> Result<()> {
+    use crate::camera_data::Pixels;
+
+    let gpu = Processor::new(&Default::default())?;
+    let usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
+
+    // Multi-slice raw byte upload whose length is not a multiple of the slice size.
+    let bytes: Vec<u8> = (0u32..53)
+        .flat_map(|i| (i.wrapping_mul(0x9e37_79b9)).to_le_bytes())
+        .collect();
+    let multi = gpu.upload_buffer_sliced("multi bytes", &bytes, usage, 64, Cancel::NEVER)?;
+    assert_eq!(read_buffer(&gpu, &multi, bytes.len())?, bytes);
+
+    // Single-slice byte upload (flushed when the readback copy submits).
+    let single = gpu.upload_buffer_sliced("single bytes", &bytes, usage, 512, Cancel::NEVER)?;
+    assert_eq!(read_buffer(&gpu, &single, bytes.len())?, bytes);
+
+    // Empty byte upload and invalid alignments/slice sizes.
+    let empty = gpu.upload_buffer_sliced("empty bytes", &[], usage, 64, Cancel::NEVER)?;
+    assert_eq!(empty.size(), 16);
+    assert!(
+        gpu.upload_buffer_sliced("unaligned", &[1, 2, 3], usage, 64, Cancel::NEVER)
+            .is_err()
+    );
+    assert!(
+        gpu.upload_buffer_sliced("zero slice", &bytes, usage, 0, Cancel::NEVER)
+            .is_err()
+    );
+
+    // Owned pixel upload across multiple slices (237 pixels, 64 pixels per slice).
+    let base: Vec<[f32; 3]> = (0..237)
+        .map(|i| [i as f32 * 0.25, (i as f32).sin(), -0.5 + i as f32 * 0.01])
+        .collect();
+    let own_pixels = Pixels::from(base.clone());
+    let own_buf = gpu.upload_pixels_sliced("own pixels", &own_pixels, usage, 64, Cancel::NEVER)?;
+    let own_read = read_buffer(&gpu, &own_buf, base.len() * 12)?;
+    assert_eq!(own_read, bytemuck::cast_slice::<[f32; 3], u8>(&base));
+
+    // Patched pixel upload across slice boundaries (Pixels::pair keeps a Patch).
+    // Slice 128..192 has no changes so Pixels::range exercises both the Borrowed
+    // and Owned paths, and `shares_buffer` verifies `whole` was never materialized.
+    let mut modified = base.clone();
+    let changes: Vec<(usize, [f32; 3])> = [0, 1, 63, 64, 65, 127, 236]
+        .into_iter()
+        .map(|i| {
+            let v = [10.0 + i as f32, -2.5, 0.125 * i as f32];
+            modified[i] = v;
+            (i, v)
+        })
+        .collect();
+    let (patched, shared_base) = Pixels::pair(base, changes).expect("valid patch pair");
+    assert!(patched.shares_buffer(&shared_base));
+    let patch_buf = gpu.upload_pixels_sliced("patch pixels", &patched, usage, 64, Cancel::NEVER)?;
+    assert!(
+        patched.shares_buffer(&shared_base),
+        "sliced upload must not materialize Pixels::Patch::whole"
+    );
+    let patch_read = read_buffer(&gpu, &patch_buf, modified.len() * 12)?;
+    assert_eq!(patch_read, bytemuck::cast_slice::<[f32; 3], u8>(&modified));
+
+    // Empty pixel upload.
+    let empty_px = gpu.upload_pixels_sliced(
+        "empty pixels",
+        &Pixels::from(Vec::new()),
+        usage,
+        64,
+        Cancel::NEVER,
+    )?;
+    assert_eq!(empty_px.size(), 16);
+    Ok(())
+}
+
+/// Lifecycle checks for sliced uploads and prompt GPU release: cancellation leaves the
+/// device usable, `forget_resident` prunes unreachable kept color entries, dropping a
+/// `Processor` on a shared device succeeds without affecting subsequent processors, and
+/// releasing or unwinding after device destruction never panics.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+#[allow(clippy::approx_constant)]
+fn sliced_upload_cancellation_and_prompt_release_lifecycle() -> Result<()> {
+    use crate::{
+        camera_data::{CameraImage, Metadata, Pixels},
+        camera_profiles::CameraProfile,
+        develop::{PreviewRenderer, quality::Output},
+    };
+    use std::sync::Arc;
+
+    let (device, queue, info) = open(&Default::default(), "Test shared device")?;
+    let gpu = Processor::with_device(device.clone(), queue.clone(), &info)?;
+
+    // Pre-cancelled uploads report Cancelled without poisoning the shared device.
+    let cancelled = AtomicBool::new(true);
+    let err = gpu
+        .upload_buffer_sliced(
+            "cancelled bytes",
+            &[0u8; 256],
+            wgpu::BufferUsages::STORAGE,
+            64,
+            Cancel::new(&cancelled),
+        )
+        .unwrap_err();
+    assert!(err.downcast_ref::<rawmakase_cancel::Cancelled>().is_some());
+    let err = gpu
+        .upload_pixels_sliced(
+            "cancelled pixels",
+            &Pixels::from(vec![[0.5; 3]; 128]),
+            wgpu::BufferUsages::STORAGE,
+            64,
+            Cancel::new(&cancelled),
+        )
+        .unwrap_err();
+    assert!(err.downcast_ref::<rawmakase_cancel::Cancelled>().is_some());
+    // Mid-upload cancellation after the first slice submits must drop the partial
+    // buffer, poll cleanly, return Cancelled, and leave the device usable.
+    let mid_cancel = AtomicBool::new(false);
+    let bytes = vec![7u8; 256];
+    let mut slices_written = 0usize;
+    let err = gpu
+        .upload_sliced(
+            "mid-cancelled bytes",
+            bytes.len(),
+            64,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            Cancel::new(&mid_cancel),
+            |queue, buffer, start, end| {
+                queue.write_buffer(buffer, start as u64, &bytes[start..end]);
+                slices_written += 1;
+                if slices_written == 1 {
+                    mid_cancel.store(true, Ordering::Relaxed);
+                }
+            },
+        )
+        .unwrap_err();
+    assert_eq!(slices_written, 1);
+    assert!(err.downcast_ref::<rawmakase_cancel::Cancelled>().is_some());
+    // A subsequent upload on the same Processor succeeds with exact bytes.
+    let ok_buf = gpu.upload_buffer_sliced(
+        "after cancel",
+        &bytes,
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        64,
+        Cancel::NEVER,
+    )?;
+    assert_eq!(read_buffer(&gpu, &ok_buf, bytes.len())?, bytes);
+    drop(ok_buf);
+    drop(gpu);
+
+    // Render Fit + 100% on a shared-device PreviewRenderer so resident photo, parked
+    // photo, samples, and kept color buffers are all populated.
+    let (w, h) = (160, 120);
+    let metadata = Metadata {
+        width: w,
+        height: h,
+        wb: [2.02, 1., 1.89],
+        cam_xyz: [
+            [1.1434, -0.4948, -0.121],
+            [-0.3746, 1.2042, 0.1903],
+            [-0.0666, 0.1479, 0.5235],
+        ],
+        ..Default::default()
+    };
+    let photo = CameraImage {
+        width: w,
+        height: h,
+        pixels: (0..w * h)
+            .map(|i| {
+                let (x, y) = ((i % w) as f32, (i / w) as f32);
+                let v = 0.25 + 0.2 * (x * 0.13).sin() * (y * 0.11).cos();
+                [v * 1.2, v, v * 0.85]
+            })
+            .collect(),
+        metadata: metadata.clone(),
+        recovered: Default::default(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    };
+    let profile = CameraProfile::camera_matrix_default(&metadata)
+        .unwrap()
+        .with_test_tables();
+    let mut recipe = Recipe {
+        profile: Some(Arc::new(profile)),
+        contrast: 0.2,
+        ..Default::default()
+    };
+    let display = super::Display {
+        slot: super::Slot::Whole,
+        clipping: crate::rendered::ClipOverlay::NONE,
+        monitor: None,
+        navigator: None,
+        thumbnail: None,
+        scope: None,
+        samples: false,
+        pixels: false,
+        drawn: Vec::new(),
+    };
+
+    let mut renderer = PreviewRenderer::with_processor(Processor::with_device(
+        device.clone(),
+        queue.clone(),
+        &info,
+    ));
+    // Two renders at Fit and two at 100% so `kept` entries are populated for both.
+    for exposure in [0.0, 0.3] {
+        recipe.exposure = exposure;
+        let Output::Frame(_) =
+            renderer.render_to(&photo, &recipe, 80, None, Cancel::NEVER, Some(&display))?
+        else {
+            panic!("Fit failed: {:?}", renderer.fallback_reason());
+        };
+        let Output::Frame(_) = renderer.render_to(
+            &photo,
+            &recipe,
+            0,
+            Some([0, 0, 80, 60]),
+            Cancel::NEVER,
+            Some(&display),
+        )?
+        else {
+            panic!("100% failed: {:?}", renderer.fallback_reason());
+        };
+    }
+
+    // Forgetting the current photo drops its samples and prunes its unreachable `kept` entry.
+    let current = renderer
+        .gpu()
+        .unwrap()
+        .resident
+        .as_ref()
+        .unwrap()
+        .photo
+        .as_ref()
+        .unwrap()
+        .0
+        .clone();
+    let kept_before = renderer.gpu().unwrap().kept.len();
+    assert!(kept_before >= 2);
+    renderer
+        .backend()
+        .gpu
+        .as_mut()
+        .unwrap()
+        .forget_resident(&current);
+    assert!(
+        renderer
+            .gpu()
+            .unwrap()
+            .resident
+            .as_ref()
+            .unwrap()
+            .photo
+            .is_none()
+    );
+    assert!(renderer.gpu().unwrap().kept.len() < kept_before);
+
+    // Dropping the renderer polls and releases while the shared device stays usable.
+    drop(renderer);
+
+    // A cancelled resident photo upload parks the previous image without evicting it on
+    // retry, so switching back reuses its original device buffer.
+    let mut reuse_gpu = Processor::with_device(device.clone(), queue.clone(), &info)?;
+    let img_a = Arc::new(photo.clone());
+    let img_b = Arc::new(photo.clone());
+    let buf_a = reuse_gpu.photo(&img_a, Cancel::NEVER)?;
+    let err = reuse_gpu
+        .photo(&img_b, Cancel::new(&cancelled))
+        .unwrap_err();
+    assert!(err.downcast_ref::<rawmakase_cancel::Cancelled>().is_some());
+    assert!(reuse_gpu.resident.as_ref().unwrap().photo.is_none());
+    let (parked_img, parked_buf) = reuse_gpu
+        .resident
+        .as_ref()
+        .unwrap()
+        .parked_photo()
+        .expect("previous photo must remain parked after cancelled upload");
+    assert!(parked_img.is_cpu(&img_a));
+    assert_eq!(*parked_buf, buf_a);
+    // Retrying img_b uploads it while keeping img_a parked with the same buffer.
+    let _buf_b = reuse_gpu.photo(&img_b, Cancel::NEVER)?;
+    let (parked_img, parked_buf) = reuse_gpu
+        .resident
+        .as_ref()
+        .unwrap()
+        .parked_photo()
+        .expect("parked photo must survive retry of cancelled upload");
+    assert!(parked_img.is_cpu(&img_a));
+    assert_eq!(*parked_buf, buf_a);
+    // Switching back to img_a hits the parked buffer without re-uploading.
+    assert_eq!(reuse_gpu.photo(&img_a, Cancel::NEVER)?, buf_a);
+    // Dropping a Processor while reconfiguring_surface() is held on the same thread
+    // must not deadlock on SURFACE.
+    {
+        let _reconfiguring = reconfiguring_surface();
+        drop(reuse_gpu);
+    }
+
+    let mut second = PreviewRenderer::with_processor(Processor::with_device(device, queue, &info));
+    let Output::Frame(_) =
+        second.render_to(&photo, &recipe, 80, None, Cancel::NEVER, Some(&display))?
+    else {
+        panic!(
+            "Second renderer on shared device failed: {:?}",
+            second.fallback_reason()
+        );
+    };
+    drop(second);
+
+    // Dropping, polling, or unwinding a Processor after its device is destroyed must never panic.
+    let (dev2, queue2, info2) = open(&Default::default(), "Test destroyed device")?;
+    let mut doomed = Processor::with_device(dev2.clone(), queue2, &info2)?;
+    let _buf = doomed.upload_pixels_sliced(
+        "doomed",
+        &Pixels::from(vec![[0.25; 3]; 128]),
+        wgpu::BufferUsages::STORAGE,
+        64,
+        Cancel::NEVER,
+    )?;
+    dev2.destroy();
+    doomed.forget_gone();
+    doomed.poll_release();
+    drop(doomed);
+
+    let (dev3, queue3, info3) = open(&Default::default(), "Test unwind device")?;
+    let doomed_unwind = Processor::with_device(dev3.clone(), queue3, &info3)?;
+    dev3.destroy();
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _hold = doomed_unwind;
+        panic!("simulated render panic");
+    }));
+    assert!(unwound.is_err());
+    Ok(())
+}
+
+/// GPU 2×2 `halve_rgb` pyramid halving matches CPU `Pyramid::level_for` across odd
+/// dimensions, signed negative pixels, and multiple steps; bounded sliced `readback_photo`
+/// reproduces exact pixels across multiple 12 MiB readback slices.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn gpu_halve_rgb_and_sliced_readback_match_cpu() -> Result<()> {
+    use crate::camera_data::{CameraImage, Metadata};
+    use std::sync::Arc;
+    let mut gpu = Processor::new(&Default::default())?;
+    let (w, h) = (515u32, 387u32);
+    let mut pixels = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let fx = x as f32 / w as f32;
+            let fy = y as f32 / h as f32;
+            // Include signed below-black noise, midtones, and bright highlights.
+            let sign = if (x + y) % 3 == 0 { -1. } else { 1. };
+            pixels.push([
+                sign * 0.04 + 0.35 * (fx * 17.0).sin().abs(),
+                if (x * 7 + y * 5) % 11 == 0 {
+                    -0.025
+                } else {
+                    0.2 + 0.6 * fy
+                },
+                0.15 + 1.4 * fx * fy - 0.03 * ((x ^ y) % 5) as f32,
+            ]);
+        }
+    }
+    let photo = Arc::new(CameraImage {
+        width: w,
+        height: h,
+        pixels: pixels.into(),
+        metadata: Metadata {
+            width: w,
+            height: h,
+            wb: [2.0, 1.0, 1.8],
+            ..Default::default()
+        },
+        recovered: Default::default(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    });
+    let mut cpu_pyramid = crate::develop::pyramid::Pyramid::new(&photo);
+
+    let gpu_buf = gpu.upload_pixels(
+        "Odd halve test photo",
+        &photo.pixels,
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        Cancel::NEVER,
+    )?;
+    for (steps, needed) in [(1usize, 258.0f32), (2, 129.0), (3, 65.0)] {
+        let cpu_level = cpu_pyramid.level_for(&photo, needed);
+        let (lw, lh, gpu_pixels) = gpu.scoped_pyramid(|gpu| {
+            let device = &gpu.device;
+            let runner = gpu
+                .pyramid
+                .get_or_insert_with(|| super::pyramid::GpuPyramid::new(device));
+            let host = super::ProcessorHost {
+                device,
+                queue: &gpu.queue,
+            };
+            let (lw, lh, level_buf) =
+                runner.halve_to_level(&host, &gpu_buf, w, h, steps, Cancel::NEVER)?;
+            let out = super::pyramid::GpuPyramid::readback_photo(
+                &host,
+                &level_buf,
+                lw,
+                lh,
+                Cancel::NEVER,
+            )?;
+            Ok((lw, lh, out))
+        })?;
+        assert_eq!(
+            (lw, lh),
+            (cpu_level.width, cpu_level.height),
+            "steps={steps}"
+        );
+        let mut max_diff = 0f32;
+        for (a, b) in gpu_pixels.iter().zip(cpu_level.pixels.iter()) {
+            for c in 0..3 {
+                max_diff = max_diff.max((a[c] - b[c]).abs());
+            }
+        }
+        assert!(
+            max_diff <= 1e-6,
+            "steps={steps} GPU halve_rgb diverged from CPU Pyramid by {max_diff}"
+        );
+    }
+
+    // Multi-slice readback_photo (> 1,048,576 pixels = > 12 MiB) matches uploaded pixels
+    // bit-for-bit across slice boundaries and the partial tail slice.
+    let (big_w, big_h) = (1025u32, 1025u32);
+    let big_pixels: Vec<[f32; 3]> = (0..big_w * big_h)
+        .map(|i| {
+            let a = (i % 997) as f32 * 0.001;
+            let b = ((i / 997) % 991) as f32 * 0.001;
+            [a, b, a - b]
+        })
+        .collect();
+    let big_buf = gpu.upload_pixels(
+        "Multi-slice readback photo",
+        &crate::camera_data::Pixels::from(big_pixels.clone()),
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        Cancel::NEVER,
+    )?;
+    let read_back = gpu.scoped_pyramid(|gpu| {
+        let host = super::ProcessorHost {
+            device: &gpu.device,
+            queue: &gpu.queue,
+        };
+        super::pyramid::GpuPyramid::readback_photo(&host, &big_buf, big_w, big_h, Cancel::NEVER)
+    })?;
+    assert_eq!(read_back, big_pixels);
+
+    // Direct parity of the new GPU-only pipeline (GPU chroma+luma NR -> GPU halve_rgb +
+    // GPU denoised_measurement) against the old path (GPU chroma+luma NR -> readback ->
+    // CPU Pyramid::level_for + CPU measurement_source).
+    let nr_recipe = Recipe {
+        noise_chroma: 0.35,
+        noise_luma: 0.25,
+        ..Default::default()
+    };
+    let denoise = crate::develop::recipe::RenderedRecipe::denoise_with(&nr_recipe, None).unwrap();
+    let tag = gpu.ensure_denoised_resident(&photo, &denoise, Cancel::NEVER)?;
+    let gpu_lvl = gpu
+        .denoised_level(&photo, &tag, 2, false, Cancel::NEVER)?
+        .expect("GPU denoised level must be built");
+    let gpu_meas = gpu
+        .denoised_measurement(&photo, &tag, true, Cancel::NEVER)?
+        .expect("GPU denoised measurement must be built");
+    let cpu_denoised = gpu
+        .readback_denoised(&photo, &denoise, false, Cancel::NEVER)?
+        .expect("GPU denoised buffer must read back");
+    let mut old_pyr = crate::develop::pyramid::Pyramid::new(&cpu_denoised);
+    let old_lvl = old_pyr.level_for(&cpu_denoised, 129.0);
+    let old_meas = crate::develop::pipeline::measurement_source(
+        cpu_denoised.as_ref().into(),
+        crate::develop::local_tone::MAP_EDGE,
+        true,
+    );
+    assert_eq!(
+        (gpu_lvl.width, gpu_lvl.height),
+        (old_lvl.width, old_lvl.height)
+    );
+    let lvl_max_diff = gpu_lvl
+        .pixels
+        .iter()
+        .flatten()
+        .zip(old_lvl.pixels.iter().flatten())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0f32, f32::max);
+    assert!(
+        lvl_max_diff <= 1e-6,
+        "GPU halve_rgb vs old readback+CPU Pyramid diverged by {lvl_max_diff}"
+    );
+    assert_eq!(
+        (gpu_meas.width, gpu_meas.height),
+        (old_meas.width, old_meas.height)
+    );
+    let meas_max_diff = gpu_meas
+        .pixels
+        .iter()
+        .flatten()
+        .zip(old_meas.pixels.iter().flatten())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0f32, f32::max);
+    assert!(
+        meas_max_diff <= 1e-5,
+        "GPU box_reduce vs old readback+CPU measurement_source diverged by {meas_max_diff}"
+    );
+    Ok(())
+}
+
+/// GPU-only noise reduction keeps the full-resolution denoised result on the GPU without
+/// materializing a CPU copy for Fit, 100%, drag preview, Fit<->100% switches, and
+/// `display: None` Fit histogram renders; lazily materializes CPU pixels (with CPU parity)
+/// on retouching, Texture, Auto Mask, range masks, per-mask detail/finish, and unsupported
+/// or headless 100% paths; and releases buffers cleanly on NR changes, photo drop, and
+/// pyramid/resident fallback.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()> {
+    use crate::{
+        camera_data::{CameraImage, Metadata},
+        camera_profiles::CameraProfile,
+        develop::{PreviewRenderer, quality::Output},
+        model::{
+            masks::{BrushStroke, LocalAdjust, MaskComponent, MaskGroup, MaskShape},
+            retouch::{RetouchMode, RetouchOp, RetouchShape},
+        },
+    };
+    use std::sync::Arc;
+    let (device, queue, info) = open(&Default::default(), "GPU-only denoise lifecycle test")?;
+    let (w, h) = (320u32, 240u32);
+    let metadata = Metadata {
+        width: w,
+        height: h,
+        wb: [2.02, 1.0, 1.89],
+        cam_xyz: [
+            [1.1434, -0.4948, -0.121],
+            [-0.3746, 1.2042, 0.1903],
+            [-0.0666, 0.1479, 0.524],
+        ],
+        ..Default::default()
+    };
+    let make_photo = |seed: u32| -> CameraImage {
+        let mut pixels = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let fx = x as f32 / w as f32;
+                let fy = y as f32 / h as f32;
+                let hval = x
+                    .wrapping_mul(374761393)
+                    .wrapping_add(y.wrapping_mul(668265263))
+                    .wrapping_add(seed.wrapping_mul(2246822519));
+                let noise = ((hval ^ (hval >> 13)) & 0xff) as f32 / 255.0 - 0.5;
+                let base = 0.18 + 0.45 * (fx * 6.0).sin().abs() * (fy * 5.0).cos().abs();
+                pixels.push([
+                    base * 1.15 + noise * 0.08,
+                    base + noise * 0.04,
+                    base * 0.85 - noise * 0.09,
+                ]);
+            }
+        }
+        CameraImage {
+            width: w,
+            height: h,
+            pixels: pixels.into(),
+            metadata: metadata.clone(),
+            recovered: Default::default(),
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+        }
+    };
+    let profile = Arc::new(
+        CameraProfile::camera_matrix_default(&metadata)
+            .unwrap()
+            .with_test_tables(),
+    );
+    let base_recipe = || {
+        let mut r = Recipe {
+            profile: Some(profile.clone()),
+            exposure: 0.25,
+            contrast: 0.15,
+            shadows: 0.3,
+            highlights: -0.25,
+            sharpening: 0.4,
+            noise_chroma: 0.35,
+            noise_luma: 0.25,
+            ..Default::default()
+        };
+        r.effects.clarity = 0.2;
+        r
+    };
+    let display = super::Display {
+        slot: super::Slot::Whole,
+        clipping: crate::rendered::ClipOverlay::NONE,
+        monitor: None,
+        navigator: None,
+        thumbnail: None,
+        scope: None,
+        samples: false,
+        pixels: false,
+        drawn: Vec::new(),
+    };
+    let region_100 = [32, 24, 160, 120];
+    let to_u8 = |rendered: &crate::rendered::Rendered| -> Vec<u8> {
+        rendered
+            .pixels
+            .iter()
+            .flat_map(|p| {
+                [
+                    (p[0].clamp(0., 1.) * 255.).round() as u8,
+                    (p[1].clamp(0., 1.) * 255.).round() as u8,
+                    (p[2].clamp(0., 1.) * 255.).round() as u8,
+                ]
+            })
+            .collect()
+    };
+    let assert_frame_matches_cpu =
+        |gpu: &Processor, frame: &super::Frame, cpu: &crate::rendered::Rendered, label: &str| {
+            let gpu_rgba = read_texture(gpu, &frame.texture).unwrap();
+            let cpu_rgba = to_u8(cpu);
+            assert_eq!(gpu_rgba.len(), cpu_rgba.len(), "{label}: size mismatch");
+            let max_diff = gpu_rgba
+                .iter()
+                .zip(&cpu_rgba)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap_or(0);
+            assert!(
+                max_diff <= 2,
+                "{label}: GPU frame diverged from CPU reference by {max_diff}/255"
+            );
+        };
+    let assert_pixels_match_cpu =
+        |actual: &crate::rendered::Rendered, expected: &crate::rendered::Rendered, label: &str| {
+            let a = to_u8(actual);
+            let b = to_u8(expected);
+            assert_eq!(a.len(), b.len(), "{label}: size mismatch");
+            let max_diff = a
+                .iter()
+                .zip(&b)
+                .map(|(x, y)| x.abs_diff(*y))
+                .max()
+                .unwrap_or(0);
+            assert!(
+                max_diff <= 2,
+                "{label}: rendered pixels diverged from CPU reference by {max_diff}/255"
+            );
+        };
+
+    let new_renderer = || {
+        PreviewRenderer::with_processor(Processor::with_device(
+            device.clone(),
+            queue.clone(),
+            &info,
+        ))
+    };
+
+    // 1. Fit, 100%, 100% drag preview, Fit<->100% switch, and display: None Fit histogram
+    //    all stay GPU-only (never materializing a CPU denoised copy) and match CPU parity.
+    let photo = make_photo(1);
+    let mut recipe = base_recipe();
+    let mut cpu = PreviewRenderer::default();
+    let mut gpu = new_renderer();
+
+    let cpu_fit = cpu.render(&photo, &recipe, 120, None, Cancel::NEVER)?;
+    let Output::Frame(f_fit) =
+        gpu.render_to(&photo, &recipe, 120, None, Cancel::NEVER, Some(&display))?
+    else {
+        panic!("Fit failed: {:?}", gpu.fallback_reason());
+    };
+    assert!(
+        !gpu.has_cpu_denoised(),
+        "Fit must not materialize CPU denoise"
+    );
+    assert!(gpu.gpu().unwrap().denoised.is_some());
+    assert_frame_matches_cpu(gpu.gpu().unwrap(), &f_fit, &cpu_fit, "Fit 1");
+
+    let cpu_100 = cpu.render(&photo, &recipe, 0, Some(region_100), Cancel::NEVER)?;
+    let Output::Frame(f_100) = gpu.render_to(
+        &photo,
+        &recipe,
+        0,
+        Some(region_100),
+        Cancel::NEVER,
+        Some(&display),
+    )?
+    else {
+        panic!("100% failed: {:?}", gpu.fallback_reason());
+    };
+    assert!(
+        !gpu.has_cpu_denoised(),
+        "100% must not materialize CPU denoise"
+    );
+    let denoised_buf = gpu.gpu().unwrap().denoised.as_ref().unwrap().buffer.clone();
+    let resident_buf = gpu
+        .gpu()
+        .unwrap()
+        .resident
+        .as_ref()
+        .unwrap()
+        .photo
+        .as_ref()
+        .unwrap()
+        .1
+        .clone();
+    assert_eq!(
+        denoised_buf, resident_buf,
+        "100% resident path must bind the existing GPU denoised buffer directly"
+    );
+    assert_frame_matches_cpu(gpu.gpu().unwrap(), &f_100, &cpu_100, "100% 1");
+
+    // 100% drag preview also stays GPU-only.
+    let cpu_drag = cpu.render_region_preview(&photo, &recipe, region_100, Cancel::NEVER)?;
+    let Output::Frame(f_drag) =
+        gpu.render_region_preview_to(&photo, &recipe, region_100, Cancel::NEVER, Some(&display))?
+    else {
+        panic!("100% drag preview failed: {:?}", gpu.fallback_reason());
+    };
+    assert!(!gpu.has_cpu_denoised());
+    assert_frame_matches_cpu(gpu.gpu().unwrap(), &f_drag, &cpu_drag, "100% drag preview");
+
+    // Switching Fit <-> 100% keeps GPU denoised buffer and matches CPU.
+    let Output::Frame(f_fit2) =
+        gpu.render_to(&photo, &recipe, 120, None, Cancel::NEVER, Some(&display))?
+    else {
+        panic!("Fit 2 failed");
+    };
+    assert!(!gpu.has_cpu_denoised());
+    assert_frame_matches_cpu(gpu.gpu().unwrap(), &f_fit2, &cpu_fit, "Fit 2");
+    let Output::Frame(f_100_2) = gpu.render_to(
+        &photo,
+        &recipe,
+        0,
+        Some(region_100),
+        Cancel::NEVER,
+        Some(&display),
+    )?
+    else {
+        panic!("100% 2 failed");
+    };
+    assert!(!gpu.has_cpu_denoised());
+    assert_frame_matches_cpu(gpu.gpu().unwrap(), &f_100_2, &cpu_100, "100% 2");
+
+    // Desktop whole_histogram calls `render` (display: None) at Fit: must STILL stay GPU-only.
+    let hist_fit = gpu.render(&photo, &recipe, 120, None, Cancel::NEVER)?;
+    assert!(
+        !gpu.has_cpu_denoised(),
+        "display: None Fit histogram render must not materialize full-res CPU denoise"
+    );
+    assert_pixels_match_cpu(&hist_fit, &cpu_fit, "display: None Fit histogram");
+
+    // `k == 0` Fit (`max_edge > long_edge / 2`, as on a 4K/5K display) renders straight
+    // from `render_resident_gpu_level` without materializing CPU pixels.
+    let cpu_fit_k0 = cpu.render(&photo, &recipe, 240, None, Cancel::NEVER)?;
+    let Output::Frame(f_fit_k0) =
+        gpu.render_to(&photo, &recipe, 240, None, Cancel::NEVER, Some(&display))?
+    else {
+        panic!("k == 0 Fit failed");
+    };
+    assert!(!gpu.has_cpu_denoised(), "k == 0 Fit must stay GPU-only");
+    assert_frame_matches_cpu(gpu.gpu().unwrap(), &f_fit_k0, &cpu_fit_k0, "k == 0 Fit");
+
+    // Only `photo` holds a strong reference to `recovered`.
+    let recovered_weak = Arc::downgrade(photo.recovered.get().unwrap());
+    assert_eq!(recovered_weak.strong_count(), 1);
+
+    // 2. Changing NR replaces the old GPU denoised buffer cleanly.
+    let old_tag = gpu.gpu().unwrap().denoised_tag().unwrap();
+    recipe.noise_luma = 0.45;
+    let cpu_nr2 = cpu.render(&photo, &recipe, 0, Some(region_100), Cancel::NEVER)?;
+    let Output::Frame(f_nr2) = gpu.render_to(
+        &photo,
+        &recipe,
+        0,
+        Some(region_100),
+        Cancel::NEVER,
+        Some(&display),
+    )?
+    else {
+        panic!("NR2 100% failed");
+    };
+    assert!(!gpu.has_cpu_denoised());
+    let new_tag = gpu.gpu().unwrap().denoised_tag().unwrap();
+    assert!(!Arc::ptr_eq(&old_tag, &new_tag));
+    assert_frame_matches_cpu(gpu.gpu().unwrap(), &f_nr2, &cpu_nr2, "NR slider change");
+    drop(old_tag);
+    drop(new_tag);
+
+    // 2b. Switching to another photo while BOTH decodes are alive replaces `gpu.denoised`
+    //     immediately via `release_replaced`.
+    let photo_live = make_photo(9);
+    let tag_before_switch = gpu.gpu().unwrap().denoised_tag().unwrap();
+    let cpu_live = cpu.render(&photo_live, &recipe, 120, None, Cancel::NEVER)?;
+    let Output::Frame(f_live) = gpu.render_to(
+        &photo_live,
+        &recipe,
+        120,
+        None,
+        Cancel::NEVER,
+        Some(&display),
+    )?
+    else {
+        panic!("Live photo switch Fit failed");
+    };
+    let tag_after_switch = gpu.gpu().unwrap().denoised_tag().unwrap();
+    assert!(!Arc::ptr_eq(&tag_before_switch, &tag_after_switch));
+    assert!(!gpu.has_cpu_denoised());
+    assert_frame_matches_cpu(gpu.gpu().unwrap(), &f_live, &cpu_live, "Live photo switch");
+    drop(tag_before_switch);
+    drop(tag_after_switch);
+    drop(photo_live);
+
+    // Restore `photo` as active before testing drop + forget_gone.
+    let Output::Frame(_) =
+        gpu.render_to(&photo, &recipe, 120, None, Cancel::NEVER, Some(&display))?
+    else {
+        panic!("Restore photo failed");
+    };
+
+    // 3. Dropping `photo` releases `recovered` immediately, and the next render clears
+    //    `gpu.denoised` via `forget_gone`.
+    drop(photo);
+    assert_eq!(
+        recovered_weak.strong_count(),
+        0,
+        "GPU-only caches must not keep a dropped photo's recovered image alive"
+    );
+    let photo_b = make_photo(2);
+    let mut no_nr = base_recipe();
+    no_nr.noise_chroma = 0.0;
+    no_nr.noise_luma = 0.0;
+    let _ = gpu.render(&photo_b, &no_nr, 120, None, Cancel::NEVER)?;
+    assert!(
+        gpu.gpu().unwrap().denoised.is_none(),
+        "forget_gone must release GPU denoised buffer once its source photo is gone"
+    );
+    drop(gpu);
+
+    // 4. Lazy CPU materialization on every required CPU trigger, starting from a warm
+    //    GPU-only denoised Fit + 100% state.
+    let photo = make_photo(3);
+    let mut triggers: Vec<(&str, Recipe, bool)> = Vec::new();
+    {
+        let mut r = base_recipe();
+        r.effects.texture = 0.4;
+        triggers.push(("Texture at 100%", r, true));
+    }
+    {
+        let mut r = base_recipe();
+        r.retouch.push(RetouchOp {
+            mode: RetouchMode::Heal,
+            shape: RetouchShape::Spot {
+                center: [0.3, 0.3],
+                radius: 0.05,
+            },
+            feather: 0.5,
+            opacity: 1.0,
+            offset: [0.1, 0.05],
+            patch: None,
+        });
+        triggers.push(("Retouch spot", r, true));
+    }
+    {
+        let mut r = base_recipe();
+        r.masks.push(MaskGroup {
+            name: "AutoMask".into(),
+            components: vec![MaskComponent::new(MaskShape::Brush {
+                strokes: vec![BrushStroke {
+                    points: Arc::from([[0.25, 0.25], [0.4, 0.35]]),
+                    radius: 0.08,
+                    feather: 0.4,
+                    flow: 1.0,
+                    density: 1.0,
+                    erase: false,
+                    auto_mask: true,
+                }],
+            })],
+            adjust: LocalAdjust {
+                exposure: 0.5,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        triggers.push(("Auto Mask brush", r, true));
+    }
+    {
+        let mut r = base_recipe();
+        r.masks.push(MaskGroup {
+            name: "LumaRange".into(),
+            components: vec![MaskComponent::new(MaskShape::LuminanceRange {
+                low: 0.2,
+                high: 0.7,
+                falloff: [0.1, 0.1],
+            })],
+            adjust: LocalAdjust {
+                exposure: 0.4,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        triggers.push(("Luminance range mask", r, true));
+    }
+    {
+        let mut r = base_recipe();
+        r.masks.push(MaskGroup {
+            name: "MaskClarity".into(),
+            components: vec![MaskComponent::new(MaskShape::Linear {
+                from: [0.2, 0.2],
+                to: [0.8, 0.8],
+            })],
+            adjust: LocalAdjust {
+                clarity: 0.4,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        triggers.push(("Mask clarity", r, true));
+    }
+    {
+        let r = base_recipe();
+        triggers.push(("Headless 100% (display: None)", r, false));
+    }
+
+    for (label, trigger_recipe, with_display) in triggers {
+        let mut r_gpu = new_renderer();
+        let warm = base_recipe();
+        let Output::Frame(_) =
+            r_gpu.render_to(&photo, &warm, 120, None, Cancel::NEVER, Some(&display))?
+        else {
+            panic!("{label}: warm Fit failed");
+        };
+        let Output::Frame(_) = r_gpu.render_to(
+            &photo,
+            &warm,
+            0,
+            Some(region_100),
+            Cancel::NEVER,
+            Some(&display),
+        )?
+        else {
+            panic!("{label}: warm 100% failed");
+        };
+        assert!(
+            !r_gpu.has_cpu_denoised(),
+            "{label}: warm state should be GPU-only"
+        );
+        let warm_buf = r_gpu
+            .gpu()
+            .unwrap()
+            .denoised
+            .as_ref()
+            .unwrap()
+            .buffer
+            .clone();
+
+        let cpu_ref = cpu.render(&photo, &trigger_recipe, 0, Some(region_100), Cancel::NEVER)?;
+        if with_display {
+            match r_gpu.render_to(
+                &photo,
+                &trigger_recipe,
+                0,
+                Some(region_100),
+                Cancel::NEVER,
+                Some(&display),
+            )? {
+                Output::Frame(frame) => {
+                    assert_frame_matches_cpu(r_gpu.gpu().unwrap(), &frame, &cpu_ref, label);
+                }
+                Output::Pixels(px) => {
+                    assert_pixels_match_cpu(&px, &cpu_ref, label);
+                }
+            }
+        } else {
+            let px = r_gpu.render(&photo, &trigger_recipe, 0, Some(region_100), Cancel::NEVER)?;
+            assert_pixels_match_cpu(&px, &cpu_ref, label);
+        }
+        assert!(
+            r_gpu.has_cpu_denoised(),
+            "{label}: must materialize CPU denoised copy on demand"
+        );
+        assert!(
+            r_gpu.gpu().unwrap().denoised.is_none(),
+            "{label}: must release GPU-only denoised slot once materialized"
+        );
+        let resident = r_gpu.gpu().unwrap().resident.as_ref().unwrap();
+        let holds_warm_buf = resident.photo.as_ref().is_some_and(|(_, b)| *b == warm_buf)
+            || resident.parked_photo().is_some_and(|(_, b)| *b == warm_buf);
+        if label == "Auto Mask brush" {
+            assert!(
+                holds_warm_buf,
+                "{label}: resident path should reuse the existing GPU denoised buffer"
+            );
+        } else {
+            assert!(
+                !holds_warm_buf,
+                "{label}: must not leave unused full-size denoised GPU buffer pinned in Resident"
+            );
+        }
+    }
+
+    // 5. Simulated transient OOM (cleared `gpu.denoised` with an active tag in flight)
+    //    declines cleanly without tripping session-wide `pyramid_fallback`.
+    {
+        let mut r_oom = new_renderer();
+        let warm = base_recipe();
+        let recovered = crate::develop::quality::recovered(&photo, Cancel::NEVER)?;
+        let denoise = crate::develop::recipe::RenderedRecipe::denoise_with(&warm, None).unwrap();
+        let tag = r_oom
+            .backend()
+            .gpu
+            .as_mut()
+            .unwrap()
+            .ensure_denoised_resident(&recovered, &denoise, Cancel::NEVER)?;
+        // Simulate `clear_device_caches()` after a transient OOM mid-render.
+        r_oom.backend().gpu.as_mut().unwrap().clear_device_caches();
+        assert!(r_oom.gpu().unwrap().denoised.is_none());
+        let lvl = r_oom
+            .backend()
+            .run_pyramid(Cancel::NEVER, |g| {
+                g.denoised_level(&recovered, &tag, 1, false, Cancel::NEVER)
+            })
+            .flatten();
+        assert!(lvl.is_none());
+        assert!(
+            r_oom.backend().pyramid_fallback.is_none(),
+            "missing denoised tag in denoised_level must not set pyramid_fallback"
+        );
+        let meas = r_oom
+            .backend()
+            .run_pyramid(Cancel::NEVER, |g| {
+                g.denoised_measurement(&recovered, &tag, true, Cancel::NEVER)
+            })
+            .flatten();
+        assert!(meas.is_none());
+        assert!(
+            r_oom.backend().pyramid_fallback.is_none(),
+            "missing denoised tag in denoised_measurement must not set pyramid_fallback"
+        );
+        // Subsequent render still uses GPU pyramids cleanly.
+        let Output::Frame(_) =
+            r_oom.render_to(&photo, &warm, 120, None, Cancel::NEVER, Some(&display))?
+        else {
+            panic!("Post-OOM Fit failed");
+        };
+        assert!(r_oom.backend().pyramid_fallback.is_none());
+        assert!(r_oom.gpu().unwrap().denoised.is_some());
+    }
+
+    // 6. Cancellation in all four new GPU-only entry points returns `Cancelled` without
+    //    setting `pyramid_fallback`, and cancelling `readback_denoised` preserves `denoised`.
+    {
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        let mut r_can = new_renderer();
+        let warm = base_recipe();
+        let recovered = crate::develop::quality::recovered(&photo, Cancel::NEVER)?;
+        let denoise = crate::develop::recipe::RenderedRecipe::denoise_with(&warm, None).unwrap();
+        let err = r_can
+            .backend()
+            .gpu
+            .as_mut()
+            .unwrap()
+            .ensure_denoised_resident(&recovered, &denoise, Cancel::new(&cancelled))
+            .err()
+            .expect("cancelled ensure_denoised_resident must fail");
+        assert!(err.downcast_ref::<rawmakase_cancel::Cancelled>().is_some());
+        assert!(r_can.gpu().unwrap().denoised.is_none());
+
+        let tag = r_can
+            .backend()
+            .gpu
+            .as_mut()
+            .unwrap()
+            .ensure_denoised_resident(&recovered, &denoise, Cancel::NEVER)?;
+        let err = r_can
+            .backend()
+            .gpu
+            .as_mut()
+            .unwrap()
+            .denoised_level(&recovered, &tag, 1, false, Cancel::new(&cancelled))
+            .err()
+            .expect("cancelled denoised_level must fail");
+        assert!(err.downcast_ref::<rawmakase_cancel::Cancelled>().is_some());
+        let err = r_can
+            .backend()
+            .gpu
+            .as_mut()
+            .unwrap()
+            .denoised_measurement(&recovered, &tag, true, Cancel::new(&cancelled))
+            .err()
+            .expect("cancelled denoised_measurement must fail");
+        assert!(err.downcast_ref::<rawmakase_cancel::Cancelled>().is_some());
+        let err = r_can
+            .backend()
+            .gpu
+            .as_mut()
+            .unwrap()
+            .readback_denoised(&recovered, &denoise, false, Cancel::new(&cancelled))
+            .err()
+            .expect("cancelled readback_denoised must fail");
+        assert!(err.downcast_ref::<rawmakase_cancel::Cancelled>().is_some());
+        assert!(
+            r_can.gpu().unwrap().denoised.is_some(),
+            "cancelled readback_denoised must keep gpu.denoised for the superseding job"
+        );
+        assert!(r_can.backend().pyramid_fallback.is_none());
+    }
+
+    // 7. AI Denoise combined with manual Color/Luma NR stays GPU-only and matches CPU.
+    {
+        let ai_photo = make_photo(11);
+        let ai_src = crate::develop::AiSource::recover(ai_photo, Cancel::NEVER)?;
+        let mut ai_recipe = base_recipe();
+        ai_recipe.ai_denoise.enabled = true;
+        ai_recipe.ai_denoise.amount = 0.6;
+        let mut r_ai_cpu = PreviewRenderer::default();
+        r_ai_cpu.set_ai(Some(ai_src.clone()));
+        let mut r_ai_gpu = new_renderer();
+        r_ai_gpu.set_ai(Some(ai_src));
+        let cpu_ai_fit = r_ai_cpu.render(&photo, &ai_recipe, 120, None, Cancel::NEVER)?;
+        let Output::Frame(f_ai_fit) =
+            r_ai_gpu.render_to(&photo, &ai_recipe, 120, None, Cancel::NEVER, Some(&display))?
+        else {
+            panic!("AI+NR Fit failed");
+        };
+        assert!(!r_ai_gpu.has_cpu_denoised());
+        assert!(r_ai_gpu.gpu().unwrap().denoised.is_some());
+        assert_frame_matches_cpu(r_ai_gpu.gpu().unwrap(), &f_ai_fit, &cpu_ai_fit, "AI+NR Fit");
+        let cpu_ai_100 = r_ai_cpu.render(&photo, &ai_recipe, 0, Some(region_100), Cancel::NEVER)?;
+        let Output::Frame(f_ai_100) = r_ai_gpu.render_to(
+            &photo,
+            &ai_recipe,
+            0,
+            Some(region_100),
+            Cancel::NEVER,
+            Some(&display),
+        )?
+        else {
+            panic!("AI+NR 100% failed");
+        };
+        assert!(!r_ai_gpu.has_cpu_denoised());
+        assert_frame_matches_cpu(
+            r_ai_gpu.gpu().unwrap(),
+            &f_ai_100,
+            &cpu_ai_100,
+            "AI+NR 100%",
+        );
+    }
+
+    // 8. HDR preview (`render_hdr_to` and `render_hdr_region_preview_to`) stays GPU-only
+    //    and matches CPU HDR master.
+    {
+        let mut hdr_recipe = base_recipe();
+        hdr_recipe.shadows = 0.0;
+        hdr_recipe.highlights = 0.0;
+        hdr_recipe.hdr.enabled = true;
+        hdr_recipe.hdr.limit = 4.0;
+        let headroom = 4.0f32;
+        let valid = hdr_recipe.checked()?;
+        let expected_100 = crate::develop::quality::render_hdr_region(
+            &photo,
+            &valid,
+            None,
+            region_100,
+            Cancel::NEVER,
+        )?;
+        let mut r_hdr = new_renderer();
+        let hdr_fit = r_hdr
+            .render_hdr_to(
+                &photo,
+                &hdr_recipe,
+                120,
+                None,
+                headroom,
+                Cancel::NEVER,
+                &display,
+            )?
+            .expect("HDR Fit must render on GPU");
+        assert!(!r_hdr.has_cpu_denoised(), "HDR Fit must stay GPU-only");
+        assert_eq!(
+            (hdr_fit.texture.width(), hdr_fit.texture.height()),
+            (120, 90)
+        );
+        let hdr_100 = r_hdr
+            .render_hdr_to(
+                &photo,
+                &hdr_recipe,
+                0,
+                Some(region_100),
+                headroom,
+                Cancel::NEVER,
+                &display,
+            )?
+            .expect("HDR 100% must render on GPU");
+        assert!(!r_hdr.has_cpu_denoised(), "HDR 100% must stay GPU-only");
+        let actual = read_hdr_texture(r_hdr.gpu().unwrap(), &hdr_100.texture)?;
+        let wanted: Vec<[f32; 3]> = expected_100
+            .pixels
+            .iter()
+            .map(|p| crate::color::hdr_output::extended_srgb(*p, headroom))
+            .collect();
+        let max_hdr_diff = actual
+            .iter()
+            .flatten()
+            .zip(wanted.iter().flatten())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0f32, f32::max);
+        assert!(
+            max_hdr_diff < 0.03,
+            "HDR 100% GPU-only diverged from CPU HDR master by {max_hdr_diff}"
+        );
+        let hdr_drag = r_hdr
+            .render_hdr_region_preview_to(
+                &photo,
+                &hdr_recipe,
+                region_100,
+                headroom,
+                Cancel::NEVER,
+                &display,
+            )?
+            .expect("HDR drag preview must render on GPU");
+        assert!(
+            !r_hdr.has_cpu_denoised(),
+            "HDR drag preview must stay GPU-only"
+        );
+        assert!(hdr_drag.texture.width() > 0 && hdr_drag.texture.height() > 0);
+    }
+
+    // 9. GPU measurement copy with `lens_file_correction = false`, cropped `default_crop`,
+    //    and negative film `set_measure_crop` matches CPU reference.
+    {
+        use crate::model::negative::{FilmType, NegativeConversion};
+        let mut cropped_photo = make_photo(13);
+        cropped_photo.metadata.crop_left = 16;
+        cropped_photo.metadata.crop_top = 12;
+        cropped_photo.metadata.crop_width = w - 32;
+        cropped_photo.metadata.crop_height = h - 24;
+        let mut neg_recipe = base_recipe();
+        neg_recipe.lens_file_correction = false;
+        neg_recipe.crop = [0.05, 0.05, 0.95, 0.95];
+        neg_recipe.negative = Some(NegativeConversion {
+            base: [1.4, 0.9, 1.2],
+            dmin: [0.1, 0.15, 0.2],
+            dmax: [1.6, 1.3, 1.5],
+            ..NegativeConversion::new(FilmType::Colour)
+        });
+        let mcrop = Some(crate::develop::MeasureCrop {
+            crop: [0.1, 0.1, 0.9, 0.9],
+            constrain_crop: false,
+        });
+        let mut r_neg_cpu = PreviewRenderer::default();
+        r_neg_cpu.set_measure_crop(mcrop);
+        let mut r_neg_gpu = new_renderer();
+        r_neg_gpu.set_measure_crop(mcrop);
+        let cpu_neg = r_neg_cpu.render(&cropped_photo, &neg_recipe, 120, None, Cancel::NEVER)?;
+        let Output::Frame(f_neg) = r_neg_gpu.render_to(
+            &cropped_photo,
+            &neg_recipe,
+            120,
+            None,
+            Cancel::NEVER,
+            Some(&display),
+        )?
+        else {
+            panic!("Negative cropped Fit failed");
+        };
+        assert!(!r_neg_gpu.has_cpu_denoised());
+        assert_frame_matches_cpu(
+            r_neg_gpu.gpu().unwrap(),
+            &f_neg,
+            &cpu_neg,
+            "Negative + crop + lens_file_correction=false",
+        );
+    }
+
+    // 10. Simulated pyramid_fallback and resident_fallback still render cleanly from
+    //     `recovered` with CPU parity and release unused GPU denoised memory.
+    let mut r_fb = new_renderer();
+    let warm = base_recipe();
+    let Output::Frame(_) =
+        r_fb.render_to(&photo, &warm, 120, None, Cancel::NEVER, Some(&display))?
+    else {
+        panic!("fallback warm Fit failed");
+    };
+    assert!(r_fb.gpu().unwrap().denoised.is_some());
+    r_fb.backend().resident_fallback = Some("simulated resident fallback".into());
+    let cpu_100 = cpu.render(&photo, &warm, 0, Some(region_100), Cancel::NEVER)?;
+    let out_fb = r_fb.render_to(
+        &photo,
+        &warm,
+        0,
+        Some(region_100),
+        Cancel::NEVER,
+        Some(&display),
+    )?;
+    match out_fb {
+        Output::Frame(f) => {
+            assert_frame_matches_cpu(r_fb.gpu().unwrap(), &f, &cpu_100, "resident_fallback")
+        }
+        Output::Pixels(px) => assert_pixels_match_cpu(&px, &cpu_100, "resident_fallback"),
+    }
+    assert!(r_fb.has_cpu_denoised());
+    assert!(r_fb.gpu().unwrap().denoised.is_none());
+
+    let mut r_pfb = new_renderer();
+    let Output::Frame(_) =
+        r_pfb.render_to(&photo, &warm, 120, None, Cancel::NEVER, Some(&display))?
+    else {
+        panic!("pyramid_fallback warm Fit failed");
+    };
+    assert!(r_pfb.gpu().unwrap().denoised.is_some());
+    r_pfb.backend().pyramid_fallback = Some("simulated pyramid fallback".into());
+    let cpu_fit = cpu.render(&photo, &warm, 120, None, Cancel::NEVER)?;
+    let out_pfb = r_pfb.render_to(&photo, &warm, 120, None, Cancel::NEVER, Some(&display))?;
+    match out_pfb {
+        Output::Frame(f) => {
+            assert_frame_matches_cpu(r_pfb.gpu().unwrap(), &f, &cpu_fit, "pyramid_fallback")
+        }
+        Output::Pixels(px) => assert_pixels_match_cpu(&px, &cpu_fit, "pyramid_fallback"),
+    }
+    assert!(r_pfb.has_cpu_denoised());
+    assert!(
+        r_pfb.gpu().unwrap().denoised.is_none(),
+        "pyramid_fallback must drop any previous GPU-only denoised buffer"
+    );
+    Ok(())
+}

@@ -161,6 +161,12 @@ impl<T> Same<T> {
     pub(crate) fn of(value: &Arc<T>) -> Self {
         Self(Arc::downgrade(value))
     }
+    pub(crate) fn is(&self, value: &Arc<T>) -> bool {
+        std::ptr::eq(self.0.as_ptr(), Arc::as_ptr(value))
+    }
+    pub(crate) fn as_ptr(&self) -> *const T {
+        self.0.as_ptr()
+    }
 }
 impl<T> Keyed for Same<T> {
     fn gone(&self) -> bool {
@@ -178,12 +184,50 @@ impl<T> PartialEq for Same<T> {
     }
 }
 
+/// Identity of an image kept solely on the GPU (no full-resolution CPU `CameraImage`),
+/// held weakly by cache keys so dropping the GPU buffer marks every stage keyed by it
+/// as gone.
+pub(crate) struct GpuImageTag;
+
+/// Weak identity of a camera image on either the CPU (`CameraImage`) or the GPU only
+/// (`GpuImageTag`). Keys never keep pixel buffers alive.
+#[derive(Clone, PartialEq)]
+pub(crate) enum ImageKey {
+    Cpu(Same<CameraImage>),
+    Gpu(Same<GpuImageTag>),
+}
+impl ImageKey {
+    pub(crate) fn cpu(image: &Arc<CameraImage>) -> Self {
+        Self::Cpu(Same::of(image))
+    }
+    pub(crate) fn gpu(tag: &Arc<GpuImageTag>) -> Self {
+        Self::Gpu(Same::of(tag))
+    }
+    pub(crate) fn is_cpu(&self, image: &Arc<CameraImage>) -> bool {
+        matches!(self, Self::Cpu(s) if s.is(image))
+    }
+    pub(crate) fn cpu_ptr(&self) -> Option<*const CameraImage> {
+        match self {
+            Self::Cpu(s) => Some(s.as_ptr()),
+            Self::Gpu(_) => None,
+        }
+    }
+}
+impl Keyed for ImageKey {
+    fn gone(&self) -> bool {
+        match self {
+            Self::Cpu(s) => s.gone(),
+            Self::Gpu(s) => s.gone(),
+        }
+    }
+}
+
 /// A measurement copy's key: the full-resolution image it is reduced from, and
 /// whether it carries the file's own lens shading
 /// ([`Recipe::file_lens_correction_left_out`], see `pipeline::measurement_source`).
 #[derive(Clone, PartialEq)]
 pub(crate) struct MeasuredKey {
-    pub(crate) image: Same<CameraImage>,
+    pub(crate) image: ImageKey,
     pub(crate) file_correction: bool,
 }
 impl Keyed for MeasuredKey {
@@ -465,7 +509,7 @@ impl TextureKey {
 /// Samples of an output region: geometry, lens correction and noise reduction.
 #[derive(PartialEq)]
 pub(crate) struct SampleKey {
-    image: Same<CameraImage>,
+    image: ImageKey,
     size: [u32; 2],
     region: [u32; 4],
     spread: u32,
@@ -484,8 +528,17 @@ impl SampleKey {
         region: [u32; 4],
         spread: f32,
     ) -> Self {
+        Self::for_image(ImageKey::cpu(&toned.image), r, g, region, spread)
+    }
+    pub(crate) fn for_image(
+        image: ImageKey,
+        r: &Recipe,
+        g: &Geometry,
+        region: [u32; 4],
+        spread: f32,
+    ) -> Self {
         Self {
-            image: Same::of(&toned.image),
+            image,
             size: [g.width, g.height],
             region,
             spread: spread.to_bits(),
@@ -511,7 +564,8 @@ impl Keyed for MaskKey {
     }
 }
 impl MaskKey {
-    pub(crate) fn new(
+    pub(crate) fn for_image(
+        image: ImageKey,
         toned: &Toned,
         r: &Recipe,
         g: &Geometry,
@@ -520,7 +574,7 @@ impl MaskKey {
         ranges: bool,
     ) -> Self {
         Self {
-            samples: SampleKey::new(toned, r, g, region, spread),
+            samples: SampleKey::for_image(image, r, g, region, spread),
             masks: r
                 .masks
                 .iter()
@@ -755,20 +809,21 @@ mod tests {
             crop: [0.2, 0.2, 0.8, 0.8],
             constrain_crop: false,
         });
+        let key = ImageKey::cpu(&im);
         assert!(
-            MaskKey::new(&toned(a), &r, &g, region, 0., true)
-                != MaskKey::new(&toned(b), &r, &g, region, 0., true),
+            MaskKey::for_image(key.clone(), &toned(a), &r, &g, region, 0., true)
+                != MaskKey::for_image(key.clone(), &toned(b), &r, &g, region, 0., true),
             "range mask on a negative must invalidate when measure_crop changes"
         );
         assert!(
-            MaskKey::new(&toned(a), &r, &g, region, 0., false)
-                == MaskKey::new(&toned(b), &r, &g, region, 0., false),
+            MaskKey::for_image(key.clone(), &toned(a), &r, &g, region, 0., false)
+                == MaskKey::for_image(key.clone(), &toned(b), &r, &g, region, 0., false),
             "non-range mask does not depend on measure_crop"
         );
         r.negative = None;
         assert!(
-            MaskKey::new(&toned(a), &r, &g, region, 0., true)
-                == MaskKey::new(&toned(b), &r, &g, region, 0., true),
+            MaskKey::for_image(key.clone(), &toned(a), &r, &g, region, 0., true)
+                == MaskKey::for_image(key, &toned(b), &r, &g, region, 0., true),
             "positive photo range mask does not depend on measure_crop"
         );
     }
