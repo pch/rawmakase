@@ -83,9 +83,9 @@ impl Variant {
             Self::output_space_code(self.output_space),
         )
     }
-    /// What a pass with `params` needs in sRGB.
+    /// What a pass with `params` needs in their space.
     pub(super) fn of(params: &PixelParams) -> Self {
-        Self::of_in(params, OutputSpace::Srgb)
+        Self::of_in(params, params.space)
     }
     /// What a pass with `params` needs in `output_space`.
     pub(super) fn of_in(params: &PixelParams, output_space: OutputSpace) -> Self {

@@ -61,6 +61,7 @@ mod scene_tone;
 pub(crate) mod sdr_rendition;
 mod sdr_rendition_data;
 mod stage_cache;
+mod threshold;
 pub mod thumbnails;
 
 pub use crate::color::{mul, srgb_encode};

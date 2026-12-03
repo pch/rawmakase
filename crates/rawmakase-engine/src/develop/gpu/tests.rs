@@ -666,6 +666,7 @@ fn a_region_beyond_the_gpu_limits_renders_on_the_cpu_and_keeps_the_gpu() {
         weights: Vec::new(),
         grid: None,
         color: None,
+        space: crate::color::OutputSpace::Srgb,
     };
     // Over the develop memory budget, then over the device's buffer limits; their
     // size alone, as the region is refused before its pixels are read.
@@ -5494,5 +5495,94 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
         r_pfb.gpu().unwrap().denoised.is_none(),
         "pyramid_fallback must drop any previous GPU-only denoised buffer"
     );
+    Ok(())
+}
+
+/// A threshold view develops in ProPhoto on the GPU and judges what the CPU's view
+/// judges: the whole photo, its Fit, a 100% region and that region's reduced drag
+/// preview. Exposure clips the bright rows' highlights and the dark rows stay
+/// crushed; Saturation pushes the green band beyond sRGB.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
+    use crate::{
+        camera_data::{CameraImage, Metadata},
+        camera_profiles::CameraProfile,
+        develop::PreviewRenderer,
+        rendered::ClipSide,
+    };
+    use std::sync::Arc;
+    let (w, h) = (96, 64);
+    let metadata = Metadata {
+        width: w,
+        height: h,
+        wb: [2.02, 1., 1.89],
+        cam_xyz: [
+            [1.1434, -0.4948, -0.121],
+            [-0.3746, 1.2042, 0.1903],
+            [-0.0666, 0.1479, 0.5235],
+        ],
+        ..Default::default()
+    };
+    let image = CameraImage {
+        width: w,
+        height: h,
+        pixels: (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                if x < 24 {
+                    return [0.03, 0.3, 0.05];
+                }
+                let v = 0.02 + 0.9 * y as f32 / h as f32 + 0.02 * (x as f32 * 0.7).sin();
+                [v * 1.2, v, v * 0.9]
+            })
+            .collect(),
+        metadata: metadata.clone(),
+        recovered: Default::default(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    };
+    let profile = CameraProfile::camera_matrix_default(&metadata)
+        .unwrap()
+        .with_test_tables();
+    let recipe = Recipe {
+        profile: Some(Arc::new(profile)),
+        exposure: 1.5,
+        saturation: 1.,
+        ..Default::default()
+    };
+    let mut gpu = PreviewRenderer::with_gpu(&Default::default());
+    assert!(gpu.gpu().is_some(), "{:?}", gpu.fallback_reason());
+    let mut cpu = PreviewRenderer::default();
+    let cancel = AtomicBool::new(false);
+    let region = [10, 8, 60, 40];
+    for side in ClipSide::BOTH {
+        let mut lit = 0;
+        for p in [&mut gpu, &mut cpu] {
+            p.set_threshold(Some(side));
+        }
+        for (what, max_edge, region) in [
+            ("whole", 0, None),
+            ("fit", 48, None),
+            ("region", 0, Some(region)),
+        ] {
+            let on_gpu = gpu.render(&image, &recipe, max_edge, region, Cancel::new(&cancel))?;
+            assert!(gpu.used_gpu(), "{side:?} {what}: developed on the GPU");
+            let on_cpu = cpu.render(&image, &recipe, max_edge, region, Cancel::new(&cancel))?;
+            assert_eq!(on_gpu.pixels, on_cpu.pixels, "{side:?} {what}");
+            lit += on_gpu.pixels.iter().filter(|p| **p != [0.; 3]).count();
+        }
+        let draft = |p: &mut PreviewRenderer| {
+            p.render_region_preview(&image, &recipe, region, Cancel::new(&cancel))
+        };
+        assert_eq!(
+            draft(&mut gpu)?.pixels,
+            draft(&mut cpu)?.pixels,
+            "{side:?} draft"
+        );
+        assert!(lit > 0, "{side:?}: something shows");
+    }
     Ok(())
 }

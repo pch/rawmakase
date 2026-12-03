@@ -26,6 +26,9 @@ pub struct PreviewRenderer {
     ai: Option<super::AiSource>,
     /// Optional crop override for negative measurements ([`Self::set_measure_crop`]).
     measure_crop: Option<super::MeasureCrop>,
+    /// The threshold view the next renders show in place of the photo
+    /// ([`Self::set_threshold`]).
+    threshold: Option<crate::rendered::ClipSide>,
     /// An HDR file's master on the GPU ([`HdrFileScenes`]), apart from the stages and
     /// caches its SDR rendition renders with, so the two don't replace each other's.
     hdr_files: HdrFileScenes,
@@ -123,6 +126,9 @@ pub(crate) struct Stages<'a> {
     pub(crate) hdr: Option<f32>,
     /// Crop override for negative measurements while displaying the uncropped frame.
     pub(crate) measure_crop: Option<super::MeasureCrop>,
+    /// The space the pixels are encoded in: sRGB, or ProPhoto for a threshold view
+    /// ([`PreviewRenderer::set_threshold`]), which is never presented.
+    pub(crate) space: crate::color::OutputSpace,
 }
 /// Pixel budget of a reduced 100% drag preview.
 const PREVIEW_PIXELS: u64 = 600_000;
@@ -357,6 +363,30 @@ impl PreviewRenderer {
     }
     /// Sets a crop override for negative measurements on the next renders, so an
     /// uncropped view (such as the Crop tool) still measures inside the active crop.
+    /// Lightroom's threshold view of `side` in place of the photo, while a Basic tone
+    /// slider is held with Alt; `None` renders the photo. The view renders in ProPhoto
+    /// and is judged in Melissa RGB ([`super::threshold`]): it is never presented on
+    /// the GPU, is always SDR, and its ProPhoto pixels never leave the renderer.
+    pub fn set_threshold(&mut self, side: Option<crate::rendered::ClipSide>) {
+        self.threshold = side;
+    }
+    /// The space the stages render in: ProPhoto for a threshold view.
+    fn space(&self) -> crate::color::OutputSpace {
+        match self.threshold {
+            Some(_) => crate::color::OutputSpace::ProPhoto,
+            None => crate::color::OutputSpace::Srgb,
+        }
+    }
+    /// A render's view: the photo, or its threshold view.
+    fn viewed(&self, out: Result<Rendering>) -> Result<Rendering> {
+        match self.threshold {
+            None => out,
+            Some(side) => Ok(Rendering::pixels(super::threshold::view(
+                out?.into_pixels()?,
+                side,
+            ))),
+        }
+    }
     pub fn set_measure_crop(&mut self, crop: Option<super::MeasureCrop>) {
         self.measure_crop = crop;
     }
@@ -477,9 +507,23 @@ impl PreviewRenderer {
         display: Option<&gpu::Display>,
         hdr: Option<f32>,
     ) -> Result<Rendering> {
+        let (display, hdr) = self.unpresented(display, hdr)?;
         let out = self.render_view(image, recipe, max_edge, region, cancel, display, hdr);
         self.forget_gone();
-        out
+        self.viewed(out)
+    }
+    /// The display and HDR headroom a render may use: neither for a threshold view,
+    /// whose pixels are read back to be drawn. An HDR master has no threshold view.
+    fn unpresented<'a>(
+        &self,
+        display: Option<&'a gpu::Display>,
+        hdr: Option<f32>,
+    ) -> Result<(Option<&'a gpu::Display>, Option<f32>)> {
+        match self.threshold {
+            None => Ok((display, hdr)),
+            Some(_) if hdr.is_some() => Err(quality::HdrNotOnGpu.into()),
+            Some(_) => Ok((None, None)),
+        }
     }
     #[allow(clippy::too_many_arguments)]
     fn render_view(
@@ -560,12 +604,13 @@ impl PreviewRenderer {
             ai.as_ref(),
             max_edge,
             region,
-            crate::color::OutputSpace::Srgb,
+            stages.space,
             cancel,
             Some(&mut stages),
         )
     }
     fn stages<'a>(&'a mut self, display: Option<&'a gpu::Display>) -> Stages<'a> {
+        let space = self.space();
         Stages {
             cache: &mut self.cache,
             retouch: &mut self.retouch,
@@ -573,6 +618,7 @@ impl PreviewRenderer {
             display,
             hdr: None,
             measure_crop: self.measure_crop,
+            space,
         }
     }
     /// Fit and zoomed-out views from the smallest pyramid level with at least one
@@ -667,9 +713,10 @@ impl PreviewRenderer {
         display: Option<&gpu::Display>,
         hdr: Option<f32>,
     ) -> Result<Rendering> {
+        let (display, hdr) = self.unpresented(display, hdr)?;
         let out = self.region_preview_view(image, recipe, region, cancel, display, hdr);
         self.forget_gone();
-        out
+        self.viewed(out)
     }
     fn region_preview_view(
         &mut self,
@@ -805,6 +852,7 @@ impl PreviewRenderer {
             display,
             hdr: Some(headroom),
             measure_crop: None,
+            space: crate::color::OutputSpace::Srgb,
         };
         quality::render_level(
             &scene,
@@ -1127,8 +1175,73 @@ mod tests {
         assert!(crate::model::hdr::check_for(&r, &im.metadata).is_err());
         assert!(!gpu(&r));
     }
-    /// A render in a space other than sRGB never reaches the preview's GPU or caches:
-    /// given them, it is refused before anything renders.
+    /// A threshold view is the edit rendered in ProPhoto, as an export in ProPhoto
+    /// renders it, judged in Melissa RGB; a 100% region is the same part of it. A
+    /// green Saturation pushes beyond sRGB, which sRGB crushes in red and blue, shows
+    /// unclipped, and the Fit view
+    /// and a region's reduced drag preview show it so too.
+    #[test]
+    fn a_threshold_view_is_the_prophoto_render_judged_in_melissa_rgb() {
+        use crate::rendered::ClipSide;
+        let mut im = image(64, 48, 0.3);
+        for (i, p) in im.pixels.iter_mut().enumerate() {
+            if i % 64 < 16 {
+                *p = [0.08, 0.3, 0.12];
+            }
+        }
+        let recipe = Recipe {
+            saturation: 1.,
+            ..Recipe::default()
+        };
+        let r = recipe.checked().unwrap();
+        let export = |space| Rendered {
+            width: 64,
+            height: 48,
+            pixels: super::super::render_export(&im, &r, None, 0, space, Cancel::NEVER)
+                .unwrap()
+                .pixels()
+                .to_vec(),
+        };
+        // The band clips in sRGB's red but in none of ProPhoto's channels.
+        let srgb = export(crate::color::OutputSpace::Srgb);
+        assert!(
+            srgb.pixels[0][0] <= crate::rendered::SHADOW_CLIP,
+            "{:?}",
+            srgb.pixels[0]
+        );
+        let reference = super::super::threshold::view(
+            export(crate::color::OutputSpace::ProPhoto),
+            ClipSide::Shadows,
+        );
+        assert_eq!(reference.pixels[0], [1.; 3]);
+
+        let mut p = PreviewRenderer::default();
+        p.set_threshold(Some(ClipSide::Shadows));
+        let whole = p.render(&im, &recipe, 0, None, Cancel::NEVER).unwrap();
+        assert_eq!(whole.pixels, reference.pixels);
+        let region = p
+            .render(&im, &recipe, 0, Some([8, 4, 24, 20]), Cancel::NEVER)
+            .unwrap();
+        let cropped: Vec<_> = (4..24)
+            .flat_map(|y| reference.pixels[y * 64 + 8..y * 64 + 32].to_vec())
+            .collect();
+        assert_eq!(region.pixels, cropped);
+        let fit = p.render(&im, &recipe, 32, None, Cancel::NEVER).unwrap();
+        let draft = p
+            .render_region_preview(&im, &recipe, [0, 0, 64, 48], Cancel::NEVER)
+            .unwrap();
+        for out in [&fit, &draft] {
+            assert!(out.pixels.iter().flatten().all(|v| *v == 0. || *v == 1.));
+            assert_eq!(out.pixels[0], [1.; 3], "the band, unclipped");
+        }
+        // Without it, the photo renders in sRGB again.
+        p.set_threshold(None);
+        let photo = p.render(&im, &recipe, 0, None, Cancel::NEVER).unwrap();
+        assert_eq!(photo.pixels, srgb.pixels);
+    }
+    /// A render in a space other than its stages' never reaches the preview's GPU or
+    /// caches: given them, it is refused before anything renders. The stages are sRGB's
+    /// but for a threshold view, which renders in ProPhoto.
     #[test]
     fn only_srgb_renders_take_the_previews_stages() {
         let mut p = PreviewRenderer::default();
@@ -1163,6 +1276,23 @@ mod tests {
             Some(&mut p.stages(None)),
         );
         assert!(srgb.is_ok());
+        p.set_threshold(Some(crate::rendered::ClipSide::Highlights));
+        for (space, takes) in [
+            (crate::color::OutputSpace::Srgb, false),
+            (crate::color::OutputSpace::ProPhoto, true),
+        ] {
+            let out = quality::render_preview(
+                &im,
+                &resolved,
+                None,
+                0,
+                None,
+                space,
+                Cancel::NEVER,
+                Some(&mut p.stages(None)),
+            );
+            assert_eq!(out.is_ok(), takes, "a threshold view's stages, {space:?}");
+        }
     }
     /// What the caches keep of a photo goes when the next photo is rendered, whichever
     /// stages that one uses. Entries left only when newer ones of their own stage
