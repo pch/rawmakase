@@ -5548,19 +5548,25 @@ fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
     let profile = CameraProfile::camera_matrix_default(&metadata)
         .unwrap()
         .with_test_tables();
-    let recipe = Recipe {
-        profile: Some(Arc::new(profile)),
-        exposure: 1.5,
-        saturation: 1.,
-        ..Default::default()
-    };
+    let profile = Arc::new(profile);
     let mut gpu = PreviewRenderer::with_gpu(&Default::default());
     assert!(gpu.gpu().is_some(), "{:?}", gpu.fallback_reason());
     let mut cpu = PreviewRenderer::default();
     let cancel = AtomicBool::new(false);
     let region = [10, 8, 60, 40];
     for side in ClipSide::BOTH {
-        let mut lit = 0;
+        // Exposure clips the bright rows' highlights; darkened, the dark rows crush.
+        let (exposure, blacks, unclipped) = match side {
+            ClipSide::Highlights => (1.5, 0., [0.; 3]),
+            ClipSide::Shadows => (-2., -1., [1.; 3]),
+        };
+        let recipe = Recipe {
+            profile: Some(profile.clone()),
+            exposure,
+            blacks,
+            saturation: 1.,
+            ..Default::default()
+        };
         for p in [&mut gpu, &mut cpu] {
             p.set_threshold(Some(side));
         }
@@ -5573,7 +5579,14 @@ fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
             assert!(gpu.used_gpu(), "{side:?} {what}: developed on the GPU");
             let on_cpu = cpu.render(&image, &recipe, max_edge, region, Cancel::new(&cancel))?;
             assert_eq!(on_gpu.pixels, on_cpu.pixels, "{side:?} {what}");
-            lit += on_gpu.pixels.iter().filter(|p| **p != [0.; 3]).count();
+            assert!(
+                on_gpu.pixels.iter().any(|p| *p != unclipped),
+                "{side:?} {what}: something clips"
+            );
+            assert!(
+                on_gpu.pixels.contains(&unclipped),
+                "{side:?} {what}: not everything"
+            );
         }
         let draft = |p: &mut PreviewRenderer| {
             p.render_region_preview(&image, &recipe, region, Cancel::new(&cancel))
@@ -5583,7 +5596,6 @@ fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
             draft(&mut cpu)?.pixels,
             "{side:?} draft"
         );
-        assert!(lit > 0, "{side:?}: something shows");
     }
     Ok(())
 }

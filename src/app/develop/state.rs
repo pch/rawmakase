@@ -983,6 +983,8 @@ impl PreviewState {
     }
     pub(crate) fn clear_document(&mut self) {
         self.task.invalidate();
+        self.pending = Pending::default();
+        self.overtaken.clear();
         self.texture = None;
         self.texture_alt_view = false;
         self.region = None;

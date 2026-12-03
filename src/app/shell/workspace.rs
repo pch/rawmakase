@@ -1326,7 +1326,7 @@ impl Editor {
             });
             return;
         }
-        // Develop's tools, Before view, clipping warning, Sharpening view and
+        // Develop's tools, Before view, clipping warning, a slider's Alt view and
         // preset preview stay in Develop.
         if self.view.tool() != Tool::None
             || self.view.compare.shows_before()

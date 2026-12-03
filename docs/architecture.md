@@ -571,8 +571,11 @@ Some features span several owners; each module's docs describe its part:
   with the job, never in a recipe, `ExportOptions` or the catalog.
   `ExportSettings::output_space` is the one check of space and format before
   rendering. Only `develop::render_export` makes an `ExportImage` in a space other
-  than sRGB, on the CPU; the preview, its GPU stages and caches stay sRGB, and
-  `render_base` refuses another space with them.
+  than sRGB, on the CPU. The preview's stages render in their own space
+  (`Stages::space`): sRGB, or ProPhoto for a threshold view
+  (`PreviewRenderer::set_threshold`), whose ProPhoto pixels the renderer turns
+  into the view before they leave it. `render_base` and `render_preview` refuse
+  a space other than their stages'.
 
 ## Boundaries to preserve
 
