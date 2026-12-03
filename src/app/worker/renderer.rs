@@ -99,7 +99,7 @@ struct Shown {
 /// of the photo never does. A sharpening view shows no photo to judge; a region's
 /// histogram and Before's or the reference's are never shown.
 fn judged(job: &RenderJob) -> bool {
-    !matches!(job.overlay, super::Overlay::Sharpening(_))
+    job.overlay.measures()
         && ((job.region.is_none() && job.pane == Pane::After)
             || (job.clipping.any() && !job.overlay.replaces_photo()))
 }
@@ -437,8 +437,7 @@ fn render(
     // A threshold view renders the edit itself, in place of the photo, so it too
     // is no measure of it.
     let replaced = job.overlay.replaces_photo();
-    // A threshold view's histogram is the photo's, judged from the render it shows.
-    let measures = !matches!(job.overlay, super::Overlay::Sharpening(_));
+    let measures = job.overlay.measures();
     if replaced {
         job.thumbnail = false;
         job.navigator = false;
@@ -1072,11 +1071,10 @@ fn whole_histogram(
     let kept = whole
         .as_ref()
         .filter(|(i, a, r, mc, edge, _, scope)| same(i, a, r, *mc, *edge) && wanted(scope));
-    // A sharpening view renders the edit's own recipe, but is no measure of it; a
-    // threshold view's histogram is the photo's.
+    // Only a Fit render that measures the edit ([`super::Overlay::measures`]).
     let fitted = fit.as_ref().filter(|s| {
         same(&s.image, &s.ai, &s.recipe, s.measure_crop, s.max_edge)
-            && !matches!(s.overlay, super::Overlay::Sharpening(_))
+            && s.overlay.measures()
             && match &s.out {
                 // A threshold view's pixels are the view's: no vectorscope of the photo.
                 Shot::Pixels(..) => !s.overlay.replaces_photo() || !job.scope,
@@ -2496,6 +2494,89 @@ mod tests {
                 }
             }
         }
+    }
+    /// A threshold view of an HDR master comes unjudged, so it is no measure of the
+    /// photo: at 100% it measures no whole-photo histogram, and the photo's region
+    /// after it gets the photo's, not an empty one kept from the view.
+    #[test]
+    fn an_hdr_threshold_view_leaves_the_photos_histogram_to_the_photo() {
+        use crate::app::worker::Overlay;
+        use crate::rendered::ClipSide;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = renderer(tx, egui::Context::default());
+        let mut image = (*image()).clone();
+        image.metadata.cam_xyz = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let image = Arc::new(image);
+        let mut recipe = Recipe {
+            profile: crate::camera_profiles::CameraProfile::camera_matrix_default(&image.metadata)
+                .map(Arc::new),
+            exposure: 2.,
+            ..Default::default()
+        };
+        recipe.hdr.enabled = true;
+        let valid = recipe.checked().unwrap();
+        develop::check_hdr_master(&image, &valid).expect("the master renders");
+        let hdr = Some(develop::HdrThreshold {
+            headroom: 2.,
+            visualize: false,
+        });
+        let submit = |id: u64, overlay: Overlay| {
+            worker.submit(RenderJob {
+                id,
+                pane: Pane::After,
+                image: image.clone(),
+                max_edge: 60,
+                cancel: Arc::new(AtomicBool::new(false)),
+                recipe: recipe.clone(),
+                region: Some([10, 10, 80, 60]),
+                monitor: None,
+                clipping: Default::default(),
+                navigator: false,
+                thumbnail: false,
+                samples: false,
+                scope: false,
+                overlay,
+                ai: None,
+                drawn: Vec::new(),
+                seen: 0,
+                hdr: None,
+                measure_crop: None,
+            });
+        };
+        let photo = develop::PreviewRenderer::default()
+            .judge(&image, &recipe, 60, Cancel::NEVER)
+            .unwrap();
+        assert!(photo.histogram.total() > 0);
+        let mut histograms = Vec::new();
+        for (id, overlay) in [
+            (1, Overlay::Threshold(ClipSide::Highlights, hdr)),
+            (2, Overlay::None),
+        ] {
+            submit(id, overlay);
+            loop {
+                match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+                    Event::Histogram {
+                        id: i, histogram, ..
+                    } => histograms.push((i, histogram)),
+                    Event::Rendered { id: i, stage, .. }
+                        if i == id && stage != RenderStage::Draft && id == 1 =>
+                    {
+                        break;
+                    }
+                    Event::Failed { error, .. } => panic!("{error}"),
+                    _ => {}
+                }
+                if histograms.iter().any(|(i, _)| *i == 2) {
+                    break;
+                }
+            }
+        }
+        assert!(
+            histograms.iter().all(|(i, _)| *i != 1),
+            "the view measured the photo"
+        );
+        let (_, measured) = histograms.iter().find(|(i, _)| *i == 2).unwrap();
+        assert_eq!(**measured, *photo.histogram, "the photo's own");
     }
     /// Masks' Sharpness is not shown in the Detail panel's Alt views: an active
     /// mask with local Sharpness does not alter the base image the view is
