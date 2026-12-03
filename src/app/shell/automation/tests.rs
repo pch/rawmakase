@@ -569,6 +569,38 @@ mod integration_tests {
         assert_eq!(e.command_state().open_failed, None);
         assert_eq!(e.command_state().open_error, None);
     }
+    #[test]
+    fn disabling_local_access_refuses_parked_waits() {
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+        let ctx = egui::Context::default();
+        let mut e = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        let (tx, rx) = mpsc::sync_channel(4);
+        e.controls = Hub::new(Settings { socket: true }, rx);
+        let (pending, answer) =
+            socket::test_request(vec![Msg::Command(Command::new(commands::Operation::Wait(
+                commands::Until::Loaded(crate::catalog::PhotoId(1)),
+                Duration::from_secs(30),
+            )))]);
+        let stop = pending.stop.clone();
+        tx.send(Msg::Request(pending)).unwrap();
+        e.control_commands(&ctx);
+        assert!(answer.try_recv().is_err(), "still waiting before disable");
+
+        // Disabling Local Access sets the socket handle's stop flag.
+        stop.store(true, Ordering::SeqCst);
+        e.control_commands(&ctx);
+        let err = answer
+            .try_recv()
+            .expect("parked wait must be answered immediately when Local Access is disabled")
+            .unwrap_err();
+        assert_eq!(err.code, "disabled");
+    }
 }
 
 #[test]
