@@ -615,10 +615,21 @@ impl Editor {
     /// A photo or a mask with no room for what `request` adds starts no
     /// aiming, whether a tile, a failed selection's card or a finished setup
     /// begins it: each click would be refused.
+    ///
+    /// One that can't be aimed with now runs by itself if its generator
+    /// can, as [`Self::request_selection`] runs it; any other is refused
+    /// here, with [`Self::refused`]'s reason when it has one (a generator
+    /// taking neither input, which no manifest declares, has none).
+    /// [`Self::request_selection`] sends here only a generator that can't
+    /// run by itself, so neither sends a request back to the other.
     pub(in crate::app) fn begin_aiming(&mut self, request: Request) {
         self.context.request_repaint();
         if self.selection_unavailable().is_some() || !self.can_aim(&request.generator) {
-            self.request_selection(request);
+            if request.generator.takes_none() {
+                self.request_selection(request);
+            } else {
+                self.refused(&request);
+            }
             return;
         }
         if let Err(why) = self.room_for(&request) {

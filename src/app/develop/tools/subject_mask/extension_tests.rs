@@ -458,6 +458,26 @@ fn an_input_a_mask_generator_doesnt_take_is_refused_before_it_is_sent() {
     pump(e, "the buffers", |e| leased(e) == 0);
 }
 
+/// A generator that takes neither `none` nor `prompt` is one no manifest
+/// declares ([`Manifest::validate`] refuses an empty `input`). Asked for
+/// all the same, from a tile or an aiming, it starts nothing: selecting
+/// and aiming never hand it to each other in turn.
+///
+/// [`Manifest::validate`]: rawmakase_extensions::Manifest::validate
+#[test]
+fn a_generator_taking_neither_input_starts_nothing() {
+    let mut f = fixture(0.21);
+    let e = &mut f.editor;
+    let mut request = tile(e, "Blob");
+    request.generator.auto = false;
+    request.generator.prompt = false;
+    e.request_selection(request.clone());
+    e.begin_aiming(request);
+    assert!(e.selection.prompting.is_none() && settled(e));
+    assert!(e.extensions.masks_sent().is_empty());
+    assert!(e.document.edit.recipe().masks.is_empty());
+}
+
 #[test]
 fn an_extensions_failures_and_stale_answers_record_nothing() {
     let mut f = fixture(0.2);
