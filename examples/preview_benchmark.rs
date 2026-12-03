@@ -25,21 +25,16 @@ fn mean_error(a: &rawmakase::rendered::Rendered, b: &rawmakase::rendered::Render
         .sum();
     d / (a.pixels.len() * 3) as f32
 }
-/// What the desktop does with a CPU-side render before it can be drawn: 8-bit
-/// conversion and the clipping warnings on the render worker (the histogram came
-/// judged with the render), then on the UI thread the texture image and, for
-/// whole-photo views, the Navigator thumbnail.
+/// What the desktop does with a CPU-side render before it can be drawn, with the
+/// clipping warnings off as in the presented modes: 8-bit conversion on the render
+/// worker (the histogram came judged with the render), then on the UI thread the
+/// texture image and, for whole-photo views, the Navigator thumbnail.
 fn cpu_display(
     out: &rawmakase::rendered::Rendered,
     judged: &rawmakase::rendered::Judged,
     navigator: bool,
 ) -> usize {
-    let mut rgb = out.rgb8();
-    rawmakase::rendered::ClipOverlay {
-        shadows: true,
-        highlights: true,
-    }
-    .paint(&mut rgb, judged);
+    let rgb = out.rgb8();
     let histogram = &judged.histogram;
     let image = eframe::egui::ColorImage::from_rgb([out.width as usize, out.height as usize], &rgb);
     let mut n = image.pixels.len() + histogram.bins[0][0] as usize;
@@ -218,6 +213,9 @@ fn main() -> Result<()> {
                 } else {
                     recipe.exposure = i as f32 * 0.1;
                 }
+                // As the desktop: a region's own histogram is never shown, and with the
+                // warnings off it isn't judged.
+                gpu.set_judged(!mode.contains("region"));
                 let t = Instant::now();
                 let out = match mode {
                     "cpu-fit" => {
