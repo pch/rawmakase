@@ -5654,6 +5654,66 @@ fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
     Ok(())
 }
 
+/// Point Color's Visualize Range grays the photo shown, but the histogram and the
+/// clipping warnings judge the photo as its swatches adjust it, as an export and the
+/// threshold view do: a frame with the range shown counts and warns as one without.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn visualize_range_leaves_a_frames_histogram_and_warnings_alone() -> Result<()> {
+    use crate::{
+        develop::{PreviewRenderer, quality::Output},
+        model::point_color::{PointColor, visualize_range},
+        rendered::{ClipOverlay, ClipSide},
+    };
+    let (image, profile) = threshold_photo();
+    let (mut recipe, _) = threshold_edit(&profile, ClipSide::Highlights, false);
+    recipe.point_colors = vec![PointColor::sampled([0.3, 0.5, 0.4])];
+    let mut shown = recipe.clone();
+    shown.point_colors = visualize_range(&recipe.point_colors, 0).unwrap();
+    let mut gpu = PreviewRenderer::with_gpu(&Default::default());
+    assert!(gpu.gpu().is_some(), "{:?}", gpu.fallback_reason());
+    let display = super::Display {
+        slot: super::Slot::Whole,
+        clipping: ClipOverlay {
+            shadows: true,
+            highlights: true,
+        },
+        monitor: None,
+        navigator: None,
+        thumbnail: None,
+        scope: None,
+        samples: false,
+        pixels: true,
+        drawn: Vec::new(),
+    };
+    let cancel = AtomicBool::new(false);
+    let mut frame = |r: &Recipe| match gpu.render_to(
+        &image,
+        r,
+        0,
+        None,
+        Cancel::new(&cancel),
+        Some(&display),
+    ) {
+        Ok(Output::Frame(frame)) => frame,
+        _ => panic!("not presented"),
+    };
+    let (plain, visualized) = (frame(&recipe), frame(&shown));
+    let warnings = |f: &super::Frame| -> Vec<bool> {
+        let (_, _, rgba) = f.pixels.as_ref().expect("the frame's pixels");
+        rgba.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| [p[0], p[1], p[2]] == ClipOverlay::HIGHLIGHT_COLOR)
+            .collect()
+    };
+    assert_ne!(plain.pixels, visualized.pixels, "the range shows");
+    assert!(warnings(&plain).contains(&true), "something clips");
+    assert_eq!(warnings(&visualized), warnings(&plain));
+    assert_eq!(*visualized.histogram, *plain.histogram);
+    Ok(())
+}
+
 /// Presented on the GPU as the photo is, into the texture the viewport draws, a
 /// threshold view shows what the CPU's view of the same edit shows, on every preview
 /// path: the whole photo, its Fit, a 100% region and that region's drag preview, with
