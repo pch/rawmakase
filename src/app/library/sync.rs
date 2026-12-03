@@ -5,8 +5,9 @@
 //! is the active photo of the selection, as Lightroom's most-selected photo. Each
 //! target's settings are worked out for its own camera (see `model::settings_groups`).
 //!
-//! Auto Settings and a Develop preset have no source: they apply to every selected
-//! photo, measured on each as Develop measures the open photo.
+//! Auto Settings, Auto Negative Levels and a Develop preset have no source: they
+//! apply to every selected photo, measured on each as Develop measures the open
+//! photo.
 //!
 //! Every batch runs off the UI thread, reports its progress and can be cancelled
 //! until it starts saving (see [`BatchProgress`]).
@@ -132,6 +133,10 @@ pub(crate) enum BatchChange {
     /// Lightroom's Auto Settings, measured on each photo as Develop's Auto measures
     /// the open one.
     AutoSettings,
+    /// The Negative panel's Auto on each photo with a negative conversion, measured
+    /// on that photo through its own conversion and crop; a photo without one is
+    /// left as it is.
+    NegativeLevels,
     /// Auto Sync's: one or more steps of the open photo.
     AutoSync(Box<AutoSyncChange>),
     /// A Develop preset at 100%, as a click in Develop's Presets panel applies it.
@@ -178,6 +183,7 @@ impl BatchChange {
             BatchChange::Settings(_) => "Synchronize Settings".into(),
             BatchChange::MatchTotalExposures => "Match Total Exposures".into(),
             BatchChange::AutoSettings => "Auto Settings".into(),
+            BatchChange::NegativeLevels => "Auto Negative Levels".into(),
             BatchChange::AutoSync(c) => match c.measure {
                 None => "Synchronize Settings".into(),
                 Some(crate::app::worker::AutoKind::Settings) => "Auto Settings".into(),
@@ -202,6 +208,7 @@ impl BatchChange {
             {
                 Step::new("White Balance", "Auto")
             }
+            BatchChange::NegativeLevels => Step::new("Negative", "Auto"),
             BatchChange::AutoSync(c)
                 if c.measure == Some(crate::app::worker::AutoKind::Negative) =>
             {
@@ -785,12 +792,20 @@ fn prepare(
             starting: Box::new(resolved.recipe),
         },
     };
+    // Auto Negative Levels has nothing to measure on a photo without a conversion:
+    // it is left as it is, and not decoded.
+    if *change == BatchChange::NegativeLevels && before.recipe().negative.is_none() {
+        return Ok(Prepared {
+            edit: None,
+            notes: Vec::new(),
+        });
+    }
     let source = || source.context("there is no photo to take settings from");
     // A change that measures the photo measures it as Develop would: an Upright or
     // Straighten Auto the saved edit still had to analyse is analysed first, as
     // opening the photo does before its Auto can run. Undo still returns `before`.
     let measures = match change {
-        BatchChange::AutoSettings => true,
+        BatchChange::AutoSettings | BatchChange::NegativeLevels => true,
         BatchChange::AutoSync(c) => c.measure.is_some(),
         BatchChange::Preset(p) => p.preset.measures_photo(),
         _ => false,
@@ -830,6 +845,16 @@ fn prepare(
             recipe: crate::develop::auto_tone(photo.image(decoding, cancel)?, &start, cancel)?,
             notes: Vec::new(),
         },
+        // The Negative panel's Auto: only the levels change. A frame it can't level
+        // (blank or flat inside the crop) fails whole.
+        BatchChange::NegativeLevels => {
+            let mut recipe = start.clone();
+            level_negative(photo.image(decoding, cancel)?, &mut recipe, cancel)?;
+            settings_groups::Transferred {
+                recipe,
+                notes: Vec::new(),
+            }
+        }
         BatchChange::AutoSync(c) => {
             use crate::app::worker::AutoKind;
             match c.measure {
@@ -1393,6 +1418,45 @@ impl Editor {
             return;
         }
         self.run_batch(change, None, targets);
+    }
+    /// Auto Negative Levels on the selected photos that have a negative conversion,
+    /// as [`Editor::start_batch`] starts a batch. Only a saved edit holds a
+    /// conversion (see [`super::preview_build::converts_a_negative`]), so the
+    /// catalog says which photos have one without opening them; the open photo is
+    /// saved first. With none among them, the status line says so and nothing runs.
+    pub(in crate::app) fn start_negative_levels(&mut self) {
+        let targets = self.batch_targets();
+        if targets.is_empty() || self.activity.is_busy() || !self.flush() {
+            return;
+        }
+        let Some(library) = &self.library else {
+            return;
+        };
+        let catalog = library.session.catalog();
+        let converted: Result<Vec<SyncTarget>> = targets
+            .into_iter()
+            .filter_map(|t| match catalog.edit_record(t.id) {
+                Ok(record) => record
+                    .recipe
+                    .as_deref()
+                    .is_some_and(super::preview_build::converts_a_negative)
+                    .then_some(Ok(t)),
+                Err(e) => Some(Err(e)),
+            })
+            .collect();
+        let name = BatchChange::NegativeLevels.name();
+        match converted {
+            Err(e) => self
+                .messages
+                .fail(format!("{name}: the catalog could not be read: {e:#}")),
+            Ok(converted) if converted.is_empty() => self.messages.warn_with_detail(
+                format!("{name}: none of the selected photos has a negative conversion"),
+                "Convert a frame in Develop's Negative panel, then sync its conversion to \
+                 the others"
+                    .into(),
+            ),
+            Ok(converted) => self.run_batch(BatchChange::NegativeLevels, None, converted),
+        }
     }
     /// Starts `change` on `targets` on a worker, with everything it reads captured
     /// now: a later change to the raw defaults, demosaic or presets does not reach it.
@@ -2251,6 +2315,213 @@ mod tests {
         assert!(saving.begin_saving());
         assert!(!saving.cancel());
         assert_eq!(saving.stage(), BatchStage::Saving);
+        Ok(())
+    }
+
+    /// Negatives `frames` (name, thin and dense density), added to the fixture's
+    /// catalog, those `converted` saved with the conversion synced to the roll, as
+    /// targets.
+    fn negatives(f: &mut Fixture, frames: &[(&str, f32, f32, bool)]) -> Result<Vec<SyncTarget>> {
+        let folder = f.photos[0].1.parent().unwrap().to_path_buf();
+        for (name, thin, dense, _) in frames {
+            crate::app::testing::negative_scan_png(&folder.join(name), *thin, *dense)?;
+        }
+        f.catalog.add_folder(&folder)?;
+        let photos = f.catalog.photos()?;
+        frames
+            .iter()
+            .map(|(name, _, _, converted)| {
+                let p = photos.iter().find(|p| p.filename == *name).unwrap();
+                if *converted {
+                    crate::app::testing::save_conversion(
+                        &mut f.catalog,
+                        p.id,
+                        &p.path,
+                        crate::app::testing::synced_conversion(),
+                    )?;
+                }
+                Ok(target(p.id, &p.path))
+            })
+            .collect()
+    }
+    /// What the Negative panel's Auto, pressed in Develop, makes of `recipe` on the
+    /// frame at `path`.
+    fn develop_negative_auto(path: &Path, recipe: &Recipe) -> Result<Recipe> {
+        let crate::photo::Opened::Rendered(image) =
+            crate::photo::open_source(path, &crate::photo::LensProfiles::none(), Cancel::NEVER)?
+        else {
+            anyhow::bail!("not a rendered file");
+        };
+        let auto = Recipe {
+            negative: Some(
+                crate::develop::auto_negative(&image, recipe, Cancel::NEVER)?.conversion,
+            ),
+            ..recipe.clone()
+        };
+        let mut levelled = recipe.clone();
+        crate::app::develop::auto::apply_negative_levels(&auto, &mut levelled);
+        Ok(levelled)
+    }
+
+    /// Auto Negative Levels on a roll whose frames share one synced conversion:
+    /// each frame gets exactly what the Negative panel's Auto gives it in Develop,
+    /// measured on its own frame, keeping the film and the picked base, as one
+    /// History step; a photo without a conversion is left as it was, and one Undo
+    /// takes the batch back.
+    #[test]
+    fn negative_levels_gives_each_frame_its_own_auto() -> Result<()> {
+        let mut f = catalog()?;
+        let targets = negatives(
+            &mut f,
+            &[
+                ("thin.png", 0.1, 0.8, true),
+                ("mid.png", 0.3, 1.4, true),
+                ("dense.png", 0.5, 2.0, true),
+                ("unconverted.png", 0.3, 1.4, false),
+            ],
+        )?;
+        // A photo edited without a conversion.
+        let (edited, edited_path) = &f.photos[0];
+        let exposure = Recipe {
+            exposure: 0.5,
+            ..Default::default()
+        };
+        f.catalog.save_edit(
+            *edited,
+            edited_path,
+            &crate::storage::Identity::read(edited_path)?,
+            &exposure,
+            &ExportOptions::default(),
+            HistoryUpdate::Keep,
+        )?;
+        let mut all = targets.clone();
+        all.push(target(*edited, edited_path));
+        let before: Vec<_> = all
+            .iter()
+            .map(|t| {
+                f.catalog
+                    .load_edit(t.id, &t.path)
+                    .unwrap()
+                    .map(|e| e.recipe)
+            })
+            .collect();
+        let result = run(
+            &mut f.catalog,
+            &BatchChange::NegativeLevels,
+            &all,
+            &BatchProgress::new("Auto Negative Levels", all.len()),
+        );
+        assert!(result.failed.is_empty(), "{:?}", result.failed);
+        let synced: Vec<_> = result.synced.iter().map(|s| s.id).collect();
+        assert_eq!(
+            synced,
+            targets[..3].iter().map(|t| t.id).collect::<Vec<_>>()
+        );
+        let shared = crate::app::testing::synced_conversion();
+        let mut levels = Vec::new();
+        for (t, before) in targets[..3].iter().zip(&before) {
+            let saved = f.catalog.load_edit(t.id, &t.path)?.unwrap().recipe;
+            let before = before.clone().unwrap();
+            assert_eq!(
+                saved,
+                develop_negative_auto(&t.path, &before)?,
+                "{}",
+                t.name
+            );
+            let n = saved.negative.unwrap();
+            assert_eq!((n.film, n.base), (shared.film, shared.base), "{}", t.name);
+            assert_ne!((n.dmin, n.dmax), (shared.dmin, shared.dmax), "{}", t.name);
+            let history = f.catalog.load_history(t.id).readable()?.unwrap();
+            let steps: Vec<_> = history
+                .steps
+                .iter()
+                .map(|s| (s.name.as_str(), s.value.as_str()))
+                .collect();
+            assert_eq!(steps, [("Negative", "Auto")], "{}", t.name);
+            levels.push((n.dmin, n.dmax));
+        }
+        assert!(
+            levels[0] != levels[1] && levels[1] != levels[2] && levels[0] != levels[2],
+            "{levels:?}"
+        );
+        // Without a conversion: as they were, with no History step.
+        for (t, before) in all[3..].iter().zip(&before[3..]) {
+            let after = f.catalog.load_edit(t.id, &t.path)?.map(|e| e.recipe);
+            assert_eq!(&after, before, "{}", t.name);
+            assert!(
+                f.catalog.load_history(t.id).readable()?.is_none(),
+                "{}",
+                t.name
+            );
+        }
+        // One Undo: every frame has the synced conversion again.
+        let path = |id: PhotoId| all.iter().find(|t| t.id == id).map(|t| t.path.clone());
+        let mut session = open_session(&f._dir)?;
+        restore(&mut session, &result.synced, SyncSide::Before, path, &[])?;
+        for (t, before) in targets[..3].iter().zip(&before) {
+            let after = f.catalog.load_edit(t.id, &t.path)?.map(|e| e.recipe);
+            assert_eq!(&after, before, "{}", t.name);
+        }
+        Ok(())
+    }
+
+    /// A frame the Negative panel's Auto can't level (flat), or that can't be read,
+    /// is reported and left as it was, with no History step; the others are saved.
+    #[test]
+    fn negative_levels_reports_a_frame_it_cannot_level() -> Result<()> {
+        let mut f = catalog()?;
+        let mut targets = negatives(
+            &mut f,
+            &[("good.png", 0.2, 1.2, true), ("flat.png", 0.6, 0.6, true)],
+        )?;
+        // Not a photo at all, with a conversion saved for it.
+        let (broken, broken_path) = &f.photos[3];
+        let recipe = Recipe {
+            negative: Some(crate::app::testing::synced_conversion()),
+            ..Default::default()
+        };
+        f.catalog.save_edit(
+            *broken,
+            broken_path,
+            &crate::storage::Identity::read(broken_path)?,
+            &recipe,
+            &ExportOptions::default(),
+            HistoryUpdate::Keep,
+        )?;
+        targets.push(target(*broken, broken_path));
+        let before: Vec<_> = targets
+            .iter()
+            .map(|t| {
+                f.catalog
+                    .load_edit(t.id, &t.path)
+                    .unwrap()
+                    .map(|e| e.recipe)
+            })
+            .collect();
+        let result = run(
+            &mut f.catalog,
+            &BatchChange::NegativeLevels,
+            &targets,
+            &BatchProgress::new("Auto Negative Levels", targets.len()),
+        );
+        let synced: Vec<_> = result.synced.iter().map(|s| s.id).collect();
+        assert_eq!(synced, [targets[0].id]);
+        let failed: Vec<_> = result.failed.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(failed, ["flat.png", "d.dng"]);
+        assert!(
+            result.failed[0].reason.contains("too flat"),
+            "{:?}",
+            result.failed[0]
+        );
+        for (t, before) in targets[1..].iter().zip(&before[1..]) {
+            let after = f.catalog.load_edit(t.id, &t.path)?.map(|e| e.recipe);
+            assert_eq!(&after, before, "{}", t.name);
+            assert!(
+                f.catalog.load_history(t.id).readable()?.is_none(),
+                "{}",
+                t.name
+            );
+        }
         Ok(())
     }
 

@@ -1735,7 +1735,8 @@ impl Editor {
                 if sync {
                     self.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::Sync);
                 }
-                // Quick Develop's Saved Preset and Auto Settings, on the selection.
+                // Quick Develop's Saved Preset, Auto Settings and Auto Negative Levels, on
+                // the selection.
                 let count = self.batch_target_count();
                 let presets = &mut self.presets;
                 let mut quick = None;
