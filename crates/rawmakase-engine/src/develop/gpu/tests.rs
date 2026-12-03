@@ -5654,6 +5654,53 @@ fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
     Ok(())
 }
 
+/// Whether a render used the GPU is the photo's render's: judging the photo once more
+/// in ProPhoto, which may finish on the CPU, doesn't take it away.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn judging_keeps_the_photos_gpu_use() -> Result<()> {
+    use crate::develop::{PreviewRenderer, quality::Output};
+    let (w, h) = (48, 32);
+    let image = crate::camera_data::CameraImage {
+        width: w,
+        height: h,
+        pixels: (0..w * h)
+            .map(|i| {
+                let v = 0.05 + 0.9 * (i % w) as f32 / w as f32;
+                [v * 1.1, v, v * 0.8]
+            })
+            .collect(),
+        metadata: crate::camera_data::Metadata {
+            width: w,
+            height: h,
+            wb: [1.; 3],
+            daylight_wb: [1.; 3],
+            matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            ..Default::default()
+        },
+        recovered: Default::default(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    };
+    let recipe = Recipe::default();
+    let mut gpu = PreviewRenderer::with_gpu(&Default::default());
+    assert!(gpu.gpu().is_some(), "{:?}", gpu.fallback_reason());
+    let mut used = |judged: bool| {
+        gpu.set_judged(judged);
+        let Ok(Output::Pixels(..)) = gpu.render_to(&image, &recipe, 0, None, Cancel::NEVER, None)
+        else {
+            panic!("pixels");
+        };
+        gpu.used_gpu()
+    };
+    let photo = used(false);
+    assert!(photo, "the photo's render used the GPU");
+    assert_eq!(used(true), photo);
+    Ok(())
+}
+
 /// A caller with no histogram to show ([`PreviewRenderer::set_judged`], as
 /// rawmakase-core) gets frames with none counted, and so no second render for it;
 /// clipping warnings it asks for are still judged.

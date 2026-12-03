@@ -489,10 +489,14 @@ impl PreviewRenderer {
                 self.0.judging = false;
             }
         }
+        // Whether the render used the GPU is the photo's: the judging render, which
+        // may finish on the CPU, doesn't take that away.
+        let used_gpu = self.backend.used_gpu;
         let judging = Judging(self);
         judging.0.judging = true;
         let prophoto = judge(judging.0);
         drop(judging);
+        self.backend.used_gpu |= used_gpu;
         let prophoto = prophoto?.into_pixels()?;
         anyhow::ensure!(
             (prophoto.width, prophoto.height) == (pixels.width, pixels.height),
