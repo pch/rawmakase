@@ -5587,3 +5587,96 @@ fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
     }
     Ok(())
 }
+
+/// A threshold view at 100% of a photo whose noise reduction stays on the GPU reads
+/// the noise-reduced photo back, as a render with no display does; once the view
+/// ends, that CPU copy goes, and the photo's 100% region is GPU-only again.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+#[allow(clippy::approx_constant)] // Exact camera matrix coefficients.
+fn a_threshold_view_leaves_no_cpu_denoised_copy_behind() -> Result<()> {
+    use crate::{
+        camera_data::{CameraImage, Metadata},
+        camera_profiles::CameraProfile,
+        develop::{PreviewRenderer, quality::Output},
+        rendered::ClipSide,
+    };
+    use std::sync::Arc;
+    let (w, h) = (320u32, 240u32);
+    let metadata = Metadata {
+        width: w,
+        height: h,
+        wb: [2.02, 1.0, 1.89],
+        cam_xyz: [
+            [1.1434, -0.4948, -0.121],
+            [-0.3746, 1.2042, 0.1903],
+            [-0.0666, 0.1479, 0.524],
+        ],
+        ..Default::default()
+    };
+    let photo = CameraImage {
+        width: w,
+        height: h,
+        pixels: (0..w * h)
+            .map(|i| {
+                let noise = ((i.wrapping_mul(2654435761) >> 13) & 0xff) as f32 / 255. - 0.5;
+                let v = 0.2 + 0.6 * (i % w) as f32 / w as f32;
+                [
+                    v * 1.15 + noise * 0.08,
+                    v + noise * 0.04,
+                    v * 0.85 - noise * 0.09,
+                ]
+            })
+            .collect(),
+        metadata: metadata.clone(),
+        recovered: Default::default(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    };
+    let recipe = Recipe {
+        profile: Some(Arc::new(
+            CameraProfile::camera_matrix_default(&metadata)
+                .unwrap()
+                .with_test_tables(),
+        )),
+        exposure: 1.,
+        noise_chroma: 0.35,
+        noise_luma: 0.25,
+        ..Default::default()
+    };
+    let display = super::Display {
+        slot: super::Slot::Region,
+        clipping: crate::rendered::ClipOverlay::NONE,
+        monitor: None,
+        navigator: None,
+        thumbnail: None,
+        scope: None,
+        samples: false,
+        pixels: false,
+        drawn: Vec::new(),
+    };
+    let region = Some([32, 24, 160, 120]);
+    let mut gpu = PreviewRenderer::with_gpu(&Default::default());
+    assert!(gpu.gpu().is_some(), "{:?}", gpu.fallback_reason());
+    let presented = |gpu: &mut PreviewRenderer| {
+        let out = gpu.render_to(&photo, &recipe, 0, region, Cancel::NEVER, Some(&display));
+        assert!(
+            matches!(out, Ok(Output::Frame(_))),
+            "{:?}",
+            gpu.fallback_reason()
+        );
+        assert!(!gpu.has_cpu_denoised(), "GPU-only");
+    };
+    presented(&mut gpu);
+    gpu.set_threshold(Some(ClipSide::Highlights));
+    gpu.render(&photo, &recipe, 0, region, Cancel::NEVER)?;
+    assert!(gpu.has_cpu_denoised(), "the view reads the photo back");
+    gpu.render(&photo, &recipe, 0, region, Cancel::NEVER)?;
+    assert!(gpu.has_cpu_denoised(), "and keeps it while it shows");
+    gpu.set_threshold(None);
+    assert!(!gpu.has_cpu_denoised(), "the view's copy goes with it");
+    presented(&mut gpu);
+    Ok(())
+}

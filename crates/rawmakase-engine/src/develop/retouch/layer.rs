@@ -313,7 +313,6 @@ impl RetouchCache {
             .is_some_and(|(s, last, _)| s.is(source) && *last == *d)
     }
     /// Whether any CPU noise-reduced copy is cached here.
-    #[cfg(test)]
     pub(crate) fn has_any_denoised(&self) -> bool {
         self.denoised.is_some()
     }

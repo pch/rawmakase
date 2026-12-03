@@ -29,6 +29,10 @@ pub struct PreviewRenderer {
     /// The threshold view the next renders show in place of the photo
     /// ([`Self::set_threshold`]).
     threshold: Option<crate::rendered::ClipSide>,
+    /// Whether a threshold view's render made the CPU noise-reduced copy `retouch`
+    /// holds: a view reads the photo back where a presented render keeps it on the
+    /// GPU alone, and the copy goes when the view ends.
+    threshold_denoised: bool,
     /// An HDR file's master on the GPU ([`HdrFileScenes`]), apart from the stages and
     /// caches its SDR rendition renders with, so the two don't replace each other's.
     hdr_files: HdrFileScenes,
@@ -368,6 +372,9 @@ impl PreviewRenderer {
     /// and is judged in Melissa RGB ([`super::threshold`]): it is never presented on
     /// the GPU, is always SDR, and its ProPhoto pixels never leave the renderer.
     pub fn set_threshold(&mut self, side: Option<crate::rendered::ClipSide>) {
+        if side.is_none() && std::mem::take(&mut self.threshold_denoised) {
+            self.retouch.forget_denoised();
+        }
         self.threshold = side;
     }
     /// The space the stages render in: ProPhoto for a threshold view.
@@ -393,8 +400,12 @@ impl PreviewRenderer {
         without_visualization(&mut recipe.point_colors);
         std::borrow::Cow::Owned(recipe)
     }
-    /// A render's view: the photo, or its threshold view.
-    fn viewed(&self, out: Result<Rendering>) -> Result<Rendering> {
+    /// A render's view: the photo, or its threshold view. `denoised` is whether a CPU
+    /// noise-reduced copy was kept before the render.
+    fn viewed(&mut self, out: Result<Rendering>, denoised: bool) -> Result<Rendering> {
+        if self.threshold.is_some() && !denoised && self.retouch.has_any_denoised() {
+            self.threshold_denoised = true;
+        }
         match self.threshold {
             None => out,
             Some(side) => Ok(Rendering::pixels(super::threshold::view(
@@ -525,9 +536,10 @@ impl PreviewRenderer {
     ) -> Result<Rendering> {
         let (display, hdr) = self.unpresented(display, hdr)?;
         let recipe = self.shown(recipe);
+        let denoised = self.retouch.has_any_denoised();
         let out = self.render_view(image, &recipe, max_edge, region, cancel, display, hdr);
         self.forget_gone();
-        self.viewed(out)
+        self.viewed(out, denoised)
     }
     /// The display and HDR headroom a render may use: neither for a threshold view,
     /// whose pixels are read back to be drawn. An HDR master has no threshold view.
@@ -732,9 +744,10 @@ impl PreviewRenderer {
     ) -> Result<Rendering> {
         let (display, hdr) = self.unpresented(display, hdr)?;
         let recipe = self.shown(recipe);
+        let denoised = self.retouch.has_any_denoised();
         let out = self.region_preview_view(image, &recipe, region, cancel, display, hdr);
         self.forget_gone();
-        self.viewed(out)
+        self.viewed(out, denoised)
     }
     fn region_preview_view(
         &mut self,
