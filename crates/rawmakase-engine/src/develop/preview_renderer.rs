@@ -398,10 +398,12 @@ impl PreviewRenderer {
         without_visualization(&mut recipe.point_colors);
         std::borrow::Cow::Owned(recipe)
     }
-    /// A render's view: the photo, or its threshold view. `denoised` is whether a CPU
-    /// noise-reduced copy was kept before the render.
-    fn viewed(&mut self, out: Result<Rendering>, denoised: bool) -> Result<Rendering> {
-        if self.threshold.is_some() && !denoised && self.retouch.has_any_denoised() {
+    /// A render's view: the photo, or its threshold view. `denoised` is the CPU
+    /// noise-reduced copy kept before the render ([`super::retouch::RetouchCache::denoised_count`]):
+    /// a threshold view's render that made another one notes it.
+    fn viewed(&mut self, out: Result<Rendering>, denoised: Option<u64>) -> Result<Rendering> {
+        let now = self.retouch.denoised_count();
+        if self.threshold.is_some() && now.is_some() && now != denoised {
             self.threshold_denoised = true;
         }
         match self.threshold {
@@ -536,7 +538,7 @@ impl PreviewRenderer {
     ) -> Result<Rendering> {
         let (display, hdr) = self.unpresented(display, hdr)?;
         let recipe = self.shown(recipe);
-        let denoised = self.retouch.has_any_denoised();
+        let denoised = self.retouch.denoised_count();
         let out = self.render_view(image, &recipe, max_edge, region, cancel, display, hdr);
         self.forget_gone();
         self.viewed(out, denoised)
@@ -744,7 +746,7 @@ impl PreviewRenderer {
     ) -> Result<Rendering> {
         let (display, hdr) = self.unpresented(display, hdr)?;
         let recipe = self.shown(recipe);
-        let denoised = self.retouch.has_any_denoised();
+        let denoised = self.retouch.denoised_count();
         let out = self.region_preview_view(image, &recipe, region, cancel, display, hdr);
         self.forget_gone();
         self.viewed(out, denoised)

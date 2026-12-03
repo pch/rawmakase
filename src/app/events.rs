@@ -407,6 +407,9 @@ impl Editor {
                             hdr,
                         } => self.set_presented(region, (id, size), navigator, hdr, orientation),
                     }
+                    if !region {
+                        self.preview.texture_alt_view = request.alt_view;
+                    }
                     // Pixels asked for by a hover or loupe that has since ended are
                     // not kept.
                     if !request.alt_view {

@@ -5660,8 +5660,8 @@ fn a_threshold_view_leaves_no_cpu_denoised_copy_behind() -> Result<()> {
     let region = Some([32, 24, 160, 120]);
     let mut gpu = PreviewRenderer::with_gpu(&Default::default());
     assert!(gpu.gpu().is_some(), "{:?}", gpu.fallback_reason());
-    let presented = |gpu: &mut PreviewRenderer| {
-        let out = gpu.render_to(&photo, &recipe, 0, region, Cancel::NEVER, Some(&display));
+    let presented = |gpu: &mut PreviewRenderer, recipe: &Recipe| {
+        let out = gpu.render_to(&photo, recipe, 0, region, Cancel::NEVER, Some(&display));
         assert!(
             matches!(out, Ok(Output::Frame(_))),
             "{:?}",
@@ -5669,7 +5669,7 @@ fn a_threshold_view_leaves_no_cpu_denoised_copy_behind() -> Result<()> {
         );
         assert!(!gpu.has_cpu_denoised(), "GPU-only");
     };
-    presented(&mut gpu);
+    presented(&mut gpu, &recipe);
     gpu.set_threshold(Some(ClipSide::Highlights));
     gpu.render(&photo, &recipe, 0, region, Cancel::NEVER)?;
     assert!(gpu.has_cpu_denoised(), "the view reads the photo back");
@@ -5677,6 +5677,29 @@ fn a_threshold_view_leaves_no_cpu_denoised_copy_behind() -> Result<()> {
     assert!(gpu.has_cpu_denoised(), "and keeps it while it shows");
     gpu.set_threshold(None);
     assert!(!gpu.has_cpu_denoised(), "the view's copy goes with it");
-    presented(&mut gpu);
+    presented(&mut gpu, &recipe);
+    // A copy made before the view stays; one the view makes in its place, for
+    // other noise reduction, goes.
+    gpu.render(&photo, &recipe, 0, region, Cancel::NEVER)?;
+    assert!(
+        gpu.has_cpu_denoised(),
+        "a render with no display reads it back"
+    );
+    gpu.set_threshold(Some(ClipSide::Shadows));
+    gpu.render(&photo, &recipe, 0, region, Cancel::NEVER)?;
+    gpu.set_threshold(None);
+    assert!(
+        gpu.has_cpu_denoised(),
+        "the copy from before the view stays"
+    );
+    let more = Recipe {
+        noise_luma: 0.5,
+        ..recipe.clone()
+    };
+    gpu.set_threshold(Some(ClipSide::Shadows));
+    gpu.render(&photo, &more, 0, region, Cancel::NEVER)?;
+    gpu.set_threshold(None);
+    assert!(!gpu.has_cpu_denoised(), "the view's replacement goes");
+    presented(&mut gpu, &more);
     Ok(())
 }

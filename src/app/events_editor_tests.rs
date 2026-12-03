@@ -1699,3 +1699,58 @@ fn leaving_develop_mid_view_renders_the_photo_again() {
         "the view's render is dropped"
     );
 }
+
+/// A whole-photo frame of a slider's Alt view is no picture of the photo once the
+/// view ends. Zoomed in, only the 100% region renders, so the frame would stay under
+/// it, showing where panning uncovers it: it goes. At Fit, the next render replaces
+/// it as it lands, and it stays until then.
+#[test]
+fn an_alt_views_whole_frame_goes_once_the_view_ends_zoomed_in() {
+    use crate::app::develop::{clipping::ClipSide, state::AltView};
+    let ctx = egui::Context::default();
+    let (mut e, _) = editor_with_blue_photo(
+        &ctx,
+        crate::app::preferences::session::Session::default(),
+        true,
+    );
+    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    let (taken_tx, _taken) = std::sync::mpsc::channel();
+    let (_release, release) = std::sync::mpsc::channel();
+    e.renderer = worker::holding(taken_tx, release);
+    e.view.viewport = Vec2::new(40., 40.);
+    let whole = |id| Event::Rendered {
+        id,
+        pane: worker::Pane::After,
+        preview: worker::Preview::Pixels {
+            image: crate::rendered::Rendered {
+                width: 1,
+                height: 1,
+                pixels: vec![[0.; 3]],
+            },
+            display_rgb: vec![0; 3],
+            navigator: None,
+        },
+        histogram: Box::new(crate::rendered::Histogram::EMPTY),
+        thumbnail: None,
+        samples: None,
+        scope: None,
+        stage: worker::RenderStage::Fit,
+        status: String::new(),
+    };
+    let held = Some(AltView::Threshold(ClipSide::Highlights));
+    for zoomed in [false, true] {
+        in_edit_frame(&ctx, &mut e, |e| {
+            e.view.zoom.on = false;
+            e.view.alt_view = held;
+        });
+        e.tx.send(whole(e.preview.task.id())).unwrap();
+        e.events(&ctx);
+        assert!(e.preview.texture.is_some(), "the view shows");
+        in_edit_frame(&ctx, &mut e, |e| {
+            e.view.alt_view = None;
+            e.view.zoom.on = zoomed;
+            e.view.zoom.level = 4.;
+        });
+        assert_eq!(e.preview.texture.is_none(), zoomed, "zoomed in: {zoomed}");
+    }
+}

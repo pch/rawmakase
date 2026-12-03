@@ -445,8 +445,10 @@ fn render(
         });
         let t = Instant::now();
         let mut warning = String::new();
+        // Only a presented frame applies the monitor profile on the GPU, and a job
+        // with an overlay is drawn into CPU pixels: its LUT isn't built for it.
         let monitor = match (&job.monitor, textures.is_some()) {
-            (Some(path), true) => {
+            (Some(path), true) if job.overlay == super::Overlay::None => {
                 if lut.as_ref().is_none_or(|(p, _)| p != path) {
                     let built = gpu::MonitorLut::sample(|rgb| {
                         color_management::display_transform(path, rgb)
