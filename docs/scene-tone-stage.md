@@ -117,12 +117,19 @@ A converted film negative renders as a print and gets neither the default white
 point nor the default black (`scene_tone/print.rs`,
 [negative conversion](negative-conversion.md#how-the-positive-renders)): the stage
 runs as for a photo whose sensor white is 1 and whose profile's DefaultBlackRender is
-None, so its default curve is the identity up to white, and before it a shoulder from
-0.8 brings the frame's measured maximum to 1 and takes colours above white towards
-neutral white (`GlobalTone`'s `shoulder`, `print::Shoulder::render`, on the CPU
-and the GPU's `scene_global`). Whites, Blacks and the masks' curves apply after it as
-on any photo; the shoulder follows the maximum as measured, not as global Highlights
-leaves it.
+None, so its default curve is the identity up to white. Before it one print curve
+(`print::PrintCurve`, prepared on the CPU once per render; `GlobalTone`'s `print`, and
+the GPU's `scene_global` reads its coefficients from `SCENE_PRINT`) takes scene black
+to a paper black of 0.006 with a toe ending at 0.12, lifts a dim frame's upper tones
+between middle grey and white, and with a shoulder from 0.8 brings the measured
+maximum after Exposure to 1 and takes colours above white towards neutral white, keyed
+on the brightest channel before the curve. The lift is keyed on the frame's measured
+maximum at Exposure 0: none for a frame that reaches 0.85, otherwise a coefficient
+that brings the maximum towards 0.85, capped at 6, and none when the maximum isn't
+finite. Values from 0.12 to middle grey are left as they are. Whites, Blacks and the
+masks' curves apply after it as on any photo, their level keys mapped through it, so
+Blacks can still take the paper black to 0; the curve follows the maximum as
+measured, not as global Highlights leaves it.
 
 ### Rendered files
 

@@ -3466,7 +3466,7 @@ fn scanned_scene(plain: Recipe) -> (CameraImage, CameraImage, Recipe, Recipe) {
 /// haze, Contrast's pivot, which a raw's measures take on the scene tone stage's
 /// input), as the conversion gives the scene back within the film's range. What it
 /// renders as, a print, is
-/// `a_converted_negatives_neutral_scale_renders_linear_up_to_white`'s.
+/// `a_converted_negatives_neutral_scale_renders_from_paper_black_linear_up_to_white`'s.
 #[test]
 fn a_converted_negative_renders_as_its_positive() {
     let (positive, negative, plain, converted) = scanned_scene(scene_stage_recipe());
@@ -3698,12 +3698,15 @@ fn profiles_of(im: &CameraImage) -> [Option<Arc<crate::camera_profiles::CameraPr
     ]
 }
 /// A converted negative renders as a print, not as a photo of a scene: its neutral
-/// scale is linear up to white, without the camera profile's tone curve (or the
-/// shoulder a photo without a profile gets) or the scene tone stage's default white
-/// point and black, and above white it rolls off instead of clipping.
+/// scale starts at the paper black and is linear from the toe's end up to white,
+/// without the camera profile's tone curve (or the shoulder a photo without a profile
+/// gets) or the scene tone stage's default white point and black, and above white it
+/// rolls off instead of clipping. The scale reaches above white, so nothing lifts its
+/// upper tones.
 #[test]
-fn a_converted_negatives_neutral_scale_renders_linear_up_to_white() {
+fn a_converted_negatives_neutral_scale_renders_from_paper_black_linear_up_to_white() {
     use crate::develop::negative::synthetic::COLOUR;
+    use crate::develop::scene_tone::print::{PAPER_BLACK, TOE_END};
     use crate::model::negative::FilmType;
     let positive = grey_scale();
     let negative = COLOUR.scanned(&positive);
@@ -3736,9 +3739,10 @@ fn a_converted_negatives_neutral_scale_renders_linear_up_to_white() {
             );
             previous = out;
             if scene <= 0.75 {
+                let print = scene + PAPER_BLACK * (1. - scene / TOE_END).max(0.).powi(3);
                 assert!(
-                    (out - scene).abs() <= 0.015 * scene + 2e-4,
-                    "{named}: scene {scene} renders at {out}"
+                    (out - print).abs() <= 0.015 * print + 2e-4,
+                    "{named}: scene {scene} renders at {out}, not {print}"
                 );
             } else if scene > 1. {
                 above.push((scene, out));
@@ -3754,7 +3758,9 @@ fn a_converted_negatives_neutral_scale_renders_linear_up_to_white() {
 /// past the frame) as plain paper white: such film converts to values far above
 /// white whose channels differ by the scan's noise, and they go to neutral white
 /// together rather than each clipping on its own into coloured speckles. What lies
-/// below white is untouched by them.
+/// below white is untouched by them. (A frame dimmer than the print's lift target
+/// would lose its upper lift to the border, which keys it on the frame's brightest;
+/// this one reaches the target without it.)
 #[test]
 fn a_converted_negatives_unlit_border_renders_neutral_white() {
     use crate::develop::negative::synthetic::COLOUR;
@@ -3767,7 +3773,7 @@ fn a_converted_negatives_unlit_border_renders_neutral_white() {
             (1, 0) => [0.4, 0.1, 0.05],
             (2, 0) => [0.05, 0.3, 0.1],
             (3, 0) => [0.08, 0.1, 0.45],
-            (0, 1) => [0.6; 3],
+            (0, 1) => [0.9; 3],
             (1, 1) => [0.02; 3],
             (2, 1) => [0.7, 0.55, 0.1],
             _ => [0.3, 0.2, 0.25],
@@ -3825,6 +3831,141 @@ fn a_converted_negatives_unlit_border_renders_neutral_white() {
                 (0..3).all(|c| (p[c] - q[c]).abs() <= 2e-3 * q[c].max(0.1)),
                 "{i}: {p:?} {q:?}"
             );
+        }
+    }
+}
+/// A neutral scale from no light (the conversion's black point) to 0.75 of white: a
+/// dim, flat frame whose brightest stays below the print's lift target. `ramp` is its
+/// width; the first eighth of it is black.
+fn dim_scale(ramp: u32) -> CameraImage {
+    let mut im = crate::develop::negative::tests::image(ramp, 4, |x, _| {
+        if x < ramp / 8 {
+            [0.; 3]
+        } else {
+            [0.004 * (0.75f32 / 0.004).powf(x as f32 / (ramp - 1) as f32); 3]
+        }
+    });
+    im.metadata.cam_xyz = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    im
+}
+/// A dim frame, one whose brightest stays below the print's lift target (a flat,
+/// overcast scene), has its upper tones lifted: its brightest renders brighter than
+/// the scene has it, and middle grey where it is. The lift is keyed on the frame's
+/// brightest before Exposure, so Exposure moves the tones through the same lift rather
+/// than fitting another, the GPU port's as the CPU's.
+#[test]
+fn a_dim_prints_upper_tones_are_lifted_the_same_at_any_exposure() {
+    use crate::develop::negative::synthetic::COLOUR;
+    use crate::develop::scene_tone::print::{PIVOT, TOE_END};
+    use crate::model::negative::FilmType;
+    let positive = dim_scale(64);
+    let negative = COLOUR.scanned(&positive);
+    let [_, profile] = profiles_of(&positive);
+    let r = Recipe {
+        negative: Some(COLOUR.conversion(FilmType::Colour)),
+        profile,
+        ..Default::default()
+    };
+    let camera = camera_stage(&negative.metadata, &r);
+    let mut tap = CurveSet::with_photo_measures((&negative).into(), &r, camera);
+    tap.output = PixelOutput::SceneInput;
+    let shown = render(&negative, &r.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    for x in 8..64 {
+        let scene = crate::develop::scene_tone::luminance(process_pixel(
+            negative.pixels[x],
+            &r,
+            &tap,
+            camera,
+            [x as f32, 0.],
+            None,
+        ));
+        let out = crate::color::luminance(shown.pixels[x].map(srgb_decode));
+        if (TOE_END..=PIVOT).contains(&scene) {
+            assert!(
+                (out - scene).abs() <= 0.015 * scene,
+                "scene {scene} renders at {out}"
+            );
+        } else if x == 63 {
+            assert!(
+                out > 1.1 * scene,
+                "the brightest, {scene}, renders at {out}"
+            );
+        }
+    }
+    let lift = |exposure: f32| {
+        let r = Recipe {
+            exposure,
+            ..r.clone()
+        };
+        pixel_params::pixel_params((&negative).into(), &r)
+            .unwrap()
+            .get(pixel_params::slot::SCENE_PRINT)[3]
+    };
+    let at_0 = lift(0.);
+    assert!(at_0 > 0., "{at_0}");
+    // Below and above the lift's target, before and after Exposure.
+    for exposure in [-1., -0.5, 0.5, 1.] {
+        assert_eq!(lift(exposure), at_0, "Exposure {exposure}");
+    }
+}
+/// A print's deepest shadows render at its paper black, a dark grey, not at 0: the
+/// conversion's black point and the film thinner than it come out at the toe's floor.
+/// Blacks works after the print curve, so Blacks −50 still takes them to pure black.
+#[test]
+fn a_prints_black_is_paper_black_and_blacks_takes_it_to_black() {
+    use crate::develop::negative::synthetic::COLOUR;
+    use crate::develop::scene_tone::print::PAPER_BLACK;
+    use crate::model::negative::FilmType;
+    let positive = dim_scale(64);
+    let negative = COLOUR.scanned(&positive);
+    let [_, profile] = profiles_of(&positive);
+    let base = Recipe {
+        negative: Some(COLOUR.conversion(FilmType::Colour)),
+        profile,
+        sharpening: 0.,
+        noise_chroma: 0.,
+        ..Default::default()
+    };
+    let black = |r: &Recipe| {
+        let shown = render(&negative, &r.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        (0..8)
+            .map(|x| crate::color::luminance(shown.pixels[x].map(srgb_decode)))
+            .fold(0f32, f32::max)
+    };
+    let paper = black(&base);
+    assert!(
+        (paper - PAPER_BLACK).abs() < 0.1 * PAPER_BLACK,
+        "black renders at {paper}"
+    );
+    let blacks = black(&Recipe {
+        blacks: -0.5,
+        ..base
+    });
+    assert!(blacks < 1e-5, "Blacks -50 renders black at {blacks}");
+}
+/// A black & white conversion stays neutral through the print curve, its toe, its
+/// upper lift and its shoulder: every pixel renders with equal channels, a dim frame's
+/// lifted upper tones and a bright frame's highlights above white alike.
+#[test]
+fn a_converted_black_and_white_negative_prints_neutral() {
+    use crate::develop::negative::synthetic::BLACK_WHITE;
+    use crate::model::negative::FilmType;
+    for positive in [dim_scale(64), grey_scale(), film_scene()] {
+        let mut positive = positive;
+        positive.metadata.cam_xyz = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let negative = BLACK_WHITE.scanned(&positive);
+        for profile in profiles_of(&positive) {
+            let r = Recipe {
+                negative: Some(BLACK_WHITE.conversion(FilmType::BlackWhite)),
+                profile,
+                ..Default::default()
+            };
+            let shown = render(&negative, &r.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+            for p in &shown.pixels {
+                let spread =
+                    p.iter().copied().fold(0., f32::max) - p.iter().copied().fold(1., f32::min);
+                assert!(spread < 2e-4, "{p:?}");
+            }
         }
     }
 }
@@ -4241,12 +4382,18 @@ fn the_auto_black_and_white_mix_reads_a_converted_negatives_positive() {
 }
 
 /// Point Color's dropper and the Targeted Adjustment Tool sample the positive, as the
-/// print renders it: below white and without a profile, the scene values themselves.
+/// print renders it: below white and without a profile, the scene values through the
+/// print's toe (the scene reaches above white, so nothing lifts its upper tones).
 #[test]
 fn panel_samples_read_a_converted_negatives_positive() {
     use crate::develop::quality::{Stage, point_color_pick, render_stage, targeted_sample};
+    use crate::develop::scene_tone::print::{PAPER_BLACK, TOE_END};
     let (positive, negative, plain, converted) = scanned_scene(Recipe::default());
-    let scene = render_stage(&positive, &plain, Stage::SceneInput, Cancel::NEVER).unwrap();
+    let mut scene = render_stage(&positive, &plain, Stage::SceneInput, Cancel::NEVER).unwrap();
+    let toe = |x: f32| x + PAPER_BLACK * (1. - x / TOE_END).max(0.).powi(3);
+    for p in &mut scene.pixels {
+        *p = crate::develop::scene_tone::rgb_tone(*p, toe);
+    }
     // The 5 × 5 pixels the samples average.
     let mean = |u: f32, v: f32, f: &dyn Fn([f32; 3]) -> [f32; 3]| {
         let at = |t: f32, size: u32| ((t * size as f32) as u32).saturating_sub(2).min(size - 5);
@@ -4306,8 +4453,12 @@ fn a_rendered_scan_renders_a_neutral_positive() {
         assert!(p[1] >= last, "{:?}", out.pixels);
         last = p[1];
     }
+    // The darkest grey, 0.01 of white, renders dark: through the print's toe, so no more
+    // than the paper black above it.
+    let darkest = srgb_decode(out.pixels[0][1]);
     assert!(
-        out.pixels[0][1] < 0.1 && out.pixels[20][1] > 0.8,
+        darkest < 0.01 + crate::develop::scene_tone::print::PAPER_BLACK + 0.002
+            && out.pixels[20][1] > 0.8,
         "{:?}",
         out.pixels
     );
@@ -4365,7 +4516,7 @@ fn the_gpu_port_renders_a_converted_negative_as_a_print() {
     assert_eq!(params.get(pixel_params::slot::TONE_COUNT), [tone]);
     assert_eq!(params.get(pixel_params::slot::PROFILE_TONE), [1.]);
     assert_eq!(params.get(pixel_params::slot::SCENE_KEYS)[2], 1.);
-    assert_eq!(params.get(pixel_params::slot::SCENE_PRINT), [0.; 2]);
+    assert_eq!(params.get(pixel_params::slot::SCENE_PRINT), [0.; 6]);
     let params = pixel_params::pixel_params((&negative).into(), &converted).unwrap();
     // The curve's points stay in the parameters, so nothing that reads them finds an
     // empty table; the profile stage leaves the curve out.
@@ -4373,9 +4524,10 @@ fn the_gpu_port_renders_a_converted_negative_as_a_print() {
     assert_eq!(params.get(pixel_params::slot::PROFILE_TONE), [0.]);
     assert_eq!(params.get(pixel_params::slot::SCENE_KEYS)[2], 0.);
     assert_eq!(params.get(pixel_params::slot::SCENE_DEFAULT_BLACK), [-1.]);
-    let [knee, curvature] = params.get(pixel_params::slot::SCENE_PRINT) else {
+    let [black, _, _, _, knee, curvature] = params.get(pixel_params::slot::SCENE_PRINT) else {
         unreachable!()
     };
     assert_eq!(*knee, crate::develop::scene_tone::print::KNEE);
+    assert_eq!(*black, crate::develop::scene_tone::print::PAPER_BLACK);
     assert!(*curvature > 0., "{curvature}");
 }

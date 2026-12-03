@@ -1043,7 +1043,20 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
         .filter(|(a, b)| (0..3).any(|c| (a[c] - b[c]).abs() > 0.01))
         .count();
     assert!(changed > with.pixels.len() / 50, "{changed} pixels changed");
-    let lifted_recipes = [recipes[1].clone(), recipes[toned].clone()];
+    // As a scan, the lifted image is a dim negative: its densest film still lets through
+    // 0.02, so with `dmax` at 1.92 its brightest stays below the print's lift target and
+    // the print lifts its upper tones. The conversions above all reach past white, so
+    // their prints have no lift.
+    let dim = Recipe {
+        negative: Some(crate::model::negative::NegativeConversion {
+            film: crate::model::negative::FilmType::Colour,
+            base: [1.25; 3],
+            dmin: [0.05; 3],
+            dmax: [1.92; 3],
+        }),
+        ..base(&plain)
+    };
+    let lifted_recipes = [recipes[1].clone(), recipes[toned].clone(), dim];
     // A rendered file (its pseudo-scene, as `photo::open_source` gives it): its 8-bit
     // levels and colors as its own samples, and the wide samples above, at its
     // defaults, with Whites and Blacks, and edited as a photo is.
@@ -1110,14 +1123,16 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
                 .iter()
                 .flat_map(|r| [(&rendered, r, &rendered_samples), (&rendered, r, &samples)]),
         );
-    // Converted negatives whose print rolls highlights off above white.
-    let mut shoulders = 0;
+    // Converted negatives whose print rolls highlights off above white, and those whose
+    // print lifts a dim frame's upper tones.
+    let (mut shoulders, mut lifts) = (0, 0);
     for (i, (image, recipe, samples)) in cases.enumerate() {
         let source = Source::new(image);
         let params = pixel_params(source, recipe).expect("GPU port covers this recipe");
         if recipe.negative.is_some() {
-            shoulders += (params.get(crate::develop::pipeline::pixel_params::slot::SCENE_PRINT)[1]
-                > 0.) as usize;
+            let print = params.get(crate::develop::pipeline::pixel_params::slot::SCENE_PRINT);
+            shoulders += (print[5] > 0.) as usize;
+            lifts += (print[3] > 0.) as usize;
         }
         let expected = develop_samples(source, recipe, samples, Cancel::new(&cancel), None)?;
         let actual = gpu.develop(samples, &params, Cancel::new(&cancel))?;
@@ -1169,6 +1184,7 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
         );
     }
     assert!(shoulders >= 2, "{shoulders} prints with a shoulder");
+    assert!(lifts >= 1, "{lifts} prints with an upper lift");
     Ok(())
 }
 
