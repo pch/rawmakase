@@ -191,7 +191,14 @@ impl Judged {
         // the thresholds, re-encoded as ROMM once, rather than from converting every
         // channel ([`crate::color::melissa`]), which took most of the time.
         let to_romm = |melissa: f32| OutputSpace::ProPhoto.encode(srgb_decode(melissa));
-        let (high, low) = (to_romm(HIGHLIGHT_CLIP), to_romm(SHADOW_CLIP));
+        let (high, low) = (
+            ClipSide::Highlights.romm_cutoff(),
+            ClipSide::Shadows.romm_cutoff(),
+        );
+        let clipped = |side: ClipSide, v: f32| match side {
+            ClipSide::Highlights => side.clips_romm(v, high),
+            ClipSide::Shadows => side.clips_romm(v, low),
+        };
         // A channel's bin by its ROMM value rounded to 16 bits: a value within
         // 1/65535 of a bin's edge may land in the bin beside it, which no histogram
         // shows; the clipping thresholds compare the value itself.
@@ -214,11 +221,11 @@ impl Judged {
                 }
                 for (c, &v) in p.iter().enumerate() {
                     histogram.bins[c][bins[unit_to_u16(v) as usize] as usize] += 1;
-                    histogram.clipped.highlights[c] += (v >= high) as u32;
-                    histogram.clipped.shadows[c] += (v <= low) as u32;
+                    histogram.clipped.highlights[c] += clipped(ClipSide::Highlights, v) as u32;
+                    histogram.clipped.shadows[c] += clipped(ClipSide::Shadows, v) as u32;
                 }
-                (p.iter().any(|v| *v >= high) as u8 * Self::HIGHLIGHTS)
-                    | (p.iter().all(|v| *v <= low) as u8 * Self::SHADOWS)
+                (p.iter().any(|v| clipped(ClipSide::Highlights, *v)) as u8 * Self::HIGHLIGHTS)
+                    | (p.iter().all(|v| clipped(ClipSide::Shadows, *v)) as u8 * Self::SHADOWS)
             })
             .collect();
         Self { histogram, clips }
