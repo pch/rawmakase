@@ -63,7 +63,7 @@ impl Editor {
                         request.name
                     )));
                     ctx.request_repaint();
-                    let source = crate::environment::catalogs().open(&catalog)?;
+                    let source = crate::catalog_environment::catalogs().open(&catalog)?;
                     let export = source.export_catalog(&request.scope, &destination)?;
                     let removal = request.removal.map(|removal| FolderRemoval {
                         exported: export.removal.clone(),

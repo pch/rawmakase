@@ -98,6 +98,8 @@ fn exposure_rendered(
                 context: &context_for,
                 libraries: &Default::default(),
                 raw_defaults: &|| raw_defaults.clone(),
+                catalog_edit: Some(&crate::catalog_command::catalog_edit),
+                legacy_sidecar: Some(&crate::catalog_command::legacy_sidecar),
             },
             Cancel::NEVER,
             console,
@@ -217,6 +219,8 @@ fn render_refuses_an_existing_output_without_overwrite() {
                 context: &context_for,
                 libraries: &Default::default(),
                 raw_defaults: &|| raw_defaults.clone(),
+                catalog_edit: Some(&crate::catalog_command::catalog_edit),
+                legacy_sidecar: Some(&crate::catalog_command::legacy_sidecar),
             },
             Cancel::NEVER,
             console,
@@ -235,6 +239,8 @@ fn render_refuses_an_existing_output_without_overwrite() {
                 context: &context_for,
                 libraries: &Default::default(),
                 raw_defaults: &|| raw_defaults.clone(),
+                catalog_edit: Some(&crate::catalog_command::catalog_edit),
+                legacy_sidecar: Some(&crate::catalog_command::legacy_sidecar),
             },
             Cancel::NEVER,
             console,
@@ -274,6 +280,8 @@ fn render_asks_for_what_the_desktop_keeps_only_when_it_needs_it() {
                     context: &context_for,
                     libraries: &Default::default(),
                     raw_defaults: &read_defaults,
+                    catalog_edit: Some(&crate::catalog_command::catalog_edit),
+                    legacy_sidecar: Some(&crate::catalog_command::legacy_sidecar),
                 },
                 Cancel::NEVER,
                 console,
@@ -330,6 +338,8 @@ fn render_writes_a_jpeg_at_the_quality_asked_for() {
                     context: &context_for,
                     libraries: &Default::default(),
                     raw_defaults: &|| raw_defaults.clone(),
+                    catalog_edit: Some(&crate::catalog_command::catalog_edit),
+                    legacy_sidecar: Some(&crate::catalog_command::legacy_sidecar),
                 },
                 Cancel::NEVER,
                 console,
@@ -381,6 +391,8 @@ fn render_batch_writes_its_jpegs_at_the_quality_asked_for() {
                     context: &context_for,
                     libraries: &Default::default(),
                     raw_defaults: &RawDefaults::default,
+                    catalog_edit: Some(&crate::catalog_command::catalog_edit),
+                    legacy_sidecar: Some(&crate::catalog_command::legacy_sidecar),
                 },
                 Cancel::NEVER,
                 console,
@@ -437,6 +449,8 @@ fn render_batch_skips_existing_outputs_and_reports_failed_jobs() {
                 context: &context_for,
                 libraries: &Default::default(),
                 raw_defaults: &RawDefaults::default,
+                catalog_edit: Some(&crate::catalog_command::catalog_edit),
+                legacy_sidecar: Some(&crate::catalog_command::legacy_sidecar),
             },
             Cancel::NEVER,
             console,
@@ -545,6 +559,8 @@ fn render_and_render_batch_with_gpu_flag_match_cpu_output() {
                         context: &context_for,
                         libraries: &Default::default(),
                         raw_defaults: &RawDefaults::default,
+                        catalog_edit: Some(&crate::catalog_command::catalog_edit),
+                        legacy_sidecar: Some(&crate::catalog_command::legacy_sidecar),
                     },
                     Cancel::NEVER,
                     console,
@@ -608,6 +624,8 @@ fn render_and_render_batch_with_gpu_flag_match_cpu_output() {
                     context: &context_for,
                     libraries: &Default::default(),
                     raw_defaults: &RawDefaults::default,
+                    catalog_edit: Some(&crate::catalog_command::catalog_edit),
+                    legacy_sidecar: Some(&crate::catalog_command::legacy_sidecar),
                 },
                 Cancel::NEVER,
                 console,
@@ -675,6 +693,8 @@ fn an_xmp_keeps_the_upright_it_records() {
                     context: &context_for,
                     libraries: &Default::default(),
                     raw_defaults: &RawDefaults::default,
+                    catalog_edit: Some(&crate::catalog_command::catalog_edit),
+                    legacy_sidecar: Some(&crate::catalog_command::legacy_sidecar),
                 },
                 Cancel::NEVER,
                 console,
@@ -724,6 +744,8 @@ fn a_fast_hdr_export_is_an_hdr_export() {
                 context: &context_for,
                 libraries: &Default::default(),
                 raw_defaults: &RawDefaults::default,
+                catalog_edit: Some(&crate::catalog_command::catalog_edit),
+                legacy_sidecar: Some(&crate::catalog_command::legacy_sidecar),
             },
             Cancel::NEVER,
             console,
@@ -769,6 +791,8 @@ fn the_context_is_made_as_gpu_asks() {
                     context: &context,
                     libraries: &Default::default(),
                     raw_defaults: &RawDefaults::default,
+                    catalog_edit: Some(&crate::catalog_command::catalog_edit),
+                    legacy_sidecar: Some(&crate::catalog_command::legacy_sidecar),
                 },
                 Cancel::NEVER,
                 console,
@@ -807,6 +831,8 @@ fn a_stage_tap_writes_the_tone_rules_diagnostics_only_when_asked() {
                     context: &context_for,
                     libraries: &Default::default(),
                     raw_defaults: &RawDefaults::default,
+                    catalog_edit: Some(&crate::catalog_command::catalog_edit),
+                    legacy_sidecar: Some(&crate::catalog_command::legacy_sidecar),
                 },
                 Cancel::NEVER,
                 console,
@@ -865,6 +891,8 @@ fn render_says_what_its_export_noted() {
                 context: &context_for,
                 libraries: &Default::default(),
                 raw_defaults: &RawDefaults::default,
+                catalog_edit: Some(&crate::catalog_command::catalog_edit),
+                legacy_sidecar: Some(&crate::catalog_command::legacy_sidecar),
             },
             Cancel::NEVER,
             console,
@@ -926,6 +954,8 @@ fn render_says_why_its_xmp_corrected_guides_only_partly() {
                 context: &context_for,
                 libraries: &Default::default(),
                 raw_defaults: &RawDefaults::default,
+                catalog_edit: Some(&crate::catalog_command::catalog_edit),
+                legacy_sidecar: Some(&crate::catalog_command::legacy_sidecar),
             },
             Cancel::NEVER,
             console,
@@ -970,6 +1000,8 @@ fn a_render_adds_no_decode_to_the_desktops_cache() {
                 context: &context,
                 libraries: &Default::default(),
                 raw_defaults: &RawDefaults::default,
+                catalog_edit: Some(&crate::catalog_command::catalog_edit),
+                legacy_sidecar: Some(&crate::catalog_command::legacy_sidecar),
             },
             Cancel::NEVER,
             console,
@@ -1131,6 +1163,8 @@ fn render_applies_a_picture_style_raw_default_rule() {
                 context: &context_for,
                 libraries: &Default::default(),
                 raw_defaults: &|| profile_mapped.clone(),
+                catalog_edit: Some(&crate::catalog_command::catalog_edit),
+                legacy_sidecar: Some(&crate::catalog_command::legacy_sidecar),
             },
             Cancel::NEVER,
             console,
@@ -1143,4 +1177,52 @@ fn render_applies_a_picture_style_raw_default_rule() {
         saved.recipe.profile.as_ref().map(|p| p.name.as_str()),
         Some(crate::camera_profiles::open::STANDARD)
     );
+}
+
+/// Without catalog callbacks (as a catalog-free `rawmakase-cli` binary runs),
+/// file-only rendering succeeds and `--catalog` fails cleanly before rendering.
+#[test]
+fn render_without_catalog_callbacks_renders_files_and_refuses_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "photo.dng");
+    let headless = Desktop {
+        context: &context_for,
+        libraries: &Default::default(),
+        raw_defaults: &RawDefaults::default,
+        catalog_edit: None,
+        legacy_sidecar: None,
+    };
+    let ok_out = dir.path().join("ok.tif");
+    let ok = run(|console| {
+        render(
+            &Render {
+                input: photo.clone(),
+                output: ok_out.clone(),
+                max_edge: 64,
+                ..Default::default()
+            },
+            &headless,
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(ok.result.is_ok(), "{:?}: {}", ok.result, ok.err);
+    assert!(ok_out.is_file());
+
+    let denied = run(|console| {
+        render(
+            &Render {
+                input: photo,
+                output: dir.path().join("denied.tif"),
+                catalog: Some(dir.path().join("photos.rawmakase")),
+                max_edge: 64,
+                ..Default::default()
+            },
+            &headless,
+            Cancel::NEVER,
+            console,
+        )
+    });
+    let err = denied.result.unwrap_err().to_string();
+    assert!(err.contains("--catalog"), "{err}");
 }

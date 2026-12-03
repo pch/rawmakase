@@ -325,7 +325,7 @@ fn a_photo_without_an_edit_or_a_thumbnail_is_developed_with_the_defaults() -> Re
 /// A RAW with a JPEG preview shows it, as before: nothing is developed.
 #[test]
 fn a_raw_with_a_jpeg_preview_shows_it_without_developing() -> Result<()> {
-    let (_directory, mut library) = library_with(crate::platform::preview_reads::fixture::dng)?;
+    let (_directory, mut library) = library_with(crate::environment::preview_reads::fixture::dng)?;
     let sent = library.detach_edited_previews();
     assert!(show_until(&mut library, |l, photo| {
         l.cache.thumbs.contains_key(&photo.path)

@@ -173,7 +173,10 @@ impl HeadroomReader {
     /// (`WindowsHdr::scrgb_white`), and the 8-bit surface while HDR is off.
     ///
     /// [`Reading::outdated_by`]: crate::window_platform::display::Reading::outdated_by
-    fn read(&mut self, frame: &eframe::Frame) -> Option<crate::window_platform::display::WindowsHdr> {
+    fn read(
+        &mut self,
+        frame: &eframe::Frame,
+    ) -> Option<crate::window_platform::display::WindowsHdr> {
         use crate::window_platform::display;
         let now = display::Reading::of(display::monitor(frame));
         let refocused = std::mem::take(&mut self.refocused);

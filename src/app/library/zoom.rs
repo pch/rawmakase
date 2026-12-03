@@ -75,7 +75,7 @@ impl Regions {
         let (tx, results) = channel();
         let ctx = ctx.clone();
         let mut held: Option<Held> = None;
-        let cache = crate::environment::previews().clone();
+        let cache = crate::catalog_environment::previews().clone();
         let worker = Latest::new(move |job: Option<RegionJob>| {
             // None lets the full decode go.
             let Some(job) = job else {

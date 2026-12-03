@@ -201,6 +201,20 @@ class AppCoreRatchetTests(unittest.TestCase):
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("src/app/core_a.rs", errors[0])
 
+    def test_window_free_root_modules_reject_gui_crates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            src = root / "src"
+            (src / "environment").mkdir(parents=True)
+            (src / "environment" / "mod.rs").write_text(
+                "fn f() { let _ = fastframe_fonts::system::font_directories(); }\n",
+                encoding="utf-8",
+            )
+            deps._STRIPPED_CACHE.clear()
+            errors = deps.check_window_free_modules(root=root, src=src, report_errors=False)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("fastframe_fonts", errors[0])
+
 
 if __name__ == "__main__":
     unittest.main()

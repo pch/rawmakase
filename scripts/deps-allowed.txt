@@ -1,6 +1,7 @@
 # Allowed dependencies between top-level modules, checked by scripts/deps.py.
 # Delete a line when the code stops needing it. A new line needs a reason that
 # fits the layering in docs/architecture.md.
+app -> catalog_environment
 app -> catalog_session
 app -> diagnostics
 app -> environment
@@ -11,7 +12,10 @@ app -> session
 app -> thumbnail
 app -> updates
 app -> window_platform
+catalog_command -> catalog_environment
 catalog_command -> environment
+catalog_environment -> environment
+catalog_session -> catalog_environment
 catalog_session -> environment
 catalog_session -> platform
 diagnostics -> platform
@@ -25,8 +29,7 @@ pano_command -> environment
 pano_command -> merge_command
 pano_command -> merge_hdr
 pano_command -> merge_pano
-render_command -> catalog_command
 render_command -> environment
 session -> environment
-thumbnail -> platform
+thumbnail -> environment
 window_platform -> platform

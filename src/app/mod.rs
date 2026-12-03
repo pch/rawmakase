@@ -402,7 +402,7 @@ impl Editor {
         // the session chose.
         let decode_cache = libraries.decoded.clone();
         decode_cache.set_limit(u64::from(session.decoded_cache_size_gib()) << 30);
-        crate::environment::previews()
+        crate::catalog_environment::previews()
             .set_thumbnail_budget(u64::from(session.thumbnail_cache_size_mib()) << 20);
         decode_cache.set_folder(session.decoded_cache_folder.as_deref());
         let ai_cache = libraries.ai_denoise.clone();
@@ -436,7 +436,7 @@ impl Editor {
         let stand_ins = crate::app::develop::stand_in::StandIns::new(
             tx.clone(),
             ctx.clone(),
-            crate::environment::previews().clone(),
+            crate::catalog_environment::previews().clone(),
         );
         let mut session_state = crate::app::preferences::session::SessionState::new(
             &session,
@@ -712,7 +712,7 @@ impl Editor {
                 standard_preview_size: Some(self.preview_builds.standard_size),
                 decoded_cache_size_gib: Some((self.libraries.decoded.limit() >> 30) as u32),
                 thumbnail_cache_size_mib: Some(
-                    (crate::environment::previews().thumbnail_budget() >> 20) as u32,
+                    (crate::catalog_environment::previews().thumbnail_budget() >> 20) as u32,
                 ),
                 decoded_cache_folder: self.libraries.decoded.folder(),
                 one_to_one_discard_days: Some(

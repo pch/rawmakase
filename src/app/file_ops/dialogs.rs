@@ -394,7 +394,7 @@ impl Editor {
             move |tx| {
                 let recovered = super::wait_for_sidecar_idle(pause_gate.as_deref())
                     .and_then(|()| {
-                        crate::environment::catalogs()
+                        crate::catalog_environment::catalogs()
                             .open(&catalog)
                             .map_err(|e| format!("{e:#}"))
                     })
@@ -643,7 +643,7 @@ impl Editor {
             move |tx| {
                 let resolved = super::wait_for_sidecar_idle(pause_gate.as_deref())
                     .and_then(|()| {
-                        crate::environment::catalogs()
+                        crate::catalog_environment::catalogs()
                             .open(&catalog)
                             .map_err(|e| format!("{e:#}"))
                     })

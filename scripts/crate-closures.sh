@@ -15,7 +15,7 @@
 # only the app uses fastframe-fonts, for its interface.
 set -euo pipefail
 
-gui='egui.*|eframe|epaint|winit|fastframe-fonts'
+gui='egui.*|eframe|epaint|winit|fastframe-fonts|fastframe-icons|fastframe-titlebar|fastframe-theme|fastframe-text'
 # C RAW decoders and Little CMS, under any binding's name.
 c_imaging='lcms2.*|.*lcms.*|libraw.*|.*-libraw.*|rsraw.*'
 native="rawmakase-decode|rawmakase-raw|$c_imaging"

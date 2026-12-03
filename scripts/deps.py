@@ -63,6 +63,29 @@ FORBIDDEN_APP_CORE_CRATES = frozenset({
 # Top-level root modules that listed app-core files must never reach.
 FORBIDDEN_APP_CORE_MODULES = frozenset({"window_platform"})
 
+# Top-level root modules whose production code must stay completely free of GUI
+# and windowing crates (`FORBIDDEN_APP_CORE_CRATES`).
+WINDOW_FREE_MODULES = (
+    # Window-free OS services
+    "platform",
+    # Catalog-free headless layer (`rawmakase-cli` path)
+    "environment",
+    "session",
+    "thumbnail",
+    "denoise_command",
+    "render_command",
+    # Window-free catalog layer
+    "catalog_environment",
+    "catalog_session",
+    "catalog_command",
+    "merge_hdr",
+    "merge_pano",
+    "merge_command",
+    "pano_command",
+    # Diagnostics
+    "diagnostics",
+)
+
 
 def blank(text):
     """Replace every character except newlines with a space, keeping line numbers."""
@@ -1275,6 +1298,47 @@ def check_app_core(root=ROOT, src=SRC, list_path=APP_CORE, report_errors=True):
     return errors, len(listed)
 
 
+def check_window_free_modules(root=ROOT, src=SRC, report_errors=True):
+    """Ensure production code in `WINDOW_FREE_MODULES` never reaches GUI crates."""
+    errors = []
+    test_paths = test_module_files() if src == SRC else set()
+    for module in WINDOW_FREE_MODULES:
+        mod_file = src / f"{module}.rs"
+        mod_dir = src / module
+        files = []
+        if mod_file.is_file():
+            files.append(mod_file)
+        if mod_dir.is_dir():
+            files.extend(sorted(mod_dir.rglob("*.rs")))
+        for path in files:
+            if is_test_file(path, test_paths):
+                continue
+            code = read_stripped(path)
+            excluded = test_spans(code)
+            rel = path.relative_to(root).as_posix()
+            for pos, _end, _is_pub, entries in _extract_use_items(code):
+                if any(start <= pos < end for start, end in excluded):
+                    continue
+                line = code.count("\n", 0, pos) + 1
+                for segs, _alias, _is_glob, _leading in entries:
+                    if segs and segs[0] in FORBIDDEN_APP_CORE_CRATES:
+                        errors.append(
+                            f"{rel}:{line}: window-free module `{module}` must not use GUI crate `{segs[0]}`"
+                        )
+            for pat in (_FORBIDDEN_INLINE, _FORBIDDEN_EXTERN):
+                for m in pat.finditer(code):
+                    if any(start <= m.start() < end for start, end in excluded):
+                        continue
+                    line = code.count("\n", 0, m.start()) + 1
+                    errors.append(
+                        f"{rel}:{line}: window-free module `{module}` must not reach GUI crate `{m.group(1)}`"
+                    )
+    if report_errors:
+        for err in errors:
+            print(err)
+    return errors
+
+
 def check(edges):
     allowed = read_allowed()
     new = sorted(set(edges) - allowed)
@@ -1298,6 +1362,7 @@ def check(edges):
     broken += broken_crates
     app_core_errors, app_core_count = check_app_core()
     broken += len(app_core_errors)
+    broken += len(check_window_free_modules())
     import ambient  # Imports this module, so it is loaded only here.
 
     broken += ambient.check()

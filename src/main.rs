@@ -494,7 +494,7 @@ fn main() -> Result<()> {
         }
         Some(Command::ImportCatalog { source, output }) => {
             let path = rawmakase::catalog::lightroom::import_lightroom(
-                rawmakase::environment::catalogs(),
+                rawmakase::catalog_environment::catalogs(),
                 &source,
                 &output,
             )?;
@@ -608,6 +608,8 @@ fn main() -> Result<()> {
                     context: &context,
                     libraries,
                     raw_defaults: &command_line_raw_defaults,
+                    catalog_edit: Some(&rawmakase::catalog_command::catalog_edit),
+                    legacy_sidecar: Some(&rawmakase::catalog_command::legacy_sidecar),
                 },
                 Cancel::NEVER,
                 &mut rawmakase::render_command::Console {
@@ -625,6 +627,8 @@ fn main() -> Result<()> {
                     context: &context,
                     libraries,
                     raw_defaults: &command_line_raw_defaults,
+                    catalog_edit: Some(&rawmakase::catalog_command::catalog_edit),
+                    legacy_sidecar: Some(&rawmakase::catalog_command::legacy_sidecar),
                 },
                 Cancel::NEVER,
                 &mut rawmakase::render_command::Console {

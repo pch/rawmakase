@@ -765,7 +765,7 @@ impl PreviewBuilds {
             discard_one_to_one_after,
             render,
             backend,
-            previews: crate::environment::previews().clone(),
+            previews: crate::catalog_environment::previews().clone(),
         }
     }
     /// Builds in the cache at `previews`, rendered by `render` through a CPU-only

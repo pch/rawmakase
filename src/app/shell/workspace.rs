@@ -1208,7 +1208,10 @@ impl Editor {
             .show(ui, |ui| {
                 // The bar is the title bar on macOS: its empty space moves the
                 // window, and a double click does what System Settings says.
-                crate::window_platform::titlebar::drag(ui, ui.max_rect().expand2(Vec2::new(18., 0.)));
+                crate::window_platform::titlebar::drag(
+                    ui,
+                    ui.max_rect().expand2(Vec2::new(18., 0.)),
+                );
                 // Beside the sidebar, which holds the traffic lights, its
                 // toggle, the catalog menu, Preferences and the shortcuts.
                 ui.horizontal_centered(|ui| {

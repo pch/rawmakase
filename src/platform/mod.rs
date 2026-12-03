@@ -1,5 +1,5 @@
-//! Window-free OS services, independent of GUI, windowing, catalog and
-//! rendering policy. Window-bound adapters live in [`crate::window_platform`].
+//! Window-free OS services, independent of GUI, windowing and rendering
+//! policy. Window-bound adapters live in [`crate::window_platform`].
 pub(crate) mod clock;
 pub(crate) mod credentials;
 pub(crate) mod locale;
@@ -9,7 +9,6 @@ pub(crate) mod memory;
 pub(crate) mod menu;
 pub(crate) mod network;
 pub(crate) mod open_with;
-pub(crate) mod preview_reads;
 pub(crate) mod reveal;
 pub(crate) mod trash;
 pub(crate) mod volume;

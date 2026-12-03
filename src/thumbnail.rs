@@ -12,7 +12,7 @@ use std::path::Path;
 /// RAW's from the smallest embedded preview that reaches `edge`, else (none
 /// reaching it, or that one not decoding) from the largest, shrunk before it
 /// is turned. That preview is read alone, without the rest of the file, where
-/// its format allows ([`crate::platform::preview_reads`]); the file is read
+/// its format allows ([`crate::environment::preview_reads`]); the file is read
 /// whole only when it doesn't.
 pub(crate) fn within(path: &Path, edge: u32) -> Result<RgbImage> {
     if !crate::photo::source(path).is_raw() {
@@ -21,7 +21,7 @@ pub(crate) fn within(path: &Path, edge: u32) -> Result<RgbImage> {
             edge,
         ));
     }
-    if crate::platform::preview_reads::in_pieces()
+    if crate::environment::preview_reads::in_pieces()
         && let Ok(image) = crate::raw::thumbnail_reaching_from_file(path, edge)
             .or_else(|_| crate::raw::largest_thumbnail_within_from_file(path, edge))
     {
@@ -39,7 +39,7 @@ pub(crate) fn whole(path: &Path) -> Result<RgbImage> {
     if !crate::photo::source(path).is_raw() {
         return crate::raster::decode(path);
     }
-    if crate::platform::preview_reads::in_pieces()
+    if crate::environment::preview_reads::in_pieces()
         && let Ok(image) = crate::raw::largest_thumbnail_from_file(path)
     {
         return Ok(image);
@@ -141,7 +141,7 @@ fn encode(image: &RgbImage, output: &Path) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use crate::platform::preview_reads::fixture;
+    use crate::environment::preview_reads::fixture;
 
     /// A RAW the camera wrote turned comes out upright, at the size asked
     /// for and at its preview's own without one, read in pieces or whole.

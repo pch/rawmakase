@@ -1020,7 +1020,7 @@ fn import(location: &CatalogLocation, path: &Path, copy: bool) -> anyhow::Result
     } else {
         path.to_path_buf()
     };
-    let mut catalog = crate::environment::catalogs().open(location)?;
+    let mut catalog = crate::catalog_environment::catalogs().open(location)?;
     let added = catalog
         .import_files(
             crate::storage::parent_dir(&path),
