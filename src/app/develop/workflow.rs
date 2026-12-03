@@ -470,8 +470,11 @@ impl Editor {
     }
     /// What the active tool draws into the rendered preview.
     pub(in crate::app) fn overlay(&self) -> crate::app::worker::Overlay {
-        use crate::app::{develop::state::Tool, worker::Overlay};
-        if let Some(view) = self.view.sharpening_preview {
+        use crate::app::{
+            develop::state::{AltView, Tool},
+            worker::Overlay,
+        };
+        if let Some(AltView::Sharpening(view)) = self.view.alt_view {
             return Overlay::Sharpening(view);
         }
         match self.view.tool() {
@@ -605,7 +608,7 @@ impl Editor {
                     frame: [geometry.width, geometry.height],
                     crop: geometry.crop(),
                     ai: rendered_ai,
-                    sharpening_view: matches!(overlay, crate::app::worker::Overlay::Sharpening(_)),
+                    alt_view: matches!(overlay, crate::app::worker::Overlay::Sharpening(_)),
                 },
             );
             self.request_ai_denoise(&image, &geometry, region);

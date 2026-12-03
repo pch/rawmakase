@@ -1332,13 +1332,13 @@ impl Editor {
             || self.view.compare.shows_before()
             || self.view.compare == crate::app::develop::before_after::Compare::CameraThumbnail
             || self.view.clipping != Default::default()
-            || self.view.sharpening_preview.is_some()
+            || self.view.alt_view.is_some()
             || self.presets.preview.is_some()
         {
             self.view.set_tool(Tool::None);
             self.view.compare = Default::default();
             self.view.clipping.clear();
-            self.view.sharpening_preview = None;
+            self.view.alt_view = None;
             self.presets.preview = None;
             self.looks.hover = None;
             self.schedule();

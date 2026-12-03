@@ -54,7 +54,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
             ),
         ] {
             if control(ui, id, default) == SliderEvent::AltHeld {
-                view.sharpening_preview = Some(preview);
+                view.alt_view = Some(crate::app::develop::state::AltView::Sharpening(preview));
             }
         }
         subheading(ui, "Noise Reduction");

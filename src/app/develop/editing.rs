@@ -64,7 +64,7 @@ impl Editor {
     pub(in crate::app) fn begin_develop_frame(&mut self) -> EditFrame {
         let frame = self.begin_edit_frame();
         self.view.masking.leave();
-        self.view.sharpening_preview = None;
+        self.view.alt_view = None;
         self.settle_mask_selection();
         frame
     }

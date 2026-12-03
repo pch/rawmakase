@@ -243,9 +243,16 @@ pub(in crate::app) struct Pending {
     pub(in crate::app) crop: [f32; 4],
     /// The AI Denoise result the render was given.
     pub(in crate::app) ai: RenderedAi,
-    /// A Sharpening slider's Alt view: drawn from a stripped recipe, so it
-    /// must not overwrite the edit's histogram, vectorscope or samples.
-    pub(in crate::app) sharpening_view: bool,
+    /// A slider's Alt view ([`AltView`]): not the photo, so it must not overwrite
+    /// the edit's histogram, vectorscope or samples.
+    pub(in crate::app) alt_view: bool,
+}
+/// What a slider held with Alt (Option) shows in place of the photo, as in
+/// Lightroom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum AltView {
+    /// A Sharpening slider's grayscale view.
+    Sharpening(crate::develop::sharpening::SharpeningPreview),
 }
 impl Default for Pending {
     fn default() -> Self {
@@ -256,7 +263,7 @@ impl Default for Pending {
             frame: [1, 1],
             crop: [0., 0., 1., 1.],
             ai: RenderedAi::None,
-            sharpening_view: false,
+            alt_view: false,
         }
     }
 }
@@ -556,10 +563,10 @@ pub(in crate::app) struct ViewState {
     pub(in crate::app) before_peek_drawn: bool,
     /// The histogram's clipping warnings.
     pub(in crate::app) clipping: crate::app::develop::clipping::ClippingView,
-    /// The view of the Sharpening slider held with Alt, shown in place of the
-    /// photo only while it stays held: each frame that draws Develop clears it
-    /// and the slider sets it again.
-    pub(in crate::app) sharpening_preview: Option<crate::develop::sharpening::SharpeningPreview>,
+    /// The view of the slider held with Alt, shown in place of the photo only
+    /// while it stays held: each frame that draws Develop clears it and the slider
+    /// sets it again.
+    pub(in crate::app) alt_view: Option<AltView>,
     /// The vectorscope under the histogram: whether it shows, and how.
     pub(in crate::app) vectorscope: crate::app::develop::vectorscope::VectorscopeView,
     /// The open photo's and the reference's sample points, which the
@@ -679,7 +686,7 @@ impl Default for ViewState {
             before_peek: None,
             before_peek_drawn: false,
             clipping: Default::default(),
-            sharpening_preview: None,
+            alt_view: None,
             vectorscope: Default::default(),
             sample_points: Default::default(),
             readout: Default::default(),
@@ -1227,7 +1234,7 @@ impl ViewState {
         self.ruler = Default::default();
         // Ends a histogram drag: the next photo starts from its own values.
         self.tone_drag = None;
-        self.sharpening_preview = None;
+        self.alt_view = None;
         self.retouch.clear_document();
         self.red_eye.clear_document();
         self.masking.clear_document();

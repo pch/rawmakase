@@ -376,9 +376,9 @@ impl Editor {
                     );
                     // A region's own histogram would describe only what is
                     // visible; the whole photo's follows as `Histogram`, with its
-                    // vectorscope frame. A Sharpening Alt view is drawn from a
-                    // stripped recipe and leaves the edit's measurements alone.
-                    if !region && !request.sharpening_view {
+                    // vectorscope frame. A slider's Alt view is not the photo
+                    // and leaves the edit's measurements alone.
+                    if !region && !request.alt_view {
                         self.preview.histogram = *histogram;
                         self.keep_scope_frame(request.recipe.as_ref(), scope);
                     }
@@ -409,7 +409,7 @@ impl Editor {
                     }
                     // Pixels asked for by a hover or loupe that has since ended are
                     // not kept.
-                    if !request.sharpening_view {
+                    if !request.alt_view {
                         self.preview.keep_samples(region, samples);
                         self.preview.samples_recipe = request.recipe;
                     }
@@ -446,7 +446,7 @@ impl Editor {
                     scope,
                 } => {
                     if let Some(request) = self.preview.request(id)
-                        && !request.sharpening_view
+                        && !request.alt_view
                     {
                         self.preview.histogram = *histogram;
                         self.keep_scope_frame(request.recipe.as_ref(), scope);
