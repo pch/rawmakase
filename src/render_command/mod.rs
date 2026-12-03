@@ -216,6 +216,13 @@ pub fn check_output(output: &Path, space: OutputSpace) -> Result<()> {
         .supports(space)
 }
 
+/// Looks up a photo's stored edit in a catalog (`--catalog`).
+pub type CatalogEditFn<'a> =
+    &'a dyn Fn(&Path, &Path, &mut dyn Write) -> Result<crate::edits::EditRecord>;
+
+/// Loads a legacy `*.rawmakase.json` sidecar when `--catalog` is not given.
+pub type LegacySidecarFn<'a> = &'a dyn Fn(&Path) -> Result<Option<crate::model::recipe::Recipe>>;
+
 /// What the commands run in: the library's context, made from the desktop's
 /// folders, caches and GPU, and what else the desktop keeps that they use.
 pub struct Desktop<'a> {
@@ -234,12 +241,11 @@ pub struct Desktop<'a> {
     pub raw_defaults: &'a dyn Fn() -> RawDefaults,
     /// Looks up a photo's stored edit in a catalog (`--catalog`), supplied by
     /// the desktop binary so `render_command` stays free of `rawmakase-catalog`.
-    pub catalog_edit:
-        Option<&'a dyn Fn(&Path, &Path, &mut dyn Write) -> Result<crate::edits::EditRecord>>,
+    pub catalog_edit: Option<CatalogEditFn<'a>>,
     /// Loads a legacy `*.rawmakase.json` sidecar when `--catalog` is not given,
     /// supplied by the desktop binary so `render_command` stays free of
     /// `rawmakase-catalog`.
-    pub legacy_sidecar: Option<&'a dyn Fn(&Path) -> Result<Option<crate::model::recipe::Recipe>>>,
+    pub legacy_sidecar: Option<LegacySidecarFn<'a>>,
 }
 
 /// The library's context for the command line's `render` and `render-batch`:

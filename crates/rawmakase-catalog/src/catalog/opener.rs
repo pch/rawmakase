@@ -2,7 +2,7 @@
 //! file operation may touch, where an older release kept photos' edits, and the
 //! readers of a photo's files the catalog can't read itself. The program
 //! makes one from its own configuration (the desktop's and the command line's
-//! is `environment::catalogs`); nothing here is looked up.
+//! is `catalog_environment::catalogs`); nothing here is looked up.
 use super::locations::Computer;
 use super::{CameraExifReader, Catalog, CatalogLocation, OpeningProgress, RawXmpReader};
 use anyhow::Result;

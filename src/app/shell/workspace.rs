@@ -691,7 +691,7 @@ impl Editor {
     }
     /// Saves the session when the window is maximized or restored. A minimized
     /// window keeps what it was: Windows reports it as not maximized. On macOS
-    /// the state comes from AppKit (`platform::titlebar::refresh_window_state`).
+    /// the state comes from AppKit (`window_platform::titlebar::refresh_window_state`).
     pub(in crate::app) fn remember_maximized(&mut self, ctx: &egui::Context) {
         let (maximized, now) = ctx.input(|i| {
             let viewport = i.viewport();
@@ -2915,7 +2915,7 @@ pub(in crate::app) enum RestoreMaximized {
 /// Keeps the window open for the "Work still pending" question, and shows it: Quit
 /// from the app menu (Cmd-Q) reaches a minimized window, where the question would
 /// stay hidden until the window was restored. Quit from the Dock reaches it too while
-/// work is pending (`platform::quit`).
+/// work is pending (`window_platform::quit`).
 fn refuse_close(ctx: &egui::Context) {
     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
     if ctx.input(|i| i.viewport().minimized == Some(true)) {

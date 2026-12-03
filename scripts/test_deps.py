@@ -215,6 +215,91 @@ class AppCoreRatchetTests(unittest.TestCase):
             self.assertEqual(len(errors), 1, errors)
             self.assertIn("fastframe_fonts", errors[0])
 
+    def test_catalog_free_root_modules_reject_direct_catalog_crate_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            src = root / "src"
+            (src / "render_command").mkdir(parents=True)
+            (src / "render_command" / "mod.rs").write_text(
+                "use rawmakase_catalog::catalog::Opener;\n",
+                encoding="utf-8",
+            )
+            deps._STRIPPED_CACHE.clear()
+            errors = deps.check_window_free_modules(root=root, src=src, report_errors=False)
+            self.assertEqual(len(errors), 1, errors)
+            self.assertIn("rawmakase_catalog", errors[0])
+
+    def test_unlisted_impl_through_glob_private_import_is_rejected(self):
+        errors, _ = self.run_check(
+            {
+                "src/app/mod.rs": "mod core_a;\nmod ui;\nuse core_a::Alpha;\n",
+                "src/app/core_a.rs": "pub struct Alpha;\n",
+                "src/app/ui.rs": "use super::*;\nimpl Alpha { fn bad(&self) {} }\n",
+            },
+            ["src/app/core_a.rs"],
+        )
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("src/app/core_a.rs", errors[0])
+
+    def test_unlisted_impl_through_glob_module_path_is_rejected(self):
+        errors, _ = self.run_check(
+            {
+                "src/app/mod.rs": "mod core_a;\nmod ui;\n",
+                "src/app/core_a.rs": "pub struct Alpha;\n",
+                "src/app/ui.rs": "use super::*;\nimpl core_a::Alpha { fn bad(&self) {} }\n",
+            },
+            ["src/app/core_a.rs"],
+        )
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("src/app/core_a.rs", errors[0])
+
+    def test_unlisted_impl_through_type_alias_is_rejected(self):
+        errors, _ = self.run_check(
+            {
+                "src/app/mod.rs": "mod core_a;\nmod ui;\n",
+                "src/app/core_a.rs": "pub struct Alpha;\n",
+                "src/app/ui.rs": "type Alias = crate::app::core_a::Alpha;\nimpl Alias { fn bad(&self) {} }\n",
+            },
+            ["src/app/core_a.rs"],
+        )
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("src/app/core_a.rs", errors[0])
+
+    def test_unlisted_impl_for_dyn_listed_trait_is_rejected(self):
+        errors, _ = self.run_check(
+            {
+                "src/app/mod.rs": "mod core_a;\nmod ui;\n",
+                "src/app/core_a.rs": "pub trait ListedTrait {}\n",
+                "src/app/ui.rs": "use crate::app::core_a::ListedTrait;\nimpl dyn ListedTrait { fn bad(&self) {} }\n",
+            },
+            ["src/app/core_a.rs"],
+        )
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("src/app/core_a.rs", errors[0])
+
+    def test_unlisted_foreign_trait_impl_for_box_of_listed_type_is_rejected(self):
+        errors, _ = self.run_check(
+            {
+                "src/app/mod.rs": "mod core_a;\nmod ui;\n",
+                "src/app/core_a.rs": "pub struct Alpha;\n",
+                "src/app/ui.rs": "use crate::app::core_a::Alpha;\nimpl std::fmt::Debug for Box<Alpha> {}\n",
+            },
+            ["src/app/core_a.rs"],
+        )
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("orphan-rule", errors[0])
+
+    def test_listed_file_crate_alias_bypass_is_rejected(self):
+        errors, _ = self.run_check(
+            {
+                "src/app/mod.rs": "mod core_a;\n",
+                "src/app/core_a.rs": "use crate as root;\nfn f() { root::window_platform::bad(); }\n",
+            },
+            ["src/app/core_a.rs"],
+        )
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("window_platform", errors[0])
+
 
 if __name__ == "__main__":
     unittest.main()
