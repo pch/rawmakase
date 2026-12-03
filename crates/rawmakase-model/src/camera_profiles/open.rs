@@ -164,15 +164,21 @@ pub fn standard_of(color: &CameraProfile) -> Option<CameraProfile> {
 }
 
 /// What a photo whose profile is `own` takes when another photo's settings bring
-/// `incoming`, where that only takes RAWmakase Color's look off: `own` is RAWmakase
-/// Color and `incoming` RAWmakase Standard, so the photo takes its own Color's
-/// Standard ([`standard_of`]), with the matrices and exposure it had. `None` for any
-/// other change of profile. Settings transferred this way keep the photo's white
-/// balance and baseline exposure (`model::settings_groups::transfer`), as turning a
-/// colour negative conversion on does on the photo itself.
+/// `incoming`, RAWmakase Standard, where that takes no more than RAWmakase Color's
+/// look off: `own` is RAWmakase Color, and the photo takes its own Color's Standard
+/// ([`standard_of`]); or `own` is already RAWmakase Standard (a frame converted
+/// before), and the photo keeps it. Either way the matrices and exposure stay the
+/// photo's. `None` for any other change of profile. Settings transferred this way
+/// keep the photo's white balance and baseline exposure
+/// (`model::settings_groups::transfer`), as turning a colour negative conversion on
+/// does on the photo itself.
 pub fn look_taken_off(own: &CameraProfile, incoming: &CameraProfile) -> Option<CameraProfile> {
-    if incoming.name != STANDARD || incoming.enhanced.is_some() {
+    let is_standard = |p: &CameraProfile| p.name == STANDARD && p.enhanced.is_none();
+    if !is_standard(incoming) {
         return None;
+    }
+    if is_standard(own) {
+        return Some(own.clone());
     }
     standard_of(own)
 }

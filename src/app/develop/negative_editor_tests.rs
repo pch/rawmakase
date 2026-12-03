@@ -287,8 +287,7 @@ fn turning_a_colour_conversion_on_over_rawmakase_color_starts_from_standard() {
     );
     // White balance keeps its gains, Temp and Tint: the base has the same matrices.
     assert_eq!(r.wb, before.wb);
-    assert!((r.temperature - before.temperature).abs() < 0.01);
-    assert!((r.tint - before.tint).abs() < 0.01);
+    assert_eq!((r.temperature, r.tint), (before.temperature, before.tint));
     assert_eq!(profile_shown(&ctx, &mut editor), open::STANDARD);
     editor.undo();
     let undone = editor.document.edit.recipe();
