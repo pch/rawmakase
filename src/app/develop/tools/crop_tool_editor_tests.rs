@@ -2063,3 +2063,54 @@ fn browsing_with_crop_open_through_tick_never_crops_uncropped_photos() {
     assert_eq!(editor.document.edit.history().steps().0.len(), 0);
     assert!(!editor.document.edit.save_state().needs_save());
 }
+
+#[test]
+fn remembered_aspect_survives_auto_whole_recipe_change_edit() {
+    let ctx = egui::Context::default();
+    let mut editor = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session {
+            crop_aspect: "1x1".into(),
+            crop_remember_aspect: true,
+            ..Default::default()
+        },
+        None,
+    );
+    editor.document.set_image(Arc::new(CameraImage {
+        recovered: Default::default(),
+        width: 300,
+        height: 200,
+        pixels: vec![[0.1; 3]; 60000].into(),
+        metadata: Metadata {
+            width: 300,
+            height: 200,
+            ..Default::default()
+        },
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    }));
+    // Open Crop, then deliver an Auto Settings whole-recipe result before any
+    // frame or visible tick runs.
+    editor.view.toggle(crate::app::develop::state::Tool::Crop);
+    let mut auto = editor.document.edit.recipe().clone();
+    auto.exposure = 0.8;
+    editor.auto_ready(
+        crate::app::worker::AutoKind::Settings,
+        Ok(Box::new(auto)),
+        false,
+    );
+
+    let (steps, applied) = editor.document.edit.history().steps();
+    assert_eq!(applied, 2, "expected Crop first, then Auto Settings");
+    assert_eq!(steps[0].name, "Crop");
+    assert_eq!(steps[1].name, "Auto Settings");
+    let c = editor.document.edit.recipe().crop;
+    assert!(
+        ((c[2] - c[0]) * 300. / ((c[3] - c[1]) * 200.) - 1.).abs() < 1e-3,
+        "remembered 1x1 crop must survive Auto's whole-recipe write: {c:?}"
+    );
+    assert_eq!(editor.document.edit.recipe().exposure, 0.8);
+}

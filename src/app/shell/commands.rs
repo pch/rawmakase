@@ -1083,11 +1083,12 @@ impl Editor {
     }
 
     /// Host pointer state for a command-driven edit frame: preserves live host
-    /// pointer hold so a command arriving during a drag does not prematurely
-    /// close the gesture.
+    /// pointer hold while the window is focused so a command arriving during a
+    /// drag does not prematurely close the gesture, without keeping a stale
+    /// unfocused press open.
     fn command_frame_input(&self) -> crate::app::shell::host::FrameInput {
         crate::app::shell::host::FrameInput {
-            primary_down: self.host.pointer_down,
+            primary_down: self.host.focused && self.host.pointer_down,
             clicked: false,
             drag_cancelled: false,
         }

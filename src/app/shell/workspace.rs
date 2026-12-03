@@ -439,7 +439,9 @@ impl Editor {
     }
     /// `host.visible`-gated polls that run before the Develop frame.
     fn tick_visible_before_frame(&mut self) {
-        self.ensure_aspect_read();
+        if self.module == Module::Develop {
+            self.ensure_aspect_read();
+        }
         self.poll_update_replies();
         self.themes.poll_state();
         // Bursts of photos added are stacked in the Library alone, with

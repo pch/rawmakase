@@ -147,9 +147,10 @@ impl Editor {
         // Presets panel is open.
         self.end_stale_preset_amount();
     }
-    /// Pure, frame-free, idempotent view reconciliation: enforces tool/overlay
-    /// invariants and schedules a re-render if and only if the rendered view
-    /// modes or overlay differ from what was last scheduled.
+    /// Frame-free, idempotent view reconciliation: enforces tool/overlay
+    /// invariants without mutating the recipe, History or save state, and
+    /// schedules a re-render if and only if the rendered view modes or overlay
+    /// differ from what was last scheduled.
     pub(in crate::app) fn reconcile_view(&mut self) {
         self.reconcile_view_invariants();
         let current = (self.render_modes(), self.overlay());

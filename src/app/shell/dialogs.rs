@@ -43,7 +43,7 @@ pub(in crate::app) enum CatalogDialog {
 }
 
 #[derive(Clone)]
-pub(in crate::app) enum FolderAction {
+pub(crate) enum FolderAction {
     Add,
     RelinkRoot(crate::catalog::RootId),
     /// The folder of a root at a logical path, with or without a catalog
@@ -379,7 +379,7 @@ impl Editor {
                 self.finish_export_folder_pick(paths.into_iter().next());
             }
             DialogPurpose::WatermarkImage => {
-                self.finish_watermark_image_pick(paths.into_iter().next());
+                self.finish_watermark_image_pick(id, paths.into_iter().next());
             }
             DialogPurpose::ImportFolder { dialog, pick } => {
                 self.finish_import_folder_pick(dialog, pick, paths.into_iter().next());
@@ -589,6 +589,47 @@ mod tests {
         assert_ne!(
             editor.file_ops.import_settings_mut().destination.as_deref(),
             Some(std::path::Path::new("/tmp/stale-dest"))
+        );
+    }
+
+    #[test]
+    fn watermark_image_ignores_stale_dialog_id_after_reopen() {
+        let mut editor = test_editor();
+        let ctx = editor.context.clone();
+        type DialogComplete = Box<dyn FnOnce(HostDialogResult) + Send>;
+        let held: Arc<Mutex<Vec<DialogComplete>>> = Arc::new(Mutex::new(Vec::new()));
+        let slot = Arc::clone(&held);
+        editor.dialog_runner = Arc::new(move |_request, complete| {
+            slot.lock().unwrap().push(complete);
+        });
+
+        // Open Watermark Editor #1 and launch picker A.
+        editor.open_watermark_editor_for_test();
+        editor.choose_watermark_image();
+        // Close and reopen Watermark Editor #2, then launch picker B.
+        editor.open_watermark_editor_for_test();
+        editor.choose_watermark_image();
+
+        let mut completions = held.lock().unwrap();
+        assert_eq!(completions.len(), 2);
+        let complete_b = completions.pop().unwrap();
+        let complete_a = completions.pop().unwrap();
+        drop(completions);
+
+        // Stale picker A finishes first: must be ignored and must not clear B's slot.
+        complete_a(HostDialogResult::Picked(vec![PathBuf::from(
+            "/tmp/stale-watermark.png",
+        )]));
+        editor.events(&ctx);
+        assert_eq!(editor.watermark_editor_source_for_test(), None);
+
+        // Current picker B finishes next: must be applied.
+        let current = PathBuf::from("/tmp/current-watermark.png");
+        complete_b(HostDialogResult::Picked(vec![current.clone()]));
+        editor.events(&ctx);
+        assert_eq!(
+            editor.watermark_editor_source_for_test(),
+            Some(current.as_path())
         );
     }
 }

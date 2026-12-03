@@ -1259,9 +1259,10 @@ fn command_preserves_live_host_pointer_hold_for_open_gesture() {
         "held host pointer must keep the command's gesture open"
     );
 
-    // Once the host pointer is released, a following command releases the gesture.
+    // A stale pointer_down while unfocused must not keep the gesture open.
     e.tick(HostState {
-        pointer_down: false,
+        focused: false,
+        pointer_down: true,
         ..HostState::visible_at(now)
     });
     e.execute_command(
@@ -1269,5 +1270,8 @@ fn command_preserves_live_host_pointer_hold_for_open_gesture() {
         &ctx,
     )
     .unwrap();
-    assert!(!e.document.edit.history().in_gesture());
+    assert!(
+        !e.document.edit.history().in_gesture(),
+        "unfocused stale pointer_down must not keep the gesture open"
+    );
 }

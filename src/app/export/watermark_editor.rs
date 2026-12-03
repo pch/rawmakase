@@ -4,7 +4,7 @@
 //! its own copy of the image.
 use super::Editor;
 use crate::app::shell::dialogs::DialogPurpose;
-use crate::app::shell::host::{FileFilter, HostRequest};
+use crate::app::shell::host::{DialogId, FileFilter, HostRequest};
 use crate::app::ui::design::{Tone, button, radius, size, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{modal_frame, primary_button};
@@ -24,8 +24,8 @@ pub(super) struct WatermarkEditor {
     original: Option<String>,
     /// An image chosen for a graphic watermark, copied when it is saved.
     source: Option<PathBuf>,
-    /// A host file chooser is open for the graphic watermark image.
-    picking: bool,
+    /// In-flight host file chooser id for the graphic watermark image, if any.
+    picking: Option<DialogId>,
     /// Set by the Choose… button during draw and dispatched after the modal closes its borrow.
     choose_image: bool,
     /// The mark as last drawn for the preview, and what it was drawn from.
@@ -74,7 +74,7 @@ impl WatermarkEditor {
             watermark,
             original,
             source: None,
-            picking: false,
+            picking: None,
             choose_image: false,
             preview: None,
             loaded: None,
@@ -253,14 +253,15 @@ impl Editor {
 
     /// Opens the host file chooser for a graphic watermark image.
     pub(in crate::app) fn choose_watermark_image(&mut self) {
-        let Some(state) = self.exports.watermark_editor.as_mut() else {
-            return;
-        };
-        if state.picking {
+        if self
+            .exports
+            .watermark_editor
+            .as_ref()
+            .is_none_or(|state| state.picking.is_some())
+        {
             return;
         }
-        state.picking = true;
-        self.request_file_dialog(
+        let id = self.request_file_dialog(
             HostRequest::PickFile {
                 title: None,
                 directory: None,
@@ -272,22 +273,46 @@ impl Editor {
             },
             DialogPurpose::WatermarkImage,
         );
+        if let Some(state) = self.exports.watermark_editor.as_mut() {
+            state.picking = Some(id);
+        }
     }
 
-    /// Applies the host file chooser result for a graphic watermark image.
-    pub(in crate::app) fn finish_watermark_image_pick(&mut self, path: Option<PathBuf>) {
+    /// Applies the host file chooser result for a graphic watermark image when
+    /// `id` matches the editor's active request.
+    pub(in crate::app) fn finish_watermark_image_pick(
+        &mut self,
+        id: DialogId,
+        path: Option<PathBuf>,
+    ) {
         let Some(state) = self.exports.watermark_editor.as_mut() else {
             return;
         };
-        if !state.picking {
+        if state.picking != Some(id) {
             return;
         }
-        state.picking = false;
+        state.picking = None;
         if let Some(path) = path {
             state.source = Some(path);
             state.watermark.style = Style::Graphic;
             state.preview = None;
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn open_watermark_editor_for_test(&mut self) {
+        let marks = self.watermarks();
+        let ctx = self.context.clone();
+        self.exports.watermark_editor =
+            Some(WatermarkEditor::new(Watermark::default(), marks, &ctx));
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn watermark_editor_source_for_test(&self) -> Option<&std::path::Path> {
+        self.exports
+            .watermark_editor
+            .as_ref()
+            .and_then(|s| s.source.as_deref())
     }
     /// Changes the settings Export with Previous uses, when they use the
     /// watermark `name`.
@@ -554,7 +579,7 @@ fn controls(ui: &mut egui::Ui, state: &mut WatermarkEditor) {
                     .unwrap_or_else(|| format!("A {} image", watermark::image_formats_named()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
-                        .add_enabled(!state.picking, egui::Button::new("Choose…"))
+                        .add_enabled(state.picking.is_none(), egui::Button::new("Choose…"))
                         .clicked()
                     {
                         state.choose_image = true;

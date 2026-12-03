@@ -362,18 +362,44 @@ impl Editor {
                     return;
                 };
                 let current = library.session.catalog().location().clone();
-                let directory = suggestion(library.session.catalog(), &action);
-                let title = match action {
-                    FolderAction::Add => "Add photo folder",
-                    _ => "Find missing folder on this computer",
-                };
-                self.request_file_dialog(
-                    HostRequest::PickFolder {
-                        title: Some(title.into()),
-                        directory,
-                    },
-                    DialogPurpose::CatalogFolder { action, current },
-                );
+                if matches!(action, FolderAction::Add) {
+                    self.request_file_dialog(
+                        HostRequest::PickFolder {
+                            title: Some("Add photo folder".into()),
+                            directory: None,
+                        },
+                        DialogPurpose::CatalogFolder { action, current },
+                    );
+                } else {
+                    // Find Missing Folder resolves its starting directory off the UI
+                    // thread so `prepare_filesystem_bridge` and `is_dir` on network
+                    // mounts never block the window.
+                    let action_ok = action.clone();
+                    let current_ok = current.clone();
+                    crate::app::task::spawn(
+                        self.tx.clone(),
+                        self.context.clone(),
+                        move |tx| {
+                            crate::platform::network::prepare_filesystem_bridge();
+                            let directory = crate::catalog_environment::catalogs()
+                                .open(&current_ok)
+                                .ok()
+                                .and_then(|cat| suggestion(&cat, &action_ok));
+                            let _ = tx.send(Event::CatalogFolderDirectory {
+                                action: action_ok,
+                                current: current_ok,
+                                directory,
+                            });
+                        },
+                        move |tx, _| {
+                            let _ = tx.send(Event::CatalogFolderDirectory {
+                                action,
+                                current,
+                                directory: None,
+                            });
+                        },
+                    );
+                }
             }
         }
     }

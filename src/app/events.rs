@@ -20,6 +20,22 @@ impl Editor {
             match event {
                 Event::ProfileDownloaded { id, result } => self.profile_downloaded(id, result),
                 Event::HostDialog { id, result } => self.handle_host_dialog(id, result, ctx),
+                Event::CatalogFolderDirectory {
+                    action,
+                    current,
+                    directory,
+                } => {
+                    self.request_file_dialog(
+                        crate::app::shell::host::HostRequest::PickFolder {
+                            title: Some("Find missing folder on this computer".into()),
+                            directory,
+                        },
+                        crate::app::shell::dialogs::DialogPurpose::CatalogFolder {
+                            action,
+                            current,
+                        },
+                    );
+                }
                 Event::CatalogWorking(message) => {
                     self.catalog_work = Some(message);
                 }
@@ -95,6 +111,7 @@ impl Editor {
                 }
                 Event::PresetLoad(p) => {
                     self.activity.finish_dialog();
+                    self.ensure_aspect_read();
                     let loaded = crate::presets::load_preset(&p).and_then(|preset| {
                         let m =
                             self.document.metadata.as_ref().ok_or_else(|| {

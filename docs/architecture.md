@@ -414,7 +414,7 @@ macOS's keeps large freed blocks, and the app then shows gigabytes while using
 tens of megabytes; glibc's keeps the free space inside each thread's arena,
 nearly a gigabyte after thumbnails and photo opens (measurements in
 `platform::memory::release_freed`). The
-UI thread's `background` step has them given back once the process's CPU time
+ungated tier of `Editor::tick` has them given back once the process's CPU time
 shows work has gone quiet for four seconds (`platform::memory::Release`), so no
 worker reports in and a worker added later is covered. Opening a photo does not
 go quiet between its bursts, so on macOS the Develop loader gives them back

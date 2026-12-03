@@ -297,7 +297,9 @@ impl Editor {
                 let mut adjusted = drag.start.clone();
                 weights.apply(&drag.start, drag.travel * DRAG_RATE, &mut adjusted);
                 let (name, value) = weights.step(&adjusted);
-                self.change_edit(Some(Step::new(name, value)), |r| *r = adjusted);
+                self.change_edit(Some(Step::new(name, value)), |r| {
+                    weights.apply(&drag.start, drag.travel * DRAG_RATE, r);
+                });
             }
         }
     }

@@ -197,6 +197,12 @@ pub(crate) enum Event {
         id: crate::app::shell::host::DialogId,
         result: crate::app::shell::host::HostDialogResult,
     },
+    /// Starting directory resolved off the UI thread for Find Missing Folder.
+    CatalogFolderDirectory {
+        action: crate::app::shell::dialogs::FolderAction,
+        current: crate::catalog::CatalogLocation,
+        directory: Option<PathBuf>,
+    },
     Monitor(PathBuf),
     /// The folder chosen for decoded images.
     DecodeCacheFolder(PathBuf),
