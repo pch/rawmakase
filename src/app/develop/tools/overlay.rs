@@ -172,7 +172,13 @@ pub(in crate::app) fn handle(painter: &Painter, at: Pos2, active: bool) {
     painter.rect_filled(r.expand(1.), radius::SMALL, Color32::from_black_alpha(140));
     painter.rect_filled(r, radius::SMALL, Color32::WHITE);
 }
-/// The pointer where a drag turns the photo about `pivot`: a curved two-headed
+/// A round handle, smaller than [`handle`], for a radial gradient's feather.
+pub(in crate::app) fn feather_handle(painter: &Painter, at: Pos2, active: bool) {
+    let r = if active { 4.5 } else { 3.5 };
+    painter.circle_filled(at, r + 1., Color32::from_black_alpha(140));
+    painter.circle_filled(at, r, Color32::WHITE);
+}
+/// The pointer where a drag turns the photo or a shape about `pivot`: a curved two-headed
 /// arrow at `at`, bending around the pivot, as Lightroom shows. The system has
 /// no such cursor, so it is drawn.
 pub(in crate::app) fn turn_cursor(painter: &Painter, at: Pos2, pivot: Pos2) {
