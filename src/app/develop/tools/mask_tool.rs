@@ -1528,6 +1528,8 @@ impl Editor {
         // What a menu asked for, done once the list is drawn, so that no row
         // is drawn from an index a Delete or Remove has moved.
         let mut action = None;
+        // Each mask with its identity, which its row and menus are known by.
+        self.document.edit.mask_id(0);
         let masks = self.document.edit.recipe().masks.clone();
         let pass = ui.ctx().cumulative_pass_nr();
         self.view.masking.expire_rename(pass);
@@ -1535,7 +1537,7 @@ impl Editor {
         for (i, mask) in masks.iter().enumerate() {
             indented(ui, |ui| {
                 let width = ui.available_width();
-                let (rect, response) = row(ui, Vec2::new(width, 24.), ("mask-row", i));
+                let (rect, response) = row(ui, Vec2::new(width, 24.), ("mask-row", mask.id));
                 if response.hovered() {
                     self.view.masking.hovered_row = Some(i);
                 }
@@ -1623,7 +1625,8 @@ impl Editor {
                         active,
                     );
                 }
-                let eye_response = ui.interact(eye, ui.id().with(("mask-eye", i)), Sense::click());
+                let eye_response =
+                    ui.interact(eye, ui.id().with(("mask-eye", mask.id)), Sense::click());
                 eye_response.widget_info(|| {
                     egui::WidgetInfo::selected(
                         egui::WidgetType::Checkbox,
@@ -1642,7 +1645,7 @@ impl Editor {
                 let more = more_button(
                     ui,
                     more,
-                    ui.id().with(("mask-more", i)),
+                    ui.id().with(("mask-more", mask.id)),
                     &format!("{} mask actions", mask.display_name(i)),
                 )
                 .on_hover_text("Rename, duplicate, invert or delete");
@@ -1685,9 +1688,9 @@ impl Editor {
             if selected != Some(i) {
                 continue;
             }
-            for (k, c) in mask.components.iter().enumerate() {
+            for k in 0..mask.components.len() {
                 let on = self.view.masking.component == Some(k);
-                if let Some(a) = self.component_row(ui, i, k, c, on, &mut select_component) {
+                if let Some(a) = self.component_row(ui, i, k, mask, on, &mut select_component) {
                     action = Some(a);
                 }
                 if on {
@@ -1740,16 +1743,21 @@ impl Editor {
         ui: &mut egui::Ui,
         i: usize,
         k: usize,
-        c: &MaskComponent,
+        mask: &MaskGroup,
         on: bool,
         select: &mut Option<usize>,
     ) -> Option<ListAction> {
+        let c = &mask.components[k];
+        // A component has no identity of its own: with their number in the id,
+        // its open menu closes rather than become another's when one comes or
+        // goes before it.
+        let id = (mask.id, k, mask.components.len());
         let palette = theme::palette(ui.ctx());
         let mut action = None;
         indented(ui, |ui| {
             ui.add_space(space::XL);
             let width = ui.available_width();
-            let (rect, response) = row(ui, Vec2::new(width, 22.), ("component-row", i, k));
+            let (rect, response) = row(ui, Vec2::new(width, 22.), ("component-row", id));
             let op = match (k, c.op) {
                 (0, _) | (_, MaskOp::Add) => "",
                 (_, MaskOp::Subtract) => "− ",
@@ -1800,7 +1808,7 @@ impl Editor {
             let more = more_button(
                 ui,
                 more,
-                ui.id().with(("component-more", i, k)),
+                ui.id().with(("component-more", id)),
                 &format!("{kind} component actions"),
             )
             .on_hover_text(if matches!(c.shape, MaskShape::Bitmap(_)) {
@@ -2194,9 +2202,10 @@ pub(super) fn focus_ring(ui: &egui::Ui, rect: Rect, response: &egui::Response) {
         );
     }
 }
-/// Room for a row that takes clicks, known by `salt`. An automatic id would
-/// follow its place among the drawer's widgets: the row would lose the
-/// keyboard, and its open menu, whenever something above it came or went.
+/// Room for a row that takes clicks, known by `salt`, which names its mask
+/// and not its place: an Undo that moves masks must not hand an open menu or
+/// the keyboard to another one. An automatic id would change whenever
+/// something above the row came or went.
 fn row(
     ui: &mut egui::Ui,
     size: Vec2,

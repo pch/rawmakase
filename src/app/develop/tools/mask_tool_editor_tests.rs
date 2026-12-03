@@ -3648,3 +3648,74 @@ fn a_row_chosen_with_the_keyboard_keeps_it() {
         );
     }
 }
+
+/// An open row menu stays its own mask's where an Undo moves it, and closes
+/// when the Undo takes the mask away: it never becomes another mask's.
+#[test]
+fn an_undo_leaves_an_open_row_menu_with_its_mask() {
+    use crate::model::masks::MaskComponent;
+    use egui_kittest::kittest::Queryable;
+    let masks = || {
+        ["A", "B"]
+            .map(|name| named(name, vec![MaskComponent::new(radial())]))
+            .to_vec()
+    };
+    let undo = |harness: &mut egui_kittest::Harness<'static, Option<Editor>>| {
+        assert!(harness.state_mut().as_mut().unwrap().document.edit.undo());
+        harness.run_steps(4);
+    };
+    for right_click in [false, true] {
+        let open = |harness: &mut egui_kittest::Harness<'static, Option<Editor>>, name: &str| {
+            if right_click {
+                harness.get_by_label(name).click_secondary();
+            } else {
+                let more = format!("{name} mask actions");
+                harness.get_by_label(&more).click();
+            }
+            harness.run_steps(4);
+        };
+        // A comes back before B, whose menu is open.
+        let mut harness = drawer_harness(masks());
+        click_through(&mut harness, &["A mask actions", "Delete"]);
+        open(&mut harness, "B");
+        undo(&mut harness);
+        click_through(&mut harness, &["Invert"]);
+        let inverted: Vec<_> = masks_of(&harness).iter().map(|m| m.invert).collect();
+        assert_eq!(inverted, [false, true], "{right_click}");
+        // The copy goes, and its menu with it.
+        let mut harness = drawer_harness(masks());
+        click_through(&mut harness, &["A mask actions", "Duplicate"]);
+        open(&mut harness, "A copy");
+        harness.get_by_label("Duplicate");
+        undo(&mut harness);
+        assert!(
+            harness.query_by_label("Duplicate").is_none(),
+            "{right_click}"
+        );
+        assert!(!egui::Popup::is_any_open(&harness.ctx), "{right_click}");
+    }
+}
+
+/// A component has no identity: its open menu closes when an Undo brings
+/// another back, which could have taken its place.
+#[test]
+fn an_undo_never_hands_a_components_menu_to_another() {
+    use crate::model::masks::{MaskComponent, MaskShape};
+    use egui_kittest::kittest::Queryable;
+    let mut harness = drawer_harness(vec![named(
+        "M",
+        vec![
+            MaskComponent::new(radial()),
+            MaskComponent::new(MaskShape::Brush {
+                strokes: Vec::new(),
+            }),
+        ],
+    )]);
+    let remove = ["M", "Radial Gradient component actions", "Remove"];
+    click_through(&mut harness, &remove);
+    click_through(&mut harness, &["Brush component actions"]);
+    harness.get_by_label("Remove");
+    assert!(harness.state_mut().as_mut().unwrap().document.edit.undo());
+    harness.run_steps(4);
+    assert!(harness.query_by_label("Remove").is_none());
+}
