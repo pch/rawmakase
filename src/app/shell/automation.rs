@@ -27,7 +27,11 @@ use legacy::Legacy;
 use rawmakase_extensions::protocol::method::{AdapterOperate, Operated, Operation};
 use rawmakase_extensions::protocol::{ErrorCode, RemoteError};
 use std::{
-    sync::mpsc::{self, Receiver, SyncSender as Sender},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender as Sender},
+    },
     time::{Duration, Instant},
 };
 
@@ -106,6 +110,8 @@ struct Waiting {
     until: commands::Until,
     /// The control adapter that sent it, checked again when it is answered.
     adapter: Option<String>,
+    /// The socket handle's stop flag, set when Local Access is turned off.
+    stop: Arc<AtomicBool>,
     reply: mpsc::SyncSender<commands::Result<commands::Reply>>,
     deadline: Instant,
 }
@@ -159,6 +165,17 @@ impl Hub {
     }
     fn set_socket(&mut self, on: bool) {
         self.socket = None;
+        self.waits.retain(|wait| {
+            if wait.stop.load(Ordering::SeqCst) {
+                let _ = wait.reply.send(Err(commands::Error::new(
+                    "disabled",
+                    "External control is disabled",
+                )));
+                false
+            } else {
+                true
+            }
+        });
         if on && let Some((tx, ctx)) = &self.link {
             self.socket = socket::start(tx.clone(), ctx.clone());
         }
@@ -252,6 +269,7 @@ impl Editor {
                         self.controls.waits.push(Waiting {
                             until,
                             adapter: request.adapter,
+                            stop: request.stop,
                             reply: request.reply,
                             deadline: Instant::now() + time,
                         });
@@ -285,6 +303,15 @@ impl Editor {
         let now = Instant::now();
         let mut waiting = Vec::new();
         for wait in std::mem::take(&mut self.controls.waits) {
+            // Local Access turned off while it waited: refuse immediately rather
+            // than returning editor state once the condition holds.
+            if wait.stop.load(Ordering::SeqCst) {
+                let _ = wait.reply.send(Err(commands::Error::new(
+                    "disabled",
+                    "External control is disabled",
+                )));
+                continue;
+            }
             // Its adapter disabled while it waited: refused now, not when it holds.
             if let Some(refused) = self.adapter_refused(wait.adapter.as_deref()) {
                 let _ = wait.reply.send(Err(refused));

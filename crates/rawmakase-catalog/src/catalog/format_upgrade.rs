@@ -144,13 +144,16 @@ impl Catalog {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        self.db.upgrade(NEWEST, &backup, |w, _| {
+        let migrated = self.db.upgrade(NEWEST, &backup, |w, _| {
             let mut u = Upgrade::new(w, progress)?;
             migrate(w, &mut u)?;
             super::set_meta(w, NEWEST_BACKUP, &backup_name)?;
             upgrade = Some(u.unreadable);
             Ok(())
         })?;
+        if !migrated {
+            return Ok(());
+        }
         let vacuum_error = self.db.vacuum().err().map(|e| format!("{e:#}"));
         let earlier_backups = upgrade_backups(path)
             .into_iter()

@@ -2577,6 +2577,7 @@ impl Editor {
                         library.discard_drafts();
                     }
                     self.close_confirm = false;
+                    self.close_after_work = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });

@@ -73,6 +73,7 @@ impl Editor {
         self.preview.task.invalidate();
         self.preview.before.task.invalidate();
         self.preview.reference.task.invalidate();
+        self.preview.magnifier.task.invalidate();
         self.reference.cancel_load();
         self.neighbour_prefetch.cancel();
         self.automation.cancel_outputs();

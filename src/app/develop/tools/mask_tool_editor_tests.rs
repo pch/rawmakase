@@ -2800,7 +2800,9 @@ fn dragging_a_box_samples_the_ai_denoised_photo_when_active() {
         hdr: Default::default(),
     };
     let source = AiSource::recover(denoised, rawmakase_cancel::Cancel::NEVER).unwrap();
-    let plain = std::sync::Arc::downgrade(editor.document.full().unwrap());
+    let full = editor.document.full().unwrap().clone();
+    editor.document.ai.begin_test_request(&full);
+    let plain = std::sync::Arc::downgrade(&full);
     editor.ai_denoise_update(crate::ai_denoise::Update {
         plain,
         state: crate::ai_denoise::State::Ready(source),

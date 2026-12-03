@@ -252,6 +252,7 @@ fn develop_renders_with_ai_denoise_are_kept_apart_from_plain_previews() -> anyho
         .unwrap();
         e.events(&ctx);
     };
+    e.document.ai.begin_test_request(&image);
     e.ai_denoise_update(Update {
         plain: Arc::downgrade(&image),
         state: State::Partial(source.clone()),

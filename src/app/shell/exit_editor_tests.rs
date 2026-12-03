@@ -349,3 +349,71 @@ fn a_quit_with_an_edit_whose_next_save_fails_keeps_the_window_open() -> anyhow::
     assert_eq!(saved.recipe.exposure, 0.);
     Ok(())
 }
+
+#[test]
+fn catalog_folder_dialog_holds_the_close_guard() -> anyhow::Result<()> {
+    use crate::app::shell::dialogs::{CatalogDialog, FolderAction};
+    let (_d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    assert!(e.begin_catalog_dialog(&CatalogDialog::Folder(FolderAction::Add)));
+    assert!(
+        e.quitting_would_cut_off_work(),
+        "CatalogDialog::Folder must hold the close guard"
+    );
+    let ctx = e.context.clone();
+    let mut output = ctx.run_ui(close_request(), |ui| e.pending_work(ui.ctx()));
+    output.textures_delta.clear();
+    assert!(
+        output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::CancelClose)
+    );
+    e.activity.finish_dialog();
+    assert!(!e.quitting_would_cut_off_work());
+    Ok(())
+}
+
+#[test]
+fn close_without_saving_clears_close_after_work() -> anyhow::Result<()> {
+    use egui_kittest::kittest::Queryable;
+    let (_d, mut e) = editor_with_a_stalled_catalog()?;
+    let ctx = e.context.clone();
+    let mut output = ctx.run_ui(close_request(), |ui| e.pending_work(ui.ctx()));
+    output.textures_delta.clear();
+    assert!(e.close_confirm);
+    assert!(e.close_after_work);
+    assert!(e.autosave.busy());
+    let mut harness = egui_kittest::Harness::new_ui_state(
+        |ui, e: &mut Editor| {
+            e.pending_work(ui.ctx());
+        },
+        e,
+    );
+    harness.run();
+    harness.get_by_label("Close without saving").click();
+    harness.run();
+    assert!(!harness.state().close_confirm);
+    assert!(
+        !harness.state().close_after_work,
+        "Close without saving must clear close_after_work"
+    );
+    Ok(())
+}
+
+#[test]
+fn cancel_jobs_invalidates_magnifier_task() {
+    use std::sync::atomic::Ordering;
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    let (_id, cancel) = e.preview.magnifier.task.start();
+    assert!(!cancel.load(Ordering::Relaxed));
+    e.cancel_jobs();
+    assert!(
+        cancel.load(Ordering::Relaxed),
+        "cancel_jobs must invalidate preview.magnifier.task"
+    );
+}
