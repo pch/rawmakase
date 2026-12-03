@@ -666,6 +666,7 @@ impl Editor {
         let image = egui::ColorImage::from_rgb([w as usize, h as usize], data);
         if region {
             Picture::upload(&mut self.preview.region, ctx, "photo region", image);
+            self.preview.region_alt_view = false;
             oriented(&mut self.preview.region, orientation);
             // Zoomed in before the photo was decoded: the region is the live render.
             self.preview.stand_in = None;
@@ -702,6 +703,7 @@ impl Editor {
         oriented(&mut picture, orientation);
         if region {
             self.preview.region = picture;
+            self.preview.region_alt_view = false;
             self.preview.stand_in = None;
             return;
         }

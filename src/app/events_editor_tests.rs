@@ -1809,3 +1809,81 @@ fn a_render_asked_for_mid_frame_follows_the_view_the_frame_ends_with() {
     });
     assert!(e.preview.pending.alt_view, "the view is asked for again");
 }
+
+/// When the render that was to replace a slider's Alt view fails (Alt let go, then
+/// the photo's render fails), the view's frames go rather than stay on screen as
+/// the photo: the whole frame at Fit, and a 100% region's.
+#[test]
+fn a_failed_render_after_an_alt_view_leaves_none_of_its_frames() {
+    use crate::app::develop::{clipping::ClipSide, state::AltView};
+    let ctx = egui::Context::default();
+    let (mut e, _) = editor_with_blue_photo(
+        &ctx,
+        crate::app::preferences::session::Session::default(),
+        true,
+    );
+    task::wait_for(vec![e.renderer.stop()], std::time::Duration::from_secs(5));
+    let (taken_tx, _taken) = std::sync::mpsc::channel();
+    let (_release, release) = std::sync::mpsc::channel();
+    e.renderer = worker::holding(taken_tx, release);
+    e.view.viewport = Vec2::new(40., 40.);
+    let land = |e: &mut Editor, stage| {
+        e.tx.send(Event::Rendered {
+            id: e.preview.task.id(),
+            pane: worker::Pane::After,
+            preview: worker::Preview::Pixels {
+                image: crate::rendered::Rendered {
+                    width: 1,
+                    height: 1,
+                    pixels: vec![[0.; 3]],
+                },
+                display_rgb: vec![0; 3],
+                navigator: None,
+            },
+            histogram: Box::new(crate::rendered::Histogram::EMPTY),
+            thumbnail: None,
+            samples: None,
+            scope: None,
+            stage,
+            status: String::new(),
+        })
+        .unwrap();
+        e.events(&ctx);
+    };
+    let fail = |e: &mut Editor| {
+        e.tx.send(Event::Failed {
+            id: e.preview.task.id(),
+            task: worker::TaskKind::Render(worker::Pane::After),
+            error: "failed".into(),
+        })
+        .unwrap();
+        e.events(&ctx);
+    };
+    let held = Some(AltView::Threshold(ClipSide::Shadows));
+    for zoomed in [false, true] {
+        in_edit_frame(&ctx, &mut e, |e| {
+            e.view.zoom.on = zoomed;
+            e.view.zoom.level = 4.;
+            e.view.alt_view = held;
+        });
+        land(
+            &mut e,
+            if zoomed {
+                worker::RenderStage::Region
+            } else {
+                worker::RenderStage::Fit
+            },
+        );
+        let shown = |e: &Editor| {
+            if zoomed {
+                e.preview.region.is_some()
+            } else {
+                e.preview.texture.is_some()
+            }
+        };
+        assert!(shown(&e), "the view shows, zoomed in: {zoomed}");
+        in_edit_frame(&ctx, &mut e, |e| e.view.alt_view = None);
+        fail(&mut e);
+        assert!(!shown(&e), "the view's frame goes, zoomed in: {zoomed}");
+    }
+}

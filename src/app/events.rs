@@ -411,9 +411,12 @@ impl Editor {
                     // the photo's first region would show wherever panning uncovers it.
                     if !region {
                         self.preview.texture_alt_view = request.alt_view;
-                    } else if !request.alt_view && self.preview.texture_alt_view {
-                        self.preview.texture = None;
-                        self.preview.texture_alt_view = false;
+                    } else {
+                        self.preview.region_alt_view = request.alt_view;
+                        if !request.alt_view && self.preview.texture_alt_view {
+                            self.preview.texture = None;
+                            self.preview.texture_alt_view = false;
+                        }
                     }
                     // Pixels asked for by a hover or loupe that has since ended are
                     // not kept.
@@ -484,6 +487,11 @@ impl Editor {
                     error,
                 } if id == self.preview.task.id() => {
                     self.messages.fail_on(Topic::Render, error);
+                    // The photo's render that was to replace a slider's Alt view
+                    // failed: the view's frames go rather than stay as the photo.
+                    if !self.preview.pending.alt_view {
+                        self.preview.forget_alt_view_frames();
+                    }
                     // The render's work is over, as when it is shown.
                     if self.preview.pending.full_size {
                         self.start_neighbour_prefetch();

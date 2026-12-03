@@ -311,6 +311,8 @@ pub(in crate::app) struct PreviewState {
     pub(in crate::app) texture_alt_view: bool,
     /// The last 100% region render, drawn over `texture` while `mode` is a region.
     pub(in crate::app) region: Option<Picture>,
+    /// Whether `region` is a slider's Alt view rather than the photo.
+    pub(in crate::app) region_alt_view: bool,
     /// Small copy of the last whole-photo render for the minimap.
     pub(in crate::app) navigator: Option<Picture>,
     pub(in crate::app) histogram: crate::rendered::Histogram,
@@ -387,6 +389,7 @@ impl Default for PreviewState {
             texture: None,
             texture_alt_view: false,
             region: None,
+            region_alt_view: false,
             navigator: None,
             histogram: crate::rendered::Histogram::EMPTY,
             scope: None,
@@ -969,11 +972,21 @@ impl PreviewState {
         self.shown = id;
         self.overtaken.retain(|(i, _)| *i >= id);
     }
+    /// Lets go of the frames of a slider's Alt view, whole and region.
+    pub(in crate::app) fn forget_alt_view_frames(&mut self) {
+        if std::mem::take(&mut self.texture_alt_view) {
+            self.texture = None;
+        }
+        if std::mem::take(&mut self.region_alt_view) {
+            self.region = None;
+        }
+    }
     pub(crate) fn clear_document(&mut self) {
         self.task.invalidate();
         self.texture = None;
         self.texture_alt_view = false;
         self.region = None;
+        self.region_alt_view = false;
         self.navigator = None;
         self.histogram = crate::rendered::Histogram::EMPTY;
         self.scope = None;
