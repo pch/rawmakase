@@ -185,18 +185,40 @@ impl Judged {
     /// `romm`, a render encoded in ProPhoto (ROMM RGB), judged. A pixel outside the
     /// photo (NaN) is neither counted nor painted.
     pub fn of(romm: &[[f32; 3]]) -> Self {
+        use crate::color::{OutputSpace, srgb_decode};
+        // ROMM's curve and Melissa's both rise, so a channel's Melissa bin and
+        // clipping follow from where its ROMM value falls among the bins' edges and
+        // the thresholds, re-encoded as ROMM once, rather than from converting every
+        // channel ([`crate::color::melissa`]), which took most of the time.
+        let to_romm = |melissa: f32| OutputSpace::ProPhoto.encode(srgb_decode(melissa));
+        let (high, low) = (to_romm(HIGHLIGHT_CLIP), to_romm(SHADOW_CLIP));
+        // A channel's bin by its ROMM value rounded to 16 bits: a value within
+        // 1/65535 of a bin's edge may land in the bin beside it, which no histogram
+        // shows; the clipping thresholds compare the value itself.
+        static BINS: std::sync::OnceLock<Box<[u8; 65536]>> = std::sync::OnceLock::new();
+        let bins = BINS.get_or_init(|| {
+            let edges: [f32; 255] = std::array::from_fn(|k| to_romm((k + 1) as f32 / 255.));
+            let mut bins = Box::new([0; 65536]);
+            for (i, b) in bins.iter_mut().enumerate() {
+                *b = edges.partition_point(|e| *e <= i as f32 / 65535.) as u8;
+            }
+            bins
+        });
         let mut histogram = Box::new(Histogram::EMPTY);
         let clips = romm
             .iter()
-            .map(|&p| {
+            .map(|p| {
                 // No photo there, as Lightroom leaves out a transformed photo's corners.
                 if p.iter().any(|v| v.is_nan()) {
                     return 0;
                 }
-                let m = crate::color::melissa(p);
-                histogram.add(m);
-                (m.iter().any(|v| ClipSide::Highlights.clips(*v)) as u8 * Self::HIGHLIGHTS)
-                    | (m.iter().all(|v| ClipSide::Shadows.clips(*v)) as u8 * Self::SHADOWS)
+                for (c, &v) in p.iter().enumerate() {
+                    histogram.bins[c][bins[unit_to_u16(v) as usize] as usize] += 1;
+                    histogram.clipped.highlights[c] += (v >= high) as u32;
+                    histogram.clipped.shadows[c] += (v <= low) as u32;
+                }
+                (p.iter().any(|v| *v >= high) as u8 * Self::HIGHLIGHTS)
+                    | (p.iter().all(|v| *v <= low) as u8 * Self::SHADOWS)
             })
             .collect();
         Self { histogram, clips }
