@@ -9,6 +9,7 @@ app -> merge_pano
 app -> platform
 app -> thumbnail
 app -> updates
+app -> window_platform
 catalog_command -> environment
 catalog_session -> environment
 catalog_session -> platform
@@ -26,3 +27,4 @@ pano_command -> merge_pano
 render_command -> catalog_command
 render_command -> environment
 thumbnail -> platform
+window_platform -> platform

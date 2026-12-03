@@ -1208,7 +1208,7 @@ impl Editor {
             .show(ui, |ui| {
                 // The bar is the title bar on macOS: its empty space moves the
                 // window, and a double click does what System Settings says.
-                crate::platform::titlebar::drag(ui, ui.max_rect().expand2(Vec2::new(18., 0.)));
+                crate::window_platform::titlebar::drag(ui, ui.max_rect().expand2(Vec2::new(18., 0.)));
                 // Beside the sidebar, which holds the traffic lights, its
                 // toggle, the catalog menu, Preferences and the shortcuts.
                 ui.horizontal_centered(|ui| {
@@ -1563,7 +1563,7 @@ impl Editor {
                     Vec2::new(ui.available_width(), BAR_HEIGHT),
                     egui::Sense::hover(),
                 );
-                crate::platform::titlebar::drag(ui, row.expand2(Vec2::new(8., 0.)));
+                crate::window_platform::titlebar::drag(ui, row.expand2(Vec2::new(8., 0.)));
                 // The bar's separator line takes its bottom point, so the bar
                 // centres its buttons above it; so does this row.
                 let line = ui.visuals().widgets.noninteractive.bg_stroke.width.round();
@@ -2456,7 +2456,7 @@ impl Editor {
         // For a quit the close guard doesn't see (the Dock, logging out).
         // Ask before quitting sends a Dock quit or a logout through the close
         // guard too, so it asks, and never past a question already open.
-        crate::platform::quit::set_work_pending(
+        crate::window_platform::quit::set_work_pending(
             self.quitting_would_cut_off_work() || self.close.confirm_quit(),
         );
         if let Some(due) = self.document.edit.save_state().due_in() {
@@ -2870,7 +2870,7 @@ pub(in crate::app) const BAR_HEIGHT: f32 = 44.;
 fn title_bar_pad(ui: &mut egui::Ui) {
     let corner = ui.max_rect().min;
     let width = fastframe_titlebar::footprint(ui.ctx(), BAR_HEIGHT).left + 24.;
-    crate::platform::titlebar::drag(
+    crate::window_platform::titlebar::drag(
         ui,
         egui::Rect::from_min_size(corner, egui::Vec2::new(width, BAR_HEIGHT)),
     );

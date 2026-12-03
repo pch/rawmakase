@@ -73,6 +73,7 @@ pub mod merge_hdr;
 pub mod merge_pano;
 pub mod pano_command;
 pub(crate) mod platform;
+pub(crate) mod window_platform;
 pub mod render_command;
 pub mod thumbnail;
 /// For headless commands: whether a path's volume is mounted.

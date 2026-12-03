@@ -303,7 +303,7 @@ impl Editor {
         if !self.native_menu {
             return;
         }
-        let actions = crate::platform::menu::take_actions();
+        let actions = crate::window_platform::menu::take_actions();
         for action in actions {
             self.menu_action(action, ctx);
         }
@@ -313,8 +313,8 @@ impl Editor {
     pub(in crate::app) fn update_native_menu(&mut self, ctx: &egui::Context) {
         if self.native_menu {
             self.sync_undo();
-            crate::platform::menu::set_key_equivalents(&self.menu_keys());
-            crate::platform::menu::update(|action| self.menu_state(action, ctx));
+            crate::window_platform::menu::set_key_equivalents(&self.menu_keys());
+            crate::window_platform::menu::update(|action| self.menu_state(action, ctx));
         }
     }
 }

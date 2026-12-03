@@ -829,7 +829,7 @@ impl eframe::App for Editor {
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         #[cfg(target_os = "macos")]
-        crate::platform::titlebar::configure(frame, ui.ctx());
+        crate::window_platform::titlebar::configure(frame, ui.ctx());
         // AppKit moves the traffic lights back during layout passes.
         fastframe_titlebar::align_traffic_lights(
             frame,
@@ -837,15 +837,15 @@ impl eframe::App for Editor {
             crate::app::shell::workspace::BAR_HEIGHT,
         );
         #[cfg(windows)]
-        crate::platform::taskbar_icon(frame);
+        crate::window_platform::taskbar_icon(frame);
         // Windows announces display changes, so the window reads its display
         // again only then and wakes for it (#1126).
         #[cfg(windows)]
-        crate::platform::display::changes::watch({
+        crate::window_platform::display::changes::watch({
             let ctx = ui.ctx().clone();
             move || ctx.request_repaint()
         });
-        let display_changes_announced = crate::platform::display::changes_announced();
+        let display_changes_announced = crate::window_platform::display::changes_announced();
         self.headroom.focus(ui.ctx().input(|i| i.focused));
         self.view.hdr_display =
             crate::app::shell::display::HdrDisplay::of(frame, &mut self.headroom);
@@ -871,7 +871,7 @@ impl eframe::App for Editor {
             // where Windows doesn't announce one.
             if cfg!(windows) && !display_changes_announced {
                 ui.ctx()
-                    .request_repaint_after(crate::platform::display::RECHECK);
+                    .request_repaint_after(crate::window_platform::display::RECHECK);
             }
         }
         // The display's headroom follows its brightness, and nothing repaints an idle
@@ -891,7 +891,7 @@ impl eframe::App for Editor {
             || (cfg!(target_os = "linux") && self.hdr_awaits_display())
         {
             ui.ctx()
-                .request_repaint_after(crate::platform::display::RECHECK);
+                .request_repaint_after(crate::window_platform::display::RECHECK);
         }
         crate::app::shell::display::paint(
             ui,
@@ -904,13 +904,13 @@ impl eframe::App for Editor {
         crate::app::shell::workspace::clipboard_shortcut_keys(ctx, raw_input);
         self.slider_key_input(ctx, raw_input);
         #[cfg(target_os = "macos")]
-        crate::platform::titlebar::refresh_window_state(ctx, raw_input);
+        crate::window_platform::titlebar::refresh_window_state(ctx, raw_input);
     }
     // fastframe-titlebar turns on eframe's glow feature, which adds the context.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         #[cfg(target_os = "macos")]
         if self.native_menu {
-            crate::platform::menu::clear();
+            crate::window_platform::menu::clear();
         }
         self.exit();
     }
@@ -1016,13 +1016,14 @@ fn run_window(
         options,
         Box::new(move |cc| {
             // The event loop has built the app menu by now.
-            crate::platform::quit::through_close_guard(cc);
+            crate::window_platform::quit::through_close_guard(cc);
             #[allow(unused_mut)]
             let mut editor = Editor::new(cc, path, session, launch, libraries);
             #[cfg(target_os = "macos")]
             {
                 let ctx = cc.egui_ctx.clone();
-                editor.native_menu = crate::platform::menu::install(move || ctx.request_repaint());
+                editor.native_menu =
+                    crate::window_platform::menu::install(move || ctx.request_repaint());
                 editor.update_native_menu(&cc.egui_ctx);
             }
             Ok(Box::new(editor))
@@ -1108,7 +1109,7 @@ impl winit::application::ApplicationHandler<eframe::UserEvent> for SurfaceGate<'
         let _held = reconfigures_surface(&event).then(crate::develop::gpu::reconfiguring_surface);
         self.0.window_event(event_loop, window_id, event);
         #[cfg(target_os = "macos")]
-        crate::platform::display::prepare_again();
+        crate::window_platform::display::prepare_again();
     }
     fn new_events(
         &mut self,
@@ -1185,7 +1186,7 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
         });
     }
     // On macOS the window surface holds 16-bit floats where the GPU offers them, so
-    // an HDR photo can be shown above SDR white (`platform::display::Layer`); egui
+    // an HDR photo can be shown above SDR white (`window_platform::display::Layer`); egui
     // keeps writing sRGB-encoded values, which the layer reads as extended sRGB.
     #[cfg(target_os = "macos")]
     {
@@ -1204,7 +1205,7 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     {
         options.surface_format_selector = Some(std::sync::Arc::new(|formats| {
             (formats.contains(&wgpu::TextureFormat::Rgba16Float)
-                && crate::platform::display::wayland::any_output_has_headroom())
+                && crate::window_platform::display::wayland::any_output_has_headroom())
             .then_some(wgpu::TextureFormat::Rgba16Float)
         }));
         options.linear_float_surface = true;
@@ -1219,7 +1220,7 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     {
         options.surface_format_selector = Some(std::sync::Arc::new(|formats| {
             (formats.contains(&wgpu::TextureFormat::Rgba16Float)
-                && crate::platform::display::any_display_supports_hdr())
+                && crate::window_platform::display::any_display_supports_hdr())
             .then_some(wgpu::TextureFormat::Rgba16Float)
         }));
         options.linear_float_surface = true;
