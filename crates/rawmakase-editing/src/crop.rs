@@ -1,9 +1,10 @@
 //! The Crop tool apart from whatever draws it, as in Lightroom's Crop &
-//! Straighten (docs/transform.md#crop-and-straighten): which handle a press
-//! takes, the crop a drag makes (a handle moves its sides; with Alt, Option on a
-//! Mac, the opposite sides move the other way, so the crop resizes about its
-//! centre), the aspect presets and the ratio they lock, fitting a crop to that
-//! ratio, and X's swap between portrait and landscape.
+//! Straighten (docs/transform.md#crop-and-straighten): what a press takes, the
+//! crop a drag makes (a handle moves its sides; with Alt, Option on a Mac, the
+//! opposite sides move the other way, so the crop resizes about its centre; with
+//! Shift a free crop keeps its ratio), the angle and crop a drag outside the crop
+//! makes as it turns the photo, the aspect presets and the ratio they lock,
+//! fitting a crop to that ratio, and X's swap between portrait and landscape.
 //!
 //! Frames and units, as each function names its own:
 //!
@@ -25,6 +26,8 @@
 //!
 //! [`Recipe::crop`]: rawmakase_model::model::recipe::Recipe::crop
 //! [`Recipe::MIN_CROP_SIZE`]: rawmakase_model::model::recipe::Recipe::MIN_CROP_SIZE
+use rawmakase_model::model::image_frame::straighten_zoom;
+use rawmakase_model::model::params::STRAIGHTEN_LIMIT;
 use rawmakase_model::model::recipe::Recipe;
 
 /// The smallest width and height a crop may have.
@@ -95,11 +98,65 @@ impl Handle {
             .filter(|(_, d)| *d < reach)
             .map(|(h, _)| h)
     }
+
+    /// The side a press at `p` takes anywhere along it on `crop`, a crop on screen:
+    /// the nearest side closer than `reach`, in the same units, between its corners.
+    fn side_pressed(crop: [f32; 4], p: [f32; 2], reach: f32) -> Option<Handle> {
+        let [left, top, right, bottom] = crop;
+        let across = (top..=bottom).contains(&p[1]);
+        let down = (left..=right).contains(&p[0]);
+        [
+            (Handle { x: -1, y: 0 }, across, (p[0] - left).abs()),
+            (Handle { x: 1, y: 0 }, across, (p[0] - right).abs()),
+            (Handle { x: 0, y: -1 }, down, (p[1] - top).abs()),
+            (Handle { x: 0, y: 1 }, down, (p[1] - bottom).abs()),
+        ]
+        .into_iter()
+        .filter(|&(_, along, d)| along && d < reach)
+        .min_by(|a, b| a.2.total_cmp(&b.2))
+        .map(|(h, ..)| h)
+    }
 }
 
-/// A drag on the crop, from the press to the release. Pressing or releasing Alt while it
-/// is held starts a new part of the drag from the crop as it is then, so the crop does
-/// not jump and what the earlier part did stays.
+/// What a press on the Crop tool's photo takes, as Lightroom's pointer shows it: a
+/// handle, the whole crop, or the photo to turn it (Straighten).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grip {
+    /// A corner or a side, which resizes the crop.
+    Handle(Handle),
+    /// Inside the crop, away from its handles and sides: moves the whole crop.
+    Move,
+    /// Outside the crop, away from its handles and sides: turns the photo.
+    Turn,
+}
+
+impl Grip {
+    /// What a press at `p` takes on `crop`, a crop on screen: the nearest handle
+    /// closer than `reach` ([`Handle::pressed`]), else a side anywhere along it
+    /// closer than `edge`, else the whole crop inside it, or the photo's angle
+    /// outside it. `reach` and `edge` are in the crop's units.
+    pub fn pressed(crop: [f32; 4], p: [f32; 2], reach: f32, edge: f32) -> Grip {
+        if let Some(h) =
+            Handle::pressed(crop, p, reach).or_else(|| Handle::side_pressed(crop, p, edge))
+        {
+            return Grip::Handle(h);
+        }
+        let inside = (crop[0]..=crop[2]).contains(&p[0]) && (crop[1]..=crop[3]).contains(&p[1]);
+        if inside { Grip::Move } else { Grip::Turn }
+    }
+
+    /// The handle it takes, `None` for the whole crop or its angle.
+    pub fn handle(self) -> Option<Handle> {
+        match self {
+            Grip::Handle(h) => Some(h),
+            Grip::Move | Grip::Turn => None,
+        }
+    }
+}
+
+/// A drag on the crop, from the press to the release. Pressing or releasing Alt or Shift
+/// while it is held starts a new part of the drag from the crop as it is then, so the
+/// crop does not jump and what the earlier part did stays.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CropDrag {
     /// The crop when this part of the drag began.
@@ -112,16 +169,30 @@ pub struct CropDrag {
     /// Whether this part resizes the crop about its centre (Alt held). Moving the whole
     /// crop ignores Alt.
     about_centre: bool,
+    /// Whether this part keeps the ratio the crop had when it began, though the aspect
+    /// is unlocked (Shift held), as Lightroom does. Moving the whole crop ignores Shift.
+    keep_ratio: bool,
+    /// How far the pointer had moved from the press at the last frame, which made the
+    /// crop a new part starts from.
+    moved: [f32; 2],
 }
 
 impl CropDrag {
-    /// A drag pressed on `handle` of the crop `crop`.
-    pub fn new(crop: [f32; 4], handle: Option<Handle>, about_centre: bool) -> Self {
+    /// A drag pressed on `handle` of the crop `crop`, with Alt (`about_centre`) and
+    /// Shift (`keep_ratio`) held or not.
+    pub fn new(
+        crop: [f32; 4],
+        handle: Option<Handle>,
+        about_centre: bool,
+        keep_ratio: bool,
+    ) -> Self {
         CropDrag {
             start: crop,
             handle,
             from: [0., 0.],
             about_centre: about_centre && handle.is_some(),
+            keep_ratio: keep_ratio && handle.is_some(),
+            moved: [0., 0.],
         }
     }
 
@@ -130,26 +201,32 @@ impl CropDrag {
         self.handle
     }
 
-    /// Follows Alt as it is now, the pointer `moved` from the press with the crop at
-    /// `crop`: when it changes, the next part of the drag starts here.
-    pub fn follow_alt(&mut self, alt: bool, crop: [f32; 4], moved: [f32; 2]) {
-        let about_centre = alt && self.handle.is_some();
-        if about_centre != self.about_centre {
-            *self = CropDrag {
-                start: crop,
-                handle: self.handle,
-                from: moved,
-                about_centre,
-            };
+    /// Follows Alt and Shift as they are now, the pointer `moved` from the press, with
+    /// the crop at `crop`, as the last frame's pointer made it. When either changes, the
+    /// next part of the drag starts from that crop and that pointer, so this frame's
+    /// movement still counts. The caller passes Shift as up while the aspect is locked,
+    /// where it does nothing.
+    pub fn follow_modifiers(&mut self, alt: bool, shift: bool, crop: [f32; 4], moved: [f32; 2]) {
+        let next = CropDrag {
+            from: self.moved,
+            moved,
+            ..CropDrag::new(crop, self.handle, alt, shift)
+        };
+        if (next.about_centre, next.keep_ratio) != (self.about_centre, self.keep_ratio) {
+            *self = next;
+        } else {
+            self.moved = moved;
         }
     }
 
     /// The crop this drag makes with the pointer `moved` from the press, on a photo
     /// drawn `size` across, in the pointer's units, with the aspect locked to `ratio`
-    /// ([`constraint`]) or free (`None`). With Alt held a handle resizes the crop
-    /// about its centre; locked, it resizes from the opposite corner or side; else its
-    /// sides move, or the whole crop does, and the result is fitted to the ratio. Each
-    /// side is at least [`Recipe::MIN_CROP_SIZE`], so [`Recipe::validate`] takes it.
+    /// ([`constraint`]) or free (`None`). Shift held on a free crop locks it to the
+    /// ratio it had when this part of the drag began. With Alt held a handle resizes
+    /// the crop about its centre; locked, it resizes from the opposite corner or side;
+    /// else its sides move, or the whole crop does, and the result is fitted to the
+    /// ratio. Each side is at least [`Recipe::MIN_CROP_SIZE`], so
+    /// [`Recipe::validate`] takes it.
     ///
     /// `size` must be above zero both ways: a photo drawn with no size gives a crop
     /// that is not numbers.
@@ -159,6 +236,12 @@ impl CropDrag {
             (moved[1] - self.from[1]) / size[1],
         ];
         let photo_aspect = size[0] / size[1];
+        let s = self.start;
+        let ratio = ratio.or_else(|| {
+            self.keep_ratio
+                .then(|| (s[2] - s[0]) / (s[3] - s[1]))
+                .filter(|r| r.is_finite() && *r > 0.)
+        });
         let crop = match (self.handle, ratio) {
             (Some(handle), _) if self.about_centre => {
                 resize_about_centre(self.start, handle, d, ratio, photo_aspect)
@@ -442,6 +525,125 @@ pub fn swap_orientation(crop: [f32; 4], photo: [f32; 2]) -> [f32; 4] {
     // Shrunk to the photo, a side can round a hair past it, where centring it would
     // have no room: it is the photo's.
     let (w, h) = ((w * k / photo[0]).min(1.), (h * k / photo[1]).min(1.));
+    let cx = cx.clamp(w / 2., 1. - w / 2.);
+    let cy = cy.clamp(h / 2., 1. - h / 2.);
+    at_least_minimum([cx - w / 2., cy - h / 2., cx + w / 2., cy + h / 2.])
+}
+
+/// A drag outside the crop that turns the photo (Straighten), as in Lightroom, from
+/// the press to the release. The angle follows the pointer around the photo's centre,
+/// where Straighten turns it, and the crop follows the photo: the part of the photo at
+/// its centre stays there and it keeps its size on the photo, shrinking about its
+/// centre only where the turned photo has no room for it.
+///
+/// Each frame works from the press, so turning back to where it began gives back the
+/// angle and crop it began with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CropTurn {
+    /// The crop and Straighten angle, in degrees, when the drag began.
+    crop: [f32; 4],
+    angle: f32,
+    /// Where Straighten turns the photo about, in the pointer's units.
+    pivot: [f32; 2],
+    /// The pointer's last direction from the pivot, in radians clockwise from level
+    /// with y down, once it has been at least [`Self::STILL`] from the pivot, and how
+    /// far it has turned since the press, held so the angle stays within Straighten's
+    /// limits.
+    last: Option<f32>,
+    turned: f32,
+}
+
+impl CropTurn {
+    /// The pointer nearer the pivot than this, in its units, turns nothing: its
+    /// direction there is mostly noise.
+    const STILL: f32 = 2.;
+
+    /// A turn pressed at `press`, with the crop at `crop` and Straighten at `angle`
+    /// degrees, the photo turning about `pivot`, in the pointer's units.
+    pub fn new(crop: [f32; 4], angle: f32, pivot: [f32; 2], press: [f32; 2]) -> Self {
+        let (dx, dy) = (press[0] - pivot[0], press[1] - pivot[1]);
+        CropTurn {
+            crop,
+            angle,
+            pivot,
+            last: (dx.hypot(dy) >= Self::STILL).then(|| dy.atan2(dx)),
+            turned: 0.,
+        }
+    }
+
+    /// Where the photo turns about, in the pointer's units.
+    pub fn pivot(&self) -> [f32; 2] {
+        self.pivot
+    }
+
+    /// Follows the pointer to `p`, and returns the Straighten angle, in degrees within
+    /// [`STRAIGHTEN_LIMIT`], and the crop on a photo `photo` across (the straightened
+    /// photo's width and height, any unit) that it makes. Going round past the limit
+    /// turns no further, and coming back turns back at once.
+    pub fn follow(&mut self, p: [f32; 2], photo: [f32; 2]) -> (f32, [f32; 4]) {
+        let (dx, dy) = (p[0] - self.pivot[0], p[1] - self.pivot[1]);
+        if dx.hypot(dy) >= Self::STILL {
+            let now = dy.atan2(dx);
+            if let Some(last) = self.last {
+                let step = (now - last + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+                    - std::f32::consts::PI;
+                let limit = STRAIGHTEN_LIMIT.to_radians();
+                let start = self.angle.to_radians();
+                self.turned = (self.turned + step).clamp(-limit - start, limit - start);
+            }
+            self.last = Some(now);
+        }
+        let angle =
+            (self.angle + self.turned.to_degrees()).clamp(-STRAIGHTEN_LIMIT, STRAIGHTEN_LIMIT);
+        (angle, turned_crop(self.crop, self.angle, angle, photo))
+    }
+}
+
+/// Where the point of the photo at `p` (0–1 of the straightened frame, `photo` across,
+/// any unit) with Straighten at `from` degrees is with Straighten at `to` instead.
+/// Straighten draws a point of the photo, in pixels from its centre, at
+/// zoom · R(angle) · that from the frame's centre ([`straighten_zoom`]), R turning
+/// clockwise with y down. A point near the frame's edge can land outside 0–1.
+pub fn turned_point(p: [f32; 2], from: f32, to: f32, photo: [f32; 2]) -> [f32; 2] {
+    let k = straighten_zoom(to, photo) / straighten_zoom(from, photo);
+    let (s, c) = (to - from).to_radians().sin_cos();
+    let (x, y) = ((p[0] - 0.5) * photo[0], (p[1] - 0.5) * photo[1]);
+    [
+        k * (c * x - s * y) / photo[0] + 0.5,
+        k * (s * x + c * y) / photo[1] + 0.5,
+    ]
+}
+
+/// `crop`, on a photo Straighten turned by `from` degrees, on the same part of the
+/// photo turned by `to` degrees instead: its centre stays on the same point of the
+/// photo and its size on the photo stays the same, so it grows or shrinks in 0–1
+/// coordinates with Straighten's enlargement. Where that leaves no room, it shrinks
+/// about its centre to fit the photo, keeping its ratio; only a crop held at its
+/// smallest, or whose centre has left the photo, moves back onto it. A side held to
+/// [`Recipe::MIN_CROP_SIZE`] grows the other alike, so the ratio stays where it can.
+/// `photo` is the straightened photo's width and height, which the crop's 0–1
+/// coordinates span. A crop reaching past the photo (`xmp/crop.rs`) is left as it is,
+/// as Straighten's slider leaves it.
+pub fn turned_crop(crop: [f32; 4], from: f32, to: f32, photo: [f32; 2]) -> [f32; 4] {
+    if from == to || !crop.iter().all(|v| (0. ..=1.).contains(v)) {
+        return crop;
+    }
+    let k = straighten_zoom(to, photo) / straighten_zoom(from, photo);
+    let centre = [(crop[0] + crop[2]) / 2., (crop[1] + crop[3]) / 2.];
+    let [cx, cy] = turned_point(centre, from, to, photo);
+    // The same size on the photo, at least the smallest crop either way, both sides
+    // grown alike so the ratio stays.
+    let (w, h) = (k * (crop[2] - crop[0]), k * (crop[3] - crop[1]));
+    let grow = (MIN_SIZE / w).max(MIN_SIZE / h).max(1.);
+    let (w, h) = (w * grow, h * grow);
+    // Shrunk evenly about its centre where the photo has no room for it, but never
+    // below the smallest crop; only then does the centre move, back onto the photo.
+    let (cx, cy) = (cx.clamp(0., 1.), cy.clamp(0., 1.));
+    let room = (2. * cx.min(1. - cx) / w)
+        .min(2. * cy.min(1. - cy) / h)
+        .min(1.)
+        .max((MIN_SIZE / w).max(MIN_SIZE / h));
+    let (w, h) = ((w * room).min(1.), (h * room).min(1.));
     let cx = cx.clamp(w / 2., 1. - w / 2.);
     let cy = cy.clamp(h / 2., 1. - h / 2.);
     at_least_minimum([cx - w / 2., cy - h / 2., cx + w / 2., cy + h / 2.])
@@ -767,12 +969,60 @@ mod tests {
         assert_eq!(c, start);
     }
 
+    /// Near the photo's edge a turned crop shrinks about the point it stays on rather
+    /// than sliding off it (Codex review: [0.7, 0.55, 0.9, 0.75] turned by 45° on a
+    /// square photo was centred at 0.86 instead of 0.95 down).
+    #[test]
+    fn a_turned_crop_near_the_edge_shrinks_about_its_centre() {
+        let c = turned_crop([0.7, 0.55, 0.9, 0.75], 0., 45., [1000., 1000.]);
+        assert_near(centre(c).0, 0.65, "x");
+        assert_near(centre(c).1, 0.95, "y");
+        assert_near(c[3], 1., "against the bottom");
+        assert_near(c[2] - c[0], c[3] - c[1], "still square");
+    }
+
+    /// A crop turned down to its smallest grows both ways, keeping its ratio (Codex
+    /// review: a 0.01 × 0.5 crop turned from 45° to 0° kept only its width).
+    #[test]
+    fn a_turned_crop_at_its_smallest_keeps_its_ratio() {
+        let start = [0., 0.25, 0.01, 0.75];
+        let c = turned_crop(start, 45., 0., [1000., 1000.]);
+        assert!(valid(c), "{c:?}");
+        assert_near((c[2] - c[0]) / (c[3] - c[1]), 0.02, "ratio");
+    }
+
+    /// A new part of the drag carries on from the pointer as it was when the last crop
+    /// was made, so the movement in the frame Alt or Shift changes is not lost (Codex
+    /// review).
+    #[test]
+    fn a_modifier_changed_mid_drag_keeps_that_frames_movement() {
+        let start = [0.2, 0.2, 0.6, 0.6];
+        let size = [400., 400.];
+        let mut drag = CropDrag::new(start, Handle::new(1, 0), false, false);
+        drag.follow_modifiers(false, false, start, [40., 0.]);
+        let c = drag.crop([40., 0.], size, None);
+        assert_near(c[2], 0.7, "first frame");
+        drag.follow_modifiers(true, false, c, [80., 0.]);
+        let c = drag.crop([80., 0.], size, None);
+        assert_near(
+            c[2] - c[0],
+            0.7,
+            "the second frame's 0.1 each way, about the centre",
+        );
+        assert_near(c[2], 0.8, "right");
+    }
+
     #[test]
     fn alt_pressed_or_released_starts_the_next_part_from_the_crop_as_it_is() {
-        let mut drag = CropDrag::new([0.2, 0.2, 0.6, 0.6], Some(Handle { x: 1, y: 0 }), false);
-        drag.follow_alt(false, [0.2, 0.2, 0.7, 0.6], [30., 0.]);
+        let mut drag = CropDrag::new(
+            [0.2, 0.2, 0.6, 0.6],
+            Some(Handle { x: 1, y: 0 }),
+            false,
+            false,
+        );
+        drag.follow_modifiers(false, false, [0.2, 0.2, 0.7, 0.6], [30., 0.]);
         assert_eq!(drag.start, [0.2, 0.2, 0.6, 0.6], "no change, no new part");
-        drag.follow_alt(true, [0.2, 0.2, 0.7, 0.6], [30., 0.]);
+        drag.follow_modifiers(true, false, [0.2, 0.2, 0.7, 0.6], [30., 0.]);
         assert_eq!(
             drag,
             CropDrag {
@@ -780,12 +1030,14 @@ mod tests {
                 handle: Some(Handle { x: 1, y: 0 }),
                 from: [30., 0.],
                 about_centre: true,
+                keep_ratio: false,
+                moved: [30., 0.],
             }
         );
         // Moving the whole crop ignores Alt.
-        let mut drag = CropDrag::new([0.2, 0.2, 0.6, 0.6], None, true);
+        let mut drag = CropDrag::new([0.2, 0.2, 0.6, 0.6], None, true, false);
         assert!(!drag.about_centre);
-        drag.follow_alt(true, [0.3, 0.2, 0.7, 0.6], [30., 0.]);
+        drag.follow_modifiers(true, false, [0.3, 0.2, 0.7, 0.6], [30., 0.]);
         assert_eq!(drag.from, [0., 0.]);
     }
 
@@ -818,7 +1070,7 @@ mod tests {
         let moved = [40., 0.];
         let d = [0.1, 0.];
         // Free: the side moves.
-        let drag = CropDrag::new(start, right, false);
+        let drag = CropDrag::new(start, right, false, false);
         assert_eq!(drag.crop(moved, size, None), drag_sides(start, right, d));
         // Locked: from the opposite side.
         assert_eq!(
@@ -826,22 +1078,31 @@ mod tests {
             resize_locked(start, Handle { x: 1, y: 0 }, d, 1., 2.)
         );
         // Alt: about the centre, locked or not.
-        let drag = CropDrag::new(start, right, true);
+        let drag = CropDrag::new(start, right, true, false);
         for ratio in [None, Some(1.)] {
             assert_eq!(
                 drag.crop(moved, size, ratio),
                 resize_about_centre(start, Handle { x: 1, y: 0 }, d, ratio, 2.)
             );
         }
-        // A later part of the drag starts from where the pointer was then.
-        let mut drag = CropDrag::new(start, right, false);
-        drag.follow_alt(true, start, [20., 0.]);
+        // A later part of the drag starts from where the pointer was at the frame
+        // before, which made the crop it starts from.
+        let mut drag = CropDrag::new(start, right, false, false);
+        drag.follow_modifiers(false, false, start, [20., 0.]);
+        let then = drag.crop([20., 0.], size, None);
+        drag.follow_modifiers(true, false, then, [60., 0.]);
         assert_eq!(
             drag.crop([60., 0.], size, None),
+            resize_about_centre(then, Handle { x: 1, y: 0 }, d, None, 2.)
+        );
+        let mut drag = CropDrag::new(start, right, false, false);
+        drag.follow_modifiers(true, false, start, [40., 0.]);
+        assert_eq!(
+            drag.crop([40., 0.], size, None),
             resize_about_centre(start, Handle { x: 1, y: 0 }, d, None, 2.)
         );
         // The whole crop moved while locked is fitted to the ratio.
-        let drag = CropDrag::new(start, None, false);
+        let drag = CropDrag::new(start, None, false, false);
         let moved_crop = drag_sides(start, None, d);
         assert_eq!(
             drag.crop(moved, size, Some(0.5)),
@@ -875,7 +1136,7 @@ mod tests {
     #[test]
     fn crops_the_rules_make_pass_validation() {
         // The bottom dragged past the top.
-        let drag = CropDrag::new([0.25, 0.4, 0.75, 0.6], Handle::new(0, 1), false);
+        let drag = CropDrag::new([0.25, 0.4, 0.75, 0.6], Handle::new(0, 1), false, false);
         let c = drag.crop([0., -400.], [400., 400.], None);
         assert!(valid(c), "drag: {c:?}");
         // A sliver fitted to a square.
@@ -923,7 +1184,7 @@ mod tests {
                 _ => Some(0.1 + 9.9 * u()),
             };
             let handle = Handle::ALL.get((u() * 9.) as usize).copied();
-            let drag = CropDrag::new(start, handle, u() < 0.5);
+            let drag = CropDrag::new(start, handle, u() < 0.5, u() < 0.5);
             let moved = [(u() - 0.5) * 3. * photo[0], (u() - 0.5) * 3. * photo[1]];
             let c = drag.crop(moved, photo, ratio);
             assert!(
@@ -940,6 +1201,10 @@ mod tests {
             let c = swap_orientation(start, photo);
             assert!(valid(c), "swap {start:?} {photo:?}: {c:?}");
             assert!(on_photo(c), "swap {start:?} {photo:?}: {c:?}");
+            let (from, to) = ((u() - 0.5) * 90., (u() - 0.5) * 90.);
+            let c = turned_crop(start, from, to, photo);
+            assert!(valid(c), "turn {start:?} {from} {to} {photo:?}: {c:?}");
+            assert!(on_photo(c), "turn {start:?} {from} {to} {photo:?}: {c:?}");
         }
     }
 
@@ -979,7 +1244,7 @@ mod tests {
                 _ => Some(0.1 + 9.9 * u()),
             };
             let handle = Handle::ALL.get((u() * 9.) as usize).copied();
-            let drag = CropDrag::new(start, handle, u() < 0.5);
+            let drag = CropDrag::new(start, handle, u() < 0.5, u() < 0.5);
             let moved = [(u() - 0.5) * 3. * photo[0], (u() - 0.5) * 3. * photo[1]];
             let c = drag.crop(moved, photo, ratio);
             assert!(
@@ -994,6 +1259,149 @@ mod tests {
             let c = swap_orientation(start, photo);
             assert!(valid(c), "swap {start:?} {photo:?}: {c:?}");
         }
+    }
+
+    #[test]
+    fn a_press_takes_a_handle_a_side_the_crop_or_the_photos_angle() {
+        let crop = [100., 100., 300., 200.];
+        let at = |x: f32, y: f32| Grip::pressed(crop, [x, y], REACH, 8.);
+        // Within reach of a handle, inside or out.
+        assert_eq!(at(95., 95.), Grip::Handle(Handle { x: -1, y: -1 }));
+        assert_eq!(at(320., 150.), Grip::Handle(Handle { x: 1, y: 0 }));
+        // Anywhere along a side, just inside or outside it.
+        assert_eq!(at(150., 106.), Grip::Handle(Handle { x: 0, y: -1 }));
+        assert_eq!(at(150., 94.), Grip::Handle(Handle { x: 0, y: -1 }));
+        assert_eq!(at(294., 130.), Grip::Handle(Handle { x: 1, y: 0 }));
+        // Inside, away from them: the whole crop. Outside: the angle, past a side's
+        // reach or beyond its corners.
+        assert_eq!(at(150., 130.), Grip::Move);
+        assert_eq!(at(150., 80.), Grip::Turn);
+        assert_eq!(at(340., 60.), Grip::Turn);
+        assert_eq!(at(50., 150.), Grip::Turn);
+        assert_eq!(at(320., 150.).handle(), Some(Handle { x: 1, y: 0 }));
+        assert_eq!(Grip::Turn.handle(), None);
+    }
+
+    /// Shift on a free crop keeps the ratio it had when it was pressed, or when Shift
+    /// went down; a locked crop keeps its own; moving the whole crop ignores it.
+    #[test]
+    fn shift_keeps_a_free_crops_ratio() {
+        let start = [0.2, 0.2, 0.6, 0.4];
+        let size = [400., 400.];
+        let corner = Handle::new(1, 1);
+        let ratio = |c: [f32; 4]| (c[2] - c[0]) / (c[3] - c[1]);
+        let drag = CropDrag::new(start, corner, false, true);
+        let c = drag.crop([40., 0.], size, None);
+        assert_near(ratio(c), 2., "kept");
+        assert_eq!([c[0], c[1]], [0.2, 0.2], "from the opposite corner");
+        let c = drag.crop([40., 0.], size, Some(1.));
+        assert_near(ratio(c), 1., "the lock's own");
+        // Pressed mid-drag: the ratio then, without re-applying earlier movement.
+        let mut drag = CropDrag::new(start, corner, false, false);
+        drag.follow_modifiers(false, false, start, [0., 80.]);
+        let then = drag.crop([0., 80.], size, None);
+        assert_near(ratio(then), 1., "free so far");
+        drag.follow_modifiers(false, true, then, [0., 80.]);
+        let c = drag.crop([40., 80.], size, None);
+        assert_near(ratio(c), 1., "kept from then");
+        assert_near(
+            c[2],
+            0.65,
+            "grew by half of the x move along the 1:1 diagonal",
+        );
+        assert_near(c[3], 0.65, "no vertical jump from the earlier frame");
+        // With Alt too: about the centre.
+        let drag = CropDrag::new(start, corner, true, true);
+        let c = drag.crop([40., 0.], size, None);
+        assert_near(ratio(c), 2., "kept about the centre");
+        assert_near(centre(c).0, 0.4, "centre");
+        let drag = CropDrag::new(start, None, false, true);
+        assert!(!drag.keep_ratio);
+    }
+
+    /// On a square photo, turning by 90° moves a crop to the right of the centre below
+    /// it; any turn keeps the crop's size on the photo, and turning back gives back
+    /// the crop exactly.
+    #[test]
+    fn a_turned_crop_stays_on_the_same_part_of_the_photo() {
+        let photo = [1000., 1000.];
+        let crop = [0.6, 0.45, 0.7, 0.55];
+        assert_eq!(turned_crop(crop, 3., 3., photo), crop);
+        // Within the limits and about the same zoom at ±45°: a quarter turn by halves.
+        let c = turned_crop(turned_crop(crop, 0., 45., photo), 45., 90., photo);
+        assert_near(centre(c).0, 0.5, "x");
+        assert_near(centre(c).1, 0.65, "below");
+        // Its size on the photo: 0–1 sizes grow with Straighten's enlargement.
+        let c = turned_crop(crop, 0., 10., photo);
+        let k = straighten_zoom(10., photo);
+        assert_near(c[2] - c[0], 0.1 * k, "width");
+        assert_near(c[3] - c[1], 0.1 * k, "height");
+        // The whole photo stays the whole photo.
+        assert_eq!(
+            turned_crop([0., 0., 1., 1.], 0., 10., photo),
+            [0., 0., 1., 1.]
+        );
+        // A wide crop that no longer fits shrinks at its ratio about its centre, on
+        // the photo.
+        let wide = [0., 0.4, 1., 0.6];
+        let c = turned_crop(wide, 0., 20., [3000., 2000.]);
+        assert_near(c[2] - c[0], 1., "as wide as the photo");
+        assert_near(centre(c).0, 0.5, "centre x");
+        assert_near(centre(c).1, 0.5, "centre y");
+        assert_near((c[2] - c[0]) / (c[3] - c[1]), 5., "ratio");
+        // Past the photo: left alone.
+        let past = [-0.03, 0.1, 1.03, 0.9];
+        assert_eq!(turned_crop(past, 0., 5., photo), past);
+    }
+
+    /// The angle follows the pointer around the pivot, clockwise for a positive angle,
+    /// stops at Straighten's limits and turns back at once from there.
+    #[test]
+    fn a_turn_follows_the_pointer_around_the_pivot() {
+        let photo = [400., 400.];
+        let crop = [0.25, 0.25, 0.75, 0.75];
+        let mut turn = CropTurn::new(crop, 2., [200., 200.], [400., 200.]);
+        // A quarter of the way clockwise round, a little at a time.
+        let (a, _) = turn.follow([400., 220.], photo);
+        assert_near(a, 2. + (20f32).atan2(200.).to_degrees(), "a little");
+        let (a, _) = turn.follow([200., 400.], photo);
+        assert_eq!(a, STRAIGHTEN_LIMIT, "held at the limit");
+        // An eighth of a turn back from there: 45° less, not first back to the limit.
+        let (a, _) = turn.follow([400., 400.], photo);
+        assert_near(a, 0., "back at once");
+        // The pointer on the pivot turns nothing.
+        let (b, _) = turn.follow([200., 200.], photo);
+        assert_eq!(a, b);
+        // Turned a little and back where it began: the angle and crop it began with.
+        let mut turn = CropTurn::new(crop, 2., [200., 200.], [400., 200.]);
+        turn.follow([400., 260.], photo);
+        let (a, c) = turn.follow([400., 200.], photo);
+        assert_eq!(a, 2.);
+        assert_eq!(c, crop);
+    }
+
+    /// Pressing on or within `STILL` of the pivot (possible when an off-centre crop
+    /// leaves the photo's centre outside it) must not jump to an arbitrary angle when the
+    /// pointer first moves away from the pivot.
+    #[test]
+    fn a_turn_pressed_near_the_pivot_does_not_jump() {
+        let photo = [400., 400.];
+        let crop = [0., 0., 0.4, 0.4];
+        let mut turn = CropTurn::new(crop, 0., [200., 200.], [200., 200.]);
+        let (a, c) = turn.follow([200., 180.], photo);
+        assert_near(
+            a,
+            0.,
+            "first move away from the pivot starts tracking there",
+        );
+        assert_eq!(c, crop);
+        let (a, _) = turn.follow([220., 180.], photo);
+        assert_near(a, 45., "clockwise from straight up to up-right");
+        // Within STILL on one side of the pivot, then moved out the opposite side.
+        let mut turn = CropTurn::new(crop, 0., [200., 200.], [199., 200.]);
+        let (a, c) = turn.follow([220., 200.], photo);
+        assert_near(a, 0., "sub-threshold press angle is ignored");
+        assert_eq!(c, crop);
     }
 
     #[test]

@@ -1129,3 +1129,647 @@ fn a_locked_side_dragged_out_grows_the_crop() {
     assert_near(c[2], 1., "right at the edge");
     editor.document.edit.recipe().validate().unwrap();
 }
+
+/// Presses at `from` and moves the pointer through `path`, a frame each, then releases it
+/// where it ends, with `modifiers` held throughout.
+fn drag_pointer(
+    ctx: &egui::Context,
+    editor: &mut Editor,
+    from: egui::Pos2,
+    path: &[egui::Pos2],
+    modifiers: egui::Modifiers,
+) {
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers,
+    };
+    viewport_frame_with(
+        ctx,
+        editor,
+        vec![egui::Event::PointerMoved(from), button(from, true)],
+        modifiers,
+    );
+    let mut last = from;
+    for &to in path {
+        viewport_frame_with(ctx, editor, vec![egui::Event::PointerMoved(to)], modifiers);
+        last = to;
+    }
+    viewport_frame_with(ctx, editor, vec![button(last, false)], modifiers);
+}
+
+/// Outside the crop, away from its handles and sides, the pointer is the turn's curved
+/// arrow, which is drawn, so the system's is hidden; on the backdrop around the photo
+/// too. Anywhere along a side, just inside or outside it, it is that side's arrows.
+/// With Cmd held over the photo it is still the ruler's crosshair.
+#[test]
+fn the_pointer_turns_outside_the_crop_and_resizes_along_its_sides() {
+    use egui::CursorIcon;
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_crop(&ctx, "free", [0.2, 0.2, 0.8, 0.8]);
+    let rect = editor.view.shown_rect.expect("the photo is drawn");
+    let at = |x: f32, y: f32| rect.min + egui::vec2(x, y) * rect.size();
+    let hover = |editor: &mut Editor, p: egui::Pos2, m: egui::Modifiers| {
+        viewport_frame_with(&ctx, editor, vec![egui::Event::PointerMoved(p)], m)
+    };
+    let none = egui::Modifiers::NONE;
+    for (p, cursor) in [
+        (at(0.05, 0.5), CursorIcon::None),
+        (at(0.5, 0.05), CursorIcon::None),
+        (at(0.95, 0.95), CursorIcon::None),
+        (rect.center_top() - egui::vec2(0., 10.), CursorIcon::None),
+        // Along the left side, far from its handle, just outside and inside it.
+        (
+            at(0.2, 0.3) - egui::vec2(5., 0.),
+            CursorIcon::ResizeHorizontal,
+        ),
+        (
+            at(0.2, 0.7) + egui::vec2(5., 0.),
+            CursorIcon::ResizeHorizontal,
+        ),
+        (
+            at(0.35, 0.8) + egui::vec2(0., 5.),
+            CursorIcon::ResizeVertical,
+        ),
+        (at(0.5, 0.5), CursorIcon::Grab),
+    ] {
+        assert_eq!(hover(&mut editor, p, none), cursor, "at {p:?}");
+    }
+    assert_eq!(
+        hover(&mut editor, at(0.05, 0.5), egui::Modifiers::COMMAND),
+        CursorIcon::Crosshair
+    );
+}
+
+/// A drag outside the crop turns the photo by as much as the pointer goes round its
+/// centre, clockwise for a positive Straighten, as one History step named by its
+/// angle; the crop stays on the part of the photo it was on. Undo gives back both.
+#[test]
+fn a_drag_outside_the_crop_turns_the_photo_as_one_step() {
+    let ctx = egui::Context::default();
+    let start = [0.3, 0.3, 0.6, 0.6];
+    let mut editor = editor_with_crop(&ctx, "free", start);
+    let before = editor.document.edit.history().steps().1;
+    let rect = editor.view.shown_rect.expect("the photo is drawn");
+    let centre = rect.center();
+    // From level with the centre on the right, clockwise round by 10°, in steps.
+    let r = rect.width() * 0.45;
+    let point = |deg: f32| centre + egui::Vec2::angled(deg.to_radians()) * r;
+    let path: Vec<egui::Pos2> = (1..=5).map(|i| point(2. * i as f32)).collect();
+    drag_pointer(&ctx, &mut editor, point(0.), &path, egui::Modifiers::NONE);
+    let recipe = editor.document.edit.recipe();
+    assert_near(recipe.straighten, 10., "turned clockwise");
+    let c = recipe.crop;
+    assert!(c != start, "the crop followed the photo");
+    let (steps, applied) = editor.document.edit.history().steps();
+    assert_eq!(applied, before + 1, "one step");
+    assert_eq!(
+        (
+            steps[applied - 1].name.as_str(),
+            steps[applied - 1].value.as_str()
+        ),
+        ("Straighten", "+10.00")
+    );
+    assert!(editor.view.crop_turn.is_none(), "let go");
+    editor.undo();
+    assert_eq!(editor.document.edit.recipe().straighten, 0.);
+    assert_eq!(editor.document.edit.recipe().crop, start);
+}
+
+/// Shift held on a free crop's corner keeps the ratio the crop had, as Lightroom does,
+/// and the crop resizes from the opposite corner.
+#[test]
+fn a_shift_drag_keeps_a_free_crops_ratio() {
+    let ctx = egui::Context::default();
+    let start = [0.2, 0.2, 0.6, 0.4];
+    let mut editor = editor_with_crop(&ctx, "free", start);
+    assert_eq!(editor.crop_constraint(), None);
+    drag_crop(
+        &ctx,
+        &mut editor,
+        (1, 1),
+        &[(egui::vec2(0.2, 0.), egui::Modifiers::SHIFT)],
+    );
+    let c = editor.document.edit.recipe().crop;
+    assert_near((c[2] - c[0]) / (c[3] - c[1]), 2., &format!("{c:?}"));
+    assert_eq!([c[0], c[1]], [0.2, 0.2]);
+    assert!(c[2] > 0.65, "{c:?}: grew");
+    // Without Shift the same drag widens it alone.
+    let mut editor = editor_with_crop(&ctx, "free", start);
+    drag_crop(
+        &ctx,
+        &mut editor,
+        (1, 1),
+        &[(egui::vec2(0.2, 0.), egui::Modifiers::NONE)],
+    );
+    let c = editor.document.edit.recipe().crop;
+    assert_near(c[3] - c[1], 0.2, &format!("{c:?}"));
+}
+
+/// The Crop tool's overlay on a bright photo, to look at: the pointer outside the crop
+/// (the turn's drawn arrow), on a side, and partway through a turn (the angle beside
+/// the pointer and the grid). `RAWMAKASE_UI_SHOTS=<dir>` writes them.
+#[test]
+fn shots_of_the_crop_tool() {
+    use eframe::egui::{Color32, Pos2, Vec2};
+    let Some(dir) = std::env::var_os("RAWMAKASE_UI_SHOTS").map(std::path::PathBuf::from) else {
+        return;
+    };
+    std::fs::create_dir_all(&dir).expect("the shots folder");
+    let size = Vec2::new(720., 480.);
+    // The photo's place, set by the viewport's own layout once drawn.
+    let shown = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+    let new_harness = || {
+        let shown = shown.clone();
+        egui_kittest::Harness::builder()
+            .with_size(size)
+            .with_pixels_per_point(2.)
+            .wgpu()
+            .build_ui_state(
+                move |ui, editor: &mut Option<Editor>| {
+                    let editor = editor.get_or_insert_with(|| {
+                        crate::app::install_fonts(ui.ctx(), &fastframe_text::detect());
+                        crate::app::ui::icons::install(ui.ctx());
+                        let mut e = editor_for_crop_drags(ui.ctx(), "free");
+                        e.module = crate::app::Module::Develop;
+                        // A bright sky over darker ground, where a white frame alone is
+                        // lost.
+                        let (w, h) = (300, 200);
+                        let pixels = (0..w * h)
+                            .map(|i| {
+                                let y = i / w;
+                                if y < 120 {
+                                    Color32::from_gray(235 - (y / 6) as u8)
+                                } else {
+                                    Color32::from_rgb(70, 85, 60)
+                                }
+                            })
+                            .collect();
+                        e.preview.texture = Some(
+                            ui.ctx()
+                                .load_texture(
+                                    "photo",
+                                    egui::ColorImage::new([w, h], pixels),
+                                    egui::TextureOptions::LINEAR,
+                                )
+                                .into(),
+                        );
+                        e.document
+                            .edit
+                            .change(None, |r| r.crop = [0.2, 0.15, 0.75, 0.8]);
+                        e.view.set_tool(crate::app::develop::state::Tool::Crop);
+                        e
+                    });
+                    let frame = editor.begin_edit_frame();
+                    editor.viewport_ui(ui);
+                    editor.finish_edit_frame(frame, ui.ctx());
+                    if let Some(r) = editor.view.shown_rect {
+                        shown.set(r);
+                    }
+                },
+                None,
+            )
+    };
+    let save = |harness: &mut egui_kittest::Harness<'_, Option<Editor>>, name: &str| {
+        let image = harness.render().expect("wgpu could not draw the shot");
+        image
+            .save(dir.join(format!("crop-{name}.png")))
+            .expect("the shot");
+    };
+    let at = |x: f32, y: f32| {
+        let r = shown.get();
+        r.min + Vec2::new(x, y) * r.size()
+    };
+    for (name, x, y) in [("turn-pointer", 0.9, 0.3), ("side-pointer", 0.75, 0.55)] {
+        let mut harness = new_harness();
+        harness.run_steps(6);
+        harness.hover_at(at(x, y));
+        harness.run_steps(2);
+        save(&mut harness, name);
+    }
+    // Held outside the crop and taken a little way round, clockwise.
+    let mut harness = new_harness();
+    harness.run_steps(6);
+    let centre = shown.get().center();
+    let r = shown.get().width() * 0.45;
+    let point = |deg: f32| centre + Vec2::angled(deg.to_radians()) * r;
+    let press = |pos: Pos2, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    harness.hover_at(point(-20.));
+    harness.input_mut().events.push(press(point(-20.), true));
+    harness.run_steps(1);
+    for deg in [-18., -16., -15.] {
+        harness.hover_at(point(deg));
+        harness.run_steps(1);
+    }
+    save(&mut harness, "turning");
+}
+
+/// Closing the Crop tool partway through a turn or a resize (Esc while the button is
+/// held) ends the gesture, so when Crop opens again no drag is held over from it,
+/// which would keep the overlay showing as if dragged.
+#[test]
+fn closing_crop_mid_drag_leaves_no_drag_behind() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_crop(&ctx, "free", [0.3, 0.3, 0.6, 0.6]);
+    let rect = editor.view.shown_rect.expect("the photo is drawn");
+    let outside = rect.min + egui::vec2(0.9, 0.5) * rect.size();
+    let button = |pos| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    };
+    viewport_frame(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::PointerMoved(outside), button(outside)],
+    );
+    viewport_frame(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::PointerMoved(outside + egui::vec2(0., 30.))],
+    );
+    assert!(editor.view.crop_turn.is_some(), "turning");
+    editor.view.toggle(crate::app::develop::state::Tool::Crop);
+    assert!(editor.view.crop_turn.is_none() && editor.view.crop_drag.is_none());
+    editor.view.crop_drag = Some(crate::app::develop::tools::crop_drag::CropDrag::new(
+        [0.3, 0.3, 0.6, 0.6],
+        None,
+        false,
+        false,
+    ));
+    editor.view.set_tool(crate::app::develop::state::Tool::None);
+    assert!(editor.view.crop_drag.is_none());
+}
+
+/// On a locked crop Shift does nothing: pressed partway through a drag, the crop ends
+/// where the same drag without it leaves it (Codex review: it started a new part of
+/// the drag and lost that frame's movement).
+#[test]
+fn shift_mid_drag_leaves_a_locked_crop_alone() {
+    let ctx = egui::Context::default();
+    let none = egui::Modifiers::NONE;
+    let shift = egui::Modifiers::SHIFT;
+    let mut crops = Vec::new();
+    for second in [none, shift] {
+        let mut editor = editor_with_crop(&ctx, "original", [0.2, 0.2, 0.6, 0.6]);
+        assert!(editor.crop_constraint().is_some(), "locked");
+        drag_crop(
+            &ctx,
+            &mut editor,
+            (1, 0),
+            &[
+                (egui::vec2(0.05, 0.), none),
+                (egui::vec2(0.1, 0.), second),
+                (egui::vec2(0.15, 0.), second),
+            ],
+        );
+        crops.push(editor.document.edit.recipe().crop);
+    }
+    assert_eq!(crops[0], crops[1]);
+}
+
+/// The corners of the meshes drawn with `texture` in a frame of the viewport.
+fn texture_corners(
+    ctx: &egui::Context,
+    editor: &mut Editor,
+    texture: egui::TextureId,
+) -> Vec<Vec<egui::Pos2>> {
+    let frame = editor.begin_edit_frame();
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::splat(400.),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            editor.viewport_ui(ui);
+        },
+    );
+    editor.finish_edit_frame(frame, ctx);
+    let mut output = output;
+    output.textures_delta.clear();
+    output
+        .shapes
+        .into_iter()
+        .filter_map(|s| match s.shape {
+            egui::Shape::Mesh(m) if m.texture_id == texture => {
+                Some(m.vertices.iter().map(|v| v.pos).collect())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// While the photo is turned in the Crop tool, the last render, made at another angle,
+/// is drawn turned to the new one until the render for it lands, so the photo follows
+/// the pointer smoothly instead of jumping from render to render. Once a render at the
+/// angle shown lands it is drawn upright, filling the frame.
+#[test]
+fn a_render_at_another_angle_is_drawn_turned_until_the_next_lands() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_crop(&ctx, "free", [0.2, 0.2, 0.8, 0.8]);
+    let texture = editor.preview.texture.as_ref().expect("a render").id();
+    let rect = editor.view.shown_rect.expect("the photo is drawn");
+    editor.preview.crop = Some([0., 0., 1., 1.]);
+    editor.preview.straighten = Some(0.);
+    editor.document.edit.change(None, |r| r.straighten = 10.);
+    // Rendered as the photo is turned and flipped now, as renders record.
+    editor
+        .preview
+        .texture
+        .as_mut()
+        .expect("a render")
+        .orientation = Some(crate::app::develop::state::Orientation::of(
+        editor.document.edit.recipe(),
+    ));
+    let meshes = texture_corners(&ctx, &mut editor, texture);
+    assert_eq!(meshes.len(), 1, "{meshes:?}");
+    let [top_left, top_right] = [meshes[0][0], meshes[0][1]];
+    // Turned clockwise: its top edge runs down to the right. Enlarged by the turn, it
+    // reaches past the frame's top-left corner.
+    assert!(top_right.y > top_left.y + 10., "{:?}", meshes[0]);
+    assert!(
+        top_left.x < rect.left() && top_left.y < rect.top(),
+        "{top_left:?} {rect:?}"
+    );
+    // At the angle rendered: upright over the frame.
+    editor.preview.straighten = Some(10.);
+    let meshes = texture_corners(&ctx, &mut editor, texture);
+    // Snapped to whole pixels as drawn.
+    assert!(
+        meshes[0][0].distance(rect.left_top()) < 0.5,
+        "{:?}",
+        meshes[0]
+    );
+    // Outside the Crop tool the render is cropped, and drawn as it is.
+    editor.preview.straighten = Some(0.);
+    editor.view.set_tool(crate::app::develop::state::Tool::None);
+    let meshes = texture_corners(&ctx, &mut editor, texture);
+    assert!(
+        meshes.iter().all(|m| m[0].x <= m[1].x && m[0].y == m[1].y),
+        "{meshes:?}"
+    );
+}
+
+/// A render waiting on a flip is not drawn turned: Flip turns Straighten the other way,
+/// and the old render is of the photo unflipped, so turning it would show a turn that
+/// never happened (Codex review). Nor does a 100% region, rendered at the old angle,
+/// cover the render drawn turned (Codex review: below Fit, Crop keeps a region).
+#[test]
+fn only_a_render_of_the_photo_as_shown_is_drawn_turned_and_alone() {
+    use crate::app::develop::state::{Orientation, TextureMode};
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_crop(&ctx, "free", [0.2, 0.2, 0.8, 0.8]);
+    let texture = editor.preview.texture.as_ref().expect("a render").id();
+    let rect = editor.view.shown_rect.expect("the photo is drawn");
+    editor.preview.crop = Some([0., 0., 1., 1.]);
+    editor.preview.straighten = Some(30.);
+    editor.document.edit.change(None, |r| r.straighten = -30.);
+    let flipped = |flip_x| Orientation {
+        turns: 0,
+        flip_x,
+        flip_y: false,
+    };
+    // Rendered unflipped; the photo is now flipped.
+    editor.document.edit.change(None, |r| r.flip_x = true);
+    editor
+        .preview
+        .texture
+        .as_mut()
+        .expect("a render")
+        .orientation = Some(flipped(false));
+    let meshes = texture_corners(&ctx, &mut editor, texture);
+    assert!(
+        meshes[0][0].distance(rect.left_top()) < 0.5,
+        "{:?}",
+        meshes[0]
+    );
+    // Rendered flipped, at another angle: drawn turned, and the region over it is not.
+    editor
+        .preview
+        .texture
+        .as_mut()
+        .expect("a render")
+        .orientation = Some(flipped(true));
+    let region: crate::app::develop::state::Picture = ctx
+        .load_texture(
+            "region",
+            egui::ColorImage::filled([300, 200], egui::Color32::RED),
+            egui::TextureOptions::LINEAR,
+        )
+        .into();
+    let region_id = region.id();
+    editor.preview.region = Some(region);
+    editor.preview.mode = TextureMode::Region([0, 0, 300, 200]);
+    editor.preview.region_frame = [300, 200];
+    editor.preview.region_straighten = Some(30.);
+    assert!(texture_corners(&ctx, &mut editor, region_id).is_empty());
+    let meshes = texture_corners(&ctx, &mut editor, texture);
+    assert!(
+        meshes[0][0].distance(rect.left_top()) > 5.,
+        "{:?}",
+        meshes[0]
+    );
+    // A region rendered at the angle shown lands, and shows, though the whole render
+    // below Fit is not rendered again (Codex review).
+    editor.preview.region_straighten = Some(-30.);
+    assert_eq!(texture_corners(&ctx, &mut editor, region_id).len(), 1);
+    // Turning back to the whole render's own angle still hides the stale region rendered
+    // at -30° until a region at +30° lands.
+    editor.document.edit.change(None, |r| r.straighten = 30.);
+    assert!(
+        texture_corners(&ctx, &mut editor, region_id).is_empty(),
+        "stale region at -30° must not cover the whole render already at +30°"
+    );
+    editor.preview.region_straighten = Some(30.);
+    assert_eq!(texture_corners(&ctx, &mut editor, region_id).len(), 1);
+}
+
+/// Pressing Cmd partway through a turn drag keeps the turn cursor instead of switching to
+/// the Straighten ruler's crosshair while still turning; with the ruler armed from the
+/// panel, hovering or dragging on the backdrop does not show the turn cursor or turn the
+/// photo.
+#[test]
+fn cmd_mid_turn_and_armed_ruler_on_backdrop_stay_consistent() {
+    use crate::app::develop::tools::crop_tool::Ruler;
+    use egui::CursorIcon;
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_crop(&ctx, "free", [0.3, 0.3, 0.7, 0.7]);
+    let rect = editor.view.shown_rect.expect("the photo is drawn");
+    let start = rect.min + egui::vec2(0.9, 0.5) * rect.size();
+    let press = egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    };
+    viewport_frame_with(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::PointerMoved(start), press],
+        egui::Modifiers::NONE,
+    );
+    let step1 = start + egui::vec2(0., 20.);
+    let cursor = viewport_frame_with(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::PointerMoved(step1)],
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(cursor, CursorIcon::None, "turning");
+    assert!(editor.view.crop_turn.is_some());
+    // Pressing Cmd mid-turn must keep the turn cursor rather than showing Crosshair.
+    let step2 = step1 + egui::vec2(0., 20.);
+    let cursor = viewport_frame_with(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::PointerMoved(step2)],
+        egui::Modifiers::COMMAND,
+    );
+    assert_eq!(cursor, CursorIcon::None, "still turning with Cmd held");
+    assert!(editor.view.crop_turn.is_some());
+    viewport_frame_with(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::PointerButton {
+            pos: step2,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        egui::Modifiers::NONE,
+    );
+    // With the Straighten ruler armed from the panel, the backdrop around the photo does
+    // not show the turn cursor or start turning the photo.
+    let angle_before = editor.document.edit.recipe().straighten;
+    editor.view.ruler = Ruler::Armed;
+    let backdrop = rect.center_top() - egui::vec2(0., 15.);
+    let cursor = viewport_frame_with(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::PointerMoved(backdrop)],
+        egui::Modifiers::NONE,
+    );
+    assert_ne!(cursor, CursorIcon::None, "no turn cursor while ruler armed");
+    drag_pointer(
+        &ctx,
+        &mut editor,
+        backdrop,
+        &[backdrop + egui::vec2(30., 0.)],
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(editor.document.edit.recipe().straighten, angle_before);
+}
+
+/// The drawn turn cursor stays visible when a turn drag leaves the viewport, and passes
+/// through the pointer even when hovering right on the photo's centre (with an off-centre
+/// crop).
+#[test]
+fn turn_cursor_draws_unclipped_outside_viewport_and_on_pivot() {
+    fn collect_arcs(
+        shape: &egui::Shape,
+        clip: egui::Rect,
+        out: &mut Vec<(egui::Pos2, egui::Rect)>,
+    ) {
+        match shape {
+            egui::Shape::Path(p) if p.points.len() == 17 => out.push((p.points[8], clip)),
+            egui::Shape::Vec(list) => {
+                for s in list {
+                    collect_arcs(s, clip, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_crop(&ctx, "free", [0., 0., 0.4, 0.4]);
+    let run = |editor: &mut Editor, events: Vec<egui::Event>| {
+        let frame = editor.begin_edit_frame();
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(600., 400.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                // Viewport occupies only the left 400×400, leaving room beside it like an
+                // inspector panel.
+                ui.allocate_ui(egui::Vec2::splat(400.), |ui| {
+                    editor.viewport_ui(ui);
+                });
+            },
+        );
+        editor.finish_edit_frame(frame, &ctx);
+        let mut output = output;
+        output.textures_delta.clear();
+        output
+    };
+    // Warm up once at the 600×400 layout so `shown_rect` reflects this viewport.
+    run(&mut editor, vec![]);
+    let rect = editor.view.shown_rect.expect("the photo is drawn");
+    let pivot = rect.center();
+    // Hovering right on the pivot: the arc's midpoint sits at the pointer, not 13 pt off.
+    let output = run(&mut editor, vec![egui::Event::PointerMoved(pivot)]);
+    let mut arcs = Vec::new();
+    for s in &output.shapes {
+        collect_arcs(&s.shape, s.clip_rect, &mut arcs);
+    }
+    assert!(!arcs.is_empty(), "turn cursor arc drawn at pivot");
+    assert!(
+        arcs.iter().all(|(m, _)| m.distance(pivot) < 0.5),
+        "expected arc midpoint at {pivot:?}, got {arcs:?}"
+    );
+    // Dragging a turn outside the viewport's right edge (into the 400..600 area): the
+    // drawn turn cursor's clip rect must still cover the pointer.
+    let start = rect.min + egui::vec2(0.9, 0.5) * rect.size();
+    run(
+        &mut editor,
+        vec![
+            egui::Event::PointerMoved(start),
+            egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let outside = egui::Pos2::new(450., start.y + 30.);
+    let output = run(&mut editor, vec![egui::Event::PointerMoved(outside)]);
+    assert_eq!(output.platform_output.cursor_icon, egui::CursorIcon::None);
+    let mut arcs = Vec::new();
+    for s in &output.shapes {
+        collect_arcs(&s.shape, s.clip_rect, &mut arcs);
+    }
+    let visible_outside = arcs
+        .iter()
+        .any(|(mid, clip)| mid.distance(outside) < 0.5 && clip.contains(outside));
+    assert!(
+        visible_outside,
+        "turn cursor must not be clipped out while dragging past the viewport edge: {arcs:?}"
+    );
+}
+
+/// Leaving a photo clears the cached Straighten angles on `PreviewState`.
+#[test]
+fn clear_document_resets_preview_straighten_angles() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_crop(&ctx, "free", [0.2, 0.2, 0.8, 0.8]);
+    editor.preview.straighten = Some(12.);
+    editor.preview.region_straighten = Some(12.);
+    editor.preview.clear_document();
+    assert_eq!(editor.preview.straighten, None);
+    assert_eq!(editor.preview.region_straighten, None);
+}

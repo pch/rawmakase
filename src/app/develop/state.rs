@@ -337,6 +337,13 @@ pub(in crate::app) struct PreviewState {
     /// The crop `texture` was rendered with, when known: until a render for a new
     /// crop lands, the old one is placed where its crop sits instead of stretched.
     pub(in crate::app) crop: Option<[f32; 4]>,
+    /// The Straighten angle `texture` was rendered with, in degrees, when known: in the
+    /// Crop tool, until a render for a new angle lands, the old one is drawn turned to
+    /// it, so turning the photo follows the pointer smoothly.
+    pub(in crate::app) straighten: Option<f32>,
+    /// The Straighten angle `region` was rendered with, in degrees, when known: one
+    /// at another angle is not drawn over the whole render turned to this one.
+    pub(in crate::app) region_straighten: Option<f32>,
     /// The orientation of the edit the photo opened with, which the Library
     /// thumbnail the minimap shows without a navigator was made from.
     pub(in crate::app) opened_orientation: Option<Orientation>,
@@ -383,6 +390,8 @@ impl Default for PreviewState {
             mode: TextureMode::Whole,
             region_frame: [1, 1],
             crop: None,
+            straighten: None,
+            region_straighten: None,
             opened_orientation: None,
             library_thumbnail: None,
             peek: Default::default(),
@@ -572,6 +581,8 @@ pub(in crate::app) struct ViewState {
     pub(in crate::app) negative_holder: Option<NegativeHolder>,
     /// A drag on the crop, from the press to the release.
     pub(in crate::app) crop_drag: Option<crate::app::develop::tools::crop_drag::CropDrag>,
+    /// A drag outside the crop that turns the photo, from the press to the release.
+    pub(in crate::app) crop_turn: Option<crate::app::develop::tools::crop_drag::CropTurn>,
     /// The aspect this photo's crop is locked to, in the Crop menu's values: the
     /// photo's own ratio (negative), a preset or Custom ratio (positive; its
     /// reciprocal after X), or 0 for unlocked (Free). It is 0 exactly when Free is
@@ -677,6 +688,7 @@ impl Default for ViewState {
             film_base_refusal: None,
             negative_holder: None,
             crop_drag: None,
+            crop_turn: None,
             aspect: crate::edit_session::crop::ORIGINAL,
             aspect_read: false,
             aspect_reloaded: false,
@@ -954,6 +966,8 @@ impl PreviewState {
         self.last_region = None;
         self.mode = TextureMode::Whole;
         self.crop = None;
+        self.straighten = None;
+        self.region_straighten = None;
         self.opened_orientation = None;
         self.library_thumbnail = None;
         self.peek = Default::default();
@@ -1108,6 +1122,13 @@ impl ViewState {
         if self.tool_slot.tool == Tool::Mask && tool != Tool::Mask {
             self.masking.left();
         }
+        // A crop drag or turn ends with the tool, even with the button still held: only
+        // the Crop tool's frame lets go of it, and one left over would hold the overlay
+        // up as if dragged when Crop opens again.
+        if tool != Tool::Crop {
+            self.crop_drag = None;
+            self.crop_turn = None;
+        }
         if tool != Tool::None {
             self.tool_slot.taken += 1;
         }
@@ -1198,6 +1219,7 @@ impl ViewState {
         self.point_color.selected = None;
         self.targeted = None;
         self.crop_drag = None;
+        self.crop_turn = None;
         self.ruler = Default::default();
         // Ends a histogram drag: the next photo starts from its own values.
         self.tone_drag = None;
