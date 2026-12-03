@@ -5,10 +5,10 @@
 //! saturated beyond sRGB is clipped only by the conversion to sRGB, not by the tone
 //! controls, so it shows as unclipped, as it does in Lightroom.
 use crate::camera_data::CameraImage;
-use crate::color::{OutputSpace, srgb_decode};
+use crate::color::melissa;
 use crate::develop::geometry::Geometry;
 use crate::model::recipe::Recipe;
-use crate::rendered::{ClipSide, HIGHLIGHT_CLIP, Rendered, SHADOW_CLIP};
+use crate::rendered::{ClipSide, Rendered};
 
 /// The view of `side` for `prophoto`, a render encoded in ProPhoto (ROMM RGB), as
 /// encoded sRGB. The highlights' is black, with each pixel's clipping channels at full
@@ -16,20 +16,17 @@ use crate::rendered::{ClipSide, HIGHLIGHT_CLIP, Rendered, SHADOW_CLIP};
 /// white. The shadows' is white, with each crushed channel taken out, so a pixel
 /// crushed in all three is black. Each channel is clipped or not, with no ramp
 /// toward the threshold, as Lightroom Classic 15.6 shows it
-/// (docs/color-pipeline.md#display). A pixel [`mark_outside`] marked has no photo, so
+/// (docs/color-pipeline.md#display). Each channel is judged by [`ClipSide::clips`]
+/// in [`melissa`] RGB. A pixel [`mark_outside`] marked has no photo, so
 /// it shows as unclipped: Lightroom leaves those corners out of its view.
 pub(crate) fn view(prophoto: Rendered, side: ClipSide) -> Rendered {
-    // The Melissa thresholds, [`HIGHLIGHT_CLIP`] and [`SHADOW_CLIP`] in the sRGB
-    // curve, as ROMM-encoded values: both curves rise, so comparing them is the same.
-    let romm = |melissa: f32| OutputSpace::ProPhoto.encode(srgb_decode(melissa));
-    let (high, low) = (romm(HIGHLIGHT_CLIP), romm(SHADOW_CLIP));
     let lit = |on: bool| if on { 1. } else { 0. };
     let mut out = prophoto;
     for p in &mut out.pixels {
         let outside = p.iter().all(|v| v.is_nan());
-        *p = p.map(|v| match side {
-            ClipSide::Highlights => lit(!outside && v >= high),
-            ClipSide::Shadows => lit(outside || v > low),
+        *p = melissa(*p).map(|v| match side {
+            ClipSide::Highlights => lit(!outside && side.clips(v)),
+            ClipSide::Shadows => lit(outside || !side.clips(v)),
         });
     }
     out
@@ -64,6 +61,8 @@ pub(crate) fn mark_outside(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::color::{OutputSpace, srgb_decode};
+    use crate::rendered::{HIGHLIGHT_CLIP, SHADOW_CLIP};
 
     fn rendered(pixels: &[[f32; 3]]) -> Rendered {
         Rendered {

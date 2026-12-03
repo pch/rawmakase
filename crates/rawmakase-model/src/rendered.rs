@@ -25,6 +25,15 @@ pub enum ClipSide {
 }
 impl ClipSide {
     pub const BOTH: [Self; 2] = [Self::Shadows, Self::Highlights];
+    /// Whether a channel clips at this end: at or above [`HIGHLIGHT_CLIP`], or at or
+    /// below [`SHADOW_CLIP`]. Lightroom judges a channel of Melissa RGB
+    /// ([`crate::color::melissa`]), whose curve is sRGB's, against the same values.
+    pub fn clips(self, channel: f32) -> bool {
+        match self {
+            Self::Highlights => channel >= HIGHLIGHT_CLIP,
+            Self::Shadows => channel <= SHADOW_CLIP,
+        }
+    }
 }
 
 /// Per channel, how many pixels clip: at or above [`HIGHLIGHT_CLIP`], at or
@@ -375,6 +384,22 @@ impl HdrImage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Melissa RGB is ProPhoto's primaries with the sRGB curve: ROMM's black, mid
+    /// grey and white land on sRGB's, and a channel clips at the warnings' values.
+    #[test]
+    fn a_melissa_channel_clips_at_the_warnings_values() {
+        use crate::color::{OutputSpace, melissa, srgb_decode};
+        let romm = |v: f32| OutputSpace::ProPhoto.encode(srgb_decode(v));
+        let m = melissa([romm(0.), romm(0.5), romm(1.)]);
+        for (got, want) in m.iter().zip([0., 0.5, 1.]) {
+            assert!((got - want).abs() < 1e-5, "{m:?}");
+        }
+        assert!(ClipSide::Highlights.clips(HIGHLIGHT_CLIP));
+        assert!(!ClipSide::Highlights.clips(0.995));
+        assert!(ClipSide::Shadows.clips(SHADOW_CLIP));
+        assert!(!ClipSide::Shadows.clips(0.004));
+    }
 
     fn rendered(pixels: &[[f32; 3]]) -> Rendered {
         Rendered {
