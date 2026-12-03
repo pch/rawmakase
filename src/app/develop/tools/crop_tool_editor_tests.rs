@@ -1583,4 +1583,193 @@ fn only_a_render_of_the_photo_as_shown_is_drawn_turned_and_alone() {
     // below Fit is not rendered again (Codex review).
     editor.preview.region_straighten = Some(-30.);
     assert_eq!(texture_corners(&ctx, &mut editor, region_id).len(), 1);
+    // Turning back to the whole render's own angle still hides the stale region rendered
+    // at -30° until a region at +30° lands.
+    editor.document.edit.change(None, |r| r.straighten = 30.);
+    assert!(
+        texture_corners(&ctx, &mut editor, region_id).is_empty(),
+        "stale region at -30° must not cover the whole render already at +30°"
+    );
+    editor.preview.region_straighten = Some(30.);
+    assert_eq!(texture_corners(&ctx, &mut editor, region_id).len(), 1);
+}
+
+/// Pressing Cmd partway through a turn drag keeps the turn cursor instead of switching to
+/// the Straighten ruler's crosshair while still turning; with the ruler armed from the
+/// panel, hovering or dragging on the backdrop does not show the turn cursor or turn the
+/// photo.
+#[test]
+fn cmd_mid_turn_and_armed_ruler_on_backdrop_stay_consistent() {
+    use crate::app::develop::tools::crop_tool::Ruler;
+    use egui::CursorIcon;
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_crop(&ctx, "free", [0.3, 0.3, 0.7, 0.7]);
+    let rect = editor.view.shown_rect.expect("the photo is drawn");
+    let start = rect.min + egui::vec2(0.9, 0.5) * rect.size();
+    let press = egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    };
+    viewport_frame_with(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::PointerMoved(start), press],
+        egui::Modifiers::NONE,
+    );
+    let step1 = start + egui::vec2(0., 20.);
+    let cursor = viewport_frame_with(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::PointerMoved(step1)],
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(cursor, CursorIcon::None, "turning");
+    assert!(editor.view.crop_turn.is_some());
+    // Pressing Cmd mid-turn must keep the turn cursor rather than showing Crosshair.
+    let step2 = step1 + egui::vec2(0., 20.);
+    let cursor = viewport_frame_with(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::PointerMoved(step2)],
+        egui::Modifiers::COMMAND,
+    );
+    assert_eq!(cursor, CursorIcon::None, "still turning with Cmd held");
+    assert!(editor.view.crop_turn.is_some());
+    viewport_frame_with(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::PointerButton {
+            pos: step2,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        egui::Modifiers::NONE,
+    );
+    // With the Straighten ruler armed from the panel, the backdrop around the photo does
+    // not show the turn cursor or start turning the photo.
+    let angle_before = editor.document.edit.recipe().straighten;
+    editor.view.ruler = Ruler::Armed;
+    let backdrop = rect.center_top() - egui::vec2(0., 15.);
+    let cursor = viewport_frame_with(
+        &ctx,
+        &mut editor,
+        vec![egui::Event::PointerMoved(backdrop)],
+        egui::Modifiers::NONE,
+    );
+    assert_ne!(cursor, CursorIcon::None, "no turn cursor while ruler armed");
+    drag_pointer(
+        &ctx,
+        &mut editor,
+        backdrop,
+        &[backdrop + egui::vec2(30., 0.)],
+        egui::Modifiers::NONE,
+    );
+    assert_eq!(editor.document.edit.recipe().straighten, angle_before);
+}
+
+/// The drawn turn cursor stays visible when a turn drag leaves the viewport, and passes
+/// through the pointer even when hovering right on the photo's centre (with an off-centre
+/// crop).
+#[test]
+fn turn_cursor_draws_unclipped_outside_viewport_and_on_pivot() {
+    fn collect_arcs(
+        shape: &egui::Shape,
+        clip: egui::Rect,
+        out: &mut Vec<(egui::Pos2, egui::Rect)>,
+    ) {
+        match shape {
+            egui::Shape::Path(p) if p.points.len() == 17 => out.push((p.points[8], clip)),
+            egui::Shape::Vec(list) => {
+                for s in list {
+                    collect_arcs(s, clip, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_crop(&ctx, "free", [0., 0., 0.4, 0.4]);
+    let run = |editor: &mut Editor, events: Vec<egui::Event>| {
+        let frame = editor.begin_edit_frame();
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(600., 400.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                // Viewport occupies only the left 400×400, leaving room beside it like an
+                // inspector panel.
+                ui.allocate_ui(egui::Vec2::splat(400.), |ui| {
+                    editor.viewport_ui(ui);
+                });
+            },
+        );
+        editor.finish_edit_frame(frame, &ctx);
+        let mut output = output;
+        output.textures_delta.clear();
+        output
+    };
+    // Warm up once at the 600×400 layout so `shown_rect` reflects this viewport.
+    run(&mut editor, vec![]);
+    let rect = editor.view.shown_rect.expect("the photo is drawn");
+    let pivot = rect.center();
+    // Hovering right on the pivot: the arc's midpoint sits at the pointer, not 13 pt off.
+    let output = run(&mut editor, vec![egui::Event::PointerMoved(pivot)]);
+    let mut arcs = Vec::new();
+    for s in &output.shapes {
+        collect_arcs(&s.shape, s.clip_rect, &mut arcs);
+    }
+    assert!(!arcs.is_empty(), "turn cursor arc drawn at pivot");
+    assert!(
+        arcs.iter().all(|(m, _)| m.distance(pivot) < 0.5),
+        "expected arc midpoint at {pivot:?}, got {arcs:?}"
+    );
+    // Dragging a turn outside the viewport's right edge (into the 400..600 area): the
+    // drawn turn cursor's clip rect must still cover the pointer.
+    let start = rect.min + egui::vec2(0.9, 0.5) * rect.size();
+    run(
+        &mut editor,
+        vec![
+            egui::Event::PointerMoved(start),
+            egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    let outside = egui::Pos2::new(450., start.y + 30.);
+    let output = run(&mut editor, vec![egui::Event::PointerMoved(outside)]);
+    assert_eq!(output.platform_output.cursor_icon, egui::CursorIcon::None);
+    let mut arcs = Vec::new();
+    for s in &output.shapes {
+        collect_arcs(&s.shape, s.clip_rect, &mut arcs);
+    }
+    let visible_outside = arcs
+        .iter()
+        .any(|(mid, clip)| mid.distance(outside) < 0.5 && clip.contains(outside));
+    assert!(
+        visible_outside,
+        "turn cursor must not be clipped out while dragging past the viewport edge: {arcs:?}"
+    );
+}
+
+/// Leaving a photo clears the cached Straighten angles on `PreviewState`.
+#[test]
+fn clear_document_resets_preview_straighten_angles() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_with_crop(&ctx, "free", [0.2, 0.2, 0.8, 0.8]);
+    editor.preview.straighten = Some(12.);
+    editor.preview.region_straighten = Some(12.);
+    editor.preview.clear_document();
+    assert_eq!(editor.preview.straighten, None);
+    assert_eq!(editor.preview.region_straighten, None);
 }

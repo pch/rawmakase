@@ -162,7 +162,11 @@ pub(in crate::app) fn turn_cursor(painter: &Painter, at: Pos2, pivot: Pos2) {
     const RADIUS: f32 = 13.;
     const SPAN: f32 = 0.75;
     let out = (at - pivot).normalized();
-    let out = if out.is_finite() { out } else { Vec2::X };
+    let out = if out.is_finite() && out != Vec2::ZERO {
+        out
+    } else {
+        Vec2::X
+    };
     let centre = at - out * RADIUS;
     let base = out.y.atan2(out.x);
     let point = |a: f32| centre + Vec2::angled(a) * RADIUS;

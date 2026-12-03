@@ -546,9 +546,10 @@ pub struct CropTurn {
     /// Where Straighten turns the photo about, in the pointer's units.
     pivot: [f32; 2],
     /// The pointer's last direction from the pivot, in radians clockwise from level
-    /// with y down, and how far it has turned since the press, held so the angle stays
-    /// within Straighten's limits.
-    last: f32,
+    /// with y down, once it has been at least [`Self::STILL`] from the pivot, and how
+    /// far it has turned since the press, held so the angle stays within Straighten's
+    /// limits.
+    last: Option<f32>,
     turned: f32,
 }
 
@@ -560,11 +561,12 @@ impl CropTurn {
     /// A turn pressed at `press`, with the crop at `crop` and Straighten at `angle`
     /// degrees, the photo turning about `pivot`, in the pointer's units.
     pub fn new(crop: [f32; 4], angle: f32, pivot: [f32; 2], press: [f32; 2]) -> Self {
+        let (dx, dy) = (press[0] - pivot[0], press[1] - pivot[1]);
         CropTurn {
             crop,
             angle,
             pivot,
-            last: (press[1] - pivot[1]).atan2(press[0] - pivot[0]),
+            last: (dx.hypot(dy) >= Self::STILL).then(|| dy.atan2(dx)),
             turned: 0.,
         }
     }
@@ -582,12 +584,14 @@ impl CropTurn {
         let (dx, dy) = (p[0] - self.pivot[0], p[1] - self.pivot[1]);
         if dx.hypot(dy) >= Self::STILL {
             let now = dy.atan2(dx);
-            let step = (now - self.last + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
-                - std::f32::consts::PI;
-            self.last = now;
-            let limit = STRAIGHTEN_LIMIT.to_radians();
-            let start = self.angle.to_radians();
-            self.turned = (self.turned + step).clamp(-limit - start, limit - start);
+            if let Some(last) = self.last {
+                let step = (now - last + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+                    - std::f32::consts::PI;
+                let limit = STRAIGHTEN_LIMIT.to_radians();
+                let start = self.angle.to_radians();
+                self.turned = (self.turned + step).clamp(-limit - start, limit - start);
+            }
+            self.last = Some(now);
         }
         let angle =
             (self.angle + self.turned.to_degrees()).clamp(-STRAIGHTEN_LIMIT, STRAIGHTEN_LIMIT);
@@ -1292,14 +1296,20 @@ mod tests {
         assert_eq!([c[0], c[1]], [0.2, 0.2], "from the opposite corner");
         let c = drag.crop([40., 0.], size, Some(1.));
         assert_near(ratio(c), 1., "the lock's own");
-        // Pressed mid-drag: the ratio then.
+        // Pressed mid-drag: the ratio then, without re-applying earlier movement.
         let mut drag = CropDrag::new(start, corner, false, false);
+        drag.follow_modifiers(false, false, start, [0., 80.]);
         let then = drag.crop([0., 80.], size, None);
         assert_near(ratio(then), 1., "free so far");
         drag.follow_modifiers(false, true, then, [0., 80.]);
         let c = drag.crop([40., 80.], size, None);
         assert_near(ratio(c), 1., "kept from then");
-        assert!(c[2] > then[2], "{c:?}");
+        assert_near(
+            c[2],
+            0.65,
+            "grew by half of the x move along the 1:1 diagonal",
+        );
+        assert_near(c[3], 0.65, "no vertical jump from the earlier frame");
         // With Alt too: about the centre.
         let drag = CropDrag::new(start, corner, true, true);
         let c = drag.crop([40., 0.], size, None);
@@ -1367,6 +1377,30 @@ mod tests {
         turn.follow([400., 260.], photo);
         let (a, c) = turn.follow([400., 200.], photo);
         assert_eq!(a, 2.);
+        assert_eq!(c, crop);
+    }
+
+    /// Pressing on or within `STILL` of the pivot (possible when an off-centre crop
+    /// leaves the photo's centre outside it) must not jump to an arbitrary angle when the
+    /// pointer first moves away from the pivot.
+    #[test]
+    fn a_turn_pressed_near_the_pivot_does_not_jump() {
+        let photo = [400., 400.];
+        let crop = [0., 0., 0.4, 0.4];
+        let mut turn = CropTurn::new(crop, 0., [200., 200.], [200., 200.]);
+        let (a, c) = turn.follow([200., 180.], photo);
+        assert_near(
+            a,
+            0.,
+            "first move away from the pivot starts tracking there",
+        );
+        assert_eq!(c, crop);
+        let (a, _) = turn.follow([220., 180.], photo);
+        assert_near(a, 45., "clockwise from straight up to up-right");
+        // Within STILL on one side of the pivot, then moved out the opposite side.
+        let mut turn = CropTurn::new(crop, 0., [200., 200.], [199., 200.]);
+        let (a, c) = turn.follow([220., 200.], photo);
+        assert_near(a, 0., "sub-threshold press angle is ignored");
         assert_eq!(c, crop);
     }
 

@@ -488,8 +488,9 @@ impl Editor {
             .and_then(|then| then.turns_to(shown))
             .unwrap_or(0);
         let mut gpu_whole = false;
-        // The angles the whole render is drawn turned from and to, when it is.
-        let mut straightened = None;
+        // Whether the whole render can stand in for the current Crop frame, upright or
+        // turned to the current angle.
+        let mut whole_crop_ready = false;
         if self.preview.texture.is_some() {
             let hdr = gpu_hdr(&texture);
             gpu_whole = hdr.is_some();
@@ -522,23 +523,19 @@ impl Editor {
             // the pointer rather than jumping from render to render. Only a render of the
             // photo turned and flipped as shown: a flip turns Straighten the other way.
             let whole = [0., 0., 1., 1.];
-            straightened = self
-                .preview
-                .straighten
-                .filter(|then| {
-                    *then != recipe.straighten
-                        && self.view.is(Tool::Crop)
-                        && texture.orientation == Some(shown)
-                        && !self.preview.embedded
-                        && self.preview.crop == Some(whole)
-                        && now == whole
-                })
-                .map(|then| (then, recipe.straighten));
-            match straightened {
-                Some((from, to)) => {
+            let whole_angle = self.preview.straighten.filter(|_| {
+                self.view.is(Tool::Crop)
+                    && texture.orientation == Some(shown)
+                    && !self.preview.embedded
+                    && self.preview.crop == Some(whole)
+                    && now == whole
+            });
+            whole_crop_ready = whole_angle.is_some();
+            match whole_angle.filter(|then| *then != recipe.straighten) {
+                Some(from) => {
                     let clipped = painter.with_clip_rect(panes.after.clip.intersect(rect));
                     for id in std::iter::once(texture.id()).chain(hdr.map(|h| h.id)) {
-                        clipped.add(straightened_image(id, rect, from, to));
+                        clipped.add(straightened_image(id, rect, from, recipe.straighten));
                     }
                 }
                 None => {
@@ -571,12 +568,12 @@ impl Editor {
             painter.add(turned_image(region.id(), turned, region_turns));
         }
         let mut gpu_region = false;
-        // Nor over the whole render drawn turned to a new angle, while the region was
-        // rendered at another: it would hide the turn. Below Fit, Crop renders only
-        // regions, so one at the angle shown is what ends the turned drawing.
+        // Nor over the whole render shown in Crop, while the region was rendered at
+        // another angle: it would hide the turn (including when turning back to the whole
+        // render's own angle). Below Fit, Crop renders only regions, so one at the angle
+        // shown is what ends the hold.
         let region_held = region_turned
-            || (straightened.is_some()
-                && self.preview.region_straighten != Some(recipe.straighten));
+            || (whole_crop_ready && self.preview.region_straighten != Some(recipe.straighten));
         if let (Some(region), Some(at), false) = (&region_texture, region_rect, region_held) {
             let hdr = gpu_hdr(region);
             gpu_region = hdr.is_some();
@@ -864,12 +861,16 @@ impl Editor {
             self.crop_guides_ui(ui, cr, rect);
             let on_screen = [cr.left(), cr.top(), cr.right(), cr.bottom()];
             // What a press takes, or what the drag holds: before the drag starts, what is
-            // under the press, which it will take.
+            // under the press, which it will take. While the Straighten ruler is armed
+            // or Cmd is held (with no drag already under way), no crop grip is offered.
+            let ruler_ready = self.view.ruler == Ruler::Armed || ui.input(|i| i.modifiers.command);
             let held = response.is_pointer_button_down_on();
             let grip = if held && self.view.crop_turn.is_some() {
                 Some(Grip::Turn)
             } else if let Some(drag) = self.view.crop_drag.filter(|_| held) {
                 Some(drag.handle().map_or(Grip::Move, Grip::Handle))
+            } else if ruler_ready || matches!(self.view.ruler, Ruler::Drawing { .. }) {
+                None
             } else if held {
                 ui.input(|i| i.pointer.press_origin())
                     .map(|p| grip_at(on_screen, p))
@@ -890,6 +891,7 @@ impl Editor {
             let (alt, shift) =
                 ui.input(|i| (i.modifiers.alt, i.modifiers.shift && ratio.is_none()));
             if !ruling
+                && !ruler_ready
                 && response.drag_started()
                 && let Some(p) = ui
                     .input(|i| i.pointer.press_origin())
@@ -950,13 +952,18 @@ impl Editor {
                 self.view.crop_drag = None;
                 self.view.crop_turn = None;
             }
-            // The system has no pointer for turning: it is drawn, unless the ruler's
-            // crosshair took its place.
+            // The system has no pointer for turning: it is drawn on an unclipped overlay
+            // layer so it stays visible near viewport edges and when a drag sweeps across
+            // adjacent panels, unless the ruler's crosshair took its place.
             if grip == Some(Grip::Turn)
                 && ui.ctx().output(|o| o.cursor_icon) == egui::CursorIcon::None
                 && let Some(p) = response.hover_pos().or(pointer)
             {
-                overlay::turn_cursor(ui.painter(), p, rect.center());
+                let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                    egui::Order::Tooltip,
+                    egui::Id::new("crop-turn-cursor"),
+                ));
+                overlay::turn_cursor(&painter, p, rect.center());
             }
         }
         if self.view.zoom.on && self.region() != self.preview.last_region {
@@ -1012,7 +1019,10 @@ impl Editor {
         let ready = self.view.ruler == Ruler::Armed || cmd;
         let drawing = matches!(self.view.ruler, Ruler::Drawing { .. });
         let over_photo = response.hover_pos().is_some_and(|p| photo.contains(p));
-        if (over_photo && ready || drawing) && self.view.crop_drag.is_none() {
+        if (over_photo && ready || drawing)
+            && self.view.crop_drag.is_none()
+            && self.view.crop_turn.is_none()
+        {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
         // Started on the photo, not the backdrop around it; it may then run off it.

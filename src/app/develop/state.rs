@@ -966,6 +966,8 @@ impl PreviewState {
         self.last_region = None;
         self.mode = TextureMode::Whole;
         self.crop = None;
+        self.straighten = None;
+        self.region_straighten = None;
         self.opened_orientation = None;
         self.library_thumbnail = None;
         self.peek = Default::default();
