@@ -374,7 +374,8 @@ impl Editor {
         self.schedule.request_after(now, delay);
     }
     /// Two-tier host tick: advances background work, polls and timers and
-    /// drains accumulated frame/timer wake requests into a [`TickSchedule`].
+    /// drains accumulated frame/timer wake requests into a
+    /// [`crate::app::shell::host::TickSchedule`].
     ///
     /// Host contract:
     /// - Call `tick` after any batch of `&mut Editor` calls, whenever a worker

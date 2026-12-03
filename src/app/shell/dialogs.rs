@@ -564,8 +564,8 @@ mod tests {
         assert!(editor.file_ops.import_open());
 
         // Capture the completion callback so we can close and reopen before answering.
-        let held: Arc<Mutex<Option<Box<dyn FnOnce(HostDialogResult) + Send>>>> =
-            Arc::new(Mutex::new(None));
+        type DialogComplete = Box<dyn FnOnce(HostDialogResult) + Send>;
+        let held: Arc<Mutex<Option<DialogComplete>>> = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&held);
         editor.dialog_runner = Arc::new(move |_request, complete| {
             *slot.lock().unwrap() = Some(complete);
