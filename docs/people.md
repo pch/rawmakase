@@ -18,7 +18,7 @@ forgotten once the page, the window or the catalog is left) and then deletes eve
 face, scan, rejection and person of the catalog and turns finding people off; people's
 keywords stay, on the photos too. It is not undone, and the Undo steps of people made before it
 go with it, in another window too (Undo there says all face data was deleted since,
-puts nothing back and lets go of the step): the faces can be found again by turning finding people back on.
+puts nothing back and lets go of the step), and a scan another window started before it keeps nothing, even once finding people is on again: the faces can be found again by turning finding people back on.
 
 ## Models
 
@@ -319,8 +319,10 @@ it no longer has binds no name); Add Photo Folder reads them only
 for a photo with none. Regions read for a photo scanned already suggest names once its
 file is scanned again. Undo of Read Metadata from Files puts back what it changed but
 not the regions it replaced; reading the files again reads them again. An export writes
-regions as MWG has them, in the exported image, which is upright. A face with a corner
-an Upright correction puts behind the camera gets no region, nor a box in the Loupe.
+regions as MWG has them, in the exported image, which is upright, each covering its
+face's whole outline as the export renders it (distortion bows a box's edges). A face
+with a point of its outline an Upright correction puts behind the camera gets no region;
+one with a corner there gets no box in the Loupe.
 
 ## In the catalog
 

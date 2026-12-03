@@ -123,18 +123,27 @@ pub(super) const PHOTO_TABLES: [(&str, Sql, Sql); 23] = [
     // person and the face's name. The faces scans find and the groups and
     // suggestions grouping writes in the background, a decided face's included,
     // are no change of the photo's: grouping may answer while Synchronize's
-    // review is open, and the review's moves and removals still apply.
+    // review is open, and the review's moves and removals still apply. The same
+    // holds for file operations (`user_state`), and a merge keeps a duplicate with
+    // a decision (`has_user_rows`).
+    //
+    // The face's id is left out too. A scan of a changed file writes every face
+    // anew under a new id and carries each decision over to it, which changes
+    // nothing the user decided. The cost: a decision moved from one face of a
+    // photo to another with the same name (Ann confirmed on the other face
+    // instead) reads as no change. No key of a face survives a rescan, its box
+    // included.
     (
         "faces",
         sql!(
-            "SELECT f.id, CASE WHEN f.state='confirmed' THEN f.person END,
+            "SELECT CASE WHEN f.state='confirmed' THEN f.person END,
                     CASE WHEN f.state='confirmed' THEN 1 ELSE 0 END, f.name, r.person
              FROM faces f
              LEFT JOIN face_rejections r ON r.face=f.id
              WHERE f.photo=? AND (f.state='confirmed' OR f.name='' OR r.face IS NOT NULL)"
         ),
         sql!(
-            "SELECT f.photo, f.id, CASE WHEN f.state='confirmed' THEN f.person END,
+            "SELECT f.photo, CASE WHEN f.state='confirmed' THEN f.person END,
                     CASE WHEN f.state='confirmed' THEN 1 ELSE 0 END, f.name, r.person
              FROM faces f
              LEFT JOIN face_rejections r ON r.face=f.id
@@ -263,17 +272,18 @@ fn combine(mut members: Vec<(PhotoId, [u8; 32])>) -> FamilyDigest {
 }
 
 /// The tables background reads write (checksums, photo info, sequences, the
-/// EXIF capture time of import facts, faces found and their scans) and the
+/// EXIF capture time of import facts, which file faces were found in) and the
 /// editable previews background builds record, which [`user_state`] leaves out
-/// so a queued read or build can't change it. Faces' names are the user's, but
-/// no file operation depends on them.
-pub(in crate::catalog) const BACKGROUND_TABLES: [&str; 7] = [
+/// so a queued read or build can't change it. Of the faces, `PHOTO_TABLES` reads
+/// only what the user decided, which is theirs as their keywords are: a decision
+/// made while a file operation runs stops it for that photo, so a merge can't send
+/// a duplicate to the Trash with a decision made since it was planned.
+pub(in crate::catalog) const BACKGROUND_TABLES: [&str; 6] = [
     "editable_previews",
     "photo_checksums",
     "photo_info",
     "photo_sequences",
     "photo_import_facts",
-    "faces",
     "face_scans",
 ];
 

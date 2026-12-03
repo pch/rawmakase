@@ -485,6 +485,44 @@ fn a_duplicate_with_only_a_capture_time_a_location_or_a_rotation_stays() {
     }
 }
 
+/// What the user said of a duplicate's faces is work the Trash would lose, also where no
+/// keyword says it: a face confirmed whose keyword was taken off, a name rejected, a
+/// region's name dismissed. Faces only found, grouped or suggested are not.
+#[test]
+fn a_duplicate_with_only_a_decision_about_its_faces_stays() {
+    let face = "INSERT INTO faces(id, photo, model, x, y, w, h, score, pixels, landmarks,
+                embedding, person, state, name)
+                VALUES (900, ?1, 'm', 0.1, 0.1, 0.2, 0.2, 1, 100, x'', x'', ";
+    for (values, rejected, kept) in [
+        ("NULL, 'unnamed', NULL)", false, false),
+        ("900, 'suggested', NULL)", false, false),
+        ("900, 'confirmed', NULL)", false, true),
+        ("NULL, 'unnamed', '')", false, true),
+        ("NULL, 'unnamed', NULL)", true, true),
+    ] {
+        let (fx, y, _) = duplicate_read();
+        let db = fx.cat.db_for_tests();
+        db.execute("INSERT INTO keywords(id, name) VALUES (900, 'Ann')", [])
+            .unwrap();
+        db.execute("INSERT INTO people(id, keyword) VALUES (900, 900)", [])
+            .unwrap();
+        db.execute(&format!("{face}{values}"), [y.0]).unwrap();
+        if rejected {
+            db.execute("INSERT INTO face_rejections VALUES (900, 900)", [])
+                .unwrap();
+        }
+        let plan = planned(&fx, moving(&fx, "a/d1", "b"), &Faulty::default(), TRASH);
+        let [m] = &plan.summary().merges[..] else {
+            panic!("{:?}", plan.summary())
+        };
+        assert_eq!(
+            (m.duplicates, m.duplicates_kept),
+            (1, usize::from(kept)),
+            "{values} rejected: {rejected}"
+        );
+    }
+}
+
 /// A duplicate whose copy there is a file the catalog doesn't know stays,
 /// though a virtual copy, whose master is in another folder, has its name
 /// in that folder.
