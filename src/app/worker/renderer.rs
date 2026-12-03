@@ -449,7 +449,8 @@ fn render(
         let t = Instant::now();
         let mut warning = String::new();
         // Only a presented frame applies the monitor profile on the GPU, and a job
-        // with an overlay is drawn into CPU pixels: its LUT isn't built for it.
+        // with an overlay never does: it is drawn into CPU pixels, or for a threshold
+        // view presented without it. Its LUT isn't built for it.
         let monitor = match (&job.monitor, textures.is_some()) {
             (Some(path), true) if job.overlay == super::Overlay::None => {
                 if lut.as_ref().is_none_or(|(p, _)| p != path) {
@@ -470,8 +471,12 @@ fn render(
             }
             _ => None,
         };
-        // Overlays are drawn into CPU pixels.
-        let overlay = job.overlay != super::Overlay::None;
+        // Overlays are drawn into CPU pixels, but for a threshold view, which the GPU
+        // presents in place of the photo, without the monitor profile.
+        let overlay = !matches!(
+            job.overlay,
+            super::Overlay::None | super::Overlay::Threshold(_)
+        );
         let drawn: Vec<wgpu::Texture> = textures.as_ref().map_or_else(Vec::new, |t| {
             t.ids
                 .iter()

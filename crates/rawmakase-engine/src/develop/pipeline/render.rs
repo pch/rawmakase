@@ -174,6 +174,7 @@ pub(crate) fn render_display(
     let Some(mut params) = params else {
         return Ok(None);
     };
+    params.space = stages.space();
     let key = crate::develop::stage_cache::SampleKey::new(toned, &base, g, region, spread);
     let samples = stages.cache.samples.get_or_try(key, Samples::bytes, || {
         sample_region(im, &base, g, region, spread, cancel)
@@ -214,7 +215,15 @@ pub(crate) fn render_display(
             .map(|f| Rendering::Hdr(Box::new(f))),
         None => stages
             .backend
-            .present(&samples, &params, finished, finish, display, cancel)
+            .present(
+                &samples,
+                &params,
+                finished,
+                finish,
+                display,
+                stages.threshold,
+                cancel,
+            )
             .map(|f| Rendering::Sdr(Output::Frame(Box::new(f)))),
     })
 }

@@ -5498,22 +5498,14 @@ fn gpu_only_denoise_lifecycle_parity_and_lazy_cpu_materialization() -> Result<()
     Ok(())
 }
 
-/// A threshold view develops in ProPhoto on the GPU and judges what the CPU's view
-/// judges: the whole photo, its Fit, a 100% region and that region's reduced drag
-/// preview. Exposure clips the bright rows' highlights and the dark rows stay
-/// crushed; Saturation pushes the green band beyond sRGB. Turned by the Transform
-/// panel, the corners outside the photo show unclipped on both.
-#[test]
-#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+/// The photo the threshold views below judge: a green band beyond sRGB on the left,
+/// rows from dark to bright on the right, and its camera matrix profile.
 #[allow(clippy::approx_constant)] // Exact camera matrix coefficients.
-fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
-    use crate::{
-        camera_data::{CameraImage, Metadata},
-        camera_profiles::CameraProfile,
-        develop::PreviewRenderer,
-        rendered::ClipSide,
-    };
-    use std::sync::Arc;
+fn threshold_photo() -> (
+    crate::camera_data::CameraImage,
+    std::sync::Arc<crate::camera_profiles::CameraProfile>,
+) {
+    use crate::camera_data::{CameraImage, Metadata};
     let (w, h) = (96, 64);
     let metadata = Metadata {
         width: w,
@@ -5546,33 +5538,55 @@ fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
         scale_clipped: 0,
         hdr: Default::default(),
     };
-    let profile = CameraProfile::camera_matrix_default(&metadata)
+    let profile = crate::camera_profiles::CameraProfile::camera_matrix_default(&metadata)
         .unwrap()
         .with_test_tables();
-    let profile = Arc::new(profile);
+    (image, std::sync::Arc::new(profile))
+}
+/// An edit of [`threshold_photo`] whose `side` clips: Exposure clips the bright rows'
+/// highlights, or darkened, the dark rows crush; Saturation pushes the green band
+/// beyond sRGB. `turned` by the Transform panel, it leaves corners without photo.
+/// Also the view's color where nothing clips.
+fn threshold_edit(
+    profile: &std::sync::Arc<crate::camera_profiles::CameraProfile>,
+    side: crate::rendered::ClipSide,
+    turned: bool,
+) -> (Recipe, [f32; 3]) {
+    let (exposure, blacks, unclipped) = match side {
+        crate::rendered::ClipSide::Highlights => (1.5, 0., [0.; 3]),
+        crate::rendered::ClipSide::Shadows => (-2., -1., [1.; 3]),
+    };
+    let mut recipe = Recipe {
+        profile: Some(profile.clone()),
+        exposure,
+        blacks,
+        saturation: 1.,
+        ..Default::default()
+    };
+    if turned {
+        recipe.transform.rotate = 10.;
+        recipe.transform.scale = 0.8;
+    }
+    (recipe, unclipped)
+}
+
+/// A threshold view develops in ProPhoto on the GPU and judges what the CPU's view
+/// judges: the whole photo, its Fit, a 100% region and that region's reduced drag
+/// preview. Turned by the Transform panel, the corners outside the photo show
+/// unclipped on both.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
+    use crate::{develop::PreviewRenderer, rendered::ClipSide};
+    let (image, profile) = threshold_photo();
     let mut gpu = PreviewRenderer::with_gpu(&Default::default());
     assert!(gpu.gpu().is_some(), "{:?}", gpu.fallback_reason());
     let mut cpu = PreviewRenderer::default();
     let cancel = AtomicBool::new(false);
     let region = [10, 8, 60, 40];
     for side in ClipSide::BOTH {
-        // Exposure clips the bright rows' highlights; darkened, the dark rows crush.
-        let (exposure, blacks, unclipped) = match side {
-            ClipSide::Highlights => (1.5, 0., [0.; 3]),
-            ClipSide::Shadows => (-2., -1., [1.; 3]),
-        };
         for turned in [false, true] {
-            let mut recipe = Recipe {
-                profile: Some(profile.clone()),
-                exposure,
-                blacks,
-                saturation: 1.,
-                ..Default::default()
-            };
-            if turned {
-                recipe.transform.rotate = 10.;
-                recipe.transform.scale = 0.8;
-            }
+            let (recipe, unclipped) = threshold_edit(&profile, side, turned);
             for p in [&mut gpu, &mut cpu] {
                 p.set_threshold(Some(side));
             }
@@ -5605,6 +5619,105 @@ fn a_threshold_view_on_the_gpu_matches_the_cpus() -> Result<()> {
                 draft(&mut cpu)?.pixels,
                 "{side:?} draft {turned}"
             );
+        }
+    }
+    Ok(())
+}
+
+/// Presented on the GPU as the photo is, into the texture the viewport draws, a
+/// threshold view shows what the CPU's view of the same edit shows, on every preview
+/// path: the whole photo, its Fit, a 100% region and that region's drag preview, with
+/// sharpening, a vignette and grain finished in ProPhoto, and the corners of a photo
+/// turned by the Transform panel unclipped. Nothing of the frame is measured: its
+/// histogram is empty.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn a_threshold_view_presented_on_the_gpu_matches_the_cpus() -> Result<()> {
+    use crate::{
+        develop::{PreviewRenderer, quality::Output},
+        rendered::{ClipSide, Histogram},
+    };
+    let (image, profile) = threshold_photo();
+    let mut gpu = PreviewRenderer::with_gpu(&Default::default());
+    assert!(gpu.gpu().is_some(), "{:?}", gpu.fallback_reason());
+    let mut cpu = PreviewRenderer::default();
+    let cancel = AtomicBool::new(false);
+    let region = [10, 8, 60, 40];
+    let display = |slot| super::Display {
+        slot,
+        clipping: crate::rendered::ClipOverlay::NONE,
+        monitor: None,
+        navigator: None,
+        thumbnail: None,
+        scope: None,
+        samples: false,
+        pixels: true,
+        drawn: Vec::new(),
+    };
+    for side in ClipSide::BOTH {
+        for (turned, finished) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (mut recipe, unclipped) = threshold_edit(&profile, side, turned);
+            if finished {
+                recipe.sharpening = 0.6;
+                recipe.effects.vignette = -0.4;
+                recipe.effects.grain = 0.3;
+            }
+            for p in [&mut gpu, &mut cpu] {
+                p.set_threshold(Some(side));
+            }
+            for (what, max_edge, at, preview) in [
+                ("whole", 0, None, false),
+                ("fit", 48, None, false),
+                ("region", 0, Some(region), false),
+                ("draft", 0, Some(region), true),
+            ] {
+                let slot = match at {
+                    Some(_) => super::Slot::Region,
+                    None => super::Slot::Whole,
+                };
+                let shown = Some(display(slot));
+                let (on_gpu, on_cpu) = match (preview, at) {
+                    (true, Some(at)) => (
+                        gpu.render_region_preview_to(
+                            &image,
+                            &recipe,
+                            at,
+                            Cancel::new(&cancel),
+                            shown.as_ref(),
+                        )?,
+                        cpu.render_region_preview(&image, &recipe, at, Cancel::new(&cancel))?,
+                    ),
+                    _ => (
+                        gpu.render_to(
+                            &image,
+                            &recipe,
+                            max_edge,
+                            at,
+                            Cancel::new(&cancel),
+                            shown.as_ref(),
+                        )?,
+                        cpu.render(&image, &recipe, max_edge, at, Cancel::new(&cancel))?,
+                    ),
+                };
+                let case = format!("{side:?} {what}, turned {turned}, finished {finished}");
+                let Output::Frame(frame) = on_gpu else {
+                    panic!("{case}: not presented");
+                };
+                assert_eq!(*frame.histogram, Histogram::EMPTY, "{case}");
+                let (w, h, rgba) = frame.pixels.expect("the frame's pixels");
+                assert_eq!((w, h), (on_cpu.width, on_cpu.height), "{case}");
+                let expected: Vec<u8> = on_cpu
+                    .pixels
+                    .iter()
+                    .flat_map(|p| [p[0], p[1], p[2], 1.].map(crate::rendered::unit_to_u8))
+                    .collect();
+                assert_eq!(rgba, expected, "{case}");
+                assert!(on_cpu.pixels.contains(&unclipped), "{case}: not everything");
+                assert!(
+                    on_cpu.pixels.iter().any(|p| *p != unclipped),
+                    "{case}: something clips"
+                );
+            }
         }
     }
     Ok(())

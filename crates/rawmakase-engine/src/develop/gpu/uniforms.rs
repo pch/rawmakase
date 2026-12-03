@@ -85,8 +85,11 @@ uniform! {
         halo: f32,
         dark: f32,
         grain_fine: f32,
-        pad3: u32,
-        pad4: u32,
+        /// `OutputSpace` code of the developed pixels: 0 sRGB, 2 ProPhoto.
+        output_space: u32,
+        /// A threshold view in place of the photo: 0 none, 1 the highlights', 2 the
+        /// shadows' ([`crate::develop::threshold::view`]).
+        view: u32,
     }
 }
 

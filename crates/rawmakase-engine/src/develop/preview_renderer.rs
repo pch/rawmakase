@@ -30,8 +30,9 @@ pub struct PreviewRenderer {
     /// ([`Self::set_threshold`]).
     threshold: Option<crate::rendered::ClipSide>,
     /// Whether a threshold view's render made the CPU noise-reduced copy `retouch`
-    /// holds: a view reads the photo back where a presented render keeps it on the
-    /// GPU alone, and the copy goes when the view ends.
+    /// holds: a view rendered without a display, or one the GPU can't present, reads
+    /// the photo back where a presented render keeps it on the GPU alone, and the copy
+    /// goes when the view ends.
     threshold_denoised: bool,
     /// An HDR file's master on the GPU ([`HdrFileScenes`]), apart from the stages and
     /// caches its SDR rendition renders with, so the two don't replace each other's.
@@ -118,8 +119,9 @@ pub(crate) struct Backend {
     /// develop keep working.
     pub(crate) pyramid_fallback: Option<String>,
     /// Keep a GPU-only noise-reduced photo on the device when a render reads it back:
-    /// set while a threshold view shows, which reads it back only for as long as it
-    /// shows, so the photo's renders after it don't run noise reduction again.
+    /// set while a threshold view shows, whose renders without a display read it back
+    /// only for as long as it shows, so the photo's renders after it don't run noise
+    /// reduction again.
     pub(crate) keep_denoised: bool,
 }
 /// What preview stages keep between renders: the stage cache and the GPU backend, and
@@ -381,8 +383,9 @@ impl PreviewRenderer {
     }
     /// Lightroom's threshold view of `side` in place of the photo, while a Basic tone
     /// slider is held with Alt; `None` renders the photo. The view renders in ProPhoto
-    /// and is judged in Melissa RGB ([`super::threshold`]): it is never presented on
-    /// the GPU, is always SDR, and its ProPhoto pixels never leave the renderer.
+    /// and is judged in Melissa RGB ([`super::threshold`]), presented on the GPU as
+    /// the photo is, or judged on the CPU from its pixels. It is always SDR, and its
+    /// ProPhoto pixels never leave the renderer.
     pub fn set_threshold(&mut self, side: Option<crate::rendered::ClipSide>) {
         if side.is_none() && std::mem::take(&mut self.threshold_denoised) {
             self.retouch.forget_denoised();
@@ -406,20 +409,20 @@ impl PreviewRenderer {
         without_visualization(&mut recipe.point_colors);
         std::borrow::Cow::Owned(recipe)
     }
-    /// A render's view: the photo, or its threshold view. `denoised` is the CPU
-    /// noise-reduced copy kept before the render ([`super::retouch::RetouchCache::denoised_count`]):
-    /// a threshold view's render that made another one notes it.
+    /// A render's view: the photo, or its threshold view, which a presented frame
+    /// already is. `denoised` is the CPU noise-reduced copy kept before the render
+    /// ([`super::retouch::RetouchCache::denoised_count`]): a threshold view's render
+    /// that made another one notes it.
     fn viewed(&mut self, out: Result<Rendering>, denoised: Option<u64>) -> Result<Rendering> {
         let now = self.retouch.denoised_count();
         if self.threshold.is_some() && now.is_some() && now != denoised {
             self.threshold_denoised = true;
         }
-        match self.threshold {
-            None => out,
-            Some(side) => Ok(Rendering::pixels(super::threshold::view(
-                out?.into_pixels()?,
-                side,
-            ))),
+        match (self.threshold, out?) {
+            (Some(side), Rendering::Sdr(Output::Pixels(pixels))) => {
+                Ok(Rendering::pixels(super::threshold::view(pixels, side)))
+            }
+            (_, out) => Ok(out),
         }
     }
     /// Sets a crop override for negative measurements on the next renders, so an
@@ -556,17 +559,16 @@ impl PreviewRenderer {
         self.forget_gone();
         self.viewed(out, denoised)
     }
-    /// The display and HDR headroom a render may use: neither for a threshold view,
-    /// whose pixels are read back to be drawn. An HDR master has no threshold view.
+    /// The display and HDR headroom a render may use. An HDR master has no threshold
+    /// view.
     fn unpresented<'a>(
         &self,
         display: Option<&'a gpu::Display>,
         hdr: Option<f32>,
     ) -> Result<(Option<&'a gpu::Display>, Option<f32>)> {
         match self.threshold {
-            None => Ok((display, hdr)),
             Some(_) if hdr.is_some() => Err(quality::HdrNotOnGpu.into()),
-            Some(_) => Ok((None, None)),
+            _ => Ok((display, hdr)),
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -1104,6 +1106,7 @@ impl Backend {
         }
         self.run(cancel, |gpu| gpu.develop(samples, params, cancel))
     }
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn present(
         &mut self,
         samples: &Arc<super::pipeline::Samples>,
@@ -1111,6 +1114,7 @@ impl Backend {
         recipe: &Recipe,
         finish: &gpu::Finish,
         display: &gpu::Display,
+        threshold: Option<crate::rendered::ClipSide>,
         cancel: Cancel<'_>,
     ) -> Option<gpu::Frame> {
         if !self.fits_frame(samples, params, finish) {
@@ -1123,6 +1127,7 @@ impl Backend {
                 recipe,
                 finish,
                 display,
+                threshold,
                 cancel,
             )
         })

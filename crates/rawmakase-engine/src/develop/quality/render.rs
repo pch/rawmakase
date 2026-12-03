@@ -188,6 +188,7 @@ fn render_resident(
     };
     // The samples stay on the device, so their camera color may too.
     params.color = Some(develop::stage_cache::color_recipe(&base));
+    params.space = stages.space();
     let weights = develop::pipeline::mask_weights_for_key(
         image_key.clone(),
         &toned,
@@ -242,6 +243,7 @@ fn render_resident(
         return Ok(None);
     };
     let input = develop::gpu::Input::Device(&samples);
+    let threshold = stages.threshold;
     Ok(match stages.hdr {
         Some(headroom) => backend
             .run(cancel, |gpu| {
@@ -250,7 +252,7 @@ fn render_resident(
             .map(|f| Rendering::Hdr(Box::new(f))),
         None => backend
             .run(cancel, |gpu| {
-                gpu.present(input, &params, r, finish, display, cancel)
+                gpu.present(input, &params, r, finish, display, threshold, cancel)
             })
             .map(|f| Rendering::Sdr(Output::Frame(Box::new(f)))),
     })

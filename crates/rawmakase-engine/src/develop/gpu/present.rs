@@ -10,7 +10,7 @@ use crate::develop::{
     quality,
 };
 use crate::model::recipe::Recipe;
-use crate::rendered::{ClipOverlay, Histogram};
+use crate::rendered::{ClipOverlay, ClipSide, Histogram};
 use anyhow::{Context, Result, ensure};
 use rawmakase_cancel::Cancel;
 use std::{
@@ -218,6 +218,7 @@ impl Presenter {
                 storage(4, true),
                 storage(5, false),
                 write_texture(6),
+                storage(7, true),
             ],
         });
         let reduce_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -449,8 +450,12 @@ impl Processor {
                 <= limits.max_compute_workgroups_per_dimension
     }
     /// Develops `samples` and finishes them into a texture for `display`, reading back
-    /// the histogram and what `display` asks for. Fails without side effects on the
+    /// the histogram and what `display` asks for. With a `threshold` view, `params`
+    /// develop in ProPhoto and the texture holds that view of them
+    /// ([`crate::develop::threshold::view`]) in place of the photo, with no histogram
+    /// or reduced copies: those are the photo's. Fails without side effects on the
     /// CPU.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn present(
         &mut self,
         input: Input,
@@ -458,6 +463,7 @@ impl Processor {
         recipe: &Recipe,
         finish: &Finish,
         display: &Display,
+        threshold: Option<ClipSide>,
         cancel: Cancel<'_>,
     ) -> Result<Frame> {
         self.check_develop(input, params, cancel)?;
@@ -476,7 +482,9 @@ impl Processor {
             self.fits_present(width, height, finish.crop),
             "Preview exceeds GPU texture limits"
         );
-        self.scoped(|gpu| gpu.present_inner(input, params, recipe, finish, display, cancel))
+        self.scoped(|gpu| {
+            gpu.present_inner(input, params, recipe, finish, display, threshold, cancel)
+        })
     }
     /// Develops `samples` with an HDR master's parameters (`pixel_params_hdr`) and
     /// finishes them into a half-float texture of `display.slot`'s HDR view: extended
@@ -531,7 +539,7 @@ impl Processor {
     ) -> Result<HdrFrame> {
         let device = self.device.clone();
         let mut encoder = device.create_command_encoder(&Default::default());
-        let pixels = self.record_develop(input, params, &mut encoder);
+        let (pixels, _) = self.record_develop(input, params, &mut encoder);
         let presenter = self
             .presenter
             .get_or_insert_with(|| Presenter::new(&device));
@@ -650,6 +658,7 @@ impl Processor {
             .find(|t| t.texture == *texture)
             .map(|t| t.generation)
     }
+    #[allow(clippy::too_many_arguments)]
     fn present_inner(
         &mut self,
         input: Input,
@@ -657,11 +666,15 @@ impl Processor {
         recipe: &Recipe,
         finish: &Finish,
         display: &Display,
+        threshold: Option<ClipSide>,
         cancel: Cancel<'_>,
     ) -> Result<Frame> {
         let device = self.device.clone();
         let mut encoder = device.create_command_encoder(&Default::default());
-        let pixels = self.record_develop(input, params, &mut encoder);
+        let (pixels, positions) = self.record_develop(input, params, &mut encoder);
+        // A threshold view is drawn alone: the histogram and the reduced copies stay
+        // the photo's.
+        let photo_only = |wanted: bool| wanted && threshold.is_none();
         let presenter = self
             .presenter
             .get_or_insert_with(|| Presenter::new(&device));
@@ -751,11 +764,16 @@ impl Processor {
                 vignette_midpoint: vignette.map_or(0., |v| v.midpoint),
                 vignette_feather: vignette.map_or(1., |v| v.feather),
                 effects: effects as u32,
-                count: shown as u32,
+                count: photo_only(shown) as u32,
                 halo: sharpener.halo,
                 dark: sharpener.dark,
                 grain_fine: grain.fine,
-                ..Default::default()
+                output_space: super::develop::Variant::output_space_code(params.space),
+                view: match threshold {
+                    None => 0,
+                    Some(ClipSide::Highlights) => 1,
+                    Some(ClipSide::Shadows) => 2,
+                },
             };
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Present parameters"),
@@ -789,6 +807,10 @@ impl Processor {
                 binding: 6,
                 resource: wgpu::BindingResource::TextureView(view),
             });
+            entries.push(wgpu::BindGroupEntry {
+                binding: 7,
+                resource: positions.as_entire_binding(),
+            });
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Present bindings"),
                 layout: &layout,
@@ -819,7 +841,8 @@ impl Processor {
         // Library thumbnails, the vectorscope and loupe samples show the photo
         // without the overlay or monitor profile.
         let overlays = display.clipping.any() || display.monitor.is_some();
-        let wants_plain = display.thumbnail.is_some() || display.scope.is_some() || display.samples;
+        let wants_plain =
+            photo_only(display.thumbnail.is_some() || display.scope.is_some() || display.samples);
         let plain = (wants_plain && overlays).then(|| {
             let plain = presenter
                 .target(&device, Kind::Plain, cw, ch, &[])
@@ -879,18 +902,19 @@ impl Processor {
         };
         let navigator = display
             .navigator
+            .filter(|_| photo_only(true))
             .map(|edge| reduce(Kind::Navigator, &view, edge, &mut encoder));
-        let thumbnail = display.thumbnail.map(|edge| {
+        let thumbnail = display.thumbnail.filter(|_| photo_only(true)).map(|edge| {
             let source = plain.as_ref().map_or(&view, |(_, view)| view);
             let texture = reduce(Kind::Thumbnail, source, edge, &mut encoder);
             readback(&device, &mut encoder, &texture, "Thumbnail readback")
         });
-        let scope = display.scope.map(|edge| {
+        let scope = display.scope.filter(|_| photo_only(true)).map(|edge| {
             let source = plain.as_ref().map_or(&view, |(_, view)| view);
             let texture = reduce(Kind::Scope, source, edge, &mut encoder);
             readback(&device, &mut encoder, &texture, "Vectorscope readback")
         });
-        let samples = display.samples.then(|| {
+        let samples = photo_only(display.samples).then(|| {
             let source = plain.as_ref().map_or(&texture, |(texture, _)| texture);
             readback(&device, &mut encoder, source, "Loupe readback")
         });

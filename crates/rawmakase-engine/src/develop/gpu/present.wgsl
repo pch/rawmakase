@@ -1,8 +1,9 @@
 // Preview finishing after the develop stage, on the developed pixels still on the
 // device: sharpening, then vignettes and grain, the clipping overlay, the monitor
-// profile and 8-bit encoding into the texture the viewport draws. Ports of
-// `quality::sharpen_with_radius`, `effects::spatial_finish_scaled`, `Rendered::rgb8`
-// and `Rendered::histogram`; the CPU versions are the reference.
+// profile and 8-bit encoding into the texture the viewport draws, or a threshold view
+// in its place. Ports of `quality::sharpen_with_radius`,
+// `effects::spatial_finish_scaled`, `Rendered::rgb8`, `Rendered::histogram` and
+// `threshold::view`; the CPU versions are the reference.
 struct Params {
     // Developed buffer size, and the rectangle of it that is shown.
     width: u32, height: u32, crop_x: u32, crop_y: u32,
@@ -16,7 +17,9 @@ struct Params {
     grain_seed: u32, vignette: f32, vignette_style: u32, vignette_highlights: f32,
     vignette_scale_x: f32, vignette_scale_y: f32, vignette_power: f32, vignette_midpoint: f32,
     vignette_feather: f32, effects: u32, count: u32, halo: f32,
-    dark: f32, grain_fine: f32, pad3: u32, pad4: u32,
+    // `output_space`: 0 sRGB, or 2 ProPhoto for a threshold view in place of the
+    // photo (`view` 1 for the highlights', 2 for the shadows'), as `OutputSpace` codes.
+    dark: f32, grain_fine: f32, output_space: u32, view: u32,
 };
 @group(0) @binding(0) var<storage, read_write> pixels: array<f32>;
 @group(0) @binding(1) var<storage, read_write> scratch: array<f32>;
@@ -25,11 +28,24 @@ struct Params {
 @group(0) @binding(4) var<storage, read> lut: array<f32>;
 @group(0) @binding(5) var<storage, read_write> histogram: array<atomic<u32>>;
 @group(0) @binding(6) var shown: texture_storage_2d<rgba8unorm, write>;
+// The developed samples' positions, as `develop.wgsl` reads them: below `OUTSIDE`
+// where there is no photo.
+@group(0) @binding(7) var<storage, read> positions: array<f32>;
+const OUTSIDE: f32 = -1e38;
+const ROMM_LINEAR: f32 = 1.0 / 512.0;
+const ROMM_ENCODED: f32 = 1.0 / 32.0;
+// `rendered::HIGHLIGHT_CLIP` and `SHADOW_CLIP`.
+const HIGHLIGHT_CLIP: f32 = 0.999;
+const SHADOW_CLIP: f32 = 0.001;
 
 fn rgb(i: u32) -> vec3<f32> {
     return vec3(pixels[3u * i], pixels[3u * i + 1u], pixels[3u * i + 2u]);
 }
+// `OutputSpace::luminance`: Rec. 709 for sRGB, the Y row of ProPhoto RGB-to-XYZ.
 fn luminance(v: vec3<f32>) -> f32 {
+    if p.output_space == 2u {
+        return 0.28807113 * v.r + 0.7118432 * v.g + 0.000085654 * v.b;
+    }
     return 0.2126 * v.r + 0.7152 * v.g + 0.0722 * v.b;
 }
 @compute @workgroup_size(16, 16)
@@ -122,6 +138,39 @@ fn encode(v: f32) -> f32 {
     if v <= 0.0031308 { return 12.92 * v; }
     return 1.055 * power(v, 1.0 / 2.4) - 0.055;
 }
+// `OutputSpace::decode` and `OutputSpace::encode` of the pixels' space.
+fn decode_space(v: f32) -> f32 {
+    if p.output_space == 2u {
+        if v < ROMM_ENCODED { return v / 16.0; }
+        return power(v, 1.8);
+    }
+    return decode(v);
+}
+fn encode_space(v: f32) -> f32 {
+    if p.output_space == 2u {
+        if v < ROMM_LINEAR { return 16.0 * v; }
+        return power(v, 1.0 / 1.8);
+    }
+    return encode(v);
+}
+// `color::melissa`: a ROMM-encoded channel in Melissa RGB, ProPhoto's primaries with
+// the sRGB curve.
+fn melissa(romm: vec3<f32>) -> vec3<f32> {
+    return vec3(
+        encode(decode_space(romm.r)),
+        encode(decode_space(romm.g)),
+        encode(decode_space(romm.b)),
+    );
+}
+// `threshold::view` of a Melissa RGB color: the highlights' view lights each channel
+// at or above `HIGHLIGHT_CLIP` on black, the shadows' takes each one at or below
+// `SHADOW_CLIP` out of white. A pixel `outside` the photo shows unclipped.
+fn threshold_view(m: vec3<f32>, side: u32, outside: bool) -> vec3<f32> {
+    if side == 1u {
+        return select(vec3(0.0), select(vec3(0.0), vec3(1.0), m >= vec3(HIGHLIGHT_CLIP)), !outside);
+    }
+    return select(select(vec3(1.0), vec3(0.0), m <= vec3(SHADOW_CLIP)), vec3(1.0), outside);
+}
 // `vignette::tone` and `tone_ev`: Camera Raw's neutral tone response and its inverse.
 fn tone(ev: f32) -> f32 {
     let last = 24u;
@@ -167,7 +216,8 @@ fn paint_darken(b: vec3<f32>, amount: f32, mask: f32) -> vec3<f32> {
 // 2 Color Priority, 3 Paint Overlay.
 fn vignette(encoded: vec3<f32>, mask: f32) -> vec3<f32> {
     let e = clamp(encoded, vec3(0.0), vec3(1.0));
-    let b = vec3(decode(e.r), decode(e.g), decode(e.b));
+    // The sliders and the mask are in the sRGB curve in every space, as in `vignette.rs`.
+    let b = vec3(decode_space(e.r), decode_space(e.g), decode_space(e.b));
     let x = abs(p.vignette);
     var out = b;
     if p.vignette_style == 3u {
@@ -206,7 +256,7 @@ fn vignette(encoded: vec3<f32>, mask: f32) -> vec3<f32> {
         }
     }
     let o = clamp(out, vec3(0.0), vec3(1.0));
-    return vec3(encode(o.r), encode(o.g), encode(o.b));
+    return vec3(encode_space(o.r), encode_space(o.g), encode_space(o.b));
 }
 fn spatial(color: vec3<f32>, x: u32, y: u32) -> vec3<f32> {
     var c = color;
@@ -258,34 +308,44 @@ fn monitor(bytes: vec3<f32>) -> vec3<f32> {
 const BINS: u32 = 774u;
 const TILE: u32 = 64u;
 var<workgroup> counts: array<atomic<u32>, 774>;
+// Adds `color`, rendered values before the monitor profile, to this workgroup's bins.
+fn count(color: vec3<f32>) {
+    let bins = vec3<u32>(clamp(color, vec3(0.0), vec3(1.0)) * 255.0);
+    atomicAdd(&counts[bins.r], 1u);
+    atomicAdd(&counts[256u + bins.g], 1u);
+    atomicAdd(&counts[512u + bins.b], 1u);
+    // `Clipped`: per channel, highlights then shadows.
+    for (var c = 0u; c < 3u; c++) {
+        if color[c] >= HIGHLIGHT_CLIP { atomicAdd(&counts[768u + c], 1u); }
+        if color[c] <= SHADOW_CLIP { atomicAdd(&counts[771u + c], 1u); }
+    }
+}
 fn finish_pixel(x: u32, y: u32, counting: bool) {
     let bx = p.crop_x + x;
     let by = p.crop_y + y;
-    var color = rgb(by * p.width + bx);
+    let i = by * p.width + bx;
+    var color = rgb(i);
     if p.effects != 0u {
         color = spatial(color, p.origin_x + bx, p.origin_y + by);
     }
-    let clamped = clamp(color, vec3(0.0), vec3(1.0));
-    if counting {
-        let bins = vec3<u32>(clamped * 255.0);
-        atomicAdd(&counts[bins.r], 1u);
-        atomicAdd(&counts[256u + bins.g], 1u);
-        atomicAdd(&counts[512u + bins.b], 1u);
-        // `Clipped`: per channel, highlights then shadows, at `HIGHLIGHT_CLIP`
-        // and `SHADOW_CLIP` of the rendered values, before the monitor profile.
-        for (var c = 0u; c < 3u; c++) {
-            if color[c] >= 0.999 { atomicAdd(&counts[768u + c], 1u); }
-            if color[c] <= 0.001 { atomicAdd(&counts[771u + c], 1u); }
-        }
+    // A threshold view replaces the photo, without the overlay or monitor profile.
+    if p.view != 0u {
+        let outside = positions[2u * i] <= OUTSIDE;
+        let view = threshold_view(melissa(clamp(color, vec3(0.0), vec3(1.0))), p.view, outside);
+        textureStore(shown, vec2(x, y), vec4(view, 1.0));
+        return;
     }
-    var bytes = floor(clamped * 255.0 + 0.5);
+    if counting {
+        count(color);
+    }
+    var bytes = floor(clamp(color, vec3(0.0), vec3(1.0)) * 255.0 + 0.5);
     if p.lut_size > 1u {
         bytes = monitor(bytes);
     }
     // `ClipOverlay`: 1 highlights, 2 shadows.
-    if (p.clipping & 1u) != 0u && any(color >= vec3(0.999)) {
+    if (p.clipping & 1u) != 0u && any(color >= vec3(HIGHLIGHT_CLIP)) {
         bytes = vec3(255.0, 40.0, 40.0);
-    } else if (p.clipping & 2u) != 0u && all(color <= vec3(0.001)) {
+    } else if (p.clipping & 2u) != 0u && all(color <= vec3(SHADOW_CLIP)) {
         bytes = vec3(40.0, 80.0, 255.0);
     }
     textureStore(shown, vec2(x, y), vec4(bytes / 255.0, 1.0));

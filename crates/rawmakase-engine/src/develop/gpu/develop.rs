@@ -414,13 +414,14 @@ impl Developer {
 }
 impl Processor {
     /// Uploads CPU samples unless they are on the device already, and records the
-    /// develop pass; returns the buffer that holds its result.
+    /// develop pass; returns the buffers that hold its result and the samples'
+    /// positions (`OUTSIDE` where there is no photo).
     pub(super) fn record_develop(
         &mut self,
         input: Input,
         params: &PixelParams,
         encoder: &mut wgpu::CommandEncoder,
-    ) -> wgpu::Buffer {
+    ) -> (wgpu::Buffer, wgpu::Buffer) {
         let device = &self.device;
         let developer = self.developer.get_or_insert_with(|| Developer::new(device));
         let (w, h) = input.size();
@@ -522,7 +523,7 @@ impl Processor {
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(gx, gy, 1);
         }
-        output
+        (output, positions)
     }
     /// The per-pixel stage over `samples`. Does not change CPU state on failure.
     pub(crate) fn develop(
