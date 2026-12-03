@@ -68,8 +68,10 @@ pub(crate) fn view_hdr(
                     .filter(|v| v.is_finite())
                     .fold(0f32, f32::max);
                 let shown = match judge.visualize {
-                    true => hdr_stop_color(top.max(f32::MIN_POSITIVE).log2())
-                        .map(|k| HDR_STOP_COLORS[k]),
+                    // The master's channels need no primaries' tolerance at white.
+                    true => {
+                        (top > 1.).then(|| HDR_STOP_COLORS[hdr_stop_color(top.log2()).unwrap_or(0)])
+                    }
                     false => HdrLight::of(top, judge.headroom, peak).map(HdrLight::color),
                 };
                 shown.map_or([0.; 3], color)
@@ -201,10 +203,17 @@ mod tests {
             visualize: true,
             ..NO_HDR
         };
-        let pixels = [[0.5; 3], [1.5, 0., 0.], [3., 0., 0.], [12., 0., 0.]];
+        // Just above white too: it is marked without Visualize HDR.
+        let pixels = [
+            [0.5; 3],
+            [1.5, 0., 0.],
+            [3., 0., 0.],
+            [12., 0., 0.],
+            [1.0004; 3],
+        ];
         let view = view_hdr(rendered(&pixels), ClipSide::Highlights, visualize, 16.).pixels;
         let stop = |k: usize| shade(HDR_STOP_COLORS[k]);
-        assert_eq!(view, [[0.; 3], stop(0), stop(1), stop(3)]);
+        assert_eq!(view, [[0.; 3], stop(0), stop(1), stop(3), stop(0)]);
     }
 
     /// The shadows' view of an HDR master is the SDR one: white, with each channel
