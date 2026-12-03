@@ -2497,7 +2497,7 @@ mod tests {
     }
     /// A threshold view of an HDR master comes unjudged, so it is no measure of the
     /// photo: at 100% it measures no whole-photo histogram, and the photo's region
-    /// after it gets the photo's, not an empty one kept from the view.
+    /// after it gets the photo's, not an empty one kept from the view's Fit or region.
     #[test]
     fn an_hdr_threshold_view_leaves_the_photos_histogram_to_the_photo() {
         use crate::app::worker::Overlay;
@@ -2520,7 +2520,7 @@ mod tests {
             headroom: 2.,
             visualize: false,
         });
-        let submit = |id: u64, overlay: Overlay| {
+        let submit = |id: u64, region: Option<[u32; 4]>, overlay: Overlay| {
             worker.submit(RenderJob {
                 id,
                 pane: Pane::After,
@@ -2528,7 +2528,7 @@ mod tests {
                 max_edge: 60,
                 cancel: Arc::new(AtomicBool::new(false)),
                 recipe: recipe.clone(),
-                region: Some([10, 10, 80, 60]),
+                region,
                 monitor: None,
                 clipping: Default::default(),
                 navigator: false,
@@ -2547,35 +2547,42 @@ mod tests {
             .judge(&image, &recipe, 60, Cancel::NEVER)
             .unwrap();
         assert!(photo.histogram.total() > 0);
+        let region = Some([10, 10, 80, 60]);
+        let view = Overlay::Threshold(ClipSide::Highlights, hdr);
+        // The view at Fit, kept; at 100%; then the photo at 100%, whose whole-photo
+        // histogram neither the kept Fit view nor the region's may stand for.
         let mut histograms = Vec::new();
-        for (id, overlay) in [
-            (1, Overlay::Threshold(ClipSide::Highlights, hdr)),
-            (2, Overlay::None),
+        for (id, region, overlay) in [
+            (1, None, view),
+            (2, region, view),
+            (3, region, Overlay::None),
         ] {
-            submit(id, overlay);
+            submit(id, region, overlay);
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
                     Event::Histogram {
                         id: i, histogram, ..
-                    } => histograms.push((i, histogram)),
+                    } => {
+                        histograms.push((i, histogram));
+                        if i == 3 {
+                            break;
+                        }
+                    }
                     Event::Rendered { id: i, stage, .. }
-                        if i == id && stage != RenderStage::Draft && id == 1 =>
+                        if i == id && stage != RenderStage::Draft && id < 3 =>
                     {
                         break;
                     }
                     Event::Failed { error, .. } => panic!("{error}"),
                     _ => {}
                 }
-                if histograms.iter().any(|(i, _)| *i == 2) {
-                    break;
-                }
             }
         }
         assert!(
-            histograms.iter().all(|(i, _)| *i != 1),
+            histograms.iter().all(|(i, _)| *i == 3),
             "the view measured the photo"
         );
-        let (_, measured) = histograms.iter().find(|(i, _)| *i == 2).unwrap();
+        let (_, measured) = histograms.iter().find(|(i, _)| *i == 3).unwrap();
         assert_eq!(**measured, *photo.histogram, "the photo's own");
     }
     /// Masks' Sharpness is not shown in the Detail panel's Alt views: an active
