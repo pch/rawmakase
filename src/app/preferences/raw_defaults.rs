@@ -25,19 +25,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const NO_ONLINE_RAW_HINT: &str =
     "Open or connect a RAW photo from this camera to choose one of its profiles.";
 
-/// The raw defaults chosen in Preferences, as choices: what the command line
-/// gives the library.
-pub fn user_raw_default_choices() -> RawDefaults {
-    crate::app::preferences::session::load_session().raw_defaults
-}
-
-/// The raw defaults chosen in Preferences, as the app opens a photo with no edit,
-/// for the command line, resolving Lensfun lenses in its `libraries`.
-pub fn user_raw_defaults(libraries: &crate::libraries::Libraries) -> DevelopDefaults {
-    DevelopDefaults::load(crate::app::preferences::session::load_session().raw_defaults)
-        .with_lensfun(libraries.lensfun.clone())
-}
-
 /// Which camera picker in Preferences > Raw Defaults a profile listing belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum ProfileSlotKind {

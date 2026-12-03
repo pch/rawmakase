@@ -1284,22 +1284,6 @@ fn survive_surface_errors(device: &wgpu::Device) {
         }
     }));
 }
-
-pub use crate::app::develop::ai_denoise::user_ai_denoise_cache;
-pub use crate::app::preferences::raw_defaults::{user_raw_default_choices, user_raw_defaults};
-
-/// Where Preferences keep decoded photos and AI Denoise's results, and how
-/// much of them: the folder chosen for them, if one was, and the limits the
-/// desktop's caches run with, so the command line keeps them as the app does
-/// and never trims the desktop's cache below what the user chose.
-pub fn user_caches() -> (Option<std::path::PathBuf>, crate::libraries::CacheLimits) {
-    let session = crate::app::preferences::session::load_session();
-    let limits = crate::libraries::CacheLimits {
-        decoded: u64::from(session.decoded_cache_size_gib()) << 30,
-        ..Default::default()
-    };
-    (session.decoded_cache_folder, limits)
-}
 #[cfg(test)]
 mod accessibility_audit_tests;
 pub(crate) mod catalog;

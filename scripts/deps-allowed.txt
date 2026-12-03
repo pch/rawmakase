@@ -7,6 +7,7 @@ app -> environment
 app -> merge_hdr
 app -> merge_pano
 app -> platform
+app -> session
 app -> thumbnail
 app -> updates
 app -> window_platform
@@ -26,5 +27,6 @@ pano_command -> merge_hdr
 pano_command -> merge_pano
 render_command -> catalog_command
 render_command -> environment
+session -> environment
 thumbnail -> platform
 window_platform -> platform

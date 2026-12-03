@@ -123,3 +123,12 @@ fn environment_font_directories_match_fastframe_fonts() {
         fastframe_fonts::system::font_directories()
     );
 }
+
+/// `session` keeps the default thumbnail budget constant without linking `rawmakase-catalog`.
+#[test]
+fn session_default_thumbnail_cache_size_matches_catalog() {
+    assert_eq!(
+        crate::session::DEFAULT_THUMBNAIL_CACHE_SIZE_MIB,
+        (crate::catalog::preview_cache::DEFAULT_THUMBNAIL_BUDGET >> 20) as u32
+    );
+}

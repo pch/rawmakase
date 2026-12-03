@@ -27,6 +27,9 @@ environment never app window_platform platform catalog_session edit_session
 # `rawmakase thumbnail` alike: no window, catalog or edit. The platform says
 # only how much of a RAW is read (`preview_reads`).
 thumbnail never app window_platform catalog_session edit_session library
+# The session module reads `session.json` and holds its schema for both the
+# desktop app and CLI subcommands: no app, window, platform or library.
+session never app window_platform platform catalog_command catalog_session edit_session library
 # The desktop shares the crates under the library, not the library: it
 # presents frames as textures and keeps its own scheduling
 # (docs/embedding-plan.md, "Its users in the tree"). Only the command line's
