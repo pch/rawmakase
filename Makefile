@@ -125,6 +125,7 @@ check-python: $(CHECK_VENV)/.installed
 	$(CHECK_VENV)/bin/python -m unittest discover -s scripts/corpus
 	$(CHECK_VENV)/bin/python -m unittest discover -s scripts/film-looks
 	python3 scripts/test_ambient.py
+	python3 scripts/test_deps.py
 
 $(CHECK_VENV)/.installed:
 	python3 -m venv $(CHECK_VENV)

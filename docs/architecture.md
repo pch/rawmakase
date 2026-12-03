@@ -219,6 +219,40 @@ the same on either side; parsing, persistence and rendering never import the
 desktop UI. Inside the app crate, `scripts/deps.py` checks the same direction
 between top-level modules (see [boundaries](#boundaries-to-preserve)).
 
+### `rawmakase-core` vs. the desktop orchestration layer
+
+`crates/rawmakase-core` remains the narrow third-party embedding library
+([embedding plan](embedding-plan.md)): value-configured, synchronous, and
+focused on opening, decoding, editing, rendering and exporting photos. The
+desktop orchestration layer under `src/app/` (eventually extracted as
+`rawmakase-app`) is a **parallel desktop layer** built over the same workspace
+crates below `app` — not a replacement for `rawmakase-core`. It owns desktop
+workflow orchestration that third-party embedders do not share: catalogs,
+4-lane preview rendering, staged photo opens, extensions, and the local control
+socket.
+
+The target layering above the workspace domain crates is:
+
+1. **Catalog-free headless layer** (`rawmakase-cli` path, zero GUI, zero
+   `rawmakase-catalog`): `environment`, `session`, `thumbnail`,
+   `denoise_command`, and `render_command` (with catalog/sidecar lookups passed
+   in by the desktop binary).
+2. **Window-free catalog layer** (zero GUI, links `rawmakase-catalog`, shared
+   by the desktop app and desktop CLI subcommands): `catalog_environment`,
+   `catalog_session`, `catalog_command`, `merge_hdr`, `merge_pano`,
+   `merge_command`, and `pano_command`.
+3. **Window-free desktop core** inside `src/app/`, ratcheted by
+   `scripts/deps-app-core.txt` and `scripts/deps.py check`. Listed files —
+   including all of their `#[cfg(test)]` items (inline spans and out-of-line
+   test files resolved through `#[path]`) — may only import from and `impl`
+   types defined in listed files and layers below `app`, and must never reach
+   `egui`, `eframe`, `winit`, `rfd`, GUI `fastframe-*` crates (`fastframe-update`
+   stays allowed), or window-bound platform adapters. Unlisted files may not
+   `impl` types defined in listed files (preventing future orphan-rule `E0116`
+   violations when listed files move into a separate crate).
+4. **Desktop UI frontend**: `egui`/`eframe` panels, dialogs, viewport drawing
+   and `window_platform` adapters driving the desktop core.
+
 ## Module ownership
 
 | Module | Owns | Main extension points |
