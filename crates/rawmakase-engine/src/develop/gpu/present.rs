@@ -103,6 +103,20 @@ pub struct HdrFrame {
     /// Textures dropped since the previous frame; nothing draws them any more.
     pub released: Vec<wgpu::Texture>,
 }
+/// The display a render that presents nothing is given: an HDR master read back for a
+/// threshold view ([`Processor::master_hdr`]). The GPU paths take a display to present
+/// to; this one's slot is never written, as nothing is presented.
+pub(crate) static READ_BACK: Display = Display {
+    slot: Slot::Whole,
+    clipping: ClipOverlay::NONE,
+    monitor: None,
+    navigator: None,
+    thumbnail: None,
+    scope: None,
+    samples: false,
+    pixels: false,
+    drawn: Vec::new(),
+};
 /// Where [`Processor::present_hdr_inner`] puts the master.
 #[derive(Clone, Copy)]
 enum HdrTo<'a> {

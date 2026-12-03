@@ -617,9 +617,10 @@ impl PreviewRenderer {
         }
     }
     /// The display and HDR headroom a render may use: for a threshold view, whose
-    /// pixels are read back to be drawn, no display for the SDR rendition, and the
-    /// display's GPU for an HDR master, which is read back rather than presented.
-    /// An HDR master presented for the window has no threshold view.
+    /// pixels are read back to be drawn, no display for the SDR rendition, and for an
+    /// HDR master, which is read back rather than presented, one that is never drawn
+    /// to ([`gpu::READ_BACK`]), so the GPU renders it whether or not the caller
+    /// presents. An HDR master presented for the window has no threshold view.
     fn unpresented<'a>(
         &self,
         display: Option<&'a gpu::Display>,
@@ -628,7 +629,7 @@ impl PreviewRenderer {
         match (self.threshold, self.hdr_threshold()) {
             (None, _) => Ok((display, hdr)),
             (Some(_), _) if hdr.is_some() => Err(quality::HdrNotOnGpu.into()),
-            (Some(_), Some(judge)) => Ok((display, Some(judge.headroom))),
+            (Some(_), Some(judge)) => Ok((Some(&gpu::READ_BACK), Some(judge.headroom))),
             (Some(_), None) => Ok((None, None)),
         }
     }

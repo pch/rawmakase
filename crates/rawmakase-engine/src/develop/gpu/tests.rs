@@ -5857,6 +5857,11 @@ fn an_hdr_threshold_view_on_the_gpu_judges_the_cpu_master() -> Result<()> {
                 };
                 assert_eq!((fit.width, fit.height), (64, 4));
                 assert!(renderer.used_gpu(), "recipe {i}: Fit");
+                // Without a display, as the app asks for any view drawn into pixels,
+                // the master still renders on the GPU: nothing is presented.
+                let read = renderer.render(&image, recipe, 64, None, Cancel::NEVER)?;
+                assert_eq!(read.pixels, fit.pixels, "recipe {i}: without a display");
+                assert!(renderer.used_gpu(), "recipe {i}: without a display");
             }
         }
     }
