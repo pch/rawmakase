@@ -321,7 +321,9 @@ var<workgroup> counts: array<atomic<u32>, 774>;
 // Adds `romm`, a ROMM-encoded color before the monitor profile, to this workgroup's
 // bins of Melissa RGB, as `rendered::Judged` counts it.
 fn count(romm: vec3<f32>) {
-    let bins = vec3<u32>(melissa(romm) * 255.0);
+    // The sRGB curve leaves white a float short of 1 (1.055 - 0.055), which would bin
+    // it at 254; `Judged` bins it at 255, as its exact value is.
+    let bins = vec3<u32>(min(melissa(romm) * 255.0 + 1e-3, vec3(255.0)));
     atomicAdd(&counts[bins.r], 1u);
     atomicAdd(&counts[256u + bins.g], 1u);
     atomicAdd(&counts[512u + bins.b], 1u);
