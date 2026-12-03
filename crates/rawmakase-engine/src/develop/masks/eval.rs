@@ -128,7 +128,7 @@ enum Shape {
         sin_cos: (f32, f32),
         feather: f32,
     },
-    Color(Vec<[f32; 3]>, f32),
+    Color(Vec<crate::model::masks::ColorSample>, f32),
     Luminance(f32, f32, [f32; 2]),
     /// Coverage over the whole image frame; `None` when its raster could not be
     /// provided, which contributes nothing (the app reports the missing asset before

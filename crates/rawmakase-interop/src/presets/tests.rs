@@ -284,3 +284,29 @@ fn a_native_preset_carries_a_negative_conversion() -> Result<()> {
     assert_eq!(saved["schema"], crate::model::saved_format::SCHEMA);
     Ok(())
 }
+
+/// A preset with a Color Range area sample in its masks is saved in the version
+/// that holds area samples, so releases before them refuse it, and loads back.
+#[test]
+fn a_preset_with_an_area_sample_is_saved_as_its_schema() -> Result<()> {
+    use crate::model::masks::{ColorSample, MaskComponent, MaskGroup, MaskShape};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("area.json");
+    let mut recipe = Recipe::default();
+    recipe.masks.push(MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::ColorRange {
+            samples: vec![ColorSample::Area(vec![[0.6, 0.1, 0.05]])],
+            amount: 0.5,
+        })],
+        ..Default::default()
+    });
+    save_preset(&path, &recipe, &Default::default())?;
+    let saved: serde_json::Value = serde_json::from_reader(File::open(&path)?)?;
+    let area = crate::model::saved_format::AREA_SAMPLES_SCHEMA;
+    assert_eq!(
+        (saved["schema"].as_u64(), saved["pipeline"].as_u64()),
+        (Some(area.into()), Some(area.into()))
+    );
+    assert_eq!(load_preset(&path)?.recipe.masks, recipe.masks);
+    Ok(())
+}

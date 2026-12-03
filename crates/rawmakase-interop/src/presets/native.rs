@@ -49,11 +49,17 @@ pub fn save_preset(path: &Path, r: &Recipe, m: &Metadata) -> Result<()> {
     recipe.auto_white_balance = None;
     // Upright's corrections were analysed from this photo; the mode stays.
     recipe.upright.clear_analysis();
+    // The masks are saved beside the recipe, but the version is of both: one
+    // with a Color Range area sample needs its own.
+    let schema = schema_for(&Recipe {
+        masks: local.masks.clone(),
+        ..recipe.clone()
+    });
     atomic_json(
         path,
         &Preset {
-            schema: schema_for(&recipe),
-            pipeline: schema_for(&recipe),
+            schema,
+            pipeline: schema,
             recipe,
             masks: local.masks,
             rendered: m.is_rendered(),

@@ -14,7 +14,7 @@ mod range;
 pub use brush::LiveStroke;
 pub(crate) use eval::{MaskWeights, RasterCache, Selection, Weigher};
 pub(crate) use local::{LocalDelta, LocalMath};
-pub use range::oklab;
+pub use range::{area_luminance, area_sample, oklab};
 
 /// Weights (0–1) of mask `index` over a rendered preview, for the mask overlay. `out`
 /// is the render: the whole photo at its own size, or `region` of the full-size

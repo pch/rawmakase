@@ -1183,6 +1183,21 @@ fn a_waiting_gradient_with_an_operation_does_not_outlive_undo() {
 
 /// An editor in Masking on a 400×400 photo shown at 200×200, with `masks`.
 fn masking_on_photo(ctx: &egui::Context, masks: Vec<crate::model::masks::MaskGroup>) -> Editor {
+    let metadata = Metadata {
+        width: 400,
+        height: 400,
+        wb: [1.; 3],
+        ..Default::default()
+    };
+    masking_on(ctx, vec![[0.2; 3]; 160000], metadata, masks)
+}
+/// [`masking_on_photo`] of a 400 × 400 photo of `pixels`.
+fn masking_on(
+    ctx: &egui::Context,
+    pixels: Vec<[f32; 3]>,
+    metadata: Metadata,
+    masks: Vec<crate::model::masks::MaskGroup>,
+) -> Editor {
     let mut editor = Editor::with_context(
         ctx,
         None,
@@ -1193,13 +1208,8 @@ fn masking_on_photo(ctx: &egui::Context, masks: Vec<crate::model::masks::MaskGro
         recovered: Default::default(),
         width: 400,
         height: 400,
-        pixels: vec![[0.2; 3]; 160000].into(),
-        metadata: Metadata {
-            width: 400,
-            height: 400,
-            wb: [1.; 3],
-            ..Default::default()
-        },
+        pixels: pixels.into(),
+        metadata,
         fast: false,
         scale_factor: 1.,
         scale_clipped: 0,
@@ -1222,11 +1232,17 @@ fn masking_on_photo(ctx: &egui::Context, masks: Vec<crate::model::masks::MaskGro
 }
 /// One frame of the photo in Masking, with its keys.
 fn photo_frame(editor: &mut Editor, events: Vec<egui::Event>) {
+    photo_frame_with(editor, events, egui::Modifiers::NONE)
+}
+/// [`photo_frame`] with `modifiers` held.
+fn photo_frame_with(editor: &mut Editor, events: Vec<egui::Event>, modifiers: egui::Modifiers) {
     let ctx = editor.context.clone();
     let mut output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.))),
-            events,
+            events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
+                .chain(events)
+                .collect(),
             ..Default::default()
         },
         |ui| {
@@ -2433,4 +2449,377 @@ fn undoing_another_masks_slider_keeps_the_selection() {
     assert_eq!(editor.document.edit.recipe().masks[0], brush_mask("A"));
     assert_eq!(editor.selected_mask(), Some(1));
     assert_eq!(editor.selected_component().map(|(_, c)| c), Some(0));
+}
+
+/// A drag on the photo from `a` to `b`, pressed and released, with `modifiers`.
+fn drag_box(editor: &mut Editor, a: Pos2, b: Pos2, modifiers: egui::Modifiers) {
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers,
+    };
+    let frame = |editor: &mut Editor, events| photo_frame_with(editor, events, modifiers);
+    frame(editor, vec![egui::Event::PointerMoved(a)]);
+    frame(editor, vec![button(a, true)]);
+    for k in 1..=4 {
+        let at = a + (b - a) * (k as f32 / 4.);
+        frame(editor, vec![egui::Event::PointerMoved(at)]);
+    }
+    frame(editor, vec![button(b, false)]);
+    frame(editor, vec![]);
+}
+/// A 400 × 400 photo whose rows darken from top to bottom, with red and green
+/// stripes of four pixels across them.
+fn striped_photo() -> Vec<[f32; 3]> {
+    (0..400 * 400)
+        .map(|i| {
+            let (x, y) = (i % 400, i / 400);
+            let v = 0.6 - 0.5 * y as f32 / 400.;
+            if (x / 4) % 2 == 0 {
+                [v, v * 0.3, v * 0.2]
+            } else {
+                [v * 0.3, v, v * 0.2]
+            }
+        })
+        .collect()
+}
+/// Metadata that develops [`striped_photo`] with its colors: identity matrices,
+/// as [`crate::app::testing::blue_image`] has.
+fn striped_metadata() -> Metadata {
+    let identity = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    Metadata {
+        width: 400,
+        height: 400,
+        wb: [1.; 3],
+        daylight_wb: [1.; 3],
+        matrix: identity,
+        cam_xyz: identity,
+        ..Default::default()
+    }
+}
+fn color_samples(editor: &Editor, m: usize) -> Vec<crate::model::masks::ColorSample> {
+    match &editor.document.edit.recipe().masks[m].components[0].shape {
+        crate::model::masks::MaskShape::ColorRange { samples, .. } => samples.clone(),
+        other => panic!("{other:?} is not a Color Range"),
+    }
+}
+
+/// A Color Range waiting for its sample takes a box dragged over the photo as
+/// one area sample, as Lightroom does; a box over two colors keeps both, as
+/// one History step.
+#[test]
+fn dragging_a_box_makes_a_color_range_from_the_area() {
+    use crate::app::develop::tools::mask_tool::Kind;
+    let ctx = egui::Context::default();
+    let mut editor = masking_on(&ctx, striped_photo(), striped_metadata(), vec![]);
+    in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Color, None));
+    let steps = editor.document.edit.history().steps().0.len();
+    drag_box(
+        &mut editor,
+        Pos2::new(60., 60.),
+        Pos2::new(120., 120.),
+        egui::Modifiers::NONE,
+    );
+    let samples = color_samples(&editor, 0);
+    assert_eq!(samples.len(), 1);
+    assert!(
+        samples[0].is_area() && samples[0].colors().len() >= 2,
+        "{samples:?}"
+    );
+    assert!(editor.view.masking.pending.is_none());
+    assert_eq!(editor.document.edit.history().steps().0.len(), steps + 1);
+    assert!(editor.document.edit.recipe().checked().is_ok());
+}
+
+/// With a Color Range selected, a dragged box picks again; with Shift it adds a
+/// sample, up to Lightroom's five, as Shift-click does.
+#[test]
+fn shift_dragging_a_box_adds_an_area_sample() {
+    use crate::model::masks::{ColorSample, MaskComponent, MaskGroup, MaskShape};
+    let ctx = egui::Context::default();
+    let range = MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::ColorRange {
+            samples: vec![ColorSample::point([0.5, 0.1, 0.05])],
+            amount: 0.5,
+        })],
+        ..Default::default()
+    };
+    let mut editor = masking_on(&ctx, striped_photo(), striped_metadata(), vec![range]);
+    editor.select_mask(Some(0), Some(0));
+    let (a, b) = (Pos2::new(60., 60.), Pos2::new(120., 120.));
+    drag_box(&mut editor, a, b, egui::Modifiers::SHIFT);
+    let samples = color_samples(&editor, 0);
+    assert_eq!(samples.len(), 2);
+    assert!(!samples[0].is_area() && samples[1].is_area());
+    drag_box(&mut editor, a, b, egui::Modifiers::NONE);
+    let samples = color_samples(&editor, 0);
+    assert_eq!(samples.len(), 1);
+    assert!(samples[0].is_area());
+}
+
+/// With a Luminance Range selected, a dragged box sets its range to the box's
+/// tones: a box over the photo's darker rows makes a lower range.
+#[test]
+fn dragging_a_box_sets_a_luminance_range_from_its_tones() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    let ctx = egui::Context::default();
+    let range = MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::LuminanceRange {
+            low: 0.5,
+            high: 1.,
+            falloff: [0.15, 0.],
+        })],
+        ..Default::default()
+    };
+    let mut editor = masking_on(&ctx, striped_photo(), striped_metadata(), vec![range]);
+    editor.select_mask(Some(0), Some(0));
+    let range = |editor: &Editor| match editor.document.edit.recipe().masks[0].components[0].shape {
+        MaskShape::LuminanceRange { low, high, .. } => (low, high),
+        _ => unreachable!(),
+    };
+    drag_box(
+        &mut editor,
+        Pos2::new(40., 30.),
+        Pos2::new(160., 60.),
+        egui::Modifiers::NONE,
+    );
+    let top = range(&editor);
+    drag_box(
+        &mut editor,
+        Pos2::new(40., 140.),
+        Pos2::new(160., 170.),
+        egui::Modifiers::NONE,
+    );
+    let bottom = range(&editor);
+    assert!(top.0 < top.1 && bottom.0 < bottom.1, "{top:?} {bottom:?}");
+    assert!(bottom.0 < top.0 && bottom.1 < top.1, "{top:?} {bottom:?}");
+    assert!(top.1 < 1., "the box's brightest tone ends the range");
+    assert!(editor.document.edit.recipe().checked().is_ok());
+}
+
+/// A Delete while a box is dragged for a Color Range lets the box go: released
+/// with the Luminance Range that moved into the deleted mask's place selected,
+/// it samples nothing into it.
+#[test]
+fn a_box_dragged_while_its_mask_is_deleted_samples_nothing() {
+    use crate::model::masks::{ColorSample, MaskComponent, MaskGroup, MaskShape};
+    let ctx = egui::Context::default();
+    let color = MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::ColorRange {
+            samples: vec![ColorSample::point([0.5, 0.1, 0.05])],
+            amount: 0.5,
+        })],
+        ..Default::default()
+    };
+    let tones = MaskShape::LuminanceRange {
+        low: 0.5,
+        high: 1.,
+        falloff: [0.15, 0.],
+    };
+    let luminance = MaskGroup {
+        components: vec![MaskComponent::new(tones.clone())],
+        ..Default::default()
+    };
+    let mut editor = masking_on(
+        &ctx,
+        striped_photo(),
+        striped_metadata(),
+        vec![color, luminance],
+    );
+    editor.select_mask(Some(0), Some(0));
+    let (a, b) = (Pos2::new(40., 30.), Pos2::new(160., 60.));
+    photo_frame(&mut editor, vec![egui::Event::PointerMoved(a)]);
+    photo_frame(&mut editor, vec![primary(a, true)]);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(a + (b - a) / 2.)],
+    );
+    photo_frame(&mut editor, vec![delete_key()]);
+    assert_eq!(editor.document.edit.recipe().masks.len(), 1);
+    editor.select_mask(Some(0), Some(0));
+    photo_frame(&mut editor, vec![egui::Event::PointerMoved(b)]);
+    photo_frame(&mut editor, vec![primary(b, false)]);
+    photo_frame(&mut editor, vec![]);
+    assert_eq!(
+        editor.document.edit.recipe().masks[0].components[0].shape,
+        tones
+    );
+}
+
+/// A Shift-drag on a Color Range that already holds five samples keeps them all
+/// and says why, rather than dropping them for the new box.
+#[test]
+fn shift_dragging_a_box_on_a_full_color_range_keeps_its_samples() {
+    use crate::model::masks::{
+        ColorSample, MAX_COLOR_SAMPLES, MaskComponent, MaskGroup, MaskShape,
+    };
+    let ctx = egui::Context::default();
+    let full: Vec<ColorSample> = (0..MAX_COLOR_SAMPLES)
+        .map(|i| ColorSample::point([0.5, 0.02 * i as f32, 0.05]))
+        .collect();
+    let range = MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::ColorRange {
+            samples: full.clone(),
+            amount: 0.5,
+        })],
+        ..Default::default()
+    };
+    let mut editor = masking_on(&ctx, striped_photo(), striped_metadata(), vec![range]);
+    editor.select_mask(Some(0), Some(0));
+    let steps = editor.document.edit.history().steps().0.len();
+    drag_box(
+        &mut editor,
+        Pos2::new(60., 60.),
+        Pos2::new(120., 120.),
+        egui::Modifiers::SHIFT,
+    );
+    assert_eq!(color_samples(&editor, 0), full);
+    assert_eq!(editor.document.edit.history().steps().0.len(), steps);
+    assert!(
+        editor.messages.line().contains("five"),
+        "{}",
+        editor.messages.line()
+    );
+}
+
+/// Switching to Linear Gradient while dragging a box for a waiting Color Range
+/// ends the box drag: releasing must not overwrite a previously selected range
+/// mask.
+#[test]
+fn switching_pending_shape_mid_box_drag_does_not_overwrite_selected_range() {
+    use crate::app::develop::tools::mask_tool::Kind;
+    use crate::model::masks::{ColorSample, MaskComponent, MaskGroup, MaskShape};
+    let ctx = egui::Context::default();
+    let initial = vec![ColorSample::point([0.5, 0.1, 0.05])];
+    let range = MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::ColorRange {
+            samples: initial.clone(),
+            amount: 0.5,
+        })],
+        ..Default::default()
+    };
+    let mut editor = masking_on(&ctx, striped_photo(), striped_metadata(), vec![range]);
+    editor.select_mask(Some(0), Some(0));
+    in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Color, None));
+    let (a, b) = (Pos2::new(40., 30.), Pos2::new(160., 60.));
+    photo_frame(&mut editor, vec![egui::Event::PointerMoved(a)]);
+    photo_frame(&mut editor, vec![primary(a, true)]);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(a + (b - a) / 2.)],
+    );
+    in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Linear, None));
+    photo_frame(&mut editor, vec![egui::Event::PointerMoved(b)]);
+    photo_frame(&mut editor, vec![primary(b, false)]);
+    photo_frame(&mut editor, vec![]);
+    assert_eq!(editor.document.edit.recipe().masks.len(), 1);
+    assert_eq!(color_samples(&editor, 0), initial);
+    assert_eq!(
+        editor.view.masking.pending.map(|p| p.kind),
+        Some(Kind::Linear)
+    );
+}
+
+/// Pressing Escape while dragging a box for a waiting Color Range drops the
+/// box drag at once, so no box stays drawn and releasing samples nothing.
+#[test]
+fn escape_mid_box_drag_for_waiting_color_range_ends_the_drag() {
+    use crate::app::develop::tools::mask_tool::{Drag, Kind};
+    let ctx = egui::Context::default();
+    let mut editor = masking_on(&ctx, striped_photo(), striped_metadata(), vec![]);
+    in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Color, None));
+    let (a, b) = (Pos2::new(40., 30.), Pos2::new(160., 60.));
+    photo_frame(&mut editor, vec![egui::Event::PointerMoved(a)]);
+    photo_frame(&mut editor, vec![primary(a, true)]);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(a + (b - a) / 2.)],
+    );
+    assert!(matches!(editor.view.masking.drag, Drag::Sample { .. }));
+    photo_frame(&mut editor, vec![escape_key()]);
+    assert!(editor.view.masking.pending.is_none());
+    assert!(matches!(editor.view.masking.drag, Drag::None));
+    photo_frame(&mut editor, vec![egui::Event::PointerMoved(b)]);
+    photo_frame(&mut editor, vec![primary(b, false)]);
+    photo_frame(&mut editor, vec![]);
+    assert!(editor.document.edit.recipe().masks.is_empty());
+    assert!(editor.view.masking.box_source.is_none());
+}
+
+/// Leaving Masking or clearing the document drops the reduced box-sampling
+/// photo and renderer so they do not stay pinned in memory.
+#[test]
+fn leaving_masking_or_clearing_document_drops_the_box_source() {
+    use crate::app::develop::tools::mask_tool::Kind;
+    let ctx = egui::Context::default();
+    let mut editor = masking_on(&ctx, striped_photo(), striped_metadata(), vec![]);
+    in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Color, None));
+    drag_box(
+        &mut editor,
+        Pos2::new(40., 30.),
+        Pos2::new(120., 90.),
+        egui::Modifiers::NONE,
+    );
+    assert!(editor.view.masking.box_source.is_some());
+    editor.close_masking();
+    assert!(editor.view.masking.box_source.is_none());
+
+    editor.view.set_tool(crate::app::develop::state::Tool::Mask);
+    drag_box(
+        &mut editor,
+        Pos2::new(40., 30.),
+        Pos2::new(120., 90.),
+        egui::Modifiers::NONE,
+    );
+    assert!(editor.view.masking.box_source.is_some());
+    editor.view.masking.clear_document();
+    assert!(editor.view.masking.box_source.is_none());
+}
+
+/// When AI Denoise is active and its result is ready, dragging a box samples
+/// from the denoised image (and switches back when AI Denoise is turned off).
+#[test]
+fn dragging_a_box_samples_the_ai_denoised_photo_when_active() {
+    use crate::app::develop::tools::mask_tool::Kind;
+    use crate::camera_data::CameraImage;
+    use crate::develop::AiSource;
+    let ctx = egui::Context::default();
+    let blue = vec![[0.1, 0.2, 0.7]; 400 * 400];
+    let mut editor = masking_on(&ctx, blue, striped_metadata(), vec![]);
+    let denoised = CameraImage {
+        recovered: Default::default(),
+        width: 400,
+        height: 400,
+        pixels: vec![[0.1, 0.7, 0.2]; 400 * 400].into(),
+        metadata: striped_metadata(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+    };
+    let source = AiSource::recover(denoised, rawmakase_cancel::Cancel::NEVER).unwrap();
+    let plain = std::sync::Arc::downgrade(editor.document.full().unwrap());
+    editor.ai_denoise_update(crate::ai_denoise::Update {
+        plain,
+        state: crate::ai_denoise::State::Ready(source),
+    });
+    editor.document.edit.setup_mut().ai_denoise.enabled = true;
+    editor.document.edit.setup_mut().ai_denoise.amount = 1.;
+    in_edit_frame(&ctx, &mut editor, |e| e.create_mask(Kind::Color, None));
+    let (a, b) = (Pos2::new(60., 60.), Pos2::new(120., 120.));
+    drag_box(&mut editor, a, b, egui::Modifiers::NONE);
+    let ai_lab = color_samples(&editor, 0)[0].colors()[0];
+    assert!(
+        ai_lab[1] < -0.05 && ai_lab[2] > 0.,
+        "expected green from AI Denoise source, got {ai_lab:?}"
+    );
+
+    editor.document.edit.setup_mut().ai_denoise.enabled = false;
+    drag_box(&mut editor, a, b, egui::Modifiers::NONE);
+    let raw_lab = color_samples(&editor, 0)[0].colors()[0];
+    assert!(
+        raw_lab[2] < -0.05,
+        "expected blue from un-denoised photo once AI Denoise is off, got {raw_lab:?}"
+    );
 }

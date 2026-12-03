@@ -13,11 +13,12 @@ use crate::app::ui::widgets::{local_setting_slider, segmented, set_edit_context,
 use crate::develop::{ViewMapping, masks};
 use crate::model::image_frame::LongEdge;
 use crate::model::masks::{
-    BrushStroke, LocalAdjust, MAX_POINTS, MAX_STROKES, MaskComponent, MaskGroup, MaskId, MaskOp,
-    MaskShape,
+    BrushStroke, ColorSample, LocalAdjust, MAX_COLOR_SAMPLES, MAX_POINTS, MAX_STROKES,
+    MaskComponent, MaskGroup, MaskId, MaskOp, MaskShape,
 };
 use crate::model::params::LocalParameterId;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use std::sync::Arc;
 
 /// Strokes drawn as they were painted kept at once while their render comes.
 const MAX_PAINTED: usize = 4;
@@ -74,6 +75,21 @@ struct Pending {
     /// that mask is there ([`Editor::waiting_shape`]).
     mask: Option<MaskId>,
 }
+/// What a box being dragged over the photo samples for: a Color Range waiting
+/// to be made, or an existing range component.
+#[derive(Clone, Debug, PartialEq)]
+enum SampleTarget {
+    /// A Color Range waiting to be created (with or without an operation on a
+    /// selected mask).
+    Pending(Pending),
+    /// An existing range component of `mask` at `component`, as it was when
+    /// the drag began.
+    Existing {
+        mask: MaskId,
+        component: usize,
+        shape: MaskShape,
+    },
+}
 #[derive(Clone, Debug, Default)]
 enum Drag {
     #[default]
@@ -95,6 +111,13 @@ enum Drag {
         start: [f32; 2],
         original: Vec<MaskShape>,
         moved: Vec<MaskShape>,
+    },
+    /// A box being dragged over the photo to sample a Color or Luminance Range
+    /// from: its first corner as a fraction of the photo's width and height, and
+    /// what it samples for.
+    Sample {
+        from: [f32; 2],
+        target: SampleTarget,
     },
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -141,7 +164,26 @@ pub(in crate::app) struct MaskTool {
     /// The mask the vectorscope stays on with any tool, once its label there is
     /// clicked ([`Editor::scope_pin`]).
     scope_pin: Option<ScopePin>,
+    /// The photo reduced, and a renderer, for sampling boxes from, kept for the
+    /// next box of the same photo ([`Editor::developed_labs`]).
+    box_source: Option<BoxSource>,
 }
+/// What a box is sampled from: the photo it was made for, reduced to
+/// [`BOX_SOURCE_EDGE`], the identity of its active AI Denoise source, and a
+/// renderer keeping its stages between boxes. A render of the whole photo
+/// instead takes seconds on the UI thread.
+struct BoxSource {
+    photo: std::sync::Weak<crate::camera_data::CameraImage>,
+    ai: Option<std::sync::Weak<crate::camera_data::CameraImage>>,
+    reduced: crate::camera_data::CameraImage,
+    renderer: crate::develop::PreviewRenderer,
+}
+/// The long edge of the reduced photo boxes are sampled from: twice the
+/// rendering's, as the vectorscope reduces its photo.
+const BOX_SOURCE_EDGE: u32 = 2 * BOX_SAMPLE_EDGE;
+/// The long edge a sampled box is rendered at: enough to tell an object's
+/// colors apart; on a 6 MP decode, about 0.15 s once the renderer is warm.
+const BOX_SAMPLE_EDGE: u32 = 768;
 /// The mask the vectorscope is pinned to, by its identity: the pin stays on
 /// it wherever deletes, duplicates or History move it, and holds nothing
 /// while the mask is gone.
@@ -179,6 +221,7 @@ impl Default for MaskTool {
             hovered_row: None,
             live: None,
             painted: Vec::new(),
+            box_source: None,
             scope_pin: None,
         }
     }
@@ -201,19 +244,24 @@ impl MaskTool {
     }
     /// Masking was left, by Done or any other way (the rail, another tool's
     /// key, Before/After): the shape waiting to be drawn goes, and a
-    /// gradient being drawn for it, so neither waits outside Masking to be
-    /// dropped later. A press held for it is spent from the photo's next
+    /// gradient or range box being drawn for it, so neither waits outside
+    /// Masking to be dropped later, and the reduced box-sampling source is let
+    /// go of. A press held for it is spent from the photo's next
     /// frame on ([`SpentPress::spend_held`]); [`Editor::close_masking`]
     /// has spent it already.
     pub(in crate::app) fn left(&mut self) {
-        if self.pending.take().is_some() || matches!(self.drag, Drag::Create(_)) {
+        if self.pending.take().is_some()
+            || matches!(self.drag, Drag::Create(_) | Drag::Sample { .. })
+        {
             self.spent.spend_held();
         }
-        self.end_gradient();
+        self.end_pending_drag();
+        self.box_source = None;
     }
-    /// Ends a gradient being drawn: its shape no longer waits.
-    fn end_gradient(&mut self) {
-        if matches!(self.drag, Drag::Create(_)) {
+    /// Ends a gradient or range box being drawn: what it started for no longer
+    /// waits or is being replaced.
+    fn end_pending_drag(&mut self) {
+        if matches!(self.drag, Drag::Create(_) | Drag::Sample { .. }) {
             self.drag = Drag::None;
         }
     }
@@ -225,6 +273,7 @@ impl MaskTool {
         self.drag = Drag::None;
         self.renaming = None;
         self.scope_pin = None;
+        self.box_source = None;
         self.forget_strokes();
         self.leave();
     }
@@ -286,11 +335,11 @@ impl MaskTool {
     }
     /// Drops the shape waiting to be drawn, if any. The press under way was
     /// made to draw it, so it is spent ([`SpentPress::spend`]).
-    /// A gradient being drawn for it is drawn no further.
+    /// A gradient or range box being drawn for it is drawn no further.
     fn drop_waiting(&mut self, ctx: &egui::Context) {
         if self.pending.take().is_some() {
             self.spent.spend(ctx);
-            self.end_gradient();
+            self.end_pending_drag();
         }
     }
     /// Shows a mask a selection just made, with its overlay.
@@ -414,8 +463,8 @@ impl Editor {
     /// adds `kind` to the selected mask with `op`.
     pub(in crate::app) fn create_mask(&mut self, kind: Kind, op: Option<MaskOp>) {
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
-        // A gradient being drawn is not made of what is chosen now.
-        self.view.masking.end_gradient();
+        // A gradient or range box being drawn is not made of what is chosen now.
+        self.view.masking.end_pending_drag();
         let op = op.filter(|_| self.selected_mask().is_some());
         // Refused before a gradient or range is drawn for it.
         if op.is_some()
@@ -630,6 +679,18 @@ impl Editor {
         if !self.drag_kept() {
             self.view.masking.end_drag();
         }
+        // A Color Range waiting for its first sample, or a selected range, samples
+        // a box dragged over the photo, as in Lightroom.
+        let sampling = match pending {
+            Some(p) => p.kind == Kind::Color,
+            None => shape.as_ref().is_some_and(MaskShape::is_range),
+        };
+        let to_unit = |p: Pos2| {
+            [
+                ((p.x - rect.left()) / rect.width()).clamp(0., 1.),
+                ((p.y - rect.top()) / rect.height()).clamp(0., 1.),
+            ]
+        };
         // It draws, moves or paints nothing of what is there now.
         if !spent
             && response.drag_started()
@@ -652,6 +713,22 @@ impl Editor {
                     start: at,
                     original: shapes.clone(),
                     moved: shapes,
+                }
+            } else if sampling && rect.contains(origin) {
+                match (pending, selected, &shape) {
+                    (Some(p), _, _) => Drag::Sample {
+                        from: to_unit(origin),
+                        target: SampleTarget::Pending(p),
+                    },
+                    (None, Some((_, c)), Some(s)) if t.selected.is_some() => Drag::Sample {
+                        from: to_unit(origin),
+                        target: SampleTarget::Existing {
+                            mask: t.selected.expect("checked above"),
+                            component: c,
+                            shape: s.clone(),
+                        },
+                    },
+                    _ => Drag::None,
                 }
             } else if brushing {
                 let erase = alt || t.brush == 2;
@@ -715,18 +792,27 @@ impl Editor {
             }
         }
         if response.drag_stopped() {
-            // A brush stroke is already painted in; a gradient is made now,
-            // unless by a spent press.
+            // A brush stroke is already painted in; a gradient or range box is
+            // made now, unless by a spent press.
             let end = response.interact_pointer_pos().map(to_image);
-            if let (Drag::Create(start), Some(p), Some(end), false) = (
-                std::mem::take(&mut self.view.masking.drag),
-                pending,
-                end,
-                spent,
-            ) {
-                let shape = new_shape(p.kind, space, start, end);
-                self.add_component(MaskComponent::new(shape), p.op);
-                self.view.masking.pending = None;
+            let drag = std::mem::take(&mut self.view.masking.drag);
+            if !spent {
+                match drag {
+                    Drag::Sample { from, target } => {
+                        if let Some(pos) = response.interact_pointer_pos() {
+                            let shift = ui.input(|i| i.modifiers.shift);
+                            self.sample_area(from, to_unit(pos), target, shift);
+                        }
+                    }
+                    Drag::Create(start) => {
+                        if let (Some(p), Some(end)) = (pending, end) {
+                            let shape = new_shape(p.kind, space, start, end);
+                            self.add_component(MaskComponent::new(shape), p.op);
+                            self.view.masking.pending = None;
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         if !spent
@@ -766,6 +852,11 @@ impl Editor {
         {
             let preview = new_shape(p.kind, space, *start, to_image(pos));
             draw_shape(&painter, &preview, space, &to_screen);
+        }
+        if let (Drag::Sample { from, .. }, Some(pos)) = (&self.view.masking.drag, pointer) {
+            let corner = |[u, v]: [f32; 2]| rect.lerp_inside(Vec2::new(u, v));
+            let to = to_unit(pos);
+            overlay::sample_box(&painter, Rect::from_two_pos(corner(*from), corner(to)));
         }
         let moving = matches!(self.view.masking.drag, Drag::Move { .. });
         let on_handle =
@@ -823,7 +914,7 @@ impl Editor {
             }
             if let Some(lab) = self.developed_lab(pos, rect) {
                 let shape = MaskShape::ColorRange {
-                    samples: vec![lab],
+                    samples: vec![ColorSample::point(lab)],
                     amount: 0.5,
                 };
                 self.add_component(MaskComponent::new(shape), p.op);
@@ -849,10 +940,8 @@ impl Editor {
             lab,
         ) {
             (MaskShape::ColorRange { samples, .. }, Some(lab)) => {
-                if shift && samples.len() < 5 {
-                    samples.push(lab);
-                } else {
-                    *samples = vec![lab];
+                if !add_sample(samples, ColorSample::point(lab), shift) {
+                    self.messages.warn(FULL_SAMPLES);
                 }
             }
             (MaskShape::LuminanceRange { low, high, .. }, Some(lab)) => {
@@ -969,7 +1058,8 @@ impl Editor {
         Some((m, c, strokes - 1))
     }
     /// Whether the stroke being painted, or the mask being moved, is still selected
-    /// and in the edit as the drag left it; any other drag is kept. Equal shapes alone
+    /// and in the edit as the drag left it, and whether a box being dragged still
+    /// samples for what it started on; any other drag is kept. Equal shapes alone
     /// could be another mask a Delete moved into its place.
     fn drag_kept(&self) -> bool {
         let masks = &self.document.edit.recipe().masks;
@@ -995,6 +1085,27 @@ impl Editor {
                 })
             }
             Drag::Stroke { .. } | Drag::Move { .. } => false,
+            // An Undo, Redo, History click, Delete or new waiting shape while
+            // a box is dragged lets it go, so it samples nothing into whatever
+            // is selected after.
+            Drag::Sample { target, .. } => match target {
+                SampleTarget::Pending(expected) => self.waiting_shape() == Some(*expected),
+                SampleTarget::Existing {
+                    mask,
+                    component,
+                    shape,
+                } => {
+                    t.pending.is_none()
+                        && t.selected == Some(*mask)
+                        && t.component == Some(*component)
+                        && self
+                            .document
+                            .edit
+                            .mask_index(*mask)
+                            .and_then(|m| masks.get(m)?.components.get(*component))
+                            .is_some_and(|c| c.shape == *shape)
+                }
+            },
             _ => true,
         }
     }
@@ -1042,11 +1153,7 @@ impl Editor {
     /// over the photo drawn in `rect`: a 3×3 average of a small full-resolution render.
     fn developed_lab(&self, pos: Pos2, rect: Rect) -> Option<[f32; 3]> {
         let im = self.document.full()?;
-        let mut r = self.effective_recipe();
-        r.masks.clear();
-        r.sharpening = 0.;
-        // Ranges select from the rendition without the SDR rendition's sliders.
-        r.hdr.sdr = Default::default();
+        let r = self.range_source_recipe();
         let g = crate::develop::Geometry::new(im, &r, 0);
         let (w, h) = (3.min(g.width), 3.min(g.height));
         let u = ((pos.x - rect.left()) / rect.width()).clamp(0., 1.);
@@ -1064,6 +1171,139 @@ impl Editor {
             .iter()
             .fold([0.; 3], |s, p| std::array::from_fn(|c| s[c] + p[c] / n));
         Some(masks::oklab(mean))
+    }
+    /// The recipe ranges select from: the edit without its masks, sharpening or
+    /// the SDR rendition's sliders, as the renderer weighs range masks.
+    fn range_source_recipe(&self) -> crate::model::recipe::Recipe {
+        let mut r = self.effective_recipe();
+        r.masks.clear();
+        r.sharpening = 0.;
+        r.hdr.sdr = Default::default();
+        r
+    }
+    /// The Oklab colors of the developed photo in the box from `from` to `to`
+    /// (fractions of the photo's width and height), from a reduced rendering:
+    /// at least the one pixel under the box, however small it is.
+    fn developed_labs(&mut self, from: [f32; 2], to: [f32; 2]) -> Vec<[f32; 3]> {
+        let Some(im) = self.document.full().cloned() else {
+            return Vec::new();
+        };
+        let recipe = self.range_source_recipe();
+        if recipe.validate().is_err() {
+            return Vec::new();
+        }
+        let ai = self
+            .shown_ai_source(&im, &recipe.ai_denoise)
+            .filter(|a| a.fits(&im));
+        let same_ai = |kept: &Option<std::sync::Weak<crate::camera_data::CameraImage>>| match (
+            kept.as_ref(),
+            ai.as_ref(),
+        ) {
+            (None, None) => true,
+            (Some(w), Some(a)) => std::ptr::eq(w.as_ptr(), Arc::as_ptr(a.image())),
+            _ => false,
+        };
+        let ai_weak = || ai.as_ref().map(|a| Arc::downgrade(a.image()));
+        let kept = &mut self.view.masking.box_source;
+        if !kept
+            .as_ref()
+            .is_some_and(|k| std::ptr::eq(k.photo.as_ptr(), Arc::as_ptr(&im)))
+        {
+            // The last photo's copy goes before the next is reduced.
+            *kept = None;
+            let mut renderer = crate::develop::PreviewRenderer::default();
+            renderer.set_ai(ai.as_ref().map(|a| a.reduced(BOX_SOURCE_EDGE)));
+            *kept = Some(BoxSource {
+                photo: Arc::downgrade(&im),
+                ai: ai_weak(),
+                reduced: crate::develop::preview(&im, BOX_SOURCE_EDGE),
+                renderer,
+            });
+        } else if let Some(source) = kept.as_mut()
+            && !same_ai(&source.ai)
+        {
+            source
+                .renderer
+                .set_ai(ai.as_ref().map(|a| a.reduced(BOX_SOURCE_EDGE)));
+            source.ai = ai_weak();
+        }
+        let source = kept.as_mut().expect("kept above");
+        let Ok(out) = source.renderer.render(
+            &source.reduced,
+            &recipe,
+            BOX_SAMPLE_EDGE,
+            None,
+            rawmakase_cancel::Cancel::NEVER,
+        ) else {
+            return Vec::new();
+        };
+        let (w, h) = (out.width as f32, out.height as f32);
+        let span = |a: f32, b: f32, n: f32| {
+            let lo = (a.min(b) * n).floor().clamp(0., n - 1.) as usize;
+            let hi = ((a.max(b) * n).ceil() as usize).clamp(lo + 1, n as usize);
+            lo..hi
+        };
+        let (xs, ys) = (span(from[0], to[0], w), span(from[1], to[1], h));
+        ys.flat_map(|y| xs.clone().map(move |x| (x, y)))
+            .map(|(x, y)| masks::oklab(out.pixels[y * out.width as usize + x]))
+            .collect()
+    }
+    /// Samples the box dragged from `from` to `to` (fractions of the photo's
+    /// width and height) for `target`: a Color Range waiting for its first
+    /// sample is made from it; the selected Color Range takes it as its only
+    /// sample, or with Shift as one more; the selected Luminance Range takes
+    /// the box's tones.
+    fn sample_area(&mut self, from: [f32; 2], to: [f32; 2], target: SampleTarget, shift: bool) {
+        match target {
+            SampleTarget::Pending(expected) => {
+                let Some(p) = self
+                    .waiting_shape()
+                    .filter(|p| *p == expected && p.kind == Kind::Color)
+                else {
+                    return;
+                };
+                let labs = self.developed_labs(from, to);
+                if let Some(sample) = masks::area_sample(&labs) {
+                    let shape = MaskShape::ColorRange {
+                        samples: vec![sample],
+                        amount: 0.5,
+                    };
+                    self.add_component(MaskComponent::new(shape), p.op);
+                }
+                self.view.masking.pending = None;
+            }
+            SampleTarget::Existing {
+                mask, component, ..
+            } => {
+                if self.waiting_shape().is_some()
+                    || self.view.masking.selected != Some(mask)
+                    || self.view.masking.component != Some(component)
+                {
+                    return;
+                }
+                let Some((m, c)) = self.selected_component().filter(|&(m, c)| {
+                    self.document.edit.mask_index(mask) == Some(m) && c == component
+                }) else {
+                    return;
+                };
+                let labs = self.developed_labs(from, to);
+                match &mut self.document.edit.recipe_mut().masks[m].components[c].shape {
+                    MaskShape::ColorRange { samples, .. } => {
+                        if let Some(sample) = masks::area_sample(&labs)
+                            && !add_sample(samples, sample, shift)
+                        {
+                            self.messages.warn(FULL_SAMPLES);
+                        }
+                    }
+                    MaskShape::LuminanceRange { low, high, .. } => {
+                        if let Some(range) = masks::area_luminance(&labs) {
+                            (*low, *high) = range;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
     /// The Masking panel's drawer.
     pub(in crate::app) fn mask_panel(&mut self, ui: &mut egui::Ui) {
@@ -1161,7 +1401,7 @@ impl Editor {
         let what = match pending.map(|p| p.kind) {
             Some(Kind::Linear) => "Drag on the photo to draw the gradient",
             Some(Kind::Radial) => "Drag on the photo from the centre outward",
-            Some(_) => "Click the photo to pick a color",
+            Some(_) => "Click a color on the photo, or drag a box over an area of it",
             None => "",
         };
         hint(ui, what);
@@ -1524,7 +1764,7 @@ impl Editor {
                     None,
                 );
                 let text = format!(
-                    "{} sampled · click the photo to pick again, Shift-click adds",
+                    "{} sampled · click or drag a box on the photo to pick again; with Shift it adds",
                     samples.len()
                 );
                 hint(ui, &text);
@@ -1573,7 +1813,10 @@ impl Editor {
                 if *low > *high {
                     std::mem::swap(low, high);
                 }
-                hint(ui, "Click the photo to select tones like the one there");
+                hint(
+                    ui,
+                    "Click the photo to select tones like the one there, or drag a box to select its tones",
+                );
             }
             MaskShape::Linear { .. } => hint(
                 ui,
@@ -1664,6 +1907,22 @@ const LOCAL_GROUPS: [&[LocalParameterId]; 6] = {
         &[ColorHue, ColorSaturation],
     ]
 };
+/// Adds `sample` to a Color Range's `samples` with Shift; without, it replaces
+/// them, as a click or drag without Shift picks again in Lightroom. Returns
+/// false, changing nothing, when Shift finds them full.
+fn add_sample(samples: &mut Vec<ColorSample>, sample: ColorSample, shift: bool) -> bool {
+    if !shift {
+        *samples = vec![sample];
+    } else if samples.len() < MAX_COLOR_SAMPLES {
+        samples.push(sample);
+    } else {
+        return false;
+    }
+    true
+}
+/// Said when Shift adds a sample to a full Color Range.
+const FULL_SAMPLES: &str =
+    "A Color Range holds up to five samples; click or drag without Shift to pick again";
 /// The brush stroke at `at` in `recipe`'s masks, if it is one.
 fn stroke_at(recipe: &crate::model::recipe::Recipe, (m, c, s): StrokeAt) -> Option<&BrushStroke> {
     match &recipe.masks.get(m)?.components.get(c)?.shape {

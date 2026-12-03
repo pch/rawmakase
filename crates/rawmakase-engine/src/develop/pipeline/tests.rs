@@ -2174,7 +2174,9 @@ fn visualize_range_leaves_color_range_masks_selecting_the_photo() -> anyhow::Res
     let green = crate::develop::render(&im, &r.checked()?, 0, Cancel::NEVER)?.pixels[40];
     r.masks.push(MaskGroup {
         components: vec![MaskComponent::new(MaskShape::ColorRange {
-            samples: vec![srgb_to_lab(green.map(srgb_decode))],
+            samples: vec![crate::model::masks::ColorSample::point(srgb_to_lab(
+                green.map(srgb_decode),
+            ))],
             amount: 0.5,
         })],
         adjust: LocalAdjust {
